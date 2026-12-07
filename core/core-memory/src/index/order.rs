@@ -1,0 +1,155 @@
+//! Row hole-list-index: the order of an entity table's rows by time, kept by the upkeep when a row is written,
+//! edited or taken out, so that "the newest N at a place" reads N entries and N rows, whatever the vault holds.
+//!
+//! An entry is keyed so that one range read from a prefix gives the newest first:
+//! `place ++ [0 by first version | 1 by newest version] ++ facet ++ 0 ++ (u64::MAX - moment) ++ encoded row key`.
+//! A row has entries under every place that holds its own (an axis it names, or that axis whole: at most eight), so
+//! a read at a place reaches every row inside it, as `Filter::inside` selects them; and under two facets, none ("")
+//! and the entity's field `kind` (a note's kind), so a list of one kind reads that kind alone. Each entry carries
+//! the [`IndexedRow`] (the reader's cut comes before any row is read); the per-row list of entry keys
+//! ([`TABLE_ORDER_ROW`]) is how an edit or an erase reaches them from the row key alone (ME-8).
+
+use super::{IndexDoc, IndexedRow, encode_row_key};
+use core_base::register::Name;
+use core_rows::memory::TABLE_ENTITY;
+use core_rows::scope::{Axis, Place};
+use core_rows::store::{Row, RowKey, View};
+use serde::{Deserialize, Serialize};
+
+/// The entries of the order (kind of the same name).
+pub const TABLE_ORDER: Name = Name::new("memory.index.order");
+/// Per row: the keys of its entries in [`TABLE_ORDER`]. The row at the empty key says the order was built for
+/// every entity row this machine held at an open ([`order_owed`]).
+pub const TABLE_ORDER_ROW: Name = Name::new("memory.index.order.row");
+/// The field of an entity body that is its second facet.
+pub const ORDER_FACET_FIELD: &str = "kind";
+
+/// The facets an entity is filed under beside "": its field `kind` (a note's kind), and its row's kind as
+/// [`facet_of_row_kind`] spells it (a held kind's rows, read by their holders, are paged by it).
+pub fn facets_of(body: &crate::EntityBody) -> Vec<String> {
+    body.fields.get(ORDER_FACET_FIELD).filter(|f| !f.is_empty() && !f.starts_with('\u{1}')).cloned().into_iter().chain([facet_of_row_kind(&body.kind)]).collect()
+}
+
+/// The facet of every entity row of one kind.
+pub fn facet_of_row_kind(kind: &Name) -> String {
+    format!("\u{1}{kind}")
+}
+
+/// What [`TABLE_ORDER_ROW`] holds of one row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderEntries {
+    pub of: IndexedRow,
+    pub keys: Vec<Vec<u8>>,
+}
+
+/// The first bytes of every entry at `place`, in one order, of one facet ("" for every row).
+pub fn order_prefix(place: &Place, edited: bool, facet: &str) -> Vec<u8> {
+    let mut out = postcard::to_allocvec(place).unwrap_or_default();
+    out.push(u8::from(edited));
+    out.extend_from_slice(facet.as_bytes());
+    out.push(0);
+    out
+}
+
+/// Every place that holds `place`: each named axis as it is or whole.
+fn places_holding(place: &Place) -> Vec<Place> {
+    let mut out = vec![*place];
+    for axis in 0..3 {
+        let get = |p: &Place| match axis { 0 => p.facet, 1 => p.relationship, _ => p.project };
+        let wider: Vec<Place> = out.iter().filter(|p| get(p) != Axis::Whole).map(|p| {
+            let mut w = *p;
+            match axis { 0 => w.facet = Axis::Whole, 1 => w.relationship = Axis::Whole, _ => w.project = Axis::Whole }
+            w
+        }).collect();
+        out.extend(wider);
+    }
+    out
+}
+
+/// The keys of a row's entries, when it is a row the order keeps (an entity's).
+pub(super) fn order_keys(doc: &IndexDoc) -> Vec<Vec<u8>> {
+    if doc.row.table != TABLE_ENTITY {
+        return Vec::new();
+    }
+    let encoded = encode_row_key(&doc.row);
+    let edited = doc.edited.unwrap_or(doc.written).max(doc.written);
+    let facets: Vec<&str> = std::iter::once("").chain(doc.facets.iter().map(String::as_str).filter(|f| !f.is_empty() && !f.contains('\0'))).collect();
+    let mut keys = Vec::new();
+    for place in places_holding(&doc.place) {
+        for (by_edit, at) in [(false, doc.written), (true, edited)] {
+            for facet in &facets {
+                let mut key = order_prefix(&place, by_edit, facet);
+                key.extend_from_slice(&(u64::MAX - at.0).to_be_bytes());
+                key.extend_from_slice(&encoded);
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// The row key an entry names: the bytes after its prefix and its moment.
+fn row_of(entry: &[u8], prefix: &[u8]) -> Option<RowKey> {
+    super::decode_row_key(entry.get(prefix.len() + 8..)?)
+}
+
+/// One page of the newest rows at `place`: from the entry after `after` (an entry key a page gave), the rows that
+/// `admit` lets through by their entry and that `read` gives, at most `limit`, newest first; with the key of the
+/// last entry read, from which the next page goes on (`None`: no entry is left).
+pub fn newest_rows(view: &dyn View, place: &Place, facet: &str, edited: bool, after: Option<&[u8]>, limit: usize, admit: &dyn Fn(&IndexedRow) -> bool, read: &dyn Fn(&RowKey) -> Option<Row>) -> (Vec<(RowKey, Row)>, Option<Vec<u8>>) {
+    let prefix = order_prefix(place, edited, facet);
+    let next_key = |key: &[u8]| [key, &[0]].concat();
+    let mut from = after.map(next_key).filter(|past| past.as_slice() > prefix.as_slice()).unwrap_or_else(|| prefix.clone());
+    let mut page = Vec::new();
+    let mut last: Option<Vec<u8>> = None;
+    let want = limit.max(1);
+    loop {
+        let asked = (want - page.len()).max(8);
+        let entries = view.scan_range(&TABLE_ORDER, &from, None, asked);
+        let ended = entries.len() < asked;
+        let mut out_of_prefix = false;
+        for (key, entry) in entries {
+            if !key.starts_with(&prefix) {
+                out_of_prefix = true;
+                break;
+            }
+            last = Some(key.clone());
+            let admitted = crate::stored::Body::body::<IndexedRow>(&entry).is_some_and(|of| admit(&of));
+            if let (true, Some(row_key)) = (admitted, row_of(&key, &prefix))
+                && let Some(row) = read(&row_key)
+            {
+                page.push((row_key, row));
+                if page.len() >= want {
+                    return (page, last);
+                }
+            }
+        }
+        if ended || out_of_prefix {
+            return (page, None);
+        }
+        match &last {
+            Some(key) => from = next_key(key),
+            None => return (page, None),
+        }
+    }
+}
+
+/// The key of the row that says the order was built at an open.
+pub fn order_built_key() -> RowKey {
+    RowKey::new(TABLE_ORDER_ROW, b"")
+}
+
+/// Once per machine, at an open (the Gate's upkeep): a vault that holds entity rows from before the order was
+/// kept owes their entries ([`super::WORK_INDEX_OWED`], which the tick drains with the kinds in force), and the
+/// row that says so is written. Nothing is trimmed. Over a vault that has the row: nothing.
+pub fn order_owed(view: &dyn View, world: core_base::fingerprint::Id) -> core_rows::store::Batch {
+    let mut batch = core_rows::store::Batch::new();
+    if view.get(&order_built_key()).is_some() {
+        return batch;
+    }
+    batch = batch.put(crate::stored::draft(order_built_key(), TABLE_ORDER_ROW, Place::whole_world(world), &true));
+    for (key, _) in view.scan(&TABLE_ENTITY, b"") {
+        batch = batch.owe(super::WORK_INDEX_OWED, encode_row_key(&RowKey::new(TABLE_ENTITY, key)));
+    }
+    batch
+}

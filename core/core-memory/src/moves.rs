@@ -314,6 +314,7 @@ pub(crate) fn put_entity_read(
     }
     if indexed {
         let mut doc = IndexDoc::new(key.clone(), place, cx.at, body.level);
+        doc.facets = crate::index::facets_of(body);
         doc.text = Some(entity_text(view, id, body, edit));
         doc.sources = entity_sources(view, id, body.level, &lineage, edit.map(|_| PendingEdit { place, at: cx.at, lineage: &edit_lineage }));
         index_into(ix, kind, &doc);
@@ -494,6 +495,8 @@ pub(crate) fn entry_with_document_rows(view: &dyn View, kind: &KindDecl, cx: &Wr
     let mut ix = Upkeep::new(view);
     let own = lineage_carried(view, &ekey);
     let mut doc = IndexDoc::new(ekey, row.place, row.stamp.when, body.level);
+    doc.edited = Some(cx.at);
+    doc.facets = crate::index::facets_of(body);
     doc.text = Some(words);
     doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage }));
     index_into(&mut ix, kind, &doc);

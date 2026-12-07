@@ -37,6 +37,10 @@ pub fn enters_shared_index(kind: &KindDecl) -> bool {
 pub(crate) fn index_into(ix: &mut Upkeep<'_>, kind: &KindDecl, doc: &IndexDoc) {
     if enters_shared_index(kind) {
         ix.index(doc, &kind.indexed);
+    } else {
+        // Row hole-list-index: every entity is filed in the order by time; no view gives a body an entry of a held
+        // row, and Memory reads each row an entry names back through the reader's view.
+        ix.order(doc);
     }
 }
 
@@ -211,6 +215,8 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
         let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);
         doc.level = b.level;
+        doc.edited = crate::moves::document_edited(view, id);
+        doc.facets = crate::index::facets_of(&b);
         doc.text = Some(entity_text(view, id, &b, None));
         doc.sources = entity_sources(view, id, b.level, &lineage, None);
     } else if *t == TABLE_EDGE {
@@ -273,13 +279,17 @@ fn document_row_entity(view: &dyn View, key: &RowKey) -> Option<EntityId> {
 /// Indexes one stored row as its kind declares when it is shown here and enters the shared index
 /// ([`enters_shared_index`]: a held row never does), else takes its entries out.
 fn index_stored(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, kinds: &Register<KindDecl>) {
-    let declared = stored_doc(view, key).and_then(|(kind, doc)| kinds.get(&kind).filter(|k| enters_shared_index(k)).map(|k| (k.indexed.clone(), doc)));
+    let stored = stored_doc(view, key).filter(|(kind, _)| kinds.get(kind).is_some());
+    let declared = stored.clone().and_then(|(kind, doc)| kinds.get(&kind).filter(|k| enters_shared_index(k)).map(|k| (k.indexed.clone(), doc)));
     match declared {
         Some((indexed, doc)) => {
             ix.index(&doc, &indexed);
         }
         _ => {
             ix.remove(key);
+            if let Some((_, doc)) = stored {
+                ix.order(&doc);
+            }
         }
     }
 }

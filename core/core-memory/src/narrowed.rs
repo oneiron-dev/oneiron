@@ -152,6 +152,13 @@ pub fn read_rows_after(view: &dyn View, table: &Name, filter: &Filter, prefix: &
     page
 }
 
+/// Row hole-list-index: one page of the newest entity rows at a place by the order the index upkeep keeps
+/// ([`index::newest_rows`]): an entry `admit` refuses is not read; a row `read` does not give is skipped and made up for.
+pub fn newest(view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize, admit: &dyn Fn(&index::IndexedRow) -> bool, read: &dyn Fn(&RowKey) -> Option<Row>) -> (Vec<Seen>, Option<Vec<u8>>) {
+    let (rows, next) = index::newest_rows(view, &at.place, &at.facet, at.edited, after, limit, admit, read);
+    (rows.into_iter().map(|(key, row)| Seen { key, row }).collect(), next)
+}
+
 /// How many rows of a table the filter selects, as the view gives them.
 pub fn count_rows(view: &dyn View, table: &Name, filter: &Filter) -> usize {
     read_rows(view, table, filter, 0).len()
@@ -223,6 +230,23 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
     let found = index::search_narrowed(view, &cut).into_iter().filter_map(|hit| read_row(view, &hit.row).map(|row| Found { hit, row }));
     if query.limit == 0 { found.collect() } else { found.take(query.limit).collect() }
+}
+
+/// [`plain_search`] handed to `each` hit by hit, each row read back only when it is its turn, until `each` answers
+/// false (row hole-list-index: a find cut at a count reads the rows that decide it, not every hit's).
+pub fn search_each(view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
+    let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
+    let mut given = 0usize;
+    for hit in index::search_narrowed(view, &cut) {
+        if given == cut.limit {
+            return;
+        }
+        let Some(row) = read_row(view, &hit.row) else { continue };
+        given += 1;
+        if !each(Found { hit, row }) {
+            return;
+        }
+    }
 }
 
 /// A walk of the graph over the edge entries the view gives (`crate::index::graph_walk_narrowed`).
@@ -494,6 +518,10 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         scoped::plain_search(view, &self.reader, query)
     }
+    fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
+        let scope = opened(&self.reader)?;
+        Some(newest(view, at, after, limit, &|of| of.admitted(scope), &|key| scoped::read_row(view, &self.reader, key)))
+    }
 }
 
 /// What a pack's body may ask of Memory, as the pack contract hands it over (`core_rows::memory::MemoryCalls`):
@@ -564,5 +592,11 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         plain_search(view, query)
+    }
+    fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
+        search_each(view, query, each)
+    }
+    fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
+        Some(newest(view, at, after, limit, &|_| true, &|key| read_row(view, key)))
     }
 }

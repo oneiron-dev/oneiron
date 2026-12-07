@@ -16,6 +16,7 @@ use super::graph::{EdgeEntry, edge_key, edges_of};
 use super::vector::{TextEntry, VectorEntry, text_fingerprint, text_key, vector_key};
 use super::vector_rows::node_gone;
 use super::words::{Posting, WordDocument, document_key, posting_key, channel_terms, term_id};
+use super::order::{OrderEntries, TABLE_ORDER, TABLE_ORDER_ROW, order_keys};
 use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_DOCUMENT, TABLE_EDGE, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -53,6 +54,8 @@ pub struct Upkeep<'v> {
     /// The nodes of the vector graph this batch takes out: per encoded row key, the space of the
     /// vector it takes out. Read from nothing of the graph (the notes of `vector_rows`).
     gone_nodes: BTreeMap<Vec<u8>, Id>,
+    /// Row hole-list-index: per encoded row key, whether the view has its order list, and the list as it stands now.
+    orders: BTreeMap<Vec<u8>, (bool, Option<OrderEntries>)>,
 }
 
 impl<'v> Upkeep<'v> {
@@ -64,6 +67,7 @@ impl<'v> Upkeep<'v> {
             lists: BTreeMap::new(),
             vectors: BTreeMap::new(),
             gone_nodes: BTreeMap::new(),
+            orders: BTreeMap::new(),
         }
     }
 
@@ -89,6 +93,49 @@ impl<'v> Upkeep<'v> {
         found
     }
 
+    fn order_now(&mut self, row: &[u8]) -> Option<OrderEntries> {
+        if let Some((_, now)) = self.orders.get(row) {
+            return now.clone();
+        }
+        let found: Option<OrderEntries> = self.read(&RowKey::new(TABLE_ORDER_ROW, row));
+        self.orders.insert(row.to_vec(), (found.is_some(), found.clone()));
+        found
+    }
+
+    /// Takes the order entries of a row out (row hole-list-index).
+    fn remove_order(&mut self, encoded: &[u8]) {
+        if let Some(old) = self.order_now(encoded) {
+            for key in old.keys {
+                self.delete(RowKey::new(TABLE_ORDER, key));
+            }
+            if let Some(entry) = self.orders.get_mut(encoded) {
+                entry.1 = None;
+            }
+        }
+    }
+
+    /// Files a row in the order of its place by time (row hole-list-index), in place of its earlier entries: for a
+    /// row whose kind enters no shared index (an entity's other entries are made by [`Upkeep::index`]).
+    pub fn order(&mut self, doc: &IndexDoc) -> &mut Self {
+        let encoded = encode_row_key(&doc.row);
+        self.remove_order(&encoded);
+        self.put_order(doc, &encoded);
+        self
+    }
+
+    fn put_order(&mut self, doc: &IndexDoc, encoded: &[u8]) {
+        let keys = order_keys(doc);
+        if keys.is_empty() {
+            return;
+        }
+        let of = IndexedRow::of(doc);
+        for key in &keys {
+            self.put(RowKey::new(TABLE_ORDER, key.clone()), &TABLE_ORDER, &of, &of);
+        }
+        let present = self.orders.get(encoded).is_some_and(|(present, _)| *present);
+        self.orders.insert(encoded.to_vec(), (present, Some(OrderEntries { of, keys })));
+    }
+
     fn vector_now(&mut self, row: &[u8]) -> Option<VectorEntry> {
         if let Some(now) = self.vectors.get(row) {
             return now.clone();
@@ -110,6 +157,7 @@ impl<'v> Upkeep<'v> {
     /// with no entries gives no change (ME-10).
     pub fn remove(&mut self, row: &RowKey) -> &mut Self {
         let encoded = encode_row_key(row);
+        self.remove_order(&encoded);
         let list = self.list_now(&encoded);
         let had_text = list.as_ref().is_some_and(|l| l.text);
         if let Some(list) = list {
@@ -203,6 +251,7 @@ impl<'v> Upkeep<'v> {
                 list.edges.push((from, to));
             }
         }
+        self.put_order(doc, &encoded);
         let any = list.length.is_some() || list.text || !list.edges.is_empty();
         let present = self.lists.get(&encoded).is_some_and(|(present, _)| *present);
         self.lists.insert(encoded, (present, any.then_some(list)));
@@ -224,6 +273,17 @@ impl<'v> Upkeep<'v> {
                 Some(list) => {
                     let of = list.of.clone();
                     self.put(key, &TABLE_ROW, &of, &list);
+                }
+                None if present => self.delete(key),
+                None => {}
+            }
+        }
+        for (row, (present, now)) in std::mem::take(&mut self.orders) {
+            let key = RowKey::new(TABLE_ORDER_ROW, row);
+            match now {
+                Some(list) => {
+                    let of = list.of.clone();
+                    self.put(key, &TABLE_ORDER_ROW, &of, &list);
                 }
                 None if present => self.delete(key),
                 None => {}

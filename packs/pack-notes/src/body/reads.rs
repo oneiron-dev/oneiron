@@ -15,7 +15,7 @@ use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::document::DocumentId;
-use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Query, TABLE_ENTITY, claim_key};
+use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Newest, Query, TABLE_ENTITY, claim_key};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::Row;
 use core_pack_api::{Answer, ReadLogged};
@@ -171,54 +171,163 @@ impl Act<'_> {
 }
 
 /// `notes.list`: the newest first, by first version or (`order: edited`) by newest version; each with both moments,
-/// its version and its pin.
+/// its version and its pin. Row hole-list-index: a list cut at a count with no tag and no about reads Memory's order
+/// of the place's notes by time (the entries and rows of the notes it gives), so it takes the same time in a vault of 3,000 notes as in one of 30; the rest read every note.
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
-    let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
-    let mut seen: Vec<NoteSeen> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
-        .filter_map(|seen| act.note_from(&seen.key, seen.row))
+    let order = args.order.unwrap_or_default();
+    let by_order = match args.count {
+        Some(count) if args.tag.is_none() && args.about.is_none() => listed_by_order(act, &args, order, count as usize),
+        _ => None,
+    };
+    let mut seen: Vec<NoteSeen> = match by_order {
+        Some(seen) => seen,
+        None => {
+            let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
+            let notes = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row));
+            noted(act, &args, notes, order)
+        }
+    };
+    sort_listed(&mut seen, order);
+    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| act.with_version(if order == ListOrder::Written { act.with_edited(seen) } else { seen })).collect();
+    read(&seen)
+}
+
+/// The notes of `notes` this list gives, as seen (the moment of the newest version only where the order needs it
+/// before the cut).
+fn noted(act: &Act, args: &ListArgs, notes: impl Iterator<Item = Note>, order: ListOrder) -> Vec<NoteSeen> {
+    notes
         // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
         .filter(|note| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
         .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
         .filter(|note| args.tag.as_ref().is_none_or(|tag| note.tags().contains(tag)))
         .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
-        .map(|note| act.with_edited(note.seen(act.status(note.id))))
-        .collect();
-    match args.order.unwrap_or_default() {
+        .map(|note| note.seen(act.status(note.id)))
+        .map(|seen| if order == ListOrder::Edited { act.with_edited(seen) } else { seen })
+        .collect()
+}
+
+fn sort_listed(seen: &mut [NoteSeen], order: ListOrder) {
+    match order {
         ListOrder::Written => seen.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note))),
         ListOrder::Edited => seen.sort_by(|a, b| b.edited.cmp(&a.edited).then_with(|| b.written.cmp(&a.written)).then_with(|| a.note.cmp(&b.note))),
     }
-    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| act.with_version(seen)).collect();
-    read(&seen)
+}
+
+/// Row hole-list-index: the first `count` notes of the list, read page by page from Memory's order of the place's
+/// notes (of the kind asked, else of every kind; a writer-only note is in it too, read back as its reader's view
+/// gives it); `None` where this Memory keeps no order.
+fn listed_by_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize) -> Option<Vec<NoteSeen>> {
+    let at = Newest { place: act.cx.place, facet: args.kind.clone().unwrap_or_default(), edited: order == ListOrder::Edited };
+    let page = count.clamp(1, 64);
+    let mut seen: Vec<NoteSeen> = Vec::new();
+    let mut after: Option<Vec<u8>> = None;
+    while seen.len() < count {
+        let (rows, next) = act.memory().newest(act.view, &at, after.as_deref(), page)?;
+        let notes = rows.into_iter().filter_map(|row| act.note_from(&row.key, row.row));
+        seen.extend(noted(act, args, notes, order));
+        match next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    Some(seen)
 }
 
 /// `notes.find`: the core's plain search over the index rows the view gives, narrowed before any score; the body
 /// keeps the hits that are notes inside the call's place and ranks only those: by score, then the newest first.
+/// Row hole-list-index: a find cut at a count reads the search's hits best first and stops at the first hit that
+/// scores below the count-th best note it kept (every hit after it scores no higher, so the answer is the one a read
+/// of every hit gives): it reads the rows that decide the answer, not every hit's.
 pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
-    let query_words = args.words.clone();
-    let query = Query { words: Some(args.words), tables: vec![TABLE_ENTITY], ..Query::default() };
-    let mut found: Vec<NoteFound> = act.memory().plain_search(act.view, &query).into_iter()
-        .filter_map(|found| act.note_from(&found.hit.row, found.row).map(|note| (note, found.hit.score)))
-        .filter(|(note, _)| act.for_this_reader(note, args.kind.as_deref()))
-        .filter(|(note, _)| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
-        .map(|(note, score)| NoteFound { note: note.seen(act.status(note.id)), score })
-        .collect();
     // A note put for its writer alone has no entry in the shared index (the core writes none of a row only its
     // holders read): the body matches the words itself, over the notes of that kind the view gives this reader.
-    let asked = words_of(&query_words);
-    let held = Filter { kinds: vec![kinds::PRIVATE_NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
-    for note in act.memory().read_rows(act.view, &TABLE_ENTITY, &held, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)) {
+    let asked = words_of(&args.words);
+    let mut held: Vec<NoteFound> = Vec::new();
+    for note in held_notes(act).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)) {
         if asked.is_empty() || !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
             continue;
         }
         let has = words_of(&format!("{}\n{}", note.body.label, act.text_of(note.id).unwrap_or_default()));
         let hits = asked.iter().filter(|word| has.contains(*word)).count();
         if hits > 0 {
-            found.push(NoteFound { note: note.seen(act.status(note.id)), score: hits as f32 / asked.len() as f32 });
+            held.push(NoteFound { note: note.seen(act.status(note.id)), score: hits as f32 / asked.len() as f32 });
         }
     }
-    found.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.note.written.cmp(&a.note.written)).then_with(|| a.note.note.cmp(&b.note.note)));
+    let mut found = args.count.and_then(|count| found_first(act, &args, count as usize, &held)).unwrap_or_else(|| {
+        let (mut all, _) = found_by_search(act, &args, 0);
+        all.extend(held);
+        all
+    });
+    sort_found(&mut found);
     let found: Vec<NoteFound> = cut(found, args.count).into_iter().map(|found| NoteFound { score: found.score, note: act.with_version(act.with_edited(found.note)) }).collect();
     read(&found)
+}
+
+fn sort_found(found: &mut [NoteFound]) {
+    found.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.note.written.cmp(&a.note.written)).then_with(|| a.note.note.cmp(&b.note.note)));
+}
+
+/// The note this find keeps of one hit of the search, if it keeps it.
+fn found_note(act: &Act, args: &FindArgs, found: core_pack_api::rows::memory::Found) -> Option<NoteFound> {
+    let score = found.hit.score;
+    let note = act.note_from(&found.hit.row, found.row)?;
+    if !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
+        return None;
+    }
+    Some(NoteFound { note: note.seen(act.status(note.id)), score })
+}
+
+/// The notes of every hit of the search that this find keeps (`limit` 0: every hit).
+fn found_by_search(act: &Act, args: &FindArgs, limit: usize) -> (Vec<NoteFound>, Option<f32>) {
+    let query = Query { words: Some(args.words.clone()), tables: vec![TABLE_ENTITY], limit, ..Query::default() };
+    let hits = act.memory().plain_search(act.view, &query);
+    let lowest = hits.last().map(|found| found.hit.score);
+    (hits.into_iter().filter_map(|found| found_note(act, args, found)).collect(), lowest)
+}
+
+/// The found notes of a find cut at `count`, `held` among them: the hits are read best first, and the read stops at
+/// the first hit that scores below the `count`-th best note kept so far (it and every hit after it would be cut).
+/// `None` for a count of 0.
+fn found_first(act: &Act, args: &FindArgs, count: usize, held: &[NoteFound]) -> Option<Vec<NoteFound>> {
+    if count == 0 {
+        return None;
+    }
+    let query = Query { words: Some(args.words.clone()), tables: vec![TABLE_ENTITY], ..Query::default() };
+    let mut found: Vec<NoteFound> = held.to_vec();
+    // The scores of the notes kept, best first.
+    let mut scores: Vec<f32> = held.iter().map(|found| found.score).collect();
+    scores.sort_by(|a, b| b.total_cmp(a));
+    act.memory().search_each(act.view, &query, &mut |hit| {
+        if scores.get(count - 1).is_some_and(|kth| *kth > hit.hit.score) {
+            return false;
+        }
+        if let Some(note) = found_note(act, args, hit) {
+            let at = scores.partition_point(|s| s.total_cmp(&note.score).is_gt());
+            scores.insert(at, note.score);
+            found.push(note);
+        }
+        true
+    });
+    Some(found)
+}
+
+/// The writer-only notes inside the call's place that the view gives: from Memory's order of them by time where it
+/// keeps one (row hole-list-index: the notes of that kind alone are read), else by a read of every note.
+fn held_notes(act: &Act) -> Vec<core_pack_api::rows::memory::Seen> {
+    let at = Newest { place: act.cx.place, facet: format!("\u{1}{}", kinds::PRIVATE_NOTE), edited: false };
+    let mut rows = Vec::new();
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let Some((page, next)) = act.memory().newest(act.view, &at, after.as_deref(), 256) else {
+            let held = Filter { kinds: vec![kinds::PRIVATE_NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
+            return act.memory().read_rows(act.view, &TABLE_ENTITY, &held, 0);
+        };
+        rows.extend(page.into_iter().filter(|seen| seen.row.kind == kinds::PRIVATE_NOTE));
+        match next {
+            Some(next) => after = Some(next),
+            None => return rows,
+        }
+    }
 }
 
 /// `notes.brief.view`: the text with each citation resolved NOW, through the reader's view (NOTE-I5, NOTE-I6): how

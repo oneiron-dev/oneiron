@@ -52,6 +52,8 @@ fn doc(row: &RowKey, place: Place, written: u64, level: u8, text: &str, edges: &
         text: Some(text.to_string()),
         edges: edges.iter().map(|(a, b, w)| (id(a), id(b), *w)).collect(),
         sources: Vec::new(),
+        edited: None,
+        facets: Vec::new(),
     }
 }
 fn reader(sights: Vec<Sight>) -> ScopeValue {

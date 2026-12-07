@@ -34,6 +34,7 @@
 //!   and the vector.
 
 mod graph;
+mod order;
 mod upkeep;
 mod vector;
 pub mod vector_graph;
@@ -44,6 +45,7 @@ mod words;
 mod tests;
 
 pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
+pub use order::{ORDER_FACET_FIELD, OrderEntries, facet_of_row_kind, facets_of, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_owed, order_prefix};
 pub use upkeep::{RowEntries, Upkeep};
 pub use vector_rows::{NodeEntry, node_key};
 pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_arrived_over, vector_fill, vector_key, vector_relink, vectors_owed_in};
@@ -97,7 +99,7 @@ pub const TABLE_VECTOR_NODE: Name = Name::new("memory.index.vector.node");
 
 /// Every index table. Each is also the name of the one kind of row it holds.
 pub const INDEX_TABLES: &[Name] =
-    &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR, TABLE_VECTOR_NODE];
+    &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR, TABLE_VECTOR_NODE, TABLE_ORDER, TABLE_ORDER_ROW];
 
 /// The purposes this module declares (the Gate's `open` checks them against every other).
 pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES, PURPOSE_SPACE];
@@ -143,12 +145,16 @@ pub struct IndexDoc {
     /// moment, level; `Unknown` admits no one). Empty for ground truth. Added in the second pass:
     /// a struct literal outside this crate adds `sources: Vec::new()`, or uses [`IndexDoc::new`].
     pub sources: Vec<SourceMark>,
+    /// Row hole-list-index: when its text was last edited (`None`: at `written`), for the order by newest version.
+    pub edited: Option<Moment>,
+    /// Row hole-list-index: the order's facets of an entity beside the facet of every row ([`facets_of`]).
+    pub facets: Vec<String>,
 }
 
 impl IndexDoc {
     /// A row with no text, no edges and no sources; set the fields that apply after.
     pub fn new(row: RowKey, place: Place, written: Moment, level: u8) -> IndexDoc {
-        IndexDoc { row, place, written, level, text: None, edges: Vec::new(), sources: Vec::new() }
+        IndexDoc { row, place, written, level, text: None, edges: Vec::new(), sources: Vec::new(), edited: None, facets: Vec::new() }
     }
 }
 
@@ -332,6 +338,10 @@ pub fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow>
         row.body::<TextEntry>().map(|e| e.of)
     } else if *t == TABLE_VECTOR {
         row.body::<VectorEntry>().map(|e| e.of)
+    } else if *t == TABLE_ORDER {
+        row.body::<IndexedRow>()
+    } else if *t == TABLE_ORDER_ROW {
+        row.body::<OrderEntries>().map(|e| e.of)
     } else {
         None
     }

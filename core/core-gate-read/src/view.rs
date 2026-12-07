@@ -298,6 +298,15 @@ fn last_at(batch: &Batch, key: &RowKey) -> Option<Want> {
 }
 
 impl NarrowedView {
+    /// Row hole-list-index: `f` over the store this view narrows, for Memory's order of rows by time alone: its
+    /// entries are read there and each row an entry names is read back through this view, so a body is given no
+    /// row and no entry this view does not give.
+    pub(crate) fn over_base<T>(&self, f: impl FnOnce(&dyn View) -> T) -> T {
+        f(&*self.base.borrow())
+    }
+}
+
+impl NarrowedView {
     /// The view over `read`'s snapshot, shown (rows of unknown kinds hidden), for `body`, narrowed
     /// to `caller` and to every reader of `audience`.
     pub fn new(read: &ReadState, body: BodyOf, caller: Reader, audience: Vec<Reader>) -> NarrowedView {
@@ -637,7 +646,9 @@ impl NarrowedView {
             return HeldFor::Caller;
         }
         let alone = (0..self.readers.len()).all(|at| self.is_pack(at));
-        let kind = if key.table.is_under(&MEMORY) { self.base.borrow().get(&core_memory::holders::row_named_by(key)).map(|about| about.kind) } else { Some(row.kind.clone()) };
+        // Row hole-list-index: an entry of Memory's order by time is judged by the row it names.
+        let named = if key.table == core_memory::index::TABLE_ORDER || key.table == core_memory::index::TABLE_ORDER_ROW { core_memory::index::entry_of(key, row).map(|of| of.row) } else { None };
+        let kind = if let Some(named) = named { self.base.borrow().get(&named).map(|about| about.kind) } else if key.table.is_under(&MEMORY) { self.base.borrow().get(&core_memory::holders::row_named_by(key)).map(|about| about.kind) } else { Some(row.kind.clone()) };
         match alone && kind.is_some_and(|kind| self.tables.kinds.owner_of(&kind) == Some(pack)) {
             true => HeldFor::OwnJob,
             false => HeldFor::Itself,
@@ -730,6 +741,13 @@ impl NarrowedView {
             // The entry's body is read once for every rule below. A row that does not read as an entry of one row (a
             // shared count, a node of the vector graph, a body that does not decode) is given to no one.
             let Some(of) = core_memory::index::entry_of(key, row) else { return false };
+            // Row hole-list-index: Memory's order by time files a held row too. Its entries of a held row are given
+            // where the row is given, as a side row is (so the holder's move that edits or takes the row out reads
+            // the entries it replaces), and to no one else.
+            if (*t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW) && core_memory::is_held(&*self.base.borrow(), &of.row) {
+                let stands = self.base.borrow().get(&of.row);
+                return stands.is_some_and(|about_row| self.memory_admits(reader, held, &of.row, &about_row));
+            }
             // For a reader over every world, the worlds the entry's marks name: its row's place and every seen source.
             let mut worlds = BTreeSet::new();
             if reader.over_every_world() {

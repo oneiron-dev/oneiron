@@ -59,6 +59,12 @@ fn is_index_table(table: &Name) -> bool {
     table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(table)
 }
 
+/// Row hole-list-index: Memory's order of entity rows by time, where its move files a held row too (no view gives
+/// an entry of a held row; Memory's own read of the order reads each row back through the reader's view).
+fn is_order_table(table: &Name) -> bool {
+    *table == core_memory::index::TABLE_ORDER || *table == core_memory::index::TABLE_ORDER_ROW
+}
+
 /// The tables of Memory's content that hold a kind the pack declared (of Memory's shape).
 fn own_memory_tables(owner: &Name, power: &Name, tables: &Tables) -> BTreeSet<Name> {
     tables
@@ -84,6 +90,10 @@ fn indexed_row_of(table: &Name, body: &[u8]) -> Option<RowKey> {
         postcard::from_bytes::<TextEntry>(body).ok().map(|e| e.of)
     } else if table == &ix::TABLE_VECTOR {
         postcard::from_bytes::<VectorEntry>(body).ok().map(|e| e.of)
+    } else if table == &ix::TABLE_ORDER {
+        postcard::from_bytes::<ix::IndexedRow>(body).ok()
+    } else if table == &ix::TABLE_ORDER_ROW {
+        postcard::from_bytes::<ix::OrderEntries>(body).ok().map(|e| e.of)
     } else {
         None
     };
@@ -643,7 +653,7 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, t
 /// whose body is exactly the act's actor alone (`Holders::of_writer`), beside the birth (expected absent) in the same
 /// batch of the row it names, whose kind declares `Holders`; a put that gives birth to a row of such a kind carries
 /// that list (a pack body's raw draft of its held kind is refused); no index entry of a held row enters (Memory
-/// writes none). A bare delete at `memory.holders` is refused by [`check_batch`] (Memory's tables are the core's).
+/// writes none) but its entries in Memory's order by time, which no view gives. A bare delete at `memory.holders` is refused by [`check_batch`] (Memory's tables are the core's).
 /// A step (a put or a delete) at a held row that STANDS, or at its side row or document row
 /// (`core_memory::row_named_by`), is taken only where the act's CALLER is shown that row by the one judge (a holder,
 /// or the Owner through `core_scope::reader::owner_access`): else it is refused with the word and the line a raw
@@ -695,7 +705,7 @@ fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, cal
             }
         } else if held_kind(&d.kind) && !held(&d.key) {
             return refuse(NOT_YOUR_TABLE, unborn(&d.kind));
-        } else if is_index_table(&d.key.table) && indexed_row_of(&d.key.table, &d.body).is_some_and(|row| held(&row)) {
+        } else if is_index_table(&d.key.table) && !is_order_table(&d.key.table) && indexed_row_of(&d.key.table, &d.body).is_some_and(|row| held(&row)) {
             return refuse(NOT_YOUR_TABLE, "a row its holders read has no entry in a shared index".into());
         }
     }

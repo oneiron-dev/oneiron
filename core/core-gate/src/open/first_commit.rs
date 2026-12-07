@@ -13,6 +13,7 @@
 //! | Project: the root project, its board the first person, no lead | `core_project::moves::first_commit` |
 //! | Schedule: the due rows of the core's own jobs | `core_schedule::arm_jobs_in_force` |
 //! | Memory: the row that says its erase marks are all found by key | `core_memory::erase_marks_by_key` |
+//! | Memory: the row that says its order of entity rows by time is built | `core_memory::index::order_owed` |
 //! | Gate: its local row; receipt number one | `super::local_batch`; the commit door |
 //!
 //! A machine that joins later writes the first line only (step 2, 4.5; Replica's copies: "a store
@@ -129,6 +130,9 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
     // Memory: the row that says the rows beside its erase marks are all there (a new vault holds no mark), so
     // that no put of this vault scans every mark (`core_memory::erase_marks_by_key`).
     batch = batch.and(core_memory::erase_marks_by_key(&view, place.world));
+    // Memory: the row that says its order of entity rows by time holds every row (a new vault holds none yet), so
+    // that a later open owes nothing (row hole-list-index).
+    batch = batch.and(core_memory::index::order_owed(&view, place.world));
 
     // Gate: its local row. Receipt number one is the door's (GA-1).
     batch = batch.and(local_batch(&view, &LocalRow { storage, made_with, account, machine: Some(machine), pairing: None }));

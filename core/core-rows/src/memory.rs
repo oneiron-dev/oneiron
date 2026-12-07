@@ -493,6 +493,14 @@ pub struct Seen {
     pub row: Row,
 }
 
+/// Where a read of the newest rows looks ([`MemoryCalls::newest`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Newest {
+    pub place: Place,
+    pub facet: String,
+    pub edited: bool,
+}
+
 /// What a read by kind, place and time selects. Every part is optional; an empty filter selects
 /// every row of the table.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -747,8 +755,26 @@ pub trait MemoryCalls {
         rows.truncate(if limit == 0 { usize::MAX } else { limit });
         rows
     }
+    /// Row hole-list-index: one page of the newest entity rows inside `at.place` (of the facet `at.facet`: "" for
+    /// every row, else the entity's field `kind`), by first version or (`at.edited`) newest version, from the entry
+    /// after `after` (a cursor a page gave), at most `limit`, each as the view gives it; with the cursor to go on
+    /// from (`None`: none left). It reads the entries and rows of the page alone. `None`: this Memory keeps no
+    /// such order, and the caller reads the table as `read_rows` does.
+    fn newest(&self, _view: &dyn View, _at: &Newest, _after: Option<&[u8]>, _limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
+        None
+    }
     /// The one plain search over the index rows the view gives, each hit read back through the view.
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found>;
+    /// Row hole-list-index: the hits of [`MemoryCalls::plain_search`], best first, each read back through the view
+    /// only when it is its turn: `each` is handed every hit whose row the view gives, in turn, until it answers
+    /// false. A caller that is decided after a few hits reads only those rows.
+    fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
+        for found in self.plain_search(view, query) {
+            if !each(found) {
+                break;
+            }
+        }
+    }
     /// Need G37: the text document `document` at the version `at` (`None`: as it stands now), with the version read
     /// and the place of each character. `None`, one answer for all of these: the entity is not there, withheld or not
     /// shown; an operation of the version is not shown to the act's reader (one hidden operation withholds the read

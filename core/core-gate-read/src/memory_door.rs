@@ -468,4 +468,10 @@ impl MemoryCalls for ActMemory<'_> {
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         narrowed::plain_search(view, query)
     }
+    fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
+        narrowed::search_each(view, query, each)
+    }
+    fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
+        Some(self.0.over_base(|base| narrowed::newest(base, at, after, limit, &|_| true, &|key| narrowed::read_row(view, key))))
+    }
 }

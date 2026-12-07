@@ -166,6 +166,8 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
             "grant.grant",                 // Grant: the default Grants (the first person's Owner Grant)
             "memory.entity",               // People: the first person; Project: the root project's entity
             "memory.erased_by_key",        // Memory: the row that says its erase marks are all found by key
+            "memory.index.order",          // Memory: the order by time of the two entities (row hole-list-index)
+            "memory.index.order.row",      // Memory: their entry lists, and the row that says the order is built
             "memory.index.row",            // Memory: the root project's entity, indexed by its own move
             "memory.index.words.document",
             "memory.index.words.posting",

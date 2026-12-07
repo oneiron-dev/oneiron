@@ -281,7 +281,9 @@ fn has_index_entries(g: &Gate, key: &RowKey) -> bool {
 /// Every row of Memory's indexes, by key, with its body (the shared counts among them).
 fn index_bodies(g: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
     let snapshot = g.store.snapshot();
-    snapshot.raw_rows().filter(|(k, _)| k.table.is_under(&index::INDEX_PREFIX)).map(|(k, r)| (k.clone(), r.body.clone())).collect()
+    // The row that says this machine's order by time is built is the machine's own, as Memory's erase marks' row is
+    // (row hole-list-index): the first commit writes it, a copy that joined writes it at an open after.
+    snapshot.raw_rows().filter(|(k, _)| k.table.is_under(&index::INDEX_PREFIX) && **k != index::order_built_key()).map(|(k, r)| (k.clone(), r.body.clone())).collect()
 }
 
 /// The rows that travel, as this machine holds them. Left out: the authority log (Vault stamps an
