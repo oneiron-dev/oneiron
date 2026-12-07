@@ -15,6 +15,15 @@
 //! comes back as its answer, output and receipt; a held one as its hold; a refused one as the tool's error in the
 //! Gate's own words. The surface keeps no list, session or rule of its own and adds no refusal, confirm or cap:
 //! every refusal is the Gate's (or the door's, for arguments that are not the verb's form).
+//!
+//! THE REPLY BUDGET (row hole-reply-budget): a harness shows a tool reply inline only up to a size (Antigravity with
+//! the sandbox on writes a longer one to a file the seat may not read), so the server holds a budget in bytes
+//! (`--reply-budget`, else `ONEIRON_REPLY_BUDGET`, else 12000; 0 turns it off). A tool reply whose text is over it
+//! comes back as its first part, FIRST in it one line that says how many bytes are left and names the cursor; the
+//! server's own tool `reply_more` (its one field: the cursor) gives the next part the same way until none is left.
+//! Nothing is dropped, summarized or reordered: the parts joined, each without its first line, are the reply's text
+//! byte for byte (a part ends on a character's edge). The cursors are this process's own and name the eight newest
+//! long replies; an older cursor is refused with the word to call the tool again. A reply within the budget is unchanged.
 
 use host_node::door::{self, OwnKey};
 use host_node::forms::{Forms, WalkForms};
@@ -22,7 +31,8 @@ use host_node::hook::{AS_VAR, PLACE_VAR};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -34,7 +44,19 @@ pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// The verb whose answer is the list of tools: every verb in force at the door, as the caller is told it.
 pub const LIST_VERBS: &str = "pack.list_verbs";
 
-/// `<program> [--as <folder>] mcp [--place <json>] [--door <path>]`, when the command line is that; `None` for any
+/// The variable that sets the reply budget in bytes (`--reply-budget` names it on the command line); 0 turns it off.
+pub const BUDGET_VAR: &str = "ONEIRON_REPLY_BUDGET";
+
+/// The reply budget when nothing sets it: bytes of a tool reply's text that a harness shows inline.
+pub const DEFAULT_BUDGET: usize = 12_000;
+
+/// How many long replies the server holds for `reply_more`: the newest ones.
+pub const HELD_REPLIES: usize = 8;
+
+/// The server's own tool that gives the next part of a long reply.
+pub const MORE_TOOL: &str = "reply_more";
+
+/// `<program> [--as <folder>] mcp [--place <json>] [--door <path>] [--reply-budget <bytes>]`, when the command line is that; `None` for any
 /// other command line, which is the host program's. The key folder is `--as`, else `ONEIRON_AS` (as the hooks read
 /// it); with neither, each call is proved by this machine's key, on the Owner's side of the door, as `call` is. The
 /// place is the one a tool call takes when it names none (also `ONEIRON_PLACE`); the door is `ONEIRON_DOOR` unless
@@ -51,16 +73,26 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     let folder = folder.map(str::to_string).or(from_env);
     let mut place = std::env::var(PLACE_VAR).ok().filter(|p| !p.trim().is_empty());
     let mut at = door::found_door();
+    let mut budget = std::env::var(BUDGET_VAR).ok().filter(|b| !b.trim().is_empty());
     for pair in rest.chunks(2) {
         match pair {
             ["--place", text] => place = Some((*text).to_string()),
             ["--door", path] => at = Some(PathBuf::from(path)),
+            ["--reply-budget", bytes] => budget = Some((*bytes).to_string()),
             _ => {
-                eprintln!("usage: [--as <key folder>] mcp [--place <json>] [--door <path>] (the door is {} unless --door names it)", door::DOOR_VAR);
+                eprintln!("usage: [--as <key folder>] mcp [--place <json>] [--door <path>] [--reply-budget <bytes>] (the door is {} unless --door names it; the budget is {BUDGET_VAR}, else {DEFAULT_BUDGET}; 0 turns it off)", door::DOOR_VAR);
                 return Some(ExitCode::from(2));
             }
         }
     }
+    let budget = match budget.map(|b| b.trim().parse::<usize>()) {
+        None => DEFAULT_BUDGET,
+        Some(Ok(bytes)) => bytes,
+        Some(Err(e)) => {
+            eprintln!("the reply budget is no count of bytes: {e}");
+            return Some(ExitCode::from(2));
+        }
+    };
     if let Some(text) = &place
         && let Err(e) = serde_json::from_str::<&RawValue>(text)
     {
@@ -78,7 +110,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
             return Some(ExitCode::from(1));
         }
     };
-    let server = Server { door: at, key, place, forms: Forms::walked(&walks()) };
+    let server = Server { door: at, key, place, forms: Forms::walked(&walks()), replies: Replies::new(budget) };
     let stdin = io::stdin();
     match server.serve(stdin.lock(), io::stdout().lock()) {
         Ok(()) => Some(ExitCode::SUCCESS),
@@ -90,12 +122,103 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
 }
 
 /// One server: the door it asks, the key its calls are proved by (none: this machine's), the place a call takes
-/// when it names none, and the forms a tool's schema is read off.
+/// when it names none, the forms a tool's schema is read off, and its reply budget with the long replies it holds.
 pub struct Server {
     pub door: PathBuf,
     pub key: Option<OwnKey>,
     pub place: Option<String>,
     pub forms: Forms,
+    pub replies: Replies,
+}
+
+/// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`.
+pub struct Replies {
+    pub budget: usize,
+    stamp: String,
+    held: RefCell<(u64, VecDeque<(String, String)>)>,
+}
+
+impl Replies {
+    pub fn new(budget: usize) -> Replies {
+        // this process's own mark in every cursor, so a cursor of another run of the server names nothing here
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(0);
+        let stamp = format!("{:06x}", (nanos ^ u64::from(std::process::id()).rotate_left(20)) & 0xff_ffff);
+        Replies { budget, stamp, held: RefCell::new((0, VecDeque::new())) }
+    }
+
+    /// A tool's result as the harness gets it: unchanged when its text is within the budget; else its first part,
+    /// the whole text held for `reply_more`.
+    pub fn budgeted(&self, result: Value) -> Value {
+        let long = match result.get("content").and_then(Value::as_array).map(Vec::as_slice) {
+            Some([only]) => only.get("text").and_then(Value::as_str).filter(|text| self.budget > 0 && text.len() > self.budget).map(str::to_string),
+            _ => None,
+        };
+        let Some(text) = long else { return result };
+        let mut held = self.held.borrow_mut();
+        held.0 += 1;
+        let id = format!("r{}-{}", held.0, self.stamp);
+        let first = part(&id, &text, 0, self.budget);
+        held.1.push_back((id, text));
+        while held.1.len() > HELD_REPLIES {
+            held.1.pop_front();
+        }
+        json!({"content": [{"type": "text", "text": first}], "isError": result.get("isError").cloned().unwrap_or(json!(false))})
+    }
+
+    /// What `reply_more` answers for a cursor: the next part, or a refusal that says why and what to do.
+    pub fn more(&self, cursor: &str) -> Value {
+        let refused = |why: String| refused_result(&why, json!({"word": "reply_more.refused", "message": why}));
+        let Some((id, at)) = cursor.rsplit_once('@').and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?))) else {
+            return refused(format!("reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a part names (as r1-{}@12000)", self.stamp));
+        };
+        let held = self.held.borrow();
+        match held.1.iter().find(|(own, _)| own == id) {
+            None => refused(format!(
+                "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
+            )),
+            Some((_, text)) if at > text.len() || !text.is_char_boundary(at) => refused(format!("reply_more.refused: the cursor {cursor} names no part of its reply")),
+            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.budget)}], "isError": false}),
+        }
+    }
+}
+
+/// The part of `text` from the byte `at` that fits `budget` with its first line, the line first: how many bytes are
+/// left after it and the cursor of the next part. A part ends on a character's edge and holds one character at least.
+pub fn part(id: &str, text: &str, at: usize, budget: usize) -> String {
+    let widest = more_line(text.len() - at, Some(format!("{id}@{}", text.len()).as_str())).len().max(more_line(0, None).len());
+    let mut end = at + budget.saturating_sub(widest + 1).min(text.len() - at);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == at && at < text.len() {
+        end = (at + 1..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
+    }
+    let left = text.len() - end;
+    let next = (left > 0).then(|| format!("{id}@{end}"));
+    format!("{}\n{}", more_line(left, next.as_deref()), &text[at..end])
+}
+
+/// The first line of a part.
+fn more_line(left: usize, cursor: Option<&str>) -> String {
+    match cursor {
+        Some(cursor) => format!("[reply_more: {left} bytes left, cursor {cursor}: the tool {MORE_TOOL} with {{\"cursor\":\"{cursor}\"}} gives the next part; the parts joined, each without this line, are the reply]"),
+        None => "[reply_more: 0 bytes left, cursor none: this part ends the reply]".to_string(),
+    }
+}
+
+/// The server's own tool, as `tools/list` names it.
+fn more_tool(budget: usize) -> Value {
+    json!({
+        "name": MORE_TOOL,
+        "description": format!("The server's own tool, no verb of the vault: a tool reply longer than {budget} bytes comes back as its first part, and the first line of each part says how many bytes are left and names the cursor of the next part; {MORE_TOOL} with that cursor gives the next part the same way, until 0 bytes are left. The parts joined, each without its first line, are the reply byte for byte. The server holds the {HELD_REPLIES} newest long replies while it runs; for an older cursor, call the tool again."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"cursor": {"type": "string", "description": "the cursor the first line of the part before names"}},
+            "required": ["cursor"],
+        },
+        "annotations": {"readOnlyHint": true},
+        "_meta": {"server": true},
+    })
 }
 
 /// One message from the client.
@@ -152,11 +275,16 @@ impl Server {
         let id = message.id?;
         let params = message.params.as_deref().map(RawValue::get).unwrap_or("{}");
         let answered = match message.method.as_deref() {
-            Some("initialize") => Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref())),
+            Some("initialize") => Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref(), self.replies.budget)),
             Some("ping") => Ok(json!({})),
-            Some("tools/list") => self.verbs().map(|verbs| json!({"tools": tools_of(&granted(&verbs), &self.forms).into_values().collect::<Vec<_>>()})),
+            Some("tools/list") => self.verbs().map(|verbs| {
+                let mut tools = tools_of(&granted(&verbs), &self.forms);
+                tools.insert(MORE_TOOL.to_string(), more_tool(self.replies.budget));
+                json!({"tools": tools.into_values().collect::<Vec<_>>()})
+            }),
             Some("tools/call") => match serde_json::from_str::<CallParams>(params) {
-                Ok(call) => self.call_tool(&call),
+                Ok(call) if call.name == MORE_TOOL => Ok(self.replies.more(&cursor_of(call.arguments.as_deref()))),
+                Ok(call) => self.call_tool(&call).map(|result| self.replies.budgeted(result)),
                 Err(e) => Err((-32602, format!("the params of tools/call do not read: {e}"))),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
@@ -219,14 +347,29 @@ impl Server {
     }
 }
 
+/// The cursor `reply_more` was given: `{"cursor": ...}`, or the same in `args` as a verb's tool takes it.
+fn cursor_of(arguments: Option<&RawValue>) -> String {
+    let given: Value = arguments.and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or(Value::Null);
+    let given = match given.get("args") {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
+        Some(args) if given.get("cursor").is_none() => args.clone(),
+        _ => given,
+    };
+    match given.get("cursor") {
+        Some(Value::String(cursor)) => cursor.trim().to_string(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
 /// What `initialize` answers.
-fn initialized(asked: Option<&str>) -> Value {
+fn initialized(asked: Option<&str>, budget: usize) -> Value {
     let version = PROTOCOL_VERSIONS.iter().copied().find(|v| Some(*v) == asked).unwrap_or(PROTOCOL_VERSIONS[0]);
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "oneiron", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>}. Every refusal is the Gate's, in its own words.",
+        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>}}. Every refusal is the Gate's, in its own words.{}", if budget > 0 { format!(" A reply longer than {budget} bytes comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
     })
 }
 
@@ -356,7 +499,7 @@ mod tests {
     use super::*;
 
     fn server() -> Server {
-        Server { door: PathBuf::from("/nonexistent/door"), key: None, place: None, forms: Forms::walked(&[]) }
+        Server { door: PathBuf::from("/nonexistent/door"), key: None, place: None, forms: Forms::walked(&[]), replies: Replies::new(DEFAULT_BUDGET) }
     }
 
     #[test]
@@ -401,6 +544,75 @@ mod tests {
         assert_eq!(fields, ["holder", "reach", "role"]);
         assert_eq!(args["required"], json!(["holder", "role", "reach"]));
         assert_eq!(whole["grant_give_role"]["inputSchema"]["required"], json!(["args"]));
+    }
+
+    /// The parts of a long reply joined, each without its first line, are the text byte for byte; each part is within
+    /// the budget and ends on a character's edge; the first line of each says the bytes left and names the cursor.
+    fn read_all(replies: &Replies, first: &Value) -> (String, Vec<String>) {
+        let (mut joined, mut parts, mut text) = (String::new(), Vec::new(), first["content"][0]["text"].as_str().unwrap().to_string());
+        loop {
+            assert!(text.len() <= replies.budget, "a part of {} bytes over the budget {}", text.len(), replies.budget);
+            let (line, body) = text.split_once('\n').unwrap();
+            joined.push_str(body);
+            parts.push(line.to_string());
+            let cursor = line.split(", cursor ").nth(1).unwrap().split(':').next().unwrap().to_string();
+            let left: usize = line.trim_start_matches("[reply_more: ").split(' ').next().unwrap().parse().unwrap();
+            if cursor == "none" {
+                assert_eq!(left, 0);
+                return (joined, parts);
+            }
+            let next = replies.more(&cursor);
+            assert_eq!(next["isError"], false, "{next}");
+            text = next["content"][0]["text"].as_str().unwrap().to_string();
+        }
+    }
+
+    fn reply(text: &str) -> Value {
+        json!({"content": [{"type": "text", "text": text}], "structuredContent": {"output": text}, "isError": false})
+    }
+
+    #[test]
+    fn a_long_reply_comes_in_parts_that_join_to_it_byte_for_byte() {
+        let text: String = (0..4000).map(|i| format!("{i}: ページの行 {}\n", "x".repeat(i % 7))).collect();
+        for budget in [300, 1000, 12_000] {
+            let replies = Replies::new(budget);
+            let first = replies.budgeted(reply(&text));
+            assert!(first.get("structuredContent").is_none(), "the whole reply is not carried beside its part");
+            let (joined, parts) = read_all(&replies, &first);
+            assert_eq!(joined, text, "budget {budget}");
+            assert!(parts[0].starts_with("[reply_more: ") && parts[0].contains(" bytes left, cursor r1-"), "{}", parts[0]);
+            assert!(parts.len() > 1 && parts.last().unwrap().contains("cursor none"), "{parts:?}");
+        }
+        let small = reply("short and sweet");
+        assert_eq!(Replies::new(12_000).budgeted(small.clone()), small, "a reply within the budget is unchanged");
+        assert_eq!(Replies::new(0).budgeted(reply(&text)), reply(&text), "budget 0 turns it off");
+        assert!(part("r1-x", "あい", 0, 1).ends_with("\nあ"), "a part holds one character at least: {}", part("r1-x", "あい", 0, 1));
+        assert!(part("r1-x", "あい", 3, 1).ends_with("cursor none: this part ends the reply]\nい"));
+    }
+
+    #[test]
+    fn the_eight_newest_long_replies_are_held_and_an_older_cursor_is_refused() {
+        let replies = Replies::new(200);
+        let long = "y".repeat(1000);
+        let firsts: Vec<Value> = (0..9).map(|_| replies.budgeted(reply(&long))).collect();
+        let cursor_of_part = |v: &Value| v["content"][0]["text"].as_str().unwrap().split(", cursor ").nth(1).unwrap().split(':').next().unwrap().to_string();
+        let gone = replies.more(&cursor_of_part(&firsts[0]));
+        assert_eq!(gone["isError"], true);
+        assert!(gone["content"][0]["text"].as_str().unwrap().contains("Call the tool again"), "{gone}");
+        assert_eq!(read_all(&replies, &firsts[1]).0, long, "the eighth newest is held");
+        let again = replies.more(&cursor_of_part(&firsts[1]));
+        assert_eq!(again, replies.more(&cursor_of_part(&firsts[1])), "a cursor read twice gives the same part");
+        assert_eq!(replies.more("nonsense")["isError"], true);
+        assert_eq!(replies.more(&format!("{}@{}", cursor_of_part(&firsts[1]).split('@').next().unwrap(), 5000))["isError"], true);
+    }
+
+    #[test]
+    fn reply_more_reads_its_cursor_as_given_or_in_args() {
+        let raw = |text: &str| serde_json::from_str::<Box<RawValue>>(text).unwrap();
+        assert_eq!(cursor_of(Some(&raw(r#"{"cursor":"r1-ab@12"}"#))), "r1-ab@12");
+        assert_eq!(cursor_of(Some(&raw(r#"{"args":{"cursor":"r1-ab@12"}}"#))), "r1-ab@12");
+        assert_eq!(cursor_of(Some(&raw(r#"{"args":"{\"cursor\":\"r1-ab@12\"}"}"#))), "r1-ab@12");
+        assert_eq!(cursor_of(None), "");
     }
 
     #[test]

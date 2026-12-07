@@ -89,7 +89,9 @@ def opened(s):
     tools = (a.get("result") or {}).get("tools")
     if not isinstance(tools, list) or not tools:
         raise Red(f"tools/list gave no list of tools: {json.dumps(a)[:300]}")
-    return tools
+    # the server's own tool reply_more (row hole-reply-budget: it reads a long reply on by its cursor) is no verb and
+    # takes no form: it is set aside here, and every other listed tool is checked as a verb's
+    return [t for t in tools if not (isinstance(t, dict) and t.get("name") == "reply_more" and (t.get("_meta") or {}).get("server") is True)]
 
 
 TYPED = ("type", "enum", "oneOf", "anyOf")

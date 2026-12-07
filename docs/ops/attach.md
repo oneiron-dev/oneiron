@@ -26,7 +26,15 @@ that form with their types and which are required; a refusal is the tool's error
 (`.mcp.json` in the workspace) and Antigravity take the same block:
 
     {"mcpServers": {"oneiron": {"command": "<path of oneiron>", "args": ["--as", "<key folder>", "mcp"],
-      "env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_PLACE": "<place JSON>"}}}}
+      "env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_PLACE": "<place JSON>", "ONEIRON_REPLY_BUDGET": "12000"}}}}
+
+THE REPLY BUDGET (tools/m2/reply_budget.sh): a harness shows a tool reply inline only up to a size (Antigravity with the
+sandbox on writes a longer one to a file the seat may not read). A tool reply whose text is over `ONEIRON_REPLY_BUDGET`
+bytes (default 12000; `--reply-budget` on the command line; 0 turns it off) comes back as its first part, and the first
+line of each part says how many bytes are left and names the cursor: `[reply_more: <n> bytes left, cursor <cursor>: ...]`,
+the last one `[reply_more: 0 bytes left, cursor none: ...]`. The server's own tool `reply_more` (`{"cursor": "<cursor>"}`)
+gives the next part. The parts joined, each without its first line, are the reply byte for byte. The server holds the
+eight newest long replies while it runs; an older cursor is refused, and the tool called again gives a new one.
 
 Antigravity (its CLI and its app) reads it from a plugin of the workspace: `<workspace>/.agents/plugins/<name>/mcp_config.json`,
 beside `<workspace>/.agents/plugins/<name>/plugin.json` (`{"name": "<name>", "description": "..."}`). The lead sees the

@@ -201,9 +201,12 @@ kit() {
 import json, shlex, sys
 name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter = sys.argv[1:]
 q = shlex.quote
-env = {"ONEIRON_DOOR": seat, "ONEIRON_PLACE": place}
+# ONEIRON_REPLY_BUDGET: the bytes of a tool reply the harness shows inline (the server's default; 0 turns it off): a
+# longer reply comes in parts, read on by the server's own tool reply_more (hosts/mcp, row hole-reply-budget)
+budget = "12000"
+env = {"ONEIRON_DOOR": seat, "ONEIRON_PLACE": place, "ONEIRON_REPLY_BUDGET": budget}
 four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room}"
-far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} {q(program)} --as {q(key)} mcp"
+far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} {q(program)} --as {q(key)} mcp"
 answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
 ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answers": None, "addressed": [{"Person": owner}], "once_for": None,
                             "continues": None, "regenerates": None, "started_session": None},
@@ -212,7 +215,7 @@ company = [
     f"attached: the company {name} to the vault {vault}: its lead is the person {lead} (an agent, the role member at the company's place), its key folder {key} on A ({host}) and {key_b} on B ({host_b}); the company's room is {room}, the Owner {owner} in it",
     f"the company's place: {place}",
     f"the company's door on A: {seat} (the seats' side of the vault's door: it carries a call proved by the key in the lead's key folder, and no other; the company is handed no other socket)",
-    "MCP config (Claude Code: .mcp.json; for Antigravity's files run the kit with --harness antigravity), for a harness on A:",
+    "MCP config (Claude Code: .mcp.json; for Antigravity's files run the kit with --harness antigravity), for a harness on A (ONEIRON_REPLY_BUDGET: a tool reply longer than that many bytes comes in parts, the tool reply_more reads on; 0 turns it off):",
     json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": env}}}),
     "MCP config for a harness on another machine (the server runs on A, through ssh):",
     json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far]}}}),

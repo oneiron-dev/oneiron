@@ -154,3 +154,13 @@ is the talk pack's form (packs/pack-talk/src/forms.rs): `ReadRoomArgs.limit` (a 
 of their letters (`after`, `head`, `more`, `next_after`, `read_on`, `turn_headers`, `turns`) because the door writes an
 object's fields sorted. The MCP tool's description names its form's fields and the required ones (hosts/mcp
 `fields_named`), and the field `limit` says how to read a long room: headers first, then one turn with `talk_read_turn`.
+
+`bash tools/m2/reply_budget.sh` (row hole-reply-budget): no reply of the seat's MCP server is longer than the seat can read
+inline. Alone, in its own vault on A only (the seats' side of the door; the pack notes), with a seat of the role member;
+the seat's MCP config is the one the kit of `attach.sh` prints (its `ONEIRON_REPLY_BUDGET`, 12000). It prints
+`reply_budget: green (...)` or `reply_budget: red (...)`. Over MCP (`reply_budget_client.py`) the seat writes a note of
+200,000 bytes and one of 500; read with the budget, the long note's reply comes in parts, each within the budget, the
+first line of each naming the bytes left and the cursor, read on by `reply_more`, and joined they are the reply that
+budget 0 gives byte for byte (each call's own receipt set aside); the short note's reply is the same with and without
+the budget; after eight more long replies the first one's cursor is refused with the word to call the tool again. The
+piece is hosts/mcp (`Replies`): the budget, the parts, the eight held replies and the tool `reply_more`.

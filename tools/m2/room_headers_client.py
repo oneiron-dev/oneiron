@@ -28,6 +28,36 @@ from mcp_client import Red, Session  # noqa: E402
 
 mcp_client.NEEDED = ["talk_turn_post", "talk_read_room", "talk_read_turn"]
 
+# The seat's server gives a reply over its budget in parts (row hole-reply-budget; 12000 bytes unless its config sets
+# another): the first line of each names the bytes left and the cursor, and the tool reply_more reads on. A harness reads
+# on, and so does this client: a reply that came in parts is joined, each part without its first line, into the reply's
+# own text, byte for byte, and every check below reads that text as before.
+PAGED = re.compile(r"^\[reply_more: \d+ bytes left, cursor ([^\s:\]]+)")
+_one_call = Session.call
+
+
+def _read_on(self, tool, args, place):
+    r = _one_call(self, tool, args, place)
+    text = ((r.get("content") or [{}])[0] or {}).get("text") or ""
+    if not PAGED.match(text):
+        return r
+    parts = []
+    while True:
+        m = PAGED.match(text)
+        if not m:
+            raise Red(f"a part of {tool}'s reply has no first line naming the bytes left and the cursor: {text[:200]}")
+        parts.append(text.partition("\n")[2])
+        if m.group(1) == "none":
+            break
+        a = self.send("tools/call", {"name": "reply_more", "arguments": {"cursor": m.group(1)}})
+        if "error" in a or a["result"].get("isError"):
+            raise Red(f"reply_more did not read on {tool}'s reply: {json.dumps(a)[:300]}")
+        text = a["result"]["content"][0]["text"]
+    return {**r, "content": [{"type": "text", "text": "".join(parts)}]}
+
+
+Session.call = _read_on
+
 BIG = 40_000
 HEAD = 300
 SMALL = 4_000
