@@ -57,6 +57,15 @@
 //! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`.
 //! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
 //! exit 0; only a command line that does not read exits 1 (never 2, which a harness reads as "block").
+//!
+//! A PART REFUSED (row hole-hook-part-refused; ja-ocr's hole of 7 Dec 15:45: talk.read.room was refused
+//! `gate.not_available_here` and its whole start and end failed): when one read of a hook is refused (the room's
+//! turns, the notes of a kind, the notes the words find, the open asks, the plan's text), or its pack is not available
+//! here, the hook does everything else it does, prints every part it could read, exits 0, and says FIRST, in ONE plain
+//! line on the standard output that begins [`PARTIAL`], which part it could not read and the refusal's code, so that
+//! the resident knows the picture is partial. A vault that cannot be reached, a key that is refused or a refusal of
+//! every read of a start fails as before. No read is told again: an end that could not read the room keeps the turn
+//! as one of its own with one post, or says it is not kept.
 
 use crate::door::{self, OwnKey};
 use core_memory::index::channel_terms;
@@ -264,6 +273,42 @@ fn opened_of(opened: &str) -> (Option<String>, Option<String>) {
         None => (opened, None),
     };
     (head.lines().find_map(|l| l.strip_prefix(SESSION)).map(|s| s.trim().to_string()), asked)
+}
+
+/// The first words of the ONE line a hook prints first when a part of what it reads was refused.
+pub const PARTIAL: &str = "partial: ";
+
+/// The code of a refusal in the door's words (`refused (<code>): <why>`); none for an error that is no refusal.
+fn refusal_code(e: &str) -> Option<&str> {
+    let (_, rest) = e.split_once("refused (")?;
+    rest.split_once(')').map(|(code, _)| code).filter(|c| !c.is_empty() && !c.contains(char::is_whitespace))
+}
+
+/// A part a hook could not read: what it is, and the call's error (a refusal names its code).
+struct Unread {
+    part: String,
+    error: String,
+}
+
+impl Unread {
+    fn of(part: impl Into<String>, error: &str) -> Unread {
+        Unread { part: part.into(), error: error.to_string() }
+    }
+}
+
+/// The ONE line a hook prints first when parts were not read: each part, the call that was refused and its code.
+fn partial_line(unread: &[Unread]) -> String {
+    let parts: Vec<String> = unread
+        .iter()
+        .map(|u| {
+            let verb = u.error.split_once(": ").map_or(u.error.as_str(), |(verb, _)| verb);
+            match refusal_code(&u.error) {
+                Some(code) => format!("{} ({verb} refused: {code})", u.part),
+                None => format!("{} ({})", u.part, one_line(&u.error, 160)),
+            }
+        })
+        .collect();
+    format!("{PARTIAL}not read: {}; every other part the vault gave is below", parts.join(", "))
 }
 
 /// One line on the standard error, and exit 0: a hook never blocks its harness.
@@ -569,7 +614,7 @@ impl Hook {
     /// next slices are read, at the version the first was read at, only while what was read shows no more than
     /// [`PLAN_SHOWN`] characters and text is left (a text of long whitespace). What is shown is what the whole text
     /// shows. An answer with no `next_offset` (a door that gives the whole text) is the whole text.
-    fn plan_shown(&self, id: &Value, read: &Value) -> String {
+    fn plan_shown(&self, id: &Value, read: &Value, unread: &mut Vec<Unread>) -> String {
         let mut text = read["text"].as_str().unwrap_or_default().to_owned();
         let mut next = read["next_offset"].as_u64();
         while let Some(offset) = next.filter(|_| flat_chars(&text) <= PLAN_SHOWN) {
@@ -579,7 +624,7 @@ impl Hook {
                     next = more["output"]["next_offset"].as_u64().filter(|n| *n > offset);
                 }
                 Err(e) => {
-                    eprintln!("oneiron hook: the plan's text is read only in part: {e}");
+                    unread.push(Unread::of("the rest of the plan's text", &e));
                     return format!("{}...", one_line(&text, PLAN_SHOWN));
                 }
             }
@@ -629,6 +674,14 @@ impl Hook {
         };
         let mut answered: BTreeMap<&str, Result<Value, String>> =
             calls.iter().zip(&told).zip(answers).map(|(((label, verb, args), told), answer)| (*label, self.answered(verb, args, told, answer))).collect();
+        // Every read refused (a key the door does not take, a vault that answers nothing): the start fails as ever, one
+        // line on the standard error. One read refused, or some: the parts the vault gave, and the ONE line first.
+        if let Some(Err(first)) = calls.iter().map(|(label, ..)| &answered[label]).find(|a| a.is_err())
+            && answered.values().all(Result::is_err)
+        {
+            return said(first);
+        }
+        let mut unread: Vec<Unread> = Vec::new();
         let (read_told, post_told) = (&told[calls.len()], &told[calls.len() + 1]);
         let mut person = Value::Null;
         // The room's newest page, read in the same request: its head (for the post) and the person's turns in it.
@@ -641,7 +694,7 @@ impl Hook {
             match answered.remove(kind) {
                 None => Vec::new(),
                 Some(Err(e)) => {
-                    eprintln!("oneiron hook: the notes of kind {kind} are not read: {e}");
+                    unread.push(Unread::of(format!("your notes of kind {kind}"), &e));
                     Vec::new()
                 }
                 Some(Ok(listed)) => {
@@ -678,7 +731,7 @@ impl Hook {
         let mut found_any = false;
         match answered.remove("notes.find") {
             None => {}
-            Some(Err(e)) => return said(&e),
+            Some(Err(e)) => unread.push(Unread::of("the notes the words find", &e)),
             Some(Ok(found)) => {
                 if person.is_null() {
                     person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
@@ -699,7 +752,7 @@ impl Hook {
         let mut unkept_lines = Vec::new();
         if let (Some(room), Some(page)) = (room, room_page) {
             match page {
-                Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
+                Err(e) => unread.push(Unread::of("the room's turns", &e)),
                 Ok(page) => {
                     let me = if person.is_null() { room_actor.clone() } else { person.clone() };
                     head = Some(page["head"].clone());
@@ -754,7 +807,7 @@ impl Hook {
                     ));
                 }
             }
-            Err(e) => eprintln!("oneiron hook: the open asks are not read: {e}"),
+            Err(e) => unread.push(Unread::of("your open asks", &e)),
         }
         let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some());
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
@@ -785,10 +838,10 @@ impl Hook {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     let id = plan_id.clone().unwrap_or(Value::Null);
-                    format!(", at its version {}): {}", text_of(&read["pin"]), self.plan_shown(&id, &read))
+                    format!(", at its version {}): {}", text_of(&read["pin"]), self.plan_shown(&id, &read, &mut unread))
                 }
                 Some(Err(e)) => {
-                    eprintln!("oneiron hook: the plan's text is not read: {e}");
+                    unread.push(Unread::of("the plan's text", &e));
                     ")".into()
                 }
                 None => ")".into(),
@@ -797,6 +850,10 @@ impl Hook {
             lines.insert(0, format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line)));
         }
         lines.splice(0..0, unkept_lines);
+        // The ONE line that says the picture is partial comes first, before every part the vault gave.
+        if !unread.is_empty() {
+            println!("{}", partial_line(&unread));
+        }
         if !lines.is_empty() {
             let who = if person.is_null() { String::new() } else { format!(" for {}", text_of(&person)) };
             println!("the vault recalls{who} ({} lines):", lines.len());
@@ -871,8 +928,17 @@ impl Hook {
         };
         // The room is read from its newest turn back to that open turn, not from its first: the start opened it as
         // the room's newest, so the end reads the pages posted since, not the room's history.
+        // The room's read REFUSED (talk not available here, a Grant without it): the end says so first, in ONE line,
+        // and keeps the turn as one of its own with one post (no read is told again). The room not reached, or the
+        // caller refused at the door (a `host.` word: the key not taken), fails as ever.
+        let mut room_refused = false;
         let (turns, head, person) = match self.room_turns(room, own_open) {
             Ok(read) => read,
+            Err(e) if refusal_code(&e).is_some_and(|code| !code.starts_with("host.")) => {
+                println!("{}", partial_line(&[Unread::of("the room's turns, so no open turn of this session is gone on with", &e)]));
+                room_refused = true;
+                (Vec::new(), Value::Null, Value::Null)
+            }
             Err(e) => return said(&e),
         };
         let open_of = |t: &Value| -> Option<String> {
@@ -903,6 +969,9 @@ impl Hook {
         // A turn of its own goes after the head; when another's turn landed since it was read, after the head then.
         let mut told = String::new();
         let posted = posted.or_else(|_| {
+            if room_refused {
+                return self.post(room, &head, &Value::Null, &text, end);
+            }
             let (posted, tries) = self.post_after_head(room, self.call_raw(POST, &post_args(room, &head, &Value::Null, &text, end)), |head| post_args(room, head, &Value::Null, &text, end));
             told = format!(" (told {tries} times)");
             posted
@@ -1092,6 +1161,20 @@ mod tests {
             assert_eq!(one_line(&text.chars().take(cut).collect::<String>(), PLAN_SHOWN), whole);
         }
         assert!(plan_slice(&json!("n1"), &Value::Null, 0).contains(&format!("\"count\":{}", PLAN_SHOWN + 1)));
+    }
+
+    /// Row hole-hook-part-refused: the ONE line names each part not read, the call refused and the refusal's code.
+    #[test]
+    fn a_part_refused_is_named_in_one_line_with_its_code() {
+        let e = "talk.read.room: refused (gate.not_available_here): the pack talk is in force in this vault under another declaration";
+        assert_eq!(refusal_code(e), Some("gate.not_available_here"));
+        assert_eq!(refusal_code("talk.read.room: Connection refused (os error 111)"), None);
+        let line = partial_line(&[Unread::of("the room's turns", e), Unread::of("your open asks", "checkin.open_asks: the door gave no answer")]);
+        assert_eq!(
+            line,
+            "partial: not read: the room's turns (talk.read.room refused: gate.not_available_here), your open asks (checkin.open_asks: the door gave no answer); every other part the vault gave is below"
+        );
+        assert!(line.starts_with(PARTIAL) && !line.contains('\n'));
     }
 
     #[test]
