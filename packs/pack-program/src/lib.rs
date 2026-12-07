@@ -61,7 +61,7 @@ pub const PACK: Name = Name::new("program");
 /// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
 /// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
 /// a Grant of model-routing's four calls.
-pub const VERSION: Version = Version::new(0, 1, 8);
+pub const VERSION: Version = Version::new(0, 1, 9);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");

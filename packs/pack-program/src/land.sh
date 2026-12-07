@@ -119,7 +119,15 @@ base=$(over "$(fetched)")
 ident=""; git config user.email > /dev/null 2>&1 || ident="-c user.name=oneiron-landing -c user.email=landing@oneiron.invalid"
 keys='BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.'
 paths='(^|[^A-Za-z0-9_.-])(/home/[a-z]|/Users/[A-Za-z])'
-own=""; [ -n "${LAND_PRIVATE:-}" ] && [ -r "$LAND_PRIVATE" ] && own=$(grep -v -e '^#' -e '^$' "$LAND_PRIVATE" | paste -sd'|' -)
+# THE NAMES LIST (row m3-inside-scan-stops-host-names): each line of LAND_PRIVATE is matched as a WHOLE WORD (not inside
+# a longer word), in any case, in the added lines and the commit messages; a removed line is not scanned. The record
+# says whether a list was scanned: "names list of <n> line(s)", or that none was (none given, or the one given not read).
+own=""; names="no names list given: no names scanned"
+if [ -n "${LAND_PRIVATE:-}" ]; then
+  if [ -r "$LAND_PRIVATE" ] && n=$(grep -c -v -e '^#' -e '^$' "$LAND_PRIVATE") && [ "$n" -gt 0 ]; then
+    own="(^|[^A-Za-z0-9_])($(grep -v -e '^#' -e '^$' "$LAND_PRIVATE" | paste -sd'|' -))([^A-Za-z0-9_]|\$)"; names="names list of $n line(s)"
+  else names="the names list given was not read or holds no name: no names scanned"; fi
+fi
 
 # merge_and_scan: the squash of the branch onto $base, then THE SCAN before any push (land_row.sh's text scan: key
 # shapes, private paths, and this machine's own names; then gitleaks when the machine has it). Sets tip and line.
@@ -141,10 +149,12 @@ merge_and_scan() {
   tip=$(g rev-parse HEAD)
   added=$(mktemp)
   { git diff "$base..$tip" --unified=0 --no-color | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}' | grep -v '^Cargo.lock: '
-    git log --format='commit message %h: %B' "$base..$tip"; } > "$added"
+    git log --format='commit message %h: %B' "$base..$tip"
+    # the hand-in's own commit messages too (row m3-inside-scan-stops-host-names), as the outside landing scans them
+    git log --format='commit message %h: %B' "$base..$at"; } > "$added"
   hits=""; nhits=0
   kind "$keys" "a key shape"; kind "$paths" "a private path"; kind "$own" "a name or path of this machine's own list"
-  line="text scan"
+  line="text scan ($names)"
   if command -v gitleaks > /dev/null 2>&1; then
     rep=$(mktemp)
     gitleaks git --log-opts="$base..$tip" --redact --no-banner --exit-code 3 --report-format json --report-path "$rep" "$wt" > /dev/null 2>&1; lrc=$?
@@ -153,14 +163,18 @@ merge_and_scan() {
       3) for f in $(grep -o '"File": *"[^"]*"' "$rep" | sed 's/.*"File": *"//; s/"$//' | sort -u); do hits="${hits:+$hits, }$f (gitleaks)"; nhits=$((nhits + 1)); done ;;
       *) rm -f "$rep" "$added"; say "failed gitleaks did not finish (exit $lrc); nothing was pushed" ;;
     esac
-    rm -f "$rep"; line="text scan and gitleaks"
-  else line="text scan (no gitleaks on this machine)"; fi
+    rm -f "$rep"; line="text scan ($names) and gitleaks"
+  else line="text scan ($names; no gitleaks on this machine)"; fi
   rm -f "$added"
   [ "$nhits" -eq 0 ] || say "stopped $nhits | $hits"
 }
 kind() {  # <pattern> <what>: each file of the added lines the pattern hits, named with what was found (never the text)
   [ -n "$1" ] || return 0
-  for f in $(grep -i -E "$1" "$added" | sed 's/: .*//' | sort -u); do hits="${hits:+$hits, }$f ($2)"; nhits=$((nhits + 1)); done
+  # one hit a line, whole: a commit message's "commit message <h>" (or a file name with a blank) is one name
+  local found IFS='
+'
+  found=$(grep -i -E "$1" "$added" | sed 's/: .*//' | sort -u)
+  for f in $found; do hits="${hits:+$hits, }$f ($2)"; nhits=$((nhits + 1)); done
 }
 
 # owner_scan: THE OWNER'S SCAN on the merged tree at $tip (the comment at the top). Sets oscan, the record's words.
