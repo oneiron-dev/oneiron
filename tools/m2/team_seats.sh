@@ -21,7 +21,8 @@
 # TEAM-AT-ONCE calls this script with M2_TEAM_MORE=<file>: the file is sourced after the seats end and its function
 # team_more runs with T, FA, TABLE and the seats' records in place; its red is this script's red.
 # One line: "team_seats: green (...)" or "team_seats: red: <the first answer not expected>"; lines "passed: ..." come
-# before it. Its hosts are stopped; --keep leaves the folders. Exit 0 green, 1 red, 2 usage.
+# before it, and "seat <session>: green|red <what>" as each session ends. Its hosts are stopped; --keep leaves the
+# folders. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -34,7 +35,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
-    *) sed -n '2,25p' "$0"; exit 2 ;;
+    *) sed -n '2,/^[^#]/{/^#/p}' "$0"; exit 2 ;;
   esac
 done
 exec < /dev/null
@@ -255,7 +256,8 @@ seats_at_once() {
   local s pids=() reds
   mkdir -p "$T/bar"
   for s in $SESSIONS; do
-    ( if session "$s"; then echo "green $WHY"; else echo "red $WHY"; fi > "$T/res.$s" ) &
+    # each session's line is printed the moment it ends (one write of its own), so a cut run shows how far it got
+    ( if session "$s"; then echo "green $WHY"; else echo "red $WHY"; fi > "$T/res.$s"; echo "seat $s: $(cat "$T/res.$s")" ) &
     pids+=($!)
   done
   wait "${pids[@]}"
