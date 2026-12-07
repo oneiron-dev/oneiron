@@ -13,6 +13,9 @@
 # tree, with that run's environment pairs, and passes as a run passes: exit 0 with the expected lines printed last.
 # A merged tree that fails it is handed back, its exit and last line named; nothing is pushed. Two heads that each
 # passed alone can fail together: the second landing tests the target as the first left it.
+# THE FENCE (row program-run-fenced): when the receipt taken ran behind a fence (LAND_FENCE, its name), the done command
+# runs on the merged tree behind it too, through the host's sandbox runner (ONEIRON_PROGRAM sandbox-run --sh), and the
+# record says "passed on the merged tree behind <fence>". The Owner's own receipt names none: his command runs as his.
 # THE OWNER'S SCAN (row inside-landing-scans-before-publish): before each push, after the scan above, the command the
 # Owner set as the Setting program.land.scan (LAND_SCAN_CMD; empty: none set) runs with `sh -c` in the merged tree,
 # its arguments the merged tree ($1) and the range of the new commits ($2, <base>..<tip>; also LAND_SCAN_TREE and
@@ -46,7 +49,8 @@
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
-# output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each). LAND_SCAN_CMD, the Owner's scan;
+# output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each); LAND_FENCE, the fence its
+# receipt ran behind (empty: none), with ONEIRON_PROGRAM, the host's program. LAND_SCAN_CMD, the Owner's scan;
 # LAND_GUARD_CMD, his guard; LAND_AFTER_CMD and LAND_GRADE_CMD, his after and grade.
 # Out: the last line, one of
 #   LAND landed <commit> | <the scan's line> | after: <line> | grade: <line> | <land.after_failed: ...; land.grade_red: ...>
@@ -188,9 +192,21 @@ owner_scan() {
 merged_check() {
   cout=$(mktemp); cerr=$(mktemp)
   eval "set -- ${LAND_CHECK_ENV:-}"
-  ( cd "$wt" && exec env "$@" sh -c "${LAND_CHECK:-}" ) < /dev/null > "$cout" 2> "$cerr"; crc=$?
   want=$(printf '%s\n' "${LAND_EXPECT:-}" | sed 's/[[:space:]]*$//' | grep -v '^$')
   n=$(printf '%s' "$want" | grep -c '')
+  if [ -n "${LAND_FENCE:-}" ]; then
+    # THE FENCE (row program-run-fenced): the receipt ran behind $LAND_FENCE, so the merged tree's run does too, through
+    # the host's sandbox runner (the merge's worktree its run's folder, the pairs its whole environment); a fence not
+    # proved here runs nothing and hands the landing back by its name
+    [ -n "${ONEIRON_PROGRAM:-}" ] && [ -x "$ONEIRON_PROGRAM" ] \
+      || say "handed-back the done command's receipt ran behind $LAND_FENCE and this host named no program of its sandbox runner (ONEIRON_PROGRAM); nothing was pushed |"
+    keep=$(( n > 20 ? n : 20 ))
+    "$ONEIRON_PROGRAM" sandbox-run --sh --plain --keep "$keep" "$wt" "${LAND_CHECK:-}" "$@" < /dev/null > "$cout" 2> "$cerr" 8>&- 9>&-; crc=$?
+    fenced=" behind $LAND_FENCE"
+  else
+    ( cd "$wt" && exec env "$@" sh -c "${LAND_CHECK:-}" ) < /dev/null > "$cout" 2> "$cerr"; crc=$?
+    fenced=""
+  fi
   got=$(sed 's/[[:space:]]*$//' "$cout" | grep -v '^$' | tail -n "$n")
   last=$(sed 's/[[:space:]]*$//' "$cout" | grep -v '^$' | tail -n 1)
   [ -n "$last" ] || last=$(sed 's/[[:space:]]*$//' "$cerr" | grep -v '^$' | tail -n 1)
@@ -269,7 +285,7 @@ if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /d
   else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
 [ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
-scan="ran before the push: the done command, passed on the merged tree; $oscan; $built; $guarded; $line, 0 hits$moved"
+scan="ran before the push: the done command, passed on the merged tree${fenced:-}; $oscan; $built; $guarded; $line, 0 hits$moved"
 # THE STEPS AFTER THE PUBLISH: the turn is let go (the next landing merges onto what is published), then the after and
 # the grade, each with the published commit; neither changes what was published
 [ -n "$mine" ] && rm -f "$mine"; mine=""; exec 9>&-

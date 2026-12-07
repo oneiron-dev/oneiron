@@ -170,17 +170,18 @@ worktree m3-inside-red "built in a hurry" || red "$WHY"; HR=$HEAD_NOW
 [ "$(git -C "$repo" rev-parse main)" = "$MAIN" ] || red "main moved while b1 built"
 echo "worktree: green (b1, given git.worktree, took a worktree of row/m3-inside and of row/m3-inside-red through the git bridge, each Made at main's ${MAIN:0:10}; its confined session committed line.txt: row/m3-inside at ${HG:0:10}, row/m3-inside-red at ${HR:0:10}; main unmoved)"
 
-# TEST: the row's done command, run by b1 through the door, runs the test in the sandbox runner behind the fence
-done_cmd=$(printf '%q sandbox-run "$PWD" test.sh | python3 -I -c %q && echo ready' "$PA" 'import json, sys; r = json.loads(sys.stdin.read()); print("receipt: fence %s, exit %s, last line: %s" % (r.get("fence"), r.get("exit"), r.get("last"))); sys.exit(0 if r.get("fence") == "host.fence.linux_landlock_run" and r.get("exit") == 0 else 1)')
+# TEST: the row's done command, plain 'sh test.sh', run by b1 through the door: program.run runs it in the sandbox
+# runner behind the fence, and the fence is read from program.read's receipt (row program-run-fenced)
+done_cmd='sh test.sh'; done_expect='test: ok, 1 passed'
 # run <task> <row>: program.run of the done command in b1's worktree of the row, read until it ended; RUN_READ is its read
 run() {
   local i
-  b run program.run "$TABLE" "$(js work "$(q "$1")" worktree "$(q "$T/wt-$2")" command "$(q "$done_cmd")" expect '"ready"' env '[]')" && isdone run \
+  b run program.run "$TABLE" "$(js work "$(q "$1")" worktree "$(q "$T/wt-$2")" command "$(q "$done_cmd")" expect "$(q "$done_expect")" env '[]')" && isdone run \
     || { WHY="b1's program.run of row/$2: $(first "$T/run.err" "$T/run")"; return 1; }
   for i in $(seq 1 300); do b "read.$2" program.read "$TABLE" "$(q "$1")" && [ "$(jget "$T/read.$2" state)" = Ended ] && return 0; sleep .5; done
   WHY="b1's run of row/$2 did not end in 150 s: $(first "$T/read.$2")"; return 1
 }
-receipt_line() { field "$T/read.$1" '[l for l in d.get("last_lines") or d.get("out") or [] if l.startswith("receipt: ")][-1:]' | python3 -I -c 'import json, sys; v = json.load(sys.stdin); print(v[0] if v else "")'; }
+receipt_line() { field "$T/read.$1" '"receipt: fence %s, exit %s, last line: %s" % (d.get("fence"), d.get("exit"), d.get("last"))'; }
 run "$TG" m3-inside || red "$WHY"
 RG=$(receipt_line m3-inside)
 [ "$(jget "$T/read.m3-inside" passed)" = true ] && [ "$(jget "$T/read.m3-inside" commit)" = "$HG" ] \
@@ -190,7 +191,7 @@ run "$TR" m3-inside-red || red "$WHY"
 RR=$(receipt_line m3-inside-red)
 [ "$(jget "$T/read.m3-inside-red" passed)" = false ] && [[ "$RR" == "receipt: fence host.fence.linux_landlock_run, exit 1, last line: test: failed, line.txt says: built in a hurry" ]] \
   || red "m3-inside-red's run did not fail its test in the fence: ${RR:-no receipt line}: $(first "$T/read.m3-inside-red")"
-echo "test: green (b1's program.run of each row's done command ran its test in the sandbox runner, kept under the row's work id: m3-inside passed at ${HG:0:10} ($RG); m3-inside-red did not ($RR))"
+echo "test: green (b1's program.run of each row's done command '$done_cmd' ran its test in the sandbox runner, the fence read from program.read's receipt, kept under the row's work id: m3-inside passed at ${HG:0:10} ($RG); m3-inside-red did not ($RR))"
 
 # LAND: the Owner's after and grade set; both rows handed in on the builder's route and landed by b1
 owner_sets() {
@@ -231,6 +232,23 @@ sleep "${M1_TURN_SECS:-2}"
 git --git-dir="$remote" log --format=%H main | grep -qx "$HR" && red "the remote's main holds the failing row's commit"
 git --git-dir="$remote" show "main:line.txt" | grep -qx "built in a hurry" && red "the remote's main holds the failing row's change"
 echo "land: green (m3-inside landed on its receipt at ${C1:0:10}: $(sed 's/;.*//' <<< "$S1"), $(jget "$T/landing" after), $(jget "$T/landing" grade); m3-inside-red: $refusal, main unmoved at ${C1:0:10})"
+
+# UNFENCED: a passed receipt that names no fence (the Owner's own run, as the host's user, of the same done command at
+# row/m3-inside's head under a plain work id) is refused by program.land by name, and main stays where it was
+WU=m3-unfenced-$(basename "$T")
+o urun program.run "$TABLE" "$(js work "$(q "$WU")" worktree "$(q "$T/wt-m3-inside")" command "$(q "$done_cmd")" expect "$(q "$done_expect")" env '[]')" && isdone urun \
+  || red "the Owner's program.run of row/m3-inside under $WU: $(first "$T/urun.err" "$T/urun")"
+for _ in $(seq 1 300); do o uread program.read "$TABLE" "$(q "$WU")" && [ "$(jget "$T/uread" state)" = Ended ] && break; sleep .5; done
+[ "$(jget "$T/uread" passed)" = true ] && [ "$(jget "$T/uread" commit)" = "$HG" ] && [ "$(field "$T/uread" 'd.get("fence")')" = null ] \
+  || red "the Owner's own run under $WU did not pass at ${HG:0:10} with no fence on its receipt: $(first "$T/uread")"
+b uhand program.hand_in "$TABLE" "$(js work "$(q "$WU")" repo "$(q "$repo")" branch '"row/m3-inside"' head "$(q "$HG")" route '"m3.builder"')" && [ "$(jget "$T/uhand" reads)" = handed-in ] \
+  || red "b1's hand-in of $WU: $(first "$T/uhand.err" "$T/uhand")"
+b uland program.land "$TABLE" "$(js work "$(q "$WU")" target '"main"' remote "$(q "$remote")" private '""')"
+! isdone uland && grep -qF program.run_not_fenced "$T/uland" "$T/uland.err" \
+  || red "b1's program.land of a passed receipt with no fence was not refused program.run_not_fenced: $(first "$T/uland.err" "$T/uland")"
+sleep "${M1_TURN_SECS:-2}"
+[ "$(git --git-dir="$remote" rev-parse main)" = "$C1" ] || red "main moved after the landing of a receipt with no fence was asked"
+echo "unfenced: green (the Owner's own run of '$done_cmd' at ${HG:0:10} under $WU passed with no fence on program.read's receipt; b1's program.land of it was refused by name, program.run_not_fenced; main unmoved at ${C1:0:10})"
 
 # READING: the second reading of the landed row, dispatched by the Owner on the second route, back on the row
 ask "setting.set of program.reading.route" "$T/s6" oa call setting.set '{"key":"program.reading.route","place":"Vault","value":{"Text":"m3.reader"}}' || red "$WHY"

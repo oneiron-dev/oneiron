@@ -10,6 +10,11 @@
 //! run PASSED only when it ended with exit 0 AND printed the expected lines last.
 //! [`verbs::LAND`] takes only a passed run of exactly the handed-in head, from a tree with no change beside that
 //! commit, under the row's work id; the landing names that receipt. Else it is refused, as [`words::NO_PASSED_RUN`].
+//! THE FENCE (row program-run-fenced): a seat's run goes behind `host.fence.linux_landlock_run`, through the host's
+//! sandbox runner (a host where that fence is not proved runs nothing: the run reads `not started` with the refusal by
+//! name); its receipt names the fence, and `program.read` shows it with the last line. A seat's landing takes only a
+//! receipt that names a fence ([`words::RUN_NOT_FENCED`] for a passed one that names none) and runs the done command
+//! on the merged tree behind that fence too. The Owner's own run and landing are his, as the host's user.
 //! [`verbs::HAND_IN`] checks the claim (TEAM-21): a work id that names a task of `tasks` is handed in by the person who
 //! holds that task's open try (its `tasks.take`), or by the Owner's own act; anyone else is refused
 //! [`words::NOT_THE_HOLDER`]. A work id that names no task is plain work and is handed in as before.
@@ -50,11 +55,13 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
+/// 0.1.7: a seat's run behind the fence (row program-run-fenced): the receipt names its fence, the word
+/// `program.run_not_fenced`.
 /// 0.1.6: the build and the guard of the merged tree (TEAM3-07): the Setting `program.land.guard`.
 /// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
 /// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
 /// a Grant of model-routing's four calls.
-pub const VERSION: Version = Version::new(0, 1, 6);
+pub const VERSION: Version = Version::new(0, 1, 7);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -174,7 +181,11 @@ pub mod words {
     pub const SAME_ROUTE: Name = Name::new("program.same_route");
     /// The reader's answer has no `finding:` line and no `verdict:` line, or does not read: nothing is kept.
     pub const READING_UNUSABLE: Name = Name::new("program.reading_unusable");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN, NOT_THE_HOLDER, CLAIM_UNREAD, NO_SECOND_ROUTE, SAME_ROUTE, READING_UNUSABLE];
+    /// The landing of a seat found a passed run of the handed-in head that names no fence (it ran outside the sandbox
+    /// runner: the Owner's own, or kept before runs were fenced) and none that names one: nothing was merged or
+    /// pushed; the seat runs the done command again (row program-run-fenced).
+    pub const RUN_NOT_FENCED: Name = Name::new("program.run_not_fenced");
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN, NOT_THE_HOLDER, CLAIM_UNREAD, NO_SECOND_ROUTE, SAME_ROUTE, READING_UNUSABLE, RUN_NOT_FENCED];
 }
 
 pub fn declaration() -> Declaration {

@@ -156,7 +156,8 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
         }
         ["confine", rest @ ..] => confine(rest),
         ["sandbox-run", rest @ ..] => crate::sandbox_run::main(rest),
-        ["sandbox-guest", run] => crate::sandbox_run::guest(run),
+        ["sandbox-guest", run] => crate::sandbox_run::guest(run, false),
+        ["sandbox-guest", run, "--sh"] => crate::sandbox_run::guest(run, true),
         [data, keys, turns] if turns.parse::<u32>().is_ok() => program.turns_of(data, keys, turns.parse().unwrap_or(0)),
         _ => program.usage(),
     }

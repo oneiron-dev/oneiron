@@ -82,6 +82,25 @@ pub struct ReceiptRow {
     pub number: u32,
     pub run: RunRow,
     pub tree: Option<Tree>,
+    /// The fence the run went behind, as the host named it (row program-run-fenced); none: a run outside the fence (the
+    /// Owner's own, or a receipt kept before runs were fenced: [`ReceiptBefore`]). A landing of a seat takes only a
+    /// receipt that names one.
+    pub fence: Option<String>,
+}
+
+/// A receipt as it was kept before runs were fenced: it reads on, with no fence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptBefore {
+    pub receipt: String,
+    pub number: u32,
+    pub run: RunRow,
+    pub tree: Option<Tree>,
+}
+
+impl From<ReceiptBefore> for ReceiptRow {
+    fn from(b: ReceiptBefore) -> ReceiptRow {
+        ReceiptRow { receipt: b.receipt, number: b.number, run: b.run, tree: b.tree, fence: None }
+    }
 }
 
 /// The first line that differs: its number among the expected lines (1 first), what was expected, what was printed.
@@ -122,6 +141,11 @@ pub struct RunSeen {
     /// The expected lines were the last lines printed; and it passed: ended with exit 0 and printed them.
     pub printed: bool,
     pub passed: bool,
+    /// The fence the run went behind (`host.fence.linux_landlock_run`); none: it ran outside the fence (row
+    /// program-run-fenced).
+    pub fence: Option<String>,
+    /// The last line it printed (its output's, else its error output's); none while it runs.
+    pub last: Option<String>,
 }
 
 /// The request to the host's process port (the body of the request frame, as JSON).
@@ -139,6 +163,11 @@ pub struct ProcessRequest {
     /// confined: it reaches neither the vault's data and key folders nor the host's processes and units.
     #[serde(default)]
     pub owners: bool,
+    /// Run behind the fence (row program-run-fenced): a seat's `program.run` goes through the host's sandbox runner,
+    /// behind `host.fence.linux_landlock_run`. Not said: as before (a seat's landing program, confined by bubblewrap,
+    /// runs its done command through that runner itself).
+    #[serde(default)]
+    pub fenced: bool,
 }
 
 /// The host's answer (the body of the far answer, as JSON).
@@ -151,6 +180,12 @@ pub struct ProcessAnswer {
     /// The tree the program started on, when it was asked for and the worktree is a git tree.
     #[serde(default)]
     pub tree: Option<Tree>,
+    /// The fence the program ran behind (`host.fence.linux_landlock_run`); none: the Owner's own, as the host's user.
+    #[serde(default)]
+    pub fence: Option<String>,
+    /// The fence's refusal by name when nothing ran (the fence is not proved on that machine): never run bare.
+    #[serde(default)]
+    pub refused: Option<String>,
 }
 
 /// `program.hand_in`: the row's plain work id, the folder of the repository on the machine whose door is asked, the

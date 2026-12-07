@@ -2,15 +2,22 @@
 //! `sh -c` line, in the worktree the request names, with this host's own environment and the pairs the request
 //! adds. It waits until the program ends, so the host program hands it in wrapped (`super::Beside`): its send runs
 //! on a thread beside the host's loop, and the door answers while the program runs. It has no deadline and no cap.
-//! A program that is not the Owner's own (a seat's: `"owners"` false, as the pack `program` asks it) runs CONFINED
-//! ([`super::Confine`], row seat-sandbox): the vault's data and key folders can be neither read nor written, and no
-//! process or unit of the host can be signalled; its worktree, the network and the seats' side of the door stay. The
-//! Owner's own program runs as the host's user, as he runs his programs. The program leads its own process group, and
-//! a host that goes while it runs takes that group with it.
+//! A program that is not the Owner's own (a seat's: `"owners"` false, as the pack `program` asks it) runs BEHIND THE
+//! FENCE (row program-run-fenced): this program's sandbox runner (`sandbox-run --sh`, [`crate::sandbox_run`]) runs the
+//! line behind `host.fence.linux_landlock_run` with the worktree as the run's folder: it reads the system's folders
+//! and the worktree, writes the worktree alone, makes no socket and sees no process of the host; its environment is
+//! the request's pairs alone. Bubblewrap ([`super::Confine`], row seat-sandbox) is not around it: the fence reaches
+//! less. A machine where the fence is not proved runs nothing (the answer's `refused` names it). A request that does
+//! not ask for the fence (a seat's landing program, the pack's `land.sh`, which runs its done command through the same
+//! runner itself; the git bridge's worktree) is started confined by bubblewrap as before. The Owner's own program runs as the host's user, as he runs his programs. The program leads its own
+//! process group, and a host that goes while it runs takes that group with it. Every program started here finds this
+//! program in `ONEIRON_PROGRAM` (the landing's way to the runner).
 //!
-//! The request's body is JSON: `{"worktree","command","env","keep","tree","owners"}`. The answer's body is JSON too:
-//! `{"exit","millis","out","err","tree"}`, where `out` and `err` are the last `keep` lines of the two outputs and
-//! `exit` is null when the program was ended by a signal. With `"tree": true` the port reads, BEFORE the program
+//! The request's body is JSON: `{"worktree","command","env","keep","tree","owners","fenced"}` (`fenced`: a seat's run
+//! that goes behind the fence; a request that does not say it, as the git bridge's, runs confined as before). The answer's body is JSON too:
+//! `{"exit","millis","out","err","tree","fence","refused"}`, where `out` and `err` are the last `keep` lines of the two
+//! outputs, `exit` is null when the program was ended by a signal or did not run, `fence` the name of the fence it ran
+//! behind (none: the Owner's own) and `refused` the fence's refusal when nothing ran. With `"tree": true` the port reads, BEFORE the program
 //! starts, the commit the worktree stands at and whether its tracked files differ from it (`git`), and answers it as
 //! `{"commit","changed"}`: the tree the run is a receipt of. Null: the worktree is no git tree.
 
@@ -56,6 +63,9 @@ struct Asked {
     /// The Owner's own program, by his own hand: it runs as the host's user, unconfined.
     #[serde(default)]
     owners: bool,
+    /// Run behind the fence (a seat's `program.run`): the sandbox runner, not bwrap. Not said: as before.
+    #[serde(default)]
+    fenced: bool,
 }
 
 /// The commit the worktree stands at and whether its tracked files differ from it; none when it is no git tree.
@@ -73,6 +83,27 @@ fn last_lines(path: &Path, keep: usize) -> Vec<String> {
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     lines[lines.len().saturating_sub(keep)..].to_vec()
+}
+
+/// The answer of a run behind the fence, from the runner's one line of JSON: the command's exit and last lines with the
+/// fence's name; or, when nothing ran, the refusal by its name (the fence not proved here), never a bare run.
+fn fenced_answer(out_path: &Path, err_path: &Path, runner_exit: Option<i32>, millis: u64, tree: Option<serde_json::Value>) -> serde_json::Value {
+    let line = std::fs::read_to_string(out_path).unwrap_or_default();
+    let receipt: Option<serde_json::Value> = line.lines().rev().find_map(|l| serde_json::from_str(l).ok());
+    match receipt {
+        Some(r) if r.get("refused").is_some() => serde_json::json!({
+            "exit": null, "millis": millis, "out": [], "err": [format!("{}: {}", r["refused"].as_str().unwrap_or_default(), r["why"].as_str().unwrap_or_default())],
+            "tree": tree, "refused": format!("{}: {}", r["refused"].as_str().unwrap_or_default(), r["why"].as_str().unwrap_or_default()),
+        }),
+        Some(r) => serde_json::json!({
+            "exit": r["exit"].as_i64(), "millis": millis, "out": r["out"], "err": r["err"], "tree": tree, "fence": r["fence"],
+        }),
+        None => {
+            let why = last_lines(err_path, 1).pop().unwrap_or_else(|| format!("the sandbox runner exited {runner_exit:?} with no receipt"));
+            let refused = format!("{}: the sandbox runner gave no receipt: {why}", crate::child::FENCE_NOT_PROVED);
+            serde_json::json!({ "exit": null, "millis": millis, "out": [], "err": [why], "tree": tree, "refused": refused })
+        }
+    }
 }
 
 impl OutsidePort for ProcessPort {
@@ -103,16 +134,41 @@ impl OutsidePort for ProcessPort {
                 return SendOutcome::Failed { why: format!("a file for the program's output was not made: {e}") };
             }
         };
-        let mut command = Command::new(if asked.owners { "sh" } else { BWRAP });
-        if asked.owners {
-            command.args(["-c", &asked.command]);
-        } else {
-            // a seat's program: started by bwrap, confined as `Confine` says, in its worktree
-            command.args(self.confine.args("sh", &["-c", &asked.command], Some(Path::new(&asked.worktree))));
-        }
+        let this = std::env::current_exe().ok();
+        // a seat's run of a command: the sandbox runner behind the fence, in its worktree (row program-run-fenced); a
+        // seat's landing program: bwrap, confined as `Confine` says; the Owner's own: `sh -c` as the host's user
+        let fenced = asked.fenced && !asked.owners;
+        let mut command = match (&this, asked.owners, fenced) {
+            (_, true, _) => {
+                let mut command = Command::new("sh");
+                command.args(["-c", &asked.command]);
+                command
+            }
+            (Some(this), false, true) => {
+                let mut command = Command::new(this);
+                let pairs: Vec<String> = asked.env.iter().map(|(name, value)| format!("{name}={value}")).collect();
+                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), &asked.worktree, &asked.command]).args(&pairs);
+                command
+            }
+            (None, false, true) => {
+                let _ = std::fs::remove_file(&out_path);
+                let _ = std::fs::remove_file(&err_path);
+                return SendOutcome::Failed { why: "this program's own path was not read: a seat's run goes through its sandbox runner".to_string() };
+            }
+            (_, false, false) => {
+                let mut command = Command::new(BWRAP);
+                command.args(self.confine.args("sh", &["-c", &asked.command], Some(Path::new(&asked.worktree))));
+                command
+            }
+        };
         command.current_dir(&asked.worktree).stdin(Stdio::null()).stdout(out_file).stderr(err_file);
-        for (name, value) in &asked.env {
-            command.env(name, value);
+        if !fenced {
+            for (name, value) in &asked.env {
+                command.env(name, value);
+            }
+            if let Some(this) = &this {
+                command.env("ONEIRON_PROGRAM", this);
+            }
         }
         // The program leads a process group of its own, so that the whole of it can be ended at once.
         command.process_group(0);
@@ -152,13 +208,17 @@ impl OutsidePort for ProcessPort {
                 return SendOutcome::Unknown;
             }
         };
-        let body = serde_json::json!({
-            "exit": status.code(),
-            "millis": millis,
-            "out": last_lines(&out_path, asked.keep),
-            "err": last_lines(&err_path, asked.keep),
-            "tree": tree,
-        });
+        let body = if fenced {
+            fenced_answer(&out_path, &err_path, status.code(), millis, tree)
+        } else {
+            serde_json::json!({
+                "exit": status.code(),
+                "millis": millis,
+                "out": last_lines(&out_path, asked.keep),
+                "err": last_lines(&err_path, asked.keep),
+                "tree": tree,
+            })
+        };
         let _ = std::fs::remove_file(&out_path);
         let _ = std::fs::remove_file(&err_path);
         let answer = FarAnswer { status: 200, body: body.to_string().into_bytes(), headers: Vec::new() };

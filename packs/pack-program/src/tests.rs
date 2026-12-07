@@ -4,7 +4,7 @@
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.6 2ee0e6b812f3a875f8ae27f94e398c5b54099a326b72596474ac6dd285960d0d");
+    declaration_pin::holds(&[crate::declaration()], "0.1.7 53940791e1822aae2f4e481a964422439a1bb471bbcf8110e42e3d3104dc1e14");
 }
 
 #[path = "../../declaration_pin.rs"]

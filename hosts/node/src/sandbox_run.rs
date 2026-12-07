@@ -10,9 +10,17 @@
 //! [`crate::child::FENCE_NOT_PROVED`], never run bare, and so is a run asked behind the process fence, which confines nothing.
 //!
 //!   host-node sandbox-run [--fence process] <run folder> <program in it> [<args>...]
+//!   host-node sandbox-run --sh [--plain] [--keep <n>] <run folder> <command line> [<NAME=value>...]
 //!
 //! One line of JSON: `{"fence", "command", "exit", "last"}`; exit 0 when the command ran (whatever its own exit),
 //! 3 with the refusal's word when nothing ran, 2 for a usage.
+//!
+//! THE SHELL MODE (row program-run-fenced): `--sh` runs one command line with the system's `sh -c` behind the same
+//! fence, the run's folder its working folder (a worktree: `program.run` of a seat, and the landing's done command on
+//! the merged tree), in the environment pairs given and no other (`PATH` is the system's when no pair names it). Its
+//! JSON adds the last `<n>` lines (20 by default) of the command's output and of its error output: `"out"`, `"err"`.
+//! With `--plain` it prints those lines themselves, the output's to its output and the error's to its error, and
+//! exits with the command's own exit (128 and the signal for a signal); a refusal is one line `<word>: <why>`, exit 3.
 
 use crate::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_RUN_FENCE, PROCESS_FENCE, PinnedBuild, Supervisor};
 use core_base::fingerprint::{Id, Purpose};
@@ -58,8 +66,131 @@ fn refused(refusal: &Refusal) -> ExitCode {
     ExitCode::from(3)
 }
 
+/// The bounds of a command line of the shell mode: the run's own, with no deadline of its own (a done command takes
+/// what it takes; a day is the bound of the step) and room for its kept lines.
+fn shell_budget() -> ChildBudget {
+    ChildBudget { step: Duration::from_secs(24 * 3600), answer_bytes: 1 << 20, ..budget() }
+}
+
+/// The longest kept line of the shell mode, in characters.
+const LINE_CHARS: usize = 4000;
+
+/// What `--sh` asks: print plainly, how many last lines to keep, the run's folder, the line and its pairs.
+struct Shell<'a> {
+    plain: bool,
+    keep: usize,
+    run: &'a str,
+    line: &'a str,
+    pairs: &'a [&'a str],
+}
+
+fn shell_args<'a>(rest: &'a [&'a str]) -> Option<Shell<'a>> {
+    let mut shell = Shell { plain: false, keep: 20, run: "", line: "", pairs: &[] };
+    let mut rest = rest;
+    loop {
+        match rest {
+            ["--plain", more @ ..] => {
+                shell.plain = true;
+                rest = more;
+            }
+            ["--keep", n, more @ ..] => {
+                shell.keep = n.parse().ok()?;
+                rest = more;
+            }
+            [run, line, pairs @ ..] => {
+                shell.run = run;
+                shell.line = line;
+                shell.pairs = pairs;
+                return pairs.iter().all(|p| p.split_once('=').is_some_and(|(name, _)| !name.is_empty() && !name.contains('\0'))).then_some(shell);
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// The receipt of one command line behind the fence: the fence's name, the exit (none: a signal, or not run), the last
+/// line, and the last lines of each output.
+#[derive(Clone, Debug)]
+pub struct ShellReceipt {
+    pub fence: Name,
+    pub exit: Option<i32>,
+    pub signal: Option<String>,
+    pub last: String,
+    pub out: Vec<String>,
+    pub err: Vec<String>,
+}
+
+/// Runs one command line with `sh -c` behind the Landlock fence with `run` as the run's folder, in the pairs given;
+/// refused [`crate::child::FENCE_NOT_PROVED`] where the fence is not proved here: never run bare.
+pub fn fenced_shell(run: &Path, line: &str, pairs: &[&str], keep: usize) -> Result<ShellReceipt, Refusal> {
+    let runner = match std::env::current_exe().and_then(|exe| Ok((std::fs::read(&exe)?, exe))) {
+        Ok((bytes, program)) => PinnedBuild { hash: ContentHash::of(&bytes), program, args: vec!["sandbox-guest".into(), run.display().to_string(), "--sh".into()] },
+        Err(e) => return Err(Refusal::new(crate::child::FENCE_NOT_PROVED, format!("this program's own build was not read: {e}"))),
+    };
+    let fence = Fence::landlock_run(&runner, readable(), run.to_path_buf());
+    let supervisor = Supervisor::new(vec![runner.clone()], fence.into_iter().collect());
+    let grant = Id::of(Purpose::new("host.sandbox_run"), &[run.as_os_str().as_encoded_bytes()]);
+    let spec = ChildSpec { policy: ChildPolicy::Guest, build: runner.hash, fence: LANDLOCK_RUN_FENCE, grant, budget: shell_budget() };
+    let mut lease = supervisor.start(&spec)?;
+    let keep = keep.to_string();
+    let message = [keep.as_str(), line].into_iter().chain(pairs.iter().copied()).collect::<Vec<_>>().join("\0");
+    let answer = lease.step(message.as_bytes())?;
+    let _ = lease.reap();
+    let receipt: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_else(|_| json!({"exit": null, "last": String::from_utf8_lossy(&answer)}));
+    let lines = |key: &str| receipt[key].as_array().map(|all| all.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    Ok(ShellReceipt {
+        fence: LANDLOCK_RUN_FENCE,
+        exit: receipt["exit"].as_i64().and_then(|c| i32::try_from(c).ok()),
+        signal: receipt["exit"].as_str().map(str::to_string),
+        last: receipt["last"].as_str().unwrap_or_default().to_string(),
+        out: lines("out"),
+        err: lines("err"),
+    })
+}
+
+fn shell_main(shell: &Shell) -> ExitCode {
+    let Ok(run) = std::fs::canonicalize(shell.run) else {
+        eprintln!("the run's folder {} is no folder of this machine", shell.run);
+        return ExitCode::from(2);
+    };
+    match fenced_shell(&run, shell.line, shell.pairs, shell.keep) {
+        Err(refusal) if shell.plain => {
+            println!("{}: {}", refusal.word, refusal.why);
+            ExitCode::from(3)
+        }
+        Err(refusal) => refused(&refusal),
+        Ok(receipt) if shell.plain => {
+            let mut out = std::io::stdout().lock();
+            for line in &receipt.out {
+                let _ = writeln!(out, "{line}");
+            }
+            let _ = out.flush();
+            for line in &receipt.err {
+                eprintln!("{line}");
+            }
+            match (receipt.exit, &receipt.signal) {
+                (Some(code), _) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+                (None, Some(_)) => ExitCode::from(137),
+                (None, None) => ExitCode::from(1),
+            }
+        }
+        Ok(receipt) => {
+            let exit = receipt.exit.map_or_else(|| receipt.signal.clone().map_or(serde_json::Value::Null, serde_json::Value::from), serde_json::Value::from);
+            println!("{}", json!({"fence": receipt.fence.as_str(), "command": shell.line, "exit": exit, "last": receipt.last, "out": receipt.out, "err": receipt.err}));
+            ExitCode::SUCCESS
+        }
+    }
+}
+
 /// `sandbox-run`: runs one program of the run's folder behind the fence and prints its receipt.
 pub fn main(rest: &[&str]) -> ExitCode {
+    if let ["--sh", rest @ ..] = rest {
+        let Some(shell) = shell_args(rest) else {
+            eprintln!("usage: sandbox-run --sh [--plain] [--keep <n>] <run folder> <command line> [<NAME=value>...]");
+            return ExitCode::from(2);
+        };
+        return shell_main(&shell);
+    }
     let (process, rest) = match rest {
         ["--fence", "process", rest @ ..] => (true, rest),
         rest => (false, rest),
@@ -114,7 +245,7 @@ fn plain(name: &str) -> bool {
 /// `sandbox-guest <run folder>`: the guest's runner behind the fence. It reads one request from its pipe (a tag, then
 /// the program's name and its arguments, each ended by a zero byte but the last), runs that program of the run's folder
 /// with the folder as its working folder and no environment, and answers the tag and the receipt.
-pub fn guest(run: &str) -> ExitCode {
+pub fn guest(run: &str, shell: bool) -> ExitCode {
     let mut input = std::io::stdin().lock();
     let mut request = Vec::new();
     loop {
@@ -137,10 +268,49 @@ pub fn guest(run: &str) -> ExitCode {
     }
     let (tag, message) = request.split_at(16);
     let words: Vec<String> = message.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
-    let receipt = run_one(Path::new(run), &words);
+    let receipt = if shell { run_shell(Path::new(run), &words) } else { run_one(Path::new(run), &words) };
     let mut out = std::io::stdout().lock();
     let sent = out.write_all(&frames(&[tag, receipt.to_string().as_bytes()].concat(), FRAME_BYTES)).and_then(|()| out.flush());
     if sent.is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+/// The shell mode's run: the words are how many lines to keep, the command line and its `NAME=value` pairs; the
+/// system's `sh` runs the line in the run's folder with those pairs alone (and the system's `PATH` if none names one).
+fn run_shell(run: &Path, words: &[String]) -> serde_json::Value {
+    let [keep, line, pairs @ ..] = words else {
+        return json!({"exit": null, "last": "no command line was named", "out": [], "err": []});
+    };
+    let keep: usize = keep.parse().unwrap_or(20);
+    let sh = std::fs::canonicalize("/bin/sh").unwrap_or_else(|_| PathBuf::from("/bin/sh"));
+    let piped = std::process::Stdio::piped;
+    let mut command = std::process::Command::new(sh);
+    command.arg("-c").arg(line).env_clear().current_dir(run).stdin(piped()).stdout(piped()).stderr(piped());
+    if !pairs.iter().any(|p| p.starts_with("PATH=")) {
+        command.env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    }
+    for pair in pairs {
+        if let Some((name, value)) = pair.split_once('=') {
+            command.env(name, value);
+        }
+    }
+    let output = command.spawn().and_then(|mut child| {
+        drop(child.stdin.take());
+        child.wait_with_output()
+    });
+    let kept = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let lines: Vec<String> = text.lines().map(|l| l.chars().take(LINE_CHARS).collect()).collect();
+        lines[lines.len().saturating_sub(keep)..].to_vec()
+    };
+    match output {
+        Ok(output) => {
+            let last = |bytes: &[u8]| String::from_utf8_lossy(bytes).lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.chars().take(LINE_CHARS).collect::<String>());
+            let line = last(&output.stdout).or_else(|| last(&output.stderr)).unwrap_or_default();
+            let exit = output.status.code().map_or_else(|| json!(format!("signal: {}", output.status)), |c| json!(c));
+            json!({"exit": exit, "last": line, "out": kept(&output.stdout), "err": kept(&output.stderr)})
+        }
+        Err(e) => json!({"exit": null, "last": format!("sh was not started: {e}"), "out": [], "err": [format!("sh was not started: {e}")]}),
+    }
 }
 
 fn run_one(run: &Path, words: &[String]) -> serde_json::Value {

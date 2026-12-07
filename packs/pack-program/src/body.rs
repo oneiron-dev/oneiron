@@ -1,6 +1,6 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
+use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
 use crate::{AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Id;
@@ -52,8 +52,13 @@ fn receipt_key(work: &str, number: u32, act: &[u8]) -> RowKey {
 fn receipts(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
     view.scan(&RECEIPT_ROW, &receipts_of(work))
         .into_iter()
-        .filter_map(|(key, row)| row.read::<ReceiptRow>().map(|receipt| (RowKey::new(RECEIPT_ROW, key), row, receipt)))
+        .filter_map(|(key, row)| receipt_of_row(&row).map(|receipt| (RowKey::new(RECEIPT_ROW, key), row, receipt)))
         .collect()
+}
+
+/// A receipt row, as it is kept now or as it was kept before runs were fenced (no fence).
+fn receipt_of_row(row: &Row) -> Option<ReceiptRow> {
+    row.read::<ReceiptRow>().or_else(|| row.read::<ReceiptBefore>().map(ReceiptRow::from))
 }
 
 /// A landing row, as it is kept now or as it was kept before receipts.
@@ -89,6 +94,8 @@ fn seen(work: String, run: RunRow, kept: &Row, receipt: Option<&ReceiptRow>) -> 
     let printed = run.state == State::Ended && run.not_started.is_none() && differs.is_none();
     let passed = reads == "done command passed";
     let tree = receipt.and_then(|r| r.tree.clone());
+    let last = run.last_lines.iter().rev().chain(run.last_error_lines.iter().rev()).find(|l| !l.trim().is_empty()).cloned();
+    let fence = receipt.and_then(|r| r.fence.clone());
     RunSeen {
         work,
         who: run.who,
@@ -111,6 +118,8 @@ fn seen(work: String, run: RunRow, kept: &Row, receipt: Option<&ReceiptRow>) -> 
         changed: tree.is_some_and(|t| t.changed),
         printed,
         passed,
+        fence,
+        last,
     }
 }
 
@@ -228,13 +237,15 @@ impl ProgramBody {
         let number = receipts(view, &asked.work).last().map_or(before, |(_, _, r)| r.number) + 1;
         let keep = lines_of(&asked.expect).len().max(KEEP) as u32;
         let owners = Self::owners_own(cx, core)?;
-        let request = ProcessRequest { worktree: asked.worktree.clone(), command: asked.command.clone(), env: asked.env.clone(), keep, tree: true, owners };
+        // A seat's run goes behind the fence, through the host's sandbox runner (row program-run-fenced); the Owner's
+        // own runs as the host's user, as he runs his programs.
+        let request = ProcessRequest { worktree: asked.worktree.clone(), command: asked.command.clone(), env: asked.env.clone(), keep, tree: true, owners, fenced: !owners };
         let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
         core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None).journalled()?;
         let started = Started { work: asked.work.clone(), state: State::Running };
         let work = asked.work.clone();
         let row = RunRow { asked, who: cx.actor.id, machine: None, state: State::Running, exit: None, millis: 0, last_lines: Vec::new(), last_error_lines: Vec::new(), not_started: None };
-        let receipt = ReceiptRow { receipt: cx.act.to_hex(), number, run: row, tree: None };
+        let receipt = ReceiptRow { receipt: cx.act.to_hex(), number, run: row, tree: None, fence: None };
         let batch = Batch::new()
             .put(Draft::of(receipt_key(&work, number, &cx.act.to_stored()), RECEIPT_ROW, cx.place, &receipt))
             .put(Draft::of(RowKey::new(SENT_ROW, cx.act.to_stored().to_vec()), SENT_ROW, cx.place, &work));
@@ -345,7 +356,8 @@ impl ProgramBody {
             landing.reads = reads_of(landing.state).to_string();
             return Ok(Answer { output: out(&landing), ..Answer::default() });
         }
-        let taken = Self::passed_receipt(view, &landing)?;
+        let owners = Self::owners_own(cx, core)?;
+        let taken = Self::passed_receipt(view, &landing, owners)?;
         let receipt = taken.receipt.clone();
         // THE MERGED TREE (TEAM2-12): the done command of the receipt taken, its expected output and its environment
         // pairs go with the landing, which runs that command on the merged tree before each push (land.sh)
@@ -359,6 +371,9 @@ impl ProgramBody {
             ("LAND_CHECK".to_string(), taken.run.asked.command.clone()),
             ("LAND_EXPECT".to_string(), taken.run.asked.expect.clone()),
             ("LAND_CHECK_ENV".to_string(), shell_pairs(&taken.run.asked.env)),
+            // THE FENCE (row program-run-fenced): the done command runs on the merged tree behind the fence its receipt
+            // names, through the host's sandbox runner; empty: the Owner's own receipt, run as his own program
+            ("LAND_FENCE".to_string(), taken.fence.clone().unwrap_or_default()),
             // THE OWNER'S SCAN: the command he set (program.land.scan), run on the merged tree before each push; empty:
             // none set, and the landed record says so
             ("LAND_SCAN_CMD".to_string(), Self::command_set(cx, &keys::LAND_SCAN)),
@@ -372,8 +387,7 @@ impl ProgramBody {
             // THE TRY IT CARRIES (TEAM3-02): the one the step after the landing closes, and no other; empty: none
             ("LAND_ATTEMPT".to_string(), landing.attempt.map(|attempt| attempt.to_hex()).unwrap_or_default()),
         ];
-        let owners = Self::owners_own(cx, core)?;
-        let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners };
+        let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners, fenced: false };
         let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
         core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None).journalled()?;
         landing.state = LandState::Landing;
@@ -472,13 +486,26 @@ impl ProgramBody {
     }
 
     /// The receipt a landing takes: the newest passed run (exit 0 with the expected output) under the row's work id
-    /// whose tree was exactly the handed-in head. None is refused by name, saying what the runs of that head were.
-    fn passed_receipt(view: &dyn View, landing: &LandingSeen) -> Result<ReceiptRow, Refusal> {
+    /// whose tree was exactly the handed-in head, and that ran behind a fence (row program-run-fenced). None is refused
+    /// by name, saying what the runs of that head were; a passed run that names no fence (the Owner's own, or one kept
+    /// before runs were fenced: it is kept, not deleted) is refused [`words::RUN_NOT_FENCED`]: the seat runs again. The
+    /// Owner's own landing takes his own run's receipt as before.
+    fn passed_receipt(view: &dyn View, landing: &LandingSeen, owners: bool) -> Result<ReceiptRow, Refusal> {
         let head = landing.head.trim().to_ascii_lowercase();
         let all = receipts(view, &landing.work);
         let of_head: Vec<&ReceiptRow> = all.iter().map(|(_, _, r)| r).filter(|r| r.tree.as_ref().is_some_and(|t| t.commit == head)).collect();
-        if let Some(taken) = of_head.iter().rev().find(|r| !r.tree.as_ref().is_some_and(|t| t.changed) && passed(&r.run)) {
-            return Ok((*taken).clone());
+        let passing: Vec<&&ReceiptRow> = of_head.iter().filter(|r| !r.tree.as_ref().is_some_and(|t| t.changed) && passed(&r.run)).collect();
+        if let Some(taken) = passing.iter().rev().find(|r| owners || r.fence.is_some()) {
+            return Ok((**taken).clone());
+        }
+        if let Some(bare) = passing.last() {
+            return Err(Refusal::new(
+                words::RUN_NOT_FENCED,
+                format!(
+                    "the passed run {} of the handed-in head {} under the work id {} names no fence: it ran outside the sandbox runner; run the done command again (program.run runs it behind host.fence.linux_landlock_run), then land; nothing was merged or pushed",
+                    bare.number, landing.head, landing.work
+                ),
+            ));
         }
         let refuse = |why: String| Err(Refusal::new(words::NO_PASSED_RUN, format!("no passed run of the handed-in head {} under the work id {}: {why}; nothing was merged or pushed", landing.head, landing.work)));
         if of_head.is_empty() {
@@ -573,7 +600,7 @@ impl ProgramBody {
         let receipts = view
             .scan(&RECEIPT_ROW, b"")
             .into_iter()
-            .filter(|(_, row)| row.read::<ReceiptRow>().is_some_and(|r| r.run.state == State::Running))
+            .filter(|(_, row)| receipt_of_row(row).is_some_and(|r| r.run.state == State::Running))
             .map(|(key, _)| RowKey::new(RECEIPT_ROW, key));
         before.chain(receipts).collect::<Vec<_>>().into_iter()
     }
@@ -602,10 +629,11 @@ impl ProgramBody {
         }
         let Some(key) = Self::run_of(view, &told) else { return Ok(Answer::default()) };
         let Some(kept) = view.get(&key) else { return Ok(Answer::default()) };
-        let mut receipt = if key.table == RECEIPT_ROW { kept.read::<ReceiptRow>() } else { None };
+        let mut receipt = if key.table == RECEIPT_ROW { receipt_of_row(&kept) } else { None };
         let Some(mut run) = receipt.as_ref().map(|r| r.run.clone()).or_else(|| kept.read::<RunRow>()) else { return Ok(Answer::default()) };
         run.machine = Some(kept.stamp.machine);
         let mut tree = None;
+        let mut fence = None;
         match told.outcome {
             OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer).and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok()) {
                 Some(ended) => {
@@ -614,7 +642,10 @@ impl ProgramBody {
                     run.millis = ended.millis;
                     run.last_lines = ended.out;
                     run.last_error_lines = ended.err;
+                    // the fence refused it (not proved on that machine): it did not run, and says so by name
+                    run.not_started = ended.refused;
                     tree = ended.tree;
+                    fence = ended.fence;
                 }
                 None => run.state = State::Cut,
             },
@@ -630,6 +661,7 @@ impl ProgramBody {
             Some(r) => {
                 r.run = run;
                 r.tree = tree;
+                r.fence = fence;
                 Batch::new().put(Draft::of(key, RECEIPT_ROW, kept.place, &*r))
             }
             None => Batch::new().put(Draft::of(key, RUN_ROW, kept.place, &run)),
@@ -706,7 +738,7 @@ mod tests {
             state: LandState::Landing, reads: "landing".into(), target: None, remote: None, landed_by: None, machine: None,
             commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: None, after: None, grade: None, attempt: None,
         };
-        landing_told(&mut landing, &ProcessAnswer { exit: Some(0), millis: 1, out: vec!["noise".into(), line.into()], err: Vec::new(), tree: None });
+        landing_told(&mut landing, &ProcessAnswer { exit: Some(0), millis: 1, out: vec!["noise".into(), line.into()], err: Vec::new(), tree: None, fence: None, refused: None });
         landing
     }
 
