@@ -26,8 +26,10 @@ DIRECTION.md are called with tcall; notes.create of a plan or a result with call
    receipt holds the commit the worktree stood at. A failed run is mended and run again under the same task.
 8. Hand in: `tcall program.hand_in '{"work":"<task>","repo":"<repository>","branch":"row/<id>","head":"<commit>"}'`.
 9. Land: `bash tools/m2/lane.sh land <builder> <task> "<the lane's branch>" "<the lane's inside remote>" "<this machine's own
-   patterns>"` (the landing at the door: program.land as the builder, waited for; it takes only a passed run of exactly
-   the handed-in head, else it is refused as program.no_passed_run, and the landing names the receipt it took): landed
+   patterns>"`, with those two alone (ONEIRON_AS and ONEIRON_DOOR set, P and TABLE as above: every call of it is the
+   builder's own at the seats' side, the row's read and the door's read of the table for its export too; no record beside
+   the vault, no Owner's door, no ssh; tools/m2/step9_two_inputs.sh) (the landing at the door: program.land as the
+   builder, waited for; it takes only a passed run of exactly the handed-in head, else it is refused as program.no_passed_run, and the landing names the receipt it took): landed
    with its commit, and the row's task done ("landed at <commit> from <branch>"); stopped by the scan (the file named);
    handed back (the files of the conflict named: merge, again). Landed, THE TABLE IS EXPORTED whole outside the vault (row
    lane-table-export: table-<time>.json at the setting M2_TABLE_EXPORT, else the record table-export beside the vault;

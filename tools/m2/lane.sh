@@ -46,6 +46,12 @@
 #                                             green only with the row closed: a refused read or finish, or a row neither
 #                                             finished there nor Done already, is said ("ITS ROW IS NOT DONE: ...") and
 #                                             the answer is red, after the export.
+#                                             WITH THE TWO INPUTS A BUILDER IS HANDED (TEAM-14; tools/m2/BUILDER.md step
+#                                             9): ONEIRON_AS (its key folder) and ONEIRON_DOOR (the seats' path) set, with
+#                                             the kit's P (the program) and TABLE (the table's place), every call is the
+#                                             builder's own at the seats' side: the landing, the row's read and finish,
+#                                             and the door's read of the table for its export (to M2_TABLE_EXPORT). No
+#                                             record beside the vault, no Owner's door, no ssh to B is read or needed.
 # Each verb's last line is "lane <verb> green: ..." or "lane <verb> red: ..."; exit 0, 1, 2.
 # Sourced (tools/m2/lane_attach.sh, tools/m2/table_import.sh, tools/m2/table_export.sh), it defines lane_builder,
 # table_place, lane_import, lane_read_table, lane_export and lane_land and does nothing else.
@@ -67,6 +73,7 @@ M2_LIST_ALL='{"kind":null,"tag":null,"about":null,"count":null}'
 # under the lock table.lock beside the vault, so a second caller reads the place the first recorded; and the record is
 # written whole and then put in place (a first one by a hard link, which fails when one stands: where no lock can be
 # taken, a caller that lost that link takes the place the record names, never its own draw).
+M2_SEAT_TABLE=${TABLE:-}   # the kit's TABLE in a builder's environment (seat_inputs), read before it is cleared
 TABLE=""
 builders_place() { local f; for f in "$FA"/lead-*.made; do [ -f "$f" ] && grep -qxF -- "place=$1" "$f" && return 0; done; return 1; }
 table_place() {
@@ -287,6 +294,11 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": open(sys.
   return 0
 }
 
+# at_table <args...>: a call at the table's place: with a builder's two inputs (seat_inputs) the builder's own at the seats'
+# side, else the Owner's at A's door
+SEAT_ONLY=""; SEAT_WHO=""
+at_table() { if [ -n "$SEAT_ONLY" ]; then lead_a "$@"; else oa "$@"; fi; }
+
 # lane_read_table <out>: THE DOOR'S READ OF THE TABLE, as the Owner at A's door at the table's place (TABLE): every task
 # there, page after page, with its brief's priority, its tries and the landing kept under its work id (program.landing),
 # written to <out> as one JSON list in the form `rows` prints (so `import` takes it as it is), each row with its order,
@@ -299,7 +311,7 @@ lane_read_table() {
   local out=$1 after=null n=0 nx un unread=0 task d=$T/door
   rm -rf "$d"; mkdir -p "$d"
   while :; do
-    ask "tasks.list at the table's place on A" "$d/list.$n" oa call tasks.list --place "$TABLE" "{\"asked\":null,\"origin\":null,\"role\":null,\"live_only\":false,\"count\":0,\"after\":$after,\"ready_only\":false}" || return 1
+    ask "tasks.list at the table's place on A" "$d/list.$n" at_table call tasks.list --place "$TABLE" "{\"asked\":null,\"origin\":null,\"role\":null,\"live_only\":false,\"count\":0,\"after\":$after,\"ready_only\":false}" || return 1
     read -r un nx < <(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d = d.get("output", d); print(int(d.get("unreadable") or 0), d.get("next") or "")' "$d/list.$n") \
       && [ -n "$un" ] || { WHY="tasks.list at the table's place answered no list: $(first "$d/list.$n")"; return 1; }
     unread=$((unread + un))
@@ -313,15 +325,15 @@ for f in sorted((f for f in glob.glob(sys.argv[1] + "/list.*") if f.rsplit(".", 
     d = json.load(open(f)); d = d.get("output", d)
     for (_, t) in d["tasks"]: print(t["task"])' "$d" > "$d/ids" || { WHY="the tasks at the table's place do not read"; return 1; }
   while read -r task; do
-    ask "tasks.brief of $task at the table's place on A" "$d/brief.$task" oa call tasks.brief --place "$TABLE" "{\"task\":\"$task\",\"revision\":0}" || return 1
-    ask "tasks.tries of $task at the table's place on A" "$d/tries.$task" oa call tasks.tries --place "$TABLE" "{\"task\":\"$task\"}" || return 1
-    if ! oa call program.landing --place "$TABLE" "\"$task\"" > "$d/landing.$task" 2> "$d/landing.$task.err"; then
+    ask "tasks.brief of $task at the table's place on A" "$d/brief.$task" at_table call tasks.brief --place "$TABLE" "{\"task\":\"$task\",\"revision\":0}" || return 1
+    ask "tasks.tries of $task at the table's place on A" "$d/tries.$task" at_table call tasks.tries --place "$TABLE" "{\"task\":\"$task\"}" || return 1
+    if ! at_table call program.landing --place "$TABLE" "\"$task\"" > "$d/landing.$task" 2> "$d/landing.$task.err"; then
       grep -q 'program.not_handed_in' "$d/landing.$task.err" "$d/landing.$task" \
         || { WHY="program.landing of $task at the table's place on A was refused: $(first "$d/landing.$task.err" "$d/landing.$task")"; return 1; }
       : > "$d/landing.$task"
     fi
   done < "$d/ids"
-  python3 -I - "$d" "$FA" "$out" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
+  python3 -I - "$d" "$FA" "$out" "$SEAT_WHO" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
 import glob, json, os, re, sys
 d, fa, out = sys.argv[1:4]
 def output(f):
@@ -329,9 +341,11 @@ def output(f):
     except Exception: return None
     return x.get("output", x) if isinstance(x, dict) else x
 who = {}  # person id -> builder name, from the attachments beside the vault
-for f in glob.glob(os.path.join(fa, "lead-*.made")):
+for f in (glob.glob(os.path.join(fa, "lead-*.made")) if fa else []):
     p = [l.split("=", 1)[1].strip() for l in open(f) if l.startswith("person=")]
     if p: who[p[0]] = os.path.basename(f)[len("lead-"):-len(".made")]
+if not fa and len(sys.argv) > 4 and "=" in sys.argv[4]:  # a builder's own read (seat_inputs): no record beside it, its own name
+    who[sys.argv[4].split("=", 1)[0]] = sys.argv[4].split("=", 1)[1]
 tasks = [t for f in sorted((f for f in glob.glob(d + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])) for (_, t) in output(f)["tasks"]]
 line = {t["task"]: t["line"] for t in tasks}
 QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
@@ -431,9 +445,26 @@ sha256sum < "$2" | cut -c1-64; readlink table.json'
 # its export is never skipped (TEAM-15). A failed export is said by name on the landing's line and does not undo the
 # landing. Green when it landed and its row is closed: finished here by its holder (taken or blocked), or Done already;
 # red after the export when the row's read or finish was refused or the row is in any other state (TEAM-16).
+# seat_inputs <builder>: THE TWO INPUTS A BUILDER IS HANDED (TEAM-14; tools/m2/BUILDER.md): ONEIRON_AS, its key folder, and
+# ONEIRON_DOOR, the seats' path, with the kit's P (the program; else oneiron on the PATH) and TABLE (the table's place, the
+# last line of attach-<builder>.txt). Every call is then the builder's own (lead_a, at_table); LEAD is the person its key
+# speaks as, read at the table's place. No record beside the vault, no Owner's door (oa refuses), no ssh to B.
+seat_inputs() {
+  local name=$1
+  KA=$ONEIRON_AS; SEAT_A=$ONEIRON_DOOR; PA=${P:-$(command -v oneiron 2> /dev/null)}; TABLE=$M2_SEAT_TABLE; FA=""
+  [ -n "$PA" ] && [ -x "$PA" ] || { WHY="no program: P names none that runs (${PA:-unset}), and oneiron is not on the PATH"; return 1; }
+  [ -d "$KA" ] || { WHY="ONEIRON_AS names no key folder: $KA"; return 1; }
+  [ -n "$TABLE" ] || { WHY="TABLE is not set: the table's place, the last line of attach-$name.txt"; return 1; }
+  SEAT_ONLY=1
+  oa() { echo "lane.sh: a call at the Owner's door ($2) with a builder's two inputs: none is made" >&2; return 1; }
+  ask "people.read at the table's place as $name" "$T/seat.who" lead_a call people.read --place "$TABLE" null || return 1
+  LEAD=$(actor "$T/seat.who") || { WHY="people.read at the table's place with the key $KA answered no person: $(first "$T/seat.who")"; return 1; }
+  SEAT_WHO="$LEAD=$name"
+}
+
 lane_land() {
   local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i commit branch scan line undone="" state holder
-  attached "$name" && table_place || return 1
+  if [ -n "$SEAT_ONLY" ]; then :; else attached "$name" && table_place || return 1; fi
   ask "program.land of $work as $name on A" "$T/land" lead_a call program.land --place "$TABLE" \
     "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" || return 1
   for i in $(seq 1 "${M2_LAND_SECS:-900}"); do
@@ -448,7 +479,7 @@ lane_land() {
   # here by its holder, or read Done already; a row in any other state (open, held by another, failed, ...) is said by
   # its state and the answer is red
   WHY=""
-  if ask "tasks.get of $work at the table's place" "$T/land.task" oa call tasks.get --place "$TABLE" "{\"task\":\"$work\"}"; then
+  if ask "tasks.get of $work at the table's place" "$T/land.task" at_table call tasks.get --place "$TABLE" "{\"task\":\"$work\"}"; then
     state=$(jget "$T/land.task" state 2> /dev/null); holder=$(jget "$T/land.task" holder 2> /dev/null)
     if { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ]; then
       ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
@@ -470,7 +501,7 @@ lane_land() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 export M2_VAULT=lane M2_VAULT_SAYS="The Engine lane's own vault"
 HERE=$M2_LANE_HERE
-usage() { sed -n '2,49p' "$0"; exit 2; }
+usage() { sed -n '2,55p' "$0"; exit 2; }
 VERB=${1:-}; [ $# -gt 0 ] && shift
 case "$VERB" in
   start|upgrade|status)
@@ -511,7 +542,9 @@ case "$VERB" in
   attach) [ $# -eq 1 ] || usage; lane_attach "$1" ;;
   import) [ $# -ge 2 ] || usage; trial_vault && attached "$1" && table_place && lane_import "$@" ;;
   export) [ $# -le 1 ] || usage; trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}" ;;
-  land) [ $# -eq 5 ] || usage; trial_vault && lane_land "$@" ;;
+  land) [ $# -eq 5 ] || usage
+    # a builder's two inputs (ONEIRON_AS and ONEIRON_DOOR in its environment): its own calls alone; else the trial vault's
+    if [ -n "${ONEIRON_AS:-}" ] && [ -n "${ONEIRON_DOOR:-}" ]; then seat_inputs "$1" && lane_land "$@"; else trial_vault && lane_land "$@"; fi ;;
 esac
 rc=$?
 if [ "$rc" = 0 ]; then echo "lane $VERB green: $WHY"; exit 0; else echo "lane $VERB red: ${WHY:-no answer}"; exit 1; fi
