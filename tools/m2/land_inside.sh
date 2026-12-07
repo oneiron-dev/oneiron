@@ -20,6 +20,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../m1/lib.sh
 . "$HERE/../m1/lib.sh"
+# shellcheck source=seat.sh
+. "$HERE/seat.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
@@ -48,11 +50,12 @@ STAMP=$(date +%s)
 BUILDER=""; KA=""; KB=""
 REPO=$T/land/repo; REMOTE=$T/land/remote.git; PRIVATE=$T/land/private-patterns
 
-# as_a / as_b <args...>: the program, in a session that holds only the builder's key folder and the door's path
-as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.keys/door" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
+# as_a / as_b <args...>: the program, in a session that holds only the builder's key folder and the path of the seats'
+# side of the door (tools/m2/seat.sh): a call there is carried only when the builder's own key proves it
+as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
 as_b() {
   local q; q=$(printf '%q ' "$@")
-  on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.keys/door timeout ${M1_CALL_SECS:-60} $TB/o --as $KB $q"
+  on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.seat timeout ${M1_CALL_SECS:-60} $TB/o --as $KB $q"
 }
 # actor <file>: the id of the person the printed answer's receipt names as its actor
 actor() { python3 -I -c '
@@ -89,9 +92,11 @@ make_builder() {
   if [ -n "$M1_HOST_B" ]; then scp -q -r -o BatchMode=yes "$KA" "$M1_HOST_B:$KB" 2> "$T/kb.err" || { WHY="the builder's key folder does not copy to B: $(first "$T/kb.err")"; return 1; }; else cp -a "$KA" "$KB"; fi
 }
 
-# speaks_b: people.read as the builder on B is answered as the builder, once the enrolment has travelled there
+# speaks_b: the builder's door on A and on B (the seats' side) carries no call without a key; people.read as the builder
+# on B is answered as the builder, once the enrolment has travelled there
 speaks_b() {
   local out=$T/b.speaks i who
+  own_key_only a && own_key_only b || return 1
   for i in $(seq 1 120); do M1_CALL_SECS=10 as_b call people.read null > "$out" 2> "$out.err" && break
     grep -q 'people.key_not_bound' "$out.err" "$out" || { WHY="people.read on B with the builder's key file alone was refused: $(first "$out.err" "$out")"; return 1; }; sleep 0.5; done
   who=$(actor "$out"); [ "$who" = "$BUILDER" ] || { WHY="people.read on B with the builder's key file alone was answered as ${who:-nobody}, not the builder $BUILDER: $(first "$out")"; return 1; }

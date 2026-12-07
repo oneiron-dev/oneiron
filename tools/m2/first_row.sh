@@ -46,15 +46,21 @@ units_run() {
 }
 on_b_or_a() { if [ "$1" = a ]; then bash -c "$2"; else on_b "$2"; fi; }
 
-# the_row: the task at the lane's place that the builder took, ran, handed in and landed (TASK, LINE, COMMIT)
+# the_row: the task at the lane's place that the builder took, ran, handed in and landed (TASK, LINE, COMMIT). In a shared
+# lane other builders' rows are Done and landed beside it, in any order: a landing handed in or landed by another builder
+# is passed by, and the search goes on to the builder's own row.
 the_row() {
   as_builder a "$T/list" tasks.list "$M2_LIST_TASKS" || { WHY="tasks.list at the lane's place on A with the builder's key was refused: $(first "$T/list.err" "$T/list")"; return 1; }
-  local t got=""
+  local t got="" others=0
   for t in $(fld "$T/list" '" ".join(t["task"] for (_, t) in d["tasks"] if t["state"] == "Done")'); do
     as_builder a "$T/landing" program.landing "\"$t\"" || continue
-    [ "$(fld "$T/landing" 'd["reads"]')" = landed ] && { got=$t; break; }
+    [ "$(fld "$T/landing" 'd["reads"]')" = landed ] || continue
+    if [ "$(fld "$T/landing" 'd["handed_in_by"]')" != "$LEAD" ] && [ "$(fld "$T/landing" 'd["landed_by"]')" != "$LEAD" ]; then
+      others=$((others + 1)); continue
+    fi
+    got=$t; break
   done
-  [ -n "$got" ] || { WHY="no task at the lane's place reads Done with a landing that reads landed ($(fld "$T/list" 'len(d["tasks"])') task(s) there): no row was landed from inside yet"; return 1; }
+  [ -n "$got" ] || { WHY="no task at the lane's place reads Done with a landing that reads landed and was handed in or landed by the builder ${LEAD:0:12} ($(fld "$T/list" 'len(d["tasks"])') task(s) there, $others landed by other builders): no row of the builder's was landed from inside yet"; return 1; }
   TASK=$got
   as_builder a "$T/get" tasks.get "{\"task\":\"$TASK\"}" || { WHY="tasks.get of ${TASK:0:12} on A was refused: $(first "$T/get.err" "$T/get")"; return 1; }
   LINE=$(fld "$T/get" 'd["line"]')
