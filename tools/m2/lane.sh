@@ -259,6 +259,11 @@ elif how_now == "held":
     # and an import of that copy with the claimer attached hands it in again
     if state == "handed_in" and r.get("branch") and r.get("head"):
         limits.append("handed in outside the vault on the branch %s at %s from %s: handed in again when its claimer is attached" % (r["branch"], r["head"], r.get("repo") or ""))
+    # A HELD ROW KEEPS ITS BLOCKER (TEAM3-05): a row its claimer reported blocked, the claimer not attached here, carries
+    # the rows it waits on in its brief, so that the export of this vault names them as blocked_on and an import of that
+    # copy with the claimer attached reports it blocked again (the third pass)
+    if r.get("blocked_on"):
+        limits.append("blocked outside the vault on the rows %s: reported blocked again when its claimer is attached" % ",".join(r["blocked_on"]))
 elif how_now == "held_assign":
     limits = ["assigned in the lane's table to " + claimer + ": held until it is attached"]
 # the attempts the export counted (TEAM-12): those before the restore are carried in the brief, and the export counts
@@ -557,11 +562,27 @@ for task, t in now.items():
     held = t.get("attempt")
     if (json.dumps(before.get(task), sort_keys=True) != json.dumps(t, sort_keys=True) or not isinstance(tries, dict)
             or tries.get("state") != t.get("state")
-            or (held is not None and held not in [x.get("attempt") for x in tries.get("tries") or []])):
+            or (held is not None and held not in [x.get("attempt") for x in tries.get("tries") or []])
+            or json.dumps(output(rows + "/landing." + task), sort_keys=True) != json.dumps(output(rows + "/again." + task), sort_keys=True)):
         print(task)
 PY
 }
 
+# lane_read_landing <task> <file>: the landing kept under the row's work id (program.landing) written to <file>, empty
+# when nothing is handed in under it
+lane_read_landing() {
+  if ! at_table call program.landing --place "$TABLE" "\"$1\"" > "$2" 2> "$2.err"; then
+    grep -q 'program.not_handed_in' "$2.err" "$2" \
+      || { WHY="program.landing of $1 at the table's place on A was refused: $(first "$2.err" "$2")"; return 1; }
+    : > "$2"
+  fi
+}
+
+# THE LANDINGS ARE OF THE SAME MOMENT (row t3-03-05-backup-keeps-table; TEAM3-03): a hand-in revised while the rows are
+# read changes no task list, so the lists alone would publish one row's old hand-in beside another's new one, a pair
+# that never stood. So every row's landing is read again after the newer list, and a row whose landing changed between
+# its read and that second read is read again with the rows that moved: a row's landing published stood unchanged from
+# its read until after the last row's read, so all of them stood at one instant.
 lane_read_table() {
   local out=$1 task d=$T/door round=0
   rm -rf "$d"; mkdir -p "$d"
@@ -571,13 +592,10 @@ lane_read_table() {
     while read -r task; do
       ask "tasks.brief of $task at the table's place on A" "$d/brief.$task" at_table call tasks.brief --place "$TABLE" "{\"task\":\"$task\",\"revision\":0}" || return 1
       ask "tasks.tries of $task at the table's place on A" "$d/tries.$task" at_table call tasks.tries --place "$TABLE" "{\"task\":\"$task\"}" || return 1
-      if ! at_table call program.landing --place "$TABLE" "\"$task\"" > "$d/landing.$task" 2> "$d/landing.$task.err"; then
-        grep -q 'program.not_handed_in' "$d/landing.$task.err" "$d/landing.$task" \
-          || { WHY="program.landing of $task at the table's place on A was refused: $(first "$d/landing.$task.err" "$d/landing.$task")"; return 1; }
-        : > "$d/landing.$task"
-      fi
+      lane_read_landing "$task" "$d/landing.$task" || return 1
     done < "$d/stale"
     lane_list_pages "$d/again" || return 1
+    while read -r task; do lane_read_landing "$task" "$d/again.$task" || return 1; done < "$d/again/ids"
     lane_rows_moved "$d/list" "$d/again" "$d" > "$d/stale" 2> "$T/door.err" || { WHY="the two reads of the table do not compare: $(first "$T/door.err")"; return 1; }
     rm -rf "$d/list"; mv "$d/again" "$d/list"
     [ -s "$d/stale" ] || break
@@ -627,6 +645,7 @@ ASSIGNED_HELD = re.compile(r"^assigned in the lane's table to (.*): held until i
 HANDIN = re.compile(r"^handed in outside the vault on the branch (\S+) at (\S+) from (.*): handed in again when its claimer is attached$")
 CARRIED = re.compile(r"^([0-9]+) attempt\(s\) of this row before the table was restored$")
 HANDED = re.compile(r"^handed in outside the vault by (\S+) on the branch (\S+): no head or run receipt came with it$")
+BLOCKED_HELD = re.compile(r"^blocked outside the vault on the rows (\S+): reported blocked again when its claimer is attached$")
 rows = []
 for t in tasks:
     brief = output(d + "/brief." + t["task"]) or {}
@@ -639,6 +658,7 @@ for t in tasks:
     handin = next((m.groups() for m in map(HANDIN.match, limits) if m), None)
     carried = sum(int(m.group(1)) for m in map(CARRIED.match, limits) if m)
     handed = next((m.groups() for m in map(HANDED.match, limits) if m), None)
+    blocked_held = next((m.group(1).split(",") for m in map(BLOCKED_HELD.match, limits) if m), [])
     result = (t.get("result") or {}).get("text") or ""
     landing = output(d + "/landing." + t["task"]) or {}
     tries = output(d + "/tries." + t["task"]) or {}
@@ -681,6 +701,9 @@ for t in tasks:
         elif held_for:
             state, assignee = "assigned", held_for
     blocked_on = [line.get(w, w) for w in t.get("blocked_on") or []] if t["state"] == "Blocked" else []
+    # (TEAM3-05: a row held for its claimer names the rows its brief carries as blocked_on, until the claimer holds it)
+    if kind == "build" and not taken and held and state in ("claimed", "handed_in") and not blocked_on:
+        blocked_on = blocked_held
     steps = b.get("intent", "")[len("unblocks step "):] if b.get("intent", "").startswith("unblocks step ") else ""
     steps = "" if steps == "-" else steps
     # (TEAM2-10: the id a claimed row waits on for a row outside the table is that row, named once, as waits_outside)
