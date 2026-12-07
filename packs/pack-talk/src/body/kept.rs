@@ -4,7 +4,7 @@
 //! row is born once in the batch of the act that writes it.
 
 use super::{Call, done, refuse};
-use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnModel, TurnModels, TurnRead, TurnSeen};
+use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, RoomFrom, RoomOrder, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnModel, TurnModels, TurnRead, TurnSeen};
 use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
 use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead};
 use crate::{keys, kinds, receipts, verbs, words};
@@ -405,13 +405,22 @@ fn answer_read(read: &Read, ask: ReadAsk, rows: usize, fresh: Freshness) -> Resu
     };
     let answer = match ask {
         ReadAsk::Room(args) => {
-            let after = args.after.map(|a| a.turn);
-            let (turns, next) = page(&by_time, after)?;
-            let next_after = next.and_then(|id| by_time.iter().find(|t| t.id == id)).map(|t| RoomAfter { at: t.row.at, turn: t.id });
+            // In the order asked: newest first is the same list read from its end, so `after` a turn is the turns
+            // before it, and a page's last turn is where the next page of that order starts.
+            let ordered: Vec<&StandingTurn> = match args.order.unwrap_or_default() {
+                RoomOrder::OldestFirst => by_time.clone(),
+                RoomOrder::NewestFirst => by_time.iter().rev().copied().collect(),
+            };
+            let after = args.after.map(RoomFrom::turn);
+            let (turns, next) = page(&ordered, after)?;
+            let at_of = |id: Id| ordered.iter().find(|t| t.id == id).map(|t| RoomAfter { at: t.row.at, turn: t.id });
+            let next_after = next.and_then(at_of);
+            // Where to read on from, more following now or not: the page's last turn, or the turn it was handed.
+            let read_on = turns.last().map(|t| t.turn).or(after).and_then(at_of);
             // The head's id only when its turn is shown to this act: a reader not shown it posts and moves the head
             // with none (the plan takes this machine's head), and learns no id and no turn's standing.
             let head = read.standing.head_shown();
-            done(&RoomPage { turns, next_after, head }, Batch::new())
+            done(&RoomPage { turns, next_after, head, read_on }, Batch::new())
         }
         ReadAsk::Thread(args) => {
             let list: Vec<&StandingTurn> = by_time.iter().copied().filter(|t| shown(args.thread) && t.row.thread == Some(args.thread)).collect();

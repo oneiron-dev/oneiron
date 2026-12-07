@@ -267,6 +267,7 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
             text("output"),
         );
         let mut args = verb.get("input").and_then(Value::as_str).and_then(|form| host_node::forms::form_name(form)).and_then(|form| forms.schema(&form)).unwrap_or_else(|| json!({}));
+        let description = description + &fields_said(&args);
         if let Some(fields) = args.as_object_mut() {
             let own = fields.get("description").and_then(Value::as_str).map(|says| format!(": {says}")).unwrap_or_default();
             fields.insert("description".into(), json!(format!("the input of {name}: the JSON of the form {}{own}", text("input"))));
@@ -287,6 +288,18 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         }));
     }
     tools
+}
+
+/// What the input form's own fields say of themselves (a field that takes more than one kind of value says which, and
+/// what it does), each named, for the tool's description: a harness that shows the description alone shows them too.
+fn fields_said(args: &Value) -> String {
+    let Some(fields) = args.get("properties").and_then(Value::as_object) else { return String::new() };
+    let says = |field: &Value| -> Option<String> {
+        let own = field.get("description").and_then(Value::as_str);
+        let inner = || field.get("anyOf")?.as_array()?.iter().find_map(|sub| sub.get("description").and_then(Value::as_str));
+        own.or_else(inner).map(str::to_string)
+    };
+    fields.iter().filter_map(|(name, field)| says(field).map(|said| format!(" The field {name}: {said}."))).collect()
 }
 
 /// The arguments' text as the door reads them: a text that holds an object or a list (a harness that sends its

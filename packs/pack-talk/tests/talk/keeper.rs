@@ -89,7 +89,7 @@ impl Room {
         self.vault.call(Some(who.key.clone()), verbs::TURN_POST, frame, thread_place)
     }
     fn room_page(&mut self, who: Option<&LetIn>) -> RoomPage {
-        let args = ReadRoomArgs { room: self.room, after: None, rows: None };
+        let args = ReadRoomArgs { room: self.room, after: None, rows: None, order: None };
         self.read(who, verbs::READ_ROOM, &args)
     }
     fn rows_of(&mut self, table: &Name) -> Vec<(RowKey, Row)> {
@@ -548,7 +548,7 @@ fn a_member_of_a_private_thread_posts_on_the_trunk_and_reads_it_at_the_rooms_pla
         let page = room.room_page(Some(who));
         assert_eq!(page.turns.iter().map(|t| t.turn).collect::<Vec<_>>(), [anchor.turn, trunk.turn], "{page:?}");
     }
-    let frame = ActInput { args: postcard::to_allocvec(&ReadRoomArgs { room: room.room, after: None, rows: None }).expect("plain data"), ..ActInput::default() };
+    let frame = ActInput { args: postcard::to_allocvec(&ReadRoomArgs { room: room.room, after: None, rows: None, order: None }).expect("plain data"), ..ActInput::default() };
     let at_the_thread: RoomPage = decode(&done(room.vault.call(Some(member_a.key.clone()), verbs::READ_ROOM, frame, thread_place), &verbs::READ_ROOM).0);
     assert!(at_the_thread.turns.is_empty() && at_the_thread.head.is_none(), "the room read at the thread's place is served no trunk turn: {at_the_thread:?}");
     let no_thread = room.post_in_thread(&member_a, thread_place, room.placing(None), "a trunk turn at the thread's place");

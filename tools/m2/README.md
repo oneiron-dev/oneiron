@@ -101,3 +101,15 @@ commit) makes the vault, writes notes, a room's thread, a claim and the crypto p
 then opens the same folders on both machines (the Owner's accept-upgrade for each changed pack), every item reads back with
 every field the old read gave, and a new note written on each machine lands on the other. It prints `vault outlives: green
 (...)`, naming the old commit, or `vault outlives: red (...)`.
+
+`bash tools/m2/room_newest.sh` (row hole-room-newest): a room is read newest first and `after` takes a turn's id. Alone, in
+its own vault on A only (the seats' side of the door; the pack talk), with a seat of the role member added to a room; it
+prints `room_newest: green (...)` or `room_newest: red (...)`. Over MCP (`room_newest_client.py`) the seat posts three
+turns and reads them through `talk_read_room`: its description says both orders; `rows: 1, order: "NewestFirst"` gives
+the third; `after: "<the first turn's id>"` gives the second and the third; `rows: 1` read on with `after` = the
+`read_on` of the read before, oldest first and newest first, repeats and skips none; and after the read that gave nothing,
+its `read_on` gives the fourth turn posted then. The piece is the talk pack's form (packs/pack-talk/src/forms.rs):
+`ReadRoomArgs.order` (`OldestFirst`, the default every caller had, or `NewestFirst`), `after` a `RoomFrom` (in JSON the
+value a read gave, `{"at", "turn"}`, unchanged, or a turn's id as text; in the bytes an enum), and `RoomPage.read_on`
+beside `next_after` (whose meaning, "more follows", the hook's paging keeps). The MCP tool's description carries what each
+field of its form says of itself (hosts/mcp `fields_said`).

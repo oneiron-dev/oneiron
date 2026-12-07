@@ -304,12 +304,95 @@ pub struct RoomAfter {
     pub turn: Id,
 }
 
-/// `talk.read.room`: the room's turns by time then id. `rows`: at most 256; `None`: 256.
+/// The order a room is read in. `None` in a read: `OldestFirst`, the order every read had before it could choose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoomOrder {
+    /// The oldest turn first; `after` a turn: the turns written after it.
+    #[default]
+    OldestFirst,
+    /// The newest turn first (`rows: 1` gives the latest turn); `after` a turn: the turns written before it.
+    NewestFirst,
+}
+
+/// Where a read of a room goes on from: the value a read gave (`read_on`, or `next_after`) unchanged, or a turn's id.
+/// In JSON (the door's text) it is either of them as it is: the object `{"at": .., "turn": ..}` or the id's text;
+/// in the form's bytes, a variant of this enum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomFrom {
+    /// The value a read gave.
+    Read(RoomAfter),
+    /// A turn's id, as a turn names it.
+    Turn(Id),
+}
+
+impl RoomFrom {
+    /// The turn the read goes on from.
+    pub fn turn(self) -> Id {
+        match self {
+            RoomFrom::Read(after) => after.turn,
+            RoomFrom::Turn(turn) => turn,
+        }
+    }
+}
+
+/// The bytes of a [`RoomFrom`]: a plain enum.
+#[derive(Serialize, Deserialize)]
+enum RoomFromBytes {
+    Read(RoomAfter),
+    Turn(Id),
+}
+
+const ROOM_FROM_SAYS: &str = "any of two values: the value `read_on` (or `next_after`) a read of the room gave, unchanged \
+    ({\"at\": <moment>, \"turn\": <turn id>}), or a turn's id as text. The read goes on from that turn in the read's order: \
+    with `order` OldestFirst (the default) the turns written after it, oldest first; with NewestFirst the turns written \
+    before it, newest first";
+
+impl Serialize for RoomFrom {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match (*self, to.is_human_readable()) {
+            (RoomFrom::Read(after), true) => after.serialize(to),
+            (RoomFrom::Turn(turn), true) => turn.serialize(to),
+            (RoomFrom::Read(after), false) => RoomFromBytes::Read(after).serialize(to),
+            (RoomFrom::Turn(turn), false) => RoomFromBytes::Turn(turn).serialize(to),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomFrom {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<RoomFrom, D::Error> {
+        use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+        struct Either;
+        impl<'de> Visitor<'de> for Either {
+            type Value = RoomFrom;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(ROOM_FROM_SAYS)
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<RoomFrom, E> {
+                Id::deserialize(text.into_deserializer()).map(RoomFrom::Turn)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RoomFrom, A::Error> {
+                RoomAfter::deserialize(MapAccessDeserializer::new(map)).map(RoomFrom::Read)
+            }
+        }
+        if from.is_human_readable() {
+            return from.deserialize_any(Either);
+        }
+        Ok(match RoomFromBytes::deserialize(from)? {
+            RoomFromBytes::Read(after) => RoomFrom::Read(after),
+            RoomFromBytes::Turn(turn) => RoomFrom::Turn(turn),
+        })
+    }
+}
+
+/// `talk.read.room`: the room's turns by time then id, in `order` (`None`: oldest first). `rows`: at most 256;
+/// `None`: 256. `after`: go on from that turn (the value a read gave, or a turn's id).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRoomArgs {
     pub room: Id,
-    pub after: Option<RoomAfter>,
+    pub after: Option<RoomFrom>,
     pub rows: Option<u32>,
+    #[serde(default)]
+    pub order: Option<RoomOrder>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +402,11 @@ pub struct RoomPage {
     pub next_after: Option<RoomAfter>,
     /// This machine's head.
     pub head: Option<Id>,
+    /// What to hand in as `after`, in the same order, to read on from here, whether more follows now or not: the
+    /// page's last turn, or the `after` it was handed when it gave none. `None`: the room gave no turn and none was
+    /// named (read again with no `after`).
+    #[serde(default)]
+    pub read_on: Option<RoomAfter>,
 }
 
 /// `talk.read.thread`: the thread of the trunk turn `thread`, root first, with no forks.
