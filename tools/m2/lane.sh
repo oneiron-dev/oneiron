@@ -47,7 +47,8 @@
 #                                             waited for; landed, its row's task is done ("landed at <commit> from
 #                                             <branch>") and the table is exported as `export` does. A failed export is
 #                                             said by name on the landing's line ("THE TABLE'S EXPORT FAILED: ...") and
-#                                             does not undo the landing. Once landed, the table is exported in every case;
+#                                             does not undo the landing; the answer is then red (TEAM2-14). Once landed,
+#                                             the table is exported in every case;
 #                                             green only with the row closed: a refused read or finish, or a row neither
 #                                             finished there nor Done already, is said ("ITS ROW IS NOT DONE: ...") and
 #                                             the answer is red, after the export.
@@ -671,7 +672,7 @@ PY
 
 # lane_export_to: the destination of the table's export, a setting: M2_TABLE_EXPORT, else the first line of the record
 # `table-export` beside the vault (the Orchestrator writes it at the switch): a local folder, or an ssh target <host>:<folder>
-lane_export_to() { printf '%s' "${M2_TABLE_EXPORT:-$(head -1 "$FA/table-export" 2>/dev/null)}"; }
+lane_export_to() { printf '%s' "${M2_TABLE_EXPORT:-$([ -z "${FA:-}" ] || head -1 "$FA/table-export" 2>/dev/null)}"; }
 
 # lane_export [<destination>]: THE TABLE WRITTEN WHOLE OUTSIDE THE VAULT. The door's read of the table (lane_read_table)
 # is written as one file table-<its time>.json in the destination: written whole under a hidden name, then linked to its
@@ -715,7 +716,7 @@ sha256sum < "$2" | cut -c1-64; readlink table.json'
 # landing (M2_LAND_SECS, 900 s); landed: the row's task, held by the builder, is finished with "landed at <commit> from
 # <branch>"; then the table is exported (lane_export), whatever the row's read and finish answered: a landing stands, so
 # its export is never skipped (TEAM-15). A failed export is said by name on the landing's line and does not undo the
-# landing. Green when it landed and its row is closed: finished here by its holder (taken or blocked), or Done already;
+# landing; the answer is red (TEAM2-14). Green when it landed and its row is closed: finished here by its holder (taken or blocked), or Done already;
 # red after the export when the row's read or finish was refused or the row is in any other state (TEAM-16).
 # seat_inputs <builder>: THE TWO INPUTS A BUILDER IS HANDED (TEAM-14; tools/m2/BUILDER.md): ONEIRON_AS, its key folder, and
 # ONEIRON_DOOR, the seats' path, with the kit's P (the program; else oneiron on the PATH) and TABLE (the table's place, the
@@ -774,7 +775,9 @@ lane_land() {
   fi
   [ -z "$WHY" ] || { undone=$WHY; line="$line; ITS ROW IS NOT DONE: $undone"; }
   if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}"
-  else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)"; fi
+  else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)"; undone=${undone:-export}; fi
+  # A LANDING WHOSE EXPORT FAILED IS NEVER GREEN (TEAM2-14): the only copy outside the vault was not written; the landing
+  # stands and `lane.sh export` writes it again
   [ -z "$undone" ] || return 1
   return 0
 }

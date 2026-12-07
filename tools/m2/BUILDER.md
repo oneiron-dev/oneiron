@@ -4,8 +4,9 @@ The Owner attaches each builder once (`lane.sh attach <builder>`) and hands it O
 its harness is wired from `attach-<builder>.txt` beside the vault (the MCP server and the two hook lines, as ja-ocr's lead).
 Each builder has A PLACE OF ITS OWN and its room there (one room a place, q43): its notes, its turns and its asks are
 there. The lane's rows stay at the table's place (the last line of attach-<builder>.txt), where every builder is a member
-too. Every command below runs with those two alone: `P=<the program>; export ONEIRON_DOOR=<seats> ONEIRON_AS=<key folder>
-ONEIRON_PLACE=<its own place> ONEIRON_ROOM=<its room> TABLE=<the table's place>`; `call` is `$P --as $ONEIRON_AS call
+too. Every command below runs with those two alone: `P=<the program>; export M2_TABLE_EXPORT=<the table's export> ONEIRON_DOOR=<seats> ONEIRON_AS=<key folder>
+ONEIRON_PLACE=<its own place> ONEIRON_ROOM=<its room> TABLE=<the table's place>` (M2_TABLE_EXPORT as attach-<builder>.txt
+names it: where step 9 writes the table's export); `call` is `$P --as $ONEIRON_AS call
 <verb> --place $ONEIRON_PLACE '<json>'` and `tcall` the same with `--place "$TABLE"` (over MCP the same verbs are the
 tools tasks_list, tasks_take, ..., each with the argument place). tasks.*, program.* and the notes PAGE.md and
 DIRECTION.md are called with tcall; notes.create of a plan or a result with call.
@@ -34,7 +35,7 @@ DIRECTION.md are called with tcall; notes.create of a plan or a result with call
    handed back (the files of the conflict named: merge, again). Landed, THE TABLE IS EXPORTED whole outside the vault (row
    lane-table-export: table-<time>.json at the setting M2_TABLE_EXPORT, else the record table-export beside the vault;
    table.json links the newest, every one before stands under its time). A failed export is said on the landing's line
-   ("THE TABLE'S EXPORT FAILED: ...") and the landing stands: `lane.sh export` writes it again. Green only with the row
+   ("THE TABLE'S EXPORT FAILED: ...") and the answer is red; the landing stands: `lane.sh export` writes it again. Green only with the row
    closed: a row you do not hold (not taken, or held by another) or a refused finish is said on the line ("ITS ROW IS NOT
    DONE: ...") and the answer is red; the landing stands, and the row is closed by its holder or the Owner.
 10. Close the row: `call notes.create` with kind result (naming the commit).

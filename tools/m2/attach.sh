@@ -214,9 +214,14 @@ attach() {
 # never the Owner's; with `owner`, the Owner's two commands instead, which are his alone and are kept apart. HARNESS
 # (claude-code when unset, or antigravity) says in whose form the company's lines are printed
 kit() {
-  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" <<'PY'
+  # THE LANE'S KIT NAMES ITS TABLE'S EXPORT (TEAM2-14): with tools/m2/lane.sh loaded (lane_export_to defined), the kit
+  # of a builder names the destination of the table's export (M2_TABLE_EXPORT, else the record table-export beside the
+  # vault), so that its landing with the two inputs (BUILDER.md step 9) exports the table; a company's kit has no table
+  local exports=-
+  if declare -F lane_export_to > /dev/null; then exports=$(lane_export_to 2> /dev/null); fi
+  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" <<'PY'
 import json, shlex, sys
-name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter = sys.argv[1:]
+name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports = sys.argv[1:]
 q = shlex.quote
 # ONEIRON_REPLY_BUDGET: the bytes of a tool reply the harness shows inline (the server's default; 0 turns it off): a
 # longer reply comes in parts, read on by the server's own tool reply_more (hosts/mcp, row hole-reply-budget)
@@ -248,6 +253,14 @@ company = [
     "the lead asks the Owner in the room through MCP, tool talk_turn_post (HEAD: the head talk_read_room gives, null in an empty room), and reads the answer in the ask's thread (talk_read_thread):",
     json.dumps(ask),
 ]
+# the lane's builder: the destination of the table's export, for its landing (lane.sh land) with the two inputs; set
+# before the lines of the ask, which stay the last two
+table_export = [] if exports == "-" else [
+    "the table's export, written after each of the builder's landings (lane.sh land with the two inputs: set it with them; " +
+    ("none is set yet: the Owner names it in the record table-export beside the vault, and this kit is printed again)" if not exports else "its destination)") + ":",
+    f"export M2_TABLE_EXPORT={q(exports)}",
+]
+company = company[:-2] + table_export + company[-2:]
 if harness == "antigravity":
     # Antigravity reads a workspace's plugins (plugin.json and mcp_config.json in .agents/plugins/<name>/; the server is
     # named <plugin>_<server>) and its hooks (.agents/hooks.json: a name, then the events with their commands)
@@ -267,7 +280,7 @@ if harness == "antigravity":
         company[6],
         f"{at}/hooks.json, for a harness on another machine (the two hook lines run on A, through ssh):",
         hooks(there),
-    ] + company[-2:]
+    ] + company[-2 - len(table_export):]
 owners = [
     f"for the holder of the vault's Owner key alone, on A (no line of the company's; the Owner's side of the door): the open asks of the room of {name}, each with its turn, its messages and its text:",
     f"ONEIRON_DOOR={q(door)} {q(program)} call talk.read.asks --place {q(place)} null",
