@@ -34,6 +34,11 @@
 #                                             ends green; what is done is recorded in `imported` beside the vault. A row
 #                                             moved before is repaired by a later import that says more of it (TEAM3-04):
 #                                             its brief revised (attempts, a branch), a landing finished, a head handed in.
+#   bash tools/m2/lane.sh views next|claims|stuck|changed [<ms>]
+#                                             THE TABLE'S FOUR VIEWS (row m3-table-views-inside; tools/m2/table_views.sh):
+#                                             a read through the door, one line a row, printed before the verb's line;
+#                                             with a builder's two inputs (ONEIRON_AS, ONEIRON_DOOR, with P and TABLE) the
+#                                             seat's own read, which writes nothing (no roster note), else the Owner's.
 #   bash tools/m2/lane.sh export [<destination>]  THE TABLE'S EXPORT (row lane-table-export): the door's read of the table
 #                                             at its place (every row: id, state, order, piece, steps, done and expect,
 #                                             depends, attempts, claim, branch, commit, questions and answers) written as one
@@ -989,7 +994,7 @@ for r in rows:  # the whole table in its order; a dependency the table does not 
 print(json.dumps(rows))
 PY
     exit $? ;;
-  attach|import|export|land) ;;
+  attach|import|export|land|views) ;;
   *) usage ;;
 esac
 exec < /dev/null
@@ -1008,6 +1013,14 @@ lane_attach() {
 case "$VERB" in
   attach) [ $# -eq 1 ] || usage; lane_attach "$1" ;;
   import) [ $# -ge 2 ] || usage; trial_vault && attached "$1" && table_place && lane_import "$@" ;;
+  views) { [ $# -ge 1 ] && [ $# -le 2 ]; } || usage
+    . "$HERE/table_views.sh"
+    if [ -n "${ONEIRON_AS:-}" ] && [ -n "${ONEIRON_DOOR:-}" ]; then
+      KA=$ONEIRON_AS; SEAT_A=$ONEIRON_DOOR; PA=${P:-$(command -v oneiron 2> /dev/null)}; TABLE=${M2_SEAT_TABLE:-${TABLE:-}}; FA=""; SEAT_ONLY=1
+      oa() { echo "lane.sh: a call at the Owner's door ($2) with a builder's two inputs: none is made" >&2; return 1; }
+      [ -n "$PA" ] && [ -d "$KA" ] && [ -n "$TABLE" ] || { echo "lane views red: P, ONEIRON_AS or TABLE names nothing"; exit 1; }
+    else trial_vault && table_place || { echo "lane views red: $WHY"; exit 1; }; fi
+    lane_views "$T/view.lines" "$@" && cat "$T/view.lines" && WHY="the view $1 read through the door at the table's place: $(wc -l < "$T/view.lines") row(s)" ;;
   export) [ $# -le 1 ] || usage; trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}" ;;
   land) [ $# -eq 5 ] || usage
     # a builder's two inputs (ONEIRON_AS and ONEIRON_DOOR in its environment): its own calls alone; else the trial vault's

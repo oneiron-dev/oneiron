@@ -71,6 +71,8 @@ fn the_tries_of_a_task_read_back_each_with_who_held_it_and_how_it_ended() {
     let ends = |seen: &TriesSeen| seen.tries.iter().map(|one| (Some(one.attempt), one.number, one.by, one.ended.as_ref().map(|end| (end.how, end.text.clone())))).collect::<Vec<_>>();
     let open: TriesSeen = tasks.done(None, verbs::TRIES, &TaskRef { task });
     assert_eq!(ends(&open), vec![(first.attempt, 1, bea.id, Some((TryEnd::GivenBack, "no time this week".to_string()))), (second.attempt, 2, cal.id, None)]);
+    // Who made it and when (the add of the table's views): its maker, no taker, and not after the first take.
+    assert!(open.made_by.is_some_and(|by| by != bea.id && by != cal.id) && open.made_at.is_some_and(|at| at <= open.tries[0].at), "the add: {:?} at {:?}", open.made_by, open.made_at);
     tasks.moved(Some(&cal), verbs::FINISH, &FinishArgs { task, attempt: None, result: "turned".into(), behind: None, judged: None });
     let done: TriesSeen = tasks.done(Some(&bea), verbs::TRIES, &TaskRef { task });
     assert_eq!((done.state, ends(&done)[1].3.clone()), (TaskState::Done, Some((TryEnd::Done, "turned".to_string()))));

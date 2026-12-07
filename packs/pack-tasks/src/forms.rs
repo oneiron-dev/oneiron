@@ -569,12 +569,15 @@ pub struct TrySeen {
     pub ended: Option<TryEnded>,
 }
 
-/// What `tasks.tries` answers: every try of the task whose Accepted fact counts, in the order of their numbers.
+/// What `tasks.tries` answers: every try of the task whose Accepted fact counts, in the order of their numbers, and
+/// who made the task and when (its Owner fact that counts: the add of the table's views; `None` with no owner proved).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriesSeen {
     pub task: Id,
     pub state: TaskState,
     pub tries: Vec<TrySeen>,
+    pub made_by: Option<Id>,
+    pub made_at: Option<Moment>,
 }
 
 /// `tasks.list`: the tasks at the call's place.

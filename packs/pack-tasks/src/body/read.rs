@@ -3,6 +3,7 @@
 
 use super::rows::{Loaded, ceilings};
 use super::{Act, done, refuse};
+use crate::facts::Fact;
 use crate::forms::{ListArgs, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
 use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
@@ -34,7 +35,9 @@ impl Act<'_> {
             let set_aside = || task.standing.overruled.contains(&holder.attempt).then(|| TryEnded { how: TryEnd::SetAside, at: None, text: String::new() });
             TrySeen { attempt: holder.attempt, number: holder.number, by: holder.by, at: holder.at, ended: result.or_else(back).or_else(set_aside) }
         });
-        done(&TriesSeen { task: task.id, state: task.state, tries: tries.collect() }, Batch::new())
+        // Who made it and when: the earliest Owner fact its own writer stamped (the one that proves the owner).
+        let made = task.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
+        done(&TriesSeen { task: task.id, state: task.state, tries: tries.collect(), made_by: made.map(|seen| seen.written_by), made_at: made.map(|seen| seen.at) }, Batch::new())
     }
 
     fn states(tasks: &[Loaded]) -> BTreeMap<Id, TaskState> {
