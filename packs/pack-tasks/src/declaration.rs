@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Sh
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models: what a task, a brief and an ask are.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -109,6 +109,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // PORTED RULE (task_verb/cancel_settlement.rs, FIX 11105): the vault's Owner may force a cancel of a task he
         // did not make. The power is the verb's own name and sits in no role preset.
         write(verbs::CANCEL_FORCE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
+        // The giving of a table's rows: several assigns in one act. Its power is the verb's own name and sits in no
+        // role preset; a gift is taken back as an assignment is, by naming someone else.
+        write(verbs::DISPATCH, form::DISPATCH_ARGS, form::DISPATCHED, by(verbs::REASSIGN)),
         asks(verbs::ASK, form::ASK_ARGS),
         asks(verbs::CONSULT, form::CONSULT_ARGS),
         // A later word is evidence, not a change: these four name no way back.

@@ -84,6 +84,10 @@ pub mod verbs {
     /// The cancel of a task by one who is not its owner. It is in NO role preset: the vault's Owner holds it (he
     /// holds every power), and whoever he gives it to by name.
     pub const CANCEL_FORCE: Name = Name::new("tasks.cancel.force");
+    /// THE GIVING OF A TABLE'S ROWS (row m3-dispatch-many-by-a-seat): several tasks given to several people in ONE
+    /// act, by one who need not own them. It is in NO role preset: the vault's Owner holds it, and whoever he gives it
+    /// to by name (`grant.give` of this power at the table's place); anyone else is refused `grant.missing_power`.
+    pub const DISPATCH: Name = Name::new("tasks.dispatch");
     pub const ASK: Name = Name::new("tasks.ask");
     pub const CONSULT: Name = Name::new("tasks.consult");
     pub const ASK_WITHDRAW: Name = Name::new("tasks.ask.withdraw");

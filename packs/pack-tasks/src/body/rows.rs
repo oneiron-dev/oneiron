@@ -40,6 +40,8 @@ pub mod ceilings {
     pub const TREE_DEPTH: u32 = 64;
     /// The most revisions one brief holds: each is kept whole in the entity's document.
     pub const REVISIONS: usize = 1_024;
+    /// The most tasks one `tasks.dispatch` gives.
+    pub const GIVES: usize = 256;
 }
 
 /// The key of a task: its entity's.

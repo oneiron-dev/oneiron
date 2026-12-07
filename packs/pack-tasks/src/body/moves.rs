@@ -8,7 +8,7 @@
 use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, streak_key, task_key, task_of_key};
 use super::{Act, done, refuse};
 use crate::facts::{self, Fact, FactSeen, Holder};
-use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
+use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{self, Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
@@ -360,6 +360,39 @@ impl Act<'_> {
             batch = batch.put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, String::new(), Vec::new())?);
         }
         self.moved(task.id, TaskState::Assigned, None, batch)
+    }
+
+    /// `tasks.dispatch` (row m3-dispatch-many-by-a-seat): THE GIVING OF A TABLE'S ROWS. Several tasks, each given to
+    /// the one named beside it, in ONE act: every task is read first and the act writes all its gifts or none. The
+    /// caller need not own them: the Gate admitted it to the verb's power, which only the vault's Owner holds and
+    /// gives by name. Each task must be open, or already given to the same one (then nothing new is written for it);
+    /// a task given to another is a fork, refused by name as an assign's is. A task named twice, an ask and a watcher
+    /// are refused.
+    pub fn dispatch(&self, verb: &Name, args: DispatchArgs) -> Result<Answer, Refusal> {
+        if args.gives.is_empty() {
+            return Err(refuse(words::INPUT_UNREADABLE, "a dispatch names at least one task and the one it is given to"));
+        }
+        self.fits("the gives of a dispatch", args.gives.len(), ceilings::GIVES)?;
+        let mut named = std::collections::BTreeSet::new();
+        let (mut batch, mut moved) = (Batch::new(), Vec::with_capacity(args.gives.len()));
+        for give in &args.gives {
+            if !named.insert(give.task) {
+                return Err(refuse(words::INPUT_UNREADABLE, format!("a dispatch names the task {} twice", give.task.to_hex())));
+            }
+            let task = self.load(give.task)?;
+            self.no_watcher(&task, verb)?;
+            if task.meta.role == Role::Ask {
+                return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task {} is an ask: it is given to no one, and {verb} is no move of it", task.id.to_hex())));
+            }
+            self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned])?;
+            match task.standing.assignee.filter(|_| task.state == TaskState::Assigned) {
+                Some(held) if held == give.to => {}
+                Some(held) => return Err(fork(task.id, held, give.to)),
+                None => batch = batch.put(self.fact(task.id, task.place, Fact::Given { to: give.to, by: self.me() })?),
+            }
+            moved.push(Moved { task: task.id, state: TaskState::Assigned, attempt: None });
+        }
+        done(&Dispatched { moved }, batch)
     }
 
     /// `tasks.accept` (the assignee) and `tasks.take` (anyone, for a task open to take): the Accepted fact with its

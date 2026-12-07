@@ -482,6 +482,29 @@ fn the_vaults_owner_may_force_the_cancel_of_a_task_he_did_not_make_and_a_member_
     assert_eq!(tasks.get(Some(&bea), task).state, TaskState::Cancelled);
 }
 
+/// Row m3-dispatch-many-by-a-seat: THE GIVING OF A TABLE'S ROWS. `tasks.dispatch` is in no role preset: a member is
+/// refused it by the Gate; the vault's Owner, who made none of the tasks, gives two of Bea's tasks to two people in
+/// one act; each then reads Assigned to its one and is taken by that one alone. A task named twice is refused whole.
+#[test]
+fn a_dispatch_gives_several_tasks_to_several_people_in_one_act_and_a_member_without_its_power_is_refused() {
+    use pack_tasks::forms::{DispatchArgs, Dispatched};
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let (one, two) = (tasks.create(Some(&bea), &CreateArgs::line("dig the beds")), tasks.create(Some(&bea), &CreateArgs::line("mend the gate")));
+    let gives = DispatchArgs { gives: vec![AssignArgs { task: one, to: bea.id }, AssignArgs { task: two, to: cal.id }] };
+    assert_eq!(tasks.refused(Some(&cal), verbs::DISPATCH, &gives).word, core_grant::words::MISSING_POWER, "no role holds the giving");
+    let twice = DispatchArgs { gives: vec![AssignArgs { task: one, to: bea.id }, AssignArgs { task: one, to: cal.id }] };
+    assert_eq!(tasks.refused(None, verbs::DISPATCH, &twice).word, words::INPUT_UNREADABLE, "a task named twice is refused whole");
+    assert_eq!(tasks.get(Some(&bea), one).state, TaskState::Open, "the refused acts wrote nothing");
+    let given: Dispatched = tasks.done(None, verbs::DISPATCH, &gives);
+    assert_eq!(given.moved.iter().map(|m| (m.task, m.state)).collect::<Vec<_>>(), [(one, TaskState::Assigned), (two, TaskState::Assigned)]);
+    assert_eq!((tasks.get(Some(&bea), one).assignee, tasks.get(Some(&bea), two).assignee), (Some(bea.id), Some(cal.id)));
+    assert_eq!(tasks.refused(Some(&bea), verbs::TAKE, &TaskRef { task: two }).word, words::NOT_ASSIGNEE, "given to Cal by name");
+    assert_eq!(tasks.moved(Some(&cal), verbs::TAKE, &TaskRef { task: two }).state, TaskState::Taken, "Cal takes the one given to him");
+    let again = DispatchArgs { gives: vec![AssignArgs { task: one, to: cal.id }] };
+    assert_eq!(tasks.refused(None, verbs::DISPATCH, &again).word, words::ASSIGNMENT_FORK, "a task given to another is a fork, refused by name");
+}
+
 /// Sentence 9, by what the pack's OWN READS answer: `tasks.get` and the ask's read on the restored vault give the
 /// state, the settlement, how it settled and both words with their writers and which of them counted, the same as
 /// before the archive. (What a read answers is made from the rows' stamps too, so this fails where a restore

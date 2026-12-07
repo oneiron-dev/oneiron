@@ -31,6 +31,8 @@ pub mod names {
     pub const REPORT_ARGS: Name = Name::new("tasks.form.report_args");
     pub const FINISH_ARGS: Name = Name::new("tasks.form.finish_args");
     pub const MOVED: Name = Name::new("tasks.form.moved");
+    pub const DISPATCH_ARGS: Name = Name::new("tasks.form.dispatch_args");
+    pub const DISPATCHED: Name = Name::new("tasks.form.dispatched");
     pub const ASK_ARGS: Name = Name::new("tasks.form.ask_args");
     pub const CONSULT_ARGS: Name = Name::new("tasks.form.consult_args");
     pub const ASKED: Name = Name::new("tasks.form.asked");
@@ -270,6 +272,18 @@ pub struct TaskRef {
 pub struct AssignArgs {
     pub task: Id,
     pub to: Id,
+}
+
+/// `tasks.dispatch`: each task and the one it is given to, in one act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchArgs {
+    pub gives: Vec<AssignArgs>,
+}
+
+/// What `tasks.dispatch` answers: each task given, in the order named, with the state it reads as after the act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dispatched {
+    pub moved: Vec<Moved>,
 }
 
 /// `tasks.decline`, `tasks.give_back`, `tasks.refuse`, `tasks.redo`, `tasks.fail`, `tasks.cancel`: the task and one
@@ -759,6 +773,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ReportArgs>(names::REPORT_ARGS);
     w.form::<FinishArgs>(names::FINISH_ARGS);
     w.form::<Moved>(names::MOVED);
+    w.form::<DispatchArgs>(names::DISPATCH_ARGS);
+    w.form::<Dispatched>(names::DISPATCHED);
     w.form::<AskArgs>(names::ASK_ARGS);
     w.form::<ConsultArgs>(names::CONSULT_ARGS);
     w.form::<KeyedAsked>(names::ASKED);

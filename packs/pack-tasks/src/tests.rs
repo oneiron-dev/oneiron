@@ -162,6 +162,27 @@ fn two_assigned_facts_that_name_different_people_for_one_assignment_close_the_ta
     assert_eq!((standing.fork, standing.assignee, standing.assignment), (None, Some(id(CAL)), Some(id(11))));
 }
 
+/// Row m3-dispatch-many-by-a-seat: a dispatch's Given counts from its proved writer as an owner's assign does (the
+/// Gate judged the giving power at the act); one whose writer is not the one it names is skipped; the assignee's
+/// accept then holds the task; an owner's reassign stands in place of it; a Given and an owner's Assigned to another
+/// in the same slot are a fork.
+#[test]
+fn a_dispatchs_given_counts_from_its_writer_as_an_owners_assign_and_a_forged_one_is_skipped() {
+    let rules = FoldRules::default();
+    let given = |n: u8, by: u8, to: u8| seen(n, by, 2, Fact::Given { to: id(to), by: id(by) });
+    let standing = fold(&[owner_fact(), given(10, BEA, CAL)], &BTreeSet::new(), &BTreeSet::new(), &rules);
+    assert_eq!((standing.assignee, standing.by_take, standing.assignment), (Some(id(CAL)), false, Some(id(10))));
+    assert_eq!(state_of(Role::Task, &standing, &[], &[], &BTreeSet::new(), false), TaskState::Assigned);
+    let forged = [owner_fact(), seen(10, CAL, 2, Fact::Given { to: id(CAL), by: id(BEA) })];
+    assert_eq!(fold(&forged, &BTreeSet::new(), &BTreeSet::new(), &rules).assignee, None, "a name inside the fact is no proof");
+    let held = fold(&[owner_fact(), given(10, BEA, CAL), accepted(12, CAL, 50, 1, None)], &BTreeSet::new(), &BTreeSet::new(), &rules);
+    assert_eq!(held.holder.map(|h| h.by), Some(id(CAL)), "the one it was given to holds it");
+    let reassigned = fold(&[owner_fact(), given(10, BEA, CAL), assigned(11, OWNER, BEA, Some(10))], &BTreeSet::new(), &BTreeSet::new(), &rules);
+    assert_eq!((reassigned.fork, reassigned.assignee), (None, Some(id(BEA))));
+    let forked = fold(&[owner_fact(), given(10, BEA, CAL), assigned(11, OWNER, BEA, None)], &BTreeSet::new(), &BTreeSet::new(), &rules);
+    assert!(forked.fork.is_some() && forked.assignee.is_none());
+}
+
 #[test]
 fn a_fact_counts_by_who_provably_wrote_it_and_one_that_proves_nothing_is_skipped() {
     let rules = FoldRules::default();
@@ -613,7 +634,7 @@ fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 b55271c0e37ad9adc1fc1ebf2d2cb0c18340ff78a5663623adbb8fac95f32df8");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 de91407c8137603f39d9f3a92eaa829d46609bf964d933ae22343a99397962ac");
 }
 
 #[path = "../../declaration_pin.rs"]

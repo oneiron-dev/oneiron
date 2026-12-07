@@ -29,6 +29,11 @@ pub enum Fact {
     /// that a habit's check-ins are read by its own key's prefix; the day is the day of the fact's stamp. (Added at
     /// the end of the form after its first publication.)
     CheckedIn { by: Id, checkin: Id },
+    /// The task is given to `to` by `by` in a dispatch (`tasks.dispatch`, row m3-dispatch-many-by-a-seat): written by
+    /// that verb alone, whose power the Gate judged at the act (the Owner's, or his gift by name), so it counts from
+    /// its proved writer as an owner's Assigned does, in the first slot. (Added at the end of the form after its first
+    /// publication.)
+    Given { to: Id, by: Id },
 }
 
 /// A fact as it is stored: its row's own id, who the Gate stamped as its writer, and when.
@@ -143,6 +148,9 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, given_back: &BTreeS
             .iter()
             .filter_map(|seen| match &seen.fact {
                 Fact::Assigned { to, by, replaces, .. } if *by == seen.written_by && (manages(*by) || (rules.open_to_take && to == by)) => Some((seen.id, *to, *replaces, manages(*by))),
+                // A dispatch: the Gate admitted its writer to the giving of the place's rows, as the fold cannot read a
+                // Grant (a cancel counts from any proved writer for the same reason: its verb is judged at the act).
+                Fact::Given { to, by } if *by == seen.written_by => Some((seen.id, *to, None, true)),
                 _ => None,
             })
             .collect();
