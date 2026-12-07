@@ -48,7 +48,10 @@
 #                                             there links the export of the read that began last; every export stands
 #                                             under the time its read began. A read with a row the door could not read
 #                                             publishes nothing. The file is a rows list: `import` takes it into a fresh
-#                                             vault as it is.
+#                                             vault as it is. THE WAY BACK (row m3-table-way-back; tools/m3/table_way_back.sh):
+#                                             with a builder's two inputs (ONEIRON_AS, ONEIRON_DOOR, with P and TABLE) the
+#                                             read is the seat's own; a row changed both in table.json there since the
+#                                             export it links and inside the vault is named, red, table.json left as it is.
 #   bash tools/m2/lane.sh land <builder> <work> <target> <remote> <private>
 #                                             THE LANDING AT THE DOOR: program.land of the handed-in work as the builder,
 #                                             waited for; landed, its row's task is done ("landed at <commit> from
@@ -280,9 +283,17 @@ elif how_now == "held_assign":
 # tries here) carries none. At a create no try of a new task stands yet: a row done or taken here continues its last
 # attempt with the import's take
 held_here = sys.argv[8] if len(sys.argv) > 8 else ""
+# A ROW WITH NO ORDER KEEPS NONE (row m3-table-way-back): an export names a row the table gave no order (a question asked
+# inside, never put in order) with the order null; the import sets it no priority, so the way back reads it null again
+prio = None if "order" in r and r["order"] is None else min(int(order), 255)
 carried = max(0, (r.get("attempts") if isinstance(r.get("attempts"), int) else 0) - (int(held_here) if held_here.isdigit() else 1 if how_now in ("done", "take") else 0))
 if carried and kind == "build":
     limits = limits + ["%d attempt(s) of this row before the table was restored" % carried]
+# A ROW DONE WITH NO ATTEMPT (row m3-table-way-back): a row closed, landed or answered with no attempt (the look closed it
+# untaken) is done here by the Owner's own take, which is no attempt of the row: its brief says so, and the export does
+# not count that try, so the way back gives 0 attempts again
+if how_now == "done" and not (r.get("attempts") if isinstance(r.get("attempts"), int) else 0):
+    limits = limits + ["done at the import with no attempt: the import's own try is none"]
 # A HAND-IN WITH NO HEAD KEEPS ITS BRANCH (row t2-03-switch-keeps-history; TEAM2-03): the board names a handed-in row's
 # branch but no head and no run receipt, so no program.hand_in is made for it (none is made up from the branch); its
 # claimer and branch are kept in the brief, and the export reads the row handed in on that branch while its claimer holds
@@ -299,6 +310,9 @@ if how == "create":
       "watch": False, "origin": None, "written_from": [], "caller_key": list(("lane row " + rid).encode())}))
     result = {"landed": "landed at " + (r.get("landed_commit") or "-") + (" from " + r["branch"] if r.get("branch") else ""), "closed": "closed in the lane's table", "answered": "answered: " + (r.get("answer") or ""),
               "failed": " ".join((r.get("why") or "failed in the lane's table").split())}.get(state, "")
+    # THE REASON OF A CLOSE (row m3-table-way-back): a closed row keeps the reason it was closed with (the export's why)
+    if state == "closed" and (r.get("why") or "").strip():
+        result = " ".join(r["why"].split())
     print("move %s %s %s" % (how_now if how_now in ("done", "take", "cancel", "fail", "assign") else "-", claimer or "-", result), file=sys.stderr)
 elif how == "block":
     # A HELD ROW KEEPS WHY IT WAITS (TEAM2-02): a claimed row its holder reported blocked is reported blocked again by
@@ -310,7 +324,7 @@ elif how == "block":
         print("block %s %s %s" % (rid, claimer, ",".join(on)), file=sys.stderr)
 elif how_now == "open":
     print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None, "limits": None, "read_first": None,
-      "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
+      "done_means": None, "ask_when": None, "priority": prio, "expected": None, "waits_on": waits,
       "open_to_take": open_to_take}))
     print("set %s %s %s %s" % (rid, order, "open" if open_to_take else "held", ",".join(waits) or "-"), file=sys.stderr)
 elif how_now in ("take", "held", "assign", "held_assign") and kind == "build":
@@ -325,14 +339,14 @@ elif how_now in ("take", "held", "assign", "held_assign") and kind == "build":
     waits = [have[d] for d in inside if d in have] + ([outside_id(d) for d in outside] if how_now == "take" else [])
     print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None,
       "limits": limits if how_now in ("take", "assign") else None, "read_first": None,
-      "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
+      "done_means": None, "ask_when": None, "priority": prio, "expected": None, "waits_on": waits,
       "open_to_take": None}))
     print("set %s %s %s %s" % (rid, order, how_now, ",".join(waits) or "-"), file=sys.stderr)
 else:  # a row done or a question keeps the table's order too (its priority), its wiring as it was made; a build row
     # done has no limit (a row held at an import before and landed since: "held" goes)
     print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None,
       "limits": limits if kind == "build" and how_now == "done" else None, "read_first": None,
-      "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": None,
+      "done_means": None, "ask_when": None, "priority": prio, "expected": None, "waits_on": None,
       "open_to_take": None}))
     print("set %s %s %s -" % (rid, order, how_now), file=sys.stderr)
 PY
@@ -747,6 +761,7 @@ HANDIN = re.compile(r"^handed in outside the vault on the branch (\S+) at (\S+) 
 CARRIED = re.compile(r"^([0-9]+) attempt\(s\) of this row before the table was restored$")
 HANDED = re.compile(r"^handed in outside the vault by (\S+) on the branch (\S+): no head or run receipt came with it$")
 BLOCKED_HELD = re.compile(r"^blocked outside the vault on the rows (\S+): reported blocked again when its claimer is attached$")
+NO_ATTEMPT = "done at the import with no attempt: the import's own try is none"
 # THE SAME SEAT GOES ON (row vault-takes-second-hand-in): the lane's table counts a claim again by the session that claimed
 # the row before as the same attempt (engine_rows.py, claim). So a try given back as the table reopens the row (the relay
 # gives such a give-back the text "reopened on the lane's table: <why>") and then taken next by the same person continues
@@ -839,14 +854,14 @@ for t in tasks:
     rows.append({"id": t["line"], "kind": kind, "state": state, "order": brief.get("priority") or None,
         "piece": b.get("objective", "") if kind == "build" else "", "steps": steps,
         "done": means[0] if kind == "build" else "", "expect": means[1] if kind == "build" else "",
-        "depends_on": ",".join(deps), "attempts": carried + attempts_of(tries.get("tries") or []),
+        "depends_on": ",".join(deps), "attempts": max(0, carried + attempts_of(tries.get("tries") or []) - (1 if NO_ATTEMPT in limits else 0)),
         "claimed_by": who.get(holder, holder) if taken else (held or "") if state in ("claimed", "handed_in") else assignee, "branch": branch,
         "repo": landing.get("repo") or pending.get("repo") or "" if state == "handed_in" else "",
         "head": landing.get("head") or pending.get("head") or "" if state == "handed_in" else "",
         "landed_commit": commit if kind == "build" else "",
         "question": b.get("objective", "") if kind == "question" else "", "about": about or "",
         "default": means[0] if kind == "question" else "", "answer": means[1] if kind == "question" else "",
-        "waits_outside": outside, "blocked_on": blocked_on, "why": result if state == "failed" else ""})
+        "waits_outside": outside, "blocked_on": blocked_on, "why": result if state in ("failed", "closed") else ""})
 rows.sort(key=lambda r: (r["order"] is None, r["order"] or 0, r["id"]))
 json.dump(rows, open(out, "w"), indent=1, sort_keys=True)
 open(out, "a").write("\n")
@@ -867,7 +882,7 @@ lane_export_to() { printf '%s' "${M2_TABLE_EXPORT:-$([ -z "${FA:-}" ] || head -1
 # export table.json links instead, when there is one; WHY: the reason when it failed.
 lane_export() {
   local to=${1:-$(lane_export_to)} file sum back host dir linked
-  EXPORTED=""; EXPORT_KEPT=""
+  EXPORTED=""; EXPORT_KEPT=""; EXPORT_BOTH=""
   [ -n "$to" ] || { WHY="no destination is set (M2_TABLE_EXPORT, or the record table-export beside the vault)"; return 1; }
   file="table-$(date -u +%Y%m%dT%H%M%S.%NZ).json"
   lane_read_table "$T/export.json" || return 1
@@ -878,20 +893,39 @@ lane_export() {
   local put='set -e; umask 077; mkdir -p -- "$1"; cd -- "$1"; cat > ".$2.part"; ln ".$2.part" "$2"; rm -f ".$2.part"
 exec 9>> .table.lock; if command -v flock > /dev/null; then flock 9; fi
 now=$(readlink table.json || :); case "$now" in table-*.json) ;; *) now="" ;; esac
-if [ -z "$now" ] || [ "$(printf "%s\n" "$now" "$2" | LC_ALL=C sort | tail -1)" = "$2" ]; then
-  ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json
+both=""
+if [ -e table.json ] && [ -f .table.base.json ]; then
+  both=$(python3 -I -c "
+import json, sys
+def rows(f):
+    try: return {r[\"id\"]: r for r in json.load(open(f))}
+    except Exception: return {}
+base, out, new = (rows(f) for f in sys.argv[1:4])
+same = lambda a, b: json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+said = []
+for i in sorted(set(out) | set(new)):
+    if not same(out.get(i), base.get(i)) and not same(new.get(i), base.get(i)) and not same(out.get(i), new.get(i)):
+        o, n = out.get(i) or {}, new.get(i) or {}
+        said.append(i + \" (\" + \",\".join(k for k in sorted(set(o) | set(n)) if not same(o.get(k), n.get(k))) + \")\")
+print(\"; \".join(said))" .table.base.json table.json "$2")
 fi
-sha256sum < "$2" | cut -c1-64; readlink table.json'
+if [ -z "$both" ] && { [ -z "$now" ] || [ "$(printf "%s\n" "$now" "$2" | LC_ALL=C sort | tail -1)" = "$2" ]; }; then
+  ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json; cp -f "$2" .table.base.json.next; mv -f .table.base.json.next .table.base.json
+fi
+sha256sum < "$2" | cut -c1-64; readlink table.json || echo table.json; printf "%s\n" "$both"'
   if [[ "$to" =~ ^[^/]+: ]]; then
     host=${to%%:*}; dir=${to#*:}
     back=$("${M1_SSH[@]}" "$host" "bash -c $(printf %q "$put") put $(printf %q "$dir") $file" < "$T/export.json" 2> "$T/export.err")
   else
     back=$(bash -c "$put" put "$to" "$file" < "$T/export.json" 2> "$T/export.err")
   fi || { WHY="the export to $to was not written: $(first "$T/export.err")"; return 1; }
-  linked=${back#*$'\n'}; back=${back%%$'\n'*}
+  local both; both=$(sed -n 3p <<< "$back"); linked=$(sed -n 2p <<< "$back"); back=$(sed -n 1p <<< "$back")
   [ "$back" = "$sum" ] || { WHY="the export written to $to/$file reads back ${back:0:12}, not the ${sum:0:12} that was sent"; return 1; }
   [ "$linked" = "$file" ] || EXPORT_KEPT=$linked
   EXPORTED="$to/$file"; EXPORT_ROWS=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$T/export.json")
+  # A ROW CHANGED ON BOTH SIDES (row m3-table-way-back): changed in table.json there since the export it links was written,
+  # and changed inside the vault since then too, differently: named, never silently won by either side
+  [ -z "$both" ] || { EXPORT_BOTH=$both; WHY="THE ROW(S) CHANGED ON BOTH SIDES since the last export, outside in $to/table.json and inside the vault: $both; the vault's table is kept as $EXPORTED and table.json still links ${linked}: nothing was won"; return 1; }
 }
 
 # lane_land <builder> <work> <target> <remote> <private>: THE LANDING AT THE DOOR, with the table's export after it. As
@@ -1117,7 +1151,17 @@ case "$VERB" in
       [ -n "$PA" ] && [ -d "$KA" ] && [ -n "$TABLE" ] || { echo "lane views red: P, ONEIRON_AS or TABLE names nothing"; exit 1; }
     else trial_vault && table_place || { echo "lane views red: $WHY"; exit 1; }; fi
     lane_views "$T/view.lines" "$@" && cat "$T/view.lines" && WHY="the view $1 read through the door at the table's place: $(wc -l < "$T/view.lines") row(s)" ;;
-  export) [ $# -le 1 ] || usage; trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}" ;;
+  export) [ $# -le 1 ] || usage
+    # THE WAY BACK WITH A BUILDER'S TWO INPUTS (row m3-table-way-back): ONEIRON_AS and ONEIRON_DOOR set, with the kit's P
+    # and TABLE, the read is the builder's own at the seats' side (as views reads); no record beside the vault, no ssh
+    if [ -n "${ONEIRON_AS:-}" ] && [ -n "${ONEIRON_DOOR:-}" ]; then
+      KA=$ONEIRON_AS; SEAT_A=$ONEIRON_DOOR; PA=${P:-$(command -v oneiron 2> /dev/null)}; TABLE=${M2_SEAT_TABLE:-${TABLE:-}}; FA=""; SEAT_ONLY=1
+      oa() { echo "lane.sh: a call at the Owner's door ($2) with a builder's two inputs: none is made" >&2; return 1; }
+      [ -n "$PA" ] && [ -d "$KA" ] && [ -n "$TABLE" ] || { echo "lane export red: P, ONEIRON_AS or TABLE names nothing"; exit 1; }
+      lane_export "$@" && WHY="the table at the place ${TABLE:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows), read with a builder's two inputs${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}"
+    else
+      trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}"
+    fi ;;
   land) [ $# -eq 5 ] || usage
     # a builder's two inputs (ONEIRON_AS and ONEIRON_DOOR in its environment): its own calls alone; else the trial vault's
     if [ -n "${ONEIRON_AS:-}" ] && [ -n "${ONEIRON_DOOR:-}" ]; then seat_inputs "$1" && lane_land "$@"; else trial_vault && lane_land "$@"; fi ;;
