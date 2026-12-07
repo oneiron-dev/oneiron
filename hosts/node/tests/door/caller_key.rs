@@ -264,6 +264,100 @@ fn a_pending_signing_request_is_read_by_the_seat_that_asked_for_it_alone() {
     stop(&f, host);
 }
 
+// M2 review: the two calls below are *allowed* independent seat operations.
+// M2-08's booked check, copied unchanged but for q48: since M2-04 the readout answers only to the proof of the key that
+// must sign, so each seat presents its OWN proof in it (host_node::door::proofs_as, as its call already does).
+#[test]
+fn m2_read_each_signing_prompt_while_both_seats_are_waiting() {
+    let f = Folders::new(); f.make(); let host = f.run_with_seats();
+    let mut seats = vec![];
+    for name in ["Mia", "Jules"] {
+        let folder = f.dir.path().join(name);
+        let person = let_in_with_own_key(&f, PersonKind::Human, name, &folder);
+        let powers = [SET, core_grant::judge::setting_key_power(&RECOVERY_WAIT_MS).unwrap()];
+        done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(person), None, powers.into_iter().collect(), Reach::Vault, GrantKind::Ordinary)));
+        seats.push((name, host_node::door::OwnKey::open(&folder).unwrap()));
+    }
+    never_ask_for_reversible_work(&f);
+    let arg = SlotValue { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault, value: SettingValue::Int(86_400_000) };
+    for (name, key) in &seats {
+        let proof = host_node::door::proofs_as(&f.seats(), key, &[name.to_string()]).unwrap();
+        let req = j!({"verb":SET.as_str(), "as":proof[0], "call":name, "args_raw":hex(&arg)});
+        let r = ask(&f.seats(), "call", &req).unwrap();
+        assert_eq!(r["error"]["data"]["word"], "gate.sign_this_first");
+    }
+    let counts: Vec<_> = seats.iter().map(|(name, key)| {
+        let proof = host_node::door::proofs_as(&f.seats(), key, &[name.to_string()]).unwrap();
+        ask(&f.seats(), "acts_to_sign", &j!({"call":name, "as":proof[0]})).unwrap()["result"]["acts"].as_array().unwrap().len()
+    }).collect();
+    stop(&f, host);
+    assert_eq!(counts, [1,1], "each seat's promised frame is waiting for its own call");
+}
+
+/// M2-08, the piece: two authorized writes waiting to be signed at once are both signed. Mia and Jules may each set a
+/// Setting their own key must sign; both calls are answered `gate.sign_this_first` before either is signed, so a
+/// frame waits for each call at once. Their two programs then run at the same moment, each reading, signing and
+/// handing in its own frames and telling its own call again: both calls land, signed by the key of each, and nothing
+/// waits for either call afterwards.
+#[test]
+fn two_authorized_writes_waiting_to_be_signed_at_once_are_both_signed() {
+    use host_node::door::{OwnKey, proofs_as};
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with_seats();
+    let mut seats = Vec::new();
+    for name in ["Mia", "Jules"] {
+        let folder = f.dir.path().join(name);
+        let person = let_in_with_own_key(&f, PersonKind::Human, name, &folder);
+        let powers = [SET, core_grant::judge::setting_key_power(&RECOVERY_WAIT_MS).expect("a key's power")];
+        done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(person), None, powers.into_iter().collect(), Reach::Vault, GrantKind::Ordinary)));
+        let key = OwnKey::open(&folder).expect("the seat's key");
+        seats.push((format!("{name}'s set, waiting with the other's"), folder, person, key));
+    }
+    never_ask_for_reversible_work(&f);
+    let set = SlotValue { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault, value: SettingValue::Int(86_400_000) };
+    let waiting = |name: &str, key: &OwnKey| -> usize {
+        let proof = proofs_as(&f.seats(), key, &[name.to_string()]).expect("the door gives a challenge").remove(0);
+        let answer = ask(&f.seats(), "acts_to_sign", &j!({"call": name, "as": proof})).expect("the door answers");
+        answer["result"]["acts"].as_array().unwrap_or_else(|| panic!("a readout answers its acts: {answer}")).len()
+    };
+
+    // Both writes wait for their keys at once.
+    for (name, _, _, key) in &seats {
+        let proof = proofs_as(&f.seats(), key, &[name.clone()]).expect("the door gives a challenge").remove(0);
+        let told = ask(&f.seats(), "call", &j!({"verb": SET.as_str(), "as": proof, "call": name, "args_raw": hex(&set)})).expect("the door answers");
+        assert_eq!(told["error"]["data"]["word"], "gate.sign_this_first", "{name}: the key must sign the act first: {told}");
+    }
+    for (name, _, _, key) in &seats {
+        assert_eq!(waiting(name, key), 1, "{name}: one frame waits for this call while the other call's waits too");
+    }
+
+    // Both programs at the same moment: each signs its own frames and lands its own call.
+    let barrier = std::sync::Barrier::new(seats.len());
+    let landed: Vec<Output> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = seats
+            .iter()
+            .map(|(name, folder, _, _)| {
+                let (barrier, set) = (&barrier, &set);
+                let f = &f;
+                scope.spawn(move || {
+                    barrier.wait();
+                    seat(f, &["--as", folder.to_str().expect("a path"), "call", SET.as_str(), "--args-raw", &hex(set), "--call", name])
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|job| job.join().expect("a seat's program")).collect()
+    });
+    for ((name, _, person, key), told) in seats.iter().zip(&landed) {
+        assert!(told.status.success() && text(&told.stderr).contains("signed"), "{name}: the call lands, signed by its own key: {} {}", text(&told.stdout), text(&told.stderr));
+        let answer = json(told);
+        assert_eq!(answer["answer"], "done", "{name}: {answer}");
+        assert!(acted_as(&answer, *person), "{name}: the receipt names its own seat: {answer}");
+        assert_eq!(waiting(name, key), 0, "{name}: nothing waits once it landed");
+    }
+    stop(&f, host);
+}
+
 /// Several calls in one request at the door (`calls`, the challenges of all of them asked in one request before):
 /// each is proved by the caller's own key over its own challenge and answered as `call` answers it. One of them that
 /// names no key is not carried on the seats' side, and the others are.

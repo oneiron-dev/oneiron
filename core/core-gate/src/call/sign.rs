@@ -367,7 +367,9 @@ fn own_device_key(gate: &Gate, read: &ReadState, actor: &ProvedActor) -> Option<
 /// ([`Gate::hand_signed_acts`]) and tells the SAME call again: the act is taken only when it is one this Gate asked
 /// for under that call's id, still the frame this run makes (the same kind, payload, signer, number and parents),
 /// signed no later than now, and verifies. It lands in the call's one commit, once: the call's id then answers
-/// its first answer. One call's frames are kept at a time; a close forgets them and the caller asks again.
+/// its first answer. Each call's frames, and what was handed in for it, are kept under that call's id alone, so two
+/// callers whose devices are asked to sign at the same moment each find their own frames (M2-08); a close forgets them
+/// and the caller asks again.
 /// It can NOT sign for anyone: the act is its signer's own, and the fold judges it as that key's act.
 #[derive(Default)]
 pub(crate) struct OwnKeyActs(std::sync::Mutex<OwnKeyState>);
@@ -377,10 +379,10 @@ struct OwnKeyState {
     /// The host's call that runs now, and whether this run asked its device to sign.
     running: Option<crate::CallId>,
     asked_now: bool,
-    /// The frames asked of a device, with the call that asked.
-    asked: Option<(crate::CallId, Vec<ActBody>)>,
-    /// What a device signed, handed in for a call.
-    handed: Option<(crate::CallId, Vec<SignedAct>)>,
+    /// The frames asked of a device, under the call that asked: one list for each call still waiting for its device.
+    asked: BTreeMap<crate::CallId, Vec<ActBody>>,
+    /// What a device signed, handed in under the call it was signed for, for that call's next telling.
+    handed: BTreeMap<crate::CallId, Vec<SignedAct>>,
 }
 
 impl OwnKeyActs {
@@ -398,20 +400,21 @@ impl OwnKeyActs {
         let state = self.state();
         state.asked_now && state.running == Some(call)
     }
-    /// The call ended: what was handed in is spent; the frames stay only while the answer still asks for them.
+    /// The call ended: what was handed in for it is spent; its frames stay only while its answer still asks for them.
+    /// Another call's frames and handed acts are that call's, and stay.
     pub(crate) fn ran(&self, call: crate::CallId, still_asked: bool) {
         let mut state = self.state();
         state.running = None;
-        state.handed = None;
-        if !still_asked && state.asked.as_ref().is_some_and(|(asked, _)| *asked == call) {
-            state.asked = None;
+        state.handed.remove(&call);
+        if !still_asked {
+            state.asked.remove(&call);
         }
     }
     pub(crate) fn asked(&self, call: crate::CallId) -> Vec<ActBody> {
-        self.state().asked.as_ref().filter(|(asked, _)| *asked == call).map(|(_, frames)| frames.clone()).unwrap_or_default()
+        self.state().asked.get(&call).cloned().unwrap_or_default()
     }
     pub(crate) fn hand(&self, call: crate::CallId, acts: Vec<SignedAct>) {
-        self.state().handed = Some((call, acts));
+        self.state().handed.insert(call, acts);
     }
     /// The act the device signed over exactly `framed` (its own moment of signing apart), or the refusal that asks
     /// for it, with the frame kept.
@@ -420,15 +423,12 @@ impl OwnKeyActs {
         let Some(call) = state.running else {
             return Err(no_key("the key that must sign this act is on the caller's own device, and only a host's call asks a device to sign"));
         };
-        let asked_here = |body: &ActBody| state.asked.as_ref().is_some_and(|(asked, frames)| *asked == call && frames.contains(body));
+        let asked_here = |body: &ActBody| state.asked.get(&call).is_some_and(|frames| frames.contains(body));
         let fits = |act: &&SignedAct| act.body.at <= framed.at && act.body == ActBody { at: act.body.at, ..framed.clone() } && asked_here(&act.body) && signed_for_its_use(act);
-        if let Some(act) = state.handed.as_ref().filter(|(handed, _)| *handed == call).and_then(|(_, acts)| acts.iter().find(fits)) {
+        if let Some(act) = state.handed.get(&call).and_then(|acts| acts.iter().find(fits)) {
             return Ok(act.clone());
         }
-        match &mut state.asked {
-            Some((asked, frames)) if *asked == call => frames.push(framed),
-            slot => *slot = Some((call, vec![framed])),
-        }
+        state.asked.entry(call).or_default().push(framed);
         state.asked_now = true;
         Err(Refusal::new(crate::words::SIGN_THIS_FIRST, "this act is signed by the key on the caller's own device: sign the bytes this Gate keeps for the call, hand them in, and tell the same call again"))
     }
