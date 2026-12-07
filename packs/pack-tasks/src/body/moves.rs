@@ -373,6 +373,13 @@ impl Act<'_> {
             return Err(refuse(words::NOT_HOLDER, format!("taken by {} at {} (try {})", holder.by.to_hex(), holder.at.0, holder.number)));
         }
         let mut batch = Batch::new();
+        // A TASK GIVEN BY NAME (row m3-dispatch-to-seat): an Assigned task is refused to anyone else's take by name, and
+        // the one it is given to takes it as its accept (a builder's claim is a take, whoever gave it the row).
+        let given_to = task.standing.assignee.filter(|_| take && task.state == TaskState::Assigned);
+        if let Some(to) = given_to.filter(|to| *to != self.me()) {
+            return Err(refuse(words::NOT_ASSIGNEE, format!("the task is given to {} by name: only they take it", to.to_hex())));
+        }
+        let take = take && given_to.is_none();
         if take {
             self.in_state(&task, verb, &[TaskState::Open])?;
             if !task.meta.open_to_take {

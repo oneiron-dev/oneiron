@@ -512,3 +512,21 @@ fn a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_
     let listed: pack_tasks::forms::TasksSeen = restored.done_by(Some(cal.key), verbs::LIST, &pack_tasks::forms::ListArgs::default(), super::harness::project());
     assert_eq!(listed.tasks.iter().map(|(_, seen)| (seen.task, seen.state)).collect::<Vec<_>>(), [(ask, TaskState::Settled)], "and the list gives it as settled");
 }
+
+/// A task given by name (row m3-dispatch-to-seat): the owner assigns an open-to-take task to Bea; Cal's take is
+/// refused by name (`tasks.not_assignee`, naming Bea), and Bea's take is her accept: she holds it and finishes it.
+#[test]
+fn a_task_given_by_name_is_refused_to_anothers_take_and_its_assignee_takes_it_as_her_accept() {
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let task = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("sharpen the scythe") });
+    assert_eq!(tasks.moved(None, verbs::ASSIGN, &AssignArgs { task, to: bea.id }).state, TaskState::Assigned);
+    let refusal = tasks.refused(Some(&cal), verbs::TAKE, &TaskRef { task });
+    assert!(refusal.word == words::NOT_ASSIGNEE && refusal.why.contains(&hex(bea.id)), "another's take is refused by name: {} {}", refusal.word, refusal.why);
+    let taken = tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task });
+    assert_eq!(taken.state, TaskState::Taken);
+    let seen = tasks.get(None, task);
+    assert_eq!((seen.state, seen.assignee, seen.holder), (TaskState::Taken, Some(bea.id), Some(bea.id)));
+    let finished = tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "sharp".into(), behind: None, judged: None });
+    assert_eq!(finished.state, TaskState::Done);
+}

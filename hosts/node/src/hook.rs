@@ -20,7 +20,11 @@
 //!   words as the note search finds them: ONE parse, the vault's word rule (`core_memory::index::channel_terms`),
 //!   cuts the words and both the notes and the turns, so a Japanese task written without spaces finds a turn by
 //!   the same terms it finds a note by. Then the person's open asks (`checkin.open_asks`), each with its identifier
-//!   and its effect, which `checkin.answer` takes. No word is left out for its length. The lines are printed. With a
+//!   and its effect, which `checkin.answer` takes. THE TASKS GIVEN TO THE PERSON (row m3-dispatch-to-seat): with a
+//!   table (`--table <json>`, else `ONEIRON_TABLE`: the place where a lane's rows stand), the live tasks there given
+//!   to the person by name (`tasks.list` with `asked`, read in the start's last request, once the person is known),
+//!   each as `- task <id> given to you by name at the table, <state>: <line>`. No word is left out for its length.
+//!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
 //!   that names what was recalled, the harness's session (a line `session: <id>`, when the harness gives one) and
@@ -85,6 +89,10 @@ pub const PLACE_VAR: &str = "ONEIRON_PLACE";
 pub const ROOM_VAR: &str = "ONEIRON_ROOM";
 pub const AS_VAR: &str = "ONEIRON_AS";
 pub const SESSION_VAR: &str = "ONEIRON_SESSION";
+/// The variable a harness may set in place of `--table`: the place where the lane's rows stand.
+pub const TABLE_VAR: &str = "ONEIRON_TABLE";
+/// How many of the tasks given to the person a start shows.
+const GIVEN: u32 = 16;
 
 /// The first words of the message a start opens the turn with. An end goes on with the person's newest turn that
 /// begins so, is not complete and is of the end's own session; a start recalls neither that message nor a turn that
@@ -101,6 +109,8 @@ pub const WROTE: &str = "wrote: ";
 pub const SESSIONS: &str = "sessions";
 /// The verb whose answer names the note it wrote (`output.note`).
 const NOTE_WRITE: &str = "notes.create";
+/// The verb a start reads the tasks given to the person with, at the table.
+const GIVEN_VERB: &str = "tasks.list";
 /// The verb that revises a document in place; its input names the document at its top level (`entity`).
 const DOCUMENT_EDIT: &str = "memory.edit_document";
 
@@ -139,18 +149,22 @@ struct Hook {
     folder: Option<PathBuf>,
     place: Option<String>,
     room: Option<String>,
+    /// The place where the lane's rows stand: a start shows the tasks given to the person there.
+    table: Option<String>,
 }
 
 /// `hook <event> ...`, with the key folder `--as` named before it (or `ONEIRON_AS`).
 pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     let (mut query, mut place, mut room, mut count) = (None, std::env::var(PLACE_VAR).ok(), std::env::var(ROOM_VAR).ok(), 3usize);
     let mut session = None;
+    let mut table = std::env::var(TABLE_VAR).ok();
     for pair in rest.chunks(2) {
         match pair {
             ["--query", words] => query = Some(words.to_string()),
             ["--place", at] => place = Some(at.to_string()),
             ["--room", id] => room = Some(id.to_string()),
             ["--session", id] => session = Some(id.to_string()),
+            ["--table", at] => table = Some(at.to_string()),
             ["--count", n] => match n.parse() {
                 Ok(n) => count = n,
                 Err(_) => return usage(),
@@ -159,6 +173,12 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         }
     }
     let place = place.filter(|p| !p.trim().is_empty());
+    let table = table.filter(|p| !p.trim().is_empty());
+    if let Some(p) = &table
+        && serde_json::from_str::<&serde_json::value::RawValue>(p).is_err()
+    {
+        return said("the table's place is no JSON (it is what `id` prints)");
+    }
     let room = room.map(|r| r.trim().trim_matches('"').to_string()).filter(|r| !r.is_empty());
     if let Some(p) = &place
         && serde_json::from_str::<&serde_json::value::RawValue>(p).is_err()
@@ -172,7 +192,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         Some(Ok(key)) => Some(key),
         Some(Err(e)) => return said(&e),
     };
-    let hook = Hook { door: at, key, folder: folder.map(PathBuf::from), place, room };
+    let hook = Hook { door: at, key, folder: folder.map(PathBuf::from), place, room, table };
     // The session: the flag, else the hook's JSON (read below), else the variable.
     let env_session = || std::env::var(SESSION_VAR).ok();
     match event {
@@ -196,7 +216,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn");
+    eprintln!("usage: [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>] [--session <id>] [--table <json>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn");
     ExitCode::from(1)
 }
 
@@ -582,7 +602,12 @@ fn note_line(note: &Value) -> String {
 impl Hook {
     /// The params of one call; with `told`, under its name and with its proof.
     fn params(&self, verb: &str, args: &str, told: Option<&Told>) -> String {
-        let place = self.place.as_deref().map(|p| format!(",\"place\":{p}")).unwrap_or_default();
+        self.params_at(self.place.as_deref(), verb, args, told)
+    }
+
+    /// The params of one call at `place`; with `told`, under its name and with its proof.
+    fn params_at(&self, place: Option<&str>, verb: &str, args: &str, told: Option<&Told>) -> String {
+        let place = place.map(|p| format!(",\"place\":{p}")).unwrap_or_default();
         let told = told.map(|t| format!(",\"call\":{}{}", json!(t.name), t.proof.as_ref().map(|p| format!(",\"as\":{p}")).unwrap_or_default())).unwrap_or_default();
         format!("{{\"verb\":{}{place}{told},\"args\":{args}}}", json!(verb))
     }
@@ -758,7 +783,7 @@ impl Hook {
             calls.push(("talk.read.room", "talk.read.room", newest_headers_args(room, ROOM_TURNS)));
         }
         calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
-        let told = match self.told(calls.len() + 2) {
+        let told = match self.told(calls.len() + 2 + usize::from(self.table.is_some())) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
@@ -911,9 +936,13 @@ impl Hook {
                 }
             }
         }
-        // The person's open asks, each as the vault gives it.
+        // The person's open asks, each as the vault gives it (the person they were answered to: the tasks given to it).
+        let mut asker = Value::Null;
         match answered.remove("checkin.open_asks").unwrap_or_else(|| Err("checkin.open_asks: not asked".into())) {
             Ok(asks) => {
+                if asker.is_null() {
+                    asker = asks.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
+                }
                 for ask in asks["output"].as_array().into_iter().flatten() {
                     lines.push(format!(
                         "- open ask {} ({}), asked by {}, on rung {}; checkin.answer takes it with the effect {}",
@@ -942,12 +971,24 @@ impl Hook {
             _ => None,
         };
         let post = opening.as_ref().map(|(room, head, text)| post_args(room, head, &Value::Null, text, "Incomplete"));
-        let last: Vec<(&str, &String, &Told)> = read_args.iter().map(|a| ("memory.read_document_at", a, read_told)).chain(post.iter().map(|a| (POST, a, post_told))).collect();
+        // The tasks given to the person at the table, read with them once the person is known.
+        let whom = [&person, &room_actor, &asker].into_iter().find(|p| !p.is_null()).cloned().unwrap_or(Value::Null);
+        let given_args = match (&self.table, told.get(calls.len() + 2)) {
+            (Some(_), Some(_)) if !whom.is_null() => Some(format!("{{\"asked\":{whom},\"origin\":null,\"role\":null,\"live_only\":true,\"count\":{GIVEN},\"after\":null}}")),
+            _ => None,
+        };
+        let given_told = told.get(calls.len() + 2);
+        let last: Vec<(&str, &String, &Told, Option<&str>)> = read_args
+            .iter()
+            .map(|a| ("memory.read_document_at", a, read_told, self.place.as_deref()))
+            .chain(post.iter().map(|a| (POST, a, post_told, self.place.as_deref())))
+            .chain(given_args.iter().zip(given_told).map(|(a, t)| (GIVEN_VERB, a, t, self.table.as_deref())))
+            .collect();
         let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
         if !last.is_empty() {
-            let params: Vec<String> = last.iter().map(|(verb, args, told)| self.params(verb, args, Some(told))).collect();
+            let params: Vec<String> = last.iter().map(|(verb, args, told, at)| self.params_at(*at, verb, args, Some(told))).collect();
             match door::ask_calls(&self.door, &params) {
-                Ok(answers) => last_answers = last.iter().zip(answers).map(|((verb, args, told), answer)| (*verb, self.answered_raw(verb, args, told, answer))).collect(),
+                Ok(answers) => last_answers = last.iter().zip(answers).map(|((verb, args, told, _), answer)| (*verb, self.answered_raw(verb, args, told, answer))).collect(),
                 Err(e) => last_answers = last.iter().map(|(verb, ..)| (*verb, Err(format!("{verb}: {e}")))).collect(),
             }
         }
@@ -966,6 +1007,20 @@ impl Hook {
             };
             let line = note_line(plan);
             lines.insert(0, format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line)));
+        }
+        // The tasks given to the person by name at the table, each with its state and its line.
+        match last_answers.remove(GIVEN_VERB).map(|listed| listed.and_then(|listed| result_of(GIVEN_VERB, &listed))) {
+            Some(Ok(listed)) => {
+                for seen in listed.pointer("/output/tasks").and_then(Value::as_array).into_iter().flatten() {
+                    // A page's item is the task as it is seen, or a pair of a number and it.
+                    let task = seen.as_array().and_then(|pair| pair.last()).unwrap_or(seen);
+                    if task["assignee"] == whom && task["role"] != "Ask" {
+                        lines.push(format!("- task {} given to you by name at the table, {}: {}", text_of(&task["task"]), text_of(&task["state"]).to_lowercase(), one_line(&text_of(&task["line"]), 200)));
+                    }
+                }
+            }
+            Some(Err(e)) => unread.push(Unread::of("the tasks given to you", &e)),
+            None => {}
         }
         lines.splice(0..0, unkept_lines);
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
