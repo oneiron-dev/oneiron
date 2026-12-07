@@ -177,7 +177,9 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
+                let before = core_store::rows_read();
                 let (answer, stops) = self.answer_line(&one.line, one.side);
+                DOOR_ROWS_READ.fetch_add(core_store::rows_read().saturating_sub(before), Ordering::Relaxed);
                 let (written, wait_written) = mpsc::channel::<()>();
                 let _ = one.reply.send(Answer { line: answer, _written: written });
                 if stops {
@@ -218,6 +220,10 @@ impl Host {
         };
         let answered = match method.as_str() {
             "status" => Ok(self.door_status()),
+            // The store's own count of the rows its reads handed out while this host answered lines at its door (its
+            // own turns between two lines not counted): what a read costs, measured as the difference around it
+            // (tools/m2/room_read_flat.sh), never by a clock.
+            "rows_read" => Ok(json!({"rows_read": DOOR_ROWS_READ.load(Ordering::Relaxed)})),
             "challenge" => self.door_challenge(&params),
             "linked" => Ok(self.door_linked()),
             "call" => self.door_call(params, side),
@@ -584,6 +590,10 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> String {
     }
     json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()
 }
+
+/// The rows the store's reads handed out while the host's loop answered a line at its door, since it started: the
+/// host's own turns between two lines are not counted (row hole-room-read-flat).
+static DOOR_ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
 fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>, given: Option<Given>) {

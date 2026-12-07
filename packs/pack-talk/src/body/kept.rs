@@ -16,6 +16,10 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
+#[path = "room_index.rs"]
+mod room_index;
+
 /// What a verb asks of the kept rows.
 pub(crate) enum Ask {
     /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text.
@@ -232,6 +236,11 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             Ok(done(&SessionClosed { session }, batch))
         }
         Ask::Read(read_ask, rows) => {
+            // A room whose index is complete is read by it: a page costs its own turns, not the room's length. A room
+            // written before the index (no marker this act is shown) is read whole, as before.
+            if let Some(answer) = room_index::read(call, &read_ask, rows) {
+                return answer;
+            }
             // `talk.thread.fresh_for` holds seconds: how long a quiet thread shows as live.
             let fresh_for_ms = match read_ask {
                 ReadAsk::Thread(_) => u64::try_from(call.body.int(call.cx, &keys::THREAD_FRESH_FOR)?).unwrap_or(0).saturating_mul(1_000),
@@ -283,13 +292,25 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
         let body = SessionBody { conversation, at: ask.at, anchor: None, seated: None, level: band, kept: Vec::new() };
         batch = born(batch, Draft::in_form(session_key(conversation, SessionId(plan.session)), TABLE_SESSION, place, &body).map_err(|e| form_refused("the session", e))?);
     }
+    // The room's index: a room that has none this act is shown is completed once, here, by adding rows only (the
+    // turns and messages this act read, each at its own row's place); a new room's first post marks it complete.
+    let indexing = crate::room_index_written();
+    if indexing && call.view.get(&room_index::marker_key(room)).is_none() {
+        batch = room_index::complete(call, read, room, place, batch)?;
+    }
     if let Some(turn) = &plan.new_turn {
         let body = turn_body(turn, String::new(), band).map_err(|e| form_refused("the turn", e))?;
         batch = born(batch, Draft::in_form(turn_row_key(room, plan.turn), TABLE_TURN, place, &body).map_err(|e| form_refused("the turn", e))?);
+        for draft in room_index::turn_rows(room, place, turn.at, plan.turn, turn.session)?.into_iter().filter(|_| indexing) {
+            batch = born(batch, draft);
+        }
     }
     for message in &plan.messages {
         let body = message_body(room, &message.row, message.text.clone(), band).map_err(|e| form_refused("a message", e))?;
         batch = born(batch, Draft::in_form(message_row_key(room, plan.turn, message.id), TABLE_MESSAGE, place, &body).map_err(|e| form_refused("a message", e))?);
+        if indexing {
+            batch = born(batch, room_index::message_row(room, place, message.id, plan.turn)?);
+        }
     }
     // The head after the act is named only when this act is shown its turn (or it is the turn just written).
     let head = plan.head.filter(|head| *head == plan.turn || !read.standing.unseen.contains(head));
@@ -361,9 +382,34 @@ fn pack_rows(call: &Call<'_>, read: &Read, plan: &PostPlan, room: Id, place: Pla
 /// turn's newest end (on its last message), so a turn a later post completed reads Complete on its row too; the
 /// stored row is not rewritten.
 fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
-    let turn_shown = |id: &Id| read.standing.turns.iter().any(|t| t.id == *id) && !read.standing.unseen.contains(id);
-    let message_shown = |id: &Id| read.messages.contains_key(id);
-    let session_shown = |id: &Id| read.standing.turns.iter().any(|t| t.row.session == *id && !read.standing.unseen.contains(&t.id));
+    seen_by(read, &read.messages, turn)
+}
+
+/// What a link of a served row may name: a turn, a message or a session this act is shown. The whole room's read
+/// answers from what it read; the index's read by point reads of the rows named (`room_index`).
+trait Sight {
+    fn turn_shown(&self, id: &Id) -> bool;
+    fn message_shown(&self, id: &Id) -> bool;
+    fn session_shown(&self, id: &Id) -> bool;
+}
+
+impl Sight for Read {
+    fn turn_shown(&self, id: &Id) -> bool {
+        self.standing.turns.iter().any(|t| t.id == *id) && !self.standing.unseen.contains(id)
+    }
+    fn message_shown(&self, id: &Id) -> bool {
+        self.messages.contains_key(id)
+    }
+    fn session_shown(&self, id: &Id) -> bool {
+        self.standing.turns.iter().any(|t| t.row.session == *id && !self.standing.unseen.contains(&t.id))
+    }
+}
+
+/// [`seen`], with the links judged by `sight` and the texts of the turn's messages from `messages`.
+fn seen_by(sight: &dyn Sight, messages: &BTreeMap<Id, (Message, String)>, turn: &StandingTurn) -> TurnSeen {
+    let turn_shown = |id: &Id| sight.turn_shown(id);
+    let message_shown = |id: &Id| sight.message_shown(id);
+    let session_shown = |id: &Id| sight.session_shown(id);
     let mut row = turn.row.clone();
     row.follows = row.follows.filter(turn_shown);
     row.thread = row.thread.filter(turn_shown);
@@ -380,7 +426,7 @@ fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
         row.quote = row.quote.filter(|quote| message_shown(&quote.message));
         MessageSeen { message: *id, row, text: Some(text.clone()) }
     };
-    TurnSeen { turn: turn.id, row, messages: turn.messages.iter().filter_map(|id| read.messages.get(id).map(|held| message(id, held))).collect(), end: turn.end }
+    TurnSeen { turn: turn.id, row, messages: turn.messages.iter().filter_map(|id| messages.get(id).map(|held| message(id, held))).collect(), end: turn.end }
 }
 
 /// The strip of one quote, under the READER's own view: the quoted words while the quoted message is shown (a message

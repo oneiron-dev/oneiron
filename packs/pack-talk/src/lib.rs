@@ -64,6 +64,10 @@ pub mod kinds {
     /// The end of a session by `talk.session.close` (a session row is born once): no word, keyed under the session's
     /// kept key, so it goes with the session's erase.
     pub const SESSION_CLOSED: Name = Name::new("talk.session.closed");
+    /// A room's turns by time, written at post (row hole-room-read-flat): ids and moments, no word of content, keyed
+    /// under the conversation's kept key, so it goes with the conversation's erase. A page of a room reads about its
+    /// own turns, from either end or from a turn, whatever the room holds.
+    pub const ROOM_INDEX: Name = Name::new("talk.room.index");
     /// A turn that arrives in parts, on the machine that takes it: ids, counts and moments, and its saved text as
     /// large bytes that go with the row.
     pub const STREAM: Name = Name::new("talk.stream");
@@ -224,4 +228,19 @@ pub mod words {
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> TalkBody {
     TalkBody::new()
+}
+
+thread_local! {
+    static WRITES_ROOM_INDEX: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// For a test of a room written before the index (row hole-room-read-flat): on this thread, posts write no row of
+/// `talk.room.index` while `false`, as the code before the index did. On by default.
+#[doc(hidden)]
+pub fn writes_room_index(on: bool) {
+    WRITES_ROOM_INDEX.with(|w| w.set(on));
+}
+
+pub(crate) fn room_index_written() -> bool {
+    WRITES_ROOM_INDEX.with(|w| w.get())
 }

@@ -70,7 +70,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // The head is keyed under the conversation's kept key: it goes with the conversation's erase, as a line goes
     // with its turn's.
     let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
-    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART), mine(kinds::HEAD).goes_with(&conversation), KindDecl { travel: one_machine("made again from this machine's head"), ..under_turn(kinds::LINE) }, under_turn(kinds::TURN_TAIL), under_turn(kinds::TURN_ONCE), KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table).goes_with(&session)]
+    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART), mine(kinds::HEAD).goes_with(&conversation), KindDecl { travel: one_machine("made again from this machine's head"), ..under_turn(kinds::LINE) }, under_turn(kinds::TURN_TAIL), under_turn(kinds::TURN_ONCE), KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table).goes_with(&session), KindDecl::new(kinds::ROOM_INDEX, kinds::ROOM_INDEX, Shape::Table).goes_with(&conversation)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

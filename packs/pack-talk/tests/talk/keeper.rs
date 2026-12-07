@@ -8,7 +8,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::conversation::{TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN, TurnBody};
 use core_pack_api::rows::scope::{Axis, Place, level};
 use core_pack_api::rows::store::{Row, RowKey};
-use pack_talk::forms::{ReadThreadArgs, ThreadPage, SessionCloseArgs, SessionClosed, StripState, HeadMoveArgs, AskAgain, AskAgainArgs, AskHow, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, End, OnceFor, OnceScope, PartArgs, PostArgs, Posted, QuoteArgs, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, RoomPage, RepliesPage, SpanRead, TurnPlacing};
+use pack_talk::forms::{ReadThreadArgs, ThreadPage, SessionCloseArgs, SessionClosed, StripState, HeadMoveArgs, AskAgain, AskAgainArgs, AskHow, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, End, OnceFor, OnceScope, PartArgs, PostArgs, Posted, QuoteArgs, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, RoomPage, RepliesPage, SpanRead, TurnPlacing, RoomOrder, RoomFrom};
 use pack_talk::kept_forms::turn_row_key;
 use pack_talk::{body, declaration, kinds, receipts, verbs, words};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused};
@@ -881,6 +881,46 @@ fn a_request_to_make_again_or_go_on_is_an_open_ask_of_the_replys_author_until_th
     let more = room.posted(Some(&member_a), TurnPlacing { continues: Some(half.turn), ..room.placing(Some(half.turn)) }, " and the rest");
     assert_eq!(more.turn, half.turn, "the same turn, gone on with");
     assert!(asks(&mut room, Some(&member_a)).asks.is_empty(), "the reply gone on with closes the request");
+}
+
+// Row hole-room-read-flat: a room written before the index (its posts wrote no row of it) is read whole, the same
+// pages in both orders; its next post completes its index by adding rows only, and the same pages are read by it.
+#[test]
+fn a_room_written_before_the_index_reads_the_same_pages_in_both_orders_and_its_next_post_completes_the_index() {
+    let mut room = a_room();
+    pack_talk::writes_room_index(false);
+    let mut turns = Vec::new();
+    for i in 0..5 {
+        let head = turns.last().copied();
+        turns.push(room.posted(None, room.placing(head), &format!("turn {i}")).turn);
+    }
+    pack_talk::writes_room_index(true);
+    assert!(room.rows_of(&kinds::ROOM_INDEX).is_empty(), "a room written before the index holds no row of it");
+    let middle = turns[2];
+    let pages = |room: &mut Room| -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        for order in [RoomOrder::OldestFirst, RoomOrder::NewestFirst] {
+            for after in [None, Some(RoomFrom::Turn(middle))] {
+                let args = ReadRoomArgs { room: room.room, after, rows: Some(2), order: Some(order), limit: None };
+                let page: RoomPage = room.read(None, verbs::READ_ROOM, &args);
+                out.push(texts(&page));
+            }
+        }
+        out
+    };
+    let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<String>>();
+    assert_eq!(pages(&mut room), vec![s(&["turn 0", "turn 1"]), s(&["turn 3", "turn 4"]), s(&["turn 4", "turn 3"]), s(&["turn 1", "turn 0"])], "the old read: the same pages in both orders");
+    let rows_before: Vec<RowKey> = room.vault.stored_rows().into_iter().map(|(key, _)| key).collect();
+    room.vault.reopen();
+    let head = turns.last().copied();
+    turns.push(room.posted(None, room.placing(head), "turn 5").turn);
+    let index = room.rows_of(&kinds::ROOM_INDEX);
+    // The marker, three rows for each of the six turns and one for each of their six messages.
+    assert_eq!(index.len(), 1 + 6 * 3 + 6, "one post completes the index");
+    let rows_after: Vec<RowKey> = room.vault.stored_rows().into_iter().map(|(key, _)| key).collect();
+    room.vault.reopen();
+    assert!(rows_before.iter().all(|key| rows_after.contains(key)), "no row of the vault is deleted");
+    assert_eq!(pages(&mut room), vec![s(&["turn 0", "turn 1"]), s(&["turn 3", "turn 4"]), s(&["turn 5", "turn 4"]), s(&["turn 1", "turn 0"])], "the index's read: the same pages in both orders");
 }
 
 /// A page of the room as `who` reads it on `vault` (either machine of the room's vault).

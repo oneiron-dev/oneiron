@@ -262,10 +262,28 @@ impl WholeView for Snapshot {
     }
 }
 
+/// Every row a snapshot of this process handed out through [`View`] (a row by key, each row of a scan or a range):
+/// the store's own count of what reads cost, which a host shows at its door (row hole-room-read-flat).
+static ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The rows the snapshots of this process handed out through [`View`] since it started.
+pub fn rows_read() -> u64 {
+    ROWS_READ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn counted<T>(rows: Vec<T>) -> Vec<T> {
+    ROWS_READ.fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    rows
+}
+
 impl View for Snapshot {
     fn get(&self, key: &RowKey) -> Option<Row> {
         self.note(&key.table);
-        self.rows.get(key).filter(|r| self.admits(r)).cloned()
+        let row = self.rows.get(key).filter(|r| self.admits(r)).cloned();
+        if row.is_some() {
+            ROWS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        row
     }
     fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
         Snapshot::kind(self, kind).map(|kind| kind.readers)
@@ -273,25 +291,14 @@ impl View for Snapshot {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         self.note(table);
         let start = RowKey { table: table.clone(), key: prefix.to_vec() };
-        self.rows
-            .range_from(&start)
-            .take_while(|(k, _)| &k.table == table && k.key.starts_with(prefix))
-            .filter(|(_, r)| self.admits(r))
-            .map(|(k, r)| (k.key.clone(), r.clone()))
-            .collect()
+        counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && k.key.starts_with(prefix)).filter(|(_, r)| self.admits(r)).map(|(k, r)| (k.key.clone(), r.clone())).collect())
     }
     /// A real range read: it starts at `from` and stops at `to` or after `limit` rows shown,
     /// whichever comes first, and reads nothing else (schedule-8).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
         self.note(table);
         let start = RowKey { table: table.clone(), key: from.to_vec() };
-        self.rows
-            .range_from(&start)
-            .take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to))
-            .filter(|(_, r)| self.admits(r))
-            .take(limit)
-            .map(|(k, r)| (k.key.clone(), r.clone()))
-            .collect()
+        counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to)).filter(|(_, r)| self.admits(r)).take(limit).map(|(k, r)| (k.key.clone(), r.clone())).collect())
     }
     fn seq(&self) -> u64 {
         self.seq

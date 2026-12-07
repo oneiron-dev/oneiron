@@ -73,7 +73,7 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_value() {
     let d = declaration();
     let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART, kinds::HEAD, kinds::LINE, kinds::TURN_TAIL, kinds::TURN_ONCE, kinds::SESSION_CLOSED], "a kind is declared with the code that writes it");
+    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART, kinds::HEAD, kinds::LINE, kinds::TURN_TAIL, kinds::TURN_ONCE, kinds::SESSION_CLOSED, kinds::ROOM_INDEX], "a kind is declared with the code that writes it");
     assert!(declared.iter().all(|kind| !core_pack_api::rows::conversation::KEPT_TABLES.contains(kind)), "none of the core's four");
     assert!(d.ports_filled.contains(&core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER), "it fills the keeper's port");
     assert!(d.hears.is_empty() && d.hooks.is_empty() && d.ports_offered.is_empty());
