@@ -318,10 +318,20 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
     if indexing && call.view.get(&room_index::marker_key(room)).is_none() {
         batch = room_index::complete(call, read, room, place, batch)?;
     }
+    // The same by place (row thread-read-flat): completed once, then each turn in its place's families, and the row
+    // naming its place when this act is shown none.
+    if indexing && call.view.get(&room_index::place_marker_key(room)).is_none() {
+        batch = room_index::complete_by_place(call, read, room, place, batch)?;
+    } else if indexing && plan.new_turn.is_some() && call.view.get(&room_index::place_key(room, &place)?).is_none() {
+        batch = batch.put(room_index::place_row(room, place)?);
+    }
     if let Some(turn) = &plan.new_turn {
         let body = turn_body(turn, String::new(), band).map_err(|e| form_refused("the turn", e))?;
         batch = born(batch, Draft::in_form(turn_row_key(room, plan.turn), TABLE_TURN, place, &body).map_err(|e| form_refused("the turn", e))?);
         for draft in room_index::turn_rows(room, place, turn.at, plan.turn, turn.session)?.into_iter().filter(|_| indexing) {
+            batch = born(batch, draft);
+        }
+        for draft in room_index::place_turn_rows(room, place, turn.at, plan.turn)?.into_iter().filter(|_| indexing) {
             batch = born(batch, draft);
         }
     }

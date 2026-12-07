@@ -68,6 +68,11 @@ pub mod kinds {
     /// under the conversation's kept key, so it goes with the conversation's erase. A page of a room reads about its
     /// own turns, from either end or from a turn, whatever the room holds.
     pub const ROOM_INDEX: Name = Name::new("talk.room.index");
+    /// A room's turns by time AT EACH PLACE they were written (row thread-read-flat): the same ids and moments as
+    /// `talk.room.index`, in one family for each place (the room's, a private thread's), each row at its turn's place,
+    /// and one row naming each such place. A read at a private thread's place walks only the families of the places
+    /// that hold it, so it costs what it returns, not the room's length. Keyed under the conversation's kept key.
+    pub const ROOM_BY_PLACE: Name = Name::new("talk.room.by_place");
     /// A turn that arrives in parts, on the machine that takes it: ids, counts and moments, and its saved text as
     /// large bytes that go with the row.
     pub const STREAM: Name = Name::new("talk.stream");

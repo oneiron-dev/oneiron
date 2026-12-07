@@ -7,6 +7,13 @@
 //! turn it takes from the index by a point read of the turn itself, so a row of the index never widens a read.
 //! A room written before the index has no marker: it is read whole, as before, and its index is completed by adding
 //! rows only, once, in its next post ([`complete`]).
+//!
+//! BY PLACE (row thread-read-flat): the same turns again under `talk.room.by_place`, `/by_place`, in one family for
+//! each place a turn was written at (the room's, a private thread's), each row at its turn's place, and `/q/` one row
+//! naming each such place. A read walks only the families of the places that hold its act's place, merged by time,
+//! so at a private thread's place it reads the thread's turns and never steps over the trunk's. A room indexed
+//! before it (its marker absent) is read by the room's one family as before, and completed in the same way at its
+//! next post ([`complete_by_place`]).
 
 use super::{Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
 use crate::body::{Call, done};
@@ -41,17 +48,152 @@ fn family(room: Id, family: u8) -> Vec<u8> {
     [base(room).as_slice(), b"/", &[family], b"/"].concat()
 }
 
-/// The first key after every key of a family.
-fn family_end(room: Id, f: u8) -> Vec<u8> {
-    [base(room).as_slice(), b"/", &[f], b"0"].concat()
-}
-
-fn by_time(room: Id, f: u8, at: Moment, turn: Id) -> Vec<u8> {
+/// A turn's place in a family's order: its moment and id (both inverted newest first).
+fn time_suffix(f: u8, at: Moment, turn: Id) -> Vec<u8> {
     let (at, id) = match f {
         NEWEST => (!at.0, turn.to_stored().map(|b| !b)),
         _ => (at.0, turn.to_stored()),
     };
-    [family(room, f).as_slice(), &at.to_be_bytes(), &id].concat()
+    [at.to_be_bytes().as_slice(), &id].concat()
+}
+
+fn by_time(room: Id, f: u8, at: Moment, turn: Id) -> Vec<u8> {
+    [family(room, f).as_slice(), &time_suffix(f, at, turn)].concat()
+}
+
+const PURPOSE_PLACE: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("talk.room.by_place");
+
+fn by_place_base(room: Id) -> Vec<u8> {
+    [conversation_row_key(room).key.as_slice(), b"/by_place"].concat()
+}
+
+/// The marker of a complete index by place: written once, by a new room's first post or by the post that completes it.
+pub(super) fn place_marker_key(room: Id) -> RowKey {
+    RowKey::new(kinds::ROOM_BY_PLACE, by_place_base(room))
+}
+
+/// A place's fingerprint, as its families are keyed.
+fn place_print(place: &Place) -> Result<[u8; 33], Refusal> {
+    let bytes = postcard::to_allocvec(place).map_err(|e| super::form_refused("the room's index by place", e))?;
+    Ok(Id::of(PURPOSE_PLACE, &[bytes.as_slice()]).to_stored())
+}
+
+fn places_prefix(room: Id) -> Vec<u8> {
+    [by_place_base(room).as_slice(), b"/q/"].concat()
+}
+
+/// The row that names a place whose turns have a family: it stands at that place.
+pub(super) fn place_key(room: Id, place: &Place) -> Result<RowKey, Refusal> {
+    Ok(RowKey::new(kinds::ROOM_BY_PLACE, [places_prefix(room).as_slice(), &place_print(place)?].concat()))
+}
+
+pub(super) fn place_row(room: Id, place: Place) -> Result<Draft, Refusal> {
+    let body = postcard::to_allocvec(&place).map_err(|e| super::form_refused("the room's index by place", e))?;
+    Ok(Draft::new(place_key(room, &place)?, kinds::ROOM_BY_PLACE, place, body))
+}
+
+/// The base of a place's families: `<base>/p/<place>/`, each family under it as `<f>/`.
+fn place_families(room: Id, print: &[u8]) -> Vec<u8> {
+    [by_place_base(room).as_slice(), b"/p/", print, b"/"].concat()
+}
+
+/// The two rows of one turn in its place's families (oldest and newest first), at the turn's place.
+pub(super) fn place_turn_rows(room: Id, place: Place, at: Moment, turn: Id) -> Result<Vec<Draft>, Refusal> {
+    let base = place_families(room, &place_print(&place)?);
+    let body = postcard::to_allocvec(&turn).map_err(|e| super::form_refused("the room's index by place", e))?;
+    Ok([OLDEST, NEWEST].into_iter().map(|f| Draft::new(RowKey::new(kinds::ROOM_BY_PLACE, [base.as_slice(), &[f], b"/", &time_suffix(f, at, turn)].concat()), kinds::ROOM_BY_PLACE, place, body.clone())).collect())
+}
+
+/// The index by place of a room this act is shown no marker of, completed in the batch of a post by ADDING rows only:
+/// each turn this act read in its place's families, the row naming each place (and the post's own), each at its own
+/// row's place, and the marker at the post's place. A new room's first post writes the marker and its place's row.
+pub(super) fn complete_by_place(call: &Call<'_>, read: &Read, room: Id, place: Place, mut batch: Batch) -> Result<Batch, Refusal> {
+    let mut standing: BTreeSet<Vec<u8>> = call.view.scan(&kinds::ROOM_BY_PLACE, &by_place_base(room)).into_iter().map(|(key, _)| key).collect();
+    let mut add = |batch: Batch, draft: Draft| if standing.insert(draft.key.key.clone()) { batch.put(draft) } else { batch };
+    batch = add(batch, place_row(room, place)?);
+    for turn in read.standing.turns.iter().filter(|t| !read.standing.unseen.contains(&t.id)) {
+        let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else { continue };
+        batch = add(batch, place_row(room, row.place)?);
+        for draft in place_turn_rows(room, row.place, turn.row.at, turn.id)? {
+            batch = add(batch, draft);
+        }
+    }
+    Ok(batch.expect(place_marker_key(room), core_pack_api::rows::store::Expected::Absent).put(Draft::new(place_marker_key(room), kinds::ROOM_BY_PLACE, place, Vec::from(*b"indexed by place"))))
+}
+
+/// The families a read walks: the room's one (an index written before the index by place), or one for each place
+/// that holds the act's place.
+struct Families {
+    kind: core_pack_api::base::register::Name,
+    bases: Vec<Vec<u8>>,
+}
+
+impl Families {
+    fn of(call: &Call<'_>, room: Id) -> Families {
+        if call.view.get(&place_marker_key(room)).is_none() {
+            return Families { kind: kinds::ROOM_INDEX, bases: vec![[base(room).as_slice(), b"/"].concat()] };
+        }
+        let bases = call.view.scan(&kinds::ROOM_BY_PLACE, &places_prefix(room)).into_iter()
+            .filter_map(|(key, row)| {
+                let print = key.get(places_prefix(room).len()..)?.to_vec();
+                let at: Place = postcard::from_bytes(&row.body).ok()?;
+                call.cx.place.is_inside(&at).then(|| place_families(room, &print))
+            })
+            .collect();
+        Families { kind: kinds::ROOM_BY_PLACE, bases }
+    }
+}
+
+/// One family's rows from a cursor, read in windows that double.
+struct Run {
+    prefix: Vec<u8>,
+    cursor: Vec<u8>,
+    end: Vec<u8>,
+    window: usize,
+    held: std::collections::VecDeque<(Vec<u8>, Id)>,
+    ended: bool,
+}
+
+/// The rows of every family a read walks, merged in the families' order (each row's moment, then its turn).
+struct Merged<'a, 'c> {
+    call: &'a Call<'c>,
+    kind: core_pack_api::base::register::Name,
+    runs: Vec<Run>,
+}
+
+impl<'a, 'c> Merged<'a, 'c> {
+    /// From the start of family `f`, or after the row of `after` (its suffix), the first window `window` rows wide.
+    fn new(call: &'a Call<'c>, families: &Families, f: u8, after: Option<&[u8]>, window: usize) -> Merged<'a, 'c> {
+        let runs = families.bases.iter().map(|base| {
+            let prefix = [base.as_slice(), &[f], b"/"].concat();
+            let cursor = after.map_or_else(|| prefix.clone(), |suffix| [prefix.as_slice(), suffix, &[0]].concat());
+            Run { end: [base.as_slice(), &[f], b"0"].concat(), prefix, cursor, window: window.max(1), held: Default::default(), ended: false }
+        }).collect();
+        Merged { call, kind: families.kind.clone(), runs }
+    }
+
+    fn fill(&mut self, at: usize) {
+        let run = &mut self.runs[at];
+        while run.held.is_empty() && !run.ended {
+            let rows = self.call.view.scan_range(&self.kind, &run.cursor, Some(&run.end), run.window);
+            run.ended = rows.len() < run.window;
+            for (key, row) in rows {
+                run.cursor = [key.as_slice(), &[0]].concat();
+                let (Some(suffix), Ok(id)) = (key.get(run.prefix.len()..), postcard::from_bytes::<Id>(&row.body)) else { continue };
+                run.held.push_back((suffix.to_vec(), id));
+            }
+            run.window = run.window.saturating_mul(2);
+        }
+    }
+
+    /// The next row in order: its suffix (moment, then turn) and the turn it names.
+    fn next(&mut self) -> Option<(Vec<u8>, Id)> {
+        for at in 0..self.runs.len() {
+            self.fill(at);
+        }
+        let at = (0..self.runs.len()).filter(|at| !self.runs[*at].held.is_empty()).min_by(|a, b| self.runs[*a].held[0].0.cmp(&self.runs[*b].held[0].0))?;
+        self.runs[at].held.pop_front()
+    }
 }
 
 fn naming(key: Vec<u8>, place: Place, turn: Id) -> Result<Draft, Refusal> {
@@ -93,6 +235,7 @@ pub(super) fn complete(call: &Call<'_>, read: &Read, room: Id, place: Place, mut
 struct Points<'a, 'c> {
     call: &'a Call<'c>,
     room: Id,
+    families: Families,
     turns: RefCell<BTreeMap<Id, Option<(Turn, WrittenOn)>>>,
     messages: RefCell<BTreeMap<Id, bool>>,
     sessions: RefCell<BTreeMap<Id, bool>>,
@@ -138,29 +281,19 @@ impl Points<'_, '_> {
         };
         let (mut turns, mut written) = (Vec::new(), BTreeMap::new());
         if let Some(floor) = floor {
-            let prefix = family(self.room, NEWEST);
-            let (end, mut cursor, mut window) = (family_end(self.room, NEWEST), prefix.clone(), 2usize);
-            'walk: loop {
-                let rows = self.call.view.scan_range(&kinds::ROOM_INDEX, &cursor, Some(&end), window);
-                let ended = rows.len() < window;
-                for (key, row) in &rows {
-                    cursor = [key.as_slice(), &[0]].concat();
-                    let at = key.get(prefix.len()..prefix.len() + 8).and_then(|b| <[u8; 8]>::try_from(b).ok()).map(|b| Moment(!u64::from_be_bytes(b)));
-                    if at.is_some_and(|at| at < floor) {
-                        break 'walk;
-                    }
-                    let Some((id, (turn, on))) = postcard::from_bytes::<Id>(&row.body).ok().and_then(|id| self.turn_written(id).map(|t| (id, t))) else { continue };
-                    let first_mover = set.is_none() && moves(&turn);
-                    written.insert(id, on);
-                    turns.push(StandingTurn { id, end: turn.end, row: turn, live: true, messages: Vec::new(), tail: None });
-                    if first_mover {
-                        break 'walk;
-                    }
-                }
-                if ended {
+            let mut rows = Merged::new(self.call, &self.families, NEWEST, None, 2);
+            while let Some((suffix, id)) = rows.next() {
+                let at = suffix.get(..8).and_then(|b| <[u8; 8]>::try_from(b).ok()).map(|b| Moment(!u64::from_be_bytes(b)));
+                if at.is_some_and(|at| at < floor) {
                     break;
                 }
-                window = window.saturating_mul(2);
+                let Some((turn, on)) = self.turn_written(id) else { continue };
+                let first_mover = set.is_none() && moves(&turn);
+                written.insert(id, on);
+                turns.push(StandingTurn { id, end: turn.end, row: turn, live: true, messages: Vec::new(), tail: None });
+                if first_mover {
+                    break;
+                }
             }
         }
         crate::turn_plan::head_on_this_machine(&turns, set, &written)
@@ -168,26 +301,17 @@ impl Points<'_, '_> {
 
     /// The turns of a family from `from`, in its order, each confirmed by a point read: at most `want` of them.
     /// The range is read in windows of `want` rows and then twice the last, so a page costs about its own rows.
-    fn walk(&self, f: u8, from: Vec<u8>, want: usize) -> Vec<(Id, Turn)> {
-        let (end, mut cursor, mut window, mut out) = (family_end(self.room, f), from, want.max(1), Vec::new());
-        loop {
-            let rows = self.call.view.scan_range(&kinds::ROOM_INDEX, &cursor, Some(&end), window);
-            let ended = rows.len() < window;
-            for (key, row) in &rows {
-                cursor = [key.as_slice(), &[0]].concat();
-                let Ok(id) = postcard::from_bytes::<Id>(&row.body) else { continue };
-                if let Some(turn) = self.turn(id) {
-                    out.push((id, turn));
-                    if out.len() >= want {
-                        return out;
-                    }
-                }
+    /// The families are those of the places that hold the act's place ([`Families`]), merged by time.
+    fn walk(&self, f: u8, after: Option<Vec<u8>>, want: usize) -> Vec<(Id, Turn)> {
+        let mut out = Vec::new();
+        let mut rows = Merged::new(self.call, &self.families, f, after.as_deref(), want);
+        while out.len() < want {
+            let Some((_, id)) = rows.next() else { break };
+            if let Some(turn) = self.turn(id) {
+                out.push((id, turn));
             }
-            if ended {
-                return out;
-            }
-            window = window.saturating_mul(2);
         }
+        out
     }
 
     /// A turn as the whole room's read holds it: its messages in order and its newest end.
@@ -256,7 +380,7 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
         _ => return None,
     };
     call.view.get(&marker_key(room))?;
-    let points = Points { call, room, turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
+    let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
     let mut texts = BTreeMap::new();
     let answer = match ask {
         ReadAsk::Turn(args) => {
@@ -270,9 +394,9 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
             };
             let after = args.after.map(RoomFrom::turn);
             let from = match after {
-                None => family(room, f),
+                None => None,
                 Some(id) => match points.turn(id) {
-                    Some(turn) => [by_time(room, f, turn.at, id).as_slice(), &[0]].concat(),
+                    Some(turn) => Some(time_suffix(f, turn.at, id)),
                     None => return Some(Err(page_refused(crate::room_pages::PageRefused::CursorNotInList))),
                 },
             };

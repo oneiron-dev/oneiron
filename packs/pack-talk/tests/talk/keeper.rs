@@ -982,3 +982,72 @@ fn a_member_on_a_second_machine_reads_the_head_the_first_machine_wrote_posts_aft
     let outside = page_on(&mut room.vault, &outsider, at);
     assert!(outside.turns.is_empty() && outside.head.is_none(), "an outsider reads no turn and no head on the first machine: {outside:?}");
 }
+
+// Row thread-read-flat: a private thread's place (Scope's, two of the room's three members) is read by the index by
+// place, at the cost of the turns at the places that hold it, and never steps over the trunk's. A room written before
+// the index is read whole there as before (no trunk turn, no head); its next post completes both indexes by adding
+// rows only (the by-place index: its marker, the row naming the room's place, two rows for each turn), and the
+// thread's place then reads the same: no trunk turn and no head, by either order. The third member, outside the
+// thread, reads the room's trunk and no thread turn. A thread's own turn cannot be written today (TALK-N10, pinned
+// above): its post is refused before the commit, so the thread holds none to read.
+#[test]
+fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_index_and_the_third_member_reads_no_thread_turn() {
+    use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, START_THREAD, ThreadAdd};
+    let mut room = a_room();
+    let member_a = room.person("member-a", Some(History::Full));
+    let member_b = room.person("member-b", Some(History::Full));
+    let member_c = room.person("member-c", Some(History::Full));
+    pack_talk::writes_room_index(false);
+    let mut turns = Vec::new();
+    for i in 0..5 {
+        let head = turns.last().copied();
+        turns.push(room.posted(Some(&member_a), room.placing(head), &format!("turn {i}")).turn);
+    }
+    pack_talk::writes_room_index(true);
+    let thread_place = Place { relationship: Axis::One(Id::of(TEST, &[b"between a and b"])), ..home() };
+    let thread: Id = decode(&owner_move(&mut room.vault, START_THREAD, &room.room, thread_place).expect("the thread is started"));
+    for who in [&member_a, &member_b] {
+        owner_move(&mut room.vault, ADD_TO_THREAD, &ThreadAdd { thread, who: who.person.0, history: History::Full }, thread_place);
+    }
+    let in_thread = TurnPlacing { thread: Some(turns[0]), ..room.placing(Some(turns[0])) };
+    let refusal = refused(room.post_in_thread(&member_b, thread_place, in_thread, "for a and b alone"));
+    assert_eq!(refusal.word, words::LINK_REFUSED, "a thread's turn is refused today (TALK-N10): {refusal:?}");
+    let at_the_thread = |room: &mut Room, who: &LetIn| -> Vec<RoomPage> {
+        [RoomOrder::OldestFirst, RoomOrder::NewestFirst].into_iter().map(|order| {
+            let args = ReadRoomArgs { room: room.room, after: None, rows: Some(2), order: Some(order), limit: None };
+            let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
+            decode(&done(room.vault.call(Some(who.key.clone()), verbs::READ_ROOM, frame, thread_place), &verbs::READ_ROOM).0)
+        }).collect()
+    };
+    for who in [&member_a, &member_b] {
+        for page in at_the_thread(&mut room, who) {
+            assert!(page.turns.is_empty() && page.head.is_none(), "before the index the thread's place is served no trunk turn: {page:?}");
+        }
+    }
+    assert!(room.rows_of(&kinds::ROOM_BY_PLACE).is_empty(), "a room written before the index holds no row of it by place");
+    let rows_before: Vec<RowKey> = room.vault.stored_rows().into_iter().map(|(key, _)| key).collect();
+    room.vault.reopen();
+    let head = turns.last().copied();
+    turns.push(room.posted(Some(&member_c), room.placing(head), "turn 5").turn);
+    let by_place = room.rows_of(&kinds::ROOM_BY_PLACE);
+    assert_eq!(by_place.len(), 1 + 1 + 6 * 2, "one post completes the index by place: {by_place:?}");
+    assert!(by_place.iter().all(|(_, row)| row.place == room.place), "every row stands at its turn's place, the room's");
+    let rows_after: Vec<RowKey> = room.vault.stored_rows().into_iter().map(|(key, _)| key).collect();
+    room.vault.reopen();
+    assert!(rows_before.iter().all(|key| rows_after.contains(key)), "no row of the vault is deleted");
+    for who in [&member_a, &member_b] {
+        for page in at_the_thread(&mut room, who) {
+            assert!(page.turns.is_empty() && page.head.is_none(), "by the index the thread's place is served no trunk turn: {page:?}");
+        }
+    }
+    let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<String>>();
+    for order in [RoomOrder::OldestFirst, RoomOrder::NewestFirst] {
+        let args = ReadRoomArgs { room: room.room, after: None, rows: Some(2), order: Some(order), limit: None };
+        let page: RoomPage = room.read(Some(&member_c), verbs::READ_ROOM, &args);
+        let want = if order == RoomOrder::OldestFirst { s(&["turn 0", "turn 1"]) } else { s(&["turn 5", "turn 4"]) };
+        assert_eq!(texts(&page), want, "the third member reads the trunk by the index by place");
+        assert!(page.turns.iter().all(|t| t.row.thread.is_none()), "and no thread turn: {page:?}");
+    }
+    let whole: RoomPage = room.read(Some(&member_c), verbs::READ_ROOM, &ReadRoomArgs { room: room.room, after: None, rows: None, order: None, limit: None });
+    assert_eq!(whole.turns.iter().map(|t| t.turn).collect::<Vec<_>>(), turns, "the third member's pages hold the trunk's turns alone");
+}
