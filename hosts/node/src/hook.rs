@@ -313,6 +313,24 @@ fn post_args(room: &str, head: &Value, continues: &Value, text: &str, end: &str)
 
 const POST: &str = "talk.turn.post";
 
+/// The words of a post refused for the turn it follows when another session's turn landed in the room between the
+/// read of the head and the post: the shape's (no parent where the room now has turns) and the Gate's (two commits
+/// made from one reading of the head, one lands). The shape rule and the Gate are right: the post is told again.
+const RACED: [&str; 2] = ["talk.shape_refused", "gate.stale"];
+/// How many times a post refused so is told again, the room's head read anew before each.
+const POST_AGAIN: usize = 5;
+
+/// Whether a post's raw answer is a refusal of [`RACED`].
+fn raced(answer: &Value) -> bool {
+    answer.pointer("/error/data/word").and_then(Value::as_str).is_some_and(|word| RACED.contains(&word))
+}
+
+/// The pause before the `n`th post again (from 1): a few tens of milliseconds, apart for each process, never 200.
+fn pause_before(n: usize) {
+    let spread = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::from(d.subsec_nanos())) ^ u64::from(std::process::id());
+    std::thread::sleep(std::time::Duration::from_millis((10 * n as u64 + spread % 40).min(150)));
+}
+
 /// A post's answer: done, or what it said instead.
 fn posted_done(posted: Result<Value, String>) -> Result<Value, String> {
     match posted {
@@ -378,13 +396,38 @@ impl Hook {
 
     /// One call at the door, as the hook's person: the call's result, or the refusal in the door's words.
     fn call(&self, verb: &str, args: &str) -> Result<Value, String> {
+        result_of(verb, &self.call_raw(verb, args)?)
+    }
+
+    /// One call at the door, as the hook's person: the door's answer as it came (`result` or `error`).
+    fn call_raw(&self, verb: &str, args: &str) -> Result<Value, String> {
         let request = self.params(verb, args, None);
-        let answer = match &self.key {
+        match &self.key {
             None => door::ask_raw(&self.door, "call", &request),
             Some(key) => door::call_as(&self.door, key, &request).map(|(answer, _)| answer),
         }
-        .map_err(|e| format!("{verb}: {e}"))?;
-        result_of(verb, &answer)
+        .map_err(|e| format!("{verb}: {e}"))
+    }
+
+    /// The room's head as it stands now: its newest page of one turn.
+    fn head_now(&self, room: &str) -> Result<Value, String> {
+        let page = self.call("talk.read.room", &newest_room_args(room, 1))?;
+        Ok(page.pointer("/output/head").cloned().unwrap_or(Value::Null))
+    }
+
+    /// A new turn's post in the room, `first` its answer as the door gave it (told after the head `args_after` was
+    /// made with). When it was refused because another session's turn landed in the room since the head was read
+    /// ([`RACED`]), the head is read again and the post told once more after it, at most [`POST_AGAIN`] times, a
+    /// short pause before each. The post's result, and the number of times it was told.
+    fn post_after_head(&self, room: &str, first: Result<Value, String>, args_after: impl Fn(&Value) -> String) -> (Result<Value, String>, usize) {
+        let mut answer = first;
+        let mut tries = 1;
+        while tries <= POST_AGAIN && answer.as_ref().is_ok_and(raced) {
+            pause_before(tries);
+            tries += 1;
+            answer = self.head_now(room).and_then(|head| self.call_raw(POST, &args_after(&head)));
+        }
+        (posted_done(answer.and_then(|answer| result_of(POST, &answer))), tries)
     }
 
     /// The names of `n` calls to come and the key's proof for each: ONE request at the door for all of them (none
@@ -401,14 +444,19 @@ impl Hook {
     /// What the door answered a call told with its proof, as [`Hook::call`] gives it. A call the Gate wants an act
     /// of the key signed for first is told again under its name the long way ([`door::call_as`]).
     fn answered(&self, verb: &str, args: &str, told: &Told, answer: Value) -> Result<Value, String> {
-        let answer = match &self.key {
+        result_of(verb, &self.answered_raw(verb, args, told, answer)?)
+    }
+
+    /// What the door answered a call told with its proof, as it came (`result` or `error`), after any acts the Gate
+    /// wanted signed first.
+    fn answered_raw(&self, verb: &str, args: &str, told: &Told, answer: Value) -> Result<Value, String> {
+        match &self.key {
             Some(key) if answer.pointer("/error/data/word").and_then(Value::as_str) == Some(door::SIGN_THIS_FIRST) => {
                 let again = self.params(verb, args, Some(&Told { name: told.name.clone(), proof: None }));
-                door::call_as(&self.door, key, &again).map(|(answer, _)| answer).map_err(|e| format!("{verb}: {e}"))?
+                door::call_as(&self.door, key, &again).map(|(answer, _)| answer).map_err(|e| format!("{verb}: {e}"))
             }
-            _ => answer,
-        };
-        result_of(verb, &answer)
+            _ => Ok(answer),
+        }
     }
 
     /// The turns of the room, oldest first, as `talk.read.room` gives them page by page up to its newest (the
@@ -590,27 +638,28 @@ impl Hook {
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
         let read_args = plan_id.as_ref().map(|id| format!("{{\"document\":{{\"entity\":{id},\"fork\":null}},\"at\":null}}"));
-        let post = match (room, head) {
+        let opening = match (room, head) {
             (Some(room), Some(head)) => {
                 let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
                 // What was asked stands whole, every byte as given: an end that finds it here carries it no second time.
                 // The turn is bound to the harness's session when it names one; else what was asked tells it apart.
                 let bound = session.map(|s| format!("{SESSION}{s}\n")).unwrap_or_default();
-                Some(post_args(room, &head, &Value::Null, &format!("{OPENED}: {total} lines{of}\n{bound}{ASKED}{asked}"), "Incomplete"))
+                Some((room, head, format!("{OPENED}: {total} lines{of}\n{bound}{ASKED}{asked}")))
             }
             _ => None,
         };
+        let post = opening.as_ref().map(|(room, head, text)| post_args(room, head, &Value::Null, text, "Incomplete"));
         let last: Vec<(&str, &String, &Told)> = read_args.iter().map(|a| ("memory.read_document_at", a, read_told)).chain(post.iter().map(|a| (POST, a, post_told))).collect();
         let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
         if !last.is_empty() {
             let params: Vec<String> = last.iter().map(|(verb, args, told)| self.params(verb, args, Some(told))).collect();
             match door::ask_calls(&self.door, &params) {
-                Ok(answers) => last_answers = last.iter().zip(answers).map(|((verb, args, told), answer)| (*verb, self.answered(verb, args, told, answer))).collect(),
+                Ok(answers) => last_answers = last.iter().zip(answers).map(|((verb, args, told), answer)| (*verb, self.answered_raw(verb, args, told, answer))).collect(),
                 Err(e) => last_answers = last.iter().map(|(verb, ..)| (*verb, Err(format!("{verb}: {e}")))).collect(),
             }
         }
         if let Some(plan) = &plan {
-            let now = match last_answers.remove("memory.read_document_at") {
+            let now = match last_answers.remove("memory.read_document_at").map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     format!(", at its version {}): {}", text_of(&read["pin"]), one_line(&text_of(&read["text"]), 1200))
@@ -631,8 +680,13 @@ impl Hook {
                 println!("{line}");
             }
         }
-        if let Some(Err(e)) = last_answers.remove(POST).map(posted_done) {
-            eprintln!("oneiron hook: the turn is not opened in the room: {e}");
+        // Another session of the key may have opened its turn in the room since the head was read (a builder and its
+        // helper start together): the post is told again after the head as it stands then.
+        if let (Some((room, _, text)), Some(first)) = (&opening, last_answers.remove(POST)) {
+            let (posted, tries) = self.post_after_head(room, first, |head| post_args(room, head, &Value::Null, text, "Incomplete"));
+            if let Err(e) = posted {
+                eprintln!("oneiron hook: the turn is not opened in the room: {e} (told {tries} times)");
+            }
         }
         ExitCode::SUCCESS
     }
@@ -704,13 +758,20 @@ impl Hook {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
         }
-        match posted.or_else(|_| self.post(room, &head, &Value::Null, &text, "Complete")) {
+        // A turn of its own goes after the head; when another's turn landed since it was read, after the head then.
+        let mut told = String::new();
+        let posted = posted.or_else(|_| {
+            let (posted, tries) = self.post_after_head(room, self.call_raw(POST, &post_args(room, &head, &Value::Null, &text, "Complete")), |head| post_args(room, head, &Value::Null, &text, "Complete"));
+            told = format!(" (told {tries} times)");
+            posted
+        });
+        match posted {
             Ok(posted) => {
                 println!("kept turn {} in room {room}", text_of(&posted["output"]["turn"]));
                 ExitCode::SUCCESS
             }
             // Nothing of the end is kept: no turn is marked Complete for it (the open turn stays Incomplete).
-            Err(e) => said(&format!("{NOT_KEPT_WHOLE}: the turn's {} bytes are not kept in room {room}, and no turn is marked Complete for them: {e}", text.len())),
+            Err(e) => said(&format!("{NOT_KEPT_WHOLE}: the turn's {} bytes are not kept in room {room}, and no turn is marked Complete for them: {e}{told}", text.len())),
         }
     }
 }
@@ -945,5 +1006,17 @@ mod tests {
         assert_eq!(end.going_on(&whole), "done and said: kept 19 pages");
         let cut = format!("{OPENED}: 0 lines\n{ASKED}{}", one_line(&asked, 2000));
         assert!(end.going_on(&cut).ends_with("final requirement: preserve all page numbers\ndone and said: kept 19 pages"), "a start that kept a cut ask: the end carries it whole");
+    }
+
+    #[test]
+    fn a_post_is_told_again_only_when_another_turn_landed_since_the_head_was_read() {
+        let refused = |word: &str| json!({"error": {"code": 1, "message": "refused", "data": {"word": word, "why": "x"}}});
+        assert!(raced(&refused("talk.shape_refused")), "no parent where the room now has turns");
+        assert!(raced(&refused("gate.stale")), "two commits from one reading of the head");
+        assert!(!raced(&refused("gate.denied")) && !raced(&refused(door::SIGN_THIS_FIRST)), "any other refusal stands");
+        assert!(!raced(&json!({"result": {"answer": "done"}})), "a post that landed is not told again");
+        let t0 = std::time::Instant::now();
+        pause_before(POST_AGAIN);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(200), "no pause of 200 ms or more between two posts");
     }
 }

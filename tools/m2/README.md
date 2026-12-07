@@ -63,6 +63,16 @@ post that opens the turn), where it was two for each of up to 19 calls. What sti
 call commits, and a commit of core-store copies the whole map of rows (`State::steps`, `Arc::make_mut` on a map a snapshot
 shares), so the check stays red on its time with 2000 notes until that is mended (row store-commit-copies-rows).
 
+`bash tools/m2/hook_start_race.sh` (row hook-start-race, q53): sessions under ONE key start at the same moment in an empty
+room. Alone, in its own vault on A (the seats' side of the door, no model): 5 rounds, each in a fresh room at a place of its own,
+4 sessions released by one barrier (`hook_start_race_client.py`) run `hook start --session`, then their 4 `hook end` together;
+it prints `hook_start_race: green (...)` or `hook_start_race: red (...)`. Every start exits 0 and silent; the room holds 4 open
+turns, one a session, one with no parent and every other after a turn that stands in the room; each end closes its own turn.
+The mend is in hook start alone (hosts/node/src/hook.rs, `post_after_head`): a post refused `talk.shape_refused` (no parent
+where a sibling's turn has landed since the head was read) or `gate.stale` is told again after the head as it stands then, at
+most 5 times, a pause under 200 ms before each; then the start says today's sentence with the number of times it was told. An
+end's turn of its own goes through the same lines; an end that goes on with its own open turn names no head and meets no race.
+
 `bash tools/m2/seat_tools.sh` (row hole-seat-tools): a seat's MCP tools are exactly the verbs its Grant can call, each with
 the fields of its form. Alone, in its own vault on A only (the seats' side of the door; the packs notes and talk), with a
 seat given a narrow Grant by hand (`grant.give`: the powers of `pack.list_verbs`, `notes.create`, `notes.brief.view` and
