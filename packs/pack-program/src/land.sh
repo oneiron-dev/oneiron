@@ -3,6 +3,12 @@
 # squashed onto the target branch in a worktree of its own, the scan for secrets, private paths and host names runs
 # on the added lines and the message BEFORE any push, a hit stops the push, else the commit is pushed to the remote
 # and the target branch of the repository moves to it. Nothing checks a commit message; no confirm is asked.
+# THE TURN (row land-one-at-a-time): landings into one repository and target branch take turns, in order of arrival.
+# Each draws a number in the repository's own git folder (oneiron-land/<target>/) and holds a lock on its number's file
+# for as long as it lives; it waits until every earlier number's lock is free (LAND_TURN_SECS, 900 s by default; then
+# failed by name, holding nothing). The locks are the kernel's (flock): a landing that is killed frees its turn. When
+# its turn comes the target is fetched from the remote and the branch is squashed onto the target AS IT STANDS THEN.
+# A push still refused because the remote moved from outside: fetch, merge, scan and push again, at most 3 times.
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none.
@@ -12,60 +18,123 @@
 #   LAND handed-back <why> | <the files of the conflict>
 #   LAND failed <why>
 set -u
+wt=""; mine=""
+cleanup() { [ -n "$wt" ] && { git worktree remove --force "$wt" > /dev/null 2>&1; rm -rf "$wt"; git worktree prune > /dev/null 2>&1; }; wt=""; }
+release() { cleanup; [ -n "$mine" ] && rm -f "$mine"; mine=""; }
+trap release EXIT
+trap 'exit 143' TERM INT HUP
 say() { printf 'LAND %s\n' "$*"; exit 0; }
-wt=""
-cleanup() { [ -n "$wt" ] && { git worktree remove --force "$wt" > /dev/null 2>&1; rm -rf "$wt"; git worktree prune > /dev/null 2>&1; }; }
 g() { git -C "$wt" -c commit.gpgsign=false "$@"; }
 git rev-parse --git-dir > /dev/null 2>&1 || say "failed $PWD is no git repository"
 at=$(git rev-parse -q --verify "refs/heads/$LAND_BRANCH^{commit}") || say "handed-back the branch $LAND_BRANCH is not in the repository |"
 head=$(git rev-parse -q --verify "$LAND_HEAD^{commit}") || say "handed-back the handed-in head $LAND_HEAD is not in the repository |"
 [ "$at" = "$head" ] || say "handed-back the branch $LAND_BRANCH is at $at, not at the handed-in head $head |"
-base=$(git rev-parse -q --verify "refs/heads/$LAND_TARGET^{commit}") || say "failed the target branch $LAND_TARGET is not in the repository"
-wt=$(mktemp -d "${TMPDIR:-/tmp}/oneiron-land.XXXXXX") && rmdir "$wt" && git worktree add -q --detach "$wt" "$base" > /dev/null 2>&1 || say "failed no worktree for the merge"
-if ! g merge --squash -q "$at" > /dev/null 2>&1; then
-  files=$(g diff --name-only --diff-filter=U | tr '\n' ' ')
-  g reset -q --hard > /dev/null 2>&1; cleanup
-  say "handed-back the merge with $LAND_TARGET at $(git rev-parse --short "$base") conflicts | ${files% }"
-fi
-g diff --cached --quiet && { cleanup; say "handed-back the branch $LAND_BRANCH adds nothing to $LAND_TARGET |"; }
-ident=""; git config user.email > /dev/null 2>&1 || ident="-c user.name=oneiron-landing -c user.email=landing@oneiron.invalid"
-# shellcheck disable=SC2086
-g $ident commit -q --no-verify -m "$LAND_WORK: landed" -m "From the branch $LAND_BRANCH at $head." > /dev/null 2>&1 || { cleanup; say "failed the squash commit failed"; }
-tip=$(g rev-parse HEAD)
+command -v flock > /dev/null 2>&1 || say "failed this machine has no flock (util-linux): the landing takes no turn without it"
 
-# THE SCAN, before any push: land_row.sh's text scan (key shapes, private paths, and this machine's own names), then
-# gitleaks when the machine has it.
+# THE TURN: a number drawn under a short lock, its own file locked before that lock is let go, then each earlier
+# number's file waited for. A file whose lock is free is a landing that ended (or was killed): its worktree goes.
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || say "failed the git folder of $PWD is not found"
+q="$common/oneiron-land/$(printf '%s' "$LAND_TARGET" | od -An -tx1 | tr -d ' \n')"
+mkdir -p "$q" || say "failed no folder for the turn in $q"
+secs=${LAND_TURN_SECS:-900}; until=$(( $(date +%s) + secs ))
+exec 8>> "$q/draw"
+flock -w "$secs" 8 || say "failed no number was drawn for the turn in $secs s"
+n=$(( $(cat "$q/next" 2> /dev/null || echo 0) + 1 )); echo "$n" > "$q/next"
+mine="$q/$n"; exec 9> "$mine"; flock -n 9 || say "failed the turn's number $n was held by another landing"
+printf 'work %s\n' "$LAND_WORK" >&9
+flock -u 8; exec 8>&-
+for f in $(ls "$q" | grep -E '^[0-9]+$' | sort -n); do
+  [ "$f" -lt "$n" ] || break
+  left=$(( until - $(date +%s) )); [ "$left" -gt 0 ] || left=0
+  if ! flock -s -w "$left" "$q/$f" true 2> /dev/null; then
+    who=$(sed -n 's/^work //p' "$q/$f" 2> /dev/null | head -1)
+    say "failed no turn in $secs s: the landing ${who:-of number $f} held the turn on $LAND_TARGET; nothing was merged or pushed"
+  fi
+  old=$(sed -n 's/^worktree //p' "$q/$f" 2> /dev/null | head -1)
+  [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; }
+  rm -f "$q/$f"
+done
+git worktree prune > /dev/null 2>&1
+
+# THE TARGET AS IT STANDS NOW: the remote's, fetched into a worktree of the landing's own; the repository's own target
+# when it is ahead of the remote (its commits go with the push) or the remote has none
+local_at=$(git rev-parse -q --verify "refs/heads/$LAND_TARGET^{commit}")
+remote=$LAND_REMOTE; [ -d "$remote" ] && remote=$(cd "$remote" && pwd)
+wt=$(mktemp -d "${TMPDIR:-/tmp}/oneiron-land.XXXXXX") && rmdir "$wt" && git worktree add -q --detach "$wt" "$at" > /dev/null 2>&1 || { wt=""; say "failed no worktree for the merge"; }
+printf 'worktree %s\n' "$wt" >&9
+fetched() { g fetch -q "$remote" "refs/heads/$LAND_TARGET" > /dev/null 2>&1 && g rev-parse -q --verify "FETCH_HEAD^{commit}"; }
+over() {  # over <fetched>: the base a merge is made on
+  if [ -z "$1" ]; then echo "$local_at"
+  elif [ -n "$local_at" ] && git merge-base --is-ancestor "$1" "$local_at" 2> /dev/null; then echo "$local_at"
+  else echo "$1"; fi
+}
+base=$(over "$(fetched)")
+[ -n "$base" ] || say "failed the target branch $LAND_TARGET is not in the repository nor on $LAND_REMOTE"
+
+ident=""; git config user.email > /dev/null 2>&1 || ident="-c user.name=oneiron-landing -c user.email=landing@oneiron.invalid"
 keys='BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.'
 paths='(^|[^A-Za-z0-9_.-])(/home/[a-z]|/Users/[A-Za-z])'
 own=""; [ -n "${LAND_PRIVATE:-}" ] && [ -r "$LAND_PRIVATE" ] && own=$(grep -v -e '^#' -e '^$' "$LAND_PRIVATE" | paste -sd'|' -)
-added=$(mktemp)
-{ git diff "$base..$tip" --unified=0 --no-color | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}' | grep -v '^Cargo.lock: '
-  git log --format='commit message %h: %B' "$base..$tip"; } > "$added"
-hits=""; n=0
+
+# merge_and_scan: the squash of the branch onto $base, then THE SCAN before any push (land_row.sh's text scan: key
+# shapes, private paths, and this machine's own names; then gitleaks when the machine has it). Sets tip and line.
+merge_and_scan() {
+  g reset -q --hard "$base" > /dev/null 2>&1 || say "failed the worktree of the merge could not stand at $base"
+  if ! g merge --squash -q "$at" > /dev/null 2>&1; then
+    files=$(g diff --name-only --diff-filter=U | tr '\n' ' ')
+    g reset -q --hard > /dev/null 2>&1
+    say "handed-back the merge with $LAND_TARGET at $(git rev-parse --short "$base") conflicts | ${files% }"
+  fi
+  g diff --cached --quiet && say "handed-back the branch $LAND_BRANCH adds nothing to $LAND_TARGET |"
+  # shellcheck disable=SC2086
+  g $ident commit -q --no-verify -m "$LAND_WORK: landed" -m "From the branch $LAND_BRANCH at $head." > /dev/null 2>&1 || say "failed the squash commit failed"
+  tip=$(g rev-parse HEAD)
+  added=$(mktemp)
+  { git diff "$base..$tip" --unified=0 --no-color | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}' | grep -v '^Cargo.lock: '
+    git log --format='commit message %h: %B' "$base..$tip"; } > "$added"
+  hits=""; nhits=0
+  kind "$keys" "a key shape"; kind "$paths" "a private path"; kind "$own" "a name or path of this machine's own list"
+  line="text scan"
+  if command -v gitleaks > /dev/null 2>&1; then
+    rep=$(mktemp)
+    gitleaks git --log-opts="$base..$tip" --redact --no-banner --exit-code 3 --report-format json --report-path "$rep" "$wt" > /dev/null 2>&1; lrc=$?
+    case "$lrc" in
+      0) ;;
+      3) for f in $(grep -o '"File": *"[^"]*"' "$rep" | sed 's/.*"File": *"//; s/"$//' | sort -u); do hits="${hits:+$hits, }$f (gitleaks)"; nhits=$((nhits + 1)); done ;;
+      *) rm -f "$rep" "$added"; say "failed gitleaks did not finish (exit $lrc); nothing was pushed" ;;
+    esac
+    rm -f "$rep"; line="text scan and gitleaks"
+  else line="text scan (no gitleaks on this machine)"; fi
+  rm -f "$added"
+  [ "$nhits" -eq 0 ] || say "stopped $nhits | $hits"
+}
 kind() {  # <pattern> <what>: each file of the added lines the pattern hits, named with what was found (never the text)
   [ -n "$1" ] || return 0
-  for f in $(grep -i -E "$1" "$added" | sed 's/: .*//' | sort -u); do hits="${hits:+$hits, }$f ($2)"; n=$((n + 1)); done
+  for f in $(grep -i -E "$1" "$added" | sed 's/: .*//' | sort -u); do hits="${hits:+$hits, }$f ($2)"; nhits=$((nhits + 1)); done
 }
-kind "$keys" "a key shape"; kind "$paths" "a private path"; kind "$own" "a name or path of this machine's own list"
-line="text scan"
-if command -v gitleaks > /dev/null 2>&1; then
-  rep=$(mktemp)
-  gitleaks git --log-opts="$base..$tip" --redact --no-banner --exit-code 3 --report-format json --report-path "$rep" "$wt" > /dev/null 2>&1; lrc=$?
-  case "$lrc" in
-    0) ;;
-    3) for f in $(grep -o '"File": *"[^"]*"' "$rep" | sed 's/.*"File": *"//; s/"$//' | sort -u); do hits="${hits:+$hits, }$f (gitleaks)"; n=$((n + 1)); done ;;
-    *) rm -f "$rep" "$added"; cleanup; say "failed gitleaks did not finish (exit $lrc); nothing was pushed" ;;
-  esac
-  rm -f "$rep"; line="text scan and gitleaks"
-else line="text scan (no gitleaks on this machine)"; fi
-rm -f "$added"
-[ "$n" -eq 0 ] || { cleanup; say "stopped $n | $hits"; }
 
-# THE PUSH, then the target branch of the repository moves to the commit (a fast-forward in the worktree that has it
-# out, else the ref itself)
-git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 || { cleanup; say "failed the push of $tip to $LAND_REMOTE was refused; the scan had 0 hits"; }
-out=$(git worktree list --porcelain | awk -v b="refs/heads/$LAND_TARGET" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}')
+# THE PUSH. Refused while the remote moved from outside: fetched, merged, scanned and pushed again, at most 3 times.
+tries=0
+while :; do
+  merge_and_scan
+  tries=$((tries + 1))
+  git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && break
+  now=$(fetched)
+  if [ "$tries" -gt 3 ] || [ -z "$now" ] || [ "$now" = "$base" ]; then
+    say "failed the push of $tip to $LAND_REMOTE was refused; the scan had 0 hits; tries: $tries"
+  fi
+  base=$now
+done
+
+# The target branch of the repository moves to the commit: a fast-forward in the worktree that has it out, else the
+# ref itself. A target of the repository's own that is not under the commit is left as it stands, and said.
 cleanup
-if [ -n "$out" ]; then git -C "$out" merge -q --ff-only "$tip" > /dev/null 2>&1 || git update-ref "refs/heads/$LAND_TARGET" "$tip" "$base"
-else git update-ref "refs/heads/$LAND_TARGET" "$tip" "$base"; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
-say "landed $tip | ran before the push: $line, 0 hits"
+local_now=$(git rev-parse -q --verify "refs/heads/$LAND_TARGET^{commit}")
+moved=""
+if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /dev/null; then
+  out=$(git worktree list --porcelain | awk -v b="refs/heads/$LAND_TARGET" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}')
+  if [ -n "$out" ]; then git -C "$out" merge -q --ff-only "$tip" > /dev/null 2>&1 || git update-ref "refs/heads/$LAND_TARGET" "$tip" "$local_now"
+  else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
+else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
+[ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
+say "landed $tip | ran before the push: $line, 0 hits$moved"
