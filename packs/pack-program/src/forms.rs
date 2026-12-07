@@ -244,6 +244,43 @@ pub struct LandingSeen {
     /// The receipt the landing took: a passed run (exit 0 with the expected output) of exactly the handed-in head,
     /// under the row's work id. None before a landing, and on a landing kept before receipts.
     pub receipt: Option<String>,
+    /// After the publish: the last line of the after command the Owner set (`after: <line>`), or `after: not set`.
+    pub after: Option<String>,
+    /// Then: the last line of the grade command the Owner set (`grade: <line>`), or `grade: not set`.
+    pub grade: Option<String>,
+}
+
+/// A landing as it was kept with receipts and before the after and the grade: read in that form when the row does not
+/// read as [`LandingSeen`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandingReceipt {
+    pub work: String,
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub handed_in_by: Id,
+    pub state: LandState,
+    pub reads: String,
+    pub target: Option<String>,
+    pub remote: Option<String>,
+    pub landed_by: Option<Id>,
+    pub machine: Option<Id>,
+    pub commit: Option<String>,
+    pub scan: Option<String>,
+    pub hits: Vec<String>,
+    pub files: Vec<String>,
+    pub why: Option<String>,
+    pub receipt: Option<String>,
+}
+
+impl From<LandingReceipt> for LandingSeen {
+    fn from(b: LandingReceipt) -> LandingSeen {
+        LandingSeen {
+            work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
+            target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
+            hits: b.hits, files: b.files, why: b.why, receipt: b.receipt, after: None, grade: None,
+        }
+    }
 }
 
 /// A landing as it was kept before receipts: read in that form when the row does not read as [`LandingSeen`].
@@ -272,7 +309,7 @@ impl From<LandingBefore> for LandingSeen {
         LandingSeen {
             work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
             target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
-            hits: b.hits, files: b.files, why: b.why, receipt: None,
+            hits: b.hits, files: b.files, why: b.why, receipt: None, after: None, grade: None,
         }
     }
 }

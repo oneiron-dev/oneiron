@@ -22,6 +22,12 @@
 //! last line into the landed record. A hit is refused by name ([`SCAN_HIT`]): nothing is published, the row stays
 //! handed in, and the record names the file and line of each hit, never the matched text. No scan set: the landing
 //! lands as before and its record says `scan: not set`.
+//! THE STEPS AFTER THE PUBLISH (row m3-landing-after-and-grade): once the merge is published, the landing runs the after
+//! command and then the grade command the Owner set as the Settings [`keys::LAND_AFTER`] and [`keys::LAND_GRADE`] (set
+//! as the scan is: RISKY, his own act, recorded), each given the published commit, and writes the last line of each
+//! into the landed record (`after: <line>`, `grade: <line>`). A failed after or a red grade does not unpublish: the row
+//! stays landed and its `why` names it ([`AFTER_FAILED`], [`GRADE_RED`]); a revert is a later act of a person. None
+//! set: the record says `after: not set` and `grade: not set`.
 
 mod body;
 pub mod forms;
@@ -37,7 +43,7 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
-pub const VERSION: Version = Version::new(0, 1, 3);
+pub const VERSION: Version = Version::new(0, 1, 4);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -67,10 +73,19 @@ pub mod keys {
     /// the merged tree and the range `<base>..<tip>` of the new commits). Empty by default: no scan set. RISKY: only the
     /// Owner's own act sets it, so no seat names a command the landing runs.
     pub const LAND_SCAN: Name = Name::new("program.land.scan");
+    /// The after command the landing runs once the merge is published (one text for `sh -c` in the repository's folder;
+    /// its argument the published commit, also `LAND_COMMIT`). Empty by default: none set. RISKY, as the scan.
+    pub const LAND_AFTER: Name = Name::new("program.land.after");
+    /// The grade command the landing runs after the after command, the same way. Empty by default. RISKY, as the scan.
+    pub const LAND_GRADE: Name = Name::new("program.land.grade");
 }
 
 /// The name a landing is refused by when the Owner's scan hits: written at the head of the row's `why`.
 pub const SCAN_HIT: &str = "land.scan_hit";
+/// The names a landed record's `why` gives an after command that exited other than 0, and a grade that did (red): the
+/// merge stays published and the row landed.
+pub const AFTER_FAILED: &str = "land.after_failed";
+pub const GRADE_RED: &str = "land.grade_red";
 
 pub mod verbs {
     use core_pack_api::base::register::Name;
@@ -136,7 +151,8 @@ pub fn declaration() -> Declaration {
         KindDecl::new(RECEIPT_ROW, RECEIPT_ROW, Shape::Table),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
-    d.keys = vec![KeyDecl::new(keys::LAND_SCAN, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky()];
+    let command = |key| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky();
+    d.keys = vec![command(keys::LAND_SCAN), command(keys::LAND_AFTER), command(keys::LAND_GRADE)];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
     let run_op = PortOperation::new(PORT_RUN, Reach::EffectOutside, form::REQUEST, form::ANSWER);

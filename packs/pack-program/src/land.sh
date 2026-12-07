@@ -20,6 +20,12 @@
 # Any other exit is a hit: nothing is pushed, the row stays handed in, refused by name (land.scan_hit), and the record
 # names each hit the scan printed as <file>:<line> at the start of a line (a file of the merged tree or of the range),
 # never the rest of that line. No scan set: the landing lands as before and the record says "scan: not set".
+# THE STEPS AFTER THE PUBLISH (row m3-landing-after-and-grade): once the commit is pushed and the target moved, the
+# landing lets go of its turn and runs the after command and then the grade command the Owner set as the Settings
+# program.land.after and program.land.grade (LAND_AFTER_CMD, LAND_GRADE_CMD; empty: none set), each with `sh -c` in the
+# repository's folder, its argument the published commit ($1; also LAND_COMMIT). The last line each printed goes into
+# the landed record ("after: <line>", "grade: <line>"; none set: "after: not set", "grade: not set"). An exit other
+# than 0 does not unpublish: the landing stands landed and names it (land.after_failed, land.grade_red).
 # THE STEP AFTER THE LANDING (TEAM2-13): what the caller of program.land does once its landing has landed (the row's
 # finish, the table's copy outside) is not lost when that caller is gone. A caller may leave it, while this landing
 # runs, as a bash program in the repository's git folder: oneiron-land/after/<the work id in hex>. It is run once the
@@ -30,9 +36,10 @@
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
-# output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each). LAND_SCAN_CMD, the Owner's scan.
+# output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each). LAND_SCAN_CMD, the Owner's scan;
+# LAND_AFTER_CMD and LAND_GRADE_CMD, his after and grade.
 # Out: the last line, one of
-#   LAND landed <commit> | <the scan's line>
+#   LAND landed <commit> | <the scan's line> | after: <line> | grade: <line> | <land.after_failed: ...; land.grade_red: ...>
 #   LAND stopped <hits> | <file (what), ...>
 #   LAND scan-hit <why> | <file>:<line>, ...
 #   LAND handed-back <why> | <the files of the conflict, a tab between two>
@@ -210,8 +217,22 @@ if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /d
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
 [ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
 scan="ran before the push: the done command, passed on the merged tree; $oscan; $line, 0 hits$moved"
+# THE STEPS AFTER THE PUBLISH: the turn is let go (the next landing merges onto what is published), then the after and
+# the grade, each with the published commit; neither changes what was published
+[ -n "$mine" ] && rm -f "$mine"; mine=""; exec 9>&-
+named=""
+after_publish() {  # <what> <command> <name of a failure>: sets said ("<what>: <its last line>"), adds to named
+  if [ -z "$2" ]; then said="$1: not set"; return 0; fi
+  aout=$(mktemp)
+  LAND_COMMIT=$tip sh -c "$2" "land-$1" "$tip" < /dev/null > "$aout" 2>&1 8>&- 9>&-; arc=$?
+  al=$(sed 's/[[:space:]]*$//' "$aout" | grep -v '^$' | tail -n 1 | tr '|\t' '/ ' | head -c 300); rm -f "$aout"
+  said="$1: ${al:-exit $arc, it printed no line}"
+  [ "$arc" = 0 ] || named="${named:+$named; }$3: the $1 the Owner set exited $arc on $tip; nothing was unpublished"
+}
+after_publish after "${LAND_AFTER_CMD:-}" land.after_failed; asaid=$said
+after_publish grade "${LAND_GRADE_CMD:-}" land.grade_red; gsaid=$said
 # the step after the landing, left by its caller: run before the landing is said landed
 if [ -f "$after" ]; then
   LAND_COMMIT=$tip LAND_SCAN=$scan bash "$after" < /dev/null > /dev/null 2>&1 9>&- 8>&- || :
 fi
-say "landed $tip | $scan"
+say "landed $tip | $scan | $asaid | $gsaid${named:+ | $named}"

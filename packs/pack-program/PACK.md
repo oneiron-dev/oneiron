@@ -33,6 +33,12 @@ The Engine runs a builder's program in its worktree and keeps the run.
   `scan: <the scan's last line>`. Any other exit is a hit, refused by name `land.scan_hit`: nothing is pushed, the row
   stays `handed-in`, and the record names each hit the scan printed as `<file>:<line>` at a line's start (never the rest
   of that line, where a scan prints what it matched). No scan set: the record says `scan: not set`.
+  THE STEPS AFTER THE PUBLISH: once the merge is pushed, the landing runs the after command and then the grade command
+  the Owner set as the Settings `program.land.after` and `program.land.grade` (set as the scan is: only his own act),
+  each with `sh -c` in the repository's folder, its argument the published commit (also `LAND_COMMIT`). The landed
+  record holds the last line of each (`after: <line>`, `grade: <line>`; none set: `after: not set`, `grade: not set`).
+  An exit other than 0 does not unpublish: the row stays `landed` and its `why` names it (`land.after_failed`,
+  `land.grade_red`); a revert is a later act of a person.
 - `program.landing` (the verb that reads a landing): the row under a work id, on either machine.
 - `program.restore_landing` (a restore of the lane's table keeps a landing): the row's work id in the restored table,
   and the branch and landed commit its copy carried for a row that landed and was not finished yet. The row reads

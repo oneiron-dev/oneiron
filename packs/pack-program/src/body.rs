@@ -1,7 +1,7 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
-use crate::{HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
+use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
+use crate::{AFTER_FAILED, GRADE_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::Row;
@@ -58,7 +58,7 @@ fn receipts(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
 
 /// A landing row, as it is kept now or as it was kept before receipts.
 fn landing_of_row(row: &Row) -> Option<LandingSeen> {
-    row.read::<LandingSeen>().or_else(|| row.read::<LandingBefore>().map(LandingSeen::from))
+    row.read::<LandingSeen>().or_else(|| row.read::<LandingReceipt>().map(LandingSeen::from)).or_else(|| row.read::<LandingBefore>().map(LandingSeen::from))
 }
 
 /// How a run reads, and the first line that differs. PASSED is exit 0 WITH the expected lines printed last.
@@ -138,10 +138,17 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
     };
     let list = |text: &str, sep: &str| text.split(sep).map(str::trim).filter(|item| !item.is_empty()).map(str::to_string).collect::<Vec<_>>();
     match word {
+        // the record before the push, then the after and the grade the Owner set, then what of them failed (each part
+        // a line of its own, a " | " between two; an older landing program said the first part alone)
         "landed" => {
+            let mut parts = tail.trim_end_matches('|').split(" | ").map(str::trim);
+            let mut part = || parts.next().filter(|part| !part.is_empty()).map(str::to_string);
             landing.state = LandState::Landed;
             landing.commit = Some(head.to_string());
-            landing.scan = Some(tail.to_string());
+            landing.scan = Some(part().unwrap_or_default());
+            landing.after = part();
+            landing.grade = part();
+            landing.why = part().filter(|named| named.starts_with(AFTER_FAILED) || named.starts_with(GRADE_RED));
         }
         "stopped" => {
             landing.state = LandState::Stopped;
@@ -279,6 +286,8 @@ impl ProgramBody {
             files: Vec::new(),
             why: None,
             receipt: None,
+            after: None,
+            grade: None,
         };
         let batch = Batch::new().put(Draft::of(landing_key(&asked.work), LANDING_ROW, cx.place, &landing));
         Ok(Answer { batch, output: out(&landing), ..Answer::default() })
@@ -315,7 +324,11 @@ impl ProgramBody {
             ("LAND_CHECK_ENV".to_string(), shell_pairs(&taken.run.asked.env)),
             // THE OWNER'S SCAN: the command he set (program.land.scan), run on the merged tree before each push; empty:
             // none set, and the landed record says so
-            ("LAND_SCAN_CMD".to_string(), Self::scan_set(cx)),
+            ("LAND_SCAN_CMD".to_string(), Self::command_set(cx, &keys::LAND_SCAN)),
+            // THE STEPS AFTER THE PUBLISH: the after and the grade he set (program.land.after, program.land.grade), each
+            // run with the published commit once the merge is pushed; empty: none set, and the landed record says so
+            ("LAND_AFTER_CMD".to_string(), Self::command_set(cx, &keys::LAND_AFTER)),
+            ("LAND_GRADE_CMD".to_string(), Self::command_set(cx, &keys::LAND_GRADE)),
         ];
         let owners = Self::owners_own(cx, core)?;
         let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners };
@@ -332,15 +345,18 @@ impl ProgramBody {
         landing.files.clear();
         landing.why = None;
         landing.receipt = Some(receipt);
+        landing.after = None;
+        landing.grade = None;
         let batch = Batch::new()
             .put(Draft::of(landing_key(&landing.work), LANDING_ROW, cx.place, &landing))
             .put(Draft::of(RowKey::new(LAND_SENT_ROW, cx.act.to_stored().to_vec()), LAND_SENT_ROW, cx.place, &landing.work));
         Ok(Answer { batch, output: out(&landing), ..Answer::default() })
     }
 
-    /// The scan command the Owner set for the landing (the Setting program.land.scan in force at the act); empty: none.
-    fn scan_set(cx: &ActContext) -> String {
-        match cx.settings.get(&keys::LAND_SCAN) {
+    /// A command the Owner set for the landing (the Setting in force at the act: program.land.scan, .after or .grade);
+    /// empty: none.
+    fn command_set(cx: &ActContext, key: &Name) -> String {
+        match cx.settings.get(key) {
             Some(Value::Text(command)) => command.trim().to_string(),
             _ => String::new(),
         }
@@ -387,6 +403,8 @@ impl ProgramBody {
             files: Vec::new(),
             why: Some("kept from the table's copy at its restore: the row landed before it; nothing was merged or pushed here".to_string()),
             receipt: None,
+            after: None,
+            grade: None,
         }
     }
 
@@ -612,7 +630,7 @@ mod tests {
         let mut landing = LandingSeen {
             work: "row-a".into(), repo: "/r".into(), branch: "row/a".into(), head: "abc".into(), handed_in_by: Id::of(Purpose::new("test.person"), &[b"a"]),
             state: LandState::Landing, reads: "landing".into(), target: None, remote: None, landed_by: None, machine: None,
-            commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: None,
+            commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: None, after: None, grade: None,
         };
         landing_told(&mut landing, &ProcessAnswer { exit: Some(0), millis: 1, out: vec!["noise".into(), line.into()], err: Vec::new(), tree: None });
         landing
@@ -633,9 +651,35 @@ mod tests {
         let unnamed = told("LAND scan-hit the scan exited 2 on the merged tree with main at e4174e0; nothing was pushed |");
         assert_eq!((unnamed.state, unnamed.hits.len()), (LandState::HandedIn, 0));
         assert!(unnamed.why.unwrap_or_default().ends_with("it named no file and line of the merged tree"));
+        let parity = told("LAND landed 0123abcd | ran before the push: scan: 0 hits, 0 hits | after: ran at 0123abcd | grade: 8 of 8 |");
+        assert_eq!((parity.state, parity.after.as_deref(), parity.grade.as_deref(), parity.why.clone()), (LandState::Landed, Some("after: ran at 0123abcd"), Some("grade: 8 of 8"), None));
+        assert_eq!(parity.scan.as_deref(), Some("ran before the push: scan: 0 hits, 0 hits"));
+        let red = told("LAND landed 0123abcd | ran before the push: 0 hits | after: not set | grade: 7 of 8 | land.grade_red: the grade exited 1 on 0123abcd");
+        assert_eq!((red.state, red.commit.as_deref(), red.after.as_deref(), red.grade.as_deref()), (LandState::Landed, Some("0123abcd"), Some("after: not set"), Some("grade: 7 of 8")));
+        assert_eq!(red.why.as_deref(), Some("land.grade_red: the grade exited 1 on 0123abcd"), "a red grade is named and the row stays landed");
+        let failed = told("LAND landed 0123abcd | ran before the push: 0 hits | after: broke | grade: not set | land.after_failed: the after exited 2 on 0123abcd");
+        assert_eq!((failed.state, failed.why.as_deref()), (LandState::Landed, Some("land.after_failed: the after exited 2 on 0123abcd")));
+        let older = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
+        assert_eq!((older.after, older.grade, older.why), (None, None, None), "an older landing program said the scan's part alone");
         let moved = told("LAND handed-back the branch row/a is not in the repository |");
         assert_eq!((moved.state, moved.files.len()), (LandState::HandedBack, 0));
         assert_eq!(told("nothing").state, LandState::Failed);
+    }
+
+    /// A landing kept with receipts and before the after and the grade still reads, with neither.
+    #[test]
+    fn a_landing_kept_before_the_after_and_the_grade_still_reads() {
+        use crate::forms::LandingReceipt;
+        let now = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
+        let kept = LandingReceipt {
+            work: now.work.clone(), repo: now.repo.clone(), branch: now.branch.clone(), head: now.head.clone(), handed_in_by: now.handed_in_by, state: now.state,
+            reads: now.reads.clone(), target: None, remote: None, landed_by: None, machine: None, commit: now.commit.clone(), scan: now.scan.clone(),
+            hits: Vec::new(), files: Vec::new(), why: None, receipt: Some("r".into()),
+        };
+        let bytes = postcard::to_allocvec(&kept).expect("plain data");
+        assert!(postcard::from_bytes::<LandingSeen>(&bytes).is_err(), "the older form does not read as the new one");
+        let read = LandingSeen::from(postcard::from_bytes::<LandingReceipt>(&bytes).expect("the older form reads"));
+        assert_eq!((read.receipt.as_deref(), read.after, read.grade, read.commit.as_deref()), (Some("r"), None, None, Some("0123abcd")));
     }
 
     #[test]
