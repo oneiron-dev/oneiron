@@ -1,0 +1,170 @@
+//! The fenced interpreter of code mode's guests (M3 piece 2; row m3-code-mode-start-runs): the in-program fence's
+//! name (`core_pack_api::runner::FENCE_IN_PROGRAM`) is filled by a Python guest that runs as a process of its own
+//! behind the sandbox runner's Landlock fence with a run's folder (`Fence::landlock_run`, M3 piece 4), never bare.
+//! Each load proves that fence with a folder of its own beneath the host's runs folder and starts `python3` behind it
+//! (no environment, no network, no write but beneath that folder); a load where the fence is not proved is refused
+//! [`FENCE_NOT_PROVED`] and nothing runs. The guest's program is handed in the first step; each call of the program
+//! of a dotted name (`notes.find(...)`) is an import: the step ends with `GuestStep::Import` and the runner's
+//! caller (code mode's body, through the Gate) answers it in the next step. A name the start does not import traps
+//! the guest in the runner (`IMPORT_NOT_NAMED`), never here.
+//!
+//! What it does NOT do: count fuel (the step's time and the process's limits bound it), hand the program its input
+//! (code mode's `GuestInput`), or turn an import's text into the verb's form: an import's arguments are the bytes
+//! the program passes (a text as its UTF-8, any other value as its JSON), its answer the bytes as text.
+
+use crate::child::{ChildBudget, ChildLease, ChildPolicy, ChildSpec, FENCE_NOT_PROVED, Fence, LANDLOCK_RUN_FENCE, PinnedBuild, Supervisor};
+use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
+use core_pack_api::{ContentHash, ImportAnswer};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// The guest's program failed (an exception, an answer that does not read): the guest is gone.
+pub const GUEST_TRAPPED: Name = Name::new("host.code_guest_trapped");
+/// The Setting a step past the guest's bounds names.
+pub const GUEST_BUDGET: Name = Name::new("host.code_guest.budget");
+/// The interpreter of the guests.
+pub const PYTHON: &str = "/usr/bin/python3";
+
+/// The driver the interpreter runs: it reads frames as the supervisor writes them (a length, a flag, then a tag of 16
+/// bytes and the message) and answers each with one frame of the same tag. The first message is the program; it runs
+/// with every name it uses bound to an import of that name, so that a call of a dotted name answers its step and
+/// waits on the next one.
+const DRIVER: &str = r#"import sys, json, io, builtins
+def ask():
+    n = int.from_bytes(sys.stdin.buffer.read(5)[:4], 'little')
+    m = sys.stdin.buffer.read(n)
+    return m[:16], json.loads(m[16:].decode())
+def answer(tag, msg):
+    out = json.dumps(msg).encode()
+    sys.stdout.buffer.write((len(tag) + len(out)).to_bytes(4, 'little') + b'\0' + tag + out)
+    sys.stdout.buffer.flush()
+state = {}
+class Refused(Exception):
+    pass
+class Import:
+    def __init__(self, name):
+        self._name = name
+    def __getattr__(self, part):
+        if part.startswith('__'):
+            raise AttributeError(part)
+        return Import(self._name + '.' + part)
+    def __call__(self, *args):
+        a = args[0] if len(args) == 1 else list(args)
+        b = a if isinstance(a, bytes) else a.encode() if isinstance(a, str) else json.dumps(a).encode()
+        answer(state['tag'], {'import': self._name, 'args': b.hex()})
+        state['tag'], got = ask()
+        if 'answered' in got:
+            return bytes.fromhex(got['answered']).decode('utf-8', 'replace')
+        raise Refused(got.get('refused') or got.get('not_at_hand') or 'refused')
+def names(code):
+    found = set(code.co_names)
+    for c in code.co_consts:
+        if hasattr(c, 'co_names'):
+            found |= names(c)
+    return found
+state['tag'], first = ask()
+printed = io.StringIO()
+try:
+    code = compile(first['code'], 'program.py', 'exec')
+    scope = {n: Import(n) for n in names(code) if not hasattr(builtins, n)}
+    real, sys.stdout = sys.stdout, printed
+    try:
+        exec(code, scope)
+    finally:
+        sys.stdout = real
+    answer(state['tag'], {'done': printed.getvalue().encode().hex()})
+except BaseException as e:
+    sys.stdout = sys.__stdout__
+    answer(state['tag'], {'trapped': type(e).__name__ + ': ' + str(e)})
+"#;
+
+/// The fence code mode's starts are run behind: python3 behind the Landlock fence with a run's folder.
+pub struct FencedPython {
+    runs: PathBuf,
+    readable: Vec<PathBuf>,
+    python: PinnedBuild,
+    next: AtomicU64,
+}
+
+impl FencedPython {
+    /// The interpreter, admitted only where this machine has the interpreter and the fence is proved here with a
+    /// folder beneath `runs`; else `None`, and the host hands no runner (every start is refused by the Gate).
+    pub fn admitted(runs: PathBuf, readable: Vec<PathBuf>) -> Option<FencedPython> {
+        let bytes = std::fs::read(PYTHON).ok()?;
+        let python = PinnedBuild { hash: ContentHash::of(&bytes), program: PYTHON.into(), args: vec!["-I".into(), "-S".into(), "-B".into(), "-c".into(), DRIVER.into()] };
+        let fenced = FencedPython { runs, readable, python, next: AtomicU64::new(0) };
+        let probe = fenced.folder().ok()?;
+        let proved = Fence::landlock_run(&fenced.python, fenced.readable.clone(), probe.clone()).is_some();
+        let _ = std::fs::remove_dir(&probe);
+        proved.then_some(fenced)
+    }
+
+    /// A new folder of a run beneath the runs folder.
+    fn folder(&self) -> std::io::Result<PathBuf> {
+        let n = self.next.fetch_add(1, Ordering::SeqCst);
+        let folder = self.runs.join(format!("{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&folder)?;
+        std::fs::canonicalize(folder)
+    }
+}
+
+fn budget() -> ChildBudget {
+    ChildBudget { step: Duration::from_secs(60), answer_bytes: 1 << 20, frame_bytes: 1 << 16, memory_bytes: 4 << 30, processes: 16, descriptors: 64, setting: GUEST_BUDGET }
+}
+
+impl InProgramFence for FencedPython {
+    fn load(&self, code: &[u8], _input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
+        let code = std::str::from_utf8(code).map_err(|_| GUEST_TRAPPED)?;
+        let run = self.folder().map_err(|_| FENCE_NOT_PROVED)?;
+        // Proved with this run's folder in place, or nothing runs: never a weaker fence in its place.
+        let fence = Fence::landlock_run(&self.python, self.readable.clone(), run.clone()).ok_or(FENCE_NOT_PROVED)?;
+        let supervisor = Supervisor::new(vec![self.python.clone()], vec![fence]);
+        let grant = Id::of(Purpose::new("host.code_guest"), &[run.as_os_str().as_encoded_bytes()]);
+        let spec = ChildSpec { policy: ChildPolicy::Guest, build: self.python.hash, fence: LANDLOCK_RUN_FENCE, grant, budget: budget() };
+        let lease = supervisor.start(&spec).map_err(|refusal| refusal.word)?;
+        Ok(Box::new(FencedGuest { lease, first: Some(json!({"code": code})) }))
+    }
+}
+
+/// One guest: its process behind the fence, and the program until its first step hands it.
+struct FencedGuest {
+    lease: ChildLease,
+    first: Option<Value>,
+}
+
+impl InProgramGuest for FencedGuest {
+    fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
+        let message = match (self.first.take(), answer) {
+            (Some(first), _) => first,
+            (None, Some(ImportAnswer::Answered { output })) => json!({"answered": hex(&output)}),
+            (None, Some(ImportAnswer::DoneNotAtHand { word })) => json!({"not_at_hand": word.as_str()}),
+            (None, Some(ImportAnswer::Refused { word })) => json!({"refused": word.as_str()}),
+            (None, None) => return GuestStep::Trapped { word: GUEST_TRAPPED },
+        };
+        let Ok(bytes) = self.lease.step(message.to_string().as_bytes()) else { return GuestStep::Trapped { word: GUEST_TRAPPED } };
+        let Ok(step) = serde_json::from_slice::<Value>(&bytes) else { return GuestStep::Trapped { word: GUEST_TRAPPED } };
+        let bytes_of = |field: &str| step[field].as_str().and_then(unhex);
+        if let Some(output) = bytes_of("done") {
+            return GuestStep::Done { output };
+        }
+        match (step["import"].as_str().and_then(|n| Name::parse(n).ok()), bytes_of("args")) {
+            (Some(import), Some(args)) => GuestStep::Import { import, args },
+            _ => GuestStep::Trapped { word: GUEST_TRAPPED },
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}

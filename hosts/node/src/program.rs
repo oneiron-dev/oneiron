@@ -162,10 +162,21 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
     }
 }
 
+/// The runner of code mode's guests: python3 behind the Landlock fence with a run's folder of its own, beneath this
+/// machine's temporary folder; `None` where that fence is not proved here.
+fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
+    use crate::runner::{BoundedRunner, Runner, RunnerBudget};
+    let runs = std::env::temp_dir().join("oneiron-code-runs");
+    let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable())?;
+    let runner = Runner::new(vec![(core_pack_api::runner::FENCE_IN_PROGRAM, Arc::new(python))]).ok()?;
+    let budget = RunnerBudget { fuel: u64::MAX, step: Duration::from_secs(60), setting: crate::fenced_code::GUEST_BUDGET };
+    Some(Box::new(BoundedRunner { runner, budget }))
+}
+
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 
@@ -227,9 +238,11 @@ impl Program {
         let mut seats = None;
         let mut hidden = Vec::new();
         let (mut reach, mut deadline, mut largest_answer) = (Vec::new(), DEADLINE, LARGEST_ANSWER);
+        let mut code_fence = true;
         for pair in rest.chunks(2) {
             match pair {
                 ["--seats", at] => seats = Some(*at),
+                ["--code-fence", "none"] => code_fence = false,
                 ["--hide", folder] => hidden.push((*folder).to_string()),
                 ["--reach", named] => {
                     let Some((name, at)) = named.split_once('=') else { return bad(&format!("--reach takes <name>=<host:port>: {named}")) };
@@ -254,6 +267,12 @@ impl Program {
             }
         }
         let mut opening = self.opening(data, keys);
+        // Code mode's guests run behind the sandbox runner's fence, admitted here only where it is proved; else (or
+        // with `--code-fence none`) the host hands no runner and the Gate refuses every start by name.
+        if code_fence {
+            opening.ports.runner = fenced_runner();
+        }
+        println!("code runner: {}", if opening.ports.runner.is_some() { "python3 behind host.fence.linux_landlock_run" } else { "none (every start is refused)" });
         let kept: Vec<&str> = seats.into_iter().collect();
         opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort::of_vault(data, keys, &hidden, &kept)));
         let network = network_of(&opening.compiled, &reach, deadline, largest_answer);

@@ -2022,6 +2022,7 @@ dependencies = [
  "pack-agent-loop",
  "pack-claim-extraction",
  "pack-code-history",
+ "pack-code-mode",
  "pack-code-workspace",
  "pack-dreamer",
  "pack-git-bridge",

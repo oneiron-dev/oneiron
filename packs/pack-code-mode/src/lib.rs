@@ -103,6 +103,17 @@ pub mod purposes {
     pub const RUN_SEED: Purpose = Purpose::new("codemode.run_seed");
 }
 
+/// Every form the declaration names, with its Rust type: the door reads the verbs' arguments as JSON through them.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    use forms::{Execute, ResultRead, ResultSlice, RunAnswer, RunNamed, RunStatus, names};
+    w.form::<Execute>(names::EXECUTE);
+    w.form::<RunNamed>(names::RUN_NAMED);
+    w.form::<RunAnswer>(names::RUN_ANSWER);
+    w.form::<RunStatus>(names::RUN_STATUS);
+    w.form::<ResultRead>(names::RESULT_READ);
+    w.form::<ResultSlice>(names::RESULT_SLICE);
+}
+
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> CodeModeBody {
     CodeModeBody::new()

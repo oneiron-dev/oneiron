@@ -41,7 +41,7 @@ fn budget() -> ChildBudget {
 }
 
 /// The system's readable folders, each once (a link such as `/lib` to `/usr/lib` is no folder of its own).
-fn readable() -> Vec<PathBuf> {
+pub(crate) fn readable() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for folder in READABLE {
         let Ok(real) = std::fs::canonicalize(folder) else { continue };
