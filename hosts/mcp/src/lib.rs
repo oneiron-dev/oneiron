@@ -393,17 +393,29 @@ impl Server {
     }
 
     fn call_tool(&self, call: &CallParams) -> Result<Value, Failed> {
+        let mut listed = None;
         let verb = if call.name.contains('.') {
             call.name.clone()
         } else {
             // The name is looked for among every verb in force, listed to this person or not: the Gate judges the call.
-            let names = names_of(&self.verbs()?);
+            let verbs = self.verbs()?;
+            let names = names_of(&verbs);
+            listed = Some(verbs);
             names.get(&call.name).cloned().ok_or_else(|| (-32602, format!("no tool {}: tools/list names the verbs in force at the door", call.name)))?
         };
-        let arguments: CallArguments = match call.arguments.as_deref() {
+        let mut arguments: CallArguments = match call.arguments.as_deref() {
             Some(raw) if raw.get().trim() != "null" => serde_json::from_str(&arguments_text(raw.get())).map_err(|e| (-32602, format!("the arguments of {} are {{\"args\": <the verb's input>, \"place\": <a place>}}: {e}", call.name)))?,
             _ => CallArguments::default(),
         };
+        // Row hole-mcp-no-args-empty-object: a verb whose input form takes nothing takes its args left out, null or {}
+        // alike; the door is told none, which every form without fields reads (its bytes are none).
+        if arguments.args.as_deref().is_none_or(|args| no_args(args.get())) {
+            // A listing the door does not give leaves the args as they came: the door answers the call as before.
+            let verbs = listed.unwrap_or_else(|| self.verbs().unwrap_or_default());
+            if verbs.iter().any(|v| v.get("name").and_then(Value::as_str) == Some(verb.as_str()) && input_schema(v, &self.forms).is_some_and(|s| takes_nothing(&s))) {
+                arguments.args = None;
+            }
+        }
         let mut request = match arguments.call.as_ref().map(|given| self.call_name(given)).transpose()? {
             Some(Some(name)) => format!("{{\"call\":{},\"verb\":{}", json!(name), json!(verb)),
             _ => format!("{{\"verb\":{}", json!(verb)),
@@ -558,6 +570,31 @@ pub fn tool_name(verb: &str) -> String {
     verb.replace('.', "_")
 }
 
+/// The schema of the input form of `verb` (one verb of a listing `pack.list_verbs` answered), read off the form's type in
+/// `forms`; `None` when this program walked no such form.
+fn input_schema(verb: &Value, forms: &Forms) -> Option<Value> {
+    verb.get("input").and_then(Value::as_str).and_then(host_node::forms::form_name).and_then(|form| forms.schema(&form))
+}
+
+/// Whether a form's schema is that of a form that takes nothing: a unit (null) or an object without fields (row
+/// hole-mcp-no-args-empty-object). A map, or a form this program did not walk, takes something.
+pub fn takes_nothing(schema: &Value) -> bool {
+    match schema.get("type").and_then(Value::as_str) {
+        Some("null") => true,
+        Some("object") => schema.get("additionalProperties").is_none() && schema.get("properties").and_then(Value::as_object).is_none_or(|fields| fields.is_empty()),
+        _ => false,
+    }
+}
+
+/// Whether the args given are no args: null, or an object with no field (also as a text that holds one).
+fn no_args(raw: &str) -> bool {
+    match serde_json::from_str::<Value>(&args_text(raw)) {
+        Ok(Value::Null) => true,
+        Ok(Value::Object(fields)) => fields.is_empty(),
+        _ => false,
+    }
+}
+
 /// The verbs of a listing that the caller's Grant can call: each the Gate marked `granted`. A listing that says
 /// nothing of it (a host older than the mark) is kept whole.
 pub fn granted(verbs: &[Value]) -> Vec<Value> {
@@ -589,30 +626,40 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
             text("input"),
             text("output"),
         );
-        let mut args = verb.get("input").and_then(Value::as_str).and_then(|form| host_node::forms::form_name(form)).and_then(|form| forms.schema(&form)).unwrap_or_else(|| json!({}));
-        let description = description + &fields_named(&args) + &fields_said(&args) + reply_says(name);
+        let mut args = input_schema(verb, forms).unwrap_or_else(|| json!({}));
+        // A verb that takes nothing needs no args: its schema requires none, so a harness sends {} (row
+        // hole-mcp-no-args-empty-object).
+        let nothing = takes_nothing(&args);
+        let description = description + &fields_named(&args) + &fields_said(&args) + reply_says(name) + if nothing { NOTHING_SAYS } else { "" };
         if let Some(fields) = args.as_object_mut() {
             let own = fields.get("description").and_then(Value::as_str).map(|says| format!(": {says}")).unwrap_or_default();
-            fields.insert("description".into(), json!(format!("the input of {name}: the JSON of the form {}{own}", text("input"))));
+            let none = if nothing { "; it takes nothing: leave args out, or give null or {}" } else { "" };
+            fields.insert("description".into(), json!(format!("the input of {name}: the JSON of the form {}{own}{none}", text("input"))));
+        }
+        let mut input = json!({
+            "type": "object",
+            "properties": {
+                "args": args,
+                "place": {"type": "object", "description": "the place the call is made at, as the door's `id` prints it (default: the server's)"},
+                CALL_FIELD: {"type": "string", "description": CALL_SAYS},
+            },
+        });
+        if !nothing {
+            input["required"] = json!(["args"]);
         }
         tools.insert(tool.clone(), json!({
             "name": tool,
             "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "args": args,
-                    "place": {"type": "object", "description": "the place the call is made at, as the door's `id` prints it (default: the server's)"},
-                    CALL_FIELD: {"type": "string", "description": CALL_SAYS},
-                },
-                "required": ["args"],
-            },
+            "inputSchema": input,
             "annotations": {"readOnlyHint": !writes},
             "_meta": {"verb": name, "power": text("power"), "input": text("input")},
         }));
     }
     tools
 }
+
+/// What the description of a verb that takes nothing says of its args.
+const NOTHING_SAYS: &str = " It takes nothing: call it with {} (args left out), or with args null or {}; each gives the same answer.";
 
 /// What a verb's reply says that saves a seat a call, for the tool's description (row hole-edit-reply-around: ja-ocr's
 /// lead read its whole plan back after every edit to see that it took).
@@ -937,6 +984,69 @@ mod tests {
         assert_eq!(s.call_name(&json!("write-plan")).unwrap(), Some(format!("mcp:{id}:write-plan")));
         assert_eq!(server().call_name(&json!("write-plan")).unwrap(), Some("write-plan".to_string()));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Row hole-mcp-no-args-empty-object: a verb whose form takes nothing (a unit, or an object without fields) lists
+    /// no required args, and its call with the args left out, null or {} tells the door no args; a verb with fields
+    /// keeps args required and its args as given.
+    #[test]
+    fn a_verb_that_takes_nothing_takes_no_args_null_or_an_empty_object() {
+        use std::os::unix::net::UnixListener;
+        let listing = json!([
+            {"name": "pack.list_catalogue", "owner": "pack", "input": "pack.nothing", "output": "pack.catalogue", "writes": false, "power": "memory.read"},
+            {"name": "grant.give_role", "owner": "grant", "input": "grant.role_args", "output": "grant.nothing", "writes": true, "power": "grant.give"},
+        ]);
+        let tools = tools_of(listing.as_array().unwrap(), &Forms::walked(&[]));
+        assert!(tools["pack_list_catalogue"]["inputSchema"].get("required").is_none(), "{}", tools["pack_list_catalogue"]["inputSchema"]);
+        assert_eq!(tools["grant_give_role"]["inputSchema"]["required"], json!(["args"]));
+        assert!(takes_nothing(&json!({"type": "object", "properties": {}, "required": []})) && takes_nothing(&json!({"type": "null"})));
+        assert!(!takes_nothing(&json!({"type": "object", "additionalProperties": {"type": "string"}})) && !takes_nothing(&json!({})));
+
+        let at = std::env::temp_dir().join(format!("host-mcp-nothing-{}", std::process::id()));
+        let _ = std::fs::remove_file(&at);
+        let listener = UnixListener::bind(&at).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let answer = listing.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let mut line = String::new();
+                if io::BufReader::new(&stream).read_line(&mut line).is_err() {
+                    return;
+                }
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let output = if request["params"]["verb"] == LIST_VERBS { answer.clone() } else { json!({"seen": true}) };
+                if request["params"]["verb"] != LIST_VERBS {
+                    let _ = tell.send(request);
+                }
+                let mut out = &stream;
+                let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": output}}));
+            }
+        });
+        let s = Server { door: at.clone(), ..server() };
+        let call = |params: &str| -> Value {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{params}}}"#);
+            serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
+        };
+        for params in [
+            r#"{"name":"pack_list_catalogue"}"#,
+            r#"{"name":"pack_list_catalogue","arguments":{}}"#,
+            r#"{"name":"pack_list_catalogue","arguments":{"args":null}}"#,
+            r#"{"name":"pack_list_catalogue","arguments":{"args":{}}}"#,
+            r#"{"name":"pack.list_catalogue","arguments":{"args":{}}}"#,
+            r#"{"name":"pack_list_catalogue","arguments":"{\"args\":\"{}\"}"}"#,
+        ] {
+            let a = call(params);
+            assert_eq!(a["result"]["isError"], false, "{params}: {a}");
+            let request = told.recv().unwrap();
+            assert_eq!(request["params"]["verb"], "pack.list_catalogue");
+            assert!(request["params"].get("args").is_none(), "{params}: the door is told no args: {request}");
+        }
+        call(r#"{"name":"grant_give_role","arguments":{"args":{}}}"#);
+        assert_eq!(told.recv().unwrap()["params"]["args"], json!({}), "a verb with fields is told its args as given");
+        call(r#"{"name":"grant_give_role","arguments":{"args":null}}"#);
+        assert_eq!(told.recv().unwrap()["params"]["args"], Value::Null);
+        let _ = std::fs::remove_file(&at);
     }
 
     #[test]
