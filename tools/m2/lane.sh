@@ -40,7 +40,9 @@
 #                                             waited for; landed, its row's task is done ("landed at <commit> from
 #                                             <branch>") and the table is exported as `export` does. A failed export is
 #                                             said by name on the landing's line ("THE TABLE'S EXPORT FAILED: ...") and
-#                                             does not undo the landing.
+#                                             does not undo the landing. Once landed, the table is exported in every case:
+#                                             a refused read or finish of the row is said ("ITS ROW IS NOT DONE: ...")
+#                                             and the answer is red, after the export.
 # Each verb's last line is "lane <verb> green: ..." or "lane <verb> red: ..."; exit 0, 1, 2.
 # Sourced (tools/m2/lane_attach.sh, tools/m2/table_import.sh, tools/m2/table_export.sh), it defines lane_builder,
 # table_place, lane_import, lane_read_table, lane_export and lane_land and does nothing else.
@@ -382,10 +384,11 @@ ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json; sha256sum 
 # lane_land <builder> <work> <target> <remote> <private>: THE LANDING AT THE DOOR, with the table's export after it. As
 # the builder at A's door at the table's place: program.land of the handed-in work, program.landing until it is no longer
 # landing (M2_LAND_SECS, 900 s); landed: the row's task, held by the builder, is finished with "landed at <commit> from
-# <branch>"; then the table is exported (lane_export). A failed export is said by name on the landing's line and does not
-# undo the landing. Green when it landed.
+# <branch>"; then the table is exported (lane_export), whatever the row's read and finish answered: a landing stands, so
+# its export is never skipped (TEAM-15). A failed export is said by name on the landing's line and does not undo the
+# landing. Green when it landed and its row's read and finish were not refused; red after the export when one was.
 lane_land() {
-  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i commit branch scan line
+  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i commit branch scan line undone=""
   attached "$name" && table_place || return 1
   ask "program.land of $work as $name on A" "$T/land" lead_a call program.land --place "$TABLE" \
     "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" || return 1
@@ -396,14 +399,20 @@ lane_land() {
   [ "$reads" = landed ] || { WHY="the landing of $work reads ${reads:-nothing}: $(first "$T/landing.err" "$T/landing")"; return 1; }
   commit=$(jget "$T/landing" commit); branch=$(jget "$T/landing" branch); scan=$(jget "$T/landing" scan)
   line="$work landed at $commit from $branch ($scan)"
-  ask "tasks.get of $work at the table's place" "$T/land.task" oa call tasks.get --place "$TABLE" "{\"task\":\"$work\"}" || return 1
-  if [ "$(jget "$T/land.task" state)" = Taken ] && [ "$(jget "$T/land.task" holder)" = "$LEAD" ]; then
-    ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
-      "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch")" || return 1
-    line="$line; its row is done"
+  # the landing stands from here on: a refusal of the row's read or of its finish is said, and the table is exported
+  # all the same (TEAM-15); the answer is then red, the row not done
+  WHY=""
+  if ask "tasks.get of $work at the table's place" "$T/land.task" oa call tasks.get --place "$TABLE" "{\"task\":\"$work\"}"; then
+    if [ "$(jget "$T/land.task" state)" = Taken ] && [ "$(jget "$T/land.task" holder)" = "$LEAD" ]; then
+      ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
+        "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch")" \
+        && line="$line; its row is done"
+    fi
   fi
+  [ -z "$WHY" ] || { undone=$WHY; line="$line; ITS ROW IS NOT DONE: $undone"; }
   if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)"
   else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)"; fi
+  [ -z "$undone" ] || return 1
   return 0
 }
 
