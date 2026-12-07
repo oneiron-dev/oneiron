@@ -826,8 +826,12 @@ pub(crate) fn keeps_index(kinds: &Register<KindDecl>) -> bool {
 /// True when a row of this kind and table has index entries to make: a kind that enters the shared index (Memory's
 /// `enters_shared_index`: something indexed, not held), and an edit of an entity's document (its kind indexes
 /// nothing, but its entity's entry holds its words; Memory judges that entity's kind when it makes the entry).
+/// And an entity row of a held kind (row m3-resident-on-the-second-machine): Memory's write files it in its order
+/// by time on the machine that writes it (row hole-list-index: `index_into`), a holder's list and find of its held
+/// notes read that order, and a held note that arrived from the first machine was missing from both on the second.
 pub(crate) fn owes_index(kind: Option<&KindDecl>, table: &Name) -> bool {
-    kind.is_some_and(core_memory::enters_shared_index) || *table == TABLE_DOCUMENT
+    kind.is_some_and(|k| core_memory::enters_shared_index(k) || (*table == TABLE_ENTITY && matches!(k.readers, ReaderRule::Holders)))
+        || *table == TABLE_DOCUMENT
 }
 
 /// "markers for the indexes" (step 2, 4.4), done in the same commit where the batch can carry it:
