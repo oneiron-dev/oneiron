@@ -32,6 +32,9 @@
 //!   (`tasks.questions` with `asker`, in the same last request) that the steering one answered, each the question and
 //!   the answer whole, line by line, with who answered and when; once: the key folder keeps a mark of each shown
 //!   ([`ANSWERS_SHOWN`]).
+//!   THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, the lane's direction note there (the newest
+//!   note at the table's place tagged [`DIRECTION_TAG`], listed in the recall request, its text read in the last one),
+//!   whole, line by line, with who wrote it and who rewrote it last: the one note the steering seat rewrites in place.
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -133,6 +136,13 @@ const QUESTIONS_VERB: &str = "tasks.questions";
 pub const ANSWERS_SHOWN: &str = "answers-shown";
 /// The verb that revises a document in place; its input names the document at its top level (`entity`).
 const DOCUMENT_EDIT: &str = "memory.edit_document";
+/// The tag of the lane's direction note (row m3-look-cycle-inside): ONE note at the table's place, at most ten lines,
+/// which the steering seat rewrites in place (`memory.edit_document`); every start with a table shows its newest whole.
+pub const DIRECTION_TAG: &str = "direction";
+/// The label the direction note's text is read under, in a start's last request.
+const DIRECTION_READ: &str = "direction.read";
+/// How many characters of the direction note a start reads in one slice: the note is short; it is shown whole.
+const DIRECTION_SHOWN: usize = 8000;
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
@@ -992,11 +1002,20 @@ impl Hook {
             calls.push(("talk.read.room", "talk.read.room", newest_headers_args(room, ROOM_TURNS)));
         }
         calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
-        let told = match self.told(calls.len() + 2 + 2 * usize::from(self.table.is_some())) {
+        // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, its direction note, the newest note there
+        // tagged `direction`, read at the table's place in the same request; its text in the last one.
+        if self.table.is_some() {
+            calls.push((DIRECTION_TAG, "notes.list", format!("{{\"kind\":null,\"tag\":{},\"about\":null,\"count\":4}}", json!(DIRECTION_TAG))));
+        }
+        let told = match self.told(calls.len() + 2 + 3 * usize::from(self.table.is_some())) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
-        let params: Vec<String> = calls.iter().zip(&told).map(|((_, verb, args), told)| self.params(verb, args, Some(told))).collect();
+        let params: Vec<String> = calls
+            .iter()
+            .zip(&told)
+            .map(|((label, verb, args), told)| self.params_at(if *label == DIRECTION_TAG { self.table.as_deref() } else { self.place.as_deref() }, verb, args, Some(told)))
+            .collect();
         let answers = match door::ask_calls(&self.door, &params) {
             Ok(answers) => answers,
             Err(e) => return said(&e.to_string()),
@@ -1168,6 +1187,15 @@ impl Hook {
             }
             Err(e) => unread.push(Unread::of("your open asks", &e)),
         }
+        // The direction note at the table: the newest note there tagged `direction`.
+        let direction: Option<Value> = match answered.remove(DIRECTION_TAG) {
+            None => None,
+            Some(Err(e)) => {
+                unread.push(Unread::of("the direction at the table", &e));
+                None
+            }
+            Some(Ok(listed)) => listed["output"].as_array().into_iter().flatten().find(|n| n["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == DIRECTION_TAG))).cloned(),
+        };
         let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some());
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
@@ -1196,19 +1224,23 @@ impl Hook {
             (Some(_), Some(_)) if !whom.is_null() => Some(json!({ "asker": whom, "open_only": false }).to_string()),
             _ => None,
         };
-        let last: Vec<(&str, &String, &Told, Option<&str>)> = read_args
+        // The direction note's text, whole, at the table's place (row m3-look-cycle-inside), in the same request.
+        let direction_told = told.get(calls.len() + 4);
+        let direction_args = direction.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
+        let last: Vec<(&str, &str, &String, &Told, Option<&str>)> = read_args
             .iter()
-            .map(|a| ("memory.read_document_at", a, read_told, self.place.as_deref()))
-            .chain(post.iter().map(|a| (POST, a, post_told, self.place.as_deref())))
-            .chain(given_args.iter().zip(given_told).map(|(a, t)| (GIVEN_VERB, a, t, self.table.as_deref())))
-            .chain(questions_args.iter().zip(questions_told).map(|(a, t)| (QUESTIONS_VERB, a, t, self.table.as_deref())))
+            .map(|a| ("memory.read_document_at", "memory.read_document_at", a, read_told, self.place.as_deref()))
+            .chain(post.iter().map(|a| (POST, POST, a, post_told, self.place.as_deref())))
+            .chain(given_args.iter().zip(given_told).map(|(a, t)| (GIVEN_VERB, GIVEN_VERB, a, t, self.table.as_deref())))
+            .chain(questions_args.iter().zip(questions_told).map(|(a, t)| (QUESTIONS_VERB, QUESTIONS_VERB, a, t, self.table.as_deref())))
+            .chain(direction_args.iter().zip(direction_told).map(|(a, t)| (DIRECTION_READ, "memory.read_document_at", a, t, self.table.as_deref())))
             .collect();
         let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
         if !last.is_empty() {
-            let params: Vec<String> = last.iter().map(|(verb, args, told, at)| self.params_at(*at, verb, args, Some(told))).collect();
+            let params: Vec<String> = last.iter().map(|(_, verb, args, told, at)| self.params_at(*at, verb, args, Some(told))).collect();
             match door::ask_calls(&self.door, &params) {
-                Ok(answers) => last_answers = last.iter().zip(answers).map(|((verb, args, told, _), answer)| (*verb, self.answered_raw(verb, args, told, answer))).collect(),
-                Err(e) => last_answers = last.iter().map(|(verb, ..)| (*verb, Err(format!("{verb}: {e}")))).collect(),
+                Ok(answers) => last_answers = last.iter().zip(answers).map(|((label, verb, args, told, _), answer)| (*label, self.answered_raw(verb, args, told, answer))).collect(),
+                Err(e) => last_answers = last.iter().map(|(label, verb, ..)| (*label, Err(format!("{verb}: {e}")))).collect(),
             }
         }
         if let Some(plan) = &plan {
@@ -1226,6 +1258,28 @@ impl Hook {
             };
             let line = note_line(plan);
             lines.insert(0, format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line)));
+        }
+        // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): one line that names the note, who wrote it and who last
+        // rewrote it, then its text whole, line by line.
+        if let Some(note) = &direction {
+            match last_answers.remove(DIRECTION_READ).map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
+                Some(Ok(read)) => {
+                    let read = read.get("output").cloned().unwrap_or(Value::Null);
+                    let text = text_of(&read["text"]);
+                    let more = read["next_offset"].as_u64().map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
+                    lines.push(format!(
+                        "- the direction at the table, note {} at its version {}, written by {}, rewritten last by {} ({} lines{more}):",
+                        text_of(&note["note"]),
+                        text_of(&read["pin"]),
+                        text_of(&note["writer"]),
+                        text_of(&note["editor"]),
+                        text.lines().count()
+                    ));
+                    lines.extend(text.lines().map(|line| format!("  | {line}")));
+                }
+                Some(Err(e)) => unread.push(Unread::of("the direction's text", &e)),
+                None => {}
+            }
         }
         // The tasks given to the person by name at the table, each with its state and its line.
         let mut given: Vec<(Value, String)> = Vec::new();

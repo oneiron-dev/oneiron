@@ -62,6 +62,9 @@ def open_try(r):
     return next((x for x in tries(r).get("tries") or [] if x.get("attempt") == t.get("attempt") and x.get("ended") is None), None)
 state = {r["id"]: r["state"] for r in rows}
 asked = {r["about"] for r in rows if r["kind"] == "question" and r["state"] == "open"}
+# a question asked inside on a row (tasks.ask, its parent the row's task) and not yet answered is an open question about it
+by_task = {t["task"]: t for t in tasks}
+asked |= {by_task[t["parent"]]["line"] for t in tasks if t.get("role") == "Ask" and t.get("state") == "Asked" and t.get("parent") in by_task}
 lines = []
 if view == "next":
     for r in rows:

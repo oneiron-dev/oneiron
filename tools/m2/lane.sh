@@ -655,7 +655,8 @@ lane_list_pages() {
 import glob, json, sys
 for f in sorted((f for f in glob.glob(sys.argv[1] + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])):
     d = json.load(open(f)); d = d.get("output", d)
-    for (_, t) in d["tasks"]: print(t["task"])' "$d" > "$d/ids" || { WHY="the tasks at the table's place do not read"; return 1; }
+    for (_, t) in d["tasks"]:
+        if t.get("role") not in ("Ask", "Checkin"): print(t["task"])' "$d" > "$d/ids" || { WHY="the tasks at the table's place do not read"; return 1; }
 }
 
 # lane_rows_moved <list before> <list now> <rows' reads>: the ids of the rows to read again: each row of the newer list
@@ -673,6 +674,8 @@ def listed(d):
     return {t["task"]: t for f in files for (_, t) in output(f)["tasks"]}
 before, now, rows = listed(sys.argv[1]), listed(sys.argv[2]), sys.argv[3]
 for task, t in now.items():
+    if t.get("role") in ("Ask", "Checkin"):  # a question asked inside is no row: no brief, tries or landing read
+        continue
     tries = output(rows + "/tries." + task)
     held = t.get("attempt")
     if (json.dumps(before.get(task), sort_keys=True) != json.dumps(t, sort_keys=True) or not isinstance(tries, dict)
@@ -777,6 +780,10 @@ def attempts_of(tries):
     return n
 rows = []
 for t in tasks:
+    # A QUESTION ASKED INSIDE (row m3-look-cycle-inside): a builder's tasks.ask on its row is no row of the table; the
+    # open questions are read with tasks.questions, and the stuck view counts one as the row's open question
+    if t.get("role") in ("Ask", "Checkin"):
+        continue
     brief = output(d + "/brief." + t["task"]) or {}
     b = brief.get("brief") or t.get("brief") or {}
     limits, means = b.get("limits") or [], (b.get("done_means") or []) + ["", ""]
