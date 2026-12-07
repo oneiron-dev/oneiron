@@ -234,13 +234,17 @@ for line in sys.stdin:
   [ -z "$was" ] || [ "$COMMIT" = "$was" ] \
     || { WHY="the tree moved during the build: it was commit $was when the build began and is $COMMIT after it, so the program is of no one commit; nothing was deployed"; return 1; }
 }
-# put <a|b>: the built program is written beside that machine's copy (bin/oneiron.new) and its sha256 is read ON that machine;
-# a copy that is not the built program stops the run by name. An upgrade puts it on both machines before any unit restarts.
+# put <a|b> [place]: the built program is written beside that machine's copy (bin/oneiron.new) and its sha256 is read ON that
+# machine; a copy that is not the built program stops the run by name. An upgrade puts it on both machines before any unit
+# restarts, then places each (place). With the word place, the checked copy is put in place there at once: what make_vault
+# calls for a new vault, where no unit runs yet, so every step that touches a host before its kit is kept is one of
+# b_there, commit_of_tree, build and put (tools/review/test_m2_kit_evidence.py stands in for those four).
 put() {
   if [ "$1" = a ]; then mkdir -p "$DA/bin" && chmod 700 "$DA" && cp "$NEW" "$DA/bin/oneiron.new" 2> "$T/put.err"
   else on_b "mkdir -p $DB/bin && chmod 700 $DB" 2> "$T/put.err" && scp -q -o BatchMode=yes "$NEW" "$M1_HOST_B:$DB/bin/oneiron.new" 2> "$T/put.err"; fi \
     || { WHY="the program does not get to its place on ${1^^}: $(first "$T/put.err")"; return 1; }
-  digest "$1" oneiron.new
+  digest "$1" oneiron.new || return 1
+  [ "${2:-}" != place ] || place "$1"
 }
 # digest <a|b> <file of bin>: that file, its sha256 read on that machine, is the built program (NEW_SHA)
 digest() {
@@ -341,7 +345,7 @@ for line in sys.stdin:
 
 # ---- start
 make_vault() {
-  b_there && commit_of_tree && build && put b && put a && place b && place a || return 1
+  b_there && commit_of_tree && build && put b place && put a place || return 1
   # the new vault's recovery kit goes to KIT, in the folder kit beside its keys at 0700, where no file is yet; else no vault
   local kd=$DA/kit; KIT=$kd/recovery-kit
   mkdir -p "$kd" 2> "$T/kit.err" && chmod 700 "$kd" 2>> "$T/kit.err" && [ "$(stat -c %a "$kd" 2>> "$T/kit.err")" = 700 ] \
