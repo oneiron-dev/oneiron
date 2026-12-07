@@ -36,10 +36,10 @@
 //!   and completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote, or revised in place,
 //!   since that start, and never a note another session of the key wrote: `call` with a session (`ONEIRON_SESSION`)
 //!   and a key folder notes, in that folder ([`SESSIONS`]), each note its `notes.create` made and each document its
-//!   `memory.*` call edited, and the MCP server (`mcp`) notes each tool call so in its key folder; a note so noted
-//!   under another session alone is that session's, not this turn's. An end whose own session noted a write in the
-//!   folder books its noted writes alone: a session that wrote through a copy of the key folder noted its notes in
-//!   that copy, not here.
+//!   `memory.edit_document` revised (a read is no write), and the MCP server (`mcp`) notes each tool call so in its
+//!   key folder; a note so noted under another session alone is that session's, not this turn's. An end whose own
+//!   session noted a write in the folder books its noted writes alone: a session that wrote through a copy of the key
+//!   folder noted its notes in that copy, not here.
 //!   Several sessions of one key may overlap; each end closes only its own session's turn. With no open turn of its
 //!   own session the end closes none and the turn is a turn of its own, after the room's head; when another
 //!   session's turn stands open it says so by its session's name (one line on the standard error). A turn left open
@@ -99,6 +99,8 @@ pub const WROTE: &str = "wrote: ";
 pub const SESSIONS: &str = "sessions";
 /// The verb whose answer names the note it wrote (`output.note`).
 const NOTE_WRITE: &str = "notes.create";
+/// The verb that revises a document in place; its input names the document at its top level (`entity`).
+const DOCUMENT_EDIT: &str = "memory.edit_document";
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
@@ -200,25 +202,38 @@ fn session_file(folder: &std::path::Path, session: &str) -> PathBuf {
 }
 
 /// After a call at the door made with a key folder in a harness session (`ONEIRON_SESSION`): the note it wrote
-/// (`notes.create`'s `output.note`) or the document it edited (a `memory.*` call's `document.entity`), when it was
-/// done, is noted in the folder under that session, so that an end of another session of the key does not book it.
-/// Nothing is said when it cannot be noted: the call stands as the door answered it.
+/// (`notes.create`'s `output.note`) or the document it revised in place (`memory.edit_document`'s top-level
+/// `entity`), when it was done, is noted in the folder under that session, so that an end of another session of the
+/// key does not book it. A read (`memory.read_document_at`'s `document.entity`, any other read) is no write and is
+/// not noted (row t2-11-session-edits-counted-true). Nothing is said when it cannot be noted: the call stands as the
+/// door answered it.
 pub fn note_session_write(folder: &std::path::Path, verb: &str, args: Option<&str>, answer: &Value) {
     let Some(session) = session_named(std::env::var(SESSION_VAR).ok()) else { return };
+    note_write_of(folder, &session, verb, args, answer);
+}
+
+/// The note a done call wrote or revised in place, if any ([`session_written`]), noted under `session` in `folder`.
+fn note_write_of(folder: &std::path::Path, session: &str, verb: &str, args: Option<&str>, answer: &Value) {
+    let Some(note) = session_written(verb, args, answer) else { return };
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(folder.join(SESSIONS));
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(session_file(folder, session)) {
+        let _ = file.write_all(format!("{note}\n").as_bytes());
+    }
+}
+
+/// The note a call wrote (`notes.create`) or revised in place (`memory.edit_document`), when the door answered it
+/// done; none for a read or any other call.
+fn session_written(verb: &str, args: Option<&str>, answer: &Value) -> Option<String> {
     if answer.pointer("/result/answer").and_then(Value::as_str) != Some("done") {
-        return;
+        return None;
     }
     let note = match verb {
         NOTE_WRITE => answer.pointer("/result/output/note").and_then(Value::as_str).map(str::to_string),
-        v if v.starts_with("memory.") => args.and_then(|a| serde_json::from_str::<Value>(a).ok()).and_then(|a| a.pointer("/document/entity").and_then(Value::as_str).map(str::to_string)),
+        DOCUMENT_EDIT => args.and_then(|a| serde_json::from_str::<Value>(a).ok()).and_then(|a| a.get("entity").and_then(Value::as_str).map(str::to_string)),
         _ => None,
     };
-    let Some(note) = note.filter(|n| !n.is_empty() && !n.contains('\n')) else { return };
-    use std::io::Write;
-    let _ = std::fs::create_dir_all(folder.join(SESSIONS));
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(session_file(folder, &session)) {
-        let _ = file.write_all(format!("{note}\n").as_bytes());
-    }
+    note.filter(|n| !n.is_empty() && !n.contains('\n'))
 }
 
 /// Which notes an end of `session` may book, as `call` and the MCP server noted them in the key folder. When the
@@ -1169,6 +1184,29 @@ fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row t2-11-session-edits-counted-true (TEAM2-11): an edit in place is a write of the session that made it (its
+    /// `entity` is top level), and a read of a document (`document.entity`) is none; a call not done notes nothing.
+    #[test]
+    fn a_session_notes_its_edit_and_not_its_read() {
+        let done = json!({"result": {"answer": "done", "output": {"note": "n-made"}}});
+        let edit = r#"{"entity":"n-p","offset":0,"remove":0,"insert":"revised: ","source":"Observed","written_from":[]}"#;
+        let read = r#"{"document":{"entity":"n-p","fork":null},"at":null}"#;
+        assert_eq!(session_written("notes.create", None, &done).as_deref(), Some("n-made"));
+        assert_eq!(session_written("memory.edit_document", Some(edit), &done).as_deref(), Some("n-p"));
+        assert_eq!(session_written("memory.read_document_at", Some(read), &done), None);
+        assert_eq!(session_written("memory.read_document", Some(r#"{"entity":"n-p"}"#), &done), None);
+        let refused = json!({"result": {"answer": "refused"}});
+        assert_eq!(session_written("memory.edit_document", Some(edit), &refused), None);
+        let folder = std::env::temp_dir().join(format!("hook-session-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        note_write_of(&folder, "gamma", "notes.create", None, &json!({"result": {"answer": "done", "output": {"note": "n-p"}}}));
+        note_write_of(&folder, "beta", "memory.read_document_at", Some(read), &done);
+        assert!(!bookable(Some(&folder), Some("beta")).books("n-p"), "a read of gamma's note books it to beta");
+        note_write_of(&folder, "delta", "memory.edit_document", Some(edit), &done);
+        assert!(bookable(Some(&folder), Some("delta")).books("n-p"), "delta's edit in place is not delta's");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     /// Row t24-start-hook-plan-bytes: a slice of one character more than is shown shows what the whole text shows,
     /// and a prefix that shows more than [`PLAN_SHOWN`] characters needs no further slice.
