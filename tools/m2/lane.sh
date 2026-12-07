@@ -125,6 +125,31 @@ member_at_table() {
   { grep -v '^table=' "$f"; printf 'table=%s\n' "$TABLE"; } > "$f.new" && mv "$f.new" "$f"
 }
 
+# roster_note <builder>: THE TABLE NAMES EVERY HOLDER (row t2-01-export-names-every-holder; TEAM2-01). The Owner's note at
+# the table's place, tagged lane-builder and titled "lane builder <builder> is the person <person>": a read of the table
+# with a builder's two inputs (no record beside the vault) names each holder by its builder's name from these notes, not
+# its own alone, so that an import into a fresh vault gives each claim back to its claimer's seat. Written once: the record
+# names it ("roster=<note>"); a builder attached before is named when it is attached again.
+M2_ROSTER_LIST='{"kind":null,"tag":"lane-builder","about":null,"count":null}'
+roster_note() {
+  local f=$FA/lead-$1.made title="lane builder $1 is the person $LEAD" note
+  grep -q '^roster=' "$f" && return 0
+  ask "notes.list of the builders named at the table's place on A" "$T/roster" oa call notes.list --place "$TABLE" "$M2_ROSTER_LIST" || return 1
+  note=$(unwrap < "$T/roster" | python3 -I -c 'import json, sys; print(next((json.dumps(n["note"]) for n in json.load(sys.stdin) if n.get("title") == sys.argv[1]), ""))' "$title") \
+    || { WHY="notes.list of the builders named at the table's place answered no list: $(first "$T/roster")"; return 1; }
+  if [ -z "$note" ]; then
+    python3 -I -c '
+import json, sys
+print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": "The builder %s of the lane'"'"'s table is the person %s: a read of the table names its claims %s." % (sys.argv[2], sys.argv[3], sys.argv[2]),
+  "tags": ["lane-builder"], "about": [], "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None},
+  "source": "UserStated", "written_from": [], "origin": None}))' "$title" "$1" "$LEAD" > "$T/roster.note" || { WHY="the note naming the builder $1 was not made"; return 1; }
+    ask "notes.create of the note naming the builder $1 at the table's place on A" "$T/roster.nc" oa call notes.create --place "$TABLE" "$(cat "$T/roster.note")" || return 1
+    note=$(unwrap < "$T/roster.nc" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["note"]))') \
+      || { WHY="notes.create of the note naming the builder $1 answered no note: $(first "$T/roster.nc")"; return 1; }
+  fi
+  printf 'roster=%s\n' "$note" >> "$f"
+}
+
 # lane_builder <builder>: the Owner's acts that attach one builder to the vault named by FA, PA, DOOR_A, ... (the lane's
 # vault after trial_vault; a check's own vault: tools/m2/lane_attach.sh): the packs tasks and program in force; its own
 # place and room (attach.sh's attach) and the role member at the table's place; its kit in attach-<builder>.txt beside
@@ -136,7 +161,7 @@ member_at_table() {
 lane_builder() { lane_builder_one "$@"; }
 lane_builder_one() {
   local name=$1
-  pack_in tasks && pack_in program && table_place && M2_ALSO_AT=$TABLE attach "$name" && member_at_table "$name" && no_key_refused a && no_key_refused b || return 1
+  pack_in tasks && pack_in program && table_place && M2_ALSO_AT=$TABLE attach "$name" && member_at_table "$name" && roster_note "$name" && no_key_refused a && no_key_refused b || return 1
   { kit "$name" && echo "the table's place (the lane's rows: tasks.* and program.* are called at it): $TABLE"; } > "$T/kit" && kit "$name" owner > "$T/kit.owner" \
     || { WHY="the kit's lines were not printed"; return 1; }
   ( umask 077; cp "$T/kit" "$FA/attach-$name.txt"; cp "$T/kit.owner" "$FA/attach-$name.owner.txt" )
@@ -513,6 +538,8 @@ lane_read_table() {
     round=$((round + 1))
     [ "$round" -lt "${M2_READ_ROUNDS:-20}" ] || { WHY="the table changed under each of $round reads (rows read again: $(head -c 200 "$d/stale" | tr '\n' ' ')): no read gives one moment of it, and nothing is published"; return 1; }
   done
+  # the builders the Owner named at the table's place (roster_note): every holder by its name, with two inputs too
+  at_table call notes.list --place "$TABLE" "$M2_ROSTER_LIST" > "$d/roster" 2> "$d/roster.err" || : > "$d/roster"
   python3 -I - "$d" "$FA" "$out" "$SEAT_WHO" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
 import glob, json, os, re, sys
 d, fa, out = sys.argv[1:4]
@@ -527,6 +554,13 @@ for f in (glob.glob(os.path.join(fa, "lead-*.made")) if fa else []):
 if not fa and len(sys.argv) > 4 and "=" in sys.argv[4]:  # a builder's own read (seat_inputs): no record beside it, its own name
     who[sys.argv[4].split("=", 1)[0]] = sys.argv[4].split("=", 1)[1]
 tasks = [t for f in sorted((f for f in glob.glob(d + "/list/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])) for (_, t) in output(f)["tasks"]]
+# every other holder by the Owner's notes naming the builders at the table's place (TEAM2-01): a note counts only when
+# the owner of the table's rows wrote it and nobody else edited it
+owners, ROSTER = {t.get("owner") for t in tasks if t.get("owner")}, re.compile(r"^lane builder (\S+) is the person (\S+)$")
+for n in (output(d + "/roster") if isinstance(output(d + "/roster"), list) else []):
+    m = ROSTER.match(n.get("title") or "")
+    if m and "lane-builder" in (n.get("tags") or []) and n.get("writer") in owners and n.get("editor", n.get("writer")) == n.get("writer"):
+        who.setdefault(m.group(2), m.group(1))
 line = {t["task"]: t["line"] for t in tasks}
 QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
 OUTSIDE = re.compile(r"^waits on the row (.*) of the lane's table, not in this import$")
