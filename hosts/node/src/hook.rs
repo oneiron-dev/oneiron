@@ -6,9 +6,12 @@
 //! - `[--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>]`: first, at a place,
 //!   the person's own newest note of kind `plan` (the notes pack's kind; `notes.list` gives the newest first by the
 //!   time its row was stamped), as it reads now: its id, its kind, its version (the pin `memory.read_document_at`
-//!   takes) and its text, whatever the words find. Then the turn's words, from `--query` or the standard input
-//!   (plain text, or a hook's JSON with `prompt`), are looked up: the notes `notes.find` gives for them, the best
-//!   `2 * count` (count 3) with the plan's line, each with its id and kind. A kept turn of the start's own room is
+//!   takes) and its text, whatever the words find. Next, where the person stands: its own newest note of kind
+//!   `decision` and its own newest of kind `result` (each from `notes.list` of that kind, the newest first, the same
+//!   bounded read as the plan's), whatever the words. Then the turn's words, from `--query` or the standard input
+//!   (plain text, or a hook's JSON with `prompt`), are looked up: the notes `notes.find` gives for them take the slots
+//!   left of `2 * count` (count 3), each with its id and kind, no note twice; of two found notes of near rank (scores
+//!   within a quarter of the higher) the newer comes first. A kept turn of the start's own room is
 //!   no recall line while the notes hold any of the words: the harness has the room's turns and the person pages
 //!   them; only when no note holds them are the best `count` of the room's newest turns that do recalled. Then the
 //!   person's open asks (`checkin.open_asks`), each with its identifier and its effect, which `checkin.answer`
@@ -53,6 +56,11 @@ const WORDS: usize = 16;
 pub const PLAN_KIND: &str = "plan";
 /// How many of the place's newest plans a start reads to find the person's own: one bounded read.
 const PLANS: usize = 16;
+/// The kinds of note whose newest, of the person's own, follow the plan in every recall whatever the words: where the
+/// person stands (its last decision, its last result).
+pub const NEWEST_KINDS: [&str; 2] = ["decision", "result"];
+/// Two found notes whose scores differ by less than this share of the higher are of near rank: the newer comes first.
+const NEAR_RANK: f64 = 0.25;
 /// How many of the room's newest turns a start reads: one page, never the whole room.
 const ROOM_TURNS: usize = 64;
 
@@ -228,6 +236,24 @@ fn posted_done(posted: Result<Value, String>) -> Result<Value, String> {
     }
 }
 
+/// The notes of `notes.find`'s hits, in its order (score, then newest), save that of two hits of near rank the newer
+/// comes first: a band begins at the best hit left and holds every hit whose score is within NEAR_RANK of it.
+fn near_rank_newer_first(hits: &[Value]) -> Vec<&Value> {
+    let score = |hit: &Value| hit["score"].as_f64().unwrap_or(0.0);
+    let written = |hit: &Value| hit["note"]["written"].as_u64().unwrap_or(0);
+    let mut out = Vec::with_capacity(hits.len());
+    let mut at = 0;
+    while at < hits.len() {
+        let floor = score(&hits[at]) * (1.0 - NEAR_RANK);
+        let end = hits[at..].iter().position(|hit| score(hit) < floor).map_or(hits.len(), |n| at + n.max(1));
+        let mut band: Vec<&Value> = hits[at..end].iter().collect();
+        band.sort_by(|a, b| written(b).cmp(&written(a)));
+        out.extend(band.into_iter().map(|hit| &hit["note"]));
+        at = end;
+    }
+    out
+}
+
 /// The line of a note found or listed: its id, its title, its kind and its writer.
 fn note_line(note: &Value) -> String {
     format!("- note {}: \"{}\" (a note of kind {}, written by {})", text_of(&note["note"]), one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"]))
@@ -317,47 +343,66 @@ impl Hook {
         // the read of the plan's text and for the post that opens the turn; those two are the third and last.
         let slots = 2 * count;
         let room = self.room.as_deref().filter(|_| !words.is_empty());
-        let mut calls: Vec<(&str, String)> = Vec::new();
+        // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
+        let list_of = |kind: &str| format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{PLANS}}}", json!(kind));
+        let mut calls: Vec<(&str, &str, String)> = Vec::new();
         if !words.is_empty() {
-            calls.push(("notes.find", format!("{{\"words\":{},\"kind\":null,\"count\":{}}}", json!(words.join(" ")), slots + 1)));
+            calls.push(("notes.find", "notes.find", format!("{{\"words\":{},\"kind\":null,\"count\":{}}}", json!(words.join(" ")), slots + 1 + NEWEST_KINDS.len())));
         }
         if self.place.is_some() {
-            calls.push(("notes.list", format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{PLANS}}}", json!(PLAN_KIND))));
+            calls.push((PLAN_KIND, "notes.list", list_of(PLAN_KIND)));
+            for kind in NEWEST_KINDS {
+                calls.push((kind, "notes.list", list_of(kind)));
+            }
         }
         if let Some(room) = room {
-            calls.push(("talk.read.room", newest_room_args(room, ROOM_TURNS)));
+            calls.push(("talk.read.room", "talk.read.room", newest_room_args(room, ROOM_TURNS)));
         }
-        calls.push(("checkin.open_asks", "null".into()));
+        calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
         let told = match self.told(calls.len() + 2) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
-        let params: Vec<String> = calls.iter().zip(&told).map(|((verb, args), told)| self.params(verb, args, Some(told))).collect();
+        let params: Vec<String> = calls.iter().zip(&told).map(|((_, verb, args), told)| self.params(verb, args, Some(told))).collect();
         let answers = match door::ask_calls(&self.door, &params) {
             Ok(answers) => answers,
             Err(e) => return said(&e.to_string()),
         };
         let mut answered: BTreeMap<&str, Result<Value, String>> =
-            calls.iter().zip(&told).zip(answers).map(|(((verb, args), told), answer)| (*verb, self.answered(verb, args, told, answer))).collect();
+            calls.iter().zip(&told).zip(answers).map(|(((label, verb, args), told), answer)| (*label, self.answered(verb, args, told, answer))).collect();
         let (read_told, post_told) = (&told[calls.len()], &told[calls.len() + 1]);
         let mut person = Value::Null;
-        // The person's own newest plan: the newest note of kind plan the person wrote, as `notes.list` gives them.
-        let plan = match answered.remove("notes.list") {
-            None => None,
-            Some(Err(e)) => {
-                eprintln!("oneiron hook: the plans are not read: {e}");
-                None
-            }
-            Some(Ok(listed)) => {
-                person = listed.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
-                listed["output"].as_array().into_iter().flatten().find(|n| !person.is_null() && n["writer"] == person && n["kind"] == PLAN_KIND).cloned()
+        // The person's own newest note of a kind, as `notes.list` gives the place's newest of it (newest first).
+        let mut newest_of = |kind: &str, person: &mut Value| -> Option<Value> {
+            match answered.remove(kind) {
+                None => None,
+                Some(Err(e)) => {
+                    eprintln!("oneiron hook: the notes of kind {kind} are not read: {e}");
+                    None
+                }
+                Some(Ok(listed)) => {
+                    if person.is_null() {
+                        *person = listed.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
+                    }
+                    listed["output"].as_array().into_iter().flatten().find(|n| !person.is_null() && n["writer"] == *person && n["kind"] == kind).cloned()
+                }
             }
         };
+        let plan = newest_of(PLAN_KIND, &mut person);
+        // After the plan, where the person stands: its own newest decision and newest result, whatever the words.
+        let standing: Vec<(&str, Value)> = NEWEST_KINDS.iter().filter_map(|kind| newest_of(*kind, &mut person).map(|note| (*kind, note))).collect();
         let plan_id = plan.as_ref().map(|p| p["note"].clone());
-        // The notes the words find, the plan's line apart: they take every slot of the recall but the plan's.
-        let mut found_any = false;
+        let mut shown: Vec<Value> = plan_id.iter().cloned().collect();
         let mut lines = Vec::new();
         let mut recalled: Vec<String> = plan_id.iter().map(|id| format!("note {}", text_of(id))).collect();
+        for (kind, note) in &standing {
+            shown.push(note["note"].clone());
+            recalled.push(format!("note {}", text_of(&note["note"])));
+            let line = note_line(note);
+            lines.push(format!("{}; your newest {kind})", line.strip_suffix(')').unwrap_or(&line)));
+        }
+        // The notes the words find take the slots left; of two of near rank the newer comes first; none stands twice.
+        let mut found_any = false;
         match answered.remove("notes.find") {
             None => {}
             Some(Err(e)) => return said(&e),
@@ -365,9 +410,10 @@ impl Hook {
                 if person.is_null() {
                     person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
                 }
-                let hits: Vec<&Value> = found["output"].as_array().into_iter().flatten().map(|hit| &hit["note"]).collect();
+                let hits = near_rank_newer_first(found["output"].as_array().map(Vec::as_slice).unwrap_or_default());
                 found_any = !hits.is_empty();
-                for note in hits.into_iter().filter(|n| Some(&n["note"]) != plan_id.as_ref()).take(slots - usize::from(plan.is_some())) {
+                let left = slots.saturating_sub(shown.len());
+                for note in hits.into_iter().filter(|n| !shown.contains(&n["note"])).take(left) {
                     recalled.push(format!("note {}", text_of(&note["note"])));
                     lines.push(note_line(note));
                 }
