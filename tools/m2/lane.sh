@@ -378,6 +378,19 @@ PY
   # before is kept as it is, unless the list now says more of it: taken here and landed or closed since, it is finished
   # now; taken here and handed in since on a branch at a head that the door does not hold, its claimer hands it in now.
   # What its brief carries (the attempts before, the branch of a hand-in with no head) is revised by the second pass.
+  # claimer_holds_hand_in <task> <claimer>: the claimer's seat holds the task (Taken or Blocked) and the landing read into
+  # $T/handed was handed in under the try that stands (row vault-takes-second-hand-in: a head the door holds from a try
+  # given back since, the row Open or taken again, is handed in again by the claimer, who takes it first when it is Open)
+  claimer_holds_hand_in() {
+    oa call tasks.get --place "$at" "{\"task\":\"$1\"}" > "$T/holds" 2> /dev/null || return 1
+    unwrap < "$T/holds" > "$T/holds.json" 2> /dev/null && unwrap < "$T/handed" > "$T/handed.json" 2> /dev/null || return 1
+    python3 -I - "$T/holds.json" "$T/handed.json" "$(sed -n 's/^person=//p' "$FA/lead-$2.made" 2> /dev/null | head -1)" <<'PY'
+import json, sys
+t, l, person = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3]
+sys.exit(0 if person and t.get("state") in ("Taken", "Blocked") and t.get("holder") == person
+         and (not l.get("attempt") or l.get("attempt") == t.get("attempt")) else 1)
+PY
+  }
   local was again
   while read -r order id; do
     was=$(sed -n "s/^moved $id \([^ ]*\).*/\1/p" "$rec" | tail -1)
@@ -392,7 +405,8 @@ PY
         if [ -n "$again" ]; then
           task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
           if oa call program.landing --place "$at" "\"$task\"" > "$T/handed" 2> /dev/null \
-              && [ "$(unwrap < "$T/handed" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("head") or "")' 2> /dev/null)" = "$again" ]; then
+              && [ "$(unwrap < "$T/handed" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("head") or "")' 2> /dev/null)" = "$again" ] \
+              && claimer_holds_hand_in "$task" "$claimer"; then
             again=""
           fi
         fi
@@ -694,6 +708,19 @@ HANDIN = re.compile(r"^handed in outside the vault on the branch (\S+) at (\S+) 
 CARRIED = re.compile(r"^([0-9]+) attempt\(s\) of this row before the table was restored$")
 HANDED = re.compile(r"^handed in outside the vault by (\S+) on the branch (\S+): no head or run receipt came with it$")
 BLOCKED_HELD = re.compile(r"^blocked outside the vault on the rows (\S+): reported blocked again when its claimer is attached$")
+# THE SAME SEAT GOES ON (row vault-takes-second-hand-in): the lane's table counts a claim again by the session that claimed
+# the row before as the same attempt (engine_rows.py, claim). So a try given back as the table reopens the row (the relay
+# gives such a give-back the text "reopened on the lane's table: <why>") and then taken next by the same person continues
+# that attempt; every other try is an attempt of its own, as before (TEAM-12)
+REOPENED = "reopened on the lane's table"
+def attempts_of(tries):
+    n, last = 0, None
+    for x in tries:
+        ended = (last or {}).get("ended") or {}
+        if not (last and x.get("by") == last.get("by") and ended.get("how") == "GivenBack" and (ended.get("text") or "").startswith(REOPENED)):
+            n += 1
+        last = x
+    return n
 rows = []
 for t in tasks:
     brief = output(d + "/brief." + t["task"]) or {}
@@ -715,6 +742,11 @@ for t in tasks:
     m = re.match(r"^landed at (\S+)(?: from (\S+))?$", result)
     commit = landing.get("commit") or (m.group(1) if m and m.group(1) != "-" else "")
     branch = landing.get("branch") or (m.group(2) if m and m.group(2) else "")
+    # A HAND-IN UNDER THE TRY THAT STANDS (row vault-takes-second-hand-in): a landing handed in under an earlier try (the
+    # row given back since, as the lane's table reopens it, and taken again) is no hand-in of this try: the row reads
+    # claimed until its holder hands it in again, as the lane's table says. A landing that names no try (plain work, the
+    # Owner's own hand-in, one kept before tries) reads as before
+    this_try = landing.get("reads") == "handed-in" and (not landing.get("attempt") or landing.get("attempt") == t.get("attempt"))
     # THE BRANCH A HANDOVER KEPT (row m3-handover-to-next-seat): a seat that ended mid-row gave it back with its state,
     # one line of it "branch: <branch> at <commit>"; with no landing and no result naming one, the newest such try's
     # branch is the row's, so a row open again keeps the branch the next seat goes on with
@@ -727,7 +759,7 @@ for t in tasks:
         kind, state = "question", "answered" if done else "open"
     else:
         kind = "build"
-        state = ("landed" if m else "closed") if done else ("handed_in" if landing.get("reads") == "handed-in" else "claimed") if taken else "open"
+        state = ("landed" if m else "closed") if done else ("handed_in" if this_try else "claimed") if taken else "open"
     holder = t.get("holder") or ""
     # a row held for a claimer not attached here stays claimed by that claimer (TEAM-10); one handed in before it was
     # held stays handed in, with the branch, head and repository its brief carries (TEAM2-04)
@@ -768,7 +800,7 @@ for t in tasks:
     rows.append({"id": t["line"], "kind": kind, "state": state, "order": brief.get("priority") or None,
         "piece": b.get("objective", "") if kind == "build" else "", "steps": steps,
         "done": means[0] if kind == "build" else "", "expect": means[1] if kind == "build" else "",
-        "depends_on": ",".join(deps), "attempts": carried + len(tries.get("tries") or []),
+        "depends_on": ",".join(deps), "attempts": carried + attempts_of(tries.get("tries") or []),
         "claimed_by": who.get(holder, holder) if taken else (held or "") if state in ("claimed", "handed_in") else assignee, "branch": branch,
         "repo": landing.get("repo") or pending.get("repo") or "" if state == "handed_in" else "",
         "head": landing.get("head") or pending.get("head") or "" if state == "handed_in" else "",
