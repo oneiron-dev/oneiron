@@ -772,11 +772,20 @@ seat_inputs() {
 }
 
 lane_land() {
-  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i
+  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" repo i
   if [ -n "$SEAT_ONLY" ]; then :; else attached "$name" && table_place || return 1; fi
+  # THE CLOSE IS LEFT BEFORE THE CALL (TEAM3-06): the work's run names its worktree, and the close is left in that
+  # repository and held before program.land is asked; a caller that ends the moment the door accepts leaves it standing.
+  # The landing runs in the hand-in's repository: when the accepted reply names another one, the close moves there
+  LAND_LEFT=""; lane_land_hold_off
+  lead_a call program.read --place "$TABLE" "\"$work\"" > "$T/land.before" 2> /dev/null && lane_land_leave "$name" "$work" "$(jget "$T/land.before" worktree 2> /dev/null)"
   ask "program.land of $work as $name on A" "$T/land" lead_a call program.land --place "$TABLE" \
-    "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" || return 1
-  lane_land_leave "$name" "$work"
+    "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" \
+    || { lane_land_unleave; return 1; }
+  if [ "$(jget "$T/land" reads 2> /dev/null)" = landing ]; then
+    repo=$(jget "$T/land" repo 2> /dev/null) && [ -n "$repo" ] && [ "$(lane_land_left_for "$repo" "$work")" != "$LAND_LEFT" ] \
+      && { lane_land_unleave; lane_land_leave "$name" "$work" "$repo"; }
+  fi
   for i in $(seq 1 "${M2_LAND_SECS:-900}"); do
     lead_a call program.landing --place "$TABLE" "\"$work\"" > "$T/landing" 2> "$T/landing.err"
     reads=$(jget "$T/landing" reads 2> /dev/null); [ -n "$reads" ] && [ "$reads" != landing ] && break; sleep 1
@@ -832,8 +841,10 @@ lane_land_close() {
 
 # THE CLOSE OUTLIVES ITS CALLER (TEAM2-13): a caller that ends once the door accepted program.land (a builder that
 # disconnects) would leave the landing landed, its row taken and no copy of the table outside. So lane_land leaves its
-# own close with the landing: lane_land_leave writes, while the landing runs, a bash program in the repository's git
-# folder (oneiron-land/after/<the work id in hex>, packs/pack-program/src/land.sh) that the landing runs once it landed
+# own close with the landing: lane_land_leave writes, BEFORE program.land is asked (TEAM3-06: a caller cut the moment
+# the door accepted had left nothing; and one written after the reply came too late for a quick landing), a bash program
+# in the repository's git folder (oneiron-land/after/<the work id in hex>, packs/pack-program/src/land.sh; the repository
+# its run's worktree is in, else, late, the hand-in's repository the accepted reply names) that the landing runs once it landed
 # and before it reads landed: the kit (this file, sourced anew), this shell's variables (of its exported environment
 # only M1_*, M2_*, ONEIRON_*, P and TABLE), then lane_land_after. THE CALLER HOLDS IT while it waits: a lock (flock) on
 # <that file>.caller, taken before the file is written and let go when its wait ends. A landing whose caller still holds
@@ -843,19 +854,26 @@ lane_land_close() {
 # the caller's descriptor of the lock.
 LAND_LEFT=""; LAND_HOLD=""
 lane_land_leave() {
-  local name=$1 work=$2 repo common
+  local name=$1 work=$2 folder=${3:-}
   LAND_LEFT=""; lane_land_hold_off
-  [ "$(jget "$T/land" reads 2> /dev/null)" = landing ] || return 0
   command -v flock > /dev/null 2>&1 || return 0
-  repo=$(jget "$T/land" repo 2> /dev/null) && [ -n "$repo" ] && [ -d "$repo" ] || return 0
-  common=$(cd "$repo" 2> /dev/null && cd "$(git rev-parse --git-common-dir 2> /dev/null)" 2> /dev/null && pwd -P) || return 0
-  LAND_LEFT="$common/oneiron-land/after/$(printf '%s' "$work" | od -An -tx1 | tr -d ' \n')"
+  [ -n "$folder" ] && [ -d "$folder" ] || return 0
+  LAND_LEFT=$(lane_land_left_for "$folder" "$work") || { LAND_LEFT=""; return 0; }
   ( umask 077; mkdir -p "${LAND_LEFT%/*}" && : >> "$LAND_LEFT.caller" ) 2> /dev/null && exec {LAND_HOLD}>> "$LAND_LEFT.caller" \
     && flock -n "$LAND_HOLD" && ( umask 077; lane_land_step "$name" "$work" > "$LAND_LEFT.part" && mv -f "$LAND_LEFT.part" "$LAND_LEFT" ) 2> /dev/null \
     || { rm -f "$LAND_LEFT.part" 2> /dev/null; lane_land_hold_off; LAND_LEFT=""; }
   return 0
 }
 lane_land_hold_off() { [ -z "$LAND_HOLD" ] || exec {LAND_HOLD}>&-; LAND_HOLD=""; }
+# lane_land_left_for <folder> <work>: the file the landing of <work> runs as its close, in the git folder of the
+# repository <folder> is in (packs/pack-program/src/land.sh names it so)
+lane_land_left_for() {
+  local common
+  common=$(cd "$1" 2> /dev/null && cd "$(git rev-parse --git-common-dir 2> /dev/null)" 2> /dev/null && pwd -P) || return 1
+  printf '%s/oneiron-land/after/%s' "$common" "$(printf '%s' "$2" | od -An -tx1 | tr -d ' \n')"
+}
+# lane_land_unleave: the close left for a landing that was not started (program.land refused) is taken away
+lane_land_unleave() { [ -z "$LAND_LEFT" ] || rm -f "$LAND_LEFT" "$LAND_LEFT.caller"; lane_land_hold_off; LAND_LEFT=""; }
 lane_land_step() {
   local v said flags
   printf '%s\n' '#!/usr/bin/env bash' "# the close of the landing of $2 as $1, left by tools/m2/lane.sh (lane_land_leave)" 'set -uo pipefail'

@@ -94,3 +94,4 @@ TEAM2-14.2 bash tools/m2/landing_failed_export_green.sh
 TEAM2-15 bash tools/m2/landing_held_finish.sh
 TEAM2-16 python3 -IB tools/review/team2_first_row_tail.py
 TEAM2-17 bash tools/m2/team2_recall_bytes.sh
+TEAM3-06 bash tools/m2/team3_disconnect_at_accept.sh
