@@ -234,8 +234,9 @@ fn a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read
 
     // Another writer's private note is no source of a note of his without the read that states a reason (FIX 9953).
     let from_her_diary = pack_notes::forms::CreateArgs { written_from: vec![crate::set_up::note_key(created.note)], ..a_note("observation", "Copied", "what she wrote, as i guess it") };
+    // Her diary is a held row (F02): Cal's view does not hold it, so Memory refuses it as a source he is not shown.
     let no_source = refused(vault.call_as(&cal.key, verbs::CREATE, &from_her_diary, home()));
-    assert_eq!(no_source.word, words::NO_SUCH_NOTE, "{no_source}");
+    assert_eq!(no_source.word.as_str(), "memory.source_not_shown", "{no_source}");
     // The read with a reason is in no role preset: without the Grant that names it the Gate refuses a member.
     let no_grant = refused(vault.call_as(&cal.key, verbs::DIARY_READ, &diary_read(created.note, "checking on her mood"), home()));
     assert_eq!(no_grant.word.as_str(), "grant.missing_power", "{no_grant}");
@@ -244,12 +245,14 @@ fn a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read
     assert_eq!(no_reason.word, words::REASON_MISSING, "{no_reason}");
     let two_lines = refused(vault.call_as(&cal.key, verbs::DIARY_READ, &diary_read(created.note, "one\ntwo"), home()));
     assert_eq!(two_lines.word, words::REASON_MISSING, "{two_lines}");
-    let read: DiaryRead = done_as(&mut vault, &cal, verbs::DIARY_READ, &diary_read(created.note, " checking on her mood "), home());
-    assert_eq!((read.text.as_str(), read.note.note), ("i doubt the frost forecast", created.note));
+    // With the Grant and a reason he is still not the writer: a writer-only note is given to nobody but its writer
+    // and the Owner, in every pack (F02; q39's default), so the read is refused as a note he is not shown.
+    let not_shown = refused(vault.call_as(&cal.key, verbs::DIARY_READ, &diary_read(created.note, " checking on her mood "), home()));
+    assert_eq!(not_shown.word, words::NO_SUCH_NOTE, "{not_shown}");
 
-    // The author reads the record: who, and the reason. The refused reads left none.
+    // The refused reads left no record.
     let records: Vec<ReadRecord> = done_as(&mut vault, &bea, verbs::DIARY_READS, &NoteNamed { note: created.note }, home());
-    assert_eq!(records.iter().map(|r| (r.note, r.reader, r.reason.as_str())).collect::<Vec<_>>(), vec![(created.note, cal.person.0, "checking on her mood")]);
+    assert!(records.is_empty(), "{records:?}");
     // Nobody else is given the records of her note.
     let not_his = refused(vault.call_as(&cal.key, verbs::DIARY_READS, &NoteNamed { note: created.note }, home()));
     assert_eq!(not_his.word, words::NO_SUCH_NOTE, "{not_his}");
@@ -259,7 +262,18 @@ fn a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read
     let _: DiaryRead = vault.owner(verbs::DIARY_READ, &diary_read(created.note, "the owner looks"), home());
     let owner = vault.owner_person();
     let records: Vec<ReadRecord> = done_as(&mut vault, &bea, verbs::DIARY_READS, &NoteNamed { note: created.note }, home());
-    assert_eq!(records.iter().map(|r| (r.reader, r.reason.as_str())).collect::<Vec<_>>(), vec![(cal.person.0, "checking on her mood"), (owner.0, "the owner looks")], "the author reads the Owner's read too");
+    assert_eq!(records.iter().map(|r| (r.note, r.reader, r.reason.as_str())).collect::<Vec<_>>(), vec![(created.note, owner.0, "the owner looks")], "the author reads the Owner's read: who, and the reason");
+
+    // Past this pack (F02): Memory's own read, the core's verb, with the power `memory.read` at the place, gives her
+    // diary to its writer and to no other member: the stored row is held for its writer.
+    use core_gate::core_body::part_a::memory::{READ_ROW, SeenRow};
+    for member in [&bea, &cal] {
+        vault.give(Holder::person(member.person), None, &[core_pack_api::decls::grant::powers::READ], Reach::At(home()));
+    }
+    let key = crate::set_up::note_key(created.note);
+    let hers: Option<SeenRow> = proofs_host::decode(&done(vault.call_as(&bea.key, READ_ROW, &key, home()), &READ_ROW).0);
+    let his: Option<SeenRow> = proofs_host::decode(&done(vault.call_as(&cal.key, READ_ROW, &key, home()), &READ_ROW).0);
+    assert!(hers.is_some() && his.is_none(), "Memory's own read gives the diary to its writer alone: {} {his:?}", hers.is_some());
 }
 
 /// The lead's ruling on the third reading's MED: the Owner is not the Dreamer, and no body can tell whether a Grant
@@ -537,17 +551,19 @@ fn through_the_port_artifacts_kind_a_writer_reads_her_own_diary_as_an_artifact_a
     let mut vault = proofs_host::Vault::open(proofs_host::Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_artifacts::declaration(), pack_artifacts::body()));
     vault.install(&pack_notes::declaration());
     vault.install(&pack_artifacts::declaration());
-    let fillers = Value::Map(BTreeMap::from([(pack_artifacts::kinds::FILE.as_str().to_owned(), Value::Name(pack_artifacts::PACK)), (kinds::NOTE.as_str().to_owned(), Value::Name(pack_notes::PACK))]));
+    let fillers = Value::Map(BTreeMap::from([(pack_artifacts::kinds::FILE.as_str().to_owned(), Value::Name(pack_artifacts::PACK)), (kinds::NOTE.as_str().to_owned(), Value::Name(pack_notes::PACK)), (kinds::PRIVATE_NOTE.as_str().to_owned(), Value::Name(pack_notes::PACK))]));
     done(vault.set(None, pack_artifacts::keys::KIND_FILLERS, fillers), &core_pack_api::base::register::Name::new("setting.set"));
     let (bea, cal) = (vault.let_in("Bea", Some(home())), vault.let_in("Cal", Some(home())));
     let diary: Created = done_as(&mut vault, &bea, verbs::CREATE, &a_note("diary", "Tuesday", "i doubt the frost forecast"), home());
     let asked = ArtifactAsked { artifact: crate::set_up::note_key(diary.note) };
     let hers: Vec<VersionSeen> = done_as(&mut vault, &bea, pack_artifacts::verbs::VERSIONS, &asked, home());
     assert_eq!(hers.iter().map(|version| version.name.as_str()).collect::<Vec<_>>(), vec!["Tuesday.md"], "the writer reads her own diary through the port");
-    for not_the_writer in [vault.call_as(&cal.key, pack_artifacts::verbs::VERSIONS, &asked, home()), vault.owner_answer(pack_artifacts::verbs::VERSIONS, &asked, home())] {
-        let no_note = refused(not_the_writer);
-        assert!(no_note.word == words::NO_SUCH_NOTE || no_note.why.contains(words::NO_SUCH_NOTE.as_str()), "{no_note}");
-    }
+    // Another member's view does not hold her diary at all (a held row, F02): the artifacts pack is shown no such
+    // artifact before any filler is asked. The Owner's view holds it (his access), and the notes filler cuts it.
+    let cals = refused(vault.call_as(&cal.key, pack_artifacts::verbs::VERSIONS, &asked, home()));
+    assert_eq!(cals.word.as_str(), "artifacts.no_such_artifact", "{cals}");
+    let no_note = refused(vault.owner_answer(pack_artifacts::verbs::VERSIONS, &asked, home()));
+    assert!(no_note.word == words::NO_SUCH_NOTE || no_note.why.contains(words::NO_SUCH_NOTE.as_str()), "{no_note}");
 }
 
 /// A new text does not land under an archived note: the same origin again, and the pad of the same run again,

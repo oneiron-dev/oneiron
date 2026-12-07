@@ -5,7 +5,7 @@ use crate::forms::{NoteSeen, Status};
 use crate::kinds;
 use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention, note_defaults};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
 use core_pack_api::rows::store::{Row, RowKey};
 use std::collections::BTreeMap;
@@ -40,7 +40,7 @@ pub fn note_and_part(key: &[u8]) -> Option<(Id, &[u8])> {
 }
 
 /// The key of a row that hangs on a note: the note's stored id, then a part that begins with `/`.
-pub fn hangs_on(kind: core_pack_api::base::register::Name, note: Id, part: &str) -> RowKey {
+pub fn hangs_on(kind: Name, note: Id, part: &str) -> RowKey {
     RowKey::new(kind, [note.to_stored().as_slice(), part.as_bytes()].concat())
 }
 
@@ -131,8 +131,17 @@ pub fn id_of_hex(hex: &str) -> Option<Id> {
     Id::from_stored(&core_pack_api::base::hex::decode::<STORED_ID_BYTES>(hex)?)
 }
 
+/// The two kinds of row a note is stored as.
+pub const ROW_KINDS: [Name; 2] = [kinds::NOTE, kinds::PRIVATE_NOTE];
+
+/// The kind of row a note is BORN as: one put for its writer alone is a row only its holders read, so the core
+/// keeps it from every other reader of its place, in this pack's reads and in every other.
+pub fn row_kind(writer_only: bool) -> Name {
+    if writer_only { kinds::PRIVATE_NOTE } else { kinds::NOTE }
+}
+
 fn note_of(id: Id, row: Row) -> Option<Note> {
-    if row.kind != kinds::NOTE {
+    if !ROW_KINDS.contains(&row.kind) {
         return None;
     }
     let body = row.read::<EntityBody>()?;

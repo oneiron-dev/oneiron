@@ -3,7 +3,7 @@
 //! placement matches no selection.
 // PORTED FROM crates/oneiron/src/note/reads.rs, brief_view.rs and memory/diary_read.rs (the cases and the rules).
 
-use super::note::{Note, hangs_on, note_and_part, note_key};
+use super::note::{Note, ROW_KINDS, hangs_on, note_and_part, note_key};
 use super::writes::{CitationRow, ReviewRow};
 use super::{Act, by_rule, no_such_note, read};
 use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
@@ -136,6 +136,11 @@ impl Act<'_> {
     }
 }
 
+/// The words of a text, in lower case, once each: what `notes.find` matches in a note that no shared index holds.
+fn words_of(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect()
+}
+
 fn cut<T>(mut rows: Vec<T>, count: Option<u32>) -> Vec<T> {
     if let Some(count) = count {
         rows.truncate(count as usize);
@@ -145,7 +150,7 @@ fn cut<T>(mut rows: Vec<T>, count: Option<u32>) -> Vec<T> {
 
 /// `notes.list`: the newest first.
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
-    let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
+    let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let mut seen: Vec<NoteSeen> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
         .filter_map(|seen| act.note_from(&seen.key, seen.row))
         .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
@@ -161,6 +166,7 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
 /// `notes.find`: the core's plain search over the index rows the view gives, narrowed before any score; the body
 /// keeps the hits that are notes inside the call's place and ranks only those: by score, then the newest first.
 pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
+    let query_words = args.words.clone();
     let query = Query { words: Some(args.words), tables: vec![TABLE_ENTITY], ..Query::default() };
     let mut found: Vec<NoteFound> = act.memory().plain_search(act.view, &query).into_iter()
         .filter_map(|found| act.note_from(&found.hit.row, found.row).map(|note| (note, found.hit.score)))
@@ -168,6 +174,20 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         .filter(|(note, _)| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
         .map(|(note, score)| NoteFound { note: note.seen(act.status(note.id)), score })
         .collect();
+    // A note put for its writer alone has no entry in the shared index (the core writes none of a row only its
+    // holders read): the body matches the words itself, over the notes of that kind the view gives this reader.
+    let asked = words_of(&query_words);
+    let held = Filter { kinds: vec![kinds::PRIVATE_NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
+    for note in act.memory().read_rows(act.view, &TABLE_ENTITY, &held, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)) {
+        if asked.is_empty() || !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
+            continue;
+        }
+        let has = words_of(&format!("{}\n{}", note.body.label, act.text_of(note.id).unwrap_or_default()));
+        let hits = asked.iter().filter(|word| has.contains(*word)).count();
+        if hits > 0 {
+            found.push(NoteFound { note: note.seen(act.status(note.id)), score: hits as f32 / asked.len() as f32 });
+        }
+    }
     found.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.note.written.cmp(&a.note.written)).then_with(|| a.note.note.cmp(&b.note.note)));
     read(&cut(found, args.count))
 }
@@ -273,7 +293,7 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 /// A writer-only note is handed to anyone but its writer only after its seal, and every call is a recorded read: its
 /// writer finds it with `notes.diary.reads`. No body can tell today whether the caller is the Dreamer (NOTE-N6).
 pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
-    let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
+    let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let cap = act.setting_int(&keys::NOTE_MAX_BYTES).and_then(|cap| usize::try_from(cap).ok());
     let mut notes: Vec<Note> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)).collect();
     notes.sort_by(|a, b| a.row.stamp.when.cmp(&b.row.stamp.when).then_with(|| a.id.cmp(&b.id)));

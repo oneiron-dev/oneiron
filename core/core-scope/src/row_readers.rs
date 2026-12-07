@@ -50,6 +50,23 @@ pub fn field_admits(reader: &ScopeValue, person: Option<Id>, field: Option<&Read
     field.is_none_or(|readers| row_readers_admit(reader, person, readers, at, on_roster))
 }
 
+/// [`field_admits`] for a PACK's own Grant on an act's way, which acts for the people on that way (each of them is
+/// judged by the whole field beside it), or reads a row of its own pack's kind in its own act: every term but those
+/// that name people (named, roster, and the empty named set of `owner_alone`), which name people and never a pack.
+/// The Gate asks it only so (`core_gate_read::view::NarrowedView`). It can NOT admit a reader the band does not, a
+/// scope of no sight, or a term this build does not know.
+pub fn field_admits_acting_for_its_holder(reader: &ScopeValue, field: Option<&Readers>, at: HeldAt) -> bool {
+    field.is_none_or(|readers| {
+        crate::reader::owner_access(reader, &at.place, at.written)
+            || (!reader.sights.is_empty()
+                && readers.terms().iter().all(|term| match term {
+                    Term::Named(_) | Term::Roster(_) => true,
+                    Term::Level(band) => *band < crate::level::SEALED && reader.admits(&at.place, at.written, *band),
+                    Term::Later { .. } => false,
+                }))
+    })
+}
+
 /// The roster term's judge over the roster's own row: true when `person` is in the room or the private thread now, or
 /// was in it at `written` (one who left keeps what was written while in). `room` and `thread` are the bodies of the
 /// rows keyed by the term's id in the room table and the thread table; a body that does not read admits no one, and

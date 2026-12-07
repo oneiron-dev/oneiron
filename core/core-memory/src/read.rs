@@ -49,6 +49,14 @@ pub fn readers_field_admits(view: &dyn View, own: &ScopeValue, row: &Row) -> boo
     core_scope::row_readers::field_admits(own, Some(own.reader), row.readers.as_ref(), at, &on_roster)
 }
 
+/// [`readers_field_admits`] for a PACK's own Grant that acts for the people on an act's way, each judged by the whole
+/// field beside it (or reads a row of its own pack's kind in its own act): every term but those that name people
+/// (`core_scope::row_readers::field_admits_acting_for_its_holder`). The Gate asks it only so (`NarrowedView`).
+pub fn readers_field_admits_acting_for_its_holder(own: &ScopeValue, row: &Row) -> bool {
+    let at = core_scope::row_readers::HeldAt { place: row.place, written: row.stamp.when };
+    core_scope::row_readers::field_admits_acting_for_its_holder(own, row.readers.as_ref(), at)
+}
+
 /// THE test of one content row for a read: its table, its presence, its level, and then `admitted`, the judgement
 /// of the reader over the row's level, its lineage and every holders list on the row's way (`crate::holders::on_the_way`:
 /// its own, a claim's subject's, each source's; empty for a row nothing held reaches). Every read of Memory's ends
@@ -85,8 +93,20 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// sources does not admit the reader; a row written by a pack or a machine that acted for the person; an archived,
 /// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
 pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
+    one_reader(view, own, key, true)
+}
+
+/// [`read_row_by_one_reader`] for a PACK's own Grant on an act's way that acts for a person or machine judged beside
+/// it by the whole rule (or in its own act over a row of its own kind): every term but the holders lists, which name
+/// people and never a pack. The Gate asks it only so (`NarrowedView`); it can NOT give a row that the person the pack
+/// acts for is not given, since every reader of the act must admit a row.
+pub fn read_row_acting_for_its_holder(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
+    one_reader(view, own, key, false)
+}
+
+fn one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey, holders_judged: bool) -> Option<Row> {
     let row = view.get(key)?;
-    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage) && readers_field_admits(view, own, &row)).then_some(row)
+    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && (!holders_judged || held_admits(own, &row, level, lineage, holders)) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage) && (if holders_judged { readers_field_admits(view, own, &row) } else { readers_field_admits_acting_for_its_holder(own, &row) })).then_some(row)
 }
 
 /// THE read of a write's target (piece 0 of the row only named holders read: a row a caller is not shown is a row
@@ -332,7 +352,16 @@ pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entit
 /// It can NOT reach more than that read: an edit of a sealed entity that ANOTHER person wrote withholds the
 /// document whole, also from the entity's writer.
 pub fn read_document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId) -> Option<String> {
-    let given = read_row_by_one_reader(view, own, &crate::entity_key(entity));
+    document_by_one_reader(view, own, entity, true)
+}
+
+/// [`read_document_by_one_reader`] as [`read_row_acting_for_its_holder`] is to [`read_row_by_one_reader`].
+pub fn read_document_acting_for_its_holder(view: &dyn View, own: &ScopeValue, entity: EntityId) -> Option<String> {
+    document_by_one_reader(view, own, entity, false)
+}
+
+fn document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId, holders_judged: bool) -> Option<String> {
+    let given = one_reader(view, own, &crate::entity_key(entity), holders_judged);
     document_where(view, entity, given, &|edit, level, lineage| crate::lineage::admits_one_reader(own, edit, level, lineage) && sources_admit(&Rosters::of(view, own.reader), own, edit, lineage))
 }
 

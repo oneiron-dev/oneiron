@@ -39,7 +39,7 @@ impl Act<'_> {
     /// call's place.
     fn job_filter(&self) -> Filter {
         let inside = if self.cx.is_own_act_of(&PACK) { None } else { Some(self.cx.place) };
-        Filter { kinds: vec![kinds::NOTE], inside, written: Window::ALWAYS }
+        Filter { kinds: super::note::ROW_KINDS.to_vec(), inside, written: Window::ALWAYS }
     }
 
     pub fn aged_draft(&self, note: &Note, row: &AgedRow) -> Result<Draft, Refusal> {

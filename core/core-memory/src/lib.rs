@@ -123,7 +123,7 @@ pub use moves::{
 pub use read::{
     ChainEnd, Cursor, Filter, Found, Seen, believed_about, claims_about, count_rows, narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time,
     read_page, succession,
-    read_claim, read_document, read_document_at, read_document_by_one_reader, read_entity_seen, read_record, read_row, read_row_by_one_reader, read_row_ignoring_archive, read_rows, readers_field_admits, write_target, erase_target,
+    read_claim, read_document, read_document_at, read_document_acting_for_its_holder, read_document_by_one_reader, read_entity_seen, read_record, read_row, read_row_acting_for_its_holder, read_row_by_one_reader, read_row_ignoring_archive, read_rows, readers_field_admits, readers_field_admits_acting_for_its_holder, write_target, erase_target,
 };
 pub use source_in_batch::{SeesReading, put_edge_in_batch, put_entity_with_claims_from_own_rows, put_record_in_batch, put_table_row_in_batch, put_table_row_in_batch_for, put_table_row_in_batch_judged, sources_read_as_the_batch_writes};
 pub use stored::Body;

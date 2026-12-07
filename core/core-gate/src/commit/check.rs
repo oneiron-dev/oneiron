@@ -306,7 +306,10 @@ impl Within<'_> {
 ///
 /// A verb that writes at a place its caller names declares `PlaceFrom::Input`: the act is then judged there.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory, written: Moment, readers: &[crate::view::Reader]) -> Result<(), Refusal> {
+/// `own_act`: the act is the owner pack's own (a job under its own Grant), whose steps at a held row of its own kind
+/// are taken (`held_rows_as_memory_made`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory, written: Moment, readers: &[crate::view::Reader], own_act: bool) -> Result<(), Refusal> {
     // Needs SHARE-PIECE-PURGE, CAL-N3, CE1-N2: the steps of a delete Memory made in this act for a row of the pack's
     // kinds its reader was shown (`MemoryCalls::delete_own_kind`, taken whole) are Memory's; the rest is checked here.
     let by_hand = &Batch { wants: batch.wants.iter().filter(|want| !made.deleted_step(want, batch)).cloned().collect(), ..batch.clone() };
@@ -314,7 +317,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     if owner == &CORE || !verb.is_write() {
         return Ok(());
     }
-    held_rows_as_memory_made(view, batch, tables, readers.first())?;
+    held_rows_as_memory_made(view, batch, tables, readers.first(), own_act.then_some(owner))?;
     // A row written from a source the same batch puts (`put_table_row_in_batch`): the batch holds what the body
     // handed the move as the move read it, and every lineage row reads each source the batch puts as the batch
     // writes it, at the moment this commit stamps. Else the reading of that source rests on the body's word.
@@ -646,8 +649,10 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, t
 /// or the Owner through `core_scope::reader::owner_access`): else it is refused with the word and the line a raw
 /// draft of the held kind at a key where no row stands gets, so the refusal tells no one that the row is there.
 /// No step of a body enters the Owner's access log (`memory.owner_access`): the Gate writes it after this check.
+/// A pack's OWN act (`own_pack`: a job under its own Grant) takes its steps at a held row of a kind of its own (an
+/// archive mark its retention sets on a diary): its body was given that row by the view's same rule.
 /// It can NOT tell a list a later move (a give) writes: such a move is the core's and passes the early return.
-fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, caller: Option<&crate::view::Reader>) -> Result<(), Refusal> {
+fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, caller: Option<&crate::view::Reader>, own_pack: Option<&Name>) -> Result<(), Refusal> {
     use core_memory::{holders_key, row_of_holders_key};
     use core_rows::memory::{Holders, TABLE_HOLDERS};
     let actor = caller.map(crate::view::Reader::id);
@@ -655,7 +660,8 @@ fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, cal
     let not_shown = |row: &RowKey| {
         let Some(stands) = view.get(row) else { return false };
         let worlds = std::collections::BTreeSet::from([stands.place.world]);
-        core_memory::is_held(view, row) && !caller.is_some_and(|caller| core_memory::shown_ignoring_archive(view, &caller.value_over(&worlds), row))
+        let its_own = own_pack.is_some_and(|pack| tables.kinds.owner_of(&stands.kind) == Some(pack));
+        core_memory::is_held(view, row) && !its_own && !caller.is_some_and(|caller| core_memory::shown_ignoring_archive(view, &caller.value_over(&worlds), row))
     };
     let unborn = |kind: &Name| format!("a row of {kind}, whose kind its holders read, is born only with its holders list, as Memory's move makes it");
     for want in &batch.wants {
@@ -913,7 +919,7 @@ mod tests {
         let batch = core_memory::archive(&store.snapshot(), &cx(), &note).expect("Memory's archive");
         assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)), "its index entries go");
         check_batch(&NOTES, &write_verb(), &batch, &t).expect("the archive mark and the index upkeep of its own note");
-        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default(), Moment(50), &[]).expect("and its kind, read from the store");
+        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default(), Moment(50), &[], false).expect("and its kind, read from the store");
         apply(&mut w, batch).expect("the archive lands");
         assert!(core_memory::is_archived(&store.snapshot(), &note));
     }
@@ -927,7 +933,7 @@ mod tests {
 
         // Archiving another pack's row: its kind is read from the store.
         let theirs = core_memory::archive(&snap, &cx(), &letter).expect("Memory's archive");
-        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true, &Default::default(), Moment(50), &[]));
+        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true, &Default::default(), Moment(50), &[], false));
         // A pack with no kind in Memory's record table cannot archive there at all, view or not.
         refused(check_batch(&Name::new("plain"), &write_verb(), &theirs, &t));
 

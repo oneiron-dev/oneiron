@@ -33,7 +33,8 @@ fn after_a_close_a_reopen_and_a_tick_the_notes_stand_once_and_a_landing_named_ag
 const WORDS: &str = "quince marmalade ledger";
 const TITLE: &str = "Pantry inventory";
 const REASON: &str = "auditing the pantry notes";
-const NOTE_TABLE: &str = "memory.entity (notes.note)";
+// A reflection is put for its writer alone: its row is of the held kind (F02).
+const NOTE_TABLE: &str = "memory.entity (notes.private_note)";
 
 /// Sentence 8 as far as rows exist today, and the erase every pack owes, with the body switched off: the seal and
 /// the review go in the erase's commit; no kept answer holds the note's words. The Gate's own row of a recorded
@@ -55,14 +56,18 @@ fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_it
     // Reads whose answers held the words: none is kept.
     let view: BriefView = done_as(&mut vault, &bea, verbs::BRIEF_VIEW, &NoteNamed { note }, home());
     let found: Vec<NoteFound> = done_as(&mut vault, &bea, verbs::FIND, &FindArgs { words: "marmalade".into(), kind: None, count: None }, home());
-    let read: DiaryRead = done_as(&mut vault, &cal, verbs::DIARY_READ, &DiaryReadArgs { note, reason: REASON.into() }, home());
+    // A member granted `notes.diary.read` is not the writer: a writer-only note is given to nobody but its writer
+    // and the Owner (F02; q39's default), so his read is refused and records nothing. The Owner's read is recorded.
+    let not_his = proofs_host::refused(vault.call_as(&cal.key, verbs::DIARY_READ, &DiaryReadArgs { note, reason: REASON.into() }, home()));
+    assert_eq!(not_his.word, pack_notes::words::NO_SUCH_NOTE, "{not_his}");
+    let read: DiaryRead = vault.owner(verbs::DIARY_READ, &DiaryReadArgs { note, reason: REASON.into() }, home());
     assert_eq!((view.text.as_str(), found.len(), read.text.as_str()), (WORDS, 1, WORDS));
 
     // Where the bytes sit before the erase.
     let words_in = holding(&mut vault, WORDS.as_bytes());
     assert!(!words_in.is_empty() && words_in.iter().all(|table| table.starts_with("memory.")), "the words sit in Memory's rows alone, in no row of the pack's or the Gate's: {words_in:?}");
     assert_eq!(holding(&mut vault, TITLE.as_bytes()), vec![NOTE_TABLE.to_string()], "the title sits in the note's row");
-    // Two recorded reads: the Owner's review of her sealed reflection (a writer-only note handed to another) and Cal's read.
+    // Two recorded reads: the Owner's review of her sealed reflection (a writer-only note handed to another) and his read.
     assert_eq!((rows_in(&mut vault, &kinds::SEAL), rows_in(&mut vault, &kinds::REVIEW), rows_in(&mut vault, &kinds::READ_RECORD)), (1, 1, 2));
 
     switch_notes_off(&mut vault);

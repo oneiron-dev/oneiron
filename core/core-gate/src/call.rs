@@ -1807,7 +1807,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         core_grant::Reach::Vault => commit::Within::Read(&read_at),
         core_grant::Reach::At(judged_at) => commit::Within::Judged(judged_at),
     };
-    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording, &judged.readers) {
+    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording, &judged.readers, matches!(&judged.actor, ProvedActor::Pack(pack) if *pack == judged.owner)) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if let Err(r) = commit::check_kept_rows_over(&seen, &out.batch, &out.shown, &out.sources, &out.served.iter().map(|s| &s.key).chain(&out.read_inside).collect::<Vec<_>>()).and_then(|()| hands::refuse_body_drafts_naming_readers(f, &seen, &out.batch)) {

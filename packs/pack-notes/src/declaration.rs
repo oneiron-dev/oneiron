@@ -14,7 +14,7 @@ use core_pack_api::declaration::run_before;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models that says what the pack is for and what each kind of note is. The core stores and hashes it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -51,15 +51,20 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds. A note is an Entity with a text document, found by its words; what hangs on a note is a row of the
+/// The kinds. A note is an Entity with a text document, found by its words (a note put for its writer alone is of
+/// the second kind, which only its holders read and no shared index holds); what hangs on a note is a row of the
 /// pack's own table keyed by the note's stored id, read by the readers of its note, and it goes with the note.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed.words = true;
     note.erased_with = vec![kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::AGED, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    // A note put for its writer alone: read by its holders (Memory names the writer at the birth), so in no shared index.
+    let mut private_note = KindDecl::new(kinds::PRIVATE_NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).read_by(ReaderRule::Holders);
+    private_note.erased_with = note.erased_with.clone();
     let hangs_on_its_note = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
         note,
+        private_note,
         KindDecl::new(kinds::KIND, kinds::KIND, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         hangs_on_its_note(kinds::SEAL),
         hangs_on_its_note(kinds::CITATION),

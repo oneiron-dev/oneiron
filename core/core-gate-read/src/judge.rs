@@ -1603,7 +1603,8 @@ impl Judged {
         let mut others: Vec<Reader> = readers.collect();
         others.extend(audience.iter().cloned());
         let judges: Vec<bool> = self.power.holders.iter().map(|holder| holder.kind != HolderKind::Pack).collect();
-        let view = NarrowedView::new(read, body.clone(), caller, others).written_by(self.writer(read)).judging_writes_by(&judges);
+        let packs: Vec<bool> = self.power.holders.iter().map(|holder| holder.kind == HolderKind::Pack).collect();
+        let view = NarrowedView::new(read, body.clone(), caller, others).written_by(self.writer(read)).judging_writes_by(&judges).with_packs_on_the_way(&packs);
         if matches!(body, BodyOf::Pack(_)) { view.kept_rows_from(self.input.place) } else { view }
     }
 

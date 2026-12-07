@@ -3,16 +3,16 @@
 // PORTED FROM crates/oneiron/src/note/verbs.rs, birth.rs and saved.rs (the cases; the transaction is the batch).
 
 use super::jobs::AgedRow;
-use super::note::{Note, fields_of, hangs_on, note_key};
+use super::note::{Note, ROW_KINDS, fields_of, hangs_on, note_key, row_kind};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
 use crate::dreamer_note_text::dreamer_note_text;
-use crate::note_kinds::{NoteOverrides, check_overrides, note_defaults};
+use crate::note_kinds::{Level, NoteOverrides, check_overrides, note_defaults};
 use crate::note_lifecycle::seal_once;
 use crate::note_write_floor::{AUTO_NOTE_MIN_CHARS_DEFAULT, check_note_birth};
 use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::{DocumentId, TextCursor, Version};
 use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, TABLE_ENTITY, WriterClass, claim_key, entity_id};
 use core_pack_api::rows::scope::{Moment, level};
@@ -79,11 +79,13 @@ pub(super) fn place_bytes(place: &core_pack_api::rows::scope::Place) -> Vec<u8> 
 
 impl Act<'_> {
     /// A new note of `kind` at the call's place, written by Memory's move: the entity, its first text, their
-    /// lineage and index entries in one batch. The birth checks are the caller's.
+    /// lineage and index entries in one batch. The birth checks are the caller's. `stored_as` is the kind of its
+    /// row (`note::row_kind` at its birth; the row's own kind when its text is written again): a note put for its
+    /// writer alone is a row only its holders read, with no index entry.
     #[allow(clippy::too_many_arguments)]
-    pub fn put_note(&self, origin: Vec<u8>, kind: &str, title: String, text: String, tags: &[String], about: &[Id], overrides: &NoteOverrides, run: Option<Id>, source: core_pack_api::rows::memory::Source, written_from: Vec<core_pack_api::rows::store::RowKey>) -> Result<(Id, Batch), Refusal> {
+    pub fn put_note(&self, stored_as: &Name, origin: Vec<u8>, kind: &str, title: String, text: String, tags: &[String], about: &[Id], overrides: &NoteOverrides, run: Option<Id>, source: core_pack_api::rows::memory::Source, written_from: Vec<core_pack_api::rows::store::RowKey>) -> Result<(Id, Batch), Refusal> {
         let new = NewEntity { origin, place: self.cx.place, label: title, fields: fields_of(kind, tags, about, overrides, run), level: level::PRIVATE, document: Some(text), source, written_from };
-        let (EntityId(note), batch) = self.memory().put_entity(self.view, self.kind(&kinds::NOTE), &self.write_context(), new)?;
+        let (EntityId(note), batch) = self.memory().put_entity(self.view, self.kind(stored_as), &self.write_context(), new)?;
         Ok((note, batch))
     }
 
@@ -97,7 +99,7 @@ impl Act<'_> {
     }
 
     /// A row that hangs on a note, written by Memory's move from the note: its readers are the note's.
-    pub fn put_on_note<T: Serialize>(&self, kind: core_pack_api::base::register::Name, note: &Note, part: &str, row: &T) -> Result<Batch, Refusal> {
+    pub fn put_on_note<T: Serialize>(&self, kind: Name, note: &Note, part: &str, row: &T) -> Result<Batch, Refusal> {
         let draft = Draft::in_form(hangs_on(kind.clone(), note.id, part), kind.clone(), note.row.place, row).map_err(|_| by_rule("the row does not encode"))?;
         self.memory().put_table_row(self.view, self.kind(&kind), &self.write_context(), draft, &[note_key(note.id)])
     }
@@ -129,22 +131,26 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     // A note of this pack named as a source is one this reader is given by this pack's own reads: another writer's
     // private note is no source without the read that states a reason (FIX 9953). Every other source is Memory's to judge.
     for source in args.written_from.iter().filter(|source| source.table == TABLE_ENTITY) {
-        let is_a_note = act.memory().read_row(act.view, source).is_some_and(|row| row.kind == kinds::NOTE);
+        let is_a_note = act.memory().read_row(act.view, source).is_some_and(|row| ROW_KINDS.contains(&row.kind));
         if is_a_note && Id::from_stored(&source.key).is_none_or(|note| act.note(note).is_err()) {
             return Err(no_such_note());
         }
     }
     let origin = act.origin_of(args.origin.as_deref());
     // The same origin is the same note: a landing that runs again answers the note that stands and writes nothing.
+    // The origin names it under either kind of row (its level in force may have moved since its birth).
     if args.origin.is_some() {
-        let EntityId(stands) = entity_id(&kinds::NOTE, &origin);
-        if let Ok(note) = act.note_whoever_wrote_it(stands) {
-            let pin = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), None).and_then(|read| read.version.pin());
-            return wrote(&Created { note: note.id, bytes, pin }, Batch::new());
+        for stored_as in &ROW_KINDS {
+            let EntityId(stands) = entity_id(stored_as, &origin);
+            if let Ok(note) = act.note_whoever_wrote_it(stands) {
+                let pin = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), None).and_then(|read| read.version.pin());
+                return wrote(&Created { note: note.id, bytes, pin }, Batch::new());
+            }
+            act.not_archived(stands)?;
         }
-        act.not_archived(stands)?;
     }
-    let (note, batch) = act.put_note(origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
+    let stored_as = row_kind(in_force.level == Level::WriterOnly);
+    let (note, batch) = act.put_note(&stored_as, origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
     let pin = act.memory().version_written(act.view, &batch, EntityId(note)).and_then(|version| version.pin());
     wrote(&Created { note, bytes, pin }, batch)
 }

@@ -3,12 +3,12 @@
 //! titles (NOTE-I2).
 // PORTED FROM crates/oneiron/src/context_board/scratchpad.rs (one pad for each run, FIX 9748; the lines' rules are `pad_lines`).
 
-use super::note::{Note, PAD_KIND, field, hex_of_id, id_of_hex, note_key};
+use super::note::{Note, PAD_KIND, ROW_KINDS, field, hex_of_id, id_of_hex, note_key, row_kind};
 use super::{Act, by_rule, no_such_note, read, wrote};
 use crate::forms::{Mark, PadLineArgs, PadMarkArgs, PadOpenArgs, PadRecallArgs, PadRecalled, PadState};
-use crate::note_kinds::NoteOverrides;
+use crate::note_kinds::{Level, NoteOverrides};
 use crate::pad_lines::{PadBoardCounts, PadLine, PadMark, PadRefusal, format_pad_line, pad_board_layout, pad_lines, pad_recall, parse_pad_line};
-use crate::{keys, kinds, words};
+use crate::{keys, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, Filter, Source, TABLE_ENTITY, WriterClass, entity_id};
@@ -57,7 +57,7 @@ impl Act<'_> {
     fn put_pad(&self, note: &Note, run: Id, text: String) -> Result<Answer, Refusal> {
         let lines = line_count(&text);
         let source = if self.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
-        let (pad, batch) = self.put_note(pad_origin(self.cx.actor.id, &note.row.place, run), PAD_KIND, note.body.label.clone(), text, &note.tags(), &note.about(), &note.overrides(), Some(run), source, Vec::new())?;
+        let (pad, batch) = self.put_note(&note.row.kind, pad_origin(self.cx.actor.id, &note.row.place, run), PAD_KIND, note.body.label.clone(), text, &note.tags(), &note.about(), &note.overrides(), Some(run), source, Vec::new())?;
         wrote(&PadState { pad, lines }, batch)
     }
 }
@@ -68,15 +68,19 @@ impl Act<'_> {
 // names which of the writer's own pads, and gives no reach to another's.
 pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
     let origin = pad_origin(act.cx.actor.id, &act.cx.place, args.run);
-    let EntityId(pad) = entity_id(&kinds::NOTE, &origin);
-    if act.memory().read_row(act.view, &note_key(pad)).is_some() {
-        let text = act.memory().read_document(act.view, EntityId(pad)).unwrap_or_default();
-        return wrote(&PadState { pad, lines: line_count(&text) }, Batch::new());
+    // The origin names the pad under either kind of row (the pad's level in force may have moved since it was opened).
+    for stored_as in &ROW_KINDS {
+        let EntityId(pad) = entity_id(stored_as, &origin);
+        if act.memory().read_row(act.view, &note_key(pad)).is_some() {
+            let text = act.memory().read_document(act.view, EntityId(pad)).unwrap_or_default();
+            return wrote(&PadState { pad, lines: line_count(&text) }, Batch::new());
+        }
+        act.not_archived(pad)?;
     }
-    act.not_archived(pad)?;
     let source = if act.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
     let title = format!("Scratchpad {}", &hex_of_id(&args.run)[2..10]);
-    let (pad, batch) = act.put_note(origin, PAD_KIND, title, String::new(), &[], &[], &NoteOverrides::default(), Some(args.run), source, Vec::new())?;
+    let writer_only = act.kind_in_force(PAD_KIND).is_none_or(|pad| pad.level == Level::WriterOnly);
+    let (pad, batch) = act.put_note(&row_kind(writer_only), origin, PAD_KIND, title, String::new(), &[], &[], &NoteOverrides::default(), Some(args.run), source, Vec::new())?;
     wrote(&PadState { pad, lines: 0 }, batch)
 }
 
@@ -234,7 +238,7 @@ pub fn board_section(act: &Act, request: SectionRequest) -> Result<Answer, Refus
         return read(&SectionAnswer::default());
     }
     let reader = act.answer_is_for();
-    let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
+    let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let pad = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
         .filter_map(|seen| act.note_from(&seen.key, seen.row))
         .filter(|note| note.is_pad() && note.row.stamp.who == reader && !act.sealed(note.id))
