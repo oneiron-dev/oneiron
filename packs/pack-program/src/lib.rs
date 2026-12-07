@@ -16,6 +16,12 @@
 //! [`verbs::RESTORE_LANDING`] (TEAM2-05): at a restore of the lane's table, a row that landed and was not finished yet
 //! keeps its landing: the branch and the landed commit its copy carried are kept under the row's work id here and read
 //! `landed`; nothing is merged or pushed. No role's preset holds it: the Owner's act (the restore is his).
+//! THE OWNER'S SCAN (row inside-landing-scans-before-publish): before it publishes a merge, the landing runs the scan
+//! command the Owner set as the Setting [`keys::LAND_SCAN`] (RISKY: only his own act sets it, and the act is
+//! recorded) on the merged tree and the range of new commits; it publishes only when that exits 0 and writes the scan's
+//! last line into the landed record. A hit is refused by name ([`SCAN_HIT`]): nothing is published, the row stays
+//! handed in, and the record names the file and line of each hit, never the matched text. No scan set: the landing
+//! lands as before and its record says `scan: not set`.
 
 mod body;
 pub mod forms;
@@ -26,11 +32,12 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
-pub const VERSION: Version = Version::new(0, 1, 2);
+pub const VERSION: Version = Version::new(0, 1, 3);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -52,6 +59,18 @@ pub const PORT_RUN: Name = Name::new("program.process.run");
 pub const HOST: &str = "@this-machine";
 pub const METHOD: &str = "POST";
 pub const PATH: &str = "/program/run";
+
+/// The Setting keys of the pack.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The scan command the landing runs on the merged tree before it publishes (one text for `sh -c`; its arguments
+    /// the merged tree and the range `<base>..<tip>` of the new commits). Empty by default: no scan set. RISKY: only the
+    /// Owner's own act sets it, so no seat names a command the landing runs.
+    pub const LAND_SCAN: Name = Name::new("program.land.scan");
+}
+
+/// The name a landing is refused by when the Owner's scan hits: written at the head of the row's `why`.
+pub const SCAN_HIT: &str = "land.scan_hit";
 
 pub mod verbs {
     use core_pack_api::base::register::Name;
@@ -117,6 +136,7 @@ pub fn declaration() -> Declaration {
         KindDecl::new(RECEIPT_ROW, RECEIPT_ROW, Shape::Table),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.keys = vec![KeyDecl::new(keys::LAND_SCAN, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky()];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
     let run_op = PortOperation::new(PORT_RUN, Reach::EffectOutside, form::REQUEST, form::ANSWER);

@@ -1,7 +1,8 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
 use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
-use crate::{HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SENT_ROW, tasks, verbs, words};
+use crate::{HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::Row;
 use core_pack_api::base::register::{Name, Refusal};
@@ -146,6 +147,15 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
             landing.state = LandState::Stopped;
             landing.hits = list(tail, ", ");
             landing.scan = Some(format!("ran before the push: {head} hit(s): {tail}; nothing was pushed"));
+        }
+        // THE OWNER'S SCAN HIT: refused by name, nothing published, the row stays handed in; the hits are files and
+        // lines, never the text
+        "scan-hit" => {
+            landing.state = LandState::HandedIn;
+            landing.hits = list(tail, ", ");
+            let named = if landing.hits.is_empty() { "; it named no file and line of the merged tree".to_string() } else { format!("; at {}", landing.hits.join(", ")) };
+            landing.why = Some(format!("{SCAN_HIT}: {head}{named}"));
+            landing.scan = Some("ran before the push: the scan the Owner set hit; nothing was pushed".to_string());
         }
         "handed-back" => {
             landing.state = LandState::HandedBack;
@@ -303,6 +313,9 @@ impl ProgramBody {
             ("LAND_CHECK".to_string(), taken.run.asked.command.clone()),
             ("LAND_EXPECT".to_string(), taken.run.asked.expect.clone()),
             ("LAND_CHECK_ENV".to_string(), shell_pairs(&taken.run.asked.env)),
+            // THE OWNER'S SCAN: the command he set (program.land.scan), run on the merged tree before each push; empty:
+            // none set, and the landed record says so
+            ("LAND_SCAN_CMD".to_string(), Self::scan_set(cx)),
         ];
         let owners = Self::owners_own(cx, core)?;
         let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners };
@@ -323,6 +336,14 @@ impl ProgramBody {
             .put(Draft::of(landing_key(&landing.work), LANDING_ROW, cx.place, &landing))
             .put(Draft::of(RowKey::new(LAND_SENT_ROW, cx.act.to_stored().to_vec()), LAND_SENT_ROW, cx.place, &landing.work));
         Ok(Answer { batch, output: out(&landing), ..Answer::default() })
+    }
+
+    /// The scan command the Owner set for the landing (the Setting program.land.scan in force at the act); empty: none.
+    fn scan_set(cx: &ActContext) -> String {
+        match cx.settings.get(&keys::LAND_SCAN) {
+            Some(Value::Text(command)) => command.trim().to_string(),
+            _ => String::new(),
+        }
     }
 
     /// TEAM2-05, A RESTORE KEEPS A LANDING: the row's copy carried a landing (its branch and landed commit) of a row not
@@ -605,6 +626,13 @@ mod tests {
         assert_eq!((stopped.state, stopped.hits.clone()), (LandState::Stopped, vec!["secret.txt (a key shape)".to_string()]));
         let back = told("LAND handed-back the merge with main at e4174e0 conflicts | README\tsrc/a.rs\tthe plan.md");
         assert_eq!((back.state, back.files.clone()), (LandState::HandedBack, vec!["README".to_string(), "src/a.rs".to_string(), "the plan.md".to_string()]));
+        let hit = told("LAND scan-hit the scan exited 1 on the merged tree with main at e4174e0; nothing was pushed | notes/token.txt:3, src/a.rs:12");
+        assert_eq!((hit.state, hit.hits.clone(), hit.commit.clone()), (LandState::HandedIn, vec!["notes/token.txt:3".to_string(), "src/a.rs:12".to_string()], None));
+        let why = hit.why.clone().unwrap_or_default();
+        assert!(why.starts_with("land.scan_hit: the scan exited 1") && why.ends_with("at notes/token.txt:3, src/a.rs:12"), "{why}");
+        let unnamed = told("LAND scan-hit the scan exited 2 on the merged tree with main at e4174e0; nothing was pushed |");
+        assert_eq!((unnamed.state, unnamed.hits.len()), (LandState::HandedIn, 0));
+        assert!(unnamed.why.unwrap_or_default().ends_with("it named no file and line of the merged tree"));
         let moved = told("LAND handed-back the branch row/a is not in the repository |");
         assert_eq!((moved.state, moved.files.len()), (LandState::HandedBack, 0));
         assert_eq!(told("nothing").state, LandState::Failed);

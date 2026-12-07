@@ -27,6 +27,12 @@ The Engine runs a builder's program in its worktree and keeps the run.
   the commit and the scan's line; a hit reads `stopped by the scan` with each file and what was found in it (never the
   text), and nothing is pushed; a branch that cannot merge reads `handed back` with the files of the conflict, which is
   no failed approach. Nothing checks a commit message and no confirm is asked. The git objects stay in the repository.
+  THE OWNER'S SCAN: before it publishes, the landing also runs the scan command the Owner set as the Setting
+  `program.land.scan` (only his own act sets it; empty by default) with `sh -c` in the merged tree, its arguments the
+  merged tree and the range `<base>..<tip>` of the new commits. Exit 0: the landing goes on and the landed record holds
+  `scan: <the scan's last line>`. Any other exit is a hit, refused by name `land.scan_hit`: nothing is pushed, the row
+  stays `handed-in`, and the record names each hit the scan printed as `<file>:<line>` at a line's start (never the rest
+  of that line, where a scan prints what it matched). No scan set: the record says `scan: not set`.
 - `program.landing` (the verb that reads a landing): the row under a work id, on either machine.
 - `program.restore_landing` (a restore of the lane's table keeps a landing): the row's work id in the restored table,
   and the branch and landed commit its copy carried for a row that landed and was not finished yet. The row reads

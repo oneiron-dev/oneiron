@@ -13,6 +13,13 @@
 # tree, with that run's environment pairs, and passes as a run passes: exit 0 with the expected lines printed last.
 # A merged tree that fails it is handed back, its exit and last line named; nothing is pushed. Two heads that each
 # passed alone can fail together: the second landing tests the target as the first left it.
+# THE OWNER'S SCAN (row inside-landing-scans-before-publish): before each push, after the scan above, the command the
+# Owner set as the Setting program.land.scan (LAND_SCAN_CMD; empty: none set) runs with `sh -c` in the merged tree,
+# its arguments the merged tree ($1) and the range of the new commits ($2, <base>..<tip>; also LAND_SCAN_TREE and
+# LAND_SCAN_RANGE). Exit 0: the landing goes on, and the scan's last line goes into the landed record ("scan: <line>").
+# Any other exit is a hit: nothing is pushed, the row stays handed in, refused by name (land.scan_hit), and the record
+# names each hit the scan printed as <file>:<line> at the start of a line (a file of the merged tree or of the range),
+# never the rest of that line. No scan set: the landing lands as before and the record says "scan: not set".
 # THE STEP AFTER THE LANDING (TEAM2-13): what the caller of program.land does once its landing has landed (the row's
 # finish, the table's copy outside) is not lost when that caller is gone. A caller may leave it, while this landing
 # runs, as a bash program in the repository's git folder: oneiron-land/after/<the work id in hex>. It is run once the
@@ -23,10 +30,11 @@
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
-# output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each).
+# output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each). LAND_SCAN_CMD, the Owner's scan.
 # Out: the last line, one of
 #   LAND landed <commit> | <the scan's line>
 #   LAND stopped <hits> | <file (what), ...>
+#   LAND scan-hit <why> | <file>:<line>, ...
 #   LAND handed-back <why> | <the files of the conflict, a tab between two>
 #   LAND failed <why>
 set -u
@@ -131,6 +139,30 @@ kind() {  # <pattern> <what>: each file of the added lines the pattern hits, nam
   for f in $(grep -i -E "$1" "$added" | sed 's/: .*//' | sort -u); do hits="${hits:+$hits, }$f ($2)"; nhits=$((nhits + 1)); done
 }
 
+# owner_scan: THE OWNER'S SCAN on the merged tree at $tip (the comment at the top). Sets oscan, the record's words.
+owner_scan() {
+  if [ -z "${LAND_SCAN_CMD:-}" ]; then oscan="scan: not set"; return 0; fi
+  sout=$(mktemp)
+  ( cd "$wt" && LAND_SCAN_TREE=$wt LAND_SCAN_RANGE="$base..$tip" exec sh -c "$LAND_SCAN_CMD" land-scan "$wt" "$base..$tip" ) < /dev/null > "$sout" 2>&1; src=$?
+  if [ "$src" = 0 ]; then
+    sl=$(sed 's/[[:space:]]*$//' "$sout" | grep -v '^$' | tail -n 1 | tr '|\t' '/ ' | head -c 300)
+    rm -f "$sout"; oscan="scan: ${sl:-exit 0, it printed no line}"; return 0
+  fi
+  # the hits: <file>:<line> at a line's start, for a file of the merged tree or of the range; the rest of the line,
+  # where a scan prints what it matched, is never read further
+  known=$(mktemp); { g ls-files; git diff --name-only "$base..$tip"; } 2> /dev/null | sort -u > "$known"
+  found=""
+  while IFS= read -r l; do
+    f=${l%%:*}; [ "$f" != "$l" ] || continue
+    r=${l#*:}; n=${r%%[!0-9]*}; f=${f#./}
+    [ -n "$n" ] && [ -n "$f" ] && grep -qxF -- "$f" "$known" || continue
+    case ", $found, " in *", $f:$n, "*) continue ;; esac
+    found="${found:+$found, }$f:$n"
+  done < "$sout"
+  rm -f "$sout" "$known"
+  say "scan-hit the scan the Owner set exited $src on the merged tree with $LAND_TARGET at $(git rev-parse --short "$base"); nothing was pushed | $found"
+}
+
 # merged_check: THE DONE COMMAND ON THE MERGED TREE (TEAM2-12), in the merge's worktree at $tip, with the run's own
 # environment pairs; it passes as program.run's receipt passed (exit 0, the expected lines the last lines printed,
 # blanks at line ends and empty lines aside). Else the landing is handed back, and nothing is pushed.
@@ -155,6 +187,7 @@ merged_check() {
 tries=0
 while :; do
   merge_and_scan
+  owner_scan
   merged_check
   tries=$((tries + 1))
   git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && break
@@ -176,7 +209,7 @@ if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /d
   else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
 [ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
-scan="ran before the push: the done command, passed on the merged tree; $line, 0 hits$moved"
+scan="ran before the push: the done command, passed on the merged tree; $oscan; $line, 0 hits$moved"
 # the step after the landing, left by its caller: run before the landing is said landed
 if [ -f "$after" ]; then
   LAND_COMMIT=$tip LAND_SCAN=$scan bash "$after" < /dev/null > /dev/null 2>&1 9>&- 8>&- || :
