@@ -345,7 +345,9 @@ fn pack_rows(call: &Call<'_>, read: &Read, plan: &PostPlan, room: Id, place: Pla
 
 /// A turn as a read serves it: its row and its messages in order, each with its text as the view gave it. ONE rule
 /// for every link field: an id of a turn or a message this act is not shown (it stands unseen, was erased, or never
-/// was) is cleared before the row is served, so no served row names it.
+/// was) is cleared before the row is served, so no served row names it. ONE end for a turn: the row is served with the
+/// turn's newest end (on its last message), so a turn a later post completed reads Complete on its row too; the
+/// stored row is not rewritten.
 fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
     let turn_shown = |id: &Id| read.standing.turns.iter().any(|t| t.id == *id) && !read.standing.unseen.contains(id);
     let message_shown = |id: &Id| read.messages.contains_key(id);
@@ -358,6 +360,7 @@ fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
     row.asks_again = row.asks_again.filter(|ask| turn_shown(&ask.turn));
     row.answers = row.answers.filter(message_shown);
     row.started_session = row.started_session.filter(session_shown);
+    row.end = turn.end;
     let message = |id: &Id, (row, text): &(Message, String)| {
         let mut row = row.clone();
         row.parent = row.parent.filter(message_shown);

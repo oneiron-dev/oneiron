@@ -17,7 +17,8 @@
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the turn the person's last start opened and
 //!   completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote since that start; with
-//!   no open turn it is a turn of its own, after the room's head.
+//!   no open turn it is a turn of its own, after the room's head. What was asked stands in a turn once: an end that
+//!   goes on with a turn whose start wrote the same asks carries only what was done and said.
 //!
 //! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`.
 //! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
@@ -374,7 +375,7 @@ impl Hook {
         // The turn is opened in the room: what was recalled for it (ids, no text) and what was asked.
         if let (Some(room), Some(head)) = (room, head) {
             let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
-            let text = format!("{OPENED}: {} lines{of}\nasked: {}", lines.len(), one_line(asked, 2000));
+            let text = format!("{OPENED}: {} lines{of}\n{ASKED}{}", lines.len(), one_line(asked, 2000));
             if let Err(e) = self.post(room, &head, &Value::Null, &text, "Incomplete", told.last()) {
                 eprintln!("oneiron hook: the turn is not opened in the room: {e}");
             }
@@ -405,7 +406,8 @@ impl Hook {
         if self.place.is_none() {
             return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
         }
-        let text = turn_of(input);
+        let handed = Handed::of(input);
+        let text = handed.whole();
         if text.trim().is_empty() {
             return said("the turn is empty: nothing kept");
         }
@@ -417,7 +419,8 @@ impl Hook {
         let open = turns.iter().rev().find(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && t["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED)));
         let mut posted = Err(String::new());
         if let Some(open) = open {
-            posted = self.post(room, &head, &open["turn"], &format!("{text}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete", None);
+            let going_on = handed.going_on(open["messages"][0]["text"].as_str().unwrap_or(""));
+            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete", None);
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
@@ -432,26 +435,66 @@ impl Hook {
     }
 }
 
-/// The turn's text: Claude Code's `Stop` JSON gives what was last asked and what was said after it (from its
-/// transcript, or its `last_assistant_message`); a JSON with `asked` and `said` (or `prompt` and `response`) gives
-/// those; anything else is the turn as it is.
-fn turn_of(input: &str) -> String {
-    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(input.trim()) else { return input.trim().to_string() };
-    let field = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).map(str::to_string);
-    let (mut asked, mut said) = (field(&["asked", "prompt"]), field(&["said", "response", "last_assistant_message"]));
-    if let Some(path) = field(&["transcript_path"])
-        && let Ok(log) = std::fs::read_to_string(&path)
-    {
-        let (a, s) = last_exchange(&log);
-        asked = asked.or(a);
-        if s.is_some() {
-            said = s;
+/// The first words of what an end keeps of what was asked, and of what was done and said.
+const ASKED: &str = "asked: ";
+const DONE: &str = "done and said: ";
+
+/// What an end is handed: what was asked and what was said, when the input names them; else the turn as it is.
+struct Handed {
+    asked: Option<String>,
+    said: Option<String>,
+    plain: String,
+}
+
+impl Handed {
+    /// Claude Code's `Stop` JSON gives what was last asked and what was said after it (from its transcript, or its
+    /// `last_assistant_message`); a JSON with `asked` and `said` (or `prompt` and `response`) gives those; plain text
+    /// of a company's loop, `asked: ...` then a line `done and said: ...`, gives those; anything else is the turn as
+    /// it is.
+    fn of(input: &str) -> Handed {
+        let plain = input.trim().to_string();
+        let Ok(Value::Object(o)) = serde_json::from_str::<Value>(input.trim()) else {
+            let parts = plain.strip_prefix(ASKED.trim_end()).and_then(|rest| rest.split_once(&format!("\n{}", DONE.trim_end())));
+            return match parts {
+                Some((asked, said)) => Handed { asked: Some(asked.trim().to_string()), said: Some(said.trim().to_string()), plain },
+                None => Handed { asked: None, said: None, plain },
+            };
+        };
+        let field = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).map(str::to_string);
+        let (mut asked, mut said) = (field(&["asked", "prompt"]), field(&["said", "response", "last_assistant_message"]));
+        if let Some(path) = field(&["transcript_path"])
+            && let Ok(log) = std::fs::read_to_string(&path)
+        {
+            let (a, s) = last_exchange(&log);
+            asked = asked.or(a);
+            if s.is_some() {
+                said = s;
+            }
+        }
+        Handed { asked, said, plain }
+    }
+
+    /// The turn's text, as a turn of its own keeps it.
+    fn whole(&self) -> String {
+        match (&self.asked, &self.said) {
+            (None, None) => self.plain.clone(),
+            (asked, said) => format!("{ASKED}{}\n{DONE}{}", asked.as_deref().unwrap_or_default(), said.as_deref().unwrap_or_default()),
         }
     }
-    match (asked, said) {
-        (None, None) => input.trim().to_string(),
-        (asked, said) => format!("asked: {}\ndone and said: {}", asked.unwrap_or_default(), said.unwrap_or_default()),
+
+    /// The text an end adds to the turn a start opened with `opened`: what was done and said alone when that start
+    /// wrote the same asks (they stand in the turn once), else the whole turn.
+    fn going_on(&self, opened: &str) -> String {
+        match &self.asked {
+            Some(asked) if one_line(opened, usize::MAX).contains(&format!("{ASKED}{}", one_line(asked, 2000))) => format!("{DONE}{}", self.said.as_deref().unwrap_or_default()),
+            _ => self.whole(),
+        }
     }
+}
+
+#[cfg(test)]
+fn turn_of(input: &str) -> String {
+    Handed::of(input).whole()
 }
 
 /// In a Claude Code transcript (JSON lines), the last prompt a person typed and the assistant's text after it.
@@ -530,5 +573,17 @@ mod tests {
         std::fs::write(&log, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
         let stop = json!({"session_id": "s", "transcript_path": log, "hook_event_name": "Stop"}).to_string();
         assert_eq!(turn_of(&stop), "asked: where do the walnuts go\ndone and said: north, by the quince hedge");
+    }
+
+    #[test]
+    fn an_end_that_goes_on_with_its_start_carries_the_asks_no_second_time() {
+        let opened = format!("{OPENED}: 0 lines\nasked: read page 3 say which kanji were missed");
+        let json = Handed::of("{\"asked\":\"read page 3\\nsay which kanji were missed\",\"said\":\"41 lines kept\"}");
+        assert_eq!(json.going_on(&opened), "done and said: 41 lines kept");
+        let line = Handed::of("asked: read page 3\nsay which kanji were missed\ndone and said: 41 lines kept\n");
+        assert_eq!((line.whole(), line.going_on(&opened)), ("asked: read page 3\nsay which kanji were missed\ndone and said: 41 lines kept".to_string(), "done and said: 41 lines kept".to_string()));
+        let other = Handed::of("{\"asked\":\"read page 4\",\"said\":\"done\"}");
+        assert_eq!(other.going_on(&opened), "asked: read page 4\ndone and said: done");
+        assert_eq!(Handed::of("the walnuts go north").going_on(&opened), "the walnuts go north");
     }
 }
