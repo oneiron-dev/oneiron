@@ -28,6 +28,12 @@
 #            units' processes run the new program and the record beside each copy names its commit. M2_PROGRAM names a
 #            program built already (then nothing is built); M2_CUT_AFTER=b kills the run right after B's restart (a check's
 #            own vault: tools/m2/upgrade_resume.sh).
+#            WHOLE OR NOT (row hole-upgrade-whole-or-not): when the vault's Owner cannot take a changed declaration of the
+#            new program (pack.version_not_newer: a declaration changed under an unraised version), the program this
+#            upgrade replaced (kept as bin/oneiron.old) is put in place again on B and A and their units restarted on it,
+#            an act taken in the run is taken back, and the line is "trial vault red: refused <the refusal's name>: ...",
+#            exit 1, with every pack answering as before; the new program keeps the vault's place only with its
+#            declarations accepted.
 #   status  says what runs and stops nothing: green when A and B answer on the program of one commit, put there by an
 #            upgrade, and the marker note written before that upgrade is read on both.
 # ONE AT A TIME (row m2-trial-upgrade-lock): start and upgrade hold one lock on A for their whole run, the file ja-ocr-trial.lock
@@ -60,7 +66,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,52p' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,58p' "$0"; exit 2 ;; esac
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
@@ -243,9 +249,10 @@ digest() {
     || { WHY="digest mismatch on ${1^^}: ~/$REL/bin/$2 there has sha256 ${sha:-none}, and the program built from commit $COMMIT has sha256 $NEW_SHA ($(first "$T/digest.err")); the upgrade stops before that machine's unit restarts"; return 1; }
 }
 # place <a|b>: the checked copy is moved over that machine's program (a running host keeps the file it was started from until
-# its restart) and its sha256 read there again
+# its restart) and its sha256 read there again. The program it replaces, when it is another, is KEPT beside it as
+# bin/oneiron.old with its record as bin/commit.old (row hole-upgrade-whole-or-not): what roll_back puts in place again
 place() {
-  on "$1" "cd \$HOME/$REL/bin && mv oneiron.new oneiron" 2> "$T/put.err" \
+  on "$1" "cd \$HOME/$REL/bin && { [ ! -e oneiron ] || [ \"\$(sha256sum oneiron | cut -c1-64)\" = $NEW_SHA ] || { ln -f oneiron oneiron.old && if [ -e commit ]; then cp -p commit commit.old; else rm -f commit.old; fi; }; } && mv oneiron.new oneiron" 2> "$T/put.err" \
     || { WHY="the program does not get to its place on ${1^^}: $(first "$T/put.err")"; return 1; }
   digest "$1" oneiron
 }
@@ -403,8 +410,9 @@ accept_changed() {
   ask "\`status\` on A after the upgrade" "$T/a.changed" oa status || return 1
   while IFS=$'\t' read -r pack line; do
     [ -n "$pack" ] || continue
-    ask "\`accept-upgrade $pack\` at A's door, the Owner's act" "$T/a.accept.$pack" oa accept-upgrade "$pack" || return 1
-    [ "$(jget "$T/a.accept.$pack" answer)" = done ] || { WHY="\`accept-upgrade $pack\` at A's door did not answer done: $(first "$T/a.accept.$pack")"; return 1; }
+    ask "\`accept-upgrade $pack\` at A's door, the Owner's act" "$T/a.accept.$pack" oa accept-upgrade "$pack" \
+      || { REFUSED=$(jget "$T/a.accept.$pack" word); REFUSED=${REFUSED:-"no word (the act on $pack failed)"}; return 1; }
+    [ "$(jget "$T/a.accept.$pack" answer)" = done ] || { REFUSED="the Owner's act of $pack did not answer done"; WHY="\`accept-upgrade $pack\` at A's door did not answer done: $(first "$T/a.accept.$pack")"; return 1; }
     echo "trial vault accepted: $line"
     ACCEPTED="${ACCEPTED:+$ACCEPTED, }$pack"
   done < <(python3 -I -c '
@@ -420,7 +428,7 @@ for c in d.get("packs_changed") or []:
   [ "$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1])).get("packs_changed") or []))' "$T/a.changed" 2>/dev/null)" = 0 ] \
     || { WHY="after the Owner's accept-upgrade of $ACCEPTED, status on A still names a pack as changed: $(first "$T/a.changed")"; return 1; }
 }
-ACCEPTED=""
+ACCEPTED=""; REFUSED=""
 # changed_in <status file>: the packs that status names as changed, one word each, nothing when none
 changed_in() { python3 -I -c 'import json, sys; print(" ".join(c["pack"] for c in json.load(open(sys.argv[1])).get("packs_changed") or []))' "$1" 2>/dev/null; }
 # b_takes: B's own status, through B's door, names no pack as changed: the Owner's act on A reaches B by its copy, asked for
@@ -435,7 +443,8 @@ b_takes() {
     sleep 2
   done
   for pack in $(changed_in "$T/b.changed"); do
-    ask "\`accept-upgrade $pack\` at B's door, the Owner's act (B still named it changed ${M2_B_CATCHUP_SECS:-60} s after A's)" "$T/b.accept.$pack" ob --as "$DB/ann" accept-upgrade "$pack" || return 1
+    ask "\`accept-upgrade $pack\` at B's door, the Owner's act (B still named it changed ${M2_B_CATCHUP_SECS:-60} s after A's)" "$T/b.accept.$pack" ob --as "$DB/ann" accept-upgrade "$pack" \
+      || { REFUSED=$(jget "$T/b.accept.$pack" word); REFUSED=${REFUSED:-"no word (the act on $pack at the door on B failed)"}; return 1; }
     echo "trial vault accepted on B: $pack (B's copy had not brought the act taken on A)"
     ACCEPTED_B="${ACCEPTED_B:+$ACCEPTED_B, }$pack"
   done
@@ -462,6 +471,52 @@ on_new() {
 # stands_at <a|b>: "new" when that machine's unit runs the new program, else "old"
 stands_at() { [ "$(runs "$1")" = "$NEW_SHA" ] && echo new || echo old; }
 
+# roll_back: THE UPGRADE IS WHOLE OR NOT (row hole-upgrade-whole-or-not; ja-ocr's hole of 15:45 on 7 Dec: the upgrade of
+# 14:24 left the new program in the vault's place under the old declaration, and talk did not run there). The vault's
+# Owner could not take a changed declaration of the new program (REFUSED: the refusal's name), so the new program does
+# not keep the vault's place: on B and then on A the program this upgrade replaced (bin/oneiron.old, kept by place, with
+# its record bin/commit.old) is put in place again and the unit restarted on it; a pack whose declaration the Owner took
+# in this run is taken back by the same act, now of the old program (the Gate takes an older declaration back); then
+# each machine answers at both sides of its door on the old program with no pack named changed, and holds what it held
+# before ($T/<side>.before, when it was read). The upgrade still ends red, its line naming the refusal first.
+roll_back() {
+  local why=$WHY side old took
+  local -A was
+  for side in b a; do
+    old=$(on "$side" "sha256sum \$HOME/$REL/bin/oneiron.old 2>/dev/null | cut -c1-64" 2>/dev/null)
+    [ ${#old} = 64 ] || { WHY="refused $REFUSED: $why; and no program this upgrade replaced is kept beside the copy on ${side^^} (bin/oneiron.old), so the new program stays in the vault's place there"; return 1; }
+    was[$side]=$old
+    [ "$(runs "$side")" != "$old" ] || continue
+    on "$side" "cd \$HOME/$REL/bin && cp -p oneiron.old oneiron.back && mv oneiron.back oneiron && { [ ! -e commit.old ] || cp -p commit.old commit; }" 2> "$T/back.err" \
+      || { WHY="refused $REFUSED: $why; and the old program was not put back in place on ${side^^}: $(first "$T/back.err")"; return 1; }
+    sc "$side" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="refused $REFUSED: $why; and \`systemctl --user restart $UNIT\` on ${side^^} on the old program failed: $(first "$T/restart")"; return 1; }
+  done
+  for side in b a; do
+    door "$side" && seat "$side" || { WHY="refused $REFUSED: $why; and after the old program was put back: $WHY"; return 1; }
+    [ "$(runs "$side")" = "${was[$side]}" ] || { WHY="refused $REFUSED: $why; and after the roll back the unit on ${side^^} does not run the old program (sha256 ${was[$side]:0:12})"; return 1; }
+  done
+  # the Owner's act taken in this run is taken back: the old program links the declarations that were in force before
+  ACCEPTED=""; ACCEPTED_B=""
+  accept_changed > "$T/back.accepted" && b_takes >> "$T/back.accepted" || { WHY="refused $REFUSED: $why; and on the old program again the Owner's act did not take its declarations back: $WHY"; return 1; }
+  took=$ACCEPTED
+  for side in a b; do
+    ask "\`status\` on ${side^^} after the roll back" "$T/$side.status" call_status "$side" || { WHY="refused $REFUSED: $why; and $WHY"; return 1; }
+    [ -z "$(changed_in "$T/$side.status")" ] || { WHY="refused $REFUSED: $why; and after the roll back ${side^^} still names $(changed_in "$T/$side.status") as changed"; return 1; }
+  done
+  if [ -s "$T/a.before" ]; then
+    holds a "$T/a.back" && holds_soon b "$T/b.back" || { WHY="refused $REFUSED: $why; and after the roll back: $WHY"; return 1; }
+    for side in a b; do
+      local lost; lost=$(lost_in "$T/$side.before" "$T/$side.back")
+      [ -z "$lost" ] || { WHY="refused $REFUSED: $why; and after the roll back ${side^^} no longer holds $(wc -l <<< "$lost") of what it held before; the first: $(head -1 <<< "$lost")"; return 1; }
+    done
+    BACK_HOLDS="A $(count "$T/a.back"), B $(count "$T/b.back"), as before"
+  fi
+  WHY="refused $REFUSED: the vault's Owner could not take a changed declaration of the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): $why. The upgrade is not taken: the program it replaced runs again on B ($M1_HOST_B, sha256 ${was[b]:0:12}) and on A (sha256 ${was[a]:0:12}), both sides of each door answer, no pack is named changed at either door${took:+; for $took the act was taken back}${BACK_HOLDS:+; they hold what they held before: $BACK_HOLDS}"
+  return 1
+}
+BACK_HOLDS=""
+call_status() { if [ "$1" = a ]; then oa status; else ob status; fi; }
+
 # ---- upgrade
 upgrade() {
   stands && commit_of_tree && build || return 1
@@ -469,8 +524,18 @@ upgrade() {
   put b && put a || return 1
   door a && door b || return 1
   # A pack an earlier upgrade left changed (it stopped before the Owner's act) is taken first: until that act its verbs
-  # do not run, the reads of what the vault holds included.
-  accept_changed || return 1
+  # do not run, the reads of what the vault holds included. Refused while A runs the NEW program already, the new program
+  # cannot have the vault: roll_back. Refused while A runs another (the state the unmended upgrade of 14:24 on 7 Dec left:
+  # a program whose declaration was never taken), what runs is no working vault to keep: the new program is put in place
+  # as usual, and the Owner's act of ITS declarations decides; what was not readable before is not compared after.
+  local pre=""
+  if ! accept_changed; then
+    [ "$(stands_at a)" = old ] || { roll_back; return 1; }
+    pre="before this upgrade the vault's Owner could not take the declarations of the program that ran (refused $REFUSED: $WHY)"
+    echo "trial.sh upgrade: $pre; the new program is put in place and the Owner's act of its declarations decides" >&2
+    REFUSED=""; WHY=""; ACCEPTED=""
+    door a && door b || return 1
+  fi
   local side ca cb n was lost path_was=$CHANGED sa sb unit_was b_before=b
   ca=$(jget "$T/a.status" commit); cb=$(jget "$T/b.status" commit)
   # WHERE EACH MACHINE STANDS: the program its unit runs, the new one or another. A run cut after B's restart left B on the
@@ -480,8 +545,12 @@ upgrade() {
   sa=$(stands_at a); sb=$(stands_at b)
   echo "trial.sh upgrade: A runs the $sa program, B the $sb one (the new: sha256 ${NEW_SHA:0:12}, commit $COMMIT); B then A, what is left is done" >&2
   [ -z "$(changed_in "$T/b.status")" ] || b_before=a
-  holds a "$T/a.before" || return 1
-  if [ "$b_before" = b ]; then holds_soon b "$T/b.before" || return 1; else cp "$T/a.before" "$T/b.before"; fi
+  if ! holds a "$T/a.before"; then
+    [ -n "$pre" ] || return 1
+    : > "$T/a.before"; pre="$pre; what A held before was not readable ($WHY), so it is not compared"; WHY=""
+  fi
+  if [ ! -s "$T/a.before" ]; then : > "$T/b.before"
+  elif [ "$b_before" = b ]; then holds_soon b "$T/b.before" || return 1; else cp "$T/a.before" "$T/b.before"; fi
   put_unit a "$UNIT-path" "$(path_text)" || return 1
   [ "$CHANGED" = "$path_was" ] || sc a restart "$UNIT-path" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT-path\` on A failed: $(first "$T/restart")"; return 1; }
   for side in b a; do
@@ -498,8 +567,9 @@ upgrade() {
     fi
     runs_new "$side" upgrade || return 1
   done
-  # the Owner's act for a changed pack before the read back: its verbs run only after it; B must name none either
-  accept_changed && b_takes || return 1
+  # the Owner's act for a changed pack before the read back: its verbs run only after it; B must name none either. WHOLE
+  # OR NOT: when the Owner cannot take a changed declaration, the program this upgrade replaced runs again (roll_back)
+  accept_changed && b_takes || { roll_back; return 1; }
   holds a "$T/a.after" && holds_soon b "$T/b.after" || return 1
   # GREEN ONLY WHEN BOTH answer at their doors on the new program with the changed declarations in force (B first)
   on_new b && on_new a || return 1
@@ -509,7 +579,7 @@ upgrade() {
     n=$(jget "$T/$side.status" commit); [ "$side" = a ] && was=$ca || was=$cb
     [ "$n" -ge "$was" ] 2>/dev/null || { WHY="after the upgrade ${side^^} is at commit $n, behind the commit $was it was at before"; return 1; }
   done
-  WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now); the Owner's accept-upgrade taken for: ${ACCEPTED:-no pack, none changed}${ACCEPTED_B:+ (and at the door on B for $ACCEPTED_B)}; found A on the $sa program and B on the $sb one; both name no pack as changed at their doors"
+  WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now); the Owner's accept-upgrade taken for: ${ACCEPTED:-no pack, none changed}${ACCEPTED_B:+ (and at the door on B for $ACCEPTED_B)}; found A on the $sa program and B on the $sb one; both name no pack as changed at their doors${pre:+; $pre}"
 }
 
 # ---- status
