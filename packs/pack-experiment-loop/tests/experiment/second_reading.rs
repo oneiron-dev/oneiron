@@ -383,7 +383,7 @@ fn a_campaign_pins_the_goals_row_as_it_stands_and_no_verdict_is_written_once_the
     assert_eq!(other_policy.word.as_str(), "experiment.campaign_pinned_otherwise", "{other_policy}");
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
     // The goal is revised between the exposure and the confirm: its row is another row now.
-    let revise = pack_tasks::forms::ReviseArgs { task: goal.task, line: Some("answer briefly".into()), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None, expected: None };
+    let revise = pack_tasks::forms::ReviseArgs { line: Some("answer briefly".into()), ..pack_tasks::forms::ReviseArgs::of(goal.task) };
     proofs_host::done(bed.vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
     let moved = refused(bed.vault.owner_answer(verbs::CONFIRM, &made.serving(), home()));
     assert_eq!(moved.word.as_str(), "experiment.goal_moved", "{moved}");
