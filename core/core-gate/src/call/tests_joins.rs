@@ -717,7 +717,7 @@ fn ga_4_a_held_act_already_admitted_or_gone_answers_held_act_gone_and_writes_not
 fn invite(b: &mut Bench, call: &str, label: &str, t: Times) -> people_verbs::Invited {
     let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: false, asks_account: false };
     let (output, receipt) = done(b.call(call, people_verbs::INVITE, &a, t));
-    assert!(receipt.acts.is_empty(), "the admission is signed and not appended (people-7)");
+    assert!(receipt.acts.is_empty(), "the invite signs no act: the admission is signed at the accept (gate-j1-4)");
     postcard::from_bytes(&output).expect("the invitation")
 }
 
@@ -729,7 +729,7 @@ fn a_second_person_invited_accepted_keyed_and_given_a_role_is_allowed_by_it_and_
     assert!(!b.gate.folded.people.is_in(&bob));
     // The accept: by the Owner, for the invitee cannot be proved (see the ignored test below).
     let (_, receipt) = done(b.call("accept", people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, at(2_001)));
-    assert_eq!(receipt.acts.len(), 1, "the inviter's signed admission is appended as it is");
+    assert_eq!(receipt.acts.len(), 1, "the admission, signed at the accept by the inviter's key, is appended");
     assert!(b.gate.folded.people.is_in(&bob), "bob is in by the folded admission");
     // Bob's key, enrolled by the Owner (People: "for a person who holds no key yet, a holder of
     // the power to add people"), with bob's proof of possession.
@@ -905,24 +905,31 @@ fn an_invitee_accepts_on_their_own_proof_and_their_new_key_speaks_for_them() {
     assert!(!receipt.under.is_empty(), "under bob's role Grant");
 }
 
+/// gate-j1-4 mended (q57, row invite-number-at-accept): the invite takes no number of the inviter's sequence, so
+/// the Owner may sign other acts between the invite and the accept; the admission is signed at the accept with
+/// the inviter's next number, the invited person is in, and a second accept of the same invitation is refused.
 #[test]
-fn an_admission_signed_at_the_invite_is_refused_at_the_accept_once_the_inviter_signed_again() {
+fn an_invitation_stays_good_whatever_the_inviter_signs_before_the_accept() {
     let mut b = open_a();
     let invited = invite(&mut b, "invite bob", "Bob", at(2_000));
-    // Between the invite and the accept the Owner signs one more act (a Grant to a machine-less pack).
-    let give = core_grant::fold::Give {
-        holder: crate::judge::pack_holder(&Name::new("other")),
-        role: None,
-        powers: [core_decls::grant::powers::READ].into_iter().collect(),
-        reach: Reach::Vault,
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
-    done(b.call("give", grant_verbs::GIVE, &give, at(2_001)));
-    let (refusal, _) = refused(b.call("accept", people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, at(2_002)));
-    assert_eq!(refusal.word, core_vault::words::SEQUENCE_REUSED, "TRIAL[gate-j1-4]: {}", refusal.why);
-    assert!(!b.gate.folded.people.is_in(&invited.person));
+    // Between the invite and the accept the Owner signs three more acts (Grants to machine-less packs).
+    for (n, pack) in ["other", "another", "third"].into_iter().enumerate() {
+        let give = core_grant::fold::Give {
+            holder: crate::judge::pack_holder(&Name::new(pack)),
+            role: None,
+            powers: [core_decls::grant::powers::READ].into_iter().collect(),
+            reach: Reach::Vault,
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        done(b.call(&format!("give {n}"), grant_verbs::GIVE, &give, at(2_001 + n as u64)));
+    }
+    let (_, receipt) = done(b.call("accept", people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, at(2_010)));
+    assert_eq!(receipt.acts.len(), 1, "the admission, signed at the accept, is appended");
+    assert!(b.gate.folded.people.is_in(&invited.person), "bob is in");
+    let (refusal, _) = refused(b.call("accept again", people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, at(2_011)));
+    assert_eq!(refusal.word, core_people::words::INVITATION_CLOSED, "{}", refusal.why);
 }
 
 // ---------------------------------------------------------------------------------------------

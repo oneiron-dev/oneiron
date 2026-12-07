@@ -129,19 +129,11 @@ member_at_table() {
 # vault after trial_vault; a check's own vault: tools/m2/lane_attach.sh): the packs tasks and program in force; its own
 # place and room (attach.sh's attach) and the role member at the table's place; its kit in attach-<builder>.txt beside
 # the vault, with the table's place as its last line, and the Owner's two commands in attach-<builder>.owner.txt.
-# ATTACHMENTS MADE AT ONCE (row t02-first-attach-one-table; TEAM-02) are taken one at a time, under the lock attach.lock
-# beside the vault: the second reads the table the first recorded, and the Owner's acts of one attachment are not cut in
-# two by the other's (the Gate signs an invitation's admission at the invite with the Owner's next number and appends it
-# at the accept: an Owner act between the two refuses the accept, vault.sequence_reused)
-lane_builder() {
-  local fd rc
-  command -v flock > /dev/null || { lane_builder_one "$@"; return; }
-  exec {fd}>> "$FA/attach.lock" || { WHY="the lock attach.lock beside the vault could not be opened in $FA"; return 1; }
-  flock "$fd"
-  lane_builder_one "$@"; rc=$?
-  exec {fd}>&-
-  return "$rc"
-}
+# ATTACHMENTS MADE AT ONCE (row t02-first-attach-one-table; TEAM-02): the second reads the table the first recorded
+# (table_place draws under its own lock, table.lock). They need no lock of their own: an invitation takes no number of
+# the Owner's sequence at the invite (row invite-number-at-accept), so the Owner's acts of one attachment may fall
+# between the invite and the accept of the other's
+lane_builder() { lane_builder_one "$@"; }
 lane_builder_one() {
   local name=$1
   pack_in tasks && pack_in program && table_place && M2_ALSO_AT=$TABLE attach "$name" && member_at_table "$name" && no_key_refused a && no_key_refused b || return 1

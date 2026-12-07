@@ -102,8 +102,8 @@ const fn route(verb: &'static str, hands: Hands, step: Step, rooted_only: bool, 
 /// People's way back in (its due row names the act the Gate signs, with the recovery root); and
 /// the two listings of part A that must be told what runs on this machine.
 pub(crate) const ROUTES: &[HandRoute] = &[
-    route("people.invite", Hands::SignedNotAppended, Step::Invite, false, "people::invite_draft; core_people::invitee::invite_by_link", "the inviter's admission (or co-signature over a link's terms) signed, not appended, inside the invitation's row; a link's secret handed to the host once, never kept"),
-    route("people.accept", Hands::SignedByAnother, Step::Accept, true, "core_people::invitation::accept", "the admission the inviter signed appended as it is and folded in the accept's commit"),
+    route("people.invite", Hands::SignedNotAppended, Step::Invite, false, "people::invite_draft; core_people::invitee::invite_by_link", "the invitation's row with no numbered act (a link's terms co-signed inside it); the admission is signed at the accept; a link's secret handed to the host once, never kept"),
+    route("people.accept", Hands::SignedByAnother, Step::Accept, true, "core_people::invitation::accept", "the admission signed now (the inviter's key when kept here, else the accepter's) appended and folded in the accept's commit; one a row carries from before is appended as it is"),
     route("people.accept_invite", Hands::SignedByAnother, Step::AcceptInvite, false, "core_people::invitee::accept_by_invitee", "the accept the invitee's own device signed (call::invitee's prepare step) appended as it is and folded in the accept's commit"),
     route("secret.put", Hands::Keystore, Step::Put, false, "custody::deposit at the door, then secret::put_deposited", "nothing: the deposit was saved before the act was judged and the tick's sweep settles it by the row that names it"),
     route("secret.rotate", Hands::Keystore, Step::Rotate, false, "custody::deposit at the door, then secret::rotate_deposited", "the keys the value no longer needs retired against the witness of the commit (custody::retire_after); the marker secret.retire_keys finishes it after a stop"),
@@ -431,16 +431,11 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             }
             let d = people::invite_draft(&cx, input, &facts)?;
             let invited = people::Invited { invitation: d.invitation.id, person: d.invitation.person };
-            // TRIAL[gate-j1-4]: the admission is signed now and appended only at the accept, so it takes the inviter's next sequence number; any act the inviter signs before the accept uses that number, and Vault's frame then refuses the admission (`vault.sequence_reused`): the accept fails.
-            let signed = match &d.admission {
-                Some(a) => {
-                    let draft = part_b::act(a.clone());
-                    sign_drafts(gate, read, &judged.actor, &[draft], times)?.pop()
-                }
-                None => None,
-            };
+            // gate-j1-4 mended (q57), as `invite_by_link` has it: nothing is signed at the invite, so no number of
+            // the inviter's sequence is taken and the inviter may sign anything before the accept; the admission
+            // is drafted, signed and appended at the accept (`Step::Accept`), taking its number then.
             let ends = people::arm_invitation_end(&view, &facts, &d.invitation)?;
-            let batch = d.batch(signed, cx.place)?.and(ends);
+            let batch = d.batch_unsigned(cx.place)?.and(ends);
             Ok(plain(part_b::output(&invited), batch, &view))
         }
         Step::Accept => {
@@ -448,9 +443,25 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let a: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
             let accepted = core_people::invitation::accept(&view, &a.invitation, facts.machine, cx.at, cx.place)?;
             let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
+            let admission = match accepted.admission {
+                // A row written before the mend of gate-j1-4: the inviter signed it at the invite (people-7); appended as it is.
+                Some(signed) => vec![signed],
+                // Signed now, so it takes its signer's next number at the accept, whatever the inviter signed since the
+                // invite: the inviter's own key when this machine keeps it (the admission stays the inviter's act,
+                // judged by the inviter's power to add people), else the key of the one who accepts.
+                None if read.folded.rooted => {
+                    let (inv, _) = core_people::invitation::read_invitation(&view, &a.invitation)
+                        .ok_or_else(|| Refusal::new(core_people::words::INVITATION_UNKNOWN, "no such invitation on this machine"))?;
+                    let draft = part_b::act(core_people::invitation::admission_draft(&inv));
+                    match super::sign::key_of_person(gate, &read.folded, inv.inviter) {
+                        Some(key) => super::sign::sign_drafts_with(gate, read, &judged.actor, key, &[draft], times)?,
+                        None => sign_drafts(gate, read, &judged.actor, &[draft], times)?,
+                    }
+                }
+                None => Vec::new(),
+            };
             let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), &view);
-            // Appended as it is: the inviter signed it at the invite (people-7).
-            out.acts = accepted.admission.into_iter().collect();
+            out.acts = admission;
             Ok(out)
         }
         // Card T23: an invitee proved by their account holds no key. This machine's key signs the accept

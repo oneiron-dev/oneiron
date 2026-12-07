@@ -11,6 +11,9 @@
 //! the row; the named machine appends it in the commit of the accept (TRIAL[people-7]). That holds
 //! a place in the inviter's sequence (gate-j1-4) and lets no invitee accept (gate-j1-15); both are
 //! mended beside it, in [`crate::invitee`], and the moves here keep their first-pass behaviour.
+//! The Gate's invite writes the row with no signed admission ([`InviteDraft::batch_unsigned`]) and
+//! the accept drafts it ([`admission_draft`]), so no number is held between the two; a row that
+//! carries one signed at the invite is still appended as it is.
 // CHOICE[C53]: an invitation names the one machine that admits it, by default the one it was made on.
 
 use crate::acts::{ActDraft, Admitted, KIND_PERSON_ADMITTED};
@@ -172,6 +175,23 @@ impl InviteDraft {
         let inv = Invitation { admission, ..self.invitation };
         Ok(Batch::new().expect(row_key(&inv.id), Expected::Absent).put(draft(&inv, place)))
     }
+
+    /// The row of the invitation with NO signed admission inside: nothing is signed at the invite,
+    /// so no number of the inviter's sequence is taken, and the inviter may sign anything before
+    /// the accept. The accept drafts the admission ([`admission_draft`]) and it is signed and
+    /// appended then, taking its signer's next number (mends gate-j1-4 for the first pass's form,
+    /// as [`crate::invitee::invite_by_link`] mends it for the link's).
+    pub fn batch_unsigned(self, place: Place) -> Result<Batch, Refusal> {
+        let inv = Invitation { admission: None, ..self.invitation };
+        Ok(Batch::new().expect(row_key(&inv.id), Expected::Absent).put(draft(&inv, place)))
+    }
+}
+
+/// The admission an accept appends in a rooted vault when the invitation's row carries none
+/// ([`InviteDraft::batch_unsigned`]): the same act the first pass's invite drafted, made at the
+/// accept, so the key that signs it takes its number then.
+pub fn admission_draft(inv: &Invitation) -> ActDraft {
+    ActDraft::of(KIND_PERSON_ADMITTED, &Admitted { person: inv.person, kind: inv.kind, invitation: Some(inv.id), rooting: false, first: false })
 }
 
 /// What an accept gives: the batch (the closed invitation and the person's row) and, in a rooted
