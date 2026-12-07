@@ -21,9 +21,14 @@
 #                                             <id>"): its line the row's id, its brief's objective the piece, its done means
 #                                             the done command and the expected output. An open row waits on the tasks of
 #                                             its dependencies and is ready only when each has a result; a landed, closed or
-#                                             answered row is Done; a claimed row is taken by its claimer's seat when the
-#                                             claimer is attached, else held; a question is held. A second pass (tasks.revise)
-#                                             sets each row's order as the priority (at most 255), and an open row's wiring. Each note file
+#                                             answered row is Done; a claimed or handed-in row (handed-in as the board writes
+#                                             it, or handed_in) is taken by its claimer's seat when the claimer is attached,
+#                                             else held (held at an import before and its claimer attached since, the Owner
+#                                             assigns it to the claimer and the claimer's seat accepts it); a question is
+#                                             held. A move is recorded only when the Gate answered it
+#                                             done: one answered held is pending, said, and made by the import run again. A
+#                                             second pass (tasks.revise) sets each row's order as the priority (at most 255),
+#                                             an open row's wiring, and a claimed row's once its claim stands. Each note file
 #                                             becomes a note titled "<file name> <sha256's first 12>" when none of that title
 #                                             is there. Run again, whole or after a cut at any row, it makes nothing new and
 #                                             ends green; what is done is recorded in `imported` beside the vault.
@@ -152,7 +157,7 @@ lane_import() {
   # set here: never a builder's own place
   [ -n "$TABLE" ] || table_place || return 1
   local at=$TABLE
-  local rec=$FA/imported opened=0 found=0 kept=0 wired=0 moved=0 notes=0 f id task order want
+  local rec=$FA/imported opened=0 found=0 kept=0 wired=0 moved=0 notes=0 f id task order want pending=""
   touch "$rec"
   # the rows, in their order: "<order> <id>" a line (a row's own order when the list gives one: an export of the table)
   python3 -I -c 'import json, sys; [print(r["order"] if isinstance(r.get("order"), int) and r["order"] > 0 else n, r["id"]) for n, r in enumerate(json.load(open(sys.argv[1])), 1)]' "$rows" > "$T/ids" 2> "$T/ids.err" \
@@ -172,7 +177,8 @@ rows, rec, fa, how, rid, order = sys.argv[1:7]
 listed = json.load(open(rows)); r = next(x for x in listed if x["id"] == rid); ids = {x["id"] for x in listed}
 have = dict(l.split()[1:3] for l in open(rec) if l.startswith("row "))
 moved = dict(l.split()[1:3] for l in open(rec) if l.startswith("moved ") and len(l.split()) > 2)
-state, kind = r.get("state") or "open", r.get("kind") or "build"
+# the board writes a hand-in with a hyphen (engine_rows.py: handed-in), the export with an underscore: one state
+state, kind = (r.get("state") or "open").replace("-", "_"), r.get("kind") or "build"
 claimer = r.get("claimed_by") or ""
 seat = bool(claimer) and os.path.isfile(os.path.join(fa, "lead-" + claimer + ".made"))
 if kind == "question":
@@ -215,8 +221,24 @@ elif how_now == "open":
       "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
       "open_to_take": open_to_take}))
     print("set %s %s %s %s" % (rid, order, "open" if open_to_take else "held", ",".join(waits) or "-"), file=sys.stderr)
-else:  # a row done, taken or held keeps the table's order too (its priority), its wiring as it was made
-    print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None, "limits": None, "read_first": None,
+elif how_now in ("take", "held") and kind == "build":
+    # A CLAIMED ROW KEEPS ITS PREREQUISITE (TEAM-20): the tasks of the rows it depends on are wired once the claim
+    # stands (a take waits for nothing: the claim was made outside, before the switch), so that a give-back leaves
+    # it unready while they are open and the export names them; a take not made yet (its answer held) is wired at
+    # the import that makes it. A row taken has no limit (TEAM-28: held at an import before, its claimer attached
+    # since, "held" goes)
+    if how_now == "take" and moved.get(rid) != "Taken":
+        sys.exit(0)
+    waits = [have[d] for d in inside if d in have]
+    print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None,
+      "limits": limits if how_now == "take" else None, "read_first": None,
+      "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
+      "open_to_take": None}))
+    print("set %s %s %s %s" % (rid, order, how_now, ",".join(waits) or "-"), file=sys.stderr)
+else:  # a row done or a question keeps the table's order too (its priority), its wiring as it was made; a build row
+    # done has no limit (a row held at an import before and landed since: "held" goes)
+    print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None,
+      "limits": limits if kind == "build" and how_now == "done" else None, "read_first": None,
       "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": None,
       "open_to_take": None}))
     print("set %s %s %s -" % (rid, order, how_now), file=sys.stderr)
@@ -224,9 +246,37 @@ PY
   }
   # first pass: each row not opened yet is opened, in the order of the list; a row to be done or taken is moved
   # once (the record says "moved <id>"), a create made again answering the task as it stands
-  local move claimer result state
-  # claimers_take <claimer> <task>: tasks.take with the claimer's own key at the seats' side of A's door
-  claimers_take() { local KA=$FA/lead-$1; lead_a call tasks.take --place "$at" "{\"task\":\"$2\"}"; }
+  local move claimer result state stood
+  # claimers_move <take|accept> <claimer> <task>: tasks.take or tasks.accept with the claimer's own key at the seats'
+  # side of A's door
+  claimers_move() { local KA=$FA/lead-$2; lead_a call "tasks.$1" --place "$at" "{\"task\":\"$3\"}"; }
+  # made <what> <answer file>: A MOVE IS MADE WHEN THE GATE ANSWERED done (TEAM-23). A call carried with the answer
+  # held is pending, not made: nothing is recorded as moved, so the import made again makes it (status 2); any other
+  # answer is said (status 1)
+  made() {
+    case "$(jget "$2" answer 2> /dev/null)" in
+      done) return 0 ;;
+      held) pending="${pending:+$pending, }$1 ($(jget "$2" held 2> /dev/null || echo held))"; return 2 ;;
+      *) WHY="$1 answered neither done nor held: $(first "$2")"; return 1 ;;
+    esac
+  }
+  # held_to <id> <task> <whom>: A ROW HELD AT AN IMPORT BEFORE (TEAM-28: its claimer was not attached then, so it was
+  # opened not open to take) is assigned by the Owner, as the task's owner, to the one who moves it now: its claimer's
+  # person (<whom> a builder's name), or the task's owner itself for a row landed since (<whom> -). STATE then reads
+  # Assigned and that one accepts it. Only a task that stood before this create (STOOD) and reads Open is read for it;
+  # one Open and open to take is left as it is (it is taken). Status as made's.
+  held_to() {
+    [ "$state" = Open ] && [ "$stood" = true ] || return 0
+    ask "tasks.get of the row $1 at the table's place on A" "$T/held" oa call tasks.get --place "$at" "{\"task\":\"$2\"}" || return 1
+    unwrap < "$T/held" > "$T/held.json" || { WHY="tasks.get of the row $1 answered no task: $(first "$T/held")"; return 1; }
+    [ "$(jget "$T/held.json" open_to_take)" = false ] || return 0
+    local to
+    if [ "$3" = - ]; then to=$(jget "$T/held.json" owner); else to=$(sed -n 's/^person=//p' "$FA/lead-$3.made" | head -1); fi
+    [ -n "$to" ] || { WHY="the held row $1 has nobody to be assigned to: $([ "$3" = - ] && echo "tasks.get names no owner" || echo "the record lead-$3.made names no person")"; return 1; }
+    ask "tasks.assign of the held row $1 to ${to:0:12} on A" "$T/assign" oa call tasks.assign --place "$at" "{\"task\":\"$2\",\"to\":\"$to\"}" || return 1
+    made "the Owner's tasks.assign of the held row $1" "$T/assign" || return $?
+    state=Assigned
+  }
   # claimers_hand_in <claimer> <args>: program.hand_in with the claimer's own key (TEAM-11: a handed-in head stays one)
   claimers_hand_in() { local KA=$FA/lead-$1; lead_a call program.hand_in --place "$at" "$2"; }
   while read -r order id; do
@@ -236,28 +286,48 @@ PY
     if grep -q "^row $id " "$rec" && [ "$move" = - ]; then kept=$((kept + 1)); continue; fi
     ask "tasks.create of the row $id at the table's place on A" "$T/open" oa call tasks.create --place "$at" "$(cat "$T/args")" || return 1
     task=$(unwrap < "$T/open" > "$T/open.json" && jget "$T/open.json" task) || { WHY="tasks.create of the row $id answered no task: $(first "$T/open")"; return 1; }
-    state=$(jget "$T/open.json" state 2> /dev/null || :)
+    state=$(jget "$T/open.json" state 2> /dev/null || :); stood=$(jget "$T/open.json" already_stood 2> /dev/null || :)
     if grep -q "^row $id " "$rec"; then kept=$((kept + 1))
     else
       printf 'row %s %s %s\n' "$id" "$task" "$(date '+%F %T')" >> "$rec"
-      if [ "$(jget "$T/open.json" already_stood 2> /dev/null)" = true ]; then found=$((found + 1)); else opened=$((opened + 1)); fi
+      if [ "$stood" = true ]; then found=$((found + 1)); else opened=$((opened + 1)); fi
     fi
     [ "$move" != - ] || continue
+    local rc=0
     if [ "$move" = done ] && [ "$state" != Done ]; then
-      if [ "$state" != Taken ]; then
+      held_to "$id" "$task" -; rc=$?
+      [ "$rc" != 1 ] || return 1
+      if [ "$rc" = 0 ] && [ "$state" = Assigned ]; then
+        ask "tasks.accept of the landed row $id on A" "$T/take" oa call tasks.accept --place "$at" "{\"task\":\"$task\"}" || return 1
+        made "the Owner's tasks.accept of the landed row $id" "$T/take"; rc=$?
+      elif [ "$rc" = 0 ] && [ "$state" != Taken ]; then
         ask "tasks.take of the landed row $id on A" "$T/take" oa call tasks.take --place "$at" "{\"task\":\"$task\"}" || return 1
+        made "the Owner's tasks.take of the landed row $id" "$T/take"; rc=$?
       fi
-      ask "tasks.finish of the landed row $id on A" "$T/finish" oa call tasks.finish --place "$at" \
-        "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$task" "$result")" || return 1
+      if [ "$rc" = 0 ]; then
+        ask "tasks.finish of the landed row $id on A" "$T/finish" oa call tasks.finish --place "$at" \
+          "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$task" "$result")" || return 1
+        made "the Owner's tasks.finish of the landed row $id" "$T/finish"; rc=$?
+      fi
       state=Done
     elif [ "$move" = take ] && [ "$state" != Taken ]; then
-      ask "tasks.take of the claimed row $id by its claimer $claimer on A" "$T/take" claimers_take "$claimer" "$task" || return 1
+      held_to "$id" "$task" "$claimer"; rc=$?
+      [ "$rc" != 1 ] || return 1
+      if [ "$rc" = 0 ] && [ "$state" = Assigned ]; then
+        ask "tasks.accept of the claimed row $id by its claimer $claimer on A" "$T/take" claimers_move accept "$claimer" "$task" || return 1
+        made "the accept of the claimed row $id by its claimer $claimer" "$T/take"; rc=$?
+      elif [ "$rc" = 0 ]; then
+        ask "tasks.take of the claimed row $id by its claimer $claimer on A" "$T/take" claimers_move take "$claimer" "$task" || return 1
+        made "the take of the claimed row $id by its claimer $claimer" "$T/take"; rc=$?
+      fi
       state=Taken
     fi
+    [ "$rc" = 0 ] || { [ "$rc" = 2 ] && continue; return 1; }
     if [ "$move" = take ]; then
-      local handin; handin=$(python3 -I -c 'import json, sys; r = next(x for x in json.load(open(sys.argv[1])) if x["id"] == sys.argv[2]); print(json.dumps({"work": sys.argv[3], "repo": r.get("repo") or "", "branch": r.get("branch") or "", "head": r.get("head") or ""}) if r.get("state") == "handed_in" and r.get("branch") and r.get("head") else "")' "$rows" "$id" "$task")
+      local handin; handin=$(python3 -I -c 'import json, sys; r = next(x for x in json.load(open(sys.argv[1])) if x["id"] == sys.argv[2]); print(json.dumps({"work": sys.argv[3], "repo": r.get("repo") or "", "branch": r.get("branch") or "", "head": r.get("head") or ""}) if (r.get("state") or "").replace("-", "_") == "handed_in" and r.get("branch") and r.get("head") else "")' "$rows" "$id" "$task")
       if [ -n "$handin" ]; then
         ask "program.hand_in of the handed-in row $id by its claimer $claimer on A" "$T/handin" claimers_hand_in "$claimer" "$handin" || return 1
+        made "the hand-in of the handed-in row $id by its claimer $claimer" "$T/handin" || { [ "$?" = 2 ] && continue; return 1; }
       fi
     fi
     printf 'moved %s %s\n' "$id" "${state:-moved}" >> "$rec"; moved=$((moved + 1))
@@ -291,6 +361,8 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": open(sys.
     notes=$((notes + 1))
   done
   WHY="at the table's place (world $(jget <(echo "$at") world | cut -c1-12)) of the vault ${A_VAULT:0:12}: $opened row(s) opened now, $found found standing by their row id, $kept opened before, $moved done or taken now, $wired ordered or wired now; every row of the list stands inside; $notes note(s) written now ($(grep -c '^note ' "$rec" || :) recorded)"
+  # a move whose answer is held is not made: the import is not whole until it is (run it again once it is answered)
+  [ -z "$pending" ] || { WHY="$WHY; NOT MADE YET, its answer held (pending): $pending; nothing of it is recorded as moved: run the import again once it is answered"; return 1; }
   return 0
 }
 
@@ -501,7 +573,7 @@ lane_land() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 export M2_VAULT=lane M2_VAULT_SAYS="The Engine lane's own vault"
 HERE=$M2_LANE_HERE
-usage() { sed -n '2,55p' "$0"; exit 2; }
+usage() { sed -n '2,60p' "$0"; exit 2; }
 VERB=${1:-}; [ $# -gt 0 ] && shift
 case "$VERB" in
   start|upgrade|status)
