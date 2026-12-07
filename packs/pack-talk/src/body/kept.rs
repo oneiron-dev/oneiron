@@ -573,7 +573,9 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
 }
 
 /// `talk.read.asks`: the reader's open asks in every room its view gives at the act's place. An ask is a turn that
-/// addresses the reader; it is open while no turn (or message) the reader is shown answers one of its messages.
+/// addresses the reader and answers no message; it is open while no turn (or message) the reader is shown answers one
+/// of its messages. An answer (a turn that names a message it answers) is not an ask, though it addresses the asker,
+/// as the room kit's answer does (tools/m2/attach.sh, M2_ANSWER): it closes the ask and opens none.
 /// An answer sits in the ask's own room (a post's `answers` names a message of its room), so the messages are read
 /// only for the rooms that hold an ask.
 /// A request of `talk.turn.ask_again` holds no message, so nothing can name one of its messages: it is open until the
@@ -591,7 +593,9 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
         if let Some(old) = turn.regenerates {
             remade.entry(old).or_default().push(turn.at);
         }
-        if turn.addressed_to.contains(&me) {
+        // A request of `talk.turn.ask_again` names the reply's last message as its `answers` and is an ask all the same.
+        let is_answer = turn.answers.is_some() && turn.asks_again.is_none();
+        if turn.addressed_to.contains(&me) && !is_answer {
             asks.push((id, turn));
         }
     }

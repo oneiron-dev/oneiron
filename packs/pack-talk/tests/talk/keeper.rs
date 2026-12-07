@@ -847,6 +847,30 @@ fn an_ask_addressed_to_a_member_is_listed_in_full_as_its_open_ask_until_an_answe
     assert_eq!(thread.turns[0].messages[0].text.as_deref(), Some("the receipts first"));
 }
 
+// M2-18: the room kit's answer (tools/m2/attach.sh, M2_ANSWER) names the ask's message AND addresses the asker. It
+// closes the ask and is no open ask of the asker: an answer is not a question. A turn that addresses the asker and
+// answers nothing is still its open ask.
+#[test]
+fn an_answer_addressed_to_the_asker_closes_the_ask_and_opens_none() {
+    use pack_talk::forms::{Addressed, OpenAsks};
+    let mut room = a_room();
+    let lead = room.person("lead", Some(History::Full));
+    let owner = room.person("owner", Some(History::Full));
+    let asks = |room: &mut Room, who: &LetIn| -> OpenAsks { room.read(Some(who), verbs::READ_ASKS, &()) };
+    let first = room.posted(Some(&lead), room.placing(None), "the lead's first words");
+    let addressed = TurnPlacing { addressed: vec![Addressed::Person(owner.person.0)], ..room.placing(Some(first.turn)) };
+    let ask = room.posted(Some(&lead), addressed, "how many receipt pages should one turn read?");
+    assert_eq!(asks(&mut room, &owner).asks.iter().map(|a| a.turn).collect::<Vec<_>>(), [ask.turn]);
+    let reply = TurnPlacing { thread: Some(ask.turn), head: Some(ask.turn), answers: Some(ask.messages[0]), addressed: vec![Addressed::Person(lead.person.0)], ..room.placing(None) };
+    room.posted(Some(&owner), reply, "8 at a time");
+    assert!(asks(&mut room, &owner).asks.is_empty(), "the answered ask is no longer open");
+    let open = asks(&mut room, &lead);
+    assert!(open.asks.is_empty(), "the answer addressed to the asker is no ask of the asker: {open:?}");
+    let question = TurnPlacing { addressed: vec![Addressed::Person(lead.person.0)], ..room.placing(Some(ask.turn)) };
+    let back = room.posted(Some(&owner), question, "and which model reads them?");
+    assert_eq!(asks(&mut room, &lead).asks.iter().map(|a| a.turn).collect::<Vec<_>>(), [back.turn], "a turn that answers nothing is an ask");
+}
+
 // F27: a request of `talk.turn.ask_again` holds no message, so no answer can name one. It is listed as the open ask
 // of the reply's author until the reply is made again (a turn that regenerates it) or gone on with (a message after
 // the one the request answers); a reply made again BEFORE the request does not close it.

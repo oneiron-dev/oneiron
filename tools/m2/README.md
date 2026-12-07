@@ -209,6 +209,14 @@ kind and `"order": "edited"` gives the plan as item 1 with `edited` later than `
 B. Where the plan stands with no order (by first version, as M2's step 5 pins it; q47) is said, not judged. The piece is
 packs/pack-notes (`ListOrder`; `NoteSeen.edited`, `version`, `pin`) and Memory's `document_edited`.
 
+`bash tools/m2/ask_answer_closes.sh` (row ask-answer-closes; M2-18 of the batch read of M2): an answer made as the kit
+prints it (`attach.sh`'s `M2_ANSWER`: in the ask's thread, naming its message, addressed to the asker) closes the ask and
+opens none. Alone, in its own vault on A only, with a seat of the role member in a room: the seat asks the Owner, the
+Owner answers with the filled kit line, then neither has an open ask; a turn that addresses the seat and answers nothing
+is the seat's ask. Then the booked check `m2_batch_talk_asks` (`the_kit_answer_to_a_room_ask_leaves_a_new_open_ask_of_the_asker`).
+It prints `ask_answer_closes: green (...)` or `ask_answer_closes: red (...)`. The piece is packs/pack-talk `open_asks`
+(body/kept.rs): a turn that answers a message is no ask, a request of `talk.turn.ask_again` excepted.
+
 `bash tools/m2/search_one_parse.sh` (row hole-search-one-parse; M2-16 of the batch read of M2): the start hook finds a room's
 turn for a Japanese task by the same parse as the note it finds. Alone, in its own vault on A (the seats' side of the door;
 the packs notes and talk), with a seat made as ja-ocr's lead is: the Owner says a turn in the room in Japanese, the seat
