@@ -73,6 +73,19 @@ called with the one field its schema requires reads the Owner's note as the seat
 schema is answered by the Gate (done, or held for the Owner), `grant.give_role` by its dotted name is refused by the Gate,
 and the Owner's own list over MCP is whole.
 
+`bash tools/m2/tool_fields.sh` (row hole-tool-fields): every input schema a seat's tools list carries the fields of its
+verb's form, their types and which are required, for a seat's key and for the Owner's alike. Alone, in its own vault on A
+only (the seats' side of the door; the packs notes and talk), with a seat given a narrow Grant by hand (the powers of
+`pack.list_verbs`, `notes.find`, `talk.read.room` and `memory.search`, no role) and added to a room; it prints
+`tool fields: green (...)` or `tool fields: red (...)`. Over MCP (`tool_fields_client.py`), first as the Owner, then as the
+seat: every place of every listed `args` schema says its type and every object which of its fields are required; three
+verbs of three packs (`notes.find`, `talk.read.room`, `memory.search` of the core) are called with arguments built from
+the listed schema alone and answered done as the caller; each called without one field its schema marks required is
+refused by that field's name, and each listed field given a value of another kind is refused by that field's name (so no
+field is listed, renamed or marked required that the form does not make so); the seat's schemas are the Owner's. The
+schema is read off the form's own type (`hosts/node/src/shape.rs`); a map whose key no stand-in fits (an id) still names
+the type of its values.
+
 `bash tools/m2/run_beside.sh` (row m2-run-beside): a builder's program runs beside the host's loop and the door answers while it
 runs. Alone, in its own vault on A and on B; it prints `beside green: ...` or `beside red: ...`. The port `program.process` is
 wrapped in the same piece as the model call (`hosts/node/src/outside/beside.rs`; the opener names it in `Opening::beside`,

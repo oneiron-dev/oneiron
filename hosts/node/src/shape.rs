@@ -202,6 +202,20 @@ impl<'de> MapAccess<'de> for Entry<'_> {
     fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value, Error> {
         seed_at(self.value, self.up, seed)
     }
+    /// A map read as entries (serde's maps): when no stand-in fits the key (an id the type checks), the value is still
+    /// asked, for its shape, and the map is handed no entry.
+    fn next_entry_seed<K: DeserializeSeed<'de>, S: DeserializeSeed<'de>>(&mut self, key: K, value: S) -> Result<Option<(K::Value, S::Value)>, Error> {
+        if self.given || self.value.avoid() {
+            return Ok(None);
+        }
+        self.given = true;
+        if self.key.avoid() {
+            let _ = seed_at(self.value, self.up, value);
+            return Ok(None);
+        }
+        let key = seed_at(self.key, self.up, key)?;
+        Ok(Some((key, seed_at(self.value, self.up, value)?)))
+    }
 }
 
 fn walk_struct<'de, V: Visitor<'de>>(node: &mut Node, fields: &'static [&'static str], up: Option<&Inside<'_>>, visitor: V) -> Result<V::Value, Error> {
@@ -390,7 +404,8 @@ impl<'de> de::Deserializer<'de> for Probe<'_> {
         }
         let Shape::Map(key, value) = &mut self.node.shape else { unreachable!() };
         let answer = visitor.visit_map(Entry { key, value, given: false, up: self.up });
-        self.node.done = (key.done && value.done) || key.avoid() || value.avoid();
+        // A key no stand-in fits still lets its value be asked through (`Entry::next_entry_seed`).
+        self.node.done = (key.done && value.done) || value.avoid();
         answer
     }
     fn deserialize_struct<V: Visitor<'de>>(self, name: &'static str, fields: &'static [&'static str], visitor: V) -> Result<V::Value, Error> {
@@ -511,7 +526,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     /// A text the type checks: the stand-in is turned down, and the fields after it are still read.
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
     struct Checked(String);
     impl<'de> Deserialize<'de> for Checked {
         fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Checked, D::Error> {
@@ -645,5 +660,21 @@ mod tests {
         assert_eq!(schema::<Named>()["properties"]["count"], json!({"type": "integer", "minimum": 0}));
         assert_eq!(schema::<serde_json::Value>(), json!({"description": "any valid JSON value"}));
         assert_eq!(schema::<Vec<u8>>(), json!({"type": "array", "items": {"type": "integer", "minimum": 0}}));
+    }
+
+    /// A map whose key no stand-in fits (an id the type checks) still says the type of its values (row
+    /// hole-tool-fields: `grant.give`'s `line_maxima` was `{}`).
+    #[test]
+    fn a_map_whose_key_is_checked_names_its_values() {
+        #[derive(Debug, Deserialize)]
+        struct Limits {
+            by_line: BTreeMap<Checked, u64>,
+            named: BTreeMap<Checked, Level>,
+            last: bool,
+        }
+        let s = schema::<Limits>();
+        assert_eq!(s["properties"]["by_line"], json!({"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}));
+        assert_eq!(s["properties"]["named"]["additionalProperties"], json!({"type": "string", "enum": ["Low", "High"]}));
+        assert_eq!(s["required"], json!(["by_line", "named", "last"]));
     }
 }
