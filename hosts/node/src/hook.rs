@@ -20,7 +20,8 @@
 //!   cuts the words and both the notes and the turns, so a Japanese task written without spaces finds a turn by
 //!   the same terms it finds a note by. Then the person's open asks (`checkin.open_asks`), each with its identifier
 //!   and its effect, which `checkin.answer` takes. No word is left out for its length. The lines are printed. With a
-//!   room, the start also opens the turn there: one message of an incomplete turn of the person (`talk.turn.post`)
+//!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
+//!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
 //!   that names what was recalled, the harness's session (a line `session: <id>`, when the harness gives one) and
 //!   what was asked, so the vault holds that the turn began with its recall and which session it belongs to. A turn
 //!   of the person whose end was not kept (its transcript could not be read), since the person's last Complete turn
@@ -505,7 +506,10 @@ impl Hook {
         // newest turns, and the person's open asks. Before it, one request gives the key's proofs for these calls, for
         // the read of the plan's text and for the post that opens the turn; those two are the third and last.
         let slots = 2 * count;
-        let room = self.room.as_deref().filter(|_| !words.is_empty());
+        // The room is read and the turn opened in it whenever the start has words OR names its session: a harness's
+        // `SessionStart` gives a session and no prompt, and its turn is opened all the same (an end of that session
+        // finds it). A start with neither opens no turn, for no end could tell that turn as its own.
+        let room = self.room.as_deref().filter(|_| !words.is_empty() || session.is_some());
         // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
         let list_of = |kind: &str| format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{PLANS}}}", json!(kind));
         let mut calls: Vec<(&str, &str, String)> = Vec::new();

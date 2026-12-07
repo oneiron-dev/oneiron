@@ -72,7 +72,8 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
 - `oneiron hook start [--query <words>]`: the turn's words (from `--query`, or the standard input: plain text or a hook's
   JSON with `prompt`) recall the notes the vault finds for them and the kept turns of the room that hold them, the few
   best, each with its id and writer, then the person's open asks. Printed on the standard output. With a room, the
-  start also opens the turn there: the first message of an incomplete turn of the person, which names what was recalled
+  start also opens the turn there whenever it has words or names its session (a `SessionStart` that gives a session and
+  no prompt opens its turn: tools/m2/start_opens_turn.sh): the first message of an incomplete turn of the person, which names what was recalled
   (ids, no text), the harness's session (a line `session: <id>`) and what was asked. An open turn is recalled by no
   later start.
 - `oneiron hook end`: the turn from the standard input (plain text, `{"asked": ..., "said": ...}`, or Claude Code's
