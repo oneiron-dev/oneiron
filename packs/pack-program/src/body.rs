@@ -20,7 +20,7 @@ fn args<T: serde::de::DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
     postcard::from_bytes(&frame.args).map_err(|_| bad("the arguments are not the verb's form"))
 }
 
-fn out<T: serde::Serialize>(value: &T) -> Vec<u8> {
+pub(crate) fn out<T: serde::Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
@@ -289,8 +289,29 @@ impl ProgramBody {
             after: None,
             grade: None,
         };
-        let batch = Batch::new().put(Draft::of(landing_key(&asked.work), LANDING_ROW, cx.place, &landing));
+        // The builder's route goes with the hand-in, and a hand-in again reads with no reading yet (M3 piece 7).
+        let reading = crate::reading::handed_in(&asked.work, asked.route);
+        let batch = Batch::new()
+            .put(Draft::of(landing_key(&asked.work), LANDING_ROW, cx.place, &landing))
+            .put(Draft::of(crate::reading::reading_key(&asked.work), crate::READING_ROW, cx.place, &reading));
         Ok(Answer { batch, output: out(&landing), ..Answer::default() })
+    }
+
+    /// The landing kept under a work id, as it reads now; none when nothing is handed in.
+    fn handed(view: &dyn View, work: &str) -> Option<LandingSeen> {
+        view.get(&landing_key(work)).and_then(|kept| landing_of_row(&kept))
+    }
+
+    fn second_reading(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let asked: crate::forms::ReadingArgs = args(input)?;
+        let handed = Self::handed(view, &asked.work);
+        crate::reading::second_reading(cx, view, core, asked, handed)
+    }
+
+    fn reading(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+        let work: String = args(input)?;
+        let handed = Self::handed(view, &work);
+        crate::reading::read(view, work, handed)
     }
 
     fn land(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -612,6 +633,8 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
             _ if name == &verbs::LANDING => self.landing(view, input),
             _ if name == &verbs::RESTORE_LANDING => self.restore_landing(cx, view, input),
+            _ if name == &verbs::SECOND_READING => self.second_reading(cx, view, input, core),
+            _ if name == &verbs::READING => self.reading(view, input),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, "not a verb of program")),
         }
     }

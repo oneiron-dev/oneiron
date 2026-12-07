@@ -44,6 +44,18 @@ The Engine runs a builder's program in its worktree and keeps the run.
   and the branch and landed commit its copy carried for a row that landed and was not finished yet. The row reads
   `landed` at that commit from that branch; nothing is merged or pushed. No role's preset holds it: the Owner's act.
 - `program.outcome`: only the core calls it, with what became of the run or the landing.
+- `program.second_reading` (M3 piece 7, the second reading as dispatched work): a seat asks for a second reading of a
+  handed-in row by its work id, its branch and its piece. The hand-in may name the builder's route (`route`: the role
+  in `model.roles` its model is bound to). The reading goes on the route the ask names, else on the Setting
+  `program.reading.route` (empty by default); none is refused `program.no_second_route`, and the builder's own route
+  `program.same_route`; nothing is dispatched then. It is dispatched as ONE model call on that route
+  (`model.generate.unkept`, the route as its role, inside the asker's act: held, and the same call told again ends
+  it) with a brief, the piece, the branch and the handed-in head. The reader answers in lines: each `finding: <text>`
+  comes back as a finding row (`program.finding`) under the row's work id, signed as the reader's (the model that
+  served and its offer) and naming the route; a `verdict: <text>` line is the verdict. An answer with neither is
+  refused `program.reading_unusable` and nothing is kept. Which model sits on a route is set in `model.roles`.
+- `program.reading`: the reading kept under a hand-in's work id: the builder's route, the last reading (who asked, the
+  route, the reader, the verdict), how many findings it left, and its finding rows. A hand-in again reads with none.
 
 The output is held against the expected output by its last lines: the expected lines must be the last lines the program
 printed on its standard output.

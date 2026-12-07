@@ -31,6 +31,7 @@
 
 mod body;
 pub mod forms;
+pub mod reading;
 
 pub use body::ProgramBody;
 
@@ -43,7 +44,10 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
-pub const VERSION: Version = Version::new(0, 1, 4);
+/// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
+/// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
+/// a Grant of model-routing's four calls.
+pub const VERSION: Version = Version::new(0, 1, 5);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -57,6 +61,10 @@ pub const SENT_ROW: Name = Name::new("program.sent");
 pub const LANDING_ROW: Name = Name::new("program.landing_kept");
 pub const LAND_SENT_ROW: Name = Name::new("program.land_sent");
 pub const EFFECT_ROWS: Name = Name::new("program.rows");
+/// The second reading kept under a hand-in's work id (the builder's route and the last reading), and its finding rows:
+/// by work id, a zero byte, and the finding's number (four bytes, big end first).
+pub const READING_ROW: Name = Name::new("program.reading_kept");
+pub const FINDING_ROW: Name = Name::new("program.finding");
 
 /// The host's port a program is started through, and its one operation.
 pub const PORT: Name = Name::new("program.process");
@@ -78,6 +86,9 @@ pub mod keys {
     pub const LAND_AFTER: Name = Name::new("program.land.after");
     /// The grade command the landing runs after the after command, the same way. Empty by default. RISKY, as the scan.
     pub const LAND_GRADE: Name = Name::new("program.land.grade");
+    /// The second route (M3 piece 7): the role in `model.roles` a second reading is dispatched on when the ask names
+    /// none. Empty by default: no second route is set. Which model sits on it is set in `model.roles`.
+    pub const READING_ROUTE: Name = Name::new("program.reading.route");
 }
 
 /// The name a landing is refused by when the Owner's scan hits: written at the head of the row's `why`.
@@ -106,6 +117,11 @@ pub mod verbs {
     /// Write: at a restore of the table, a landing the row's copy carried (its branch and landed commit) is kept
     /// under the row's work id and reads landed; nothing is merged or pushed (TEAM2-05).
     pub const RESTORE_LANDING: Name = Name::new("program.restore_landing");
+    /// Write: a second reading of a handed-in row, dispatched as one model call on a route that is not the builder's;
+    /// its findings come back as rows under the row's work id (M3 piece 7).
+    pub const SECOND_READING: Name = Name::new("program.second_reading");
+    /// Read: the reading kept under a hand-in's work id, how many findings it left, and its finding rows.
+    pub const READING: Name = Name::new("program.reading");
 }
 
 /// What the hand-in reads of `tasks` (TEAM-21), inside the caller's act, and the words that say the work id names no
@@ -136,7 +152,13 @@ pub mod words {
     pub const NOT_THE_HOLDER: Name = Name::new("program.not_the_holder");
     /// The work id names a task whose claim `tasks.get` did not give: nothing is handed in.
     pub const CLAIM_UNREAD: Name = Name::new("program.claim_unread");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN, NOT_THE_HOLDER, CLAIM_UNREAD];
+    /// A second reading names no route and the Setting `program.reading.route` is empty: nothing is dispatched.
+    pub const NO_SECOND_ROUTE: Name = Name::new("program.no_second_route");
+    /// A second reading asked on the route the builder handed in with: nothing is dispatched.
+    pub const SAME_ROUTE: Name = Name::new("program.same_route");
+    /// The reader's answer has no `finding:` line and no `verdict:` line, or does not read: nothing is kept.
+    pub const READING_UNUSABLE: Name = Name::new("program.reading_unusable");
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN, NOT_THE_HOLDER, CLAIM_UNREAD, NO_SECOND_ROUTE, SAME_ROUTE, READING_UNUSABLE];
 }
 
 pub fn declaration() -> Declaration {
@@ -149,10 +171,17 @@ pub fn declaration() -> Declaration {
         KindDecl::new(LANDING_ROW, LANDING_ROW, Shape::Table),
         KindDecl::new(LAND_SENT_ROW, LAND_SENT_ROW, Shape::Table),
         KindDecl::new(RECEIPT_ROW, RECEIPT_ROW, Shape::Table),
+        KindDecl::new(READING_ROW, READING_ROW, Shape::Table),
+        KindDecl::new(FINDING_ROW, FINDING_ROW, Shape::Table),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let command = |key| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky();
-    d.keys = vec![command(keys::LAND_SCAN), command(keys::LAND_AFTER), command(keys::LAND_GRADE)];
+    d.keys = vec![
+        command(keys::LAND_SCAN),
+        command(keys::LAND_AFTER),
+        command(keys::LAND_GRADE),
+        KeyDecl::new(keys::READING_ROUTE, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
+    ];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
     let run_op = PortOperation::new(PORT_RUN, Reach::EffectOutside, form::REQUEST, form::ANSWER);
@@ -175,6 +204,8 @@ pub fn declaration() -> Declaration {
         land,
         VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN),
         restore_landing,
+        VerbDecl::write(verbs::SECOND_READING, form::READING_ARGS, form::READING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]),
+        VerbDecl::read(verbs::READING, form::WORK, form::READING_SEEN),
     ];
     d.grant_asked.powers.insert(verbs::OUTCOME);
     // The hand-in reads the claim of the task its work id names (TEAM-21): every holder on the way of that inner read
@@ -182,8 +213,11 @@ pub fn declaration() -> Declaration {
     // narrowed away and every task would read as none).
     d.grant_asked.powers.insert(tasks::GET);
     d.grant_asked.powers.insert(core_pack_api::decls::grant::powers::READ);
+    // The second reading's model call runs inside the asker's act (as the Dreamer's): every holder on the way narrows
+    // model-routing's four calls, so the pack holds them too.
+    d.grant_asked.powers.extend(reading::outside::POWERS);
     d.requests.shapes = vec![RequestShape { host: HOST.into(), method: METHOD.into(), path: PATH.into(), class: RequestClass::Send }];
-    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ, verbs::RECEIPTS, verbs::HAND_IN, verbs::LAND, verbs::LANDING] }] };
+    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ, verbs::RECEIPTS, verbs::HAND_IN, verbs::LAND, verbs::LANDING, verbs::SECOND_READING, verbs::READING] }] };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

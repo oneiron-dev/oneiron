@@ -18,6 +18,8 @@ pub mod names {
     pub const LANDING_SEEN: Name = Name::new("program.form.landing_seen");
     pub const RUNS_SEEN: Name = Name::new("program.form.runs_seen");
     pub const RESTORE_LANDING_ARGS: Name = Name::new("program.form.restore_landing_args");
+    pub const READING_ARGS: Name = Name::new("program.form.reading_args");
+    pub const READING_SEEN: Name = Name::new("program.form.reading_seen");
 }
 
 /// `program.run`: the caller's plain work id, the worktree (a folder on the machine whose door is asked), the command
@@ -159,6 +161,74 @@ pub struct HandInArgs {
     pub repo: String,
     pub branch: String,
     pub head: String,
+    /// The route of the builder who hands in (M3 piece 7): the role in `model.roles` its model is bound to. A second
+    /// reading of this row goes to another route. None: not said (no route is then the builder's).
+    #[serde(default)]
+    pub route: Option<String>,
+}
+
+/// `program.second_reading` (M3 piece 7): a second reading of a handed-in row, asked by its work id with its branch
+/// and its piece. The route it is dispatched on: this one, else the Setting `program.reading.route`; never the route
+/// the builder handed in with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadingArgs {
+    pub work: String,
+    pub branch: String,
+    pub piece: String,
+    #[serde(default)]
+    pub route: Option<String>,
+}
+
+/// One reading that came back: who asked, what was read, the route it went on, the reader (the model that served it,
+/// and its offer), the verdict line, and how many findings it left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    /// The act it was asked under (hex): its finding rows name it.
+    pub act: String,
+    pub asked_by: Id,
+    pub branch: String,
+    pub piece: String,
+    pub head: String,
+    pub route: String,
+    pub reader: String,
+    pub offer: String,
+    pub verdict: Option<String>,
+    pub findings: u32,
+}
+
+/// The reading kept under a hand-in's work id: the builder's route (from the hand-in) and the last reading. A hand-in
+/// again puts it anew, with no reading.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadingRow {
+    pub work: String,
+    pub builder_route: Option<String>,
+    pub reading: Option<Reading>,
+}
+
+/// One finding of a reading, a row of its own on the task's row (under its work id): signed as the reader's (the model
+/// that served and its offer) and naming the route it came on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingRow {
+    pub work: String,
+    pub number: u32,
+    pub text: String,
+    pub reader: String,
+    pub offer: String,
+    pub route: String,
+    pub asked_by: Id,
+    /// The act of the reading it came back from (hex).
+    pub reading: String,
+}
+
+/// What `program.second_reading` answers and `program.reading` reads: the hand-in's work id, the builder's route, the
+/// last reading, how many findings it left, and its finding rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadingSeen {
+    pub work: String,
+    pub builder_route: Option<String>,
+    pub reading: Option<Reading>,
+    pub findings: u32,
+    pub rows: Vec<FindingRow>,
 }
 
 /// `tasks.get`'s input (`tasks`' `TaskRef`), spelled here: the hand-in reads the claim of the task its work id names.
@@ -328,4 +398,6 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<LandingSeen>(names::LANDING_SEEN);
     w.form::<Vec<RunSeen>>(names::RUNS_SEEN);
     w.form::<RestoreLandingArgs>(names::RESTORE_LANDING_ARGS);
+    w.form::<ReadingArgs>(names::READING_ARGS);
+    w.form::<ReadingSeen>(names::READING_SEEN);
 }
