@@ -179,6 +179,14 @@ elif state in ("landed", "closed"):
     how_now = "done"
 elif state in ("claimed", "handed_in"):
     how_now = "take" if seat else "held"
+# A ROW THAT ENDED OR WAS GIVEN TO ONE (TEAM2-02): a cancelled or failed row is ended by the Owner as it was, never
+# offered; an assigned row is assigned by the Owner to its assignee's seat when it is attached here, else held for it
+elif state == "cancelled":
+    how_now = "cancel"
+elif state == "failed":
+    how_now = "fail"
+elif state == "assigned":
+    how_now = "assign" if seat else "held_assign"
 else:
     how_now = "open"
 deps = [d for d in (r.get("depends_on") or "").split(",") if d]
@@ -187,6 +195,8 @@ outside = list(r.get("waits_outside") or []) + [d for d in deps if d not in ids 
 waits = [have[d] for d in inside if d in have] if how_now == "open" else []
 if how_now == "done" and kind == "build":  # a done row keeps its dependencies that are done before it (they never hold a take)
     waits = [have[d] for d in inside if d in have and moved.get(d) == "Done"]
+if how_now in ("cancel", "fail"):  # an ended row keeps its dependencies that stand (nothing waits for them to end it)
+    waits = [have[d] for d in inside if d in have]
 open_to_take = how_now in ("done", "take") or (how_now == "open" and not outside and len(waits) == len(inside))
 limits = ["waits on the row " + d + " of the lane's table, not in this import" for d in outside] if how_now == "open" else []
 if kind == "question":  # a question is marked as one whether it is open or answered: the export reads it back as a question
@@ -198,6 +208,8 @@ elif how_now == "held":
     # and an import of that copy with the claimer attached hands it in again
     if state == "handed_in" and r.get("branch") and r.get("head"):
         limits.append("handed in outside the vault on the branch %s at %s from %s: handed in again when its claimer is attached" % (r["branch"], r["head"], r.get("repo") or ""))
+elif how_now == "held_assign":
+    limits = ["assigned in the lane's table to " + claimer + ": held until it is attached"]
 # the attempts the export counted (TEAM-12): those before the restore are carried in the brief, and the export counts
 # them with the tries made here; a row done or taken here continues its last attempt with that take
 carried = max(0, (r.get("attempts") if isinstance(r.get("attempts"), int) else 0) - (1 if how_now in ("done", "take") else 0))
@@ -211,24 +223,34 @@ if how == "create":
                 "limits": limits, "read_first": [], "done_means": done_means, "ask_when": []},
       "parent": None, "waits_on": waits, "due": None, "type_ref": None, "assignee": None, "open_to_take": open_to_take,
       "watch": False, "origin": None, "written_from": [], "caller_key": list(("lane row " + rid).encode())}))
-    result = {"landed": "landed at " + (r.get("landed_commit") or "-") + (" from " + r["branch"] if r.get("branch") else ""), "closed": "closed in the lane's table", "answered": "answered: " + (r.get("answer") or "")}.get(state, "")
-    print("move %s %s %s" % (how_now if how_now in ("done", "take") else "-", claimer or "-", result), file=sys.stderr)
+    result = {"landed": "landed at " + (r.get("landed_commit") or "-") + (" from " + r["branch"] if r.get("branch") else ""), "closed": "closed in the lane's table", "answered": "answered: " + (r.get("answer") or ""),
+              "failed": " ".join((r.get("why") or "failed in the lane's table").split())}.get(state, "")
+    print("move %s %s %s" % (how_now if how_now in ("done", "take", "cancel", "fail", "assign") else "-", claimer or "-", result), file=sys.stderr)
+elif how == "block":
+    # A HELD ROW KEEPS WHY IT WAITS (TEAM2-02): a claimed row its holder reported blocked is reported blocked again by
+    # its claimer, on the tasks of the rows it named (an id that is no row of this table is named as it was), once its
+    # take stands
+    on = [have.get(x, x) for x in (r.get("blocked_on") or [])]
+    if how_now == "take" and moved.get(rid) == "Taken" and on and all(on):
+        print(json.dumps({"task": sys.argv[7], "on": on}))
+        print("block %s %s %s" % (rid, claimer, ",".join(on)), file=sys.stderr)
 elif how_now == "open":
     print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None, "limits": None, "read_first": None,
       "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
       "open_to_take": open_to_take}))
     print("set %s %s %s %s" % (rid, order, "open" if open_to_take else "held", ",".join(waits) or "-"), file=sys.stderr)
-elif how_now in ("take", "held") and kind == "build":
+elif how_now in ("take", "held", "assign", "held_assign") and kind == "build":
     # A CLAIMED ROW KEEPS ITS PREREQUISITE (TEAM-20): the tasks of the rows it depends on are wired once the claim
     # stands (a take waits for nothing: the claim was made outside, before the switch), so that a give-back leaves
     # it unready while they are open and the export names them; a take not made yet (its answer held) is wired at
     # the import that makes it. A row taken has no limit (TEAM-28: held at an import before, its claimer attached
     # since, "held" goes)
-    if how_now == "take" and moved.get(rid) != "Taken":
+    # (TEAM2-02: an assigned row as a taken one, once its assignment stands)
+    if how_now == "take" and moved.get(rid) != "Taken" or how_now == "assign" and moved.get(rid) != "Assigned":
         sys.exit(0)
     waits = [have[d] for d in inside if d in have]
     print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None,
-      "limits": limits if how_now == "take" else None, "read_first": None,
+      "limits": limits if how_now in ("take", "assign") else None, "read_first": None,
       "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
       "open_to_take": None}))
     print("set %s %s %s %s" % (rid, order, how_now, ",".join(waits) or "-"), file=sys.stderr)
@@ -276,6 +298,8 @@ PY
   }
   # claimers_hand_in <claimer> <args>: program.hand_in with the claimer's own key (TEAM-11: a handed-in head stays one)
   claimers_hand_in() { local KA=$FA/lead-$1; lead_a call program.hand_in --place "$at" "$2"; }
+  # claimers_wait <claimer> <args>: tasks.wait with the claimer's own key (TEAM2-02: a held row keeps why it waits)
+  claimers_wait() { local KA=$FA/lead-$1; lead_a call tasks.wait --place "$at" "$2"; }
   while read -r order id; do
     if grep -q "^moved $id " "$rec"; then kept=$((kept + 1)); continue; fi
     args create "$id" "$order" > "$T/args" 2> "$T/args.err" || { WHY="the row $id is not read from $rows: $(first "$T/args.err")"; return 1; }
@@ -318,6 +342,23 @@ PY
         made "the take of the claimed row $id by its claimer $claimer" "$T/take"; rc=$?
       fi
       state=Taken
+    # A ROW THAT ENDED OR WAS GIVEN TO ONE (TEAM2-02): the Owner's own act, as the table holds it, on a task that reads
+    # Open (made now, or held at an import before); one that moved since is left as it reads
+    elif [ "$move" = cancel ] && [ "$state" = Open ]; then
+      ask "tasks.cancel of the cancelled row $id on A" "$T/take" oa call tasks.cancel --place "$at" "{\"task\":\"$task\",\"text\":\"\"}" || return 1
+      made "the Owner's tasks.cancel of the cancelled row $id" "$T/take"; rc=$?
+      state=Cancelled
+    elif [ "$move" = fail ] && [ "$state" = Open ]; then
+      ask "tasks.fail of the failed row $id on A" "$T/take" oa call tasks.fail --place "$at" \
+        "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "text": sys.argv[2]}))' "$task" "$result")" || return 1
+      made "the Owner's tasks.fail of the failed row $id" "$T/take"; rc=$?
+      state=Failed
+    elif [ "$move" = assign ] && [ "$state" = Open ]; then
+      local to; to=$(sed -n 's/^person=//p' "$FA/lead-$claimer.made" | head -1)
+      [ -n "$to" ] || { WHY="the assigned row $id has nobody to be assigned to: the record lead-$claimer.made names no person"; return 1; }
+      ask "tasks.assign of the assigned row $id to its assignee $claimer on A" "$T/take" oa call tasks.assign --place "$at" "{\"task\":\"$task\",\"to\":\"$to\"}" || return 1
+      made "the Owner's tasks.assign of the assigned row $id to $claimer" "$T/take"; rc=$?
+      state=Assigned
     fi
     [ "$rc" = 0 ] || { [ "$rc" = 2 ] && continue; return 1; }
     if [ "$move" = take ]; then
@@ -340,6 +381,20 @@ PY
     printf '%s\n' "$want" >> "$rec"
     wired=$((wired + 1))
   done < "$T/ids"
+  # third pass: A HELD ROW KEEPS WHY IT WAITS (TEAM2-02): a claimed row the table names blocked is reported blocked
+  # again by its claimer (tasks.wait with its own key, once every row it names stands here), once; the record says
+  # "blocked <id> ..."
+  local blocked=0 on
+  while read -r order id; do
+    grep -q "^blocked $id " "$rec" && continue
+    task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
+    [ -n "$task" ] || continue
+    args block "$id" "$order" "$task" > "$T/args" 2> "$T/want" || { WHY="the row $id is not read from $rows: $(first "$T/want")"; return 1; }
+    read -r _ _ claimer on < "$T/want" || continue
+    ask "tasks.wait of the blocked row $id by its claimer $claimer on A" "$T/wait" claimers_wait "$claimer" "$(cat "$T/args")" || return 1
+    made "the wait of the blocked row $id by its claimer $claimer" "$T/wait" || { [ "$?" = 2 ] && continue; return 1; }
+    printf 'blocked %s %s\n' "$id" "$on" >> "$rec"; blocked=$((blocked + 1))
+  done < "$T/ids"
   # the notes: the lane's page and its direction note, each once a text
   for f in "$@"; do
     local title; title="$(basename "$f") $(sha256sum < "$f" | cut -c1-12)"
@@ -357,7 +412,7 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": open(sys.
     printf 'note %s %s\n' "$title" "$(unwrap < "$T/nc" > "$T/nc.json" && jget "$T/nc.json" note)" >> "$rec"
     notes=$((notes + 1))
   done
-  WHY="at the table's place (world $(jget <(echo "$at") world | cut -c1-12)) of the vault ${A_VAULT:0:12}: $opened row(s) opened now, $found found standing by their row id, $kept opened before, $moved done or taken now, $wired ordered or wired now; every row of the list stands inside; $notes note(s) written now ($(grep -c '^note ' "$rec" || :) recorded)"
+  WHY="at the table's place (world $(jget <(echo "$at") world | cut -c1-12)) of the vault ${A_VAULT:0:12}: $opened row(s) opened now, $found found standing by their row id, $kept opened before, $moved done or taken now, $wired ordered or wired now, $blocked reported blocked again now; every row of the list stands inside; $notes note(s) written now ($(grep -c '^note ' "$rec" || :) recorded)"
   # a move whose answer is held is not made: the import is not whole until it is (run it again once it is answered)
   [ -z "$pending" ] || { WHY="$WHY; NOT MADE YET, its answer held (pending): $pending; nothing of it is recorded as moved: run the import again once it is answered"; return 1; }
   return 0
@@ -420,6 +475,7 @@ line = {t["task"]: t["line"] for t in tasks}
 QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
 OUTSIDE = re.compile(r"^waits on the row (.*) of the lane's table, not in this import$")
 HELD = re.compile(r"^claimed outside the vault by (.*): held until it is handed back$")
+ASSIGNED_HELD = re.compile(r"^assigned in the lane's table to (.*): held until it is attached$")
 HANDIN = re.compile(r"^handed in outside the vault on the branch (\S+) at (\S+) from (.*): handed in again when its claimer is attached$")
 CARRIED = re.compile(r"^([0-9]+) attempt\(s\) of this row before the table was restored$")
 rows = []
@@ -430,6 +486,7 @@ for t in tasks:
     about = next((m.group(1) for m in map(QUESTION.match, limits) if m), None)
     outside = [m.group(1) for m in map(OUTSIDE.match, limits) if m]
     held = next((m.group(1) for m in map(HELD.match, limits) if m), None)
+    held_for = next((m.group(1) for m in map(ASSIGNED_HELD.match, limits) if m), None)
     handin = next((m.groups() for m in map(HANDIN.match, limits) if m), None)
     carried = sum(int(m.group(1)) for m in map(CARRIED.match, limits) if m)
     result = (t.get("result") or {}).get("text") or ""
@@ -454,6 +511,19 @@ for t in tasks:
         if handin:
             state, pending = "handed_in", {"branch": handin[0], "head": handin[1], "repo": handin[2]}
             branch = branch or pending["branch"]
+    # A ROW THAT ENDED OR WAS GIVEN TO ONE (TEAM2-02): cancelled, failed (with its cause) and assigned (to its assignee,
+    # or held for one not attached here) are states of their own, never open; a Blocked row names what it waits on
+    assignee = ""
+    if kind == "build" and state == "open":
+        if t["state"] in ("Cancelled", "Withdrawn"):
+            state = "cancelled"
+        elif t["state"] == "Failed":
+            state = "failed"
+        elif t["state"] == "Assigned" and t.get("assignee"):
+            state, assignee = "assigned", who.get(t["assignee"], t["assignee"])
+        elif held_for:
+            state, assignee = "assigned", held_for
+    blocked_on = [line.get(w, w) for w in t.get("blocked_on") or []] if t["state"] == "Blocked" else []
     steps = b.get("intent", "")[len("unblocks step "):] if b.get("intent", "").startswith("unblocks step ") else ""
     steps = "" if steps == "-" else steps
     deps = [line.get(w, w) for w in t.get("waits_on") or []] + outside
@@ -461,13 +531,13 @@ for t in tasks:
         "piece": b.get("objective", "") if kind == "build" else "", "steps": steps,
         "done": means[0] if kind == "build" else "", "expect": means[1] if kind == "build" else "",
         "depends_on": ",".join(deps), "attempts": carried + len(tries.get("tries") or []),
-        "claimed_by": who.get(holder, holder) if taken else (held or "") if state in ("claimed", "handed_in") else "", "branch": branch,
+        "claimed_by": who.get(holder, holder) if taken else (held or "") if state in ("claimed", "handed_in") else assignee, "branch": branch,
         "repo": landing.get("repo") or pending.get("repo") or "" if state == "handed_in" else "",
         "head": landing.get("head") or pending.get("head") or "" if state == "handed_in" else "",
         "landed_commit": commit if kind == "build" else "",
         "question": b.get("objective", "") if kind == "question" else "", "about": about or "",
         "default": means[0] if kind == "question" else "", "answer": means[1] if kind == "question" else "",
-        "waits_outside": outside})
+        "waits_outside": outside, "blocked_on": blocked_on, "why": result if state == "failed" else ""})
 rows.sort(key=lambda r: (r["order"] is None, r["order"] or 0, r["id"]))
 json.dump(rows, open(out, "w"), indent=1, sort_keys=True)
 open(out, "a").write("\n")
