@@ -339,7 +339,7 @@ PY
   }
   # first pass: each row not opened yet is opened, in the order of the list; a row to be done or taken is moved
   # once (the record says "moved <id>"), a create made again answering the task as it stands
-  local move claimer result state stood
+  local move claimer result state stood BY="" OWNER_TO=""
   # claimers_move <take|accept> <claimer> <task>: tasks.take or tasks.accept with the claimer's own key at the seats'
   # side of A's door
   claimers_move() { local KA=$FA/lead-$2; lead_a call "tasks.$1" --place "$at" "{\"task\":\"$3\"}"; }
@@ -372,6 +372,26 @@ PY
   }
   # claimers_hand_in <claimer> <args>: program.hand_in with the claimer's own key (TEAM-11: a handed-in head stays one)
   claimers_hand_in() { local KA=$FA/lead-$1; lead_a call program.hand_in --place "$at" "$2"; }
+  # claimers_finish <seat> <args>: tasks.finish with the holder seat's own key (row landed-row-done-in-vault)
+  claimers_finish() { local KA=$FA/lead-$1; lead_a call tasks.finish --place "$at" "$2"; }
+  # holder_of <id> <task>: A LANDED ROW A SEAT HOLDS (row landed-row-done-in-vault): the task of a row landed or closed
+  # in the table reads Taken or Blocked here (taken by its claimer's seat at an import, or by the seat inside: a stage-1
+  # claim), and only its holder finishes it (tasks.not_holder: the Owner's finish is refused). BY is set to the seat of
+  # this vault whose person holds it (lead-<seat>.made), to "owner" when the task's owner holds it (a take of an import
+  # before, its finish not made), else to "-" with OWNER_TO the task's owner, who takes it over as the done verb of the
+  # lane's seats does (assigned over the take, accepted). Status 1 with WHY when the task is not read.
+  holder_of() {
+    BY=-; OWNER_TO=""
+    ask "tasks.get of the landed row $1 at the table's place on A" "$T/held" oa call tasks.get --place "$at" "{\"task\":\"$2\"}" || return 1
+    unwrap < "$T/held" > "$T/held.json" || { WHY="tasks.get of the landed row $1 answered no task: $(first "$T/held")"; return 1; }
+    local who f; who=$(jget "$T/held.json" holder 2> /dev/null || :); OWNER_TO=$(jget "$T/held.json" owner 2> /dev/null || :)
+    [ -n "$who" ] && [ "$who" != null ] || return 0
+    [ "$who" != "$OWNER_TO" ] || { BY=owner; return 0; }
+    for f in "$FA"/lead-*.made; do
+      [ -f "$f" ] && grep -qxF -- "person=$who" "$f" && { BY=$(basename "$f" .made); BY=${BY#lead-}; return 0; }
+    done
+    return 0
+  }
   # claimers_wait <claimer> <args>: tasks.wait with the claimer's own key (TEAM2-02: a held row keeps why it waits)
   claimers_wait() { local KA=$FA/lead-$1; lead_a call tasks.wait --place "$at" "$2"; }
   # A ROW ALREADY MOVED IS REPAIRED BY A LATER IMPORT (row t3-04-import-repairs-moved-row; TEAM3-04): a row moved here
@@ -427,14 +447,33 @@ PY
     if [ "$move" = done ] && [ "$state" != Done ]; then
       held_to "$id" "$task" -; rc=$?
       [ "$rc" != 1 ] || return 1
-      if [ "$rc" = 0 ] && [ "$state" = Assigned ]; then
+      # A LANDED ROW A SEAT HOLDS (row landed-row-done-in-vault): finished by its holder seat, with the landing's commit
+      # as its result: its claimer's try ends Done. One held by no seat here is taken over by the Owner first
+      BY=owner
+      if [ "$rc" = 0 ] && { [ "$state" = Taken ] || [ "$state" = Blocked ]; }; then
+        holder_of "$id" "$task" || return 1
+        if [ "$BY" = - ]; then
+          [ -n "$OWNER_TO" ] || { WHY="the landed row $id reads $state, held by no seat here, and its task names no owner to take it over"; return 1; }
+          ask "tasks.assign of the landed row $id to its owner over the take on A" "$T/assign" oa call tasks.assign --place "$at" "{\"task\":\"$task\",\"to\":\"$OWNER_TO\"}" || return 1
+          made "the Owner's tasks.assign of the landed row $id over the take" "$T/assign"; rc=$?
+          state=Assigned; BY=owner
+        fi
+      fi
+      if [ "$rc" = 0 ] && [ "$BY" != owner ]; then
+        ask "tasks.finish of the landed row $id by its holder $BY on A" "$T/finish" claimers_finish "$BY" \
+          "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$task" "$result")" || return 1
+        made "the finish of the landed row $id by its holder $BY" "$T/finish"; rc=$?
+        [ "$rc" = 0 ] && state=Done
+      fi
+      if [ "$state" = Done ]; then :
+      elif [ "$rc" = 0 ] && [ "$state" = Assigned ]; then
         ask "tasks.accept of the landed row $id on A" "$T/take" oa call tasks.accept --place "$at" "{\"task\":\"$task\"}" || return 1
         made "the Owner's tasks.accept of the landed row $id" "$T/take"; rc=$?
       elif [ "$rc" = 0 ] && [ "$state" != Taken ]; then
         ask "tasks.take of the landed row $id on A" "$T/take" oa call tasks.take --place "$at" "{\"task\":\"$task\"}" || return 1
         made "the Owner's tasks.take of the landed row $id" "$T/take"; rc=$?
       fi
-      if [ "$rc" = 0 ]; then
+      if [ "$rc" = 0 ] && [ "$BY" = owner ]; then
         ask "tasks.finish of the landed row $id on A" "$T/finish" oa call tasks.finish --place "$at" \
           "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$task" "$result")" || return 1
         made "the Owner's tasks.finish of the landed row $id" "$T/finish"; rc=$?
