@@ -260,8 +260,12 @@ runs_new() {
 
 # ---- what a machine holds
 call_on() { local side=$1; shift; if [ "$side" = a ]; then oa call "$@"; else ob --as "$DB/ann" call "$@"; fi; }
-# holds <a|b> <out>: the id of every note of the places and of every turn of the rooms listed beside the vault, as that
-# machine's door gives them to the Owner now: one "note <id>" or "turn <id>" a line, sorted
+# holds <a|b> <out>: every note of the places and every turn of the rooms listed beside the vault, as that machine's door
+# gives them to the Owner now, WITH WHAT THEY SAY (row upgrade-readback-text, M2-33 of the batch read of M2): "note <id>"
+# and, for each field of it the list gives, "note <id> <field> <digest>" (its kind, title, tags, about, and its text as
+# its version and pin: the plan as a document with pins), and "note <id> edited <moment>"; "turn <id>" and, for each of
+# its messages, "turn <id> message <message> <digest of its text>". Sorted. A digest is the first 16 hex of the sha256 of
+# the value's JSON: a text never goes into the file, nor into a line that names a loss.
 # holds_soon <side> <out>: holds, asked again for up to a minute (an act of the Owner on A reaches B by its copy)
 holds_soon() {
   local i; for i in $(seq 1 30); do holds "$1" "$2" && return 0; sleep 2; done; return 1
@@ -272,7 +276,18 @@ holds() {
   while IFS= read -r place; do
     [ -n "$place" ] || continue
     call_on "$side" notes.list --place "$place" "$M2_LIST" < /dev/null > "$T/h" 2> "$T/h.err" \
-      && unwrap < "$T/h" | python3 -I -c 'import json, sys; [print("note", n["note"]) for n in json.load(sys.stdin)]' >> "$out.all" 2>> "$T/h.err" \
+      && unwrap < "$T/h" | python3 -I -c '
+import hashlib, json, sys
+def digest(value): return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+for n in json.load(sys.stdin):
+    print("note", n["note"])
+    for field in ("kind", "title", "tags", "about", "version", "pin"):
+        if field in n:
+            value = n[field]
+            if field == "version" and isinstance(value, dict) and isinstance(value.get("heads"), list):
+                value = dict(value, heads=sorted(value["heads"], key=json.dumps))
+            print("note", n["note"], field, digest(value))
+    if "edited" in n: print("note", n["note"], "edited", json.dumps(n["edited"]))' >> "$out.all" 2>> "$T/h.err" \
       || { WHY="notes.list on ${side^^} does not give the notes of the place $place: $(first "$T/h.err" "$T/h")"; return 1; }
   done < <(cat "$DA/places" 2>/dev/null)
   while read -r room place; do
@@ -281,16 +296,41 @@ holds() {
     while [ -n "$after" ]; do
       call_on "$side" talk.read.room --place "$place" "{\"room\":\"$room\",\"after\":$after,\"rows\":null}" < /dev/null > "$T/h" 2> "$T/h.err" \
         && after=$(unwrap < "$T/h" | python3 -I -c '
-import json, sys
+import hashlib, json, sys
+def digest(value): return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 page = json.load(sys.stdin)
-for t in page["turns"]: print("turn", t["turn"], file=sys.stderr)
+for t in page["turns"]:
+    print("turn", t["turn"], file=sys.stderr)
+    for i, m in enumerate(t.get("messages") or []):
+        print("turn", t["turn"], "message", m.get("message", i), digest(m.get("text")), file=sys.stderr)
 print(json.dumps(page["next_after"]) if page["next_after"] else "")' 2>> "$out.all") \
         || { WHY="talk.read.room on ${side^^} does not give the turns of the room ${room:0:12}: $(first "$T/h.err" "$T/h")"; return 1; }
     done
   done < <(cat "$DA/rooms" 2>/dev/null)
   sort -u "$out.all" > "$out"
 }
-count() { echo "$(grep -c '^note ' "$1") notes and $(grep -c '^turn ' "$1") turns"; }
+count() { echo "$(grep -c '^note [^ ]*$' "$1") notes and $(grep -c '^turn [^ ]*$' "$1") turns, their texts read: $(grep -cE '^note [^ ]+ (title|version) ' "$1") titles and versions, $(grep -c '^turn [^ ]* message ' "$1") messages"; }
+# lost_in <before> <after>: what <before> holds that <after> does not, a line each: a note or a turn gone, or a title, a
+# version or a message's text that differs under the same id. A note whose text was edited since (its `edited` moment
+# in <after> is later than in <before>) holds its new version: that is no loss.
+lost_in() {
+  comm -23 "$1" "$2" | python3 -I -c '
+import json, sys
+def edited(path):
+    found = {}
+    for line in open(path):
+        w = line.split(" ")
+        if len(w) == 4 and w[0] == "note" and w[2] == "edited":
+            try: found[w[1]] = json.loads(w[3])
+            except ValueError: pass
+    return found
+was, now = edited(sys.argv[1]), edited(sys.argv[2])
+later = lambda n: isinstance(was.get(n), (int, float)) and isinstance(now.get(n), (int, float)) and now[n] > was[n]
+for line in sys.stdin:
+    w = line.split(" ")
+    if len(w) > 2 and w[0] == "note" and later(w[1]): continue
+    sys.stdout.write(line)' "$1" "$2"
+}
 
 # ---- start
 make_vault() {
@@ -464,8 +504,8 @@ upgrade() {
   # GREEN ONLY WHEN BOTH answer at their doors on the new program with the changed declarations in force (B first)
   on_new b && on_new a || return 1
   for side in a b; do
-    lost=$(comm -23 "$T/$side.before" "$T/$side.after")
-    [ -z "$lost" ] || { WHY="after the upgrade ${side^^} no longer holds $(wc -l <<< "$lost") of what it held before; the first: $(head -1 <<< "$lost")"; return 1; }
+    lost=$(lost_in "$T/$side.before" "$T/$side.after") || { WHY="what ${side^^} holds before and after the upgrade was not compared"; return 1; }
+    [ -z "$lost" ] || { WHY="after the upgrade ${side^^} no longer holds $(wc -l <<< "$lost") of what it held before (a note or a turn, or a title, a version or a message's text under the same id); the first: $(head -1 <<< "$lost")"; return 1; }
     n=$(jget "$T/$side.status" commit); [ "$side" = a ] && was=$ca || was=$cb
     [ "$n" -ge "$was" ] 2>/dev/null || { WHY="after the upgrade ${side^^} is at commit $n, behind the commit $was it was at before"; return 1; }
   done
