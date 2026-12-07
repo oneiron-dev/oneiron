@@ -10,7 +10,7 @@
 //! [`crate::child::FENCE_NOT_PROVED`], never run bare, and so is a run asked behind the process fence, which confines nothing.
 //!
 //!   host-node sandbox-run [--fence process] <run folder> <program in it> [<args>...]
-//!   host-node sandbox-run --sh [--plain] [--keep <n>] [--admit <set>] <run folder> <command line> [<NAME=value>...]
+//!   host-node sandbox-run --sh [--plain] [--keep <n>] [--admit <set>] [--carry <words>] <run folder> <command line> [<NAME=value>...]
 //!
 //! One line of JSON: `{"fence", "command", "exit", "last"}`; exit 0 when the command ran (whatever its own exit),
 //! 3 with the refusal's word when nothing ran, 2 for a usage.
@@ -30,6 +30,14 @@
 //! files and folders (Landlock holds every write beneath the run's folder and the written ones alone) and read and
 //! write the null, zero and random devices; its budget is a build's (1024 processes, 64 GiB of address space each,
 //! 4096 descriptors). The JSON names the set as `"admitted"` (empty: none). A word of another form is a usage.
+//!
+//! THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): `--carry <words>` is what the host's
+//! process port gives every seat's `program.run`, a fixed set the program makes and never the seat's request: `git`
+//! (the git folder its worktree commits into: read, and written in the worktree's own entry there, its objects, refs
+//! and logs, so a commit from the run works; hooks and config stay read-only), `door:<socket>` (the seats' side of the
+//! door, that one socket alone, and this program to speak through it) and `key:<folder>` (the seat's own key folder,
+//! read). The fence is the wide one with sockets of the local family alone (the run's network namespace stays its own,
+//! with a loopback that is down), beside any admitted set; its budget a build's. The JSON names it as `"carried"`.
 
 use crate::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_RUN_FENCE, PROCESS_FENCE, PinnedBuild, Supervisor};
 use core_base::fingerprint::{Id, Purpose};
@@ -92,6 +100,65 @@ struct Shell<'a> {
     line: &'a str,
     pairs: &'a [&'a str],
     admit: Admitted,
+    carry: Carriage,
+}
+
+/// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): what the fence of a seat's run carries
+/// for every seat, given by the host's process port: the git folder its worktree commits into, the seats' side of the
+/// door with this program to speak through it, and the seat's own key folder to read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carriage {
+    pub git: bool,
+    pub doors: Vec<PathBuf>,
+    pub keys: Vec<PathBuf>,
+}
+
+impl Carriage {
+    /// The carriage from its words: `git`, `door:<socket>`, `key:<folder>` (absolute), apart by blanks; none for any
+    /// other word.
+    pub fn parse(text: &str) -> Option<Carriage> {
+        let mut carry = Carriage::default();
+        for word in text.split_whitespace() {
+            match word.split_once(':') {
+                None if word == "git" => carry.git = true,
+                Some(("door", at)) if at.starts_with('/') => carry.doors.push(PathBuf::from(at)),
+                Some(("key", at)) if at.starts_with('/') => carry.keys.push(PathBuf::from(at)),
+                _ => return None,
+            }
+        }
+        Some(carry)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.git && self.doors.is_empty() && self.keys.is_empty()
+    }
+}
+
+/// The git folder the worktree `run` commits into, read by the host before the fence: (what is read, what is
+/// written, its name for the receipt); none when the run's folder is no git tree or its git folder lies inside it.
+fn git_folder(run: &Path) -> Option<(PathBuf, Vec<PathBuf>, String)> {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+        .current_dir(run)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let mut lines = text.lines().map(|l| std::fs::canonicalize(l.trim()));
+    let (own, common) = (lines.next()?.ok()?, lines.next()?.ok()?);
+    if own.starts_with(run) && common.starts_with(run) {
+        return None;
+    }
+    // the worktree's own entry, the objects, refs and logs are written; the rest of the git folder (its config,
+    // its hooks) is read alone. A tree whose own entry is the git folder itself (a repository's own tree) writes it.
+    let mut writes = vec![own.clone()];
+    if own != common {
+        writes.extend(["objects", "refs", "logs"].iter().map(|part| common.join(part)).filter(|p| p.is_dir()));
+    }
+    let name = format!("git:{}", common.display());
+    Some((common, writes, name))
 }
 
 /// What the Owner admitted beyond the fence of a run (row fence-carries-real-done-command): folders to read, folders to
@@ -141,7 +208,7 @@ fn admitted_budget() -> ChildBudget {
 }
 
 fn shell_args<'a>(rest: &'a [&'a str]) -> Option<Shell<'a>> {
-    let mut shell = Shell { plain: false, keep: 20, run: "", line: "", pairs: &[], admit: Admitted::default() };
+    let mut shell = Shell { plain: false, keep: 20, run: "", line: "", pairs: &[], admit: Admitted::default(), carry: Carriage::default() };
     let mut rest = rest;
     loop {
         match rest {
@@ -151,6 +218,10 @@ fn shell_args<'a>(rest: &'a [&'a str]) -> Option<Shell<'a>> {
             }
             ["--admit", set, more @ ..] => {
                 shell.admit = Admitted::parse(set)?;
+                rest = more;
+            }
+            ["--carry", words, more @ ..] => {
+                shell.carry = Carriage::parse(words)?;
                 rest = more;
             }
             ["--keep", n, more @ ..] => {
@@ -180,29 +251,58 @@ pub struct ShellReceipt {
     pub err: Vec<String>,
     /// The admitted set it ran with, as its words (empty: none).
     pub admitted: String,
+    /// What the fence carried for a seat (row seat-sandbox-green-behind-fence), as its words; empty: nothing.
+    pub carried: String,
 }
 
 /// Runs one command line with `sh -c` behind the Landlock fence with `run` as the run's folder, in the pairs given;
 /// refused [`crate::child::FENCE_NOT_PROVED`] where the fence is not proved here: never run bare.
 /// With an admitted set ([`Admitted`]), the fence is widened by it, as the Owner set it.
 pub fn fenced_shell(run: &Path, line: &str, pairs: &[&str], keep: usize, admit: &Admitted) -> Result<ShellReceipt, Refusal> {
+    fenced_shell_carrying(run, line, pairs, keep, admit, &Carriage::default())
+}
+
+/// [`fenced_shell`] for a seat's run with its carriage (row seat-sandbox-green-behind-fence): the fence also carries
+/// the git folder its worktree commits into, the seats' side of the door with this program, and the seat's key folder.
+pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize, admit: &Admitted, carry: &Carriage) -> Result<ShellReceipt, Refusal> {
     let runner = match std::env::current_exe().and_then(|exe| Ok((std::fs::read(&exe)?, exe))) {
         Ok((bytes, program)) => PinnedBuild { hash: ContentHash::of(&bytes), program, args: vec!["sandbox-guest".into(), run.display().to_string(), "--sh".into()] },
         Err(e) => return Err(Refusal::new(crate::child::FENCE_NOT_PROVED, format!("this program's own build was not read: {e}"))),
     };
-    let (fence, budget) = if admit.is_empty() {
+    let mut folders = Vec::new();
+    for folder in admit.reads.iter().chain(&admit.writes).chain(&admit.tmp) {
+        match std::fs::canonicalize(folder) {
+            Ok(real) => folders.push(real),
+            Err(e) => return Err(Refusal::new(crate::child::FENCE_NOT_PROVED, format!("the admitted folder {} is no folder of this machine: {e}", folder.display()))),
+        }
+    }
+    let mut writes = folders.split_off(admit.reads.len());
+    let tmp = admit.tmp.as_ref().and_then(|_| writes.pop());
+    let mut reads: Vec<PathBuf> = readable().into_iter().chain(folders).collect();
+    // a seat's carriage (row seat-sandbox-green-behind-fence), beside what the Owner admitted
+    let (mut files, mut named) = (Vec::new(), Vec::new());
+    if let Some((common, written, name)) = carry.git.then(|| git_folder(run)).flatten() {
+        reads.push(common);
+        writes.extend(written);
+        named.push(name);
+    }
+    let doors: Vec<&PathBuf> = carry.doors.iter().filter(|d| d.exists()).collect();
+    if !doors.is_empty() {
+        files.push(runner.program.clone());
+    }
+    for door in doors {
+        files.push(door.clone());
+        named.push(format!("door:{}", door.display()));
+    }
+    for key in carry.keys.iter().filter(|k| k.is_dir()) {
+        reads.push(key.clone());
+        named.push(format!("key:{}", key.display()));
+    }
+    let (fence, budget) = if !carry.is_empty() {
+        (Fence::landlock_run_carrying(&runner, reads, run.to_path_buf(), writes, files, tmp), admitted_budget())
+    } else if admit.is_empty() {
         (Fence::landlock_run(&runner, readable(), run.to_path_buf()), shell_budget())
     } else {
-        let mut folders = Vec::new();
-        for folder in admit.reads.iter().chain(&admit.writes).chain(&admit.tmp) {
-            match std::fs::canonicalize(folder) {
-                Ok(real) => folders.push(real),
-                Err(e) => return Err(Refusal::new(crate::child::FENCE_NOT_PROVED, format!("the admitted folder {} is no folder of this machine: {e}", folder.display()))),
-            }
-        }
-        let mut writes = folders.split_off(admit.reads.len());
-        let tmp = admit.tmp.as_ref().and_then(|_| writes.pop());
-        let reads = readable().into_iter().chain(folders).collect();
         (Fence::landlock_run_admitting(&runner, reads, run.to_path_buf(), writes, admit.sockets, tmp), admitted_budget())
     };
     let supervisor = Supervisor::new(vec![runner.clone()], fence.into_iter().collect());
@@ -223,6 +323,7 @@ pub fn fenced_shell(run: &Path, line: &str, pairs: &[&str], keep: usize, admit: 
         out: lines("out"),
         err: lines("err"),
         admitted: admit.text(),
+        carried: named.join(" "),
     })
 }
 
@@ -231,7 +332,7 @@ fn shell_main(shell: &Shell) -> ExitCode {
         eprintln!("the run's folder {} is no folder of this machine", shell.run);
         return ExitCode::from(2);
     };
-    match fenced_shell(&run, shell.line, shell.pairs, shell.keep, &shell.admit) {
+    match fenced_shell_carrying(&run, shell.line, shell.pairs, shell.keep, &shell.admit, &shell.carry) {
         Err(refusal) if shell.plain => {
             println!("{}: {}", refusal.word, refusal.why);
             ExitCode::from(3)
@@ -254,7 +355,7 @@ fn shell_main(shell: &Shell) -> ExitCode {
         }
         Ok(receipt) => {
             let exit = receipt.exit.map_or_else(|| receipt.signal.clone().map_or(serde_json::Value::Null, serde_json::Value::from), serde_json::Value::from);
-            println!("{}", json!({"fence": receipt.fence.as_str(), "admitted": receipt.admitted, "command": shell.line, "exit": exit, "last": receipt.last, "out": receipt.out, "err": receipt.err}));
+            println!("{}", json!({"fence": receipt.fence.as_str(), "admitted": receipt.admitted, "carried": receipt.carried, "command": shell.line, "exit": exit, "last": receipt.last, "out": receipt.out, "err": receipt.err}));
             ExitCode::SUCCESS
         }
     }
@@ -264,7 +365,7 @@ fn shell_main(shell: &Shell) -> ExitCode {
 pub fn main(rest: &[&str]) -> ExitCode {
     if let ["--sh", rest @ ..] = rest {
         let Some(shell) = shell_args(rest) else {
-            eprintln!("usage: sandbox-run --sh [--plain] [--keep <n>] [--admit <set>] <run folder> <command line> [<NAME=value>...]");
+            eprintln!("usage: sandbox-run --sh [--plain] [--keep <n>] [--admit <set>] [--carry <words>] <run folder> <command line> [<NAME=value>...]");
             return ExitCode::from(2);
         };
         return shell_main(&shell);

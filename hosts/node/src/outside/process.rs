@@ -37,6 +37,9 @@ use std::time::Instant;
 #[derive(Clone, Debug, Default)]
 pub struct ProcessPort {
     pub confine: Confine,
+    /// The seats' side of the door (the socket the host serves seats at): the fence of a seat's run carries it (row
+    /// seat-sandbox-green-behind-fence).
+    pub doors: Vec<std::path::PathBuf>,
 }
 
 impl ProcessPort {
@@ -45,7 +48,29 @@ impl ProcessPort {
     pub fn of_vault(data: &str, keys: &str, hidden: &[String], kept: &[&str]) -> ProcessPort {
         let mut folders = vec![data.to_string(), keys.to_string()];
         folders.extend(hidden.iter().cloned());
-        ProcessPort { confine: Confine::new(&folders, kept) }
+        ProcessPort { confine: Confine::new(&folders, kept), doors: kept.iter().map(std::path::PathBuf::from).collect() }
+    }
+
+    /// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): the words the sandbox runner's
+    /// `--carry` takes for every seat's run, a fixed set this program gives and never the seat's request: the git folder
+    /// its worktree commits into (`git`), the seats' side of the door (`door:`), and the seat's own key folder
+    /// (`key:`): a folder the run's environment names that opens as a key of its own (`key new` made it) and is no
+    /// folder of the vault's nor holds one (the data, the keys and each folder hidden from a seat).
+    fn carriage(&self, env: &[(String, String)]) -> String {
+        let hidden = self.confine.hidden_now();
+        let doors = self.doors.iter().filter_map(|d| std::fs::canonicalize(d).ok()).map(|d| format!("door:{}", d.display()));
+        let mut keys: Vec<String> = Vec::new();
+        for (_, value) in env {
+            let Ok(folder) = std::fs::canonicalize(value) else { continue };
+            let theirs = hidden.iter().any(|h| folder.starts_with(h) || h.starts_with(&folder));
+            if folder.is_dir() && !theirs && crate::door::OwnKey::open(&folder).is_ok() {
+                let word = format!("key:{}", folder.display());
+                if !keys.contains(&word) && !word.contains(char::is_whitespace) {
+                    keys.push(word);
+                }
+            }
+        }
+        std::iter::once("git".to_string()).chain(doors.filter(|d| !d.contains(char::is_whitespace))).chain(keys).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -101,7 +126,7 @@ fn fenced_answer(out_path: &Path, err_path: &Path, runner_exit: Option<i32>, mil
             "tree": tree, "refused": format!("{}: {}", r["refused"].as_str().unwrap_or_default(), r["why"].as_str().unwrap_or_default()),
         }),
         Some(r) => serde_json::json!({
-            "exit": r["exit"].as_i64(), "millis": millis, "out": r["out"], "err": r["err"], "tree": tree, "fence": r["fence"], "admitted": r["admitted"],
+            "exit": r["exit"].as_i64(), "millis": millis, "out": r["out"], "err": r["err"], "tree": tree, "fence": r["fence"], "admitted": r["admitted"], "carried": r["carried"],
         }),
         None => {
             let why = last_lines(err_path, 1).pop().unwrap_or_else(|| format!("the sandbox runner exited {runner_exit:?} with no receipt"));
@@ -152,7 +177,7 @@ impl OutsidePort for ProcessPort {
             (Some(this), false, true) => {
                 let mut command = Command::new(this);
                 let pairs: Vec<String> = asked.env.iter().map(|(name, value)| format!("{name}={value}")).collect();
-                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string()]);
+                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), "--carry", &self.carriage(&asked.env)]);
                 if !asked.admit.trim().is_empty() {
                     command.args(["--admit", asked.admit.trim()]);
                 }

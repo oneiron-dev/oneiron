@@ -365,7 +365,7 @@ pub(super) fn landlock_version() -> Option<u32> {
 /// The ruleset of one start: read and run beneath each of `readable`, nothing else of the file system (the program is
 /// a sealed copy in memory, which Landlock does not hold back), signals and abstract sockets scoped. Refused where
 /// Landlock is older than version 6 or absent.
-fn ruleset(readable: &[PathBuf], writable: &[PathBuf], devices: &[&Path]) -> io::Result<OwnedFd> {
+fn ruleset(readable: &[PathBuf], writable: &[PathBuf], devices: &[&Path], files: &[PathBuf]) -> io::Result<OwnedFd> {
     let version = landlock_version().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no Landlock"))?;
     if version < SCOPED_VERSION {
         return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Landlock {version} scopes no signal")));
@@ -386,6 +386,11 @@ fn ruleset(readable: &[PathBuf], writable: &[PathBuf], devices: &[&Path]) -> io:
     // A widened run's devices (row fence-carries-real-done-command): read and written, each the one file.
     for device in devices {
         add(&ruleset, &File::options().read(true).custom_flags(O_PATH).open(device)?, READ_FILE | WRITE_FILE)?;
+    }
+    // A seat's carried files (row seat-sandbox-green-behind-fence): a regular one read and run, each the one file; a
+    // socket needs no right of the file system to be connected to.
+    for file in files.iter().filter(|f| f.is_file()) {
+        add(&ruleset, &File::options().read(true).custom_flags(O_PATH).open(file)?, EXECUTE | READ_FILE)?;
     }
     Ok(ruleset)
 }
@@ -442,7 +447,7 @@ impl Confinement {
     /// Widened (`wide`, row fence-carries-real-done-command): the filter is [`WIDE_FILTER`] ([`SOCKETS_FILTER`] with
     /// `sockets`) and the null, zero and random devices are bound into its root, read and written.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(readable: &[PathBuf], writable: &[PathBuf], wide: bool, sockets: bool, tmp: Option<&Path>, program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32, descriptors: u32) -> io::Result<(Confinement, File)> {
+    pub(super) fn new(readable: &[PathBuf], writable: &[PathBuf], wide: bool, sockets: bool, tmp: Option<&Path>, files: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32, descriptors: u32) -> io::Result<(Confinement, File)> {
         let mut roots: Vec<PathBuf> = readable.iter().chain(writable).map(std::fs::canonicalize).collect::<io::Result<_>>()?;
         roots.sort();
         let mut folders = Vec::new();
@@ -467,7 +472,18 @@ impl Confinement {
             Some(tmp) => Some((under("/old", &std::fs::canonicalize(tmp)?)?, c_text(b"/new/tmp")?)),
             None => None,
         };
-        let device_binds = devices.iter().map(|d| Ok((under("/old", d)?, under("/new", d)?))).collect::<io::Result<_>>()?;
+        let mut device_binds: Vec<(CString, CString)> = devices.iter().map(|d| Ok((under("/old", d)?, under("/new", d)?))).collect::<io::Result<_>>()?;
+        // A seat's carriage (row seat-sandbox-green-behind-fence): each file alone, made empty in its folders of the
+        // private root and bound there as the devices are.
+        let files: Vec<PathBuf> = files.iter().map(std::fs::canonicalize).collect::<io::Result<_>>()?;
+        for file in &files {
+            for ancestor in file.ancestors().collect::<Vec<_>>().into_iter().rev().skip(1) {
+                if ancestor != file.as_path() {
+                    folders.push(under("/new", ancestor)?);
+                }
+            }
+            device_binds.push((under("/old", file)?, under("/new", file)?));
+        }
         let mut links = Vec::new();
         for entry in std::fs::read_dir("/")? {
             let path = entry?.path();
@@ -495,7 +511,7 @@ impl Confinement {
             (true, false) => &WIDE_FILTER,
             (false, _) => &FILTER,
         };
-        let confinement = Confinement { ruleset: ruleset(readable, writable, &devices)?, gate, maps, folders, binds, links, limits, devices: device_binds, filter, proc: wide, tmp, program, _args: args, argv };
+        let confinement = Confinement { ruleset: ruleset(readable, writable, &devices, &files)?, gate, maps, folders, binds, links, limits, devices: device_binds, filter, proc: wide, tmp, program, _args: args, argv };
         Ok((confinement, opener))
     }
 

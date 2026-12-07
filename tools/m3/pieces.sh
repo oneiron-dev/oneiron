@@ -13,6 +13,9 @@
 # the seven, one line "whole (<name>): green (<script>)" or "red (<script> exit <rc>: <its last line>)", and the last line
 # says it: "M3: <g> of 7 pieces green, the whole green|red at <short sha>". --only whole runs it alone ("M3: the whole
 # green|red|absent at <short sha>"). With no such script the lines are as above.
+# ONE CHECK FROM OUTSIDE THIS FOLDER (row seat-sandbox-green-behind-fence): tools/m2/seat_sandbox.sh (a seat's program.run
+# behind the fence reaches no key, data, host or unit, and commits in its worktree and speaks at the seats' side of the
+# door) is one more check of piece 4, run as it stands; a folder named by M3_DIR has none.
 # --only <n> runs one piece; --list runs nothing and prints the placing; --self-test runs this script on a throwaway folder
 # with a green, a red and an unplaced stand-in script and checks its lines and its exit: "pieces self-test green" or
 # "pieces self-test red: <what>". M3_DIR=<folder> reads the scripts of another folder (the self-test's). Starts no vault.
@@ -91,6 +94,7 @@ for f in "$DIR"/*.sh; do
   n=$(piece_of "$f")
   if [ -n "$n" ]; then AT[$n]="${AT[$n]:+${AT[$n]} }$(basename "$f")"; else UNPLACED+=("$(basename "$f")"); fi
 done
+[ -n "${M3_DIR:-}" ] || AT[4]="${AT[4]:+${AT[4]} }../m2/seat_sandbox.sh"
 
 if [ -n "$LIST" ]; then
   for n in 1 2 3 4 5 6 7; do echo "piece $n (${NAMES[$n]}): ${AT[$n]:-absent}"; done
@@ -118,8 +122,9 @@ for n in 1 2 3 4 5 6 7; do
   if [ -z "${AT[$n]}" ]; then echo "piece $n (${NAMES[$n]}): absent"; said=absent; continue; fi
   red=""
   for s in ${AT[$n]}; do
-    ( cd "$ROOT" && bash "$DIR/$s" ) > "$OUT/$s.out" 2>&1; rc=$?
-    if [ "$rc" != 0 ] && [ -z "$red" ]; then red="$s exit $rc: $(grep -v '^[[:space:]]*$' "$OUT/$s.out" | tail -n 1)"; fi
+    o="$OUT/$(basename "$s").out"
+    ( cd "$ROOT" && bash "$DIR/$s" ) > "$o" 2>&1; rc=$?
+    if [ "$rc" != 0 ] && [ -z "$red" ]; then red="$s exit $rc: $(grep -v '^[[:space:]]*$' "$o" | tail -n 1)"; fi
   done
   if [ -z "$red" ]; then echo "piece $n (${NAMES[$n]}): green (${AT[$n]})"; green=$((green + 1)); said=green
   else echo "piece $n (${NAMES[$n]}): red ($red)"; said=red; fi
