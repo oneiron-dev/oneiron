@@ -14,7 +14,9 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Sh
 // 0.2.0 (the keeper's run): the core's four kinds gain this pack as their writer; talk.head, talk.line,
 // talk.turn.tail and talk.turn.once are declared; talk.turn.post's input gains `level`.
 // 0.3.0: the read talk.read.asks, a person's open asks.
-pub const VERSION: Version = Version::new(0, 3, 0);
+// 0.4.0: the kinds talk.room.index and talk.room.by_place (a room's and a thread's read cost what they return), so that a
+// standing vault takes them by the Owner's accept of the changed declaration.
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
