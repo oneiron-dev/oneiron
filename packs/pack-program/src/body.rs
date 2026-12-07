@@ -237,6 +237,14 @@ impl ProgramBody {
         let not_in = || Refusal::new(words::NOT_HANDED_IN, format!("nothing is handed in under the work id {}", asked.work));
         let kept = view.get(&landing_key(&asked.work)).ok_or_else(not_in)?;
         let mut landing = landing_of_row(&kept).ok_or_else(not_in)?;
+        // The same landing asked again (as after a lost reply): the hand-in stands landed onto that target and remote,
+        // so the landed commit stands and is answered again; nothing is merged or pushed a second time. A new hand-in
+        // reads handed-in again and lands anew.
+        if Self::landed_already(&landing, &asked) {
+            landing.machine = landing.machine.or(Some(kept.stamp.machine));
+            landing.reads = reads_of(landing.state).to_string();
+            return Ok(Answer { output: out(&landing), ..Answer::default() });
+        }
         let receipt = Self::passed_receipt(view, &landing)?;
         let env = vec![
             ("LAND_WORK".to_string(), landing.work.clone()),
@@ -265,6 +273,14 @@ impl ProgramBody {
             .put(Draft::of(landing_key(&landing.work), LANDING_ROW, cx.place, &landing))
             .put(Draft::of(RowKey::new(LAND_SENT_ROW, cx.act.to_stored().to_vec()), LAND_SENT_ROW, cx.place, &landing.work));
         Ok(Answer { batch, output: out(&landing), ..Answer::default() })
+    }
+
+    /// The kept landing already stands landed, with its commit, onto the target and the remote asked now.
+    fn landed_already(landing: &LandingSeen, asked: &LandArgs) -> bool {
+        landing.state == LandState::Landed
+            && landing.commit.as_deref().is_some_and(|commit| !commit.is_empty())
+            && landing.target.as_deref() == Some(asked.target.as_str())
+            && landing.remote.as_deref() == Some(asked.remote.as_str())
     }
 
     /// The receipt a landing takes: the newest passed run (exit 0 with the expected output) under the row's work id
@@ -462,8 +478,8 @@ impl CompiledBody for ProgramBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{held_against, landing_told, verdict};
-    use crate::forms::{LandState, LandingSeen, ProcessAnswer, RunArgs, RunRow, State};
+    use super::{ProgramBody, held_against, landing_told, verdict};
+    use crate::forms::{LandArgs, LandState, LandingSeen, ProcessAnswer, RunArgs, RunRow, State};
     use core_pack_api::base::fingerprint::{Id, Purpose};
 
     fn told(line: &str) -> LandingSeen {
@@ -487,6 +503,22 @@ mod tests {
         let moved = told("LAND handed-back the branch row/a is not in the repository |");
         assert_eq!((moved.state, moved.files.len()), (LandState::HandedBack, 0));
         assert_eq!(told("nothing").state, LandState::Failed);
+    }
+
+    #[test]
+    fn a_landing_asked_again_onto_the_same_target_and_remote_keeps_the_landed_commit() {
+        let mut landed = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
+        landed.target = Some("main".into());
+        landed.remote = Some("origin".into());
+        let asked = |target: &str, remote: &str| LandArgs { work: "row-a".into(), target: target.into(), remote: remote.into(), private: String::new() };
+        assert!(ProgramBody::landed_already(&landed, &asked("main", "origin")));
+        assert!(!ProgramBody::landed_already(&landed, &asked("next", "origin")), "another target is a landing of its own");
+        assert!(!ProgramBody::landed_already(&landed, &asked("main", "elsewhere")), "another remote is a landing of its own");
+        let back = told("LAND handed-back the merge with main at e4174e0 conflicts | README");
+        assert!(!ProgramBody::landed_already(&back, &asked("main", "origin")), "a landing handed back lands again");
+        let mut handed_in = landed.clone();
+        handed_in.state = LandState::HandedIn;
+        assert!(!ProgramBody::landed_already(&handed_in, &asked("main", "origin")), "a new hand-in lands anew");
     }
 
     #[test]
