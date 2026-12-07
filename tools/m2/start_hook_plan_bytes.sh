@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# start_hook_plan_bytes.sh: THE START HOOK READS ONLY THE PART OF THE PLAN IT SHOWS
+# (row t24-start-hook-plan-bytes; the batch read of the TEAM, finding TEAM-24).
+#   [M1_PROGRAM=<oneiron>] bash tools/m2/start_hook_plan_bytes.sh
+# The finding's booked check, as written: tools/review/test_team_plan_bytes.py, in a throwaway vault of its own (the
+# real program; a meter between the hook and the door counts each answer's bytes and whether the plan's unshown tail
+# is in it). Plans of 2,048 and 49,152 characters with the same tail marker: the hook shows the same first 1,200
+# characters of each and no answer of the door carries the tail. With no M1_PROGRAM the program of this tree is
+# built. No ssh, no push, no unit.
+# One line: "start_hook_plan_bytes: green (...)" or "start_hook_plan_bytes: red: <...>". Exit 0 green, 1 red,
+# 2 usage.
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+[ $# -eq 0 ] || { sed -n '2,11p' "$0"; exit 2; }
+exec < /dev/null
+M1_PROGRAM=${M1_PROGRAM:-}
+case "$M1_PROGRAM" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
+T=$(mktemp -d /tmp/m2-plan-bytes.XXXXXX)
+trap 'rm -rf "$T"' EXIT
+WHY=""; SAID=""
+
+build() {
+  [ -z "$M1_PROGRAM" ] || return 0
+  local pkg="" bin=""
+  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
+  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
+  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
+    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
+  M1_PROGRAM=$ROOT/target/debug/$bin
+  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program target/debug/$bin"; return 1; }
+}
+
+check() {
+  build || return 1
+  # the booked check runs $CARGO_TARGET_DIR/debug/oneiron: a folder of its own whose debug/oneiron is the program
+  mkdir -p "$T/target/debug" && ln -s "$M1_PROGRAM" "$T/target/debug/oneiron" || { WHY="no folder for the program"; return 1; }
+  ( cd "$ROOT" && CARGO_TARGET_DIR=$T/target python3 -IB tools/review/test_team_plan_bytes.py ) > "$T/booked" 2>&1 \
+    || { WHY="the booked check of TEAM-24 fails: $(grep -m1 -E '^(AssertionError|[A-Za-z]*Error)|^plan lengths' "$T/booked" | cut -c1-300)"; return 1; }
+  local line; line=$(grep -m1 '^plan lengths ' "$T/booked")
+  [ -n "$line" ] || { WHY="the booked check printed no line of the plans: $(tail -c 300 "$T/booked" | tr '\n' ' ')"; return 1; }
+  SAID="the booked check of TEAM-24 as written: $line"
+}
+
+if check; then echo "start_hook_plan_bytes: green ($SAID)"; exit 0; fi
+echo "start_hook_plan_bytes: red: ${WHY:-no answer}"; exit 1

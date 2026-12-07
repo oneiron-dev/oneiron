@@ -6,7 +6,8 @@
 //! - `[--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>]`: first, at a place,
 //!   the person's own newest note of kind `plan` (the notes pack's kind; `notes.list` gives the newest first by the
 //!   time its row was stamped), as it reads now: its id, its kind, its version (the pin `memory.read_document_at`
-//!   takes) and its text, whatever the words find. Next, where the person stands: its own newest note of kind
+//!   takes) and its text's first 1,200 characters (read as a slice: no more of the text than is shown), whatever
+//!   the words find. Next, where the person stands: its own newest note of kind
 //!   `decision` and its own newest of kind `result` (each from `notes.list` of that kind, the newest first, the same
 //!   bounded read as the plan's), and with each every other of its kind the person wrote in the same turn of the
 //!   start's room (since the start that opened that turn), whatever the words. Then the turn's words, from `--query` or the standard input
@@ -93,6 +94,10 @@ const WORDS: usize = 16;
 pub const PLAN_KIND: &str = "plan";
 /// How many of the place's newest plans a start reads to find the person's own: one bounded read.
 const PLANS: usize = 16;
+/// How many characters of the plan's text a start shows (its whitespace made single spaces; `...` when more follows).
+/// Row t24-start-hook-plan-bytes: the start reads only that much of the text, one character more (a slice of
+/// `memory.read_document_at`), and reads on only while the text's whitespace leaves fewer to show.
+const PLAN_SHOWN: usize = 1200;
 /// The kinds of note whose newest, of the person's own, follow the plan in every recall whatever the words: where the
 /// person stands (its last decision, its last result).
 pub const NEWEST_KINDS: [&str; 2] = ["decision", "result"];
@@ -330,6 +335,18 @@ fn one_line(text: &str, most: usize) -> String {
     }
 }
 
+/// How many characters `text` has as [`one_line`] makes it one line (its whitespace made single spaces).
+fn flat_chars(text: &str) -> usize {
+    let (chars, words) = text.split_whitespace().fold((0usize, 0usize), |(chars, words), word| (chars + word.chars().count(), words + 1));
+    chars + words.saturating_sub(1)
+}
+
+/// The arguments of `memory.read_document_at` for a slice of the plan's text (row t24-start-hook-plan-bytes): from
+/// the character `offset`, one more character than a start shows, at the version `at` (null: the head).
+fn plan_slice(id: &Value, at: &Value, offset: u64) -> String {
+    format!("{{\"document\":{{\"entity\":{id},\"fork\":null}},\"at\":{at},\"offset\":{offset},\"count\":{}}}", PLAN_SHOWN + 1)
+}
+
 fn text_of(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -548,6 +565,28 @@ impl Hook {
         posted_done(self.call(POST, &post_args(room, head, continues, text, end)))
     }
 
+    /// The plan's text as a start shows it, from `read`, the first slice of it (row t24-start-hook-plan-bytes): the
+    /// next slices are read, at the version the first was read at, only while what was read shows no more than
+    /// [`PLAN_SHOWN`] characters and text is left (a text of long whitespace). What is shown is what the whole text
+    /// shows. An answer with no `next_offset` (a door that gives the whole text) is the whole text.
+    fn plan_shown(&self, id: &Value, read: &Value) -> String {
+        let mut text = read["text"].as_str().unwrap_or_default().to_owned();
+        let mut next = read["next_offset"].as_u64();
+        while let Some(offset) = next.filter(|_| flat_chars(&text) <= PLAN_SHOWN) {
+            match self.call("memory.read_document_at", &plan_slice(id, &read["version"], offset)) {
+                Ok(more) => {
+                    text.push_str(more["output"]["text"].as_str().unwrap_or_default());
+                    next = more["output"]["next_offset"].as_u64().filter(|n| *n > offset);
+                }
+                Err(e) => {
+                    eprintln!("oneiron hook: the plan's text is read only in part: {e}");
+                    return format!("{}...", one_line(&text, PLAN_SHOWN));
+                }
+            }
+        }
+        one_line(&text, PLAN_SHOWN)
+    }
+
     fn start(&self, asked: &str, count: usize, session: Option<&str>) -> ExitCode {
         let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
         if !words.is_empty() && self.place.is_none() {
@@ -720,7 +759,7 @@ impl Hook {
         let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some());
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
-        let read_args = plan_id.as_ref().map(|id| format!("{{\"document\":{{\"entity\":{id},\"fork\":null}},\"at\":null}}"));
+        let read_args = plan_id.as_ref().map(|id| plan_slice(id, &Value::Null, 0));
         let opening = match (room, head) {
             (Some(room), Some(head)) => {
                 let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
@@ -745,7 +784,8 @@ impl Hook {
             let now = match last_answers.remove("memory.read_document_at").map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
-                    format!(", at its version {}): {}", text_of(&read["pin"]), one_line(&text_of(&read["text"]), 1200))
+                    let id = plan_id.clone().unwrap_or(Value::Null);
+                    format!(", at its version {}): {}", text_of(&read["pin"]), self.plan_shown(&id, &read))
                 }
                 Some(Err(e)) => {
                     eprintln!("oneiron hook: the plan's text is not read: {e}");
@@ -1035,6 +1075,22 @@ fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row t24-start-hook-plan-bytes: a slice of one character more than is shown shows what the whole text shows,
+    /// and a prefix that shows more than [`PLAN_SHOWN`] characters needs no further slice.
+    #[test]
+    fn a_slice_of_the_plan_shows_what_the_whole_plan_shows() {
+        for text in ["mile ".repeat(400), format!("{}{}", " \n".repeat(900), "word ".repeat(300)), "short plan".into(), "x".repeat(1201)] {
+            assert_eq!(flat_chars(&text), text.split_whitespace().collect::<Vec<_>>().join(" ").chars().count());
+            let whole = one_line(&text, PLAN_SHOWN);
+            let mut cut = 0;
+            while cut < text.chars().count() && flat_chars(&text.chars().take(cut).collect::<String>()) <= PLAN_SHOWN {
+                cut += PLAN_SHOWN + 1;
+            }
+            assert_eq!(one_line(&text.chars().take(cut).collect::<String>(), PLAN_SHOWN), whole);
+        }
+        assert!(plan_slice(&json!("n1"), &Value::Null, 0).contains(&format!("\"count\":{}", PLAN_SHOWN + 1)));
+    }
 
     #[test]
     fn a_start_looks_up_the_words_that_carry_the_turn() {
