@@ -475,7 +475,7 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
     }
     let mut asked = Vec::new();
     let (end, how) = if is_go(&ask) {
-        let (answer, told) = crate::call::resume_held_step(gate, held, clear, pass.times);
+        let (answer, told) = crate::call::resume_held_on_its_yes(gate, held, clear, pass.times);
         asked = super::due::asked_of(told);
         match answer {
             CallAnswer::Done { receipt, .. } => {
@@ -486,6 +486,10 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
                 pass.receipt(receipt);
                 (Ended::InTheActsCommit, None)
             }
+            // q58: an act a key on its caller's own device must sign stays held with its yes, its frame asked under
+            // its call; the caller's next telling of that call signs it and lands it. Nothing is refused: the marker
+            // is cleared alone, so the tick does not resume it again.
+            answer if crate::call::waits_for_its_device(&answer) => (Ended::Gone, None),
             CallAnswer::Refused { refusal, receipt } => {
                 let cause = refusal.word.clone();
                 let end = match receipt {
@@ -536,7 +540,8 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
 enum Ended {
     /// A commit ended the act and cleared the marker with it.
     InTheActsCommit,
-    /// The held act was gone already: nothing committed, the marker is cleared alone.
+    /// The held act was gone already, or it waits for its caller's own device to sign it (q58): nothing committed,
+    /// the marker is cleared alone.
     Gone,
     /// Nothing committed for another reason: the marker stays for the next tick.
     NotYet,

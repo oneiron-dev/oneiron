@@ -611,6 +611,12 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
                 // commit, and only then is the image handed. The refusal's word only starts it: `offer_leaves_again`
                 // judges the origin, the actor and the record's state itself.
                 Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. }) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, &again, &from, times).unwrap_or_else(unstored),
+                // q58: the same call told again by its own caller (the repeat matched the request, so the same
+                // actor) while its held act's ask holds a go is the approved act: it goes on in THIS run, where the
+                // caller's own device can be asked to sign it, and lands once, spending the yes.
+                Err(Turned { answer: CallAnswer::Held { held, .. }, .. }) if matches!(from, Origin::Host) && yes_holds_for(gate, held, times) => {
+                    return resume_held_step(gate, held, Vec::new(), times);
+                }
                 Err(turned) => turned.answer,
             }
         }
@@ -2128,8 +2134,9 @@ fn kept_seed(view: &dyn View, call: &CallId) -> Option<[u8; 32]> {
 fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal, stage: Stage, times: Times) -> CallAnswer {
     // "Sign this first" is no end of the act: nothing is written, so the same call's id lands it when it is told
     // again with the device's signature. An act that held something by then (a wait, a hold of a line) ends here
-    // as every refusal does, and its caller starts again under a new id.
-    if refusal.word == crate::words::SIGN_THIS_FIRST && gate.own_key.asked_in_this_run(f.call) && f.resumed.is_none() && f.hold.is_none() && f.waited.is_none() {
+    // as every refusal does, and its caller starts again under a new id. A held act resumed on its yes (q58) stays
+    // held the same way, its yes not spent: its seat's next telling of the same call signs it and lands it once.
+    if refusal.word == crate::words::SIGN_THIS_FIRST && gate.own_key.asked_in_this_run(f.call) && f.hold.is_none() && f.waited.is_none() {
         return unstored(refusal);
     }
     let moved = match stage {
@@ -2269,6 +2276,30 @@ pub fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
 /// that commit whole and the next tick resumes again (ST-3).
 pub(crate) fn resume_held_clearing(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times) -> CallAnswer {
     resume_held_step(gate, held, clear, times).0
+}
+
+/// True when the held act `held` is still held and its ask holds a go that this act may spend (Check-in's own check,
+/// as the resume makes it): the act was approved and has not landed.
+fn yes_holds_for(gate: &Gate, held: HeldId, times: Times) -> bool {
+    let view = gate.store.snapshot();
+    read_held(&view, &held).is_some_and(|(row, _)| core_checkin::spend(&view, row.ask, row.id.0, row.effect, &here(gate, times)).is_ok())
+}
+
+/// [`resume_held_step`] as the tick resumes a held act on its yes: under the act's own call (when no host's call runs
+/// now), so that an act a key on its caller's own device must sign is framed for that call and stays held, its yes
+/// not spent, for the caller's next telling of the call (q58). The frames stay while the answer still asks for them.
+pub(crate) fn resume_held_on_its_yes(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
+    let call = read_held(&gate.store.snapshot(), &held).map(|(row, _)| row.call).filter(|call| gate.own_key.runs_if_idle(*call));
+    let out = resume_held_step(gate, held, clear, times);
+    if let Some(call) = call {
+        gate.own_key.ran(call, waits_for_its_device(&out.0));
+    }
+    out
+}
+
+/// The answer of an act that waits for its caller's own device to sign: nothing was written.
+pub(crate) fn waits_for_its_device(answer: &CallAnswer) -> bool {
+    matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST)
 }
 
 /// [`resume_held_clearing`] for a held act that is a step of a try: the answer, and what the body

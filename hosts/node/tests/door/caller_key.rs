@@ -530,3 +530,92 @@ fn a_member_gives_up_its_own_grant_and_nobody_elses() {
     assert!(!after.status.success(), "she holds nothing after it: {}", text(&after.stdout));
     stop(&f, host);
 }
+
+/// q58 (row held-write-yes-lands): a held write the Owner approved lands when its seat tells it again. Two agent seats,
+/// with no mode row of the Owner's that lets their work go with no ask, each tell `setting.set` over a Setting their
+/// own key must sign: both are held for the Owner's yes. He answers the first yes once (ApproveOnce, by hand) and the
+/// second no. The first seat's program tells the SAME call again: it is the approved act, its own key signs it, it
+/// lands once as that seat, and the value reads back; the same call told again gives its first answer. Told a third
+/// time (a new call of the same act) it is a new ask and the value stands as it landed. The second seat's call stays
+/// refused after the no. The first seat's act told by the second seat is an ask of its own and lands nothing.
+#[test]
+fn a_held_write_the_owner_approved_lands_once_when_its_seat_tells_it_again() {
+    use core_gate::core_body::part_a::setting::READ as SETTING_READ;
+    use core_pack_api::decls::setting::ValueInForce;
+    use host_node::door::{OwnKey, proofs_as};
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with_seats();
+    let mut seats = Vec::new();
+    for (name, value) in [("Scout", 86_401_000), ("Heron", 86_402_000)] {
+        let folder = f.dir.path().join(name);
+        let person = let_in_with_own_key(&f, PersonKind::Agent, name, &folder);
+        let powers = [SET, core_grant::judge::setting_key_power(&RECOVERY_WAIT_MS).expect("a key's power")];
+        done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(person), None, powers.into_iter().collect(), Reach::Vault, GrantKind::Ordinary)));
+        let key = OwnKey::open(&folder).expect("the seat's key");
+        seats.push((folder, person, key, value, format!("{name}'s held set")));
+    }
+    let set = |value: i64| SlotValue { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault, value: SettingValue::Int(value) };
+    // One telling at the seats' side, proved by the seat's own key: the answer line as it came.
+    let tell = |key: &OwnKey, name: &str, value: i64| -> Value {
+        let proof = proofs_as(&f.seats(), key, &[name.to_string()]).expect("the door gives a challenge").remove(0);
+        ask(&f.seats(), "call", &j!({"verb": SET.as_str(), "as": proof, "call": name, "args_raw": hex(&set(value))})).expect("the door answers")
+    };
+    let program = |folder: &Path, name: &str, value: i64| seat(&f, &["--as", folder.to_str().expect("a path"), "call", SET.as_str(), "--args-raw", &hex(&set(value)), "--call", name]);
+    let value_now = || done::<ValueInForce>(&owner(&f, SETTING_READ, &RECOVERY_WAIT_MS)).value;
+    let asks_of = |person: PersonId| done::<Vec<OpenAskSeen>>(&owner(&f, OPEN_ASKS, &())).into_iter().filter(|a| a.asker == person).collect::<Vec<_>>();
+    let before = value_now();
+    let [(scout_folder, scout, scout_key, scout_value, scout_call), (_, heron, heron_key, heron_value, heron_call)] = seats.as_slice() else { panic!("two seats") };
+
+    for (_, person, key, value, name) in &seats {
+        let told = tell(key, name, *value);
+        assert_eq!(told["result"]["answer"], "held", "{name}: an agent's change of a vault Setting waits for a person's yes: {told}");
+        assert_eq!(asks_of(*person).len(), 1, "{name}: one ask of its held call");
+    }
+    let (yes, no) = (asks_of(*scout).remove(0), asks_of(*heron).remove(0));
+    for (seen, reply) in [(&yes, Reply::ApproveOnce), (&no, Reply::Deny)] {
+        let _: () = done(&owner(&f, ANSWER, &AnswerArgs { ask: seen.ask, reply, proof: ProofKind::ConfirmByHand, effect: seen.effect }));
+    }
+
+    // The approved act, told again by its seat under the same call: signed by its own key, it lands once.
+    let landed = program(scout_folder, scout_call, *scout_value);
+    assert!(landed.status.success() && text(&landed.stderr).contains("signed"), "the approved set lands, signed by its seat's own key: {} {}", text(&landed.stdout), text(&landed.stderr));
+    let answer = json(&landed);
+    assert_eq!(answer["answer"], "done", "{answer}");
+    assert!(acted_as(&answer, *scout), "the receipt names the seat as its actor: {answer}");
+    assert_eq!(value_now(), SettingValue::Int(*scout_value), "the value the seat set reads back");
+    let again = program(scout_folder, scout_call, *scout_value);
+    assert!(again.status.success() && !text(&again.stderr).contains("signed"), "{} {}", text(&again.stdout), text(&again.stderr));
+    assert_eq!(json(&again)["receipt"], answer["receipt"], "the same call's same answer: it landed once");
+
+    // Told a third time, as a new call of the same act: the yes is used up, so it is a new ask.
+    let third = tell(scout_key, &format!("{scout_call}, a third time"), *scout_value);
+    assert_eq!(third["result"]["answer"], "held", "the same act told again after it landed is a new ask: {third}");
+    let new_asks = asks_of(*scout);
+    assert!(new_asks.len() == 1 && new_asks[0].ask != yes.ask, "one new ask of the seat, not the spent one: {:?}", new_asks.iter().map(|a| a.ask).collect::<Vec<_>>());
+    assert_eq!(value_now(), SettingValue::Int(*scout_value), "the value stands as it landed, once");
+
+    // The second seat's call after the Owner's no: refused, never done (held until the host's loop drops it).
+    let start = Instant::now();
+    let refused = loop {
+        let told = tell(heron_key, heron_call, *heron_value);
+        assert_ne!(told["result"]["answer"], "done", "a call the Owner said no to never lands: {told}");
+        if told.get("error").is_some() {
+            break told;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "the refused call is dropped by the host's loop within 20 s: {told}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(refused["error"]["data"]["word"], "checkin.ask_exists", "after the no the same act stays refused: {refused}");
+    let refused_by_program = program(&seats[1].0, heron_call, *heron_value);
+    assert!(!refused_by_program.status.success(), "its program lands nothing either: {}", text(&refused_by_program.stdout));
+
+    // The first seat's act told by the second seat: an ask of its own, and the first seat's yes is not used for it.
+    let theirs = tell(heron_key, "Heron tells Scout's set", *scout_value);
+    assert_eq!(theirs["result"]["answer"], "held", "another seat's telling of the same act asks for itself: {theirs}");
+    let heron_asks = asks_of(*heron);
+    assert!(heron_asks.len() == 1 && heron_asks[0].ask != yes.ask && heron_asks[0].ask != no.ask, "an ask of its own: {:?}", heron_asks.iter().map(|a| a.ask).collect::<Vec<_>>());
+    assert_eq!(value_now(), SettingValue::Int(*scout_value));
+    assert_ne!(before, SettingValue::Int(*scout_value), "the value changed only by the landing");
+    stop(&f, host);
+}

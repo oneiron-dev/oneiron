@@ -394,6 +394,16 @@ impl OwnKeyActs {
         let mut state = self.state();
         (state.running, state.asked_now) = (Some(call), false);
     }
+    /// The tick resumes the held act of `call` after its yes (q58): its frames are asked under that call, as its
+    /// seat's telling asks them, when no host's call runs now. True when it runs under `call` (then [`Self::ran`]).
+    pub(crate) fn runs_if_idle(&self, call: crate::CallId) -> bool {
+        let mut state = self.state();
+        if state.running.is_some() {
+            return false;
+        }
+        (state.running, state.asked_now) = (Some(call), false);
+        true
+    }
     /// True when the Gate itself asked a device to sign in the run of `call` that is going on: a refusal with the
     /// door's word from anywhere else (a pack's body can say any word) is a refusal like every other.
     pub(crate) fn asked_in_this_run(&self, call: crate::CallId) -> bool {
@@ -428,7 +438,12 @@ impl OwnKeyActs {
         if let Some(act) = state.handed.get(&call).and_then(|acts| acts.iter().find(fits)) {
             return Ok(act.clone());
         }
-        state.asked.entry(call).or_default().push(framed);
+        // The same frame asked again (its moment apart: the tick's resume after a yes, then the seat's telling) is
+        // kept once: the device signs the first, which still fits.
+        let frames = state.asked.entry(call).or_default();
+        if !frames.iter().any(|kept| *kept == ActBody { at: kept.at, ..framed.clone() }) {
+            frames.push(framed);
+        }
         state.asked_now = true;
         Err(Refusal::new(crate::words::SIGN_THIS_FIRST, "this act is signed by the key on the caller's own device: sign the bytes this Gate keeps for the call, hand them in, and tell the same call again"))
     }
