@@ -475,7 +475,8 @@ impl Hook {
         let post = match (room, head) {
             (Some(room), Some(head)) => {
                 let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
-                Some(post_args(room, &head, &Value::Null, &format!("{OPENED}: {total} lines{of}\n{ASKED}{}", one_line(asked, 2000)), "Incomplete"))
+                // What was asked stands whole, every byte as given: an end that finds it here carries it no second time.
+                Some(post_args(room, &head, &Value::Null, &format!("{OPENED}: {total} lines{of}\n{ASKED}{asked}"), "Incomplete"))
             }
             _ => None,
         };
@@ -552,7 +553,9 @@ impl Hook {
         let open = turns.iter().rev().find(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && t["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED)));
         let mut posted = Err(String::new());
         if let Some(open) = open {
-            let going_on = handed.going_on(open["messages"][0]["text"].as_str().unwrap_or(""));
+            // The open turn's whole text: a long start is kept in several messages, each the next piece of it.
+            let opened: String = open["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).collect();
+            let going_on = handed.going_on(&opened);
             posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete");
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
@@ -563,10 +566,14 @@ impl Hook {
                 println!("kept turn {} in room {room}", text_of(&posted["output"]["turn"]));
                 ExitCode::SUCCESS
             }
-            Err(e) => said(&e),
+            // Nothing of the end is kept: no turn is marked Complete for it (the open turn stays Incomplete).
+            Err(e) => said(&format!("{NOT_KEPT_WHOLE}: the turn's {} bytes are not kept in room {room}, and no turn is marked Complete for them: {e}", text.len())),
         }
     }
 }
+
+/// The word an end says when the turn it was handed is not kept whole: then it marks no turn Complete.
+pub const NOT_KEPT_WHOLE: &str = "hook.turn_not_kept_whole";
 
 /// The first words of what an end keeps of what was asked, and of what was done and said.
 const ASKED: &str = "asked: ";
@@ -615,14 +622,20 @@ impl Handed {
         }
     }
 
-    /// The text an end adds to the turn a start opened with `opened`: what was done and said alone when that start
-    /// wrote the same asks (they stand in the turn once), else the whole turn.
+    /// The text an end adds to the turn a start opened with `opened` (its whole text): what was done and said alone
+    /// when that start wrote the same asks, ALL of them (they stand in the turn once), else the whole turn. The asks
+    /// are compared whole, never cut: an ask longer than the start kept is carried whole by the end.
     fn going_on(&self, opened: &str) -> String {
         match &self.asked {
-            Some(asked) if one_line(opened, usize::MAX).contains(&format!("{ASKED}{}", one_line(asked, 2000))) => format!("{DONE}{}", self.said.as_deref().unwrap_or_default()),
+            Some(asked) if flat(opened).contains(&format!("{ASKED}{}", flat(asked))) => format!("{DONE}{}", self.said.as_deref().unwrap_or_default()),
             _ => self.whole(),
         }
     }
+}
+
+/// A text's words joined by one space each, whole (no cut).
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -718,5 +731,15 @@ mod tests {
         let other = Handed::of("{\"asked\":\"read page 4\",\"said\":\"done\"}");
         assert_eq!(other.going_on(&opened), "asked: read page 4\ndone and said: done");
         assert_eq!(Handed::of("the walnuts go north").going_on(&opened), "the walnuts go north");
+    }
+
+    #[test]
+    fn a_long_ask_is_dropped_by_an_end_only_when_its_start_kept_all_of_it() {
+        let asked = format!("{}final requirement: preserve all page numbers", "guide ".repeat(375));
+        let end = Handed::of(&json!({"asked": asked, "said": "kept 19 pages"}).to_string());
+        let whole = format!("{OPENED}: 0 lines\n{ASKED}{asked}");
+        assert_eq!(end.going_on(&whole), "done and said: kept 19 pages");
+        let cut = format!("{OPENED}: 0 lines\n{ASKED}{}", one_line(&asked, 2000));
+        assert!(end.going_on(&cut).ends_with("final requirement: preserve all page numbers\ndone and said: kept 19 pages"), "a start that kept a cut ask: the end carries it whole");
     }
 }
