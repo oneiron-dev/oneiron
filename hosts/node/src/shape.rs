@@ -42,6 +42,11 @@ enum Shape {
     Enum(Vec<(&'static str, Node)>),
     /// A type that holds itself, come to again inside itself: its name.
     Again(&'static str),
+    /// A type that reads whatever it is handed but not null (it says "any of ..."): each kind of value it does not
+    /// turn down, in the order asked.
+    Either(Vec<Node>),
+    /// A map such a type reads as fields it names itself: each field it said it does not read without.
+    Named(Vec<(String, Node)>),
 }
 
 /// One place of a form: what the type asked for there, whether everything under it has been asked (`done`), and
@@ -67,7 +72,7 @@ struct Node {
 
 impl Node {
     fn leaf(&self) -> bool {
-        !matches!(self.shape, Shape::Opt(_) | Shape::List(_) | Shape::Tuple(_) | Shape::Map(..) | Shape::Struct(_) | Shape::Enum(_) | Shape::Unknown)
+        !matches!(self.shape, Shape::Opt(_) | Shape::List(_) | Shape::Tuple(_) | Shape::Map(..) | Shape::Struct(_) | Shape::Enum(_) | Shape::Either(_) | Shape::Named(_) | Shape::Unknown)
     }
     fn avoid(&self) -> bool {
         self.done && self.bad
@@ -85,6 +90,8 @@ impl Node {
             Shape::Map(k, v) => k.known() + v.known(),
             Shape::Tuple(items) => items.iter().map(Node::known).sum(),
             Shape::Struct(fields) | Shape::Enum(fields) => fields.iter().map(|(_, n)| n.known()).sum(),
+            Shape::Either(kinds) => kinds.iter().map(Node::known).sum(),
+            Shape::Named(fields) => fields.len() + fields.iter().map(|(_, n)| n.known()).sum::<usize>(),
             _ => 0,
         }
     }
@@ -318,13 +325,15 @@ impl<'de> de::Deserializer<'de> for Probe<'_> {
 
     /// A type that reads whatever it is handed (an id: its hex text, or its bytes) says what it expects, and is handed
     /// one kind of stand-in at each ask until it does not turn the kind down ("invalid type"): that kind is its type
-    /// in JSON. A type that says it takes any value has no type to name.
+    /// in JSON. A type that says it takes any value ("any ...") is handed every kind ([`open_any`]).
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         let says = said(&visitor);
         let open = says.starts_with("any ");
         self.node.says = Some(says);
+        if open {
+            return open_any(self.node, self.up, visitor);
+        }
         let (shape, answer): (Shape, Result<V::Value, Error>) = match self.node.tried {
-            _ if open => (Shape::Any, visitor.visit_unit()),
             0 => (Shape::Text, visitor.visit_str("a")),
             1 => (Shape::Whole { signed: false }, visitor.visit_u64(1)),
             2 => (Shape::Bool, visitor.visit_bool(false)),
@@ -442,6 +451,121 @@ impl<'de> de::Deserializer<'de> for Probe<'_> {
     }
 }
 
+/// The kinds of value [`open_any`] hands, in its order: null, a text, a whole number, a boolean, a number, a list, a map.
+const KINDS: u8 = 7;
+
+fn not_its_type(e: &Error) -> bool {
+    e.to_string().starts_with("invalid type")
+}
+
+/// A type that says it takes any value is handed one kind at each ask. One that takes null takes anything: it has
+/// no type to name (a JSON value). Else every kind it does not turn down ("invalid type") is one of its kinds; a list
+/// is asked for its item; a map is asked for its fields by the type's own word: handed the fields it named so far, it
+/// names the next it does not read without (serde's "missing field"), and each named field is asked for its shape.
+/// (Row hole-mcp-shapes: a cursor that is a turn's id or the value a read gave is listed as those two, not as any.)
+fn open_any<'de, V: Visitor<'de>>(node: &mut Node, up: Option<&Inside<'_>>, visitor: V) -> Result<V::Value, Error> {
+    if node.tried == 0 {
+        let answer = visitor.visit_unit();
+        if answer.as_ref().err().is_none_or(|e| !not_its_type(e)) {
+            node.is(Shape::Any);
+            return answer;
+        }
+        node.shape = Shape::Either(Vec::new());
+        node.tried = 1;
+        return answer;
+    }
+    let Shape::Either(kinds) = &mut node.shape else { return visitor.visit_unit() };
+    let leaf = |shape: Shape| Node { shape, done: true, ..Node::default() };
+    let (answer, taken) = match node.tried {
+        1 => (visitor.visit_str("a"), Some(leaf(Shape::Text))),
+        2 => (visitor.visit_u64(1), Some(leaf(Shape::Whole { signed: false }))),
+        3 => (visitor.visit_bool(false), Some(leaf(Shape::Bool))),
+        4 => (visitor.visit_f64(1.0), Some(leaf(Shape::Float))),
+        5 => {
+            let mut item = Node::default();
+            let answer = visitor.visit_seq(Items { items: std::slice::from_mut(&mut item), at: 0, up });
+            (answer, Some(Node { shape: Shape::List(Box::new(item)), done: true, ..Node::default() }))
+        }
+        6 => {
+            // A map: asked again, ask by ask, until it names no new field and every field it named is asked.
+            let fresh = !matches!(kinds.last(), Some(Node { shape: Shape::Named(_), done: false, .. }));
+            if fresh {
+                kinds.push(Node { shape: Shape::Named(Vec::new()), ..Node::default() });
+            }
+            let map = kinds.last_mut().expect("the map's node");
+            let Shape::Named(fields) = &mut map.shape else { unreachable!() };
+            let value_failed = std::cell::Cell::new(false);
+            let answer = visitor.visit_map(Named { fields, at: 0, value_failed: &value_failed, up });
+            if fresh && answer.as_ref().err().is_some_and(not_its_type) {
+                kinds.pop();
+                node.tried += 1;
+                node.done = true;
+                return answer;
+            }
+            let named = match &answer {
+                Err(e) if !value_failed.get() => e.to_string().strip_prefix("missing field `").and_then(|rest| rest.strip_suffix('`')).map(str::to_string),
+                _ => None,
+            };
+            match named {
+                Some(name) if !fields.iter().any(|(own, _)| *own == name) => fields.push((name, Node::default())),
+                _ if fields.iter().all(|(_, n)| n.done) => {
+                    map.done = true;
+                    node.tried += 1;
+                    node.done = true;
+                }
+                _ => {}
+            }
+            return answer;
+        }
+        _ => {
+            node.done = true;
+            // Asked again once all is known: handed the first kind it takes, as any type is.
+            return match kinds.first().map(|k| &k.shape) {
+                Some(Shape::Text) => visitor.visit_str("a"),
+                Some(Shape::Whole { .. }) => visitor.visit_u64(1),
+                Some(Shape::Bool) => visitor.visit_bool(false),
+                Some(Shape::Float) => visitor.visit_f64(1.0),
+                _ => Err(turned_down()),
+            };
+        }
+    };
+    if answer.as_ref().err().is_none_or(|e| !not_its_type(e))
+        && let Some(taken) = taken
+    {
+        kinds.push(taken);
+    }
+    node.tried += 1;
+    if node.tried >= KINDS {
+        node.done = true;
+    }
+    answer
+}
+
+/// The fields of a map a type names itself, each handed with a stand-in of its own shape.
+struct Named<'a> {
+    fields: &'a mut Vec<(String, Node)>,
+    at: usize,
+    value_failed: &'a std::cell::Cell<bool>,
+    up: Option<&'a Inside<'a>>,
+}
+
+impl<'de> MapAccess<'de> for Named<'_> {
+    type Error = Error;
+    fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, Error> {
+        match self.fields.get(self.at) {
+            Some((name, _)) => seed.deserialize(name.as_str().into_deserializer()).map(Some),
+            None => Ok(None),
+        }
+    }
+    fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value, Error> {
+        let (_, node) = &mut self.fields[self.at];
+        self.at += 1;
+        let value = seed_at(node, self.up, seed);
+        self.value_failed.set(self.value_failed.get() || value.is_err());
+        value
+    }
+}
+
 /// What a visitor says it expects.
 fn said<'de, V: Visitor<'de>>(visitor: &V) -> String {
     struct Says<'a, 'de, V>(&'a V, std::marker::PhantomData<&'de ()>);
@@ -514,6 +638,15 @@ fn shaped(node: &Node) -> Value {
             json!({"oneOf": one_of})
         }
         Shape::Again(name) => json!({"description": format!("a {name}, as the one it stands inside")}),
+        Shape::Either(kinds) => match kinds.as_slice() {
+            [] => json!({}),
+            [one] => written(one),
+            _ => json!({"anyOf": kinds.iter().map(written).collect::<Vec<_>>()}),
+        },
+        Shape::Named(fields) => {
+            let properties: Map<String, Value> = fields.iter().map(|(name, node)| (name.clone(), written(node))).collect();
+            json!({"type": "object", "properties": properties, "required": fields.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>()})
+        }
     }
 }
 

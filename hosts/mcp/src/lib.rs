@@ -110,9 +110,9 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
             return Some(ExitCode::from(1));
         }
     };
-    let server = Server { door: at, key, place, forms: Forms::walked(&walks()), replies: Replies::new(budget) };
+    let server = Server { door: at, key, place, forms: Forms::walked(&walks()) };
     let stdin = io::stdin();
-    match server.serve(stdin.lock(), io::stdout().lock()) {
+    match server.serve_within(&Replies::new(budget), stdin.lock(), io::stdout().lock()) {
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(e) => {
             eprintln!("host.mcp: {e}");
@@ -122,13 +122,13 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
 }
 
 /// One server: the door it asks, the key its calls are proved by (none: this machine's), the place a call takes
-/// when it names none, the forms a tool's schema is read off, and its reply budget with the long replies it holds.
+/// when it names none, and the forms a tool's schema is read off. Its reply budget and the long replies it holds
+/// are the session's ([`Replies`], held by [`Server::serve_within`] for as long as the input lasts).
 pub struct Server {
     pub door: PathBuf,
     pub key: Option<OwnKey>,
     pub place: Option<String>,
     pub forms: Forms,
-    pub replies: Replies,
 }
 
 /// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`.
@@ -265,14 +265,20 @@ const CALL_SAYS: &str = "your own name for this call (optional): a write sent ag
 type Failed = (i64, String);
 
 impl Server {
-    /// Answers every line of `input` on `output` until the input ends.
-    pub fn serve(&self, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    /// Answers every line of `input` on `output` until the input ends, with the default reply budget.
+    pub fn serve(&self, input: impl BufRead, output: impl Write) -> io::Result<()> {
+        self.serve_within(&Replies::new(DEFAULT_BUDGET), input, output)
+    }
+
+    /// Answers every line of `input` on `output` until the input ends; `replies` holds the budget and the long
+    /// replies of this session.
+    pub fn serve_within(&self, replies: &Replies, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
         for line in input.lines() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
-            if let Some(answer) = self.answer(&line) {
+            if let Some(answer) = self.answer_within(replies, &line) {
                 writeln!(output, "{answer}")?;
                 output.flush()?;
             }
@@ -280,26 +286,41 @@ impl Server {
         Ok(())
     }
 
-    /// The answer to one line; `None` for a notification (a message without an id), which is answered by nothing.
+    /// The answer to one line alone; `None` for a notification (a message without an id), which is answered by
+    /// nothing. No session holds a long reply here, so a tool's reply comes whole (budget 0).
     pub fn answer(&self, line: &str) -> Option<String> {
+        self.answer_within(&Replies::new(0), line)
+    }
+
+    /// The answer to one line of a session whose replies `replies` holds. A line that is no JSON is -32700; JSON that
+    /// is no request (a value that is no object, a field of the wrong kind) is -32600, naming what is wrong; params of
+    /// the wrong shape for their method are -32602, naming the field (JSON-RPC 2.0).
+    pub fn answer_within(&self, replies: &Replies, line: &str) -> Option<String> {
+        let value: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(e) => return Some(error(Value::Null, (-32700, format!("the line is no JSON: {e}")))),
+        };
+        if let Err(why) = request_shape(&value) {
+            return Some(error(id_of(&value), (-32600, why)));
+        }
         let message: Message = match serde_json::from_str(line) {
             Ok(message) => message,
-            Err(e) => return Some(error(Value::Null, (-32700, format!("the line is no JSON-RPC message: {e}")))),
+            Err(e) => return Some(error(id_of(&value), (-32600, format!("the message is no JSON-RPC request: {e}")))),
         };
         let id = message.id?;
         let params = message.params.as_deref().map(RawValue::get).unwrap_or("{}");
         let answered = match message.method.as_deref() {
-            Some("initialize") => Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref(), self.replies.budget)),
+            Some("initialize") => Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref(), replies.budget)),
             Some("ping") => Ok(json!({})),
             Some("tools/list") => self.verbs().map(|verbs| {
                 let mut tools = tools_of(&granted(&verbs), &self.forms);
-                tools.insert(MORE_TOOL.to_string(), more_tool(self.replies.budget));
+                tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
                 json!({"tools": tools.into_values().collect::<Vec<_>>()})
             }),
-            Some("tools/call") => match serde_json::from_str::<CallParams>(params) {
-                Ok(call) if call.name == MORE_TOOL => Ok(self.replies.more(&cursor_of(call.arguments.as_deref()))),
-                Ok(call) => self.call_tool(&call).map(|result| self.replies.budgeted(result)),
-                Err(e) => Err((-32602, format!("the params of tools/call do not read: {e}"))),
+            Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
+                Ok(call) if call.name == MORE_TOOL => Ok(replies.more(&cursor_of(call.arguments.as_deref()))),
+                Ok(call) => self.call_tool(&call).map(|result| replies.budgeted(result)),
+                Err(why) => Err((-32602, why)),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
             Some("prompts/list") => Ok(json!({"prompts": []})),
@@ -343,7 +364,7 @@ impl Server {
             names.get(&call.name).cloned().ok_or_else(|| (-32602, format!("no tool {}: tools/list names the verbs in force at the door", call.name)))?
         };
         let arguments: CallArguments = match call.arguments.as_deref() {
-            Some(raw) if raw.get().trim() != "null" => serde_json::from_str(raw.get()).map_err(|e| (-32602, format!("the arguments of {} are {{\"args\": <the verb's input>, \"place\": <a place>}}: {e}", call.name)))?,
+            Some(raw) if raw.get().trim() != "null" => serde_json::from_str(&arguments_text(raw.get())).map_err(|e| (-32602, format!("the arguments of {} are {{\"args\": <the verb's input>, \"place\": <a place>}}: {e}", call.name)))?,
             _ => CallArguments::default(),
         };
         let mut request = match arguments.call.as_ref().map(|given| self.call_name(given)).transpose()? {
@@ -389,6 +410,83 @@ fn kind_of(v: &Value) -> &'static str {
         Value::String(_) => "a text",
         Value::Array(_) => "a list",
         Value::Object(_) => "an object",
+    }
+}
+
+/// The kind of a JSON value, as an error names it.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "text",
+        Value::Array(_) => "list",
+        Value::Object(_) => "object",
+    }
+}
+
+/// What makes a JSON value no JSON-RPC request, naming the field: a value that is no object, an id that is no text
+/// or number, a method that is no text, params that are neither an object nor a list.
+fn request_shape(value: &Value) -> Result<(), String> {
+    let Some(fields) = value.as_object() else {
+        return Err(format!("the message is a JSON {} {}, not a JSON-RPC request: a request is an object {{\"jsonrpc\": \"2.0\", \"id\": <a text or a number>, \"method\": <a text>, \"params\": <an object>}}", kind(value), head(&value.to_string())));
+    };
+    match fields.get("id") {
+        None | Some(Value::Null | Value::String(_) | Value::Number(_)) => {}
+        Some(other) => return Err(format!("the field id is a {}: an id is a text or a number", kind(other))),
+    }
+    match fields.get("method") {
+        None | Some(Value::String(_)) => {}
+        Some(other) => return Err(format!("the field method is a {}: a method is a text (as \"tools/call\")", kind(other))),
+    }
+    match fields.get("params") {
+        None | Some(Value::Null | Value::Object(_) | Value::Array(_)) => Ok(()),
+        Some(other) => Err(format!("the field params is a {}: params are an object (or a list)", kind(other))),
+    }
+}
+
+/// The id of a message as far as it can be read; null when it cannot (JSON-RPC 2.0 answers so).
+fn id_of(value: &Value) -> Value {
+    match value.get("id") {
+        Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
+        _ => Value::Null,
+    }
+}
+
+/// The first characters of a value shown in an error (never a byte slice: a value holds any script).
+fn head(text: &str) -> String {
+    let mut shown: String = text.chars().take(40).collect();
+    if shown.len() < text.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// What makes params no params of `tools/call`, naming the field: `name` a text, `arguments` an object (or a text
+/// that holds one, as some harnesses send it), or null.
+fn call_shape(params: &str) -> Result<(), String> {
+    let value: Value = serde_json::from_str(params).map_err(|e| format!("the params of tools/call do not read: {e}"))?;
+    let Some(fields) = value.as_object() else {
+        return Err(format!("the params of tools/call are a {}: they are an object {{\"name\": <a tool's name>, \"arguments\": {{\"args\": ..., \"place\": ...}}}}", kind(&value)));
+    };
+    match fields.get("name") {
+        Some(Value::String(_)) => {}
+        None => return Err("the field params.name is missing: tools/call names the tool it calls (tools/list names them)".into()),
+        Some(other) => return Err(format!("the field params.name is a {}: a tool's name is a text (tools/list names them)", kind(other))),
+    }
+    match fields.get("arguments") {
+        None | Some(Value::Null | Value::Object(_)) => Ok(()),
+        Some(Value::String(text)) if serde_json::from_str::<Value>(text).is_ok_and(|v| v.is_object()) => Ok(()),
+        Some(other) => Err(format!("the field params.arguments is a {}: the arguments are an object {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>}}", kind(other))),
+    }
+}
+
+/// The arguments' text as an object: a text that holds an object (a harness that sends its arguments as text) is
+/// that object; anything else as it came.
+fn arguments_text(raw: &str) -> String {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::String(inner)) if serde_json::from_str::<Value>(&inner).is_ok_and(|v| v.is_object()) => inner,
+        _ => raw.to_string(),
     }
 }
 
@@ -565,7 +663,7 @@ mod tests {
     use super::*;
 
     fn server() -> Server {
-        Server { door: PathBuf::from("/nonexistent/door"), key: None, place: None, forms: Forms::walked(&[]), replies: Replies::new(DEFAULT_BUDGET) }
+        Server { door: PathBuf::from("/nonexistent/door"), key: None, place: None, forms: Forms::walked(&[]) }
     }
 
     #[test]
@@ -783,6 +881,30 @@ mod tests {
         assert_eq!(field["type"], "string");
         assert!(field["description"].as_str().unwrap().contains("same name and the same args"));
         assert_eq!(tools["notes_create"]["inputSchema"]["required"], json!(["args"]), "the name is optional");
+    }
+
+    /// Row hole-mcp-shapes (M2-37): no JSON is -32700; JSON that is no request is -32600 naming what is wrong; params of
+    /// tools/call of the wrong shape are -32602 naming the field.
+    #[test]
+    fn a_wrong_shape_is_named_as_a_wrong_shape() {
+        let s = server();
+        let code = |line: &str| -> (i64, String) {
+            let a: Value = serde_json::from_str(&s.answer(line).expect("an answer")).unwrap();
+            (a["error"]["code"].as_i64().unwrap_or(0), a["error"]["message"].as_str().unwrap_or("").to_string())
+        };
+        assert_eq!(code("{not json").0, -32700);
+        assert_eq!(code("true").0, -32600);
+        assert_eq!(code("[1,2]").0, -32600);
+        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":5}"#);
+        assert!(c == -32600 && m.contains("method"), "{c} {m}");
+        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":5}}"#);
+        assert!(c == -32602 && m.contains("params.name"), "{c} {m}");
+        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}"#);
+        assert!(c == -32602 && m.contains("params.name"), "{c} {m}");
+        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notes.create","arguments":true}}"#);
+        assert!(c == -32602 && m.contains("params.arguments"), "{c} {m}");
+        let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"notes.create","arguments":"{\"args\":{}}"}}"#).unwrap()).unwrap();
+        assert_eq!(a["result"]["isError"], true, "arguments sent as a text that holds an object reach the door: {a}");
     }
 
     #[test]

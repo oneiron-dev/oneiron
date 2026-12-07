@@ -56,26 +56,42 @@ pub struct Version {
     pub heads: Vec<OpId>,
 }
 
+/// What a version is said to be where it is read from a form people read (and what a tool's schema shows of it).
+const VERSION_SAYS: &str = "any of two values: the version's one pin, the id of its one head as text (the `pin` a read or a \
+    write answered), or the version's heads, {\"heads\": [<operation id>, ...]} (the `version` a read answered)";
+
 impl<'de> Deserialize<'de> for Version {
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Version, D::Error> {
+        use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+        use serde::de::{IntoDeserializer, MapAccess, SeqAccess, Visitor};
         #[derive(Deserialize)]
         #[serde(rename = "Version")]
         struct Heads {
             heads: Vec<OpId>,
         }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Read {
-            Pin(OpId),
-            Heads(Heads),
-        }
         if !from.is_human_readable() {
             return Heads::deserialize(from).map(|read| Version { heads: read.heads });
         }
-        Ok(match Read::deserialize(from)? {
-            Read::Pin(head) => Version::of([head]),
-            Read::Heads(read) => Version { heads: read.heads },
-        })
+        // A visitor of its own, not an untagged enum: it says which values it takes, so a schema read off the type
+        // names each (a pin as text, or the heads), and a value of neither kind is refused as of the wrong type.
+        struct Either;
+        impl<'de> Visitor<'de> for Either {
+            type Value = Version;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(VERSION_SAYS)
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Version, E> {
+                core_base::Id::deserialize(text.into_deserializer()).map(|head| Version::of([OpId(head)]))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, list: A) -> Result<Version, A::Error> {
+                // a pin's bytes as a list of numbers, as an id is read
+                core_base::Id::deserialize(SeqAccessDeserializer::new(list)).map(|head| Version::of([OpId(head)]))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Version, A::Error> {
+                Heads::deserialize(MapAccessDeserializer::new(map)).map(|read| Version { heads: read.heads })
+            }
+        }
+        from.deserialize_any(Either)
     }
 }
 
