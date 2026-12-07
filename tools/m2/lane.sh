@@ -559,8 +559,10 @@ lane_land() {
   if ask "tasks.get of $work at the table's place" "$T/land.task" at_table call tasks.get --place "$TABLE" "{\"task\":\"$work\"}"; then
     state=$(jget "$T/land.task" state 2> /dev/null); holder=$(jget "$T/land.task" holder 2> /dev/null)
     if { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ]; then
+      # the finish names the try this read saw (TEAM2-07): when the Owner reassigned the row since and a new session
+      # accepted the next try, even under the same person, the Gate refuses this finish and the new try stands open
       ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
-        "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch")" \
+        "$(python3 -I -c 'import json, sys; t = json.load(open(sys.argv[3])); t = t.get("output", t); print(json.dumps({"task": sys.argv[1], "attempt": t.get("attempt"), "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch" "$T/land.task")" \
         && line="$line; its row is done"
     elif [ "$state" = Done ]; then
       line="$line; its row was done already"
