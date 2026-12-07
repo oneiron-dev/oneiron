@@ -199,7 +199,7 @@ fn an_assign_or_a_cancel_between_the_ask_and_the_yes_sends_nothing() {
             let to = vault.owner_person().0;
             (pack_tasks::verbs::ASSIGN, vault.owner_answer(pack_tasks::verbs::ASSIGN, &pack_tasks::forms::AssignArgs { task, to }, home()))
         } else {
-            (pack_tasks::verbs::CANCEL, vault.owner_answer(pack_tasks::verbs::CANCEL, &pack_tasks::forms::NoteArgs { task, text: String::new() }, home()))
+            (pack_tasks::verbs::CANCEL, vault.owner_answer(pack_tasks::verbs::CANCEL, &pack_tasks::forms::NoteArgs { task, text: String::new(), attempt: None }, home()))
         };
         vault.done_or_confirmed(answer, &verb);
         let _ = vault.confirm_every_open_ask();

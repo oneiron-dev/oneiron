@@ -297,7 +297,7 @@ fn the_hold_of_a_try_given_back_at_the_pack_tasks_ends_at_the_give_back_not_at_i
     let waiting = status(&mut vault, repository);
     assert_eq!((waiting.proposals[0].state, waiting.holds.iter().map(|hold| hold.held).collect::<Vec<_>>()), (ProposalState::Queued, vec![true]), "a report of progress ends no hold: the try is still open");
 
-    let given_back = tasks::NoteArgs { task: holding.0, text: "another one will take it".into() };
+    let given_back = tasks::NoteArgs { task: holding.0, text: "another one will take it".into(), attempt: None };
     at_tasks(&mut vault, pack_tasks::verbs::GIVE_BACK, postcard::to_allocvec(&given_back).expect("plain data"));
     run(&mut vault, 12);
     let after = status(&mut vault, repository);

@@ -78,7 +78,7 @@ pub fn a_try_taken_by(vault: &mut Vault, who: &KeyHandle, line: &str) -> (Id, Id
 
 /// The holder gives the try back: it ends, and the task is open to take again.
 pub fn give_back(vault: &mut Vault, who: Option<&KeyHandle>, task: Id) {
-    let _: pack_tasks::forms::Moved = done_as(tasks_call(vault, who, pack_tasks::verbs::GIVE_BACK, &pack_tasks::forms::NoteArgs { task, text: "given back".into() }));
+    let _: pack_tasks::forms::Moved = done_as(tasks_call(vault, who, pack_tasks::verbs::GIVE_BACK, &pack_tasks::forms::NoteArgs { task, text: "given back".into(), attempt: None }));
 }
 
 /// A verb of `tasks` acts at the call's place: its frame names none.

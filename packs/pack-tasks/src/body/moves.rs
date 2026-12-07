@@ -433,8 +433,38 @@ impl Act<'_> {
         self.not_blank("the reason of a give-back", &args.text)?;
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
+        self.written_for_the_try_that_stands(&task, holder, args.attempt)?;
         let batch = Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, args.text, Vec::new())?);
         self.moved(task.id, Self::given_back_reads(&task), Some(holder.attempt), batch)
+    }
+
+    /// A hand-back ends only the try it was written for. Named (`attempt`): it is the try that stands, or nothing is
+    /// written. Not named: the caller's open try, unless an earlier try of the caller was closed by another's hand
+    /// (the owner's reassign, an assign over its take, the owner's word on a fork, the fold over one who stands no
+    /// more) and not by the caller itself. Its session may not have heard that, and its hand-back may come late, after
+    /// the next try under the same key began: such a hand-back names no try and ends nothing, and the refusal says to
+    /// name the try (TEAM-05 of the team's batch read).
+    fn written_for_the_try_that_stands(&self, task: &Loaded, holder: Holder, named: Option<Id>) -> Result<(), Refusal> {
+        if let Some(attempt) = named {
+            return if attempt == holder.attempt { Ok(()) } else { Err(refuse(words::CLOSED_TRY, format!("the try named is not the try that stands (try {}): a hand-back ends only the try it was written for", holder.number))) };
+        }
+        let me = self.me();
+        let closed_by_me = |attempt: Id| {
+            task.reports.iter().any(|(seen, _)| seen.attempt == Some(attempt) && seen.by == me && matches!(seen.kind, ReportKind::GivenBack | ReportKind::Refused))
+                || task.results.iter().any(|(seen, _)| seen.attempt == Some(attempt) && seen.by == me)
+        };
+        match task.standing.tries.iter().find(|earlier| earlier.by == me && earlier.attempt != holder.attempt && !closed_by_me(earlier.attempt)) {
+            None => Ok(()),
+            Some(earlier) => Err(refuse(
+                words::CLOSED_TRY,
+                format!(
+                    "your try {} of this task was closed by another's hand and your try {} stands since: a hand-back that names no try may be the late one of the try that was closed, so it ends nothing; name the try it is for (attempt, as {} answered it)",
+                    earlier.number,
+                    holder.number,
+                    verbs::ACCEPT
+                ),
+            )),
+        }
     }
 
     /// What a task reads as once its holder gave it back: a TAKE that is given back is spent, so the task is open

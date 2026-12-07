@@ -83,7 +83,7 @@ fn a_judge_whose_caller_may_not_read_the_holder_of_a_failed_try_is_refused_as_th
     let created: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &args, home());
     let task = created.task;
     done(vault.call_as(&holder.key, pack_tasks::verbs::TAKE, &pack_tasks::forms::TaskRef { task }, home()), &pack_tasks::verbs::TAKE);
-    let failed = vault.owner_answer(pack_tasks::verbs::FAIL, &pack_tasks::forms::NoteArgs { task, text: "did not hold".into() }, home());
+    let failed = vault.owner_answer(pack_tasks::verbs::FAIL, &pack_tasks::forms::NoteArgs { task, text: "did not hold".into(), attempt: None }, home());
     vault.done_or_confirmed(failed, &pack_tasks::verbs::FAIL);
     vault.ticks(2);
     let judgment = outcomes(&mut vault).remove(0).row;

@@ -62,7 +62,7 @@ pub fn a_try_riding_at(vault: &mut Vault, who: Option<KeyHandle>, line: &str, fa
     vault.done_or_confirmed(taken, &pack_tasks::verbs::TAKE);
     ride(vault, task);
     let ended = if failed {
-        vault.call(who, pack_tasks::verbs::FAIL, frame(&pack_tasks::forms::NoteArgs { task, text: format!("{line}: did not hold") }), place)
+        vault.call(who, pack_tasks::verbs::FAIL, frame(&pack_tasks::forms::NoteArgs { task, text: format!("{line}: did not hold"), attempt: None }), place)
     } else {
         let args = pack_tasks::forms::FinishArgs { task, attempt: None, result: format!("{line}: done"), behind: None, judged: None };
         vault.call(who, pack_tasks::verbs::FINISH, frame(&args), place)

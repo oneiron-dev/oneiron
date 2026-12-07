@@ -38,7 +38,7 @@ fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_m
     finish(&mut vault, Some(&ben), done_task);
     // Cy holds no try of Ben's task: `tasks` lets Cy finish nothing of it; its owner fails it.
     refused(vault.call_as(&cy.key, task_verbs::FINISH, &FinishArgs { task: failed, attempt: None, result: "done by Cy".into(), behind: None, judged: None }, home()));
-    let _: TaskMoved = vault.owner(task_verbs::FAIL, &NoteArgs { task: failed, text: "the keys are lost".into() }, home());
+    let _: TaskMoved = vault.owner(task_verbs::FAIL, &NoteArgs { task: failed, text: "the keys are lost".into(), attempt: None }, home());
     vault.tick_after(1_000);
     vault.ticks(8);
     let seen: TaskSeen = vault.owner(task_verbs::GET, &TaskRef { task: done_task }, home());
@@ -106,7 +106,7 @@ fn a_try_set_aside_before_the_due_moment_and_the_done_one_after_the_lapse_told_i
     let task = a_task(&mut vault, "a task", Some(&ben));
     let made = names_a_task(&mut vault, &ben, task);
     finish(&mut vault, Some(&ben), task);
-    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new() }, home());
+    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new(), attempt: None }, home());
     let _: TaskMoved = vault.done_by(Some(ben.key), task_verbs::ACCEPT, &TaskRef { task }, home());
     // Past the lapse moment, with no tick since the make: both result rows are told in one stretch.
     vault.machine.later(3 * DAY);
@@ -131,7 +131,7 @@ fn a_result_the_owner_sets_aside_by_a_redo_after_a_tick_keeps_nothing_and_a_seco
     vault.tick_after(1_000);
     vault.ticks(8);
     assert_eq!(kept_and_state(&mut vault, made.promise), (vec![true], Stated::Kept), "the done result keeps the open occurrence");
-    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new() }, home());
+    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new(), attempt: None }, home());
     vault.tick_after(1_000);
     vault.ticks(8);
     assert_eq!(kept_and_state(&mut vault, made.promise), (vec![false], Stated::Open), "the result set aside keeps nothing: the promise is open again");
@@ -157,7 +157,7 @@ fn a_keep_older_than_the_result_that_now_closes_the_task_is_undone_when_the_redo
     vault.tick_after(1_000);
     vault.ticks(8);
     assert_eq!(kept_and_state(&mut vault, made.promise), (vec![true], Stated::Kept));
-    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new() }, home());
+    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new(), attempt: None }, home());
     let _: TaskMoved = vault.done_by(Some(ben.key), task_verbs::ACCEPT, &TaskRef { task }, home());
     vault.machine.later(3 * DAY);
     finish(&mut vault, Some(&ben), task);

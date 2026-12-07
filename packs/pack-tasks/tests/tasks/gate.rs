@@ -66,7 +66,7 @@ fn the_tries_of_a_task_read_back_each_with_who_held_it_and_how_it_ended() {
     let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
     let task = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("turn the compost") });
     let first = tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task });
-    tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "no time this week".into() });
+    tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "no time this week".into(), attempt: None });
     let second = tasks.moved(Some(&cal), verbs::TAKE, &TaskRef { task });
     let ends = |seen: &TriesSeen| seen.tries.iter().map(|one| (Some(one.attempt), one.number, one.by, one.ended.as_ref().map(|end| (end.how, end.text.clone())))).collect::<Vec<_>>();
     let open: TriesSeen = tasks.done(None, verbs::TRIES, &TaskRef { task });
@@ -74,6 +74,40 @@ fn the_tries_of_a_task_read_back_each_with_who_held_it_and_how_it_ended() {
     tasks.moved(Some(&cal), verbs::FINISH, &FinishArgs { task, attempt: None, result: "turned".into(), behind: None, judged: None });
     let done: TriesSeen = tasks.done(Some(&bea), verbs::TRIES, &TaskRef { task });
     assert_eq!((done.state, ends(&done)[1].3.clone()), (TaskState::Done, Some((TryEnd::Done, "turned".to_string()))));
+}
+
+/// TEAM-05 of the team's batch read: a hand-back ends only the try it was written for. Bea takes the task (try 1);
+/// the owner, out of touch with her first session, reassigns it to her and her second session accepts (try 2). The
+/// hand-back the first session wrote for try 1 naming no try comes only now: it ends nothing, nor does one that names
+/// try 1, and try 2 stands open and held. One that names try 2 gives it back. A taker who closed each of her earlier
+/// tries herself still gives back with no try named.
+#[test]
+fn a_late_hand_back_of_an_earlier_try_does_not_end_the_next_try_under_the_same_key() {
+    use pack_tasks::forms::{NoteArgs, TriesSeen};
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let task = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("turn the compost") });
+    let first = tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task }).attempt.expect("the take answers its try");
+    tasks.moved(None, verbs::REASSIGN, &AssignArgs { task, to: bea.id });
+    let second = tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task }).attempt.expect("the accept answers its try");
+    assert_ne!(first, second, "the accept after the reassign is a try of its own: the checks below can fail");
+    let late = tasks.refused(Some(&bea), verbs::GIVE_BACK, &NoteArgs::new(task, "abandon first experiment"));
+    assert_eq!(late.word, words::CLOSED_TRY, "a hand-back that names no try, after the owner set her try aside, ends nothing: {}", late.why);
+    assert!(late.why.contains("attempt"), "the refusal says to name the try: {}", late.why);
+    let named_first = tasks.refused(Some(&bea), verbs::GIVE_BACK, &NoteArgs { attempt: Some(first), ..NoteArgs::new(task, "abandon first experiment") });
+    assert_eq!(named_first.word, words::CLOSED_TRY, "a hand-back that names the closed try ends nothing: {}", named_first.why);
+    let held = tasks.get(None, task);
+    assert_eq!((held.state, held.holder, held.attempt), (TaskState::Taken, Some(bea.id), Some(second)), "try 2 stands");
+    let tries: TriesSeen = tasks.done(None, verbs::TRIES, &TaskRef { task });
+    assert_eq!(tries.tries.iter().map(|one| (one.attempt, one.ended.is_some())).collect::<Vec<_>>(), vec![(first, true), (second, false)], "try 2 has not ended");
+    let back = tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { attempt: Some(second), ..NoteArgs::new(task, "the second try is over") });
+    assert_eq!((back.attempt, back.state), (Some(second), TaskState::Assigned), "a hand-back that names the try that stands gives it back");
+    // Cal takes and gives back twice with no try named: each earlier try he closed himself.
+    let other = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("sift the compost") });
+    for round in ["first", "second"] {
+        tasks.moved(Some(&cal), verbs::TAKE, &TaskRef { task: other });
+        assert_eq!(tasks.moved(Some(&cal), verbs::GIVE_BACK, &NoteArgs::new(other, round)).state, TaskState::Open, "his {round} hand-back with no try named");
+    }
 }
 
 /// The declared undo of `tasks.take` is `tasks.give_back`: a take that is given back is spent, the task reads
@@ -86,7 +120,7 @@ fn a_take_that_is_given_back_opens_the_task_again_and_another_member_takes_it() 
     let task = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("turn the compost") });
     tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task });
     assert_eq!(tasks.refused(Some(&cal), verbs::TAKE, &TaskRef { task }).word, words::NOT_HOLDER, "while it is held nobody else takes it: the take below can fail");
-    assert_eq!(tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "no time this week".into() }).state, TaskState::Open, "the give-back answers the state the task then reads as");
+    assert_eq!(tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "no time this week".into(), attempt: None }).state, TaskState::Open, "the give-back answers the state the task then reads as");
     let open = tasks.get(None, task);
     assert_eq!((open.state, open.assignee, open.holder), (TaskState::Open, None, None), "given back: open for another taker");
     assert_eq!(tasks.moved(Some(&cal), verbs::TAKE, &TaskRef { task }).state, TaskState::Taken);
@@ -411,7 +445,7 @@ fn a_list_goes_on_after_the_cursor_it_answered_until_every_task_was_given_once_a
     in_key_order.sort_by_key(|task| task.to_stored());
     // The two tasks first in the order of the walk have ended; the live one is behind them.
     for ended in &in_key_order[..2] {
-        tasks.moved(None, verbs::CANCEL, &NoteArgs { task: *ended, text: String::new() });
+        tasks.moved(None, verbs::CANCEL, &NoteArgs { task: *ended, text: String::new(), attempt: None });
     }
     let (mut after, mut given, mut live) = (None, Vec::new(), Vec::new());
     for _ in 0..4 {
@@ -440,7 +474,7 @@ fn the_vaults_owner_may_force_the_cancel_of_a_task_he_did_not_make_and_a_member_
     let mut tasks = Tasks::open();
     let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
     let task = tasks.create(Some(&bea), &CreateArgs::line("clear the old shed"));
-    let args = NoteArgs { task, text: String::new() };
+    let args = NoteArgs { task, text: String::new(), attempt: None };
     assert_eq!(tasks.refused(Some(&cal), verbs::CANCEL, &args).word, words::NOT_OWNER, "a member who did not make it does not cancel it");
     assert_eq!(tasks.refused(Some(&cal), verbs::CANCEL_FORCE, &args).word, core_grant::words::MISSING_POWER, "and no role holds the power to force it");
     assert_eq!(tasks.refused(None, verbs::CANCEL, &args).word, words::NOT_OWNER, "the plain cancel stays the task's owner's, also for the vault's Owner");

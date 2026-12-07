@@ -137,7 +137,7 @@ fn a_cancel_on_a_forked_task_reads_as_cancelled_on_both_machines_the_owners_assi
     assert_eq!(apart.state, TaskState::Taken);
     tasks.vault.exchange_with(&mut second);
     assert_eq!((get(&mut tasks.vault, &ann, task).state, get(&mut second, &ann, task).state), (TaskState::Forked, TaskState::Forked));
-    let cancel = NoteArgs { task, text: String::new() };
+    let cancel = NoteArgs { task, text: String::new(), attempt: None };
     assert_eq!(tasks.moved(Some(&ann), verbs::CANCEL, &cancel).state, TaskState::Cancelled);
     tasks.vault.exchange_with(&mut second);
     for machine in [&mut tasks.vault, &mut second] {
@@ -160,7 +160,7 @@ fn a_cancel_on_a_forked_task_reads_as_cancelled_on_both_machines_the_owners_assi
     tasks.vault.exchange_with(&mut second);
     tasks.vault.tick_after(1_000);
     assert_eq!(get(&mut tasks.vault, &ann, kept).state, TaskState::Forked);
-    assert_eq!(tasks.moved(Some(&ann), verbs::CANCEL, &NoteArgs { task: kept, text: String::new() }).state, TaskState::Done, "the cancel answers the state the task then reads as");
+    assert_eq!(tasks.moved(Some(&ann), verbs::CANCEL, &NoteArgs { task: kept, text: String::new(), attempt: None }).state, TaskState::Done, "the cancel answers the state the task then reads as");
     tasks.vault.exchange_with(&mut second);
     for machine in [&mut tasks.vault, &mut second] {
         let seen = get(machine, &ann, kept);
@@ -221,7 +221,7 @@ fn an_owners_assign_that_meets_a_take_closes_the_takers_try_the_assignee_accepts
     let held = get(&mut second, &ann, task);
     assert_eq!((first.state, held.state, held.holder, held.attempt), (TaskState::Taken, TaskState::Taken, Some(bea.id), first.attempt), "the assignee's accept counts: the taker's try does not stand in its way");
     let _: Moved = second.done_by(Some(bea.key), verbs::REPORT, &ReportArgs { task, text: "the split is found".into(), blocked_on: Vec::new() }, project());
-    let note = NoteArgs { task, text: "it is my try".into() };
+    let note = NoteArgs { task, text: "it is my try".into(), attempt: None };
     let told = [
         proofs_host::refused(second.call_as(&cal.key, verbs::FINISH, &finish("mended"), project())),
         proofs_host::refused(second.call_as(&cal.key, verbs::REPORT, &ReportArgs { task, text: "half way".into(), blocked_on: Vec::new() }, project())),
@@ -231,7 +231,7 @@ fn an_owners_assign_that_meets_a_take_closes_the_takers_try_the_assignee_accepts
     for refusal in told {
         assert!(refusal.word == words::NOT_HOLDER && refusal.why.contains(&hex(bea.id)), "the taker's move is refused and told who holds the task: {} {}", refusal.word, refusal.why);
     }
-    let back: Moved = second.done_by(Some(bea.key), verbs::GIVE_BACK, &NoteArgs { task, text: "the clamp is missing".into() }, project());
+    let back: Moved = second.done_by(Some(bea.key), verbs::GIVE_BACK, &NoteArgs { task, text: "the clamp is missing".into(), attempt: None }, project());
     let again: Moved = second.done_by(Some(bea.key), verbs::ACCEPT, &TaskRef { task }, project());
     assert_eq!((back.state, again.state, again.attempt != first.attempt), (TaskState::Assigned, TaskState::Taken, true));
     let done: Moved = second.done_by(Some(bea.key), verbs::FINISH, &finish("mended, with a new clamp"), project());

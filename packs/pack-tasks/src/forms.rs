@@ -278,6 +278,19 @@ pub struct AssignArgs {
 pub struct NoteArgs {
     pub task: Id,
     pub text: String,
+    /// `tasks.give_back` alone: the try the hand-back was written for, as `tasks.accept` or `tasks.take` answered it
+    /// (`None`: the caller's open try, unless an earlier try of the caller was set aside by another's hand; see
+    /// `give_back`). The other verbs of this form do not read it. (Added at the end of the form after its first
+    /// publication: written only when set, so a form without it is the first form byte for byte.)
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
+    pub attempt: Option<Id>,
+}
+
+impl NoteArgs {
+    /// The task and its text, naming no try.
+    pub fn new(task: Id, text: impl Into<String>) -> NoteArgs {
+        NoteArgs { task, text: text.into(), attempt: None }
+    }
 }
 
 /// `tasks.report`: progress, or with `blocked_on` a block and on what.

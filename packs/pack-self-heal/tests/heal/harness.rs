@@ -149,7 +149,7 @@ impl Heal {
         let accepted: Moved = self.done(Some(assignee), pack_tasks::verbs::ACCEPT, &TaskRef { task });
         let attempt = accepted.attempt.expect("an accept opens a try");
         while_live(self, task, attempt);
-        let _: Moved = self.done(None, pack_tasks::verbs::FAIL, &NoteArgs { task, text: "the seed tray flooded".into() });
+        let _: Moved = self.done(None, pack_tasks::verbs::FAIL, &NoteArgs { task, text: "the seed tray flooded".into(), attempt: None });
         let result = self
             .stored()
             .into_iter()

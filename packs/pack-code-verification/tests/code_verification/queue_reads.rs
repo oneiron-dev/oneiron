@@ -327,7 +327,7 @@ fn a_raise_whose_task_failed_starts_a_new_task_and_one_whose_task_stands_says_so
     let (first, word) = raise_once(&mut q.vault);
     assert_eq!(word.as_deref(), Some("verification.raised"));
     let first = first.expect("the first task");
-    let fail = pack_tasks::forms::NoteArgs { task: first, text: "stand-in: the checker did not hold".into() };
+    let fail = pack_tasks::forms::NoteArgs { task: first, text: "stand-in: the checker did not hold".into(), attempt: None };
     done(q.vault.owner_frame(pack_tasks::verbs::FAIL, ActInput { args: encode(&fail), ..ActInput::default() }, home()), &pack_tasks::verbs::FAIL);
     let (second, word) = raise_once(&mut q.vault);
     let second = second.expect("the second task");

@@ -56,7 +56,7 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     use pack_tasks::words;
     let mut tasks = Tasks::open();
     let (bea, cal) = (tasks.member("Bea", Some(project())), tasks.member("Cal", Some(project())));
-    let note = |task, text: &str| NoteArgs { task, text: text.into() };
+    let note = |task, text: &str| NoteArgs { task, text: text.into(), attempt: None };
     // The role tree: a milestone under a goal, a task under a milestone; a task under a task is refused.
     let goal = tasks.create(None, &CreateArgs { role: Role::Goal, ..CreateArgs::line("a kitchen garden") });
     let milestone = tasks.create(None, &CreateArgs { role: Role::Milestone, parent: Some(goal), ..CreateArgs::line("beds ready by April") });
@@ -235,11 +235,11 @@ fn the_holders_refusal_records_one_objection_at_voice_gives_the_task_back_at_vet
         task
     };
     let reports = |tasks: &mut Tasks, task| tasks.stored().into_iter().filter(|(key, _)| key.table == kinds::REPORT && key.key.starts_with(&pack_tasks::forms::TaskRef { task }.task.to_stored())).count();
-    let refuse = |task| NoteArgs { task, text: "this is the wrong bed".into() };
+    let refuse = |task| NoteArgs { task, text: "this is the wrong bed".into(), attempt: None };
     // The default: no level set reads as voice.
     // Only the AGENT that runs a task refuses it through the dial; a person who holds one gives it back or declines.
     let by_a_person = held_by(&mut tasks, &bea, "weed the path");
-    assert_eq!(tasks.refused(Some(&bea), verbs::REFUSE, &NoteArgs { task: by_a_person, text: "  ".into() }).word, words::INPUT_UNREADABLE, "a refusal names its reason: a blank one is refused");
+    assert_eq!(tasks.refused(Some(&bea), verbs::REFUSE, &NoteArgs { task: by_a_person, text: "  ".into(), attempt: None }).word, words::INPUT_UNREADABLE, "a refusal names its reason: a blank one is refused");
     let not_an_agent = tasks.refused(Some(&bea), verbs::REFUSE, &refuse(by_a_person));
     assert!(not_an_agent.word == words::REFUSAL_NOT_ALLOWED && not_an_agent.why.contains("agent"), "a person's no is no self-refusal: {}", not_an_agent.why);
     assert_eq!(reports(&mut tasks, by_a_person), 0, "and nothing is recorded for it");
@@ -480,7 +480,7 @@ fn a_pack_that_hears_tasks_report_learns_of_a_give_back_and_reads_the_live_try_w
     let kept = |tasks: &mut Tasks| tasks.stored().into_iter().find(|(key, _)| key == &kept_key(task)).map(|(_, row)| (row.place, row.read::<Kept>().expect("a kept row reads")));
     let (at, told) = kept(&mut tasks).expect("the hearer was told of the report");
     assert_eq!((at, told.attempt, told.state), (project(), attempt, TaskState::Taken), "told of progress, it read the open try at the task's place");
-    tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "out of time".into() });
+    tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "out of time".into(), attempt: None });
     tasks.vault.ticks(4);
     let (_, after) = kept(&mut tasks).expect("still kept");
     assert_eq!((after.attempt, after.state), (None, TaskState::Assigned), "told of the give-back, it read that no try stands: {after:?}");
@@ -524,7 +524,7 @@ fn the_body_of_the_pack_the_filler_key_names_revises_the_line_at_the_number_the_
     let mut tasks = Tasks::open_with_a_tracker();
     let bea = tasks.member("Bea", Some(project()));
     let task = tasks.create(Some(&bea), &CreateArgs::line("mirror the roadmap"));
-    let cancel = |task| NoteArgs { task, text: "closed in the tracker".into() };
+    let cancel = |task| NoteArgs { task, text: "closed in the tracker".into(), attempt: None };
     let revise = |expected| ReviseArgs { line: Some("mirror the roadmap, second draft".into()), expected, ..ReviseArgs::of(task) };
     let name_the_filler = |tasks: &mut Tasks, name: &str| match tasks.vault.set(None, pack_tasks::keys::TRACKER_FILLER, Value::Text(name.into())) {
         CallAnswer::Done { .. } => {}
@@ -604,7 +604,7 @@ fn the_body_of_the_pack_the_filler_key_names_revises_the_line_at_the_number_the_
     for (by, refusal) in [
         (ASSIGN_TASK, tasks.refused(None, ASSIGN_TASK, &AssignArgs { task: owned, to: owner })),
         (REASSIGN_TASK, tasks.refused(None, REASSIGN_TASK, &AssignArgs { task: owned, to: owner })),
-        (REDO_TASK, tasks.refused(None, REDO_TASK, &NoteArgs { task: owned, text: "reopened in the tracker".into() })),
+        (REDO_TASK, tasks.refused(None, REDO_TASK, &NoteArgs { task: owned, text: "reopened in the tracker".into(), attempt: None })),
         (WITHDRAW_ASK, tasks.refused(None, WITHDRAW_ASK, &TaskRef { task: owners_ask })),
         (ASK_TASK, tasks.refused(None, ASK_TASK, &AskArgs { task: None, spec: yes_or_no("is the tracker's board clear", &[bea.id], None) })),
     ] {

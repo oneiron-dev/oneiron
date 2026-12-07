@@ -719,7 +719,7 @@ fn a_verbs_report(who: Id) -> ReportArgs {
 
 /// The Owner cancels an ask of the pack's in `tasks` (`tasks.cancel.force`): it reads withdrawn, with no settlement.
 fn the_owner_cancels(vault: &mut Vault, ask: Id) {
-    let _: pack_tasks::forms::Moved = vault.owner(pack_tasks::verbs::CANCEL_FORCE, &pack_tasks::forms::NoteArgs { task: ask, text: String::new() }, place());
+    let _: pack_tasks::forms::Moved = vault.owner(pack_tasks::verbs::CANCEL_FORCE, &pack_tasks::forms::NoteArgs { task: ask, text: String::new(), attempt: None }, place());
 }
 
 /// The fourth reading's MED 1 (a): the Owner cancels the ask in the real `tasks`; a caller not named before then
