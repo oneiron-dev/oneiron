@@ -8,9 +8,11 @@
 #                                             the builder's key folder lead-<builder>, A PLACE OF ITS OWN and its room there
 #                                             (as attach.sh gives a company: one room a place, q43), and the role member at
 #                                             the table's place too, where the lane's rows stay (the vault's place: the
-#                                             record `table` beside the vault; a vault whose first builder was attached
-#                                             before that record keeps that builder's place, where its rows were
-#                                             imported; else it is drawn once). Run again, it changes nothing.
+#                                             record `table` beside the vault, drawn once; never a builder's own place:
+#                                             a vault whose rows were imported at its first builder's place, before
+#                                             that record, gets the vault's place drawn now, its builders made members
+#                                             there and its rows imported there anew by `import`). Run again, it
+#                                             changes nothing.
 #   bash tools/m2/lane.sh rows <engine_rows sqlite>       prints the lane's table, its build and question rows in its
 #                                             order, as one JSON list (read only; the sqlite table stays the lane's record)
 #   bash tools/m2/lane.sh import <builder> <rows.json> [<note file>...]
@@ -49,24 +51,37 @@ M2_LANE_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 M2_ORDER='{"task":"@TASK@","line":null,"objective":null,"intent":null,"limits":null,"read_first":null,"done_means":null,"ask_when":null,"priority":@ORDER@}'
 M2_LIST_ALL='{"kind":null,"tag":null,"about":null,"count":null}'
 
-# table_place: TABLE, the place where the lane's rows stay (the vault's place), in the record `table` beside the vault
-# (FA). With no record: the place of the first builder attached (its made_at), where `import` put the rows before each
-# builder had a place of its own; with no builder either, one drawn now. Recorded once, and listed in `places`.
+# table_place: TABLE, the place where the lane's rows stay: the vault's place, a place of no builder, in the record
+# `table` beside the vault (FA), drawn once (`id`) and listed in `places`. THE MIGRATION: with no record, or a record that
+# names a builder's own place (a vault whose first builder was attached before the record, its rows imported at that
+# builder's place), the vault's place is drawn now; the place before is kept in `table.at-builder`, and the record
+# `imported` of the rows made there is set aside in `imported.at-builder` so that `import` makes each row anew at the
+# table's place (a task's caller key is its place's). The rows at the builder's place stay as they are (nothing is
+# deleted); lane_builder makes each builder attached before a member at the table's place.
 TABLE=""
+builders_place() { local f; for f in "$FA"/lead-*.made; do [ -f "$f" ] && grep -qxF -- "place=$1" "$f" && return 0; done; return 1; }
 table_place() {
   TABLE=$(head -1 "$FA/table" 2>/dev/null)
-  [ -n "$TABLE" ] && return 0
-  local f first=""
-  first=$(for f in "$FA"/lead-*.made; do [ -f "$f" ] && printf '%s\t%s\n' "$(sed -n 's/^made_at=//p' "$f")" "$f"; done | sort | head -1 | cut -f2)
-  if [ -n "$first" ]; then
-    TABLE=$(sed -n 's/^place=//p' "$first")
-  else
-    ask "\`id\` on A (the table's place)" "$T/table" oa id || return 1
-    TABLE=$(head -1 "$T/table")
-  fi
-  [ -n "$TABLE" ] || { WHY="no place for the table's rows: \`id\` drew none, or the first builder's record names none"; return 1; }
+  if [ -n "$TABLE" ] && ! builders_place "$TABLE"; then return 0; fi
+  local before=$TABLE
+  ask "\`id\` on A (the vault's place, the table's)" "$T/table.drawn" oa id || return 1
+  TABLE=$(head -1 "$T/table.drawn")
+  [ -n "$TABLE" ] || { WHY="no place for the table's rows: \`id\` drew none"; return 1; }
+  ! builders_place "$TABLE" || { WHY="\`id\` drew a builder's own place for the table: $TABLE"; return 1; }
+  [ -z "$before" ] || printf '%s\n' "$before" >> "$FA/table.at-builder"
+  if [ -s "$FA/imported" ]; then cat "$FA/imported" >> "$FA/imported.at-builder" && rm -f "$FA/imported" || { WHY="the record imported was not set aside"; return 1; }; fi
   printf '%s\n' "$TABLE" > "$FA/table"
   grep -qxF -- "$TABLE" "$FA/places" 2>/dev/null || printf '%s\n' "$TABLE" >> "$FA/places"
+}
+
+# member_at_table <builder>: a builder attached before the table's place (its record names no table, or another) is
+# made a member there, and its record names it: "table=<place>"
+member_at_table() {
+  local f=$FA/lead-$1.made
+  grep -qxF -- "table=$TABLE" "$f" && return 0
+  ask "grant.give_role of member at the table's place to $1 on A" "$T/role.table" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$TABLE")" || return 1
+  [ "$(jget "$T/role.table" answer)" = done ] || { WHY="grant.give_role of member at the table's place to $1 on A did not answer done: $(first "$T/role.table")"; return 1; }
+  { grep -v '^table=' "$f"; printf 'table=%s\n' "$TABLE"; } > "$f.new" && mv "$f.new" "$f"
 }
 
 # lane_builder <builder>: the Owner's acts that attach one builder to the vault named by FA, PA, DOOR_A, ... (the lane's
@@ -75,7 +90,7 @@ table_place() {
 # the vault, with the table's place as its last line, and the Owner's two commands in attach-<builder>.owner.txt
 lane_builder() {
   local name=$1
-  pack_in tasks && pack_in program && table_place && M2_ALSO_AT=$TABLE attach "$name" && no_key_refused a && no_key_refused b || return 1
+  pack_in tasks && pack_in program && table_place && M2_ALSO_AT=$TABLE attach "$name" && member_at_table "$name" && no_key_refused a && no_key_refused b || return 1
   { kit "$name" && echo "the table's place (the lane's rows: tasks.* and program.* are called at it): $TABLE"; } > "$T/kit" && kit "$name" owner > "$T/kit.owner" \
     || { WHY="the kit's lines were not printed"; return 1; }
   ( umask 077; cp "$T/kit" "$FA/attach-$name.txt"; cp "$T/kit.owner" "$FA/attach-$name.owner.txt" )
@@ -84,9 +99,10 @@ lane_builder() {
 lane_import() {
   local name=$1 rows=$2; shift 2
   { [ -n "${PA:-}" ] || trial_vault; } && attached "$name" || return 1
-  # AT: the table's place, TABLE as table_place set it (the verb import, lane_builder); a caller that set none imports
-  # at the builder's own place, where the rows stood before the table had a place of its own
-  local at=${TABLE:-$COMPANY}
+  # AT: the table's place, TABLE as table_place set it (the verb import, lane_builder); a caller that set none has it
+  # set here: never a builder's own place
+  [ -n "$TABLE" ] || table_place || return 1
+  local at=$TABLE
   local rec=$FA/imported opened=0 found=0 kept=0 wired=0 moved=0 notes=0 f id task order want
   touch "$rec"
   # the rows, in their order: "<order> <id>" a line (a row's own order when the list gives one: an export of the table)
