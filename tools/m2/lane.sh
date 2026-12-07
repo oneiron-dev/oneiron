@@ -31,7 +31,9 @@
 #                                             an open row's wiring, and a claimed row's once its claim stands. Each note file
 #                                             becomes a note titled "<file name> <sha256's first 12>" when none of that title
 #                                             is there. Run again, whole or after a cut at any row, it makes nothing new and
-#                                             ends green; what is done is recorded in `imported` beside the vault.
+#                                             ends green; what is done is recorded in `imported` beside the vault. A row
+#                                             moved before is repaired by a later import that says more of it (TEAM3-04):
+#                                             its brief revised (attempts, a branch), a landing finished, a head handed in.
 #   bash tools/m2/lane.sh export [<destination>]  THE TABLE'S EXPORT (row lane-table-export): the door's read of the table
 #                                             at its place (every row: id, state, order, piece, steps, done and expect,
 #                                             depends, attempts, claim, branch, commit, questions and answers) written as one
@@ -362,10 +364,31 @@ PY
   claimers_hand_in() { local KA=$FA/lead-$1; lead_a call program.hand_in --place "$at" "$2"; }
   # claimers_wait <claimer> <args>: tasks.wait with the claimer's own key (TEAM2-02: a held row keeps why it waits)
   claimers_wait() { local KA=$FA/lead-$1; lead_a call tasks.wait --place "$at" "$2"; }
+  # A ROW ALREADY MOVED IS REPAIRED BY A LATER IMPORT (row t3-04-import-repairs-moved-row; TEAM3-04): a row moved here
+  # before is kept as it is, unless the list now says more of it: taken here and landed or closed since, it is finished
+  # now; taken here and handed in since on a branch at a head that the door does not hold, its claimer hands it in now.
+  # What its brief carries (the attempts before, the branch of a hand-in with no head) is revised by the second pass.
+  local was again
   while read -r order id; do
-    if grep -q "^moved $id " "$rec"; then kept=$((kept + 1)); continue; fi
+    was=$(sed -n "s/^moved $id \([^ ]*\).*/\1/p" "$rec" | tail -1)
+    if [ -n "$was" ] && [ "$was" != Taken ]; then kept=$((kept + 1)); continue; fi
     args create "$id" "$order" > "$T/args" 2> "$T/args.err" || { WHY="the row $id is not read from $rows: $(first "$T/args.err")"; return 1; }
     read -r _ move claimer result < "$T/args.err"
+    if [ -n "$was" ]; then
+      again=""
+      if [ "$move" = done ]; then again=1
+      elif [ "$move" = take ]; then
+        again=$(python3 -I -c 'import json, sys; r = next(x for x in json.load(open(sys.argv[1])) if x["id"] == sys.argv[2]); print(r.get("head") or "" if (r.get("state") or "").replace("-", "_") == "handed_in" and r.get("branch") else "")' "$rows" "$id")
+        if [ -n "$again" ]; then
+          task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
+          if oa call program.landing --place "$at" "\"$task\"" > "$T/handed" 2> /dev/null \
+              && [ "$(unwrap < "$T/handed" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("head") or "")' 2> /dev/null)" = "$again" ]; then
+            again=""
+          fi
+        fi
+      fi
+      [ -n "$again" ] || { kept=$((kept + 1)); continue; }
+    fi
     if grep -q "^row $id " "$rec" && [ "$move" = - ]; then kept=$((kept + 1)); continue; fi
     ask "tasks.create of the row $id at the table's place on A" "$T/open" oa call tasks.create --place "$at" "$(cat "$T/args")" || return 1
     task=$(unwrap < "$T/open" > "$T/open.json" && jget "$T/open.json" task) || { WHY="tasks.create of the row $id answered no task: $(first "$T/open")"; return 1; }
@@ -452,12 +475,15 @@ for r in json.load(open(sys.argv[1])):
     made "the Owner's program.restore_landing of the row $lid" "$T/relanding" || { [ "$?" = 2 ] && continue; return 1; }
     printf 'landing %s %s %s\n' "$lid" "$lcommit" "$lbranch" >> "$rec"; landings=$((landings + 1))
   done < "$T/landings"
-  # second pass: each row's order and wiring, where the record does not hold them as they are now
+  # second pass: each row's order and wiring, where the record does not hold them as they are now. The record of a revise
+  # names the call whole (the first 12 of its sha256 last), so a later import whose brief says more of a row (TEAM3-04:
+  # the attempts before, the branch of a hand-in with no head) revises it again, and one that says the same does not
   while read -r order id; do
     task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
     args revise "$id" "$order" "$task" > "$T/args" 2> "$T/want" || { WHY="the row $id is not read from $rows: $(first "$T/want")"; return 1; }
     want=$(cat "$T/want")
     [ -n "$want" ] || continue
+    want="$want $(sha256sum < "$T/args" | cut -c1-12)"
     if [ "$(grep "^set $id " "$rec" | tail -1)" = "$want" ]; then continue; fi
     ask "tasks.revise of the row $id to its order $order and its wiring" "$T/order" oa call tasks.revise --place "$at" "$(cat "$T/args")" || return 1
     # A REVISE ANSWERED held IS NOT SET (TEAM2-09), as a move of the first pass is not made: it is pending, nothing
