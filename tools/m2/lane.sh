@@ -821,7 +821,10 @@ for t in tasks:
     # row given back since, as the lane's table reopens it, and taken again) is no hand-in of this try: the row reads
     # claimed until its holder hands it in again, as the lane's table says. A landing that names no try (plain work, the
     # Owner's own hand-in, one kept before tries) reads as before
-    this_try = landing.get("reads") == "handed-in" and (not landing.get("attempt") or landing.get("attempt") == t.get("attempt"))
+    # A HAND-IN IN FLIGHT IS A HAND-IN (row export-keeps-an-in-flight-hand-in; TEAM4-03): a landing the door accepted
+    # and that has not published (reads landing: at its turn, its checks or its guard) still holds the handed-in head,
+    # branch, repository and try; the copy keeps them, so a restore hands it in again (never a pass, never a publish)
+    this_try = landing.get("reads") in ("handed-in", "landing") and (not landing.get("attempt") or landing.get("attempt") == t.get("attempt"))
     # THE BRANCH A HANDOVER KEPT (row m3-handover-to-next-seat): a seat that ended mid-row gave it back with its state,
     # one line of it "branch: <branch> at <commit>"; with no landing and no result naming one, the newest such try's
     # branch is the row's, so a row open again keeps the branch the next seat goes on with
@@ -1242,6 +1245,8 @@ lane_land_owe() {
 # open. Its answer is the close's (WHY); a duty settled already gives the answer and line it settled with
 lane_land_finish() {
   local owed=$1 name=$2 work=$3 commit=$4 fd rc dest
+  # no export inside this close pays a duty (this one is being paid, under its lock): a re-entrant pay would wait on it
+  local LAND_IN_DUTY=1
   shift 3
   exec {fd}>> "$owed.lock" && flock -w 120 "$fd" || { WHY="the duty $owed was not locked"; return 1; }
   if [ ! -f "$owed" ]; then
