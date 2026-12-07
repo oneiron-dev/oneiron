@@ -19,8 +19,34 @@ exec < /dev/null
 T=$(mktemp -d /tmp/m2-usage-header.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 WHY=""
-# the booked copies under tools/m2 that hold a counted usage line as booked (file name, its finding)
-BOOKED="team2_restore_held_handin.sh"  # TEAM2-04
+# THE BOOKED COPIES (q61, q62; row usage-skips-booked-copies), one file name a line, named once: every booked check of the
+# batch reads m2, team and team-2 of 7 Dec 2026 (their tests/tools/m2) that this check's own scan calls counted there, whether
+# or not the tree holds it yet. A booked check is copied into the tree byte for byte and never edited (direction 8), so its
+# count never drifts. A listed name the tree lacks, or whose copy here has the uncounted line, is no error.
+BOOKED='
+hook_end_room_reads.sh
+landing_failed_export_green.sh
+landing_held_finish.sh
+landing_two_inputs_export.sh
+model_down.sh
+model_restart.sh
+seat_key_recovery.sh
+seat_note_own_edit_missed.sh
+seat_note_own_session_mcp_copies.sh
+seat_note_read_not_write.sh
+team2_restore_held_handin.sh
+team2_restore_landing.sh
+team2_restore_outside_dep.sh
+team2_restore_states.sh
+team_board_ready.sh
+team_claim_dep.sh
+team_claims_race.sh
+team_recall_growth.sh
+team_restart.sh
+turn_restart.sh
+turn_sessions.sh
+upgrade_rollback.sh
+'
 
 usage_header() {
   mkdir -p "$T/tools" && cp -R "$HERE" "$T/tools/m2" && cp -R "$HERE/../m1" "$T/tools/m1" \
@@ -42,8 +68,9 @@ usage_header() {
   counted=$(grep -rnIE -e "sed +-n +['\"]?[0-9]+,[0-9]+p['\"]? +\"?\\\$(0|\{0\}|\{BASH_SOURCE)" \
                        -e "(head|tail) +(-n *)?[-+]?[0-9]+ +\"?\\\$(0|\{0\}|\{BASH_SOURCE)" "$HERE" | sed "s|^$HERE/|tools/m2/|")
   local booked
-  booked=$(awk -F: -v names=" $BOOKED " 'index(names, " " substr($1, 10) " ")' <<< "$counted" | cut -d: -f1 | sort -u | grep -c .)
-  counted=$(awk -F: -v names=" $BOOKED " '!index(names, " " substr($1, 10) " ")' <<< "$counted")
+  local names; names=" $(tr '\n' ' ' <<< "$BOOKED") "
+  booked=$(awk -F: -v names="$names" 'index(names, " " substr($1, 10) " ")' <<< "$counted" | cut -d: -f1 | sort -u | grep -c .)
+  counted=$(awk -F: -v names="$names" '!index(names, " " substr($1, 10) " ")' <<< "$counted")
   [ -z "$counted" ] \
     || { WHY="$(grep -c . <<< "$counted") counted usage lines under tools/m2, the first: $(head -3 <<< "$counted" | cut -c1-160 | tr '\n' ' ')"; return 1; }
   local scripts
