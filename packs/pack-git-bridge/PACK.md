@@ -16,5 +16,14 @@ This build declares seven verbs:
   are what the pointer claims; `git.lfs.get` (read) gives a stretch back; `git.lfs.verify` (read) says whether a file
   with that id and size is here.
 
-No role preset holds any of them. Clone, fetch, push with a pack, git's own HTTP paths, export, import and the mirror wait for
-the core (NOTES.md, "What is not done").
+- `git.worktree` (write, 0.2.0): a worktree of a repository on the machine whose door is asked, on a new branch of the
+  caller's own (`{"repository","branch","worktree","base"}`, folders absolute). Stock git makes it through the host's process
+  port (`program.process`; the pack `program` must be installed) at the host's next turn: a seat's git runs confined as a
+  seat's program does, the Owner's own as the host's user. A commit made in the worktree is on that branch in the repository.
+  `git.worktree.read` (read) gives the making under the worktree's folder: `Making`, `Made` (with the branch's commit),
+  `Failed` (git's exit and last lines) or `Cut`. `git.worktree_refused` names a folder, branch or base refused before
+  anything is sent. The check: `tools/m3/git_bridge.sh`.
+
+No role preset holds any of them: the Owner gives `git.worktree` by name. Clone, fetch, push with a pack (so the vault's
+ref rows follow a worktree's branch: G3), git's own HTTP paths, export, import and the mirror wait for the core (NOTES.md,
+"What is not done").

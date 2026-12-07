@@ -149,7 +149,7 @@ fn only_the_forcing_push_declares_the_protected_ref_guarded_effect() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 26a7742ae3a8f26a80c0962d4a2a41f0954fa13c5fae683af57d25caef70674a");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 d7c09714037e5ecf87980e615714d8dba77b03ec2ec4b7c916d7fe7859bdddf4");
 }
 
 #[path = "../../declaration_pin.rs"]

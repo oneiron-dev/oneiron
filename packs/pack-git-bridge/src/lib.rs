@@ -22,12 +22,18 @@ pub mod push_ref_requests;
 pub mod ref_landing_rules;
 pub mod repository_maintenance;
 pub mod served_repository_name;
+pub mod worktree;
 
 #[cfg(test)]
 mod tests;
 
 pub use body::{GitBody, body};
 pub use declaration::declaration;
+
+/// Every form the declaration names, with its Rust type: the door reads the verbs' arguments as JSON through them.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
 
 use core_pack_api::base::register::Name;
 
@@ -61,6 +67,11 @@ pub mod kinds {
     pub const LFS: Name = Name::new("git.lfs");
     /// Named for a later build (G7): a mirror outside.
     pub const MIRROR: Name = Name::new("git.mirror");
+    /// A worktree a seat asked for (`git.worktree`): the repository's folder, the branch, the worktree's folder, who
+    /// asked and how the making reads. Table `git.worktree_kept`, keyed by the worktree's folder, at the act's place.
+    pub const WORKTREE: Name = Name::new("git.worktree_kept");
+    /// Which worktree a request sent to the host's port belongs to, by the act it was sent under.
+    pub const WORKTREE_SENT: Name = Name::new("git.worktree_sent");
 }
 
 pub mod verbs {
@@ -82,6 +93,14 @@ pub mod verbs {
     pub const LFS_GET: Name = Name::new("git.lfs.get");
     /// Read: whether a large file with an id and a size is here.
     pub const LFS_VERIFY: Name = Name::new("git.lfs.verify");
+    /// Write: a worktree of a repository on the machine whose door is asked, on a new branch of the caller's own,
+    /// made by stock git through the host's process port (`program.process`) at the host's next turn. A commit in it
+    /// is on that branch in the repository (git's worktrees share the repository's refs and objects).
+    pub const WORKTREE: Name = Name::new("git.worktree");
+    /// Read: the worktree kept under a folder, and how its making reads (`making`, `made`, `failed`, `cut`).
+    pub const WORKTREE_READ: Name = Name::new("git.worktree.read");
+    /// The entry only the core calls: what became of the making.
+    pub const WORKTREE_OUTCOME: Name = Name::new("git.worktree.outcome");
     /// Named for later builds (section 2 of the brief); not declared in this one.
     pub const FETCH: Name = Name::new("git.fetch");
     pub const LFS_BATCH: Name = Name::new("git.lfs.batch");
@@ -101,6 +120,18 @@ pub mod leaned {
     pub const CODE_REPOSITORY: Name = Name::new("code.repository");
     /// `queue.withdraw` (`merge-queue`): the undo the brief names for `git.push` once a push is a change (G3).
     pub const QUEUE_WITHDRAW: Name = Name::new("queue.withdraw");
+    /// The host's port that runs one program on this machine (offered by the pack `program`; the host fills it), and
+    /// its one operation: stock git runs through it.
+    pub const PROCESS_PORT: Name = Name::new("program.process");
+    pub const PROCESS_RUN: Name = Name::new("program.process.run");
+}
+
+/// The request a making of a worktree sends through the host's port: the machine's own marker host (no host of the
+/// network), its method and path.
+pub mod request {
+    pub const HOST: &str = "@this-machine";
+    pub const METHOD: &str = "POST";
+    pub const PATH: &str = "/git/worktree";
 }
 
 pub mod keys {
@@ -135,7 +166,12 @@ pub mod words {
     pub const INVALID: Name = Name::new("git.invalid");
     /// A large file's bytes whose length or SHA-256 is not what its pointer claims.
     pub const LFS_DIGEST_DIFFERS: Name = Name::new("git.lfs_digest_differs");
-    pub const ERRORS: &[Name] = &[NOT_ORIGIN_HERE, REF_MOVED, REF_REFUSED, NEEDS_PUSH_FORCE, NOT_THE_OWNER, NOT_THERE, INVALID, LFS_DIGEST_DIFFERS];
+    /// `git.worktree` named a folder that is not absolute, a branch outside git's grammar, or a base that is no
+    /// revision's name: nothing is sent to the host.
+    pub const WORKTREE_REFUSED: Name = Name::new("git.worktree_refused");
+    /// `git.worktree.read` of a folder no worktree is kept under.
+    pub const NO_SUCH_WORKTREE: Name = Name::new("git.no_such_worktree");
+    pub const ERRORS: &[Name] = &[NOT_ORIGIN_HERE, REF_MOVED, REF_REFUSED, NEEDS_PUSH_FORCE, NOT_THE_OWNER, NOT_THERE, INVALID, LFS_DIGEST_DIFFERS, WORKTREE_REFUSED, NO_SUCH_WORKTREE];
     /// Named for a later build (G7, G97).
     pub const MIRROR_HAS_MARKED_KEY: Name = Name::new("git.mirror_has_marked_key");
 }

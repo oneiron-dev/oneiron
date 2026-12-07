@@ -1,14 +1,17 @@
 //! The declaration of the pack `git`: everything the core carries it by. Data only.
 
-use crate::{EFFECT_ROWS, PACK, kinds, verbs, words};
+use crate::forms::names as forms;
+use crate::{EFFECT_ROWS, PACK, kinds, leaned, request, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::checkin::effects::PROTECTED_REF_MOVE_OR_DELETE;
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::Loss;
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, PlaceFrom, Undo, VerbDecl, Version, Words};
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+/// 0.2.0: `git.worktree`, `git.worktree.read` and the core's `git.worktree.outcome` (row m3-git-bridge-core-needs).
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 fn form(last: &str) -> Name {
     Name::parse(&format!("git.verb_form.{last}")).expect("a form's name")
@@ -33,7 +36,19 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         at_input(VerbDecl::write(verbs::LFS_PUT, form("lfs_put_args"), form("lfs_put"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
         at_input(VerbDecl::read(verbs::LFS_GET, form("lfs_get_args"), form("lfs_bytes"))),
         at_input(VerbDecl::read(verbs::LFS_VERIFY, form("lfs_verify_args"), form("lfs_verified"))),
+        // A worktree through the bridge (M3 piece 3): stock git makes it on the machine, through the host's process
+        // port, at the host's next turn; what became of it reaches the core-only outcome. The worktree is the caller's
+        // to work in and to drop: no verb takes it back.
+        worktree(),
+        VerbDecl::read(verbs::WORKTREE_READ, forms::WORKTREE_FOLDER, forms::WORKTREE_SEEN),
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::WORKTREE_OUTCOME, forms::OUTCOME, forms::NOTHING, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) },
     ]
+}
+
+fn worktree() -> VerbDecl {
+    let mut verb = VerbDecl::write(verbs::WORKTREE, forms::WORKTREE_ARGS, forms::WORKTREE_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(leaned::PROCESS_PORT, leaned::PROCESS_RUN);
+    verb.on_outcome = Some(verbs::WORKTREE_OUTCOME);
+    verb
 }
 
 /// The pack's declaration.
@@ -45,8 +60,12 @@ pub fn declaration() -> Declaration {
     // Each row is written FROM its repository's row: a reader not shown the repository is shown none of them, and
     // the repository's erase takes them.
     d.kinds = [kinds::ORIGIN, kinds::REF, kinds::KEEP, kinds::LFS].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
+    // A worktree is kept at the place of the act that asked for it.
+    d.kinds.extend([kinds::WORKTREE, kinds::WORKTREE_SENT].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)));
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
+    d.grant_asked.powers.insert(verbs::WORKTREE_OUTCOME);
+    d.requests.shapes = vec![RequestShape { host: request::HOST.into(), method: request::METHOD.into(), path: request::PATH.into(), class: RequestClass::Send }];
     d.words = Words { purposes: vec![Name::new(crate::body::REF_KEY.as_str()), Name::new(crate::body::KEEP_KEY.as_str()), Name::new(crate::body::LFS_KEY.as_str())], receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: vec![] };
     d
 }

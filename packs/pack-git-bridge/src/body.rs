@@ -43,6 +43,9 @@ impl CompiledBody for GitBody {
             _ if name == &verbs::LFS_PUT => act.lfs_put(read(&args)?),
             _ if name == &verbs::LFS_GET => act.lfs_get(read(&args)?),
             _ if name == &verbs::LFS_VERIFY => act.lfs_verify(read(&args)?),
+            _ if name == &verbs::WORKTREE => crate::worktree::make(cx, view, core, read(&args)?),
+            _ if name == &verbs::WORKTREE_READ => crate::worktree::read(view, read(&args)?),
+            _ if name == &verbs::WORKTREE_OUTCOME => crate::worktree::outcome(view, read(&args)?),
             _ => Err(invalid("this build has no body for that verb")),
         }
     }
