@@ -431,8 +431,14 @@ at_table() { if [ -n "$SEAT_ONLY" ]; then lead_a "$@"; else oa "$@"; fi; }
 # rest by id. A ROW THE DOOR COULD NOT READ (a page's `unreadable`, row t19-22-export-true; TEAM-22): the read is not the
 # whole table, and it fails by name, so that no export is published from it (a missing row and an empty table would read
 # alike at the restore).
-lane_read_table() {
-  local out=$1 after=null n=0 nx un unread=0 task d=$T/door
+# ONE MOMENT OF THE TABLE (row t2-06-export-one-moment; TEAM2-06): the list, the briefs, the tries and the landings are
+# separate calls, and a move between them (a take after the list, before the tries) would publish a row that never was.
+# So the list is read again after the rows' own reads: a row whose list entry changed between the two lists, or whose
+# tries answer a state or a try the newer list does not give, is read again, and the list once more after it, until two
+# lists in a row agree and every row's tries agree with them. Each row then reads as it stood at that last list. A table
+# that keeps changing under M2_READ_ROUNDS (20) such rounds publishes nothing and says so.
+lane_list_pages() {
+  local d=$1 after=null n=0 nx un unread=0
   rm -rf "$d"; mkdir -p "$d"
   while :; do
     ask "tasks.list at the table's place on A" "$d/list.$n" at_table call tasks.list --place "$TABLE" "{\"asked\":null,\"origin\":null,\"role\":null,\"live_only\":false,\"count\":0,\"after\":$after,\"ready_only\":false}" || return 1
@@ -448,15 +454,54 @@ import glob, json, sys
 for f in sorted((f for f in glob.glob(sys.argv[1] + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])):
     d = json.load(open(f)); d = d.get("output", d)
     for (_, t) in d["tasks"]: print(t["task"])' "$d" > "$d/ids" || { WHY="the tasks at the table's place do not read"; return 1; }
-  while read -r task; do
-    ask "tasks.brief of $task at the table's place on A" "$d/brief.$task" at_table call tasks.brief --place "$TABLE" "{\"task\":\"$task\",\"revision\":0}" || return 1
-    ask "tasks.tries of $task at the table's place on A" "$d/tries.$task" at_table call tasks.tries --place "$TABLE" "{\"task\":\"$task\"}" || return 1
-    if ! at_table call program.landing --place "$TABLE" "\"$task\"" > "$d/landing.$task" 2> "$d/landing.$task.err"; then
-      grep -q 'program.not_handed_in' "$d/landing.$task.err" "$d/landing.$task" \
-        || { WHY="program.landing of $task at the table's place on A was refused: $(first "$d/landing.$task.err" "$d/landing.$task")"; return 1; }
-      : > "$d/landing.$task"
-    fi
-  done < "$d/ids"
+}
+
+# lane_rows_moved <list before> <list now> <rows' reads>: the ids of the rows to read again: each row of the newer list
+# that the list before did not give as it gives it now, or whose tries (read between the two lists) answer another state,
+# or not the try the newer list names as held
+lane_rows_moved() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import glob, json, sys
+def output(f):
+    try: x = json.load(open(f))
+    except Exception: return None
+    return x.get("output", x) if isinstance(x, dict) else x
+def listed(d):
+    files = sorted((f for f in glob.glob(d + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1]))
+    return {t["task"]: t for f in files for (_, t) in output(f)["tasks"]}
+before, now, rows = listed(sys.argv[1]), listed(sys.argv[2]), sys.argv[3]
+for task, t in now.items():
+    tries = output(rows + "/tries." + task)
+    held = t.get("attempt")
+    if (json.dumps(before.get(task), sort_keys=True) != json.dumps(t, sort_keys=True) or not isinstance(tries, dict)
+            or tries.get("state") != t.get("state")
+            or (held is not None and held not in [x.get("attempt") for x in tries.get("tries") or []])):
+        print(task)
+PY
+}
+
+lane_read_table() {
+  local out=$1 task d=$T/door round=0
+  rm -rf "$d"; mkdir -p "$d"
+  lane_list_pages "$d/list" || return 1
+  cp "$d/list/ids" "$d/stale"
+  while :; do
+    while read -r task; do
+      ask "tasks.brief of $task at the table's place on A" "$d/brief.$task" at_table call tasks.brief --place "$TABLE" "{\"task\":\"$task\",\"revision\":0}" || return 1
+      ask "tasks.tries of $task at the table's place on A" "$d/tries.$task" at_table call tasks.tries --place "$TABLE" "{\"task\":\"$task\"}" || return 1
+      if ! at_table call program.landing --place "$TABLE" "\"$task\"" > "$d/landing.$task" 2> "$d/landing.$task.err"; then
+        grep -q 'program.not_handed_in' "$d/landing.$task.err" "$d/landing.$task" \
+          || { WHY="program.landing of $task at the table's place on A was refused: $(first "$d/landing.$task.err" "$d/landing.$task")"; return 1; }
+        : > "$d/landing.$task"
+      fi
+    done < "$d/stale"
+    lane_list_pages "$d/again" || return 1
+    lane_rows_moved "$d/list" "$d/again" "$d" > "$d/stale" 2> "$T/door.err" || { WHY="the two reads of the table do not compare: $(first "$T/door.err")"; return 1; }
+    rm -rf "$d/list"; mv "$d/again" "$d/list"
+    [ -s "$d/stale" ] || break
+    round=$((round + 1))
+    [ "$round" -lt "${M2_READ_ROUNDS:-20}" ] || { WHY="the table changed under each of $round reads (rows read again: $(head -c 200 "$d/stale" | tr '\n' ' ')): no read gives one moment of it, and nothing is published"; return 1; }
+  done
   python3 -I - "$d" "$FA" "$out" "$SEAT_WHO" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
 import glob, json, os, re, sys
 d, fa, out = sys.argv[1:4]
@@ -470,7 +515,7 @@ for f in (glob.glob(os.path.join(fa, "lead-*.made")) if fa else []):
     if p: who[p[0]] = os.path.basename(f)[len("lead-"):-len(".made")]
 if not fa and len(sys.argv) > 4 and "=" in sys.argv[4]:  # a builder's own read (seat_inputs): no record beside it, its own name
     who[sys.argv[4].split("=", 1)[0]] = sys.argv[4].split("=", 1)[1]
-tasks = [t for f in sorted((f for f in glob.glob(d + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])) for (_, t) in output(f)["tasks"]]
+tasks = [t for f in sorted((f for f in glob.glob(d + "/list/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])) for (_, t) in output(f)["tasks"]]
 line = {t["task"]: t["line"] for t in tasks}
 QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
 OUTSIDE = re.compile(r"^waits on the row (.*) of the lane's table, not in this import$")
