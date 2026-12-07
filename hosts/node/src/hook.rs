@@ -34,7 +34,8 @@
 //!   Several sessions of one key may overlap; each end closes only its own session's turn. With no open turn of its
 //!   own session the end closes none and the turn is a turn of its own, after the room's head; when another
 //!   session's turn stands open it says so by its session's name (one line on the standard error). A turn left open
-//!   by a session that never ended stays open. What
+//!   by a session that never ended stays open. The end reads the room newest first, a page at a time, until a page
+//!   holds that open turn: one read when the open turn is on the newest page, however long the room is. What
 //!   was asked stands in a turn once: an end that goes on with a turn whose start wrote the same asks carries only
 //!   what was done and said.
 //!
@@ -292,13 +293,10 @@ fn result_of(verb: &str, answer: &Value) -> Result<Value, String> {
     }
 }
 
-fn read_room_args(room: &str, after: &Value) -> String {
-    format!("{{\"room\":{},\"after\":{after},\"rows\":null}}", json!(room))
-}
-
-/// The room's newest `rows` turns, newest first: one page, whatever the room holds (every page names the head).
-fn newest_room_args(room: &str, rows: usize) -> String {
-    format!("{{\"room\":{},\"after\":null,\"rows\":{rows},\"order\":\"NewestFirst\"}}", json!(room))
+/// A page of the room's turns, newest first: from the head (`after` null) or before the turn `after` names (a page's
+/// `next_after`), `rows` of them (none: the room's own page size). Every page names the head.
+fn newest_room_args(room: &str, after: &Value, rows: Option<usize>) -> String {
+    format!("{{\"room\":{},\"after\":{after},\"rows\":{},\"order\":\"NewestFirst\"}}", json!(room), json!(rows))
 }
 
 /// The arguments of `talk.turn.post`: a turn after `head`, or further messages of the person's own open turn.
@@ -459,24 +457,26 @@ impl Hook {
         }
     }
 
-    /// The turns of the room, oldest first, as `talk.read.room` gives them page by page up to its newest (the
-    /// last page is the one with no `next_after`), this machine's head, and the person the read was answered to.
-    /// `first` is the room's first page when it was read already. A page that would start again where the one before
-    /// it started is an error that says where the read stopped, never a whole room.
-    fn room_turns(&self, room: &str, mut first: Option<Value>) -> Result<(Vec<Value>, Value, Value), String> {
+    /// The turns of the room, NEWEST first, as `talk.read.room` gives them page by page from the head back (order
+    /// NewestFirst; the oldest page is the one with no `next_after`), until a page holds a turn `wanted` (of the turn
+    /// and the person the read was answered to) holds of: a recent turn is found on the first page however long the
+    /// room is, and only a turn that is not there reads the room to its oldest page. With them, this machine's head
+    /// (as the last page read names it) and that person. A page that would start again where the one before it
+    /// started is an error that says where the read stopped, never a whole room.
+    fn room_turns(&self, room: &str, wanted: impl Fn(&Value, &Value) -> bool) -> Result<(Vec<Value>, Value, Value), String> {
         let (mut turns, mut after) = (Vec::new(), Value::Null);
         loop {
-            let page = match first.take() {
-                Some(page) => page,
-                None => self.call("talk.read.room", &read_room_args(room, &after))?,
-            };
+            let page = self.call("talk.read.room", &newest_room_args(room, &after, None))?;
             let person = page.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
             let page = page.get("output").cloned().unwrap_or(Value::Null);
-            turns.extend(page["turns"].as_array().cloned().unwrap_or_default());
+            let read = page["turns"].as_array().cloned().unwrap_or_default();
+            let found = read.iter().any(|t| wanted(t, &person));
+            turns.extend(read);
             match &page["next_after"] {
                 Value::Null => return Ok((turns, page["head"].clone(), person)),
+                _ if found => return Ok((turns, page["head"].clone(), person)),
                 next if *next == after => {
-                    return Err(format!("talk.read.room gave the page after {after} again, after {} turns: the turns after it are not read", turns.len()));
+                    return Err(format!("talk.read.room gave the page before {after} again, after {} turns: the turns before it are not read", turns.len()));
                 }
                 next => after = next.clone(),
             }
@@ -513,7 +513,7 @@ impl Hook {
             }
         }
         if let Some(room) = room {
-            calls.push(("talk.read.room", "talk.read.room", newest_room_args(room, ROOM_TURNS)));
+            calls.push(("talk.read.room", "talk.read.room", newest_room_args(room, &Value::Null, Some(ROOM_TURNS))));
         }
         calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
         let told = match self.told(calls.len() + 2) {
@@ -729,16 +729,19 @@ impl Hook {
         if text.trim().is_empty() {
             return said("the turn is empty: nothing kept");
         }
-        let (turns, head, person) = match self.room_turns(room, None) {
-            Ok(read) => read,
-            Err(e) => return said(&e),
-        };
         // The turn the last start of the end's OWN session opened, when it is still open: the end goes on with it and
         // completes it. A session is its harness's id; with none, what was asked, of a turn opened with no session.
         // The open turn's whole text: a long start is kept in several messages, each the next piece of it.
         let whole_of = |t: &Value| -> String { t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).collect() };
         let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
-        let open = turns.iter().rev().find(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && own_turn(session, asked.as_deref(), &whole_of(t)));
+        let own_open = |t: &Value, person: &Value| t["end"] == "Incomplete" && t["row"]["author"] == *person && own_turn(session, asked.as_deref(), &whole_of(t));
+        // The room is read from its newest turn back to that open turn, not from its first: the start opened it as
+        // the room's newest, so the end reads the pages posted since, not the room's history.
+        let (turns, head, person) = match self.room_turns(room, own_open) {
+            Ok(read) => read,
+            Err(e) => return said(&e),
+        };
+        let open = turns.iter().find(|t| own_open(t, &person));
         // An open turn of another session is left as it is; the end says so by its own session's name. With no open
         // turn at all the end is a turn of its own, as ever, and says nothing.
         let left_open = turns.iter().any(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && whole_of(t).starts_with(OPENED));
