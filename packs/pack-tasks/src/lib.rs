@@ -93,7 +93,8 @@ pub mod verbs {
     pub const GET: Name = Name::new("tasks.get");
     pub const LIST: Name = Name::new("tasks.list");
     pub const TREE: Name = Name::new("tasks.tree");
-    /// A change of a task's line, its brief or its priority after `tasks.create`: by the task's owner, at the
+    /// A change of a task's line, its brief, its priority or its wiring (what it waits on, whether it is open to take)
+    /// after `tasks.create`: by the task's owner, at the
     /// task's place. A changed brief is a new revision; the earlier ones are read by `tasks.brief`.
     pub const REVISE: Name = Name::new("tasks.revise");
     /// One revision of a task's brief (0: the newest), with how many there are and the task's priority.

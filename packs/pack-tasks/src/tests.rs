@@ -592,3 +592,19 @@ fn the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_
     let told = postcard::from_bytes::<TrackerChanged>(&[&ID[..], &[1, 0, 0]].concat()).expect("reads");
     assert_eq!(told, TrackerChanged { task: id, how: TrackerHow::Gone, seen: None, place: None, edits: 0 });
 }
+
+/// A revise that wires a task (what it waits on, whether it is open to take) with no `expected` writes the fields
+/// before it in their places, so it reads back as it was written; a revise that sets none of the tail is the first
+/// form byte for byte.
+#[test]
+fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
+    use crate::forms::ReviseArgs;
+    let task = id(7);
+    let wired = ReviseArgs { priority: Some(3), waits_on: Some(vec![id(8)]), open_to_take: Some(true), ..ReviseArgs::of(task) };
+    let held = ReviseArgs { open_to_take: Some(false), ..ReviseArgs::of(task) };
+    for form in [wired, held] {
+        assert_eq!(postcard::from_bytes::<ReviseArgs>(&postcard::to_allocvec(&form).expect("plain data")).expect("reads"), form);
+    }
+    let plain = postcard::to_allocvec(&ReviseArgs { priority: Some(3), ..ReviseArgs::of(task) }).expect("plain data");
+    assert_eq!(plain.len(), postcard::to_allocvec(&task).expect("plain data").len() + 7 + 2, "no tail is written");
+}

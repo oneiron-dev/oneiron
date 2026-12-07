@@ -115,15 +115,20 @@ impl Act<'_> {
         };
         self.fits_a_brief(&brief)?;
         let priority = args.priority.or(task.meta.priority);
+        // The wiring (what it waits on, whether it is open to take): the owner's alone, as the brief is.
+        let waits_on = args.waits_on.unwrap_or_else(|| task.meta.waits_on.clone());
+        self.fits("what it waits on", waits_on.len(), ceilings::WAITS_ON)?;
+        let open_to_take = args.open_to_take.unwrap_or(task.meta.open_to_take);
+        let wired = waits_on != task.meta.waits_on || open_to_take != task.meta.open_to_take;
         let revised = brief != held || before.is_empty();
-        if !revised && line == task.line && priority == task.meta.priority {
+        if !revised && !wired && line == task.line && priority == task.meta.priority {
             return done(&Revised { task: task.id, revision: task.meta.revision, edits: task.meta.edits }, Batch::new());
         }
         self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
         let number = task.meta.revision + u32::from(revised);
         // The document after this write: every revision before, then the new one.
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
-        let meta = Meta { revision: number, priority, edits: task.meta.edits + 1, ..task.meta.clone() };
+        let meta = Meta { revision: number, priority, waits_on, open_to_take, edits: task.meta.edits + 1, ..task.meta.clone() };
         let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document, Vec::new())?;
         done(&Revised { task: task.id, revision: number, edits: meta.edits }, batch)
     }

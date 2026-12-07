@@ -2,9 +2,9 @@
 //! this act's view gives; a task the reader is not shown is no task.
 
 use super::rows::{Loaded, ceilings};
-use super::{Act, done};
+use super::{Act, done, refuse};
 use crate::forms::{ListArgs, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
-use crate::keys;
+use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::Role;
 use core_pack_api::Answer;
@@ -56,22 +56,50 @@ impl Act<'_> {
             let asked = args.asked.is_none_or(open_with);
             asked && args.origin.is_none_or(|origin| task.meta.origin == Some(origin)) && args.role.is_none_or(|role| task.meta.role == role) && !(args.live_only && task.state.is_end())
         };
+        if args.ready_only {
+            return self.ready_page(args.after, count, |task| task.state == TaskState::Open && task.meta.open_to_take && wanted(task));
+        }
         let walked = self.walk(args.after, ceilings::TASKS_READ, wanted);
         let states = Self::states(&walked.tasks);
-        if args.ready_only {
-            // What is next: open, and everything it waits on has a result (read once when it is not among these); in
-            // the order its owner gave (the priority of `tasks.revise`, 1 first; a task with none after those with
-            // one), then by id. The first `count` of them: `next` is only where the walk itself stopped.
-            let mut ordered: Vec<&Loaded> = walked.tasks.iter().collect();
-            ordered.sort_by_key(|task| task.meta.priority.filter(|priority| *priority != 0).map_or(u16::MAX, u16::from));
-            let next_only = |seen: &TaskSeen| seen.state == TaskState::Open && seen.ready;
-            let seen: Vec<(u32, TaskSeen)> = ordered.into_iter().map(|task| self.seen(task, false, &states)).filter(next_only).take(count).map(|task| (0, task)).collect();
-            return done(&TasksSeen { more: walked.next.is_some(), tasks: seen, unreadable: walked.unreadable, next: walked.next }, Batch::new());
-        }
         let seen: Vec<(u32, TaskSeen)> = walked.tasks.iter().take(count).map(|task| (0, self.seen(task, false, &states))).collect();
         // Cut at the count: the next call goes on after the last task given; else after the last row walked.
         let next = if walked.tasks.len() > seen.len() { seen.last().map(|(_, last)| last.task) } else { walked.next };
         done(&TasksSeen { more: next.is_some(), tasks: seen, unreadable: walked.unreadable, next }, Batch::new())
+    }
+
+    /// What is next (`ready_only`): open to take (a task held for an assign is no one's next), and everything it waits on has a result (read once when it is not among
+    /// these); in the order its owner gave (the priority of `tasks.revise`, 1 first; a task with none after those
+    /// with one), then by id. Every open task of the place is walked, walk after walk, so the order is the place's
+    /// and not one walk's. A page is cut as a room's read is: `next` names its last task when more ready tasks
+    /// follow, and a call with that `after` goes on after it in this order (a task taken since keeps its place in
+    /// the order: its priority and id are read again).
+    fn ready_page(&self, after: Option<Id>, count: usize, keep: impl Fn(&Loaded) -> bool) -> Result<Answer, Refusal> {
+        let (mut open, mut unreadable, mut from) = (Vec::new(), 0, None);
+        loop {
+            let walked = self.walk(from, ceilings::TASKS_READ, &keep);
+            unreadable += walked.unreadable;
+            open.extend(walked.tasks);
+            match walked.next {
+                Some(next) => from = Some(next),
+                None => break,
+            }
+        }
+        let states = Self::states(&open);
+        let order = |task: &Loaded| (task.meta.priority.filter(|priority| *priority != 0).map_or(u16::MAX, u16::from), task.id);
+        let mut ready: Vec<(&Loaded, TaskSeen)> = open.iter().map(|task| (task, self.seen(task, false, &states))).filter(|(_, seen)| seen.state == TaskState::Open && seen.ready).collect();
+        ready.sort_by_key(|(task, _)| order(*task));
+        let start = match after {
+            None => 0,
+            Some(after) => {
+                let at = open.iter().find(|task| task.id == after).map(order).or_else(|| self.try_load(after).map(|task| order(&task)));
+                let at = at.ok_or_else(|| refuse(words::INPUT_UNREADABLE, "the `after` of a ready read names no task of this place the reader is shown"))?;
+                ready.partition_point(|(task, _)| order(*task) <= at)
+            }
+        };
+        let end = start.saturating_add(count).min(ready.len());
+        let next = (end < ready.len() && end > start).then(|| ready[end - 1].0.id);
+        let tasks = ready.drain(start..end).map(|(_, seen)| (0, seen)).collect();
+        done(&TasksSeen { more: next.is_some(), tasks, unreadable, next }, Batch::new())
     }
 
     /// `tasks.tree`: a task and what hangs under it, depth first, each task after its parent, from the row after

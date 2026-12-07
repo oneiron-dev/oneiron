@@ -75,7 +75,7 @@ pub struct Brief {
 
 /// `tasks.revise`: what changes of a task; `None` leaves a part as it is. Called AT THE TASK'S PLACE by the task's
 /// owner. A change of any part of the brief makes a new revision; the line and the priority are replaced in place.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReviseArgs {
     pub task: Id,
     pub line: Option<String>,
@@ -91,14 +91,47 @@ pub struct ReviseArgs {
     /// the tracker's pack MUST name it, and a task that moved since is refused `tasks.moved_since_read`, nothing
     /// written; for the owner it is optional. (Added at the end of the form after its first publication: written
     /// only when set, so a value without it is the first form byte for byte; the first form reads as `None`.)
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
+    #[serde(default, deserialize_with = "tail")]
     pub expected: Option<u32>,
+    /// What the task waits on, set again (`None` keeps it): an import that opened a row before the row it depends
+    /// on wires the two once both stand. By the owner only. (Added at the end of the form after its third
+    /// publication, with `open_to_take`.)
+    #[serde(default, deserialize_with = "tail")]
+    pub waits_on: Option<Vec<Id>>,
+    /// Whether the task is open to take, set again (`None` keeps it). By the owner only.
+    #[serde(default, deserialize_with = "tail")]
+    pub open_to_take: Option<bool>,
+}
+
+/// The tail of the form is written as far as its last field that is set, each field before it in its own place
+/// (`None` too), so a form with none of them set is the first form byte for byte, and a wiring with no `expected`
+/// does not read as one.
+impl Serialize for ReviseArgs {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut form = to.serialize_struct("ReviseArgs", 12)?;
+        form.serialize_field("task", &self.task)?;
+        form.serialize_field("line", &self.line)?;
+        form.serialize_field("objective", &self.objective)?;
+        form.serialize_field("intent", &self.intent)?;
+        form.serialize_field("limits", &self.limits)?;
+        form.serialize_field("read_first", &self.read_first)?;
+        form.serialize_field("done_means", &self.done_means)?;
+        form.serialize_field("ask_when", &self.ask_when)?;
+        form.serialize_field("priority", &self.priority)?;
+        let set = [self.expected.is_some(), self.waits_on.is_some(), self.open_to_take.is_some()];
+        let last = set.iter().rposition(|set| *set).map_or(0, |at| at + 1);
+        if last > 0 { form.serialize_field("expected", &self.expected)? } else { form.skip_field("expected")? }
+        if last > 1 { form.serialize_field("waits_on", &self.waits_on)? } else { form.skip_field("waits_on")? }
+        if last > 2 { form.serialize_field("open_to_take", &self.open_to_take)? } else { form.skip_field("open_to_take")? }
+        form.end()
+    }
 }
 
 impl ReviseArgs {
     /// A revision of this task that changes nothing yet.
     pub fn of(task: Id) -> ReviseArgs {
-        ReviseArgs { task, line: None, objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None, expected: None }
+        ReviseArgs { task, line: None, objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None, expected: None, waits_on: None, open_to_take: None }
     }
 }
 
@@ -536,7 +569,8 @@ pub struct ListArgs {
     pub after: Option<Id>,
     /// Only what is next: the open tasks (taken by nobody, ended by nothing) whose every task waited on has a result,
     /// in the order their owner gave (the priority of `tasks.revise`, 1 first; none last), then the list's; the
-    /// first `count` of them, with no going on by `after`. (Added at the end of the form after its second publication; the forms that end at
+    /// first `count` of them; `next` names the page's last task when more ready tasks follow, and `after` set to it
+    /// goes on after it in this order. (Added at the end of the form after its second publication; the forms that end at
     /// `count` and at `after` still read, as false; written only when set, so a list without it is the form before,
     /// byte for byte.)
     #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "tail")]
