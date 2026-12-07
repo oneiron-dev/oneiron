@@ -159,6 +159,12 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
     }
 }
 
+/// Environment pairs as shell words, `'NAME=value'` each, a space between two: what land.sh hands `env` before the done
+/// command it runs on the merged tree (a quote inside a pair is closed, escaped and opened again).
+pub fn shell_pairs(env: &[(String, String)]) -> String {
+    env.iter().map(|(name, value)| format!("'{}'", format!("{name}={value}").replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ")
+}
+
 /// The lines of a text that say something, without the blanks at their ends.
 fn lines_of(text: &str) -> Vec<&str> {
     text.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect()
@@ -283,7 +289,10 @@ impl ProgramBody {
             landing.reads = reads_of(landing.state).to_string();
             return Ok(Answer { output: out(&landing), ..Answer::default() });
         }
-        let receipt = Self::passed_receipt(view, &landing)?;
+        let taken = Self::passed_receipt(view, &landing)?;
+        let receipt = taken.receipt.clone();
+        // THE MERGED TREE (TEAM2-12): the done command of the receipt taken, its expected output and its environment
+        // pairs go with the landing, which runs that command on the merged tree before each push (land.sh)
         let env = vec![
             ("LAND_WORK".to_string(), landing.work.clone()),
             ("LAND_BRANCH".to_string(), landing.branch.clone()),
@@ -291,6 +300,9 @@ impl ProgramBody {
             ("LAND_TARGET".to_string(), asked.target.clone()),
             ("LAND_REMOTE".to_string(), asked.remote.clone()),
             ("LAND_PRIVATE".to_string(), asked.private.clone()),
+            ("LAND_CHECK".to_string(), taken.run.asked.command.clone()),
+            ("LAND_EXPECT".to_string(), taken.run.asked.expect.clone()),
+            ("LAND_CHECK_ENV".to_string(), shell_pairs(&taken.run.asked.env)),
         ];
         let owners = Self::owners_own(cx, core)?;
         let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners };
@@ -377,12 +389,12 @@ impl ProgramBody {
 
     /// The receipt a landing takes: the newest passed run (exit 0 with the expected output) under the row's work id
     /// whose tree was exactly the handed-in head. None is refused by name, saying what the runs of that head were.
-    fn passed_receipt(view: &dyn View, landing: &LandingSeen) -> Result<String, Refusal> {
+    fn passed_receipt(view: &dyn View, landing: &LandingSeen) -> Result<ReceiptRow, Refusal> {
         let head = landing.head.trim().to_ascii_lowercase();
         let all = receipts(view, &landing.work);
         let of_head: Vec<&ReceiptRow> = all.iter().map(|(_, _, r)| r).filter(|r| r.tree.as_ref().is_some_and(|t| t.commit == head)).collect();
         if let Some(taken) = of_head.iter().rev().find(|r| !r.tree.as_ref().is_some_and(|t| t.changed) && passed(&r.run)) {
-            return Ok(taken.receipt.clone());
+            return Ok((*taken).clone());
         }
         let refuse = |why: String| Err(Refusal::new(words::NO_PASSED_RUN, format!("no passed run of the handed-in head {} under the work id {}: {why}; nothing was merged or pushed", landing.head, landing.work)));
         if of_head.is_empty() {
@@ -571,7 +583,7 @@ impl CompiledBody for ProgramBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProgramBody, held_against, landing_told, verdict};
+    use super::{ProgramBody, held_against, landing_told, shell_pairs, verdict};
     use crate::forms::{LandArgs, LandState, LandingSeen, ProcessAnswer, RunArgs, RunRow, State};
     use core_pack_api::base::fingerprint::{Id, Purpose};
 
@@ -680,6 +692,14 @@ mod tests {
         assert_eq!(super::ProgramBody::task_named(&task.to_hex().to_ascii_uppercase()), Some(task));
         assert_eq!(super::ProgramBody::task_named("land-row-a-20261207"), None);
         assert_eq!(super::ProgramBody::task_named(&task.to_hex()[..64]), None);
+    }
+
+    #[test]
+    fn the_environment_pairs_go_to_the_landing_as_shell_words() {
+        let pairs = |list: &[(&str, &str)]| list.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect::<Vec<_>>();
+        assert_eq!(shell_pairs(&[]), "");
+        assert_eq!(shell_pairs(&pairs(&[("A", "1"), ("B", "x y")])), "'A=1' 'B=x y'");
+        assert_eq!(shell_pairs(&pairs(&[("Q", "it's")])), "'Q=it'\\''s'");
     }
 
     fn printed(lines: &[&str]) -> Vec<String> {

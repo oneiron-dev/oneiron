@@ -9,6 +9,10 @@
 # failed by name, holding nothing). The locks are the kernel's (flock): a landing that is killed frees its turn. When
 # its turn comes the target is fetched from the remote and the branch is squashed onto the target AS IT STANDS THEN.
 # A push still refused because the remote moved from outside: fetch, merge, scan and push again, at most 3 times.
+# THE MERGED TREE (TEAM2-12): before each push, the done command of the receipt the landing took runs in the merged
+# tree, with that run's environment pairs, and passes as a run passes: exit 0 with the expected lines printed last.
+# A merged tree that fails it is handed back, its exit and last line named; nothing is pushed. Two heads that each
+# passed alone can fail together: the second landing tests the target as the first left it.
 # THE STEP AFTER THE LANDING (TEAM2-13): what the caller of program.land does once its landing has landed (the row's
 # finish, the table's copy outside) is not lost when that caller is gone. A caller may leave it, while this landing
 # runs, as a bash program in the repository's git folder: oneiron-land/after/<the work id in hex>. It is run once the
@@ -18,7 +22,8 @@
 # takes the file away (and the lock <file>.caller beside it, its caller's: tools/m2/lane.sh), run or not.
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
-# in a repository; empty: none.
+# in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
+# output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each).
 # Out: the last line, one of
 #   LAND landed <commit> | <the scan's line>
 #   LAND stopped <hits> | <file (what), ...>
@@ -88,6 +93,7 @@ own=""; [ -n "${LAND_PRIVATE:-}" ] && [ -r "$LAND_PRIVATE" ] && own=$(grep -v -e
 # shapes, private paths, and this machine's own names; then gitleaks when the machine has it). Sets tip and line.
 merge_and_scan() {
   g reset -q --hard "$base" > /dev/null 2>&1 || say "failed the worktree of the merge could not stand at $base"
+  g clean -fdq > /dev/null 2>&1  # what a done command left untracked on an earlier try
   # the merge takes the fallback identity too (a service account has none); only a merge that leaves unmerged files is a
   # conflict, handed back with them, each whole (a tab between two: a file name may hold a space)
   # shellcheck disable=SC2086
@@ -125,10 +131,31 @@ kind() {  # <pattern> <what>: each file of the added lines the pattern hits, nam
   for f in $(grep -i -E "$1" "$added" | sed 's/: .*//' | sort -u); do hits="${hits:+$hits, }$f ($2)"; nhits=$((nhits + 1)); done
 }
 
-# THE PUSH. Refused while the remote moved from outside: fetched, merged, scanned and pushed again, at most 3 times.
+# merged_check: THE DONE COMMAND ON THE MERGED TREE (TEAM2-12), in the merge's worktree at $tip, with the run's own
+# environment pairs; it passes as program.run's receipt passed (exit 0, the expected lines the last lines printed,
+# blanks at line ends and empty lines aside). Else the landing is handed back, and nothing is pushed.
+merged_check() {
+  cout=$(mktemp); cerr=$(mktemp)
+  eval "set -- ${LAND_CHECK_ENV:-}"
+  ( cd "$wt" && exec env "$@" sh -c "${LAND_CHECK:-}" ) < /dev/null > "$cout" 2> "$cerr"; crc=$?
+  want=$(printf '%s\n' "${LAND_EXPECT:-}" | sed 's/[[:space:]]*$//' | grep -v '^$')
+  n=$(printf '%s' "$want" | grep -c '')
+  got=$(sed 's/[[:space:]]*$//' "$cout" | grep -v '^$' | tail -n "$n")
+  last=$(sed 's/[[:space:]]*$//' "$cout" | grep -v '^$' | tail -n 1)
+  [ -n "$last" ] || last=$(sed 's/[[:space:]]*$//' "$cerr" | grep -v '^$' | tail -n 1)
+  rm -f "$cout" "$cerr"
+  [ "$crc" = 0 ] && [ "$got" = "$want" ] && return 0
+  if [ "$crc" = 0 ]; then why="it did not print what it should"; else why="it exited $crc"; fi
+  last=$(printf '%s' "$last" | tr '|\t' '/ ' | head -c 200)
+  say "handed-back the merged tree with $LAND_TARGET at $(git rev-parse --short "$base") fails the done command ($why; its last line: ${last:-none}); nothing was pushed |"
+}
+
+# THE PUSH. Refused while the remote moved from outside: fetched, merged, scanned, tested and pushed again, at most 3
+# times.
 tries=0
 while :; do
   merge_and_scan
+  merged_check
   tries=$((tries + 1))
   git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && break
   now=$(fetched)
@@ -149,7 +176,7 @@ if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /d
   else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
 [ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
-scan="ran before the push: $line, 0 hits$moved"
+scan="ran before the push: the done command, passed on the merged tree; $line, 0 hits$moved"
 # the step after the landing, left by its caller: run before the landing is said landed
 if [ -f "$after" ]; then
   LAND_COMMIT=$tip LAND_SCAN=$scan bash "$after" < /dev/null > /dev/null 2>&1 9>&- 8>&- || :
