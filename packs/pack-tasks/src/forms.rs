@@ -58,6 +58,8 @@ pub mod names {
     pub const BRIEF_REF: Name = Name::new("tasks.form.brief_ref");
     pub const BRIEF_SEEN: Name = Name::new("tasks.form.brief_seen");
     pub const TRIES_SEEN: Name = Name::new("tasks.form.tries_seen");
+    pub const QUESTIONS_ARGS: Name = Name::new("tasks.form.questions_args");
+    pub const QUESTIONS_SEEN: Name = Name::new("tasks.form.questions_seen");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -303,6 +305,47 @@ pub enum SteerArgs {
     Close { task: Id, reason: String },
     /// A closed row opened again with what is left: its closing result set aside, what is left a report of it.
     Reopen { task: Id, left: String },
+    /// A builder's question on a row answered (row m3-question-rows-inside): the ask `ask` at the call's place, still
+    /// open, settles on its first option with `text` as its answer, under the steering one's name and time. (Added
+    /// at the end of the form after its first publication.)
+    Answer { ask: Id, text: String },
+}
+
+/// `tasks.questions` (row m3-question-rows-inside): the questions asked at the call's place (the asks there), each
+/// with the row it is about. `asker`: only the asks of this person; `open_only`: only those still open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionsArgs {
+    pub asker: Option<Id>,
+    pub open_only: bool,
+}
+
+/// The answer to a question: its text in full, who answered and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub text: String,
+    pub by: Id,
+    pub at: Moment,
+}
+
+/// One question as `tasks.questions` gives it: the ask, the row it is about (its id and line), the question in
+/// full, who asked it and when, what the asker does meanwhile (the ask's default), its state, and its answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionSeen {
+    pub ask: Id,
+    pub row: Option<Id>,
+    pub row_line: Option<String>,
+    pub question: String,
+    pub asker: Option<Id>,
+    pub asked_at: Option<Moment>,
+    pub meanwhile: DefaultBranch,
+    pub state: TaskState,
+    pub answer: Option<QuestionAnswer>,
+}
+
+/// What `tasks.questions` answers, in the order of the asks' ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionsSeen {
+    pub questions: Vec<QuestionSeen>,
 }
 
 /// A row `tasks.steer` adds.
@@ -859,6 +902,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<BriefRef>(names::BRIEF_REF);
     w.form::<BriefSeen>(names::BRIEF_SEEN);
     w.form::<TriesSeen>(names::TRIES_SEEN);
+    w.form::<QuestionsArgs>(names::QUESTIONS_ARGS);
+    w.form::<QuestionsSeen>(names::QUESTIONS_SEEN);
     w.form::<SectionRequest>(ports::BOARD_FORM_REQUEST);
     w.form::<SectionAnswer>(ports::BOARD_FORM_ANSWER);
 }

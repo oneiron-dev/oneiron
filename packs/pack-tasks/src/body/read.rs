@@ -4,7 +4,7 @@
 use super::rows::{Loaded, ceilings};
 use super::{Act, done, refuse};
 use crate::facts::Fact;
-use crate::forms::{ListArgs, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
+use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
 use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::Role;
@@ -38,6 +38,45 @@ impl Act<'_> {
         // Who made it and when: the earliest Owner fact its own writer stamped (the one that proves the owner).
         let made = task.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
         done(&TriesSeen { task: task.id, state: task.state, tries: tries.collect(), made_by: made.map(|seen| seen.written_by), made_at: made.map(|seen| seen.at) }, Batch::new())
+    }
+
+    /// `tasks.questions` (row m3-question-rows-inside): the asks at the call's place, in the order of their ids, each
+    /// with the row it hangs on (its id and line), the question in full, its asker and when it was asked, what the
+    /// asker does meanwhile, its state and its answer: the ask's closing result (a steering answer), its text whole,
+    /// who wrote it and when. `asker` keeps the asks of that person; `open_only` those still open.
+    pub fn questions(&self, args: QuestionsArgs) -> Result<Answer, Refusal> {
+        let keep = |task: &Loaded| {
+            task.meta.role == Role::Ask
+                && task.meta.ask.is_some()
+                && args.asker.is_none_or(|asker| task.standing.owner == Some(asker))
+                && !(args.open_only && task.state != TaskState::Asked)
+        };
+        let (mut questions, mut from) = (Vec::new(), None);
+        loop {
+            let walked = self.walk(from, ceilings::TASKS_READ, keep);
+            for ask in &walked.tasks {
+                let Some(spec) = &ask.meta.ask else { continue };
+                let row = ask.meta.parent.and_then(|parent| self.try_load(parent));
+                let asked = ask.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
+                let answer = ask.closing().map(|(seen, row)| QuestionAnswer { text: row.text.clone(), by: row.by, at: seen.at });
+                questions.push(QuestionSeen {
+                    ask: ask.id,
+                    row: ask.meta.parent,
+                    row_line: row.map(|row| row.line),
+                    question: spec.what.clone(),
+                    asker: ask.standing.owner,
+                    asked_at: asked.map(|seen| seen.at),
+                    meanwhile: spec.default,
+                    state: ask.state,
+                    answer,
+                });
+            }
+            match walked.next {
+                Some(next) => from = Some(next),
+                None => break,
+            }
+        }
+        done(&QuestionsSeen { questions }, Batch::new())
     }
 
     fn states(tasks: &[Loaded]) -> BTreeMap<Id, TaskState> {

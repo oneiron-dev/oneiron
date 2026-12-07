@@ -28,6 +28,10 @@
 //!   try that ended left on it (`tasks.tries`: a seat that ended mid-row gave the row back with its state, what is
 //!   done, what runs, what to check next, the files, its branch and newest commit), whole, line by line; two more
 //!   requests, only when tasks are given.
+//!   THE ANSWERS TO THE PERSON'S QUESTIONS (row m3-question-rows-inside): with a table, the person's questions there
+//!   (`tasks.questions` with `asker`, in the same last request) that the steering one answered, each the question and
+//!   the answer whole, line by line, with who answered and when; once: the key folder keeps a mark of each shown
+//!   ([`ANSWERS_SHOWN`]).
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -122,6 +126,11 @@ const GIVEN_VERB: &str = "tasks.list";
 /// The verb a start reads, for each task given to the person, the state its earlier tries left (row
 /// m3-handover-to-next-seat).
 const TRIES_VERB: &str = "tasks.tries";
+/// The verb a start reads the person's questions at the table with, and their answers (row m3-question-rows-inside).
+const QUESTIONS_VERB: &str = "tasks.questions";
+/// The folder, in a key folder, where a start marks each answer to the person's questions it has shown, one file an
+/// ask (its id): an answer is shown once.
+pub const ANSWERS_SHOWN: &str = "answers-shown";
 /// The verb that revises a document in place; its input names the document at its top level (`entity`).
 const DOCUMENT_EDIT: &str = "memory.edit_document";
 
@@ -737,6 +746,38 @@ fn left_lines(seen: &Value) -> Vec<String> {
     lines
 }
 
+/// The lines of an answered question (row m3-question-rows-inside): one that names the ask, the row it is about, who
+/// answered and when; then the question and the answer, each whole, line by line.
+fn answer_lines(question: &Value) -> Vec<String> {
+    let answer = &question["answer"];
+    let row = match question["row_line"].as_str() {
+        Some(line) => format!("{} ({})", text_of(&question["row"]), one_line(line, 200)),
+        None => text_of(&question["row"]),
+    };
+    let mut lines = vec![format!("- your question {} on the row {row} is answered by {} at {}:", text_of(&question["ask"]), text_of(&answer["by"]), text_of(&answer["at"]))];
+    lines.push("  the question, in full:".into());
+    lines.extend(text_of(&question["question"]).lines().map(|line| format!("  | {line}")));
+    lines.push("  the answer, in full:".into());
+    lines.extend(text_of(&answer["text"]).lines().map(|line| format!("  | {line}")));
+    lines
+}
+
+/// The file of a key folder that marks an answer as shown; none for an id that is not plain hex.
+fn answer_file(folder: &std::path::Path, ask: &str) -> Option<PathBuf> {
+    (!ask.is_empty() && ask.chars().all(|c| c.is_ascii_hexdigit())).then(|| folder.join(ANSWERS_SHOWN).join(ask))
+}
+
+fn answer_shown(folder: &std::path::Path, ask: &str) -> bool {
+    answer_file(folder, ask).is_some_and(|file| file.exists())
+}
+
+fn mark_answer_shown(folder: &std::path::Path, ask: &str) {
+    if let Some(file) = answer_file(folder, ask) {
+        let _ = std::fs::create_dir_all(folder.join(ANSWERS_SHOWN));
+        let _ = std::fs::write(file, b"shown\n");
+    }
+}
+
 /// The line of a note found or listed: its id, its title, its kind and its writer.
 fn note_line(note: &Value) -> String {
     format!("- note {}: \"{}\" (a note of kind {}, written by {})", text_of(&note["note"]), one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"]))
@@ -951,7 +992,7 @@ impl Hook {
             calls.push(("talk.read.room", "talk.read.room", newest_headers_args(room, ROOM_TURNS)));
         }
         calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
-        let told = match self.told(calls.len() + 2 + usize::from(self.table.is_some())) {
+        let told = match self.told(calls.len() + 2 + 2 * usize::from(self.table.is_some())) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
@@ -1149,11 +1190,18 @@ impl Hook {
             _ => None,
         };
         let given_told = told.get(calls.len() + 2);
+        // The person's questions at the table and their answers (row m3-question-rows-inside), in the same request.
+        let questions_told = told.get(calls.len() + 3);
+        let questions_args = match (&self.table, questions_told) {
+            (Some(_), Some(_)) if !whom.is_null() => Some(json!({ "asker": whom, "open_only": false }).to_string()),
+            _ => None,
+        };
         let last: Vec<(&str, &String, &Told, Option<&str>)> = read_args
             .iter()
             .map(|a| ("memory.read_document_at", a, read_told, self.place.as_deref()))
             .chain(post.iter().map(|a| (POST, a, post_told, self.place.as_deref())))
             .chain(given_args.iter().zip(given_told).map(|(a, t)| (GIVEN_VERB, a, t, self.table.as_deref())))
+            .chain(questions_args.iter().zip(questions_told).map(|(a, t)| (QUESTIONS_VERB, a, t, self.table.as_deref())))
             .collect();
         let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
         if !last.is_empty() {
@@ -1200,6 +1248,25 @@ impl Hook {
         for ((_, line), left) in given.into_iter().zip(left) {
             lines.push(line);
             lines.extend(left);
+        }
+        // THE ANSWERS TO THE PERSON'S QUESTIONS (row m3-question-rows-inside): a question the person asked on a row at
+        // the table that the steering one answered is shown here, the question and the answer in full, once: the key
+        // folder keeps a mark of each answer shown.
+        match last_answers.remove(QUESTIONS_VERB).map(|read| read.and_then(|read| result_of(QUESTIONS_VERB, &read))) {
+            Some(Ok(read)) => {
+                for question in read.pointer("/output/questions").and_then(Value::as_array).into_iter().flatten() {
+                    let ask = text_of(&question["ask"]);
+                    if question["answer"].is_null() || question["asker"] != whom || self.folder.as_deref().is_some_and(|folder| answer_shown(folder, &ask)) {
+                        continue;
+                    }
+                    lines.extend(answer_lines(question));
+                    if let Some(folder) = self.folder.as_deref() {
+                        mark_answer_shown(folder, &ask);
+                    }
+                }
+            }
+            Some(Err(e)) => unread.push(Unread::of("the answers to your questions", &e)),
+            None => {}
         }
         lines.splice(0..0, unkept_lines);
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
@@ -1531,6 +1598,22 @@ fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row m3-question-rows-inside: an answered question shows the question and the answer whole, line by line; an
+    /// answer is marked shown once in the key folder.
+    #[test]
+    fn an_answered_question_is_shown_whole_once() {
+        let question = json!({"ask": "01ab", "row": "01cd", "row_line": "m3-one", "question": "which port?\nthe second line", "asker": "p",
+            "answer": {"text": "port 7\nand why", "by": "look", "at": 42}});
+        let lines = answer_lines(&question);
+        assert_eq!(lines, vec!["- your question 01ab on the row 01cd (m3-one) is answered by look at 42:", "  the question, in full:", "  | which port?", "  | the second line", "  the answer, in full:", "  | port 7", "  | and why"]);
+        let folder = std::env::temp_dir().join(format!("hook-answers-{}", std::process::id()));
+        assert!(!answer_shown(&folder, "01ab"));
+        mark_answer_shown(&folder, "01ab");
+        assert!(answer_shown(&folder, "01ab"));
+        assert!(answer_file(&folder, "../x").is_none());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     /// Row m3-handover-to-next-seat: the state the newest earlier try left is shown whole, every line as written; a
     /// task whose tries left no words shows nothing under it.

@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Sh
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// The text for models: what a task, a brief and an ask are.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -130,6 +130,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REVISE, form::REVISE_ARGS, form::REVISED, by(verbs::REVISE)),
         VerbDecl::read(verbs::BRIEF, form::BRIEF_REF, form::BRIEF_SEEN),
         VerbDecl::read(verbs::TRIES, form::TASK_REF, form::TRIES_SEEN),
+        VerbDecl::read(verbs::QUESTIONS, form::QUESTIONS_ARGS, form::QUESTIONS_SEEN),
         // A job is also a verb of its name. Each is armed for one row and settles it once; what it writes can be
         // set aside by a person (an ask asked again, a redo), and it names no verb for that.
         write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),

@@ -111,12 +111,16 @@ pub mod verbs {
     /// Every try of a task (who, from when, its number) and how each ended, with the words its holder left: the
     /// result, or the reason of the give-back.
     pub const TRIES: Name = Name::new("tasks.tries");
+    /// THE QUESTIONS AT A TABLE (row m3-question-rows-inside): the asks at the call's place, each with the row it is
+    /// about, the question in full, its asker and its answer (the text, who answered and when). The steering one
+    /// answers a question with `tasks.steer`'s Answer.
+    pub const QUESTIONS: Name = Name::new("tasks.questions");
     /// The entry that fills `board.section` with the TASKS section: a read only the core calls.
     pub const BOARD_SECTION: Name = Name::new("tasks.board_section");
 
     /// The writes a member makes, the reads, and the two verbs only the pack's own jobs run.
     pub const WRITES: &[Name] = &[CREATE, ASSIGN, REASSIGN, ACCEPT, TAKE, DECLINE, REPORT, GIVE_BACK, REFUSE, FINISH, REDO, FAIL, CANCEL, ASK, CONSULT, ASK_WITHDRAW, ANSWER, WAIT, CHECKIN, REVISE];
-    pub const READS: &[Name] = &[GET, LIST, TREE, BRIEF, TRIES];
+    pub const READS: &[Name] = &[GET, LIST, TREE, BRIEF, TRIES, QUESTIONS];
 }
 
 /// Its jobs; each is also a verb of the same name, run as the pack's own act.

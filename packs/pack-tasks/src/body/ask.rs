@@ -102,7 +102,7 @@ impl Act<'_> {
         self.put_ask(args.task, consult::spec_of(args.what, args.who, args.until), args.context, Some(parties), None)
     }
 
-    fn open_ask(&self, id: Id) -> Result<(Loaded, AskSpec), Refusal> {
+    pub(super) fn open_ask(&self, id: Id) -> Result<(Loaded, AskSpec), Refusal> {
         let ask = self.load(id)?;
         match (ask.meta.role, ask.meta.ask.clone()) {
             (Role::Ask, Some(spec)) => Ok((ask, spec)),
@@ -113,7 +113,7 @@ impl Act<'_> {
     /// The ONE settlement row of an ask, written once (expecting none), with the cutoff disarmed. Once it stands
     /// it IS what the ask settled to, on every machine that holds it: no read works it out again.
     // NEED[TASK-ONE-SETTLER]: two machines that have not met can each write this row for one ask; see NOTES.md.
-    fn settle(&self, ask: &Loaded, spec: &AskSpec, how: Settled, answers: Vec<Id>, batch: Batch, answer: Answer) -> Result<Answer, Refusal> {
+    pub(super) fn settle(&self, ask: &Loaded, spec: &AskSpec, how: Settled, answers: Vec<Id>, batch: Batch, answer: Answer) -> Result<Answer, Refusal> {
         let key = settlement_key(ask.id);
         let row = self.draft(&kinds::SETTLEMENT, key.clone(), ask.place, &SettlementRow { ask: ask.id, how, answers })?;
         let answer = Answer { batch: batch.expect(key, Expected::Absent).put(row), ..answer };
