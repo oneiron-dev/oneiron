@@ -160,6 +160,31 @@ pub struct HandInArgs {
     pub head: String,
 }
 
+/// `tasks.get`'s input (`tasks`' `TaskRef`), spelled here: the hand-in reads the claim of the task its work id names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRef {
+    pub task: Id,
+}
+
+/// The head of `tasks.get`'s answer (`tasks`' `TaskSeen`), its fields in their order up to the holder of the open try;
+/// what follows the holder is not read. The role and the state are their variants' numbers. The tests compare it with
+/// the pack's own answer, byte for byte.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskHead {
+    pub task: Id,
+    pub line: String,
+    pub role: u32,
+    pub state: u32,
+    pub ready: bool,
+    pub parent: Option<Id>,
+    pub waits_on: Vec<Id>,
+    pub due: Option<core_pack_api::rows::scope::Moment>,
+    pub type_ref: Option<Id>,
+    pub owner: Option<Id>,
+    pub assignee: Option<Id>,
+    pub holder: Option<Id>,
+}
+
 /// `program.land`: the handed-in row's work id, the target branch of the repository, the remote it is pushed to, and
 /// the file of this machine's own patterns for the scan (host names, account names, private paths; empty: none).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,11 +1,12 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RunArgs, RunRow, RunSeen, Started, State};
-use crate::{HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SENT_ROW, verbs, words};
+use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
+use crate::{HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SENT_ROW, tasks, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::Row;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame};
 
 pub struct ProgramBody;
 
@@ -205,10 +206,45 @@ impl ProgramBody {
         Ok(Answer { batch, output: out(&started), ..Answer::default() })
     }
 
-    fn hand_in(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+    /// The task a work id names: its id's full hex text (66 characters, either case). Any other work id is plain work.
+    fn task_named(work: &str) -> Option<Id> {
+        core_pack_api::base::hex::decode_any_case::<33>(work.trim()).and_then(|stored| Id::from_stored(&stored))
+    }
+
+    /// TEAM-21, THE CLAIM: a work id that names a task is handed in by the person who holds the task's open try (the
+    /// claim its `tasks.take` made), or by the Owner's own act; else [`words::NOT_THE_HOLDER`], naming the holder or
+    /// that nobody holds it. The Owner's own act is not asked. The claim is read through `tasks.get` inside the
+    /// caller's act, so the caller sees what it may see and no more. A work id that names no task (not a task's id, no
+    /// task of it that the caller sees here, or no `tasks` in this vault) is plain work and passes.
+    fn claim_checked(cx: &ActContext, core: &dyn CoreCalls, work: &str) -> Result<(), Refusal> {
+        let Some(task) = Self::task_named(work) else { return Ok(()) };
+        if Self::owners_own(cx, core)? {
+            return Ok(());
+        }
+        let unread = |why: String| Refusal::new(words::CLAIM_UNREAD, format!("the claim of the task {work} was not read: {why}; nothing was handed in"));
+        let frame = ActInput { args: out(&TaskRef { task }), ..ActInput::default() };
+        let seen: TaskHead = match core.call_verb(&tasks::GET, &frame.encode()) {
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
+            InnerCall::Refused(refusal) if [tasks::NO_SUCH_TASK, tasks::NO_SUCH_VERB, tasks::PACK_NOT_INSTALLED].contains(&refusal.word) => return Ok(()),
+            InnerCall::Refused(refusal) => return Err(unread(format!("tasks.get was refused, {}: {}", refusal.word, refusal.why))),
+            InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(unread("tasks.get gave no answer at hand".to_string())),
+        };
+        if seen.holder == Some(cx.actor.id) {
+            return Ok(());
+        }
+        Err(Refusal::new(
+            words::NOT_THE_HOLDER,
+            match seen.holder {
+                Some(holder) => format!("the task {work} is held by {}: only its holder hands it in; nothing was handed in", holder.to_hex()),
+                None => format!("nobody holds the task {work}: take it first (tasks.take), then hand it in; nothing was handed in"),
+            },
+        ))
+    }
+
+    fn hand_in(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let asked: HandInArgs = args(input)?;
+        Self::claim_checked(cx, core, &asked.work)?;
         // A hand-in again replaces the last one; what it lands on is judged by program.land, against the receipts.
-        let _ = view;
         let landing = LandingSeen {
             work: asked.work.clone(),
             repo: asked.repo,
@@ -465,7 +501,7 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::READ => self.read(view, input),
             _ if name == &verbs::RECEIPTS => self.receipts(view, input),
             _ if name == &verbs::OUTCOME => self.outcome(view, input),
-            _ if name == &verbs::HAND_IN => self.hand_in(cx, view, input),
+            _ if name == &verbs::HAND_IN => self.hand_in(cx, input, core),
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
             _ if name == &verbs::LANDING => self.landing(view, input),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, "not a verb of program")),
@@ -533,6 +569,37 @@ mod tests {
         assert_eq!(verdict(&run(None, &["green"])).0, "ended by a signal");
         let (reads, differs) = verdict(&run(Some(0), &["red"]));
         assert_eq!((reads.as_str(), differs.map(|d| d.printed)), ("did not print what it should", Some("red".to_string())));
+    }
+
+    /// TEAM-21: the hand-in reads the claim from `tasks.get`'s own answer; its copies of the input and of the answer's
+    /// head read the pack's real forms, byte for byte, the holder among them.
+    #[test]
+    fn the_claim_is_read_from_the_answer_of_tasks_get_as_tasks_writes_it() {
+        use crate::forms::{TaskHead, TaskRef};
+        use pack_tasks::forms::{Role, TaskSeen, TaskState};
+        let id = |what: &[u8]| Id::of(Purpose::new("test.task"), &[what]);
+        let task = id(b"task");
+        let ours = postcard::to_allocvec(&TaskRef { task }).expect("plain data");
+        assert_eq!(ours, postcard::to_allocvec(&pack_tasks::forms::TaskRef { task }).expect("plain data"));
+        for (holder, state) in [(Some(id(b"holder")), TaskState::Taken), (None, TaskState::Open), (Some(id(b"other")), TaskState::Blocked)] {
+            let seen = TaskSeen {
+                task, line: "t21".into(), role: Role::Ask, state, ready: true, parent: Some(id(b"parent")), waits_on: vec![id(b"dep")],
+                due: Some(core_pack_api::rows::scope::Moment(7)), type_ref: None, owner: Some(id(b"owner")), assignee: Some(id(b"assignee")),
+                holder, attempt: Some(id(b"try")), partner: None, open_to_take: true, watch: false, blocked_on: vec![id(b"b")], fork: None,
+                brief: None, result: None, ask: None,
+            };
+            let head: TaskHead = postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data")).expect("the head reads");
+            assert_eq!((head.task, head.holder, head.assignee, head.owner, head.role, head.state), (task, holder, Some(id(b"assignee")), Some(id(b"owner")), Role::Ask as u32, state as u32));
+        }
+    }
+
+    #[test]
+    fn a_work_id_names_a_task_only_by_its_full_id() {
+        let task = Id::of(Purpose::new("test.task"), &[b"task"]);
+        assert_eq!(super::ProgramBody::task_named(&task.to_hex()), Some(task));
+        assert_eq!(super::ProgramBody::task_named(&task.to_hex().to_ascii_uppercase()), Some(task));
+        assert_eq!(super::ProgramBody::task_named("land-row-a-20261207"), None);
+        assert_eq!(super::ProgramBody::task_named(&task.to_hex()[..64]), None);
     }
 
     fn printed(lines: &[&str]) -> Vec<String> {

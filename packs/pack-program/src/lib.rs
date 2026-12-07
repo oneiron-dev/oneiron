@@ -10,6 +10,9 @@
 //! run PASSED only when it ended with exit 0 AND printed the expected lines last.
 //! [`verbs::LAND`] takes only a passed run of exactly the handed-in head, from a tree with no change beside that
 //! commit, under the row's work id; the landing names that receipt. Else it is refused, as [`words::NO_PASSED_RUN`].
+//! [`verbs::HAND_IN`] checks the claim (TEAM-21): a work id that names a task of `tasks` is handed in by the person who
+//! holds that task's open try (its `tasks.take`), or by the Owner's own act; anyone else is refused
+//! [`words::NOT_THE_HOLDER`]. A work id that names no task is plain work and is handed in as before.
 
 mod body;
 pub mod forms;
@@ -24,7 +27,7 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 1, 1);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -65,6 +68,19 @@ pub mod verbs {
     pub const LANDING: Name = Name::new("program.landing");
 }
 
+/// What the hand-in reads of `tasks` (TEAM-21), inside the caller's act, and the words that say the work id names no
+/// task here.
+pub mod tasks {
+    use core_pack_api::base::register::Name;
+    /// Read: one task, with the holder of its open try.
+    pub const GET: Name = Name::new("tasks.get");
+    /// `tasks.get` found no task of that id that the caller may see.
+    pub const NO_SUCH_TASK: Name = Name::new("tasks.no_such_task");
+    /// The Gate's words for a verb that is not in the vault's table (the pack `tasks` is not installed).
+    pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
+    pub const PACK_NOT_INSTALLED: Name = Name::new("gate.pack_not_installed");
+}
+
 pub mod words {
     use core_pack_api::base::register::Name;
     pub const INPUT_UNREADABLE: Name = Name::new("program.input_unreadable");
@@ -75,7 +91,12 @@ pub mod words {
     /// The landing found no passed run (exit 0 with the expected output) of exactly the handed-in head under the
     /// row's work id: nothing was merged or pushed.
     pub const NO_PASSED_RUN: Name = Name::new("program.no_passed_run");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN];
+    /// The work id names a task that the caller does not hold (another holds its open try, or nobody does): only its
+    /// holder hands it in (TEAM-21). Nothing is handed in.
+    pub const NOT_THE_HOLDER: Name = Name::new("program.not_the_holder");
+    /// The work id names a task whose claim `tasks.get` did not give: nothing is handed in.
+    pub const CLAIM_UNREAD: Name = Name::new("program.claim_unread");
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN, NOT_THE_HOLDER, CLAIM_UNREAD];
 }
 
 pub fn declaration() -> Declaration {
@@ -112,6 +133,11 @@ pub fn declaration() -> Declaration {
         VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN),
     ];
     d.grant_asked.powers.insert(verbs::OUTCOME);
+    // The hand-in reads the claim of the task its work id names (TEAM-21): every holder on the way of that inner read
+    // holds `tasks.get`, this pack's Grant too, with the read that reaches the task row's place (without it the row is
+    // narrowed away and every task would read as none).
+    d.grant_asked.powers.insert(tasks::GET);
+    d.grant_asked.powers.insert(core_pack_api::decls::grant::powers::READ);
     d.requests.shapes = vec![RequestShape { host: HOST.into(), method: METHOD.into(), path: PATH.into(), class: RequestClass::Send }];
     d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ, verbs::RECEIPTS, verbs::HAND_IN, verbs::LAND, verbs::LANDING] }] };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];

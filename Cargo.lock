@@ -4656,6 +4656,7 @@ name = "pack-program"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
+ "pack-tasks",
  "postcard",
  "serde",
  "serde_json",

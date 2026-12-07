@@ -16,3 +16,8 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # The request to the host's process port and its answer are JSON.
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# The real pack `tasks` (landed), for the tests alone: the head of its `tasks.get` answer and its `TaskRef`, which
+# the hand-in reads a claim with, are compared byte for byte with this crate's copies of them.
+pack-tasks = { path = "../pack-tasks" }
