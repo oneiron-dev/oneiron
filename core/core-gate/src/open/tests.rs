@@ -1199,18 +1199,30 @@ fn the_owners_own_key_signs_a_risky_change_through_call_and_it_lands_once() {
         gate.call(CallReq { call, verb: SET, input, presented, for_whom: None, place: core_vault::log::log_place() }, t)
     };
     let asks_to_sign = |answer: &CallAnswer| matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST);
+    // The readout, proved by `keys`' key `signer` over the challenge of the call at `t`.
+    let read_as = |gate: &Gate, keys: &Keystore, signer: &core_secret::KeyHandle, t: Times| {
+        let presented = core_people::Presented::Key { key: keys.public(signer).expect("a key"), signature: keys.sign(signer, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("signs") };
+        gate.acts_to_sign(call, &presented, t)
+    };
 
     // The first telling: the Gate keeps no key of his device. It answers "sign this first" and writes nothing.
     let seq = gate.seq();
     let first = tell(&mut gate, at(2_100));
     assert!(asks_to_sign(&first), "{first:?}");
-    let frames = gate.acts_to_sign(call);
+    let frames = read_as(&gate, &device, &key, at(2_100));
     let [frame] = frames.as_slice() else { panic!("one act to sign: {frames:?}") };
     assert_eq!((&frame.kind, frame.signer, gate.seq()), (&core_setting::ACT_SET, owner_key, seq), "the Owner's own act, and nothing written");
 
-    // A signature by another key, and the Owner's signature over other bytes: neither is taken.
+    // The readout is the asking key's alone (M2-04): another key's proof, a proof over another moment's challenge,
+    // and no key at all read nothing.
     let mut stranger = Keystore::in_memory();
     let strangers = stranger.generate();
+    assert!(read_as(&gate, &stranger, &strangers, at(2_100)).is_empty(), "another key reads no frame of this call");
+    let stale = core_people::Presented::Key { key: owner_key, signature: device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, at(2_000)).message()).expect("signs") };
+    assert!(gate.acts_to_sign(call, &stale, at(2_100)).is_empty(), "a proof over another challenge reads nothing");
+    assert!(gate.acts_to_sign(call, &core_people::Presented::OneMachine, at(2_100)).is_empty(), "no key reads nothing");
+
+    // A signature by another key, and the Owner's signature over other bytes: neither is taken.
     let by_another_key = SignedAct::sign(ActBody { signer: stranger.public(&strangers).expect("made"), ..frame.clone() }, &stranger, &strangers).expect("signs");
     let over_other_bytes = SignedAct::sign(ActBody { payload: [frame.payload.as_slice(), &[0]].concat(), ..frame.clone() }, &device, &key).expect("signs");
     for (not_taken, t) in [(by_another_key, at(2_101)), (over_other_bytes, at(2_102))] {
@@ -1233,7 +1245,7 @@ fn the_owners_own_key_signs_a_risky_change_through_call_and_it_lands_once() {
     gate.hand_signed_acts(call, vec![signed]);
     let again = tell(&mut gate, at(2_104));
     assert!(matches!(again, CallAnswer::Done { .. }), "{again:?}");
-    assert_eq!((gate.seq(), gate.acts_to_sign(call).len()), (seq, 0), "landed once");
+    assert_eq!((gate.seq(), read_as(&gate, &device, &key, at(2_104)).len()), (seq, 0), "landed once");
 }
 
 /// A hosted vault with Mia in it: invited by a link that asks for an account, accepted on our host's vouch (she

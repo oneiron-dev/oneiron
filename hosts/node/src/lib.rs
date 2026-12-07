@@ -428,6 +428,14 @@ impl Host {
         answer
     }
 
+    /// The acts the Gate asked the device of the caller of `call` to sign ([`core_gate::Gate::acts_to_sign`]), read by
+    /// that caller alone: `presented` is its key's proof over the challenge THIS host made for `call`
+    /// ([`Host::challenge`]), checked against that challenge's moment as a call's proof is.
+    pub fn acts_to_sign(&mut self, call: CallId, presented: &core_people::Presented) -> Vec<core_vault::ActBody> {
+        let asked = self.asked.remove(&call).unwrap_or_else(|| self.clock.now());
+        self.gate.acts_to_sign(call, presented, asked)
+    }
+
     /// One call proved by the key this machine signs with (the Owner's key on the Owner's own machine). `None`: this
     /// machine keeps no such key.
     // TRIAL[host-5]: `open` makes the Owner's key inside the keystore the host handed over and gives no handle back (the mark gate-j1-12 of `core-gate`), so only the Gate can sign with it; brief 22 says how a host holds the caller's key.

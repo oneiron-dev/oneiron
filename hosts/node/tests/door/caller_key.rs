@@ -210,6 +210,60 @@ fn a_call_the_gate_asks_the_device_to_sign_is_signed_and_told_again() {
     stop(&f, host);
 }
 
+/// M2-04: a pending signing request is read by the seat that asked for it, and by nobody else. Mia's set is answered
+/// `gate.sign_this_first`; the frame waiting for her call is read with her key's proof over the challenge of that
+/// call. Without a proof (on either side of the door), with Jules's proof for the same call, or with her key's proof
+/// over another call's challenge, the readout gives the empty answer any other call gives. Her program then reads,
+/// signs and lands the same call.
+#[test]
+fn a_pending_signing_request_is_read_by_the_seat_that_asked_for_it_alone() {
+    use host_node::door::{OwnKey, proofs_as};
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with_seats();
+    let mut seats = Vec::new();
+    for name in ["Mia", "Jules"] {
+        let folder = f.dir.path().join(name);
+        let person = let_in_with_own_key(&f, PersonKind::Human, name, &folder);
+        let powers = [SET, core_grant::judge::setting_key_power(&RECOVERY_WAIT_MS).expect("a key's power")];
+        done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(person), None, powers.into_iter().collect(), Reach::Vault, GrantKind::Ordinary)));
+        let key = OwnKey::open(&folder).expect("the seat's key");
+        seats.push((folder, key));
+    }
+    never_ask_for_reversible_work(&f);
+    let [(folder, mia), (_, jules)] = seats.as_slice() else { panic!("two seats") };
+    let proof = |key: &OwnKey, call: &str| proofs_as(&f.seats(), key, &[call.to_string()]).expect("the door gives a challenge").remove(0);
+    let read = |side: &Path, params: Value| -> Vec<Value> {
+        let answer = ask(side, "acts_to_sign", &params).expect("the door answers");
+        answer["result"]["acts"].as_array().cloned().unwrap_or_else(|| panic!("a readout answers its acts: {answer}"))
+    };
+
+    let name = "mia's set, waiting for her key";
+    let set = SlotValue { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault, value: SettingValue::Int(86_400_000) };
+    let told = ask(&f.seats(), "call", &j!({"verb": SET.as_str(), "as": proof(mia, name), "call": name, "args_raw": hex(&set)})).expect("the door answers");
+    assert_eq!(told["error"]["data"]["word"], "gate.sign_this_first", "her key must sign her act first: {told}");
+
+    // Not the asking seat: the empty answer.
+    assert!(read(&f.seats(), j!({"call": name})).is_empty(), "a readout with no proof reads nothing on the seats' side");
+    assert!(read(&f.door(), j!({"call": name})).is_empty(), "nor on the Owner's side: the frame is no key's of this machine");
+    assert!(read(&f.seats(), j!({"call": name, "as": proof(jules, name)})).is_empty(), "another seat's proof for her call reads nothing");
+    assert!(read(&f.seats(), j!({"call": name, "as": proof(mia, "another call")})).is_empty(), "her key's proof over another call's challenge reads nothing");
+    let bad = ask(&f.seats(), "acts_to_sign", &j!({"call": name, "as": {"key": "not a key"}})).expect("the door answers");
+    assert_eq!(bad["error"]["code"], -32602, "an `as` that does not read is the frame's error, as at `call`: {bad}");
+
+    // The asking seat: her frame, hers to sign.
+    let hers = read(&f.seats(), j!({"call": name, "as": proof(mia, name)}));
+    assert_eq!(hers.len(), 1, "one act waits for her key: {hers:?}");
+    assert_eq!(hers[0]["signer"], serde_json::to_value(mia.public()).expect("a key"), "the frame is her key's to sign: {hers:?}");
+
+    // Her program reads it as hers, signs it and lands the same call.
+    let landed = seat(&f, &["--as", folder.to_str().expect("a path"), "call", SET.as_str(), "--args-raw", &hex(&set), "--call", name]);
+    assert!(landed.status.success() && text(&landed.stderr).contains("signed"), "her call lands, signed by her key: {} {}", text(&landed.stdout), text(&landed.stderr));
+    assert_eq!(json(&landed)["answer"], "done", "{}", text(&landed.stdout));
+    assert!(read(&f.seats(), j!({"call": name, "as": proof(mia, name)})).is_empty(), "nothing waits once it landed");
+    stop(&f, host);
+}
+
 /// Several calls in one request at the door (`calls`, the challenges of all of them asked in one request before):
 /// each is proved by the caller's own key over its own challenge and answered as `call` answers it. One of them that
 /// names no key is not carried on the seats' side, and the others are.

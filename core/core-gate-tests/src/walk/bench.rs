@@ -247,6 +247,17 @@ pub(super) fn call_signed<T: Serialize>(gate: &mut Gate, keys: &Keystore, key: &
     gate.call(r, t)
 }
 
+/// The frames the Gate asked `device` to sign for the call `name`, read as that device's own: its key proves the
+/// readout over the challenge of the call at `t` (the readout is the asking seat's alone).
+pub(super) fn frames_for_device(gate: &Gate, device: &Device, name: &str, t: Times) -> Vec<core_vault::ActBody> {
+    let call = CallId::of(&[name.as_bytes()]);
+    let presented = Presented::Key {
+        key: device.keys.public(&device.key).expect("the device's key"),
+        signature: device.keys.sign(&device.key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("the device's key signs"),
+    };
+    gate.acts_to_sign(call, &presented, t)
+}
+
 /// What an answer is, read in one word (a trait: the answer's type is the Gate's).
 pub(super) trait AnswerIs {
     fn is_done(&self) -> bool;

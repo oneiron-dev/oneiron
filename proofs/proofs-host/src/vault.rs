@@ -216,11 +216,15 @@ impl Vault {
 
     /// One telling of the call `call`, proved by `key` on the device over a challenge made for it now.
     fn tell(&mut self, call: CallId, key: &KeyHandle, verb: Name, input: Vec<u8>, place: Place) -> CallAnswer {
+        let presented = self.proof_of(call, key);
+        self.host().call(CallReq { call, verb, input, presented, for_whom: None, place })
+    }
+
+    /// The proof of `key` on the device for the call `call`: its signature over a challenge the host makes for it now.
+    fn proof_of(&mut self, call: CallId, key: &KeyHandle) -> Presented {
         let challenge = self.host().challenge(call);
         let device = self.device.lock().expect("the device");
-        let presented = Presented::Key { key: device.public(key).expect("a key of the device"), signature: device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") };
-        drop(device);
-        self.host().call(CallReq { call, verb, input, presented, for_whom: None, place })
+        Presented::Key { key: device.public(key).expect("a key of the device"), signature: device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") }
     }
 
     /// One call of the person whose key is on the device, whose device SIGNS the acts the Gate asks of it ("sign
@@ -233,7 +237,9 @@ impl Vault {
         let (call, input) = (self.step(), frame_of(args).encode());
         for _round in 0..8 {
             let answer = self.tell(call, key, verb.clone(), input.clone(), place);
-            let frames = self.host().gate().acts_to_sign(call);
+            // The frames are read as the device key's own (the readout is the asking seat's alone).
+            let proof = self.proof_of(call, key);
+            let frames = self.host().acts_to_sign(call, &proof);
             if frames.is_empty() || !matches!(&answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == SIGN_THIS_FIRST) {
                 return answer;
             }

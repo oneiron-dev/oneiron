@@ -18,8 +18,10 @@
 //! - `calls` (`calls`: a list, each item the params of one `call`): each is one call through the Gate, told in the
 //!   order of the list; `answers` holds for each what `call` would have answered, as `{"result": ..}` or
 //!   `{"error": ..}`. One request and one answer carry them all: a hook's recall is one line at the door.
-//! - `acts_to_sign` (`call`): the acts the Gate asked the caller's own device to sign after it answered that call
-//!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex).
+//! - `acts_to_sign` (`call`; `as`: `{key, signature}`, the caller's key's signature over the challenge of that call,
+//!   as `call` takes it): the acts the Gate asked that key to sign after it answered that call
+//!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex). The
+//!   readout is the asking seat's alone: with no `as`, or another key's, the answer is empty, as for any other call.
 //! - `hand_signed_acts` (`call`, `acts_raw`: each signed act, postcard in hex): handed to the Gate for the next telling
 //!   of that call.
 //! - `linked`: the packs this program links (`packs`: each one's `name`, `version` and `declaration_raw`, the
@@ -220,7 +222,7 @@ impl Host {
             "linked" => Ok(self.door_linked()),
             "call" => self.door_call(params, side),
             "calls" => self.door_calls(&params, side),
-            "acts_to_sign" => Ok(self.door_acts_to_sign(&params)),
+            "acts_to_sign" => self.door_acts_to_sign(&params),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
             "answer_pairing" if side == Side::Owners => self.door_answer_pairing(&params),
             "seal_row" if side == Side::Owners => self.door_seal_row(&params),
@@ -358,10 +360,15 @@ impl Host {
         Ok(json!({"answers": answers}))
     }
 
-    fn door_acts_to_sign(&self, params: &Params) -> Value {
-        let acts = self.gate.acts_to_sign(call_id(params));
+    /// The frames of a call, for the key that proves it is theirs: `as` is read as `call` reads it. With no key
+    /// presented (none, or this machine's), nothing is read: the frames are never this machine's key's to sign.
+    fn door_acts_to_sign(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let acts = match presented_of(params)? {
+            Some(presented) => self.acts_to_sign(call_id(params), &presented),
+            None => Vec::new(),
+        };
         let raw: Vec<String> = acts.iter().map(|act| core_base::hex::encode(&postcard::to_allocvec(act).expect("an act body encodes"))).collect();
-        json!({"acts": serde_json::to_value(&acts).unwrap_or(Value::Null), "acts_raw": raw})
+        Ok(json!({"acts": serde_json::to_value(&acts).unwrap_or(Value::Null), "acts_raw": raw}))
     }
 
     fn door_hand_signed_acts(&mut self, params: Params) -> Result<Value, (i64, String, Option<Value>)> {
@@ -378,18 +385,7 @@ impl Host {
 
     fn door_call(&mut self, params: Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
         let bad = |message: String| (-32602, message, None);
-        let presented = match params.as_.as_ref() {
-            None | Some(Value::Null) => None,
-            Some(Value::String(this)) if this == "this_machine" => None,
-            Some(caller) => {
-                let caller: Caller = serde_json::from_value(caller.clone()).map_err(|e| bad(format!("`as` is neither \"this_machine\" nor a key and its signature: {}", unquoted(&e.to_string(), caller))))?;
-                Some(match caller.second {
-                    // The recovery kit: its authority key and its second key both signed the challenge (People's proof).
-                    Some(second) => Presented::Kit { key: caller.key, signature: caller.signature, second },
-                    None => Presented::Key { key: caller.key, signature: caller.signature },
-                })
-            }
-        };
+        let presented = presented_of(&params)?;
         if presented.is_none() && side == Side::Seats {
             return Err(not_the_owners_side("the seats' side of the door never lends this machine's key: a call here is proved by the caller's own key (`as`)"));
         }
@@ -471,6 +467,23 @@ struct Params {
     machine: Option<String>,
     /// A sealed capsule, in hex (`open_sealed_row`).
     sealed: Option<String>,
+}
+
+/// The caller a line presents in `as`: `None` for none or `"this_machine"`, else a key and its signature.
+fn presented_of(params: &Params) -> Result<Option<Presented>, (i64, String, Option<Value>)> {
+    match params.as_.as_ref() {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(this)) if this == "this_machine" => Ok(None),
+        Some(caller) => {
+            let caller: Caller = serde_json::from_value(caller.clone())
+                .map_err(|e| (-32602, format!("`as` is neither \"this_machine\" nor a key and its signature: {}", unquoted(&e.to_string(), caller)), None))?;
+            Ok(Some(match caller.second {
+                // The recovery kit: its authority key and its second key both signed the challenge (People's proof).
+                Some(second) => Presented::Kit { key: caller.key, signature: caller.signature, second },
+                None => Presented::Key { key: caller.key, signature: caller.signature },
+            }))
+        }
+    }
 }
 
 /// The row's key a line names.
@@ -780,7 +793,10 @@ pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, us
         if answer.pointer("/error/data/word").and_then(Value::as_str) != Some(SIGN_THIS_FIRST) {
             return Ok((answer, signed));
         }
-        let asked = ask(door, "acts_to_sign", &json!({"call": name}))?;
+        // The frames are read as this key's own: proved over a fresh challenge of the same call.
+        let asked = ask(door, "challenge", &json!({"call": name}))?;
+        let proof = key.prove(&asked["result"]["challenge"]).map_err(invalid)?;
+        let asked = ask(door, "acts_to_sign", &json!({"call": name, "as": proof}))?;
         let frames: Vec<String> = asked.pointer("/result/acts_raw").and_then(|raw| serde_json::from_value(raw.clone()).ok()).unwrap_or_default();
         if frames.is_empty() {
             return Ok((answer, signed));

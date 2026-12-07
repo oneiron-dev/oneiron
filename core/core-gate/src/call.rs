@@ -280,8 +280,18 @@ impl Gate {
     /// answered `gate.sign_this_first`. The device signs each as it stands (`core_vault::SignedAct::sign`), the
     /// host hands them in ([`Gate::hand_signed_acts`]) and tells the same call again, with a proof for it as
     /// before. A call that needs several acts of that key asks for one a round. Empty for any other call.
-    pub fn acts_to_sign(&self, call: CallId) -> Vec<core_vault::ActBody> {
-        self.own_key.asked(call)
+    ///
+    /// The readout is the asking seat's alone (ARCH-0028: a credential determines the slice it may read; a call's
+    /// name is an identifier, not that credential): `presented` is a key's signature over the challenge of `call`
+    /// made at `asked` ([`Gate::challenge_for`]), as a call is proved, and only the frames that key must sign are
+    /// given (a recovery kit proves by its authority key, the key its frames are signed by). No proof, a proof that
+    /// does not verify, or another key's: the empty answer, as for any other call.
+    pub fn acts_to_sign(&self, call: CallId, presented: &core_people::Presented, asked: Times) -> Vec<core_vault::ActBody> {
+        let (core_people::Presented::Key { key, signature } | core_people::Presented::Kit { key, signature, .. }) = presented else { return Vec::new() };
+        if !core_secret::verify(key, core_people::proof::PURPOSE_CALLER_PROOF, &self.challenge_for(call, asked).message(), signature) {
+            return Vec::new();
+        }
+        self.own_key.asked(call).into_iter().filter(|frame| frame.signer == *key).collect()
     }
 
     /// Hands in what the caller's own device signed for `call`, for the next telling of that call alone. An act

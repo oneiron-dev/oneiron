@@ -62,8 +62,7 @@ fn device_states(gate: &mut Gate, device: &Device, name: &str, policy: &Policy, 
         }
         let call = crate::types::CallId::of(&[name.as_bytes()]);
         let pins = gate.folded.vault.pins_of(&key);
-        let signed = gate
-            .acts_to_sign(call)
+        let signed = frames_for_device(gate, device, name, at(t + round))
             .into_iter()
             .map(|frame| {
                 // The Gate's own rule of the use (`call::sign::use_signed_here`): a policy act by a pinned key is dual.
