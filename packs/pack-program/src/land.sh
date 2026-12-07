@@ -15,7 +15,7 @@
 # Out: the last line, one of
 #   LAND landed <commit> | <the scan's line>
 #   LAND stopped <hits> | <file (what), ...>
-#   LAND handed-back <why> | <the files of the conflict>
+#   LAND handed-back <why> | <the files of the conflict, a tab between two>
 #   LAND failed <why>
 set -u
 wt=""; mine=""
@@ -80,10 +80,14 @@ own=""; [ -n "${LAND_PRIVATE:-}" ] && [ -r "$LAND_PRIVATE" ] && own=$(grep -v -e
 # shapes, private paths, and this machine's own names; then gitleaks when the machine has it). Sets tip and line.
 merge_and_scan() {
   g reset -q --hard "$base" > /dev/null 2>&1 || say "failed the worktree of the merge could not stand at $base"
-  if ! g merge --squash -q "$at" > /dev/null 2>&1; then
-    files=$(g diff --name-only --diff-filter=U | tr '\n' ' ')
+  # the merge takes the fallback identity too (a service account has none); only a merge that leaves unmerged files is a
+  # conflict, handed back with them, each whole (a tab between two: a file name may hold a space)
+  # shellcheck disable=SC2086
+  if ! merged=$(g $ident merge --squash -q "$at" 2>&1); then
+    files=$(g -c core.quotePath=false diff --name-only --diff-filter=U | tr '\n' '\t')
     g reset -q --hard > /dev/null 2>&1
-    say "handed-back the merge with $LAND_TARGET at $(git rev-parse --short "$base") conflicts | ${files% }"
+    [ -n "$files" ] || say "failed the merge with $LAND_TARGET at $(git rev-parse --short "$base") could not be made: $(printf '%s' "$merged" | head -c 300 | tr '\n\t' '  ')"
+    say "handed-back the merge with $LAND_TARGET at $(git rev-parse --short "$base") conflicts | ${files%"$(printf '\t')"}"
   fi
   g diff --cached --quiet && say "handed-back the branch $LAND_BRANCH adds nothing to $LAND_TARGET |"
   # shellcheck disable=SC2086

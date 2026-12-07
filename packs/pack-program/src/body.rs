@@ -150,7 +150,7 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
         "handed-back" => {
             landing.state = LandState::HandedBack;
             landing.why = Some(head.to_string());
-            landing.files = list(tail, " ");
+            landing.files = list(tail, "\t");
         }
         _ => {
             landing.state = LandState::Failed;
@@ -534,8 +534,8 @@ mod tests {
         assert_eq!((landed.state, landed.commit.as_deref(), landed.scan.as_deref()), (LandState::Landed, Some("0123abcd"), Some("ran before the push: text scan, 0 hits")));
         let stopped = told("LAND stopped 1 | secret.txt (a key shape)");
         assert_eq!((stopped.state, stopped.hits.clone()), (LandState::Stopped, vec!["secret.txt (a key shape)".to_string()]));
-        let back = told("LAND handed-back the merge with main at e4174e0 conflicts | README src/a.rs");
-        assert_eq!((back.state, back.files.clone()), (LandState::HandedBack, vec!["README".to_string(), "src/a.rs".to_string()]));
+        let back = told("LAND handed-back the merge with main at e4174e0 conflicts | README\tsrc/a.rs\tthe plan.md");
+        assert_eq!((back.state, back.files.clone()), (LandState::HandedBack, vec!["README".to_string(), "src/a.rs".to_string(), "the plan.md".to_string()]));
         let moved = told("LAND handed-back the branch row/a is not in the repository |");
         assert_eq!((moved.state, moved.files.len()), (LandState::HandedBack, 0));
         assert_eq!(told("nothing").state, LandState::Failed);
