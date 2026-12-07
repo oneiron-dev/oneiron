@@ -109,14 +109,14 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
         eprintln!("host.no_door: set {} to the socket of the door (or name it with --door)", door::DOOR_VAR);
         return Some(ExitCode::from(2));
     };
-    let key = match folder.map(|f| OwnKey::open(Path::new(&f))).transpose() {
+    let key = match folder.as_ref().map(|f| OwnKey::open(Path::new(f))).transpose() {
         Ok(key) => key,
         Err(e) => {
             eprintln!("{e}");
             return Some(ExitCode::from(1));
         }
     };
-    let server = Server { door: at, key, place, forms: Forms::walked(&walks()) };
+    let server = Server { door: at, key, folder: folder.map(PathBuf::from), place, forms: Forms::walked(&walks()) };
     let stdin = io::stdin();
     match server.serve_within(&Replies::new(budget), stdin.lock(), io::stdout().lock()) {
         Ok(()) => Some(ExitCode::SUCCESS),
@@ -127,12 +127,16 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     }
 }
 
-/// One server: the door it asks, the key its calls are proved by (none: this machine's), the place a call takes
-/// when it names none, and the forms a tool's schema is read off. Its reply budget and the long replies it holds
-/// are the session's ([`Replies`], held by [`Server::serve_within`] for as long as the input lasts).
+/// One server: the door it asks, the key its calls are proved by (none: this machine's) and the folder that key is
+/// in, the place a call takes when it names none, and the forms a tool's schema is read off. Its reply budget and
+/// the long replies it holds are the session's ([`Replies`], held by [`Server::serve_within`] for as long as the
+/// input lasts).
 pub struct Server {
     pub door: PathBuf,
     pub key: Option<OwnKey>,
+    /// The key folder (row t06-mcp-note-own-session): in a harness session (`ONEIRON_SESSION`), a note a tool call
+    /// wrote is noted there as that session's, as `call` notes it, so that `hook end` books it to that session alone.
+    pub folder: Option<PathBuf>,
     pub place: Option<String>,
     pub forms: Forms,
 }
@@ -431,7 +435,14 @@ impl Server {
         }
         request.push('}');
         Ok(match self.ask(&request) {
-            Ok(answer) => tool_result(answer),
+            Ok(answer) => {
+                // In a harness session, the note the call wrote is noted as that session's, the path `call` takes.
+                if let Some(folder) = &self.folder {
+                    let written = arguments.args.as_deref().map(|args| args_text(args.get()));
+                    host_node::hook::note_session_write(folder, &verb, written.as_deref(), &answer);
+                }
+                tool_result(answer)
+            }
             Err(e) => refused_result(&format!("host.door: {e}"), json!({"message": format!("host.door: {e}")})),
         })
     }
@@ -772,7 +783,7 @@ mod tests {
     use super::*;
 
     fn server() -> Server {
-        Server { door: PathBuf::from("/nonexistent/door"), key: None, place: None, forms: Forms::walked(&[]) }
+        Server { door: PathBuf::from("/nonexistent/door"), key: None, folder: None, place: None, forms: Forms::walked(&[]) }
     }
 
     #[test]

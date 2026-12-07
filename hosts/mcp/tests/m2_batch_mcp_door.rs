@@ -95,7 +95,7 @@ fn refused(word: &str, why: &str) -> String {
 }
 
 fn server(door: &FakeDoor, place: Option<&str>) -> Server {
-    Server { door: door.at.clone(), key: None, place: place.map(str::to_string), forms: Forms::walked(&[]) }
+    Server { door: door.at.clone(), key: None, folder: None, place: place.map(str::to_string), forms: Forms::walked(&[]) }
 }
 
 /// Drives `serve` with `messages`, one JSON object a line, and reads the answers.
@@ -206,7 +206,7 @@ fn a_notification_is_silent_and_an_unknown_method_is_32601() {
 }
 
 fn server_without_door() -> Server {
-    Server { door: PathBuf::from("/nonexistent/oneiron-door"), key: None, place: None, forms: Forms::walked(&[]) }
+    Server { door: PathBuf::from("/nonexistent/oneiron-door"), key: None, folder: None, place: None, forms: Forms::walked(&[]) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

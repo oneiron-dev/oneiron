@@ -5,7 +5,9 @@ environment) and, as the seat, writes a plan; sends ONE caller-named write twice
 own (a harness that lost a reply and sent again): both answers name one note; writes a result; then lists its notes and
 counts each title: the plan, the named write and the result stand exactly once (no note lost, none doubled).
 One JSON object on standard output: {"ok": true, "plan", "named", "result"} or {"ok": false, "why"}. Exit 0 or 1.
-  team_seats_notes.py --config <the printed MCP config line> --person <id> --mark <the session's name>
+  team_seats_notes.py --config <the printed MCP config line> --person <id> --mark <the session's name> [--session <id>]
+--session: the harness's session, named to its MCP server as ONEIRON_SESSION (a harness that knows its session id
+gives it so), so that the server notes each write as that session's and hook end books it to that session's turn alone.
 """
 import argparse
 import json
@@ -52,9 +54,13 @@ def main():
     ap.add_argument("--config", required=True)
     ap.add_argument("--person", required=True)
     ap.add_argument("--mark", required=True)
+    ap.add_argument("--session")
     o = ap.parse_args()
     c = json.loads(o.config)["mcpServers"]["oneiron"]
-    cmd = ["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in (c.get("env") or {}).items()] + [c["command"]] + c["args"]
+    env = dict(c.get("env") or {})
+    if o.session:
+        env["ONEIRON_SESSION"] = o.session
+    cmd = ["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in env.items()] + [c["command"]] + c["args"]
     m = o.mark
     titles = {"plan": f"The plan of {m}", "named": f"The named write of {m}", "result": f"The result of {m}"}
     try:

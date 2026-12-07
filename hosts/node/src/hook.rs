@@ -36,7 +36,10 @@
 //!   and completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote, or revised in place,
 //!   since that start, and never a note another session of the key wrote: `call` with a session (`ONEIRON_SESSION`)
 //!   and a key folder notes, in that folder ([`SESSIONS`]), each note its `notes.create` made and each document its
-//!   `memory.*` call edited; a note so noted under another session alone is that session's, not this turn's.
+//!   `memory.*` call edited, and the MCP server (`mcp`) notes each tool call so in its key folder; a note so noted
+//!   under another session alone is that session's, not this turn's. An end whose own session noted a write in the
+//!   folder books its noted writes alone: a session that wrote through a copy of the key folder noted its notes in
+//!   that copy, not here.
 //!   Several sessions of one key may overlap; each end closes only its own session's turn. With no open turn of its
 //!   own session the end closes none and the turn is a turn of its own, after the room's head; when another
 //!   session's turn stands open it says so by its session's name (one line on the standard error). A turn left open
@@ -218,11 +221,28 @@ pub fn note_session_write(folder: &std::path::Path, verb: &str, args: Option<&st
     }
 }
 
-/// The notes another session of the key wrote, as `call` noted them in the key folder, and the end's own session
-/// did not: those an end never books. With no session, every noted session is another.
-fn others_notes(folder: Option<&std::path::Path>, session: Option<&str>) -> BTreeSet<String> {
-    let Some(folder) = folder else { return BTreeSet::new() };
-    let Ok(files) = std::fs::read_dir(folder.join(SESSIONS)) else { return BTreeSet::new() };
+/// Which notes an end of `session` may book, as `call` and the MCP server noted them in the key folder. When the
+/// end's own session noted a write there, it books those alone (row t06-mcp-note-own-session: a note another session
+/// wrote through a COPY of the key folder, here or on another machine, is noted in that copy, not in this one, so
+/// "every note but the others' noted ones" would book it): `Only(mine)`. Else every note but those another session
+/// noted and the end's own did not: `AllBut(others)`. With no session, every noted session is another.
+enum Bookable {
+    Only(BTreeSet<String>),
+    AllBut(BTreeSet<String>),
+}
+
+impl Bookable {
+    fn books(&self, note: &str) -> bool {
+        match self {
+            Bookable::Only(mine) => mine.contains(note),
+            Bookable::AllBut(others) => !others.contains(note),
+        }
+    }
+}
+
+fn bookable(folder: Option<&std::path::Path>, session: Option<&str>) -> Bookable {
+    let Some(folder) = folder else { return Bookable::AllBut(BTreeSet::new()) };
+    let Ok(files) = std::fs::read_dir(folder.join(SESSIONS)) else { return Bookable::AllBut(BTreeSet::new()) };
     let own = session.map(|s| session_file(folder, s));
     let (mut mine, mut others) = (BTreeSet::new(), BTreeSet::new());
     for file in files.flatten() {
@@ -231,8 +251,10 @@ fn others_notes(folder: Option<&std::path::Path>, session: Option<&str>) -> BTre
         let into = if own.as_ref() == Some(&path) { &mut mine } else { &mut others };
         into.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
     }
-    others.retain(|n| !mine.contains(n));
-    others
+    if !mine.is_empty() {
+        return Bookable::Only(mine);
+    }
+    Bookable::AllBut(others)
 }
 
 /// A session as a turn names it: one line, none when empty.
@@ -881,8 +903,9 @@ impl Hook {
         let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": at.as_u64()});
         let Ok(listed) = self.call("notes.list", &asked.to_string()) else { return String::new() };
         let since = |moment: &Value| moment.as_u64() >= at.as_u64();
-        // A note another session of the key wrote is that session's, however near in time.
-        let others = others_notes(self.folder.as_deref(), session);
+        // A note another session of the key wrote is that session's, however near in time; a session that noted its
+        // own writes books those alone.
+        let bookable = bookable(self.folder.as_deref(), session);
         let mut wrote: Vec<(u64, String)> = listed["output"]
             .as_array()
             .into_iter()
@@ -895,7 +918,7 @@ impl Hook {
                 } else {
                     return None;
                 };
-                if others.contains(&text_of(&n["note"])) {
+                if !bookable.books(&text_of(&n["note"])) {
                     return None;
                 }
                 Some((moment.as_u64().unwrap_or(0), format!("{} {}", text_of(&n["kind"]), text_of(&n["note"]))))
@@ -1332,5 +1355,25 @@ mod tests {
         let t0 = std::time::Instant::now();
         pause_before(POST_AGAIN);
         assert!(t0.elapsed() < std::time::Duration::from_millis(200), "no pause of 200 ms or more between two posts");
+    }
+
+    /// Row t06-mcp-note-own-session: an end whose session noted its writes books those alone (a note of another session
+    /// noted in a COPY of the folder is in no file here); an end whose session noted none books all but the others'.
+    #[test]
+    fn an_end_whose_session_noted_writes_books_those_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
+        std::fs::write(session_file(folder, "alpha"), "n-alpha\n").unwrap();
+        std::fs::write(session_file(folder, "beta"), "n-beta\n").unwrap();
+        let alpha = bookable(Some(folder), Some("alpha"));
+        assert!(alpha.books("n-alpha"));
+        assert!(!alpha.books("n-beta"), "another session's noted note is not booked");
+        assert!(!alpha.books("n-copy"), "a note noted in a copy of the folder (in no file here) is not booked");
+        let gamma = bookable(Some(folder), Some("gamma"));
+        assert!(gamma.books("n-unnoted") && !gamma.books("n-alpha") && !gamma.books("n-beta"), "a session that noted nothing books all but the others'");
+        let none = bookable(Some(folder), None);
+        assert!(none.books("n-unnoted") && !none.books("n-alpha"));
+        assert!(bookable(None, Some("alpha")).books("n-anything"));
     }
 }

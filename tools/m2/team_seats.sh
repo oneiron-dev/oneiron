@@ -16,8 +16,8 @@
 # through its keyed door (program.land, read landed with a commit that names the receipt); hook end with its session id
 # keeps a turn of about 70 kB; reads its own turn back whole from host B through its MCP server, page by page
 # (tools/m2/turn_end_whole_client.py: Complete, byte for byte, its markers once). seat-8 and seat-8h's turns overlap and
-# each holds only its own session's text. After: the table's place holds the ten rows once each; each landed row's
-# holder is its seat; the remote's main carries every seat's file.
+# each holds only its own session's text and notes (its MCP server is told its session). After: the table's place holds
+# the ten rows once each; each landed row's holder is its seat; the remote's main carries every seat's file.
 # TEAM-AT-ONCE calls this script with M2_TEAM_MORE=<file>: the file is sourced after the seats end and its function
 # team_more runs with T, FA, TABLE and the seats' records in place; its red is this script's red.
 # One line: "team_seats: green (...)" or "team_seats: red: <the first answer not expected>"; lines "passed: ..." come
@@ -192,7 +192,7 @@ session() {
   fi
   # the notes: a plan, one named write sent twice, a result; each once
   local cfg; cfg=$(awk 'f{print; exit} /^MCP config \(Claude Code/{f=1}' "$FA/attach-seat-$n.txt")
-  python3 -I "$HERE/team_seats_notes.py" --config "$cfg" --person "$LEAD" --mark "$S-$(basename "$T")" > "$L.notes" 2> "$L.notes.err"
+  python3 -I "$HERE/team_seats_notes.py" --config "$cfg" --person "$LEAD" --mark "$S-$(basename "$T")" --session "$sess" > "$L.notes" 2> "$L.notes.err"
   [ "$(field "$L.notes" 'd["ok"]')" = true ] || { WHY="$S's notes: $(field "$L.notes" 'd["why"]' || first "$L.notes.err" "$L.notes")"; return 1; }
   pass claimed; wait_all claimed || return 1
   if [ -z "$helper" ]; then
@@ -236,15 +236,14 @@ session() {
   [ -n "$kept" ] || { WHY="hook end of $S printed no 'kept turn <id> in room': $(first "$L.end")"; return 1; }
   pass ended
   # its own turn read back whole from B, through its MCP server there, page by page
-  # the turn names the seat's three notes once each (hook end's wrote line); seat-8's two sessions are one person at one
-  # place, so each may name its sibling session's notes too, and nothing else
-  local sib=""; case "$S" in 8) sib=8h ;; 8h) sib=8 ;; esac
+  # the turn names the seat's three notes once each (hook end's wrote line) and nothing else: seat-8's two sessions are
+  # one person at one place, and each names its own notes alone (row t06-mcp-note-own-session)
   python3 -I -c '
 import json, sys
-d, s, k, m, mine, sib = sys.argv[1:7]
-notes = lambda f: [json.load(open(f))[w] for w in ("plan", "named", "result")] if f else []
+d, s, k, m, mine = sys.argv[1:6]
+notes = lambda f: [json.load(open(f))[w] for w in ("plan", "named", "result")]
 print(json.dumps([{"name": s, "kind": "loop", "kept": k, "given": f"{d}.loop", "task": f"{d}.task", "result": f"{d}.result", "markers": json.loads(m),
-  "wrote": notes(mine), "wrote_also": notes(sib)}]))' "$T/s.$S" "$S" "$kept" "$markers" "$L.notes" "${sib:+$T/s.$sib.log.notes}" > "$L.expect" \
+  "wrote": notes(mine)}]))' "$T/s.$S" "$S" "$kept" "$markers" "$L.notes" > "$L.expect" \
     || { WHY="$S's expectation of its turn was not written (its notes: $(first "$L.notes"))"; return 1; }
   local inner; inner="cd $TB && exec env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$SEAT_B ONEIRON_REPLY_BUDGET=$BUDGET $PB --as $KB mcp --place $(printf '%q' "$COMPANY")"
   python3 -I "$HERE/turn_end_whole_client.py" --side b --place "$COMPANY" --person "$LEAD" --room "$ROOM" --expect "$L.expect" --budget "$BUDGET" -- "${M1_SSH[@]}" "$M1_HOST_B" "$inner" > "$L.b" 2> "$L.b.err"

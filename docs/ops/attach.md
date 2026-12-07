@@ -86,6 +86,12 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
   which the adapter below hands on), else `ONEIRON_SESSION`. Several sessions under one key may overlap: each end
   closes only its own session's turn (`tools/m2/turn_session.sh`). A company's loop that names no session is told
   apart by its asks: the end's `asked:` is the start's `--query`, word for word.
+- Whose notes an end books: `call` and the MCP server (`oneiron mcp`), run with `ONEIRON_SESSION`, note each note they
+  write in the key folder under that session; an end whose session noted any write there books those alone, and
+  never a note another session noted. A harness that knows its session id gives it to its MCP server as
+  `ONEIRON_SESSION` too: then two sessions under one key, or one key in two copied folders, each book their own notes
+  (`tools/m2/seat_note_own_session_mcp_copies.sh`). A write with no session is booked by time, to the end of the
+  person's turn that spans it.
 
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.

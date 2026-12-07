@@ -121,13 +121,14 @@ def check(reader, room, e):
         said = "".join(texts[1:])
         if "wrote" in e:
             # (tools/m2/team_seats.sh) the end adds hook end's line naming the notes the person wrote since the start:
-            # each note of e["wrote"] once, any other only from e["wrote_also"] (a second session under the same key)
+            # each note of e["wrote"] once and no other: not even a note of a second session under the same key (row
+            # t06-mcp-note-own-session: each session's MCP server notes its writes as that session's)
             said, _, line = said.rpartition("\n" + WROTE)
             ids = [w.split(" ")[-1] for w in line.split(", ")] if said else []
             for w in e["wrote"]:
                 if ids.count(w) != 1:
                     raise Red(f"the turn of {e['name']}: hook end's line names its note {w[:12]} {ids.count(w)} times, not once: {WROTE}{line[:300]}")
-            other = [w for w in ids if w not in e["wrote"] and w not in e.get("wrote_also", [])]
+            other = [w for w in ids if w not in e["wrote"]]
             if other or len(ids) != len(set(ids)):
                 raise Red(f"the turn of {e['name']}: hook end's line names notes not its own, or one twice: {WROTE}{line[:300]}")
         if sha(said) != sha("done and said: " + result):
