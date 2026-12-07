@@ -17,8 +17,9 @@ impl Gate {
     /// The row stored here under `key`, sealed to the receiving key `machine` states in the vault, under the crypto
     /// policy in force now: the capsule and its registration. Refused with Machine's word when the machine states no
     /// receiving key here, `memory.no_such_row` when no row is stored under `key`, and Secret's when the policy
-    /// cannot be sealed under now.
+    /// cannot be sealed under now. VA-4: a vault that is deleted, gone or erased seals nothing.
     pub fn seal_row_for(&self, machine: &MachineId, key: &RowKey, times: Times) -> Result<(Envelope, Registration), Refusal> {
+        self.serves()?;
         let read = self.read_state(times);
         let to = self.folded.machine.receiving_key_or_refusal(machine)?;
         let row = read.snapshot.get(key).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, format!("no row of the table {} under that key is stored on this machine", key.table.as_str())))?;
@@ -33,7 +34,9 @@ impl Gate {
 
     /// What [`Gate::seal_row_for`] sealed to this machine's receiving key for the row `key`, opened with this
     /// machine's key under the crypto policy it reads now: the row as it was sealed. Secret's refusals.
+    /// VA-4: a vault that is deleted, gone or erased opens nothing.
     pub fn open_sealed_row(&self, key: &RowKey, sealed: &Envelope, times: Times) -> Result<Row, Refusal> {
+        self.serves()?;
         self.keystore.open_sealed_row(&self.read_state(times).crypto_policy(), key, sealed)
     }
 }

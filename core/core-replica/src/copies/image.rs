@@ -251,6 +251,10 @@ pub struct RestoreReport {
     pub taken: BTreeMap<Name, u64>,
     /// Live rows that stood.
     pub stood: BTreeMap<Name, u64>,
+    /// Rows of a kind whose live rows stand over an image (`OverLive::Live`: Secret's custody among them) that the
+    /// image holds and the live vault does not: none comes back and none is a live row that stood (ARCH-0069,
+    /// restore masking: custody the live copy lacks is no live custody).
+    pub image_only_left_out: BTreeMap<Name, u64>,
     /// Rows made again on this machine, not taken from the image.
     pub made_again: BTreeMap<Name, u64>,
     /// Rows that do not come back: a choice of another install (RP-16).
@@ -432,7 +436,8 @@ pub(crate) fn restore_opened(
                 }
             }
             OverLive::NotImaged => count(&mut report.made_again, &kind),
-            OverLive::Live => count(&mut report.stood, &kind),
+            OverLive::Live if l.is_some() => count(&mut report.stood, &kind),
+            OverLive::Live => count(&mut report.image_only_left_out, &kind),
             OverLive::Content => {
                 // TRIAL[replica-copies-17]: "the image's rows are taken" is read as: where the image holds a row; a live row the image lacks stands.
                 let Some(i) = i.filter(|i| differs(Some(i), l)) else { continue };

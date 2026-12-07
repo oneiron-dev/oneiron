@@ -433,13 +433,61 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
     }
 }
 
+/// `value` as the old whole-vault export with its secrets kept writes a body (crates/oneiron/src/serialize/
+/// export_value/tree.rs): its nodes in postorder, each container after its items as their count, binary that is text
+/// without a control character as `binary_text`, other binary as `binary`.
+fn export_nodes(value: &rmpv::Value, out: &mut Vec<serde_json::Value>) {
+    use rmpv::Value as Mp;
+    let node = match value {
+        Mp::Nil => serde_json::Value::Null,
+        Mp::Boolean(value) => json!({"type": "boolean", "value": value}),
+        Mp::Integer(value) => json!({"type": "integer", "value": value.to_string()}),
+        Mp::F32(value) => json!({"type": "f32", "value": value.to_bits()}),
+        Mp::F64(value) => json!({"type": "f64", "value": value.to_bits()}),
+        Mp::String(value) => json!({"type": "string", "value": value.as_str().unwrap()}),
+        Mp::Binary(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) if !text.chars().any(char::is_control) => json!({"type": "binary_text", "value": text}),
+            _ => json!({"type": "binary", "value": bytes}),
+        },
+        Mp::Ext(kind, bytes) => json!({"type": "ext", "value": [kind, bytes]}),
+        Mp::Array(items) => {
+            items.iter().for_each(|item| export_nodes(item, out));
+            json!({"type": "array", "value": items.len()})
+        }
+        Mp::Map(entries) => {
+            for (key, value) in entries {
+                export_nodes(key, out);
+                export_nodes(value, out);
+            }
+            json!({"type": "map", "value": entries.len()})
+        }
+    };
+    out.push(node);
+}
+
+/// One kept row of the old signed log as the old export writes it (`ExportEntity`, one JSON line).
+fn signed_log_row(entry: &[u8]) -> String {
+    let mut nodes = Vec::new();
+    export_nodes(&rmpv::decode::read_value(&mut &entry[..]).unwrap(), &mut nodes);
+    let id: String = crate::old_log_entry_hash(entry)[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    json!({"id": id, "entity_type": 64, "occurred_start": 1, "occurred_end": 1, "learned_at": 1,
+           "body": {"codec": "message_pack", "value": nodes}})
+    .to_string()
+}
+
 #[test]
-fn the_identity_check_is_never_ok_until_the_genesis_is_found_in_the_kept_rows() {
+fn the_identity_check_reads_the_genesis_the_archive_kept_among_its_rows() {
     use crate::{OldVaultId, check_identity, old_log_entry_hash};
     let genesis = crate::signed_log_tests::genesis_bytes();
+    let revoke = crate::signed_log_tests::slip_revoke_bytes();
     let vault = OldVaultId(old_log_entry_hash(&genesis));
-    let check = |named: serde_json::Value, expected: &OldVaultId| {
-        let fixture = Fixture::standard();
+    let nulled = r#"{"id":"made-up-row-0009","entity_type":64,"occurred_start":1,"occurred_end":1,"learned_at":1,"body":{"codec":"nulled"}}"#;
+    let check = |named: serde_json::Value, log: Option<Vec<String>>, expected: &OldVaultId| {
+        let mut fixture = Fixture::standard();
+        if let Some(rows) = log {
+            let body = rows.iter().flat_map(|row| [row.as_bytes(), b"\n"].concat()).collect();
+            fixture.records.push(("entity", "records/entity/authority_log.jsonl".into(), body));
+        }
         let mut manifest = fixture.manifest();
         manifest["source_vault"]["vault_id"] = named;
         let mut members = fixture.members();
@@ -447,15 +495,33 @@ fn the_identity_check_is_never_ok_until_the_genesis_is_found_in_the_kept_rows() 
         let at = place(&zip_of(&members));
         check_identity(&read_archive_into_new_folder(&at.source, &at.destination).unwrap(), expected)
     };
-    // The manifest names the vault expected, and a genesis of that vault exists: still no answer of Ok, because the
-    // genesis is not yet read from the rows the archive kept (an unsigned manifest proves nothing).
-    let refused = check(json!(vault.to_hex()), &vault);
-    assert!(matches!(&refused, Err(ImportRefusal::NotCheckedYet(what)) if what.contains("identity")), "{refused:?}");
-    // What the manifest alone can refuse, it refuses: another vault, none, a form that is no vault id.
+    let kept = || Some(vec![nulled.to_owned(), signed_log_row(&revoke), signed_log_row(&genesis)]);
+    // The manifest names the vault expected and the archive keeps that vault's genesis among its signed log's rows:
+    // the vault's id is the answer, read from the kept genesis, not from the unsigned manifest.
+    assert_eq!(check(json!(vault.to_hex()), kept(), &vault), Ok(vault));
+    // No genesis kept, none readable (the export nulled its body), or two: no answer of Ok.
+    let none = check(json!(vault.to_hex()), None, &vault);
+    assert!(matches!(&none, Err(ImportRefusal::IdentityUnreadable(what)) if what.contains("signed log")), "{none:?}");
+    let blind = check(json!(vault.to_hex()), Some(vec![nulled.to_owned(), signed_log_row(&revoke)]), &vault);
+    assert!(matches!(&blind, Err(ImportRefusal::IdentityUnreadable(what)) if what.contains("no genesis")), "{blind:?}");
+    let twice = check(json!(vault.to_hex()), Some(vec![signed_log_row(&genesis), signed_log_row(&genesis)]), &vault);
+    assert!(matches!(&twice, Err(ImportRefusal::IdentityUnreadable(what)) if what.contains("two")), "{twice:?}");
+    // A manifest that names another vault, with that vault expected, is refused by the genesis the archive kept.
     let other = OldVaultId([0x11; 32]);
-    assert!(matches!(check(json!(other.to_hex()), &vault), Err(ImportRefusal::IdentityDisagrees { .. })));
-    assert!(matches!(check(json!(null), &vault), Err(ImportRefusal::IdentityUnreadable(_))));
-    assert!(matches!(check(json!(vault.to_hex().to_uppercase()), &vault), Err(ImportRefusal::IdentityUnreadable(_))));
+    assert!(matches!(check(json!(other.to_hex()), kept(), &other), Err(ImportRefusal::IdentityDisagrees { .. })));
+    // A kept genesis whose signed bytes changed is no genesis of the vault.
+    let mut changed: serde_json::Value = serde_json::from_str(&signed_log_row(&genesis)).unwrap();
+    let nodes = changed["body"]["value"].as_array_mut().unwrap();
+    let ts = nodes.iter().rposition(|node| node["type"] == "integer").unwrap();
+    nodes[ts]["value"] = json!("1");
+    assert!(check(json!(vault.to_hex()), Some(vec![changed.to_string()]), &vault).is_err());
+    // A row of the signed log's file that is of another type, or no row at all, is refused.
+    let alien = r#"{"id":"made-up-row-0010","entity_type":1,"body":{"codec":"utf8","value":"made up"}}"#;
+    assert!(matches!(check(json!(vault.to_hex()), Some(vec![alien.to_owned()]), &vault), Err(ImportRefusal::OldBodyRefused { .. })));
+    // What the manifest alone can refuse, it refuses: another vault, none, a form that is no vault id.
+    assert!(matches!(check(json!(other.to_hex()), kept(), &vault), Err(ImportRefusal::IdentityDisagrees { .. })));
+    assert!(matches!(check(json!(null), kept(), &vault), Err(ImportRefusal::IdentityUnreadable(_))));
+    assert!(matches!(check(json!(vault.to_hex().to_uppercase()), kept(), &vault), Err(ImportRefusal::IdentityUnreadable(_))));
 }
 
 #[test]

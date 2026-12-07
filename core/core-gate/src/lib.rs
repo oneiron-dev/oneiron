@@ -260,7 +260,7 @@ impl Gate {
 
     /// VA-4: whether this vault serves a request or ordinary background work, read from its end row as it stands.
     /// A deleted, gone or erased vault serves nothing; an end row that does not read fails closed. The one place
-    /// the entries ask (`call`, `tick`, `receive`).
+    /// the entries ask (`call`, `tick`, `receive`, the row capsule's seal and open).
     pub(crate) fn serves(&self) -> Result<(), core_base::register::Refusal> {
         core_vault::end::serves(core_vault::end::read_end(&self.store.snapshot())?.as_ref())
     }
