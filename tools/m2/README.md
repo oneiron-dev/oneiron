@@ -125,3 +125,5 @@ its `read_on` gives the fourth turn posted then. The piece is the talk pack's fo
 value a read gave, `{"at", "turn"}`, unchanged, or a turn's id as text; in the bytes an enum), and `RoomPage.read_on`
 beside `next_after` (whose meaning, "more follows", the hook's paging keeps). The MCP tool's description carries what each
 field of its form says of itself (hosts/mcp `fields_said`).
+
+`bash tools/m2/lane.sh start|upgrade|status|attach|rows|import` (row m2-first-row): the lane's own vault, units oneiron-lane on A and on B, made and upgraded as trial.sh makes the trial vault (`M2_VAULT=lane`); `attach <builder>` attaches a builder with the packs tasks and program in force, `rows` prints the open rows of the lane's sqlite table and `import` opens them in the vault with the lane's page and direction as notes, again and again; `M1_HOST_B=<host> bash tools/m2/first_row.sh` reads that a row was taken, run, handed in and landed from inside, on A and on B (tools/m2/BUILDER.md: the commands, in order).

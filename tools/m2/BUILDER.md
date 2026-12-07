@@ -1,0 +1,36 @@
+# A builder of the Engine lane, from inside the lane's vault
+The lane's vault runs as the units oneiron-lane on the build host (A) and on the second machine (B): `tools/m2/lane.sh`.
+The Owner attaches each builder once (`lane.sh attach <builder>`) and hands it ONLY its key folder and the seats' path;
+its harness is wired from `attach-<builder>.txt` beside the vault (the MCP server and the two hook lines, as ja-ocr's lead).
+Every command below runs with those two alone: `P=<the program>; export ONEIRON_DOOR=<seats> ONEIRON_AS=<key folder>
+ONEIRON_PLACE=<the lane's place> ONEIRON_ROOM=<the lane's room>`, and `call` is `$P --as $ONEIRON_AS call <verb> --place
+$ONEIRON_PLACE '<json>'` (over MCP the same verbs are the tools tasks_list, tasks_take, ...).
+1. Open the turn: `$P hook start --query "<what you take on>" > recall.txt` (the recall; the turn opens in the room).
+2. Next: `call tasks.list '{"asked":null,"origin":null,"role":null,"live_only":true,"count":0,"after":null,"ready_only":true}'`;
+   take the smallest open row whose open_to_take is true.
+3. Take it: `call tasks.take '{"task":"<task>"}'` (a second taker is refused with "taken by <who> at <when>").
+4. Read the piece and the page: `call tasks.get '{"task":"<task>"}'` (brief.objective is the piece, brief.done_means the
+   done command and its expected output); `call notes.list '{"kind":null,"tag":null,"about":null,"count":null}'` and
+   `call notes.brief.view` of the notes titled PAGE.md and DIRECTION.md (the newest title wins).
+5. Write the plan: `call notes.create` with kind plan. Blocked: post an ask to the Owner in the room (talk.turn.post,
+   addressed to the Owner, as attach-<builder>.txt shows) and go on with your default.
+6. Work in your worktree on A (a git worktree of the lane's repository there, on branch row/<id>); commit.
+7. Run the done command through the Engine: `call program.run '{"work":"<task>","worktree":"<worktree>","command":"<done>",
+   "expect":"<expected>","env":[["CARGO_BUILD_JOBS","4"],["RUST_TEST_THREADS","4"]]}'`, then `call program.read '"<task>"'`
+   until state is Ended: reads "done command passed", or the line that differs.
+8. Hand in: `call program.hand_in '{"work":"<task>","repo":"<repository>","branch":"row/<id>","head":"<commit>"}'`.
+9. Land: `call program.land '{"work":"<task>","target":"<the lane's branch>","remote":"<the lane's inside remote>",
+   "private":"<this machine's own patterns>"}'`, then `call program.landing '"<task>"'` until it is no longer landing:
+   landed with its commit; stopped by the scan (the file named); handed back (the files of the conflict named: merge, again).
+10. Close the row: `call notes.create` with kind result (naming the commit); `call tasks.finish '{"task":"<task>",
+    "attempt":null,"result":"landed <commit>","behind":null,"judged":null}'`.
+11. Keep the turn: `printf 'asked: %s\ndone and said: %s\n' "$TASK" "$RESULT" | $P hook end` (it names the notes written).
+`M1_HOST_B=<B> bash tools/m2/first_row.sh` reads all of it back on A and on B.
+WHAT THE SWITCH STILL NEEDS (the Orchestrator's): the sqlite table stays the lane's record until then.
+- The table: `lane.sh import` opens the open rows again and again; a row's state does not flow back (a claim, a hand-in
+  or a landing in the vault is not written to the sqlite table, and the table's own claims are not taken in the vault).
+- The landing: program.land pushes to the lane's inside remote on A, never to the public one; land_row.sh still squashes
+  the builder's branch onto rebuild and pushes after its scan. The switch is program.land's target and remote becoming
+  rebuild and the public remote, behind land_row.sh's scan, with the suite and the grader run after it.
+- The starter: a builder unit started with the key folder and the seats' path alone (its worktree on A, made from the lane's repository there, not copied in by a wrapper).
+- The width: eight seats turning at once in one vault (row m2-seats-at-once).

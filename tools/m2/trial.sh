@@ -49,8 +49,11 @@ case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,42p' "$0
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
-UNIT=oneiron-ja-ocr-trial
-REL=.local/share/oneiron/ja-ocr-trial
+# M2_VAULT names another standing vault made the same way (tools/m2/lane.sh: the lane's own, `lane`); unset, the trial vault
+M2_VAULT=${M2_VAULT:-ja-ocr-trial}
+M2_VAULT_SAYS=${M2_VAULT_SAYS:-The trial vault of ja-ocr}
+UNIT=oneiron-$M2_VAULT
+REL=.local/share/oneiron/$M2_VAULT
 DA=$HOME/$REL
 # one start or upgrade at a time on A: the lock is held on fd 9 until this script ends (no child of it outlives it)
 if [ "$VERB" != status ]; then
@@ -96,7 +99,7 @@ unit_text() {  # unit_text <folder> <the other machine, or nothing> <its door in
   [ -z "$2" ] || peer=" --peer $2=$d/$3"
   cat <<EOF
 [Unit]
-Description=The trial vault of ja-ocr: its host on this machine (tools/m2/trial.sh; restarted by its upgrade alone)
+Description=$M2_VAULT_SAYS: its host on this machine (tools/m2/trial.sh; restarted by its upgrade alone)
 
 [Service]
 ExecStart=$d/bin/oneiron run $d/data $d/keys --seats $d.seats$peer
@@ -113,7 +116,7 @@ path_text() {
   local ssh rm; ssh=$(command -v ssh); rm=$(command -v rm)
   cat <<EOF
 [Unit]
-Description=The trial vault of ja-ocr: the path between its two doors, each forwarded to the other machine by OpenSSH (tools/m2/trial.sh)
+Description=$M2_VAULT_SAYS: the path between its two doors, each forwarded to the other machine by OpenSSH (tools/m2/trial.sh)
 
 [Service]
 ExecStartPre=-$rm -f $DA/b.door
@@ -237,7 +240,7 @@ count() { echo "$(grep -c '^note ' "$1") notes and $(grep -c '^turn ' "$1") turn
 # ---- start
 make_vault() {
   b_there && commit_of_tree && build && put b && put a || return 1
-  ask "\`oneiron make <data> <keys> --first-person ja-ocr-trial\` on A" "$T/a.make" oa make "$DA/data" "$DA/keys" --first-person ja-ocr-trial || return 1
+  ask "\`oneiron make <data> <keys> --first-person $M2_VAULT\` on A" "$T/a.make" oa make "$DA/data" "$DA/keys" --first-person "$M2_VAULT" || return 1
   A_VAULT=$(sed -n 's/^made vault \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
   A_MACHINE=$(sed -n 's/.* on machine \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
   [ -n "$A_VAULT" ] && [ -n "$A_MACHINE" ] || { WHY="make on A printed no 'made vault <id> on machine <id>': $(first "$T/a.make")"; return 1; }

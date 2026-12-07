@@ -76,7 +76,7 @@ M2_WROTE="wrote: "
 PA=""; PB=""; DOOR_A=""; DOOR_B=""; SEAT_A=""; SEAT_B=""; FA=""; LEAD=""; COMPANY=""; ROOM=""; KA=""; KB=""
 # trial_vault: the trial vault of tools/m2/trial.sh, read from its record `made`
 trial_vault() {
-  local rel=.local/share/oneiron/ja-ocr-trial host home
+  local rel=.local/share/oneiron/${M2_VAULT:-ja-ocr-trial} host home   # M2_VAULT: another standing vault (tools/m2/lane.sh)
   FA=$HOME/$rel
   [ -f "$FA/made" ] || { WHY="no trial vault stands on this machine (no record \`made\` in its folder): \`tools/m2/trial.sh start\` makes it"; return 1; }
   made() { sed -n "s/^$1=//p" "$FA/made" | head -1; }
