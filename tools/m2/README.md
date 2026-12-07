@@ -198,3 +198,16 @@ the lead writes 20 notes of mixed kinds, the plan first, then edits the plan in 
 kind and `"order": "edited"` gives the plan as item 1 with `edited` later than `written` and the edit's pin, on A and on
 B. Where the plan stands with no order (by first version, as M2's step 5 pins it; q47) is said, not judged. The piece is
 packs/pack-notes (`ListOrder`; `NoteSeen.edited`, `version`, `pin`) and Memory's `document_edited`.
+
+`bash tools/m2/search_one_parse.sh` (row hole-search-one-parse; M2-16 of the batch read of M2): the start hook finds a room's
+turn for a Japanese task by the same parse as the note it finds. Alone, in its own vault on A (the seats' side of the door;
+the packs notes and talk), with a seat made as ja-ocr's lead is: the Owner says a turn in the room in Japanese, the seat
+writes a note and keeps one turn with the hook lines as attach.sh prints them, all three holding the task's words; then
+`hook start --query 低信頼の行を拾い直す` (one clause to a word splitter, held whole by none of them) must name the note
+and the Owner's turn, and not the turn the hooks kept. It prints `search_one_parse: green (...)` or
+`search_one_parse: red (...)`. The piece is `start` in hosts/node/src/hook.rs: the room's turns are matched by the vault's
+word rule (`core_memory::index::channel_terms`, which the note search scores with: surface forms, stems, normalised forms
+and the character n-grams of text written without spaces), not by the hook's own splitter; a turn the hooks kept (opened
+by a start, or an end's own `asked: ... / done and said: ...` turn) is still a line only when no note is found (q41), a
+turn said in the room otherwise is a line whenever it holds the words (q49). The booked check of M2-16 is
+the test `m2_batch_talk_recall` of the crate host-home, as the batch read wrote it.

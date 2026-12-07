@@ -12,14 +12,17 @@
 //!   start's room (since the start that opened that turn), whatever the words. Then the turn's words, from `--query` or the standard input
 //!   (plain text, or a hook's JSON with `prompt`), are looked up: the notes `notes.find` gives for them take the slots
 //!   left of `2 * count` (count 3), each with its id and kind, no note twice; of two found notes of near rank (scores
-//!   within a quarter of the higher) the newer comes first. A kept turn of the start's own room is
-//!   no recall line while the notes hold any of the words: the harness has the room's turns and the person pages
-//!   them; only when no note holds them are the best `count` of the room's newest turns that do recalled. Then the
-//!   person's open asks (`checkin.open_asks`), each with its identifier and its effect, which `checkin.answer`
-//!   takes. No word is left out for its length. The lines are printed. With a room, the start also opens the turn
-//!   there: one message of an incomplete turn of the person (`talk.turn.post`) that names what was recalled, the
-//!   harness's session (a line `session: <id>`, when the harness gives one) and what was asked, so the vault holds
-//!   that the turn began with its recall and which session it belongs to.
+//!   within a quarter of the higher) the newer comes first. Then the best `count` of the room's newest kept turns
+//!   that hold the words, the most of them first. A turn the hooks kept (opened by a start, or an end's turn of its
+//!   own: what a harness asked and said) is no recall line while the notes hold any of the words: the harness has
+//!   those turns and the person pages them; a turn said in the room otherwise (its discussion) is. A turn holds the
+//!   words as the note search finds them: ONE parse, the vault's word rule (`core_memory::index::channel_terms`),
+//!   cuts the words and both the notes and the turns, so a Japanese task written without spaces finds a turn by
+//!   the same terms it finds a note by. Then the person's open asks (`checkin.open_asks`), each with its identifier
+//!   and its effect, which `checkin.answer` takes. No word is left out for its length. The lines are printed. With a
+//!   room, the start also opens the turn there: one message of an incomplete turn of the person (`talk.turn.post`)
+//!   that names what was recalled, the harness's session (a line `session: <id>`, when the harness gives one) and
+//!   what was asked, so the vault holds that the turn began with its recall and which session it belongs to.
 //!   A start is three requests at the door, however much the vault holds: the key's proofs for its calls, the
 //!   recall (the door's `calls`: the search, the plans, one page of the room, the asks), and the plan's text read
 //!   with the post that opens the turn (`calls` again).
@@ -44,8 +47,9 @@
 //! exit 0; only a command line that does not read exits 1 (never 2, which a harness reads as "block").
 
 use crate::door::{self, OwnKey};
+use core_memory::index::channel_terms;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -236,11 +240,24 @@ fn words_of(text: &str) -> Vec<String> {
     if carrying.is_empty() { all } else { carrying }
 }
 
-/// How many of `words` the text holds: a word as one of the text's words, and a word that is not ASCII (Japanese is
-/// written without spaces) anywhere in the text.
-fn held_of(words: &[String], text: &str) -> usize {
-    let (lower, held) = (text.to_lowercase(), all_words(text));
-    words.iter().filter(|w| if w.is_ascii() { held.contains(w) } else { lower.contains(w.as_str()) }).count()
+/// The terms of a text as the vault's word index cuts a note and the note search cuts its words
+/// (`core_memory::index::channel_terms`: the analyzer's surface forms, stems and normalised forms and, for text
+/// written without spaces, its character n-grams). ONE parse for the notes and the room's turns.
+fn terms_of(text: &str) -> BTreeSet<String> {
+    channel_terms(text).0.into_keys().collect()
+}
+
+/// How many of `terms` (the [`terms_of`] the words the note search is given) the text holds, cut by the same rule.
+fn held_of(terms: &BTreeSet<String>, text: &str) -> usize {
+    let held = terms_of(text);
+    terms.iter().filter(|t| held.contains(*t)).count()
+}
+
+/// Whether the hooks kept a turn: its first message opened it at a start, or it is an end's turn of its own (what
+/// was asked, then a line of what was done and said). Its harness has it; any other kept turn is the room's talk.
+fn kept_by_hooks(turn: &Value) -> bool {
+    let first = turn["messages"][0]["text"].as_str().unwrap_or_default();
+    first.starts_with(OPENED) || (first.starts_with(ASKED) && first.contains(&format!("\n{DONE}")))
 }
 
 fn one_line(text: &str, most: usize) -> String {
@@ -521,30 +538,29 @@ impl Hook {
                 }
             }
         }
-        // The room's newest page: its head, for the post; its kept turns are recalled only when no note holds any of
-        // the words (the person has the room's turns in its harness and pages them): then those whose text holds the
-        // most of the words, the newest first.
+        // The room's newest page: its head, for the post; its kept turns whose text holds the most of the words (cut
+        // as the note search cuts them), the newest first. A turn the hooks kept only when no note holds any of the
+        // words (the person has those in its harness and pages them); the room's talk whatever the notes hold.
         let mut head = None;
         if let (Some(room), Some(page)) = (room, room_page) {
             match page {
                 Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
                 Ok(page) => {
                     head = Some(page["head"].clone());
-                    let mut kept: Vec<(usize, Value, Value, String)> = match found_any {
-                        true => Vec::new(),
-                        false => page["turns"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|t| t["end"] != "Incomplete")
-                            .filter_map(|t| {
-                                let text: Vec<&str> = t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).collect();
-                                let text = text.join(" ");
-                                let n = held_of(&words, &text);
-                                (n > 0).then(|| (n, t["row"]["at"].clone(), t.clone(), text))
-                            })
-                            .collect(),
-                    };
+                    let terms = terms_of(&words.join(" "));
+                    let mut kept: Vec<(usize, Value, Value, String)> = page["turns"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|t| t["end"] != "Incomplete")
+                        .filter(|t| !found_any || !kept_by_hooks(t))
+                        .filter_map(|t| {
+                            let text: Vec<&str> = t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).collect();
+                            let text = text.join(" ");
+                            let n = held_of(&terms, &text);
+                            (n > 0).then(|| (n, t["row"]["at"].clone(), t.clone(), text))
+                        })
+                        .collect();
                     kept.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.as_u64().cmp(&a.1.as_u64())));
                     for (_, at, t, text) in kept.into_iter().take(count) {
                         recalled.push(format!("turn {}", text_of(&t["turn"])));
@@ -815,9 +831,26 @@ mod tests {
         assert_eq!(words_of("the CI of it"), vec!["ci"]);
         assert_eq!(words_of("who is it?"), vec!["who", "is", "it"]);
         assert_eq!(words_of(" ?! "), Vec::<String>::new());
-        let words = vec!["漢字".to_string(), "walnut".to_string()];
-        assert_eq!(held_of(&words, "漢字の印刷はwalnutsの後"), 1);
-        assert_eq!(held_of(&words, "The Walnut, 漢字"), 2);
+        // A turn holds the words as the note search finds them: the same terms, cut by the vault's word rule.
+        let terms = terms_of("漢字 walnut");
+        assert!(held_of(&terms, "The Walnut, 漢字") >= 2);
+        assert_eq!(held_of(&terms, "the quince hedge"), 0);
+    }
+
+    #[test]
+    fn a_japanese_task_finds_a_turn_by_the_terms_it_finds_a_note_by() {
+        // The task is one clause to the word splitter; the turn holds its words but not the clause whole.
+        let task = words_of("低信頼の行を拾い直す");
+        assert_eq!(task, vec!["低信頼の行を拾い直す"]);
+        let terms = terms_of(&task.join(" "));
+        assert!(held_of(&terms, "MMFlash の領収書を読んだ。低信頼の行が 12 件あった。") > 0, "the turn holds the task's terms");
+        assert!(held_of(&terms_of("mmflash"), "MMFlash の領収書を読んだ。") >= 1);
+        // A turn the hooks kept, and a turn of the room's talk.
+        let turn = |text: &str| json!({"messages": [{"text": text}, {"text": "done and said: x"}]});
+        assert!(kept_by_hooks(&turn(&format!("{OPENED}: 0 lines\n{ASKED}read page 3"))));
+        assert!(kept_by_hooks(&turn("asked: read page 3\ndone and said: 41 lines kept")));
+        assert!(!kept_by_hooks(&turn("MMFlash の領収書を読んだ。低信頼の行が 12 件あった。")));
+        assert!(!kept_by_hooks(&json!({"messages": []})));
     }
 
     #[test]
