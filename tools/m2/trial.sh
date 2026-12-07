@@ -204,6 +204,10 @@ runs_new() {
 call_on() { local side=$1; shift; if [ "$side" = a ]; then oa call "$@"; else ob --as "$DB/ann" call "$@"; fi; }
 # holds <a|b> <out>: the id of every note of the places and of every turn of the rooms listed beside the vault, as that
 # machine's door gives them to the Owner now: one "note <id>" or "turn <id>" a line, sorted
+# holds_soon <side> <out>: holds, asked again for up to a minute (an act of the Owner on A reaches B by its copy)
+holds_soon() {
+  local i; for i in $(seq 1 30); do holds "$1" "$2" && return 0; sleep 2; done; return 1
+}
 holds() {
   local side=$1 out=$2 place room after
   : > "$out.all"
@@ -316,9 +320,12 @@ ACCEPTED=""
 upgrade() {
   stands && commit_of_tree && build || return 1
   door a && door b || return 1
+  # A pack an earlier upgrade left changed (it stopped before the Owner's act) is taken first: until that act its verbs
+  # do not run, the reads of what the vault holds included.
+  accept_changed || return 1
   local side ca cb n was lost path_was=$CHANGED
   ca=$(jget "$T/a.status" commit); cb=$(jget "$T/b.status" commit)
-  holds a "$T/a.before" && holds b "$T/b.before" || return 1
+  holds a "$T/a.before" && holds_soon b "$T/b.before" || return 1
   put_unit a "$UNIT-path" "$(path_text)" || return 1
   [ "$CHANGED" = "$path_was" ] || sc a restart "$UNIT-path" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT-path\` on A failed: $(first "$T/restart")"; return 1; }
   put_unit b "$UNIT" "$(unit_text "$DB" "$A_MACHINE" a.door)" && put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" || return 1
@@ -327,14 +334,15 @@ upgrade() {
     sc "$side" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${side^^} failed: $(first "$T/restart")"; return 1; }
     runs_new "$side" upgrade || return 1
   done
-  holds a "$T/a.after" && holds b "$T/b.after" || return 1
+  # the Owner's act for a changed pack before the read back: its verbs run only after it (B has it from A)
+  accept_changed || return 1
+  holds a "$T/a.after" && holds_soon b "$T/b.after" || return 1
   for side in a b; do
     lost=$(comm -23 "$T/$side.before" "$T/$side.after")
     [ -z "$lost" ] || { WHY="after the upgrade ${side^^} no longer holds $(wc -l <<< "$lost") of what it held before; the first: $(head -1 <<< "$lost")"; return 1; }
     n=$(jget "$T/$side.status" commit); [ "$side" = a ] && was=$ca || was=$cb
     [ "$n" -ge "$was" ] 2>/dev/null || { WHY="after the upgrade ${side^^} is at commit $n, behind the commit $was it was at before"; return 1; }
   done
-  accept_changed || return 1
   WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now); the Owner's accept-upgrade taken for: ${ACCEPTED:-no pack, none changed}"
 }
 
