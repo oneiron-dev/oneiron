@@ -98,8 +98,14 @@ the_row() {
   local code=0
   ( cd "$ROOT" && timeout 600 bash -c "$done" ) > "$T/here" 2> "$T/here.err" || code=$?
   [ "$code" -eq 0 ] || { WHY="the row $LINE's done command, run in this tree, ended with exit $code: $(first "$T/here" "$T/here.err")"; return 1; }
-  [ -z "$expect" ] || grep -qxF -- "$expect" "$T/here" \
-    || { WHY="the row $LINE's done command, run in this tree, does not print '$expect': $(first "$T/here" "$T/here.err")"; return 1; }
+  # THE DONE-COMMAND RULE OF THE PROGRAM (TEAM2-16; packs/pack-program held_against): the expected lines, each without
+  # the blanks at its end and blank ones left out, are the LAST lines printed, in their order
+  [ -z "$expect" ] || python3 -I -c '
+import sys
+lines = lambda text: [l.rstrip() for l in text.split("\n") if l.rstrip()]
+want, got = lines(sys.argv[1]), lines(open(sys.argv[2], errors="replace").read())
+sys.exit(0 if not want or got[-len(want):] == want else 1)' "$expect" "$T/here" \
+    || { WHY="the row $LINE's done command, run in this tree, does not end with '$expect': $(first "$T/here" "$T/here.err")"; return 1; }
 }
 
 first_row() {
