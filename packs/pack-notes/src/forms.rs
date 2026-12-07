@@ -173,7 +173,10 @@ pub enum ListOrder {
 
 /// `notes.list`: the notes the caller is shown inside the call's place, the newest first; each filter left out
 /// selects every note. `count`: at most so many (`None`: all). `order`: newest by first version (`written`, and when
-/// left out) or by newest version (`edited`: a note edited in place comes first).
+/// left out) or by newest version (`edited`: a note edited in place comes first). `since` (row
+/// t29-turn-end-notes-since-start): only the notes whose newest version was stamped at or after that moment (the
+/// recording clock: a note written then, or one written before and edited in place since), so a turn's end asks for
+/// what was written since its start and not for the place's whole history (`None`: every note).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListArgs {
     pub kind: Option<String>,
@@ -182,6 +185,8 @@ pub struct ListArgs {
     pub count: Option<u32>,
     #[serde(default)]
     pub order: Option<ListOrder>,
+    #[serde(default)]
+    pub since: Option<Moment>,
 }
 
 /// `notes.find`: Memory's plain search by words of the title and the text, inside the call's place.

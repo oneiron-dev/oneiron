@@ -818,9 +818,11 @@ impl Hook {
     /// The notes the person wrote at the place since `at`, oldest first, as the line an end adds: `wrote: <kind>
     /// <note>, ...`; nothing when there is none (or the notes are not read). A note written before `at` whose text
     /// the person revised in place since (row turn-names-plan: its newest version is theirs, from `at` on) is one of
-    /// them, at the moment of that version.
+    /// them, at the moment of that version. Row t29-turn-end-notes-since-start: the list asked for is bounded to the
+    /// notes whose newest version is from `at` on (`since`), so the door gives those and not the place's history.
     fn wrote_since(&self, person: &Value, at: &Value, session: Option<&str>) -> String {
-        let Ok(listed) = self.call("notes.list", "{\"kind\":null,\"tag\":null,\"about\":null,\"count\":null}") else { return String::new() };
+        let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": at.as_u64()});
+        let Ok(listed) = self.call("notes.list", &asked.to_string()) else { return String::new() };
         let since = |moment: &Value| moment.as_u64() >= at.as_u64();
         // A note another session of the key wrote is that session's, however near in time.
         let others = others_notes(self.folder.as_deref(), session);

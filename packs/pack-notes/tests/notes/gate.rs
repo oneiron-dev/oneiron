@@ -679,3 +679,39 @@ fn a_note_edited_in_place_is_listed_first_by_its_newest_version_and_every_note_s
     let found: Vec<NoteFound> = vault.owner(verbs::FIND, &find("rev"), home());
     assert_eq!(found.iter().map(|f| (f.note.note, f.note.edited)).collect::<Vec<_>>(), vec![(plan, listed.edited)], "a search says it too");
 }
+
+/// Row t29-turn-end-notes-since-start (TEAM-29 of the batch read of the TEAM: a turn's end asked for every note of
+/// the place to name the few written since its start): `since` lists only the notes whose newest version was stamped
+/// at or after it: one written since, and one written before and edited in place since; none written before and left
+/// as it was. The kind, the order and the cut keep their shape.
+#[test]
+fn a_list_since_a_moment_gives_the_notes_written_or_edited_since_and_no_older_note() {
+    use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+    use core_pack_api::rows::memory::{EntityId, Source};
+    use core_pack_api::rows::scope::Moment;
+    use pack_notes::forms::ListOrder;
+    let mut vault = vault();
+    let old: Vec<_> = (0..5).map(|i| create(&mut vault, "observation", &format!("Old {i}"), "before the turn", home())).collect();
+    let plan = create(&mut vault, "research", "The plan", "read the order", home());
+    vault.machine.later(1_000);
+    let before: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs::default(), home());
+    let since = Moment(before.iter().map(|n| n.edited.0).max().expect("six notes") + 500);
+    vault.machine.later(1_000);
+    let new = create(&mut vault, "research", "New", "written in the turn", home());
+    vault.machine.later(1_000);
+    let edit = EditDocumentInput { entity: EntityId(plan), offset: 0, remove: 0, insert: "Rev 2: ".to_owned(), source: Source::UserStated, written_from: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..core_pack_api::ActInput::default() };
+    proofs_host::done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    let by = |vault: &mut proofs_host::Vault, args: ListArgs| -> Vec<NoteSeen> { vault.owner(verbs::LIST, &ListArgs { since: Some(since), ..args }, home()) };
+    let ids = |listed: &[NoteSeen]| listed.iter().map(|n| n.note).collect::<Vec<_>>();
+    let written = by(&mut vault, ListArgs::default());
+    assert_eq!(ids(&written), vec![new, plan], "by first version: the note written since, then the one edited since");
+    assert!(written.iter().all(|n| n.edited >= since), "{written:?}");
+    assert_eq!(ids(&by(&mut vault, ListArgs { order: Some(ListOrder::Edited), ..ListArgs::default() })), vec![plan, new], "by newest version");
+    assert_eq!(ids(&by(&mut vault, ListArgs { order: Some(ListOrder::Edited), count: Some(1), ..ListArgs::default() })), vec![plan], "the cut comes after");
+    assert_eq!(ids(&by(&mut vault, ListArgs { kind: Some("research".into()), ..ListArgs::default() })), vec![new, plan], "the kind filter keeps its shape");
+    assert!(by(&mut vault, ListArgs { kind: Some("observation".into()), ..ListArgs::default() }).is_empty(), "no note of the kind since");
+    let all: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs::default(), home());
+    assert_eq!(all.len(), 7, "with no since every note, as ever");
+    assert!(old.iter().all(|o| all.iter().any(|n| n.note == *o && n.edited < since)), "the older notes are there, before since");
+}

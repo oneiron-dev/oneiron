@@ -173,10 +173,14 @@ impl Act<'_> {
 /// `notes.list`: the newest first, by first version or (`order: edited`) by newest version; each with both moments,
 /// its version and its pin. Row hole-list-index: a list cut at a count with no tag and no about reads Memory's order
 /// of the place's notes by time (the entries and rows of the notes it gives), so it takes the same time in a vault of 3,000 notes as in one of 30; the rest read every note.
+/// Row t29-turn-end-notes-since-start: a list `since` a moment with no tag and no about reads Memory's order of the
+/// place's notes by newest version back to the first note older than it, so it reads what was written since, not
+/// every note of the place.
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let order = args.order.unwrap_or_default();
-    let by_order = match args.count {
-        Some(count) if args.tag.is_none() && args.about.is_none() => listed_by_order(act, &args, order, count as usize),
+    let by_order = match (args.since, args.count) {
+        (Some(since), _) if args.tag.is_none() && args.about.is_none() => listed_since(act, &args, since),
+        (None, Some(count)) if args.tag.is_none() && args.about.is_none() => listed_by_order(act, &args, order, count as usize),
         _ => None,
     };
     let mut seen: Vec<NoteSeen> = match by_order {
@@ -188,7 +192,7 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
         }
     };
     sort_listed(&mut seen, order);
-    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| act.with_version(if order == ListOrder::Written { act.with_edited(seen) } else { seen })).collect();
+    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| act.with_version(if order == ListOrder::Written && args.since.is_none() { act.with_edited(seen) } else { seen })).collect();
     read(&seen)
 }
 
@@ -202,7 +206,8 @@ fn noted(act: &Act, args: &ListArgs, notes: impl Iterator<Item = Note>, order: L
         .filter(|note| args.tag.as_ref().is_none_or(|tag| note.tags().contains(tag)))
         .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
         .map(|note| note.seen(act.status(note.id)))
-        .map(|seen| if order == ListOrder::Edited { act.with_edited(seen) } else { seen })
+        .map(|seen| if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen })
+        .filter(|seen| args.since.is_none_or(|since| seen.edited >= since))
         .collect()
 }
 
@@ -228,6 +233,36 @@ fn listed_by_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize) -
         match next {
             Some(next) => after = Some(next),
             None => break,
+        }
+    }
+    Some(seen)
+}
+
+/// Row t29-turn-end-notes-since-start: the notes of the list whose newest version was stamped at or after `since`,
+/// read from Memory's order of the place's notes by newest version (of each kind of note row), newest first, up to
+/// and with the first note older than `since`: every note after it is older too. `None` where this Memory keeps no
+/// order.
+fn listed_since(act: &Act, args: &ListArgs, since: Moment) -> Option<Vec<NoteSeen>> {
+    let mut seen: Vec<NoteSeen> = Vec::new();
+    for row_kind in ROW_KINDS {
+        let at = Newest { place: act.cx.place, facet: format!("\u{1}{row_kind}"), edited: true };
+        let mut after: Option<Vec<u8>> = None;
+        'pages: loop {
+            let (rows, next) = act.memory().newest(act.view, &at, after.as_deref(), 16)?;
+            for row in rows {
+                let Some(note) = act.note_from(&row.key, row.row) else { continue };
+                // Its moment in the order, whoever reads it: the first older than `since` ends the read.
+                if act.with_edited(note.seen(Status::Active)).edited < since {
+                    break 'pages;
+                }
+                if !seen.iter().any(|kept| kept.note == note.id) {
+                    seen.extend(noted(act, args, std::iter::once(note), ListOrder::Edited));
+                }
+            }
+            match next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
         }
     }
     Some(seen)
