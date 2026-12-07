@@ -58,19 +58,43 @@ M2_LIST_ALL='{"kind":null,"tag":null,"about":null,"count":null}'
 # `imported` of the rows made there is set aside in `imported.at-builder` so that `import` makes each row anew at the
 # table's place (a task's caller key is its place's). The rows at the builder's place stay as they are (nothing is
 # deleted); lane_builder makes each builder attached before a member at the table's place.
+# ONE TABLE FOR CALLERS AT ONCE (row t02-first-attach-one-table; TEAM-02): the read, the draw and the record are one act
+# under the lock table.lock beside the vault, so a second caller reads the place the first recorded; and the record is
+# written whole and then put in place (a first one by a hard link, which fails when one stands: where no lock can be
+# taken, a caller that lost that link takes the place the record names, never its own draw).
 TABLE=""
 builders_place() { local f; for f in "$FA"/lead-*.made; do [ -f "$f" ] && grep -qxF -- "place=$1" "$f" && return 0; done; return 1; }
 table_place() {
+  local fd rc
+  command -v flock > /dev/null || { table_place_one; return; }
+  exec {fd}>> "$FA/table.lock" || { WHY="the lock table.lock beside the vault could not be opened in $FA"; return 1; }
+  flock "$fd"
+  table_place_one; rc=$?
+  exec {fd}>&-
+  return "$rc"
+}
+table_place_one() {
   TABLE=$(head -1 "$FA/table" 2>/dev/null)
   if [ -n "$TABLE" ] && ! builders_place "$TABLE"; then return 0; fi
-  local before=$TABLE
+  local before=$TABLE drawn
   ask "\`id\` on A (the vault's place, the table's)" "$T/table.drawn" oa id || return 1
   TABLE=$(head -1 "$T/table.drawn")
   [ -n "$TABLE" ] || { WHY="no place for the table's rows: \`id\` drew none"; return 1; }
   ! builders_place "$TABLE" || { WHY="\`id\` drew a builder's own place for the table: $TABLE"; return 1; }
+  drawn=$(mktemp "$FA/.table.XXXXXX") && printf '%s\n' "$TABLE" > "$drawn" \
+    || { rm -f "${drawn:-}"; WHY="the record \`table\` beside the vault could not be written in $FA"; return 1; }
   [ -z "$before" ] || printf '%s\n' "$before" >> "$FA/table.at-builder"
-  if [ -s "$FA/imported" ]; then cat "$FA/imported" >> "$FA/imported.at-builder" && rm -f "$FA/imported" || { WHY="the record imported was not set aside"; return 1; }; fi
-  printf '%s\n' "$TABLE" > "$FA/table"
+  if [ -s "$FA/imported" ]; then cat "$FA/imported" >> "$FA/imported.at-builder" && rm -f "$FA/imported" || { rm -f "$drawn"; WHY="the record imported was not set aside"; return 1; }; fi
+  if [ -z "$before" ] && [ ! -e "$FA/table" ]; then
+    if ! ln "$drawn" "$FA/table" 2> "$T/table.ln.err"; then
+      rm -f "$drawn"; TABLE=$(head -1 "$FA/table" 2>/dev/null)
+      [ -n "$TABLE" ] || { WHY="the record \`table\` beside the vault was not made: $(first "$T/table.ln.err")"; return 1; }
+      return 0
+    fi
+    rm -f "$drawn"
+  else
+    mv -f "$drawn" "$FA/table" || { rm -f "$drawn"; WHY="the record \`table\` beside the vault was not replaced"; return 1; }
+  fi
   grep -qxF -- "$TABLE" "$FA/places" 2>/dev/null || printf '%s\n' "$TABLE" >> "$FA/places"
 }
 
@@ -87,8 +111,21 @@ member_at_table() {
 # lane_builder <builder>: the Owner's acts that attach one builder to the vault named by FA, PA, DOOR_A, ... (the lane's
 # vault after trial_vault; a check's own vault: tools/m2/lane_attach.sh): the packs tasks and program in force; its own
 # place and room (attach.sh's attach) and the role member at the table's place; its kit in attach-<builder>.txt beside
-# the vault, with the table's place as its last line, and the Owner's two commands in attach-<builder>.owner.txt
+# the vault, with the table's place as its last line, and the Owner's two commands in attach-<builder>.owner.txt.
+# ATTACHMENTS MADE AT ONCE (row t02-first-attach-one-table; TEAM-02) are taken one at a time, under the lock attach.lock
+# beside the vault: the second reads the table the first recorded, and the Owner's acts of one attachment are not cut in
+# two by the other's (the Gate signs an invitation's admission at the invite with the Owner's next number and appends it
+# at the accept: an Owner act between the two refuses the accept, vault.sequence_reused)
 lane_builder() {
+  local fd rc
+  command -v flock > /dev/null || { lane_builder_one "$@"; return; }
+  exec {fd}>> "$FA/attach.lock" || { WHY="the lock attach.lock beside the vault could not be opened in $FA"; return 1; }
+  flock "$fd"
+  lane_builder_one "$@"; rc=$?
+  exec {fd}>&-
+  return "$rc"
+}
+lane_builder_one() {
   local name=$1
   pack_in tasks && pack_in program && table_place && M2_ALSO_AT=$TABLE attach "$name" && member_at_table "$name" && no_key_refused a && no_key_refused b || return 1
   { kit "$name" && echo "the table's place (the lane's rows: tasks.* and program.* are called at it): $TABLE"; } > "$T/kit" && kit "$name" owner > "$T/kit.owner" \
