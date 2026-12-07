@@ -132,6 +132,10 @@ pub struct ProcessRequest {
     /// Read the worktree's commit, and whether its tracked files differ from it, before the program starts.
     #[serde(default)]
     pub tree: bool,
+    /// The Owner's own program, asked by his own hand: the host runs it as its user. Any other (a seat's) runs
+    /// confined: it reaches neither the vault's data and key folders nor the host's processes and units.
+    #[serde(default)]
+    pub owners: bool,
 }
 
 /// The host's answer (the body of the far answer, as JSON).

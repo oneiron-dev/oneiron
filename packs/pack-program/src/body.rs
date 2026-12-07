@@ -179,13 +179,20 @@ pub fn held_against(expect: &str, printed: &[String]) -> Option<Differs> {
 }
 
 impl ProgramBody {
+    /// The Owner's own act by his own hand: his program runs as the host's user; any other runs confined (row
+    /// seat-sandbox: a seat's program reaches neither the vault's folders nor the host's units).
+    fn owners_own(cx: &ActContext, core: &dyn CoreCalls) -> Result<bool, Refusal> {
+        Ok(cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body())
+    }
+
     fn run(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let asked: RunArgs = args(input)?;
         // Each run is its own receipt: the next number under the work id (a run kept before receipts counts as one).
         let before = u32::from(view.get(&run_key(&asked.work)).is_some());
         let number = receipts(view, &asked.work).last().map_or(before, |(_, _, r)| r.number) + 1;
         let keep = lines_of(&asked.expect).len().max(KEEP) as u32;
-        let request = ProcessRequest { worktree: asked.worktree.clone(), command: asked.command.clone(), env: asked.env.clone(), keep, tree: true };
+        let owners = Self::owners_own(cx, core)?;
+        let request = ProcessRequest { worktree: asked.worktree.clone(), command: asked.command.clone(), env: asked.env.clone(), keep, tree: true, owners };
         let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
         core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None).journalled()?;
         let started = Started { work: asked.work.clone(), state: State::Running };
@@ -239,7 +246,8 @@ impl ProgramBody {
             ("LAND_REMOTE".to_string(), asked.remote.clone()),
             ("LAND_PRIVATE".to_string(), asked.private.clone()),
         ];
-        let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false };
+        let owners = Self::owners_own(cx, core)?;
+        let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners };
         let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
         core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None).journalled()?;
         landing.state = LandState::Landing;

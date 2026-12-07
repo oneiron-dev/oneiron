@@ -4,11 +4,13 @@
 //! this machine.
 
 mod beside;
+pub mod confine;
 mod door_path;
 mod http;
 mod process;
 
 pub use beside::Beside;
+pub use confine::Confine;
 pub use door_path::{DoorPath, Given, give};
 pub use http::{ACT_HEADER, Address, CERTIFICATE_REFUSED, HttpPort, NAME_NOT_RESOLVED, NO_TLS_SESSION, Network, Reached, Resolver};
 pub use process::ProcessPort;

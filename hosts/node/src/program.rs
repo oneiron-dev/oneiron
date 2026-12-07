@@ -38,6 +38,9 @@
 //!   the vault states, under the crypto policy in force; the capsule is printed as JSON (`sealed`, in hex).
 //! - `<program> open`: what `seal` printed on another machine, read from the standard input, opened at this machine's
 //!   door with its own key; the row is printed, its body in its kind's open form.
+//! - `<program> confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...]`: a seat's session run
+//!   confined as a seat's program is (`run --hide <folder>` hides one more folder from them too): each hidden folder
+//!   neither read nor written, no process or unit of the host signalled, each kept path (the seats' socket) reachable.
 //! - `<program> status` and `<program> stop`: through the door.
 //! - `<program> id`: prints a new world's place as the JSON that `--place` takes.
 //! - `<program> <data> <keys> <turns>`: opens the vault, runs that many turns of the loop, and closes.
@@ -147,6 +150,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
             println!("{}", door::new_world_place());
             ExitCode::SUCCESS
         }
+        ["confine", rest @ ..] => confine(rest),
         [data, keys, turns] if turns.parse::<u32>().is_ok() => program.turns_of(data, keys, turns.parse().unwrap_or(0)),
         _ => program.usage(),
     }
@@ -155,7 +159,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 
@@ -165,7 +169,8 @@ impl Program {
         let network = network_of(&compiled, &[], DEADLINE, LARGEST_ANSWER);
         let mut opening = Opening { compiled, bodies, forms, network, ..Opening::on_this_machine(data.into(), keys.into()) };
         // A program may run for minutes and may ask this machine's own door: its port sends beside the host's loop.
-        opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort));
+        // A seat's program reaches neither of the vault's folders (`ProcessPort`, row seat-sandbox).
+        opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort::of_vault(data, keys, &[], &[])));
         opening.beside.push(Name::new("program.process"));
         opening
     }
@@ -214,10 +219,12 @@ impl Program {
         let path = DoorPath::new();
         let mut peers = Vec::new();
         let mut seats = None;
+        let mut hidden = Vec::new();
         let (mut reach, mut deadline, mut largest_answer) = (Vec::new(), DEADLINE, LARGEST_ANSWER);
         for pair in rest.chunks(2) {
             match pair {
                 ["--seats", at] => seats = Some(*at),
+                ["--hide", folder] => hidden.push((*folder).to_string()),
                 ["--reach", named] => {
                     let Some((name, at)) = named.split_once('=') else { return bad(&format!("--reach takes <name>=<host:port>: {named}")) };
                     let Some(address) = at.to_socket_addrs().ok().and_then(|mut found| found.next()) else { return bad(&format!("--reach names no address (host:port): {at}")) };
@@ -240,7 +247,9 @@ impl Program {
                 _ => return self.usage(),
             }
         }
-        let opening = self.opening(data, keys);
+        let mut opening = self.opening(data, keys);
+        let kept: Vec<&str> = seats.into_iter().collect();
+        opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort::of_vault(data, keys, &hidden, &kept)));
         let network = network_of(&opening.compiled, &reach, deadline, largest_answer);
         for (name, reached) in &network.leads_to {
             match reached.address {
@@ -355,6 +364,30 @@ fn open(opening: Opening) -> Result<Host, ExitCode> {
 /// A machine as its id is printed (66 hex characters).
 fn machine_of(text: &str) -> Option<MachineId> {
     core_base::hex::decode_vec_any_case(text).and_then(|bytes| Id::from_stored(&bytes)).map(MachineId)
+}
+
+/// `confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...]`: a seat's session (its harness and all
+/// it starts) run confined as a seat's program is ([`crate::outside::Confine`]): each hidden folder (the vault's data
+/// and keys) neither read nor written, no process or unit of the host signalled; each kept path inside a hidden
+/// folder (the seats' side of the door) reachable. This process becomes `bwrap`.
+fn confine(rest: &[&str]) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    let (mut hidden, mut kept) = (Vec::new(), Vec::new());
+    let mut words = rest.iter();
+    let program = loop {
+        match (words.next(), words.clone().next()) {
+            (Some(&"--hide"), Some(folder)) => hidden.push(*folder),
+            (Some(&"--keep"), Some(path)) => kept.push(*path),
+            (Some(&"--"), Some(program)) => break *program,
+            _ => return bad("usage: confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...]"),
+        }
+        words.next();
+    };
+    words.next();
+    let args: Vec<&str> = words.copied().collect();
+    let e = crate::outside::Confine::new(&hidden, &kept).command(program, &args, None).exec();
+    eprintln!("host.not_confined: {} was not started confined by {}: {e}", program, crate::outside::confine::BWRAP);
+    ExitCode::from(1)
 }
 
 fn key_new(folder: &str, person: Option<&str>) -> ExitCode {

@@ -1,15 +1,20 @@
 //! The port that runs one program on this machine for the pack `program` (its port `program.process`): one
 //! `sh -c` line, in the worktree the request names, with this host's own environment and the pairs the request
 //! adds. It waits until the program ends, so the host program hands it in wrapped (`super::Beside`): its send runs
-//! on a thread beside the host's loop, and the door answers while the program runs. It has no deadline, no cap and no
-//! sandbox. The program leads its own process group, and a host that goes while it runs takes that group with it.
+//! on a thread beside the host's loop, and the door answers while the program runs. It has no deadline and no cap.
+//! A program that is not the Owner's own (a seat's: `"owners"` false, as the pack `program` asks it) runs CONFINED
+//! ([`super::Confine`], row seat-sandbox): the vault's data and key folders can be neither read nor written, and no
+//! process or unit of the host can be signalled; its worktree, the network and the seats' side of the door stay. The
+//! Owner's own program runs as the host's user, as he runs his programs. The program leads its own process group, and
+//! a host that goes while it runs takes that group with it.
 //!
-//! The request's body is JSON: `{"worktree","command","env","keep","tree"}`. The answer's body is JSON too:
+//! The request's body is JSON: `{"worktree","command","env","keep","tree","owners"}`. The answer's body is JSON too:
 //! `{"exit","millis","out","err","tree"}`, where `out` and `err` are the last `keep` lines of the two outputs and
 //! `exit` is null when the program was ended by a signal. With `"tree": true` the port reads, BEFORE the program
 //! starts, the commit the worktree stands at and whether its tracked files differ from it (`git`), and answers it as
 //! `{"commit","changed"}`: the tree the run is a receipt of. Null: the worktree is no git tree.
 
+use super::confine::{BWRAP, Confine};
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_pack_api::FarAnswer;
@@ -20,8 +25,21 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// Runs a program on this machine, as this file says.
-pub struct ProcessPort;
+/// Runs a program on this machine, as this file says; a program that is not the Owner's own runs confined so.
+#[derive(Clone, Debug, Default)]
+pub struct ProcessPort {
+    pub confine: Confine,
+}
+
+impl ProcessPort {
+    /// The port of a vault in these folders: a seat's program reaches neither of them (nor those `hidden` adds);
+    /// each path of `kept` (the seats' side of the door) stays reachable.
+    pub fn of_vault(data: &str, keys: &str, hidden: &[String], kept: &[&str]) -> ProcessPort {
+        let mut folders = vec![data.to_string(), keys.to_string()];
+        folders.extend(hidden.iter().cloned());
+        ProcessPort { confine: Confine::new(&folders, kept) }
+    }
+}
 
 /// The watcher's line: it waits for the end of its input, then ends the process group `$1` (TERM, and KILL after).
 const WATCH: &str = r#"read line; kill -TERM -- "-$1" 2>/dev/null; sleep 5; kill -KILL -- "-$1" 2>/dev/null"#;
@@ -35,6 +53,9 @@ struct Asked {
     keep: usize,
     #[serde(default)]
     tree: bool,
+    /// The Owner's own program, by his own hand: it runs as the host's user, unconfined.
+    #[serde(default)]
+    owners: bool,
 }
 
 /// The commit the worktree stands at and whether its tracked files differ from it; none when it is no git tree.
@@ -82,8 +103,14 @@ impl OutsidePort for ProcessPort {
                 return SendOutcome::Failed { why: format!("a file for the program's output was not made: {e}") };
             }
         };
-        let mut command = Command::new("sh");
-        command.arg("-c").arg(&asked.command).current_dir(&asked.worktree).stdin(Stdio::null()).stdout(out_file).stderr(err_file);
+        let mut command = Command::new(if asked.owners { "sh" } else { BWRAP });
+        if asked.owners {
+            command.args(["-c", &asked.command]);
+        } else {
+            // a seat's program: started by bwrap, confined as `Confine` says, in its worktree
+            command.args(self.confine.args("sh", &["-c", &asked.command], Some(Path::new(&asked.worktree))));
+        }
+        command.current_dir(&asked.worktree).stdin(Stdio::null()).stdout(out_file).stderr(err_file);
         for (name, value) in &asked.env {
             command.env(name, value);
         }
@@ -95,7 +122,8 @@ impl OutsidePort for ProcessPort {
             Err(e) => {
                 let _ = std::fs::remove_file(&out_path);
                 let _ = std::fs::remove_file(&err_path);
-                return SendOutcome::Failed { why: format!("the program was not started: {e}") };
+                let how = if asked.owners { String::new() } else { format!(" (a seat's program is started confined by {}; is it on this machine?)", BWRAP) };
+                return SendOutcome::Failed { why: format!("the program was not started: {e}{how}") };
             }
         };
         // A program does not outlive its host: a watcher reads a pipe only this host holds the other end of. When the
@@ -180,7 +208,7 @@ mod tests {
             "env": [["M2_RUN_WORD", "walnut"]],
             "keep": 20,
         }));
-        let SendOutcome::Sent { answer } = ProcessPort.send(act(), &request) else { panic!("the run is sent") };
+        let SendOutcome::Sent { answer } = ProcessPort::default().send(act(), &request) else { panic!("the run is sent") };
         let answer = FarAnswer::read(&answer).expect("the answer reads");
         assert_eq!(answer.status, 200);
         let body: Value = serde_json::from_slice(&answer.body).expect("the answer's body is JSON");
@@ -191,8 +219,8 @@ mod tests {
 
         let missing = dir.path().join("missing").to_string_lossy().into_owned();
         let request = wire(json!({ "worktree": missing, "command": "true", "env": [], "keep": 20 }));
-        assert!(matches!(ProcessPort.send(act(), &request), SendOutcome::Failed { .. }), "no folder, no run");
-        assert!(matches!(ProcessPort.look_up(act(), &request), LookUp::CannotTell));
+        assert!(matches!(ProcessPort::default().send(act(), &request), SendOutcome::Failed { .. }), "no folder, no run");
+        assert!(matches!(ProcessPort::default().look_up(act(), &request), LookUp::CannotTell));
         assert_eq!(body["tree"], Value::Null, "no tree was asked for");
     }
 
@@ -208,7 +236,7 @@ mod tests {
         let worktree = dir.path().to_string_lossy().into_owned();
         let body = |command: &str| {
             let request = wire(json!({ "worktree": worktree, "command": command, "env": [], "keep": 20, "tree": true }));
-            let SendOutcome::Sent { answer } = ProcessPort.send(act(), &request) else { panic!("the run is sent") };
+            let SendOutcome::Sent { answer } = ProcessPort::default().send(act(), &request) else { panic!("the run is sent") };
             serde_json::from_slice::<Value>(&FarAnswer::read(&answer).expect("the answer reads").body).expect("JSON")
         };
         // the tree is read before the program starts: a program that changes a tracked file does not change it

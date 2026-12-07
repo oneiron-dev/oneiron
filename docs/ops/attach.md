@@ -13,6 +13,18 @@ the socket to that user as he would any file). There a call is proved by the cal
 The Owner's side, `<keys>/door`, is the Owner's alone: whoever reaches it speaks with the machine's authority, and `--as`
 there is only an honest label. Nothing an agent is handed names it: every `<seat door>` below is the seats' side.
 
+## A seat's programs run confined (tools/m2/seat_sandbox.sh)
+
+An agent's OS user is often the vault's own. So a program a seat runs is confined (bubblewrap, `bwrap`, which must be on
+the machine): the vault's data and keys folders can be neither read nor written, it has its own process namespace (no
+process of the host, the vault's host and units included, is seen or signalled) and the user's service manager (the
+bus and `systemd` sockets of the user's runtime folder) is out of reach; its worktree, the network, the toolchains and
+the seats' side of the door are as they were. `program.run` and `program.land` of a seat start it so (the host's
+`run --hide <folder>` hides one more folder from them, e.g. the folder of every vault on the machine); the Owner's own
+runs start as the host's user. The harness of a seat is started the same way:
+`oneiron confine --hide <data> --hide <keys> [--hide <folder>]... [--keep <seat door>] -- <harness> [<args>...]`
+(`--keep` binds back a path that lies inside a hidden folder).
+
 Each command below reads `ONEIRON_DOOR` (for an agent: `<seat door>`), `ONEIRON_AS` (the person's key folder; or
 `--as <folder>`) and `ONEIRON_PLACE` (the place of a call that names none, as `oneiron id` prints it).
 
