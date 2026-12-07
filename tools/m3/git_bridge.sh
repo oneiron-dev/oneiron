@@ -18,6 +18,7 @@
 #     second core need, a push that carries its git objects into the vault (G3); not built, so it prints UNRUN.
 # Each case prints "<case>: green (...)", "<case>: red (...)" or "<case>: UNRUN (...)"; the last line is "git bridge: green"
 # or "git bridge: green, N UNRUN: <names>", or "git bridge: red (<the first case not passed>)". Exit 0 green, 1 red, 2 usage.
+# M3 piece: 3
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
