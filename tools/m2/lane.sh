@@ -818,14 +818,16 @@ lane_land() {
   lane_land_hold_off
   [ -z "$LAND_LEFT" ] || [ -z "$reads" ] || [ "$reads" = landing ] || rm -f "$LAND_LEFT" "$LAND_LEFT.caller"
   [ "$reads" = landed ] || { WHY="the landing of $work reads ${reads:-nothing}: $(first "$T/landing.err" "$T/landing")"; return 1; }
-  lane_land_close "$name" "$work" "$(jget "$T/landing" commit)" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)"
+  lane_land_close "$name" "$work" "$(jget "$T/landing" commit)" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)" \
+    "$(jget "$T/landing" attempt 2> /dev/null)"
 }
 
-# lane_land_close <builder> <work> <commit> <branch> <scan>: what lane_land does once the landing landed: the row's
-# finish and the table's export, with its answer (WHY, and green or red); run by the caller, or by the landing itself
-# in the step the caller left (lane_land_leave)
+# lane_land_close <builder> <work> <commit> <branch> <scan> [<try>]: what lane_land does once the landing landed: the
+# row's finish and the table's export, with its answer (WHY, and green or red); run by the caller, or by the landing
+# itself in the step the caller left (lane_land_leave). <try>: the try the landing carries (its hand-in's, TEAM3-02);
+# the finish closes that try and no other; none: the try the read sees, as a landing kept before tries
 lane_land_close() {
-  local name=$1 work=$2 commit=$3 branch=$4 scan=$5 line undone="" state holder
+  local name=$1 work=$2 commit=$3 branch=$4 scan=$5 try=${6:-} line undone="" state holder seen
   line="$work landed at $commit from $branch ($scan)"
   # the landing stands from here on: a refusal of the row's read or of its finish is said, and the table is exported
   # all the same (TEAM-15); the answer is then red, the row not done. GREEN ONLY WITH THE ROW CLOSED (TEAM-16): finished
@@ -834,11 +836,17 @@ lane_land_close() {
   WHY=""
   if ask "tasks.get of $work at the table's place" "$T/land.task" at_table call tasks.get --place "$TABLE" "{\"task\":\"$work\"}"; then
     state=$(jget "$T/land.task" state 2> /dev/null); holder=$(jget "$T/land.task" holder 2> /dev/null)
-    if { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ]; then
+    seen=$(jget "$T/land.task" attempt 2> /dev/null)
+    if { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ] && [ -n "$try" ] && [ "$seen" != "$try" ]; then
+      # A LANDING CLOSES ITS OWN TRY (TEAM3-02): the hand-in it landed was made under the try it carries; the row's
+      # open try is another (the Owner reassigned it and a new session accepted, even under the same person): that
+      # try is not this landing's to finish, and it stands open
+      WHY="the row $work is held under the try ${seen:-none}, not the try $try this landing was handed in under: a landing closes its own try only; nothing finished it"
+    elif { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ]; then
       # the finish names the try this read saw (TEAM2-07): when the Owner reassigned the row since and a new session
       # accepted the next try, even under the same person, the Gate refuses this finish and the new try stands open
       if ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
-        "$(python3 -I -c 'import json, sys; t = json.load(open(sys.argv[3])); t = t.get("output", t); print(json.dumps({"task": sys.argv[1], "attempt": t.get("attempt"), "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch" "$T/land.task")"; then
+        "$(python3 -I -c 'import json, sys; t = json.load(open(sys.argv[3])); t = t.get("output", t); print(json.dumps({"task": sys.argv[1], "attempt": sys.argv[4] or t.get("attempt"), "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch" "$T/land.task" "$try")"; then
         # THE ROW IS DONE ONLY WHEN THE GATE SAYS DONE (TEAM2-15): a finish the Gate held (answer held: it waits on a
         # decision) is a call that went through and a row that is still taken; it is said pending, by name, and red
         case "$(jget "$T/land.finish" answer 2> /dev/null)" in
@@ -920,7 +928,7 @@ lane_land_after() {
   flock -n "$LAND_LEFT.caller" true 2> /dev/null || return 0
   T=$(mktemp -d) || return 1
   SEAT_ONLY=1; [ -n "${SEAT_WHO:-}" ] || SEAT_WHO="$LEAD=$1"
-  WHY=""; lane_land_close "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN"; rc=$?
+  WHY=""; lane_land_close "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}"; rc=$?
   rm -rf "$T"
   return "$rc"
 }

@@ -1,6 +1,6 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
+use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
 use crate::{AFTER_FAILED, GRADE_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Id;
@@ -58,7 +58,10 @@ fn receipts(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
 
 /// A landing row, as it is kept now or as it was kept before receipts.
 fn landing_of_row(row: &Row) -> Option<LandingSeen> {
-    row.read::<LandingSeen>().or_else(|| row.read::<LandingReceipt>().map(LandingSeen::from)).or_else(|| row.read::<LandingBefore>().map(LandingSeen::from))
+    row.read::<LandingSeen>()
+        .or_else(|| row.read::<LandingAfter>().map(LandingSeen::from))
+        .or_else(|| row.read::<LandingReceipt>().map(LandingSeen::from))
+        .or_else(|| row.read::<LandingBefore>().map(LandingSeen::from))
 }
 
 /// How a run reads, and the first line that differs. PASSED is exit 0 WITH the expected lines printed last.
@@ -239,21 +242,23 @@ impl ProgramBody {
     /// that nobody holds it. The Owner's own act is not asked. The claim is read through `tasks.get` inside the
     /// caller's act, so the caller sees what it may see and no more. A work id that names no task (not a task's id, no
     /// task of it that the caller sees here, or no `tasks` in this vault) is plain work and passes.
-    fn claim_checked(cx: &ActContext, core: &dyn CoreCalls, work: &str) -> Result<(), Refusal> {
-        let Some(task) = Self::task_named(work) else { return Ok(()) };
+    /// THE TRY (TEAM3-02): what passes is answered with the holder's open try as that read saw it (none: plain work or
+    /// the Owner's own act), and the hand-in carries it to its landing, which closes that try and no other.
+    fn claim_checked(cx: &ActContext, core: &dyn CoreCalls, work: &str) -> Result<Option<Id>, Refusal> {
+        let Some(task) = Self::task_named(work) else { return Ok(None) };
         if Self::owners_own(cx, core)? {
-            return Ok(());
+            return Ok(None);
         }
         let unread = |why: String| Refusal::new(words::CLAIM_UNREAD, format!("the claim of the task {work} was not read: {why}; nothing was handed in"));
         let frame = ActInput { args: out(&TaskRef { task }), ..ActInput::default() };
         let seen: TaskHead = match core.call_verb(&tasks::GET, &frame.encode()) {
             InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
-            InnerCall::Refused(refusal) if [tasks::NO_SUCH_TASK, tasks::NO_SUCH_VERB, tasks::PACK_NOT_INSTALLED].contains(&refusal.word) => return Ok(()),
+            InnerCall::Refused(refusal) if [tasks::NO_SUCH_TASK, tasks::NO_SUCH_VERB, tasks::PACK_NOT_INSTALLED].contains(&refusal.word) => return Ok(None),
             InnerCall::Refused(refusal) => return Err(unread(format!("tasks.get was refused, {}: {}", refusal.word, refusal.why))),
             InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(unread("tasks.get gave no answer at hand".to_string())),
         };
         if seen.holder == Some(cx.actor.id) {
-            return Ok(());
+            return Ok(seen.attempt);
         }
         Err(Refusal::new(
             words::NOT_THE_HOLDER,
@@ -266,8 +271,9 @@ impl ProgramBody {
 
     fn hand_in(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let asked: HandInArgs = args(input)?;
-        Self::claim_checked(cx, core, &asked.work)?;
-        // A hand-in again replaces the last one; what it lands on is judged by program.land, against the receipts.
+        let attempt = Self::claim_checked(cx, core, &asked.work)?;
+        // A hand-in again replaces the last one; what it lands on is judged by program.land, against the receipts. A
+        // landing of the one it replaced that is still in flight ends on its own record, not on this one (TEAM3-01).
         let landing = LandingSeen {
             work: asked.work.clone(),
             repo: asked.repo,
@@ -288,6 +294,7 @@ impl ProgramBody {
             receipt: None,
             after: None,
             grade: None,
+            attempt,
         };
         // The builder's route goes with the hand-in, and a hand-in again reads with no reading yet (M3 piece 7).
         let reading = crate::reading::handed_in(&asked.work, asked.route);
@@ -350,6 +357,8 @@ impl ProgramBody {
             // run with the published commit once the merge is pushed; empty: none set, and the landed record says so
             ("LAND_AFTER_CMD".to_string(), Self::command_set(cx, &keys::LAND_AFTER)),
             ("LAND_GRADE_CMD".to_string(), Self::command_set(cx, &keys::LAND_GRADE)),
+            // THE TRY IT CARRIES (TEAM3-02): the one the step after the landing closes, and no other; empty: none
+            ("LAND_ATTEMPT".to_string(), landing.attempt.map(|attempt| attempt.to_hex()).unwrap_or_default()),
         ];
         let owners = Self::owners_own(cx, core)?;
         let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners };
@@ -368,9 +377,11 @@ impl ProgramBody {
         landing.receipt = Some(receipt);
         landing.after = None;
         landing.grade = None;
+        // the landing as sent goes with the act (TEAM3-01): its outcome is that hand-in's, whatever was handed in since
+        let sent = LandSent { work: landing.work.clone(), landing: landing.clone() };
         let batch = Batch::new()
             .put(Draft::of(landing_key(&landing.work), LANDING_ROW, cx.place, &landing))
-            .put(Draft::of(RowKey::new(LAND_SENT_ROW, cx.act.to_stored().to_vec()), LAND_SENT_ROW, cx.place, &landing.work));
+            .put(Draft::of(RowKey::new(LAND_SENT_ROW, cx.act.to_stored().to_vec()), LAND_SENT_ROW, cx.place, &sent));
         Ok(Answer { batch, output: out(&landing), ..Answer::default() })
     }
 
@@ -426,6 +437,7 @@ impl ProgramBody {
             receipt: None,
             after: None,
             grade: None,
+            attempt: None,
         }
     }
 
@@ -487,13 +499,41 @@ impl ProgramBody {
         }
     }
 
+    /// The kept landing is still the hand-in a landing was sent for, in flight: the same head, receipt and try, onto
+    /// the same target and remote.
+    fn still_sent(landing: &LandingSeen, sent: &LandingSeen) -> bool {
+        landing.state == LandState::Landing
+            && landing.head == sent.head
+            && landing.receipt == sent.receipt
+            && landing.attempt == sent.attempt
+            && landing.target == sent.target
+            && landing.remote == sent.remote
+    }
+
+    /// TEAM3-01, AN OUTCOME ENDS THE HAND-IN IT WAS SENT FOR: the landing kept under the work id is written only while it
+    /// is still that hand-in in flight. A hand-in that replaced it (or a later landing of it) stands as it reads, its
+    /// own landing still to come; the outcome is kept with the landing as sent, under its act. A landing sent before
+    /// the sent row kept it ends on the work id's landing, as before.
     fn land_outcome(&self, view: &dyn View, work: &str, told: OutcomeTold) -> Result<Answer, Refusal> {
+        let sent_key = RowKey::new(LAND_SENT_ROW, told.act.to_stored().to_vec());
+        let sent = view.get(&sent_key).and_then(|row| row.read::<LandSent>().map(|sent| (row, sent)));
         let Some(kept) = view.get(&landing_key(work)) else { return Ok(Answer::default()) };
         let Some(mut landing) = landing_of_row(&kept) else { return Ok(Answer::default()) };
+        if let Some((row, mut sent)) = sent.filter(|(_, sent)| !Self::still_sent(&landing, &sent.landing)) {
+            sent.landing.machine = Some(row.stamp.machine);
+            Self::told_on(&mut sent.landing, told.outcome);
+            return Ok(Answer { batch: Batch::new().put(Draft::of(sent_key, LAND_SENT_ROW, row.place, &sent)), output: out(&()), ..Answer::default() });
+        }
         landing.machine = Some(kept.stamp.machine);
-        match told.outcome {
+        Self::told_on(&mut landing, told.outcome);
+        Ok(Answer { batch: Batch::new().put(Draft::of(landing_key(work), LANDING_ROW, kept.place, &landing)), output: out(&()), ..Answer::default() })
+    }
+
+    /// What a landing program's outcome makes of the landing it was sent for.
+    fn told_on(landing: &mut LandingSeen, outcome: OutsideOutcome) {
+        match outcome {
             OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer).and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok()) {
-                Some(ended) => landing_told(&mut landing, &ended),
+                Some(ended) => landing_told(landing, &ended),
                 None => landing.state = LandState::Cut,
             },
             OutsideOutcome::Failed { word } if word.as_str() == "gate.send_failed" => {
@@ -503,7 +543,6 @@ impl ProgramBody {
             OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => landing.state = LandState::Cut,
         }
         landing.reads = reads_of(landing.state).to_string();
-        Ok(Answer { batch: Batch::new().put(Draft::of(landing_key(work), LANDING_ROW, kept.place, &landing)), output: out(&()), ..Answer::default() })
     }
 
     fn landing(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
@@ -653,7 +692,7 @@ mod tests {
         let mut landing = LandingSeen {
             work: "row-a".into(), repo: "/r".into(), branch: "row/a".into(), head: "abc".into(), handed_in_by: Id::of(Purpose::new("test.person"), &[b"a"]),
             state: LandState::Landing, reads: "landing".into(), target: None, remote: None, landed_by: None, machine: None,
-            commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: None, after: None, grade: None,
+            commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: None, after: None, grade: None, attempt: None,
         };
         landing_told(&mut landing, &ProcessAnswer { exit: Some(0), millis: 1, out: vec!["noise".into(), line.into()], err: Vec::new(), tree: None });
         landing
@@ -728,6 +767,41 @@ mod tests {
         assert!(!ProgramBody::in_flight_already(&landed, &asked("main", "origin")) && !ProgramBody::in_flight_already(&handed_in, &asked("main", "origin")));
     }
 
+    /// TEAM3-01: an outcome is written on the kept landing only while it is the hand-in that was sent, in flight; the
+    /// sent row reads as its work id alone, as a sent row kept before; a landing kept before the try reads with none.
+    #[test]
+    fn an_outcome_ends_only_the_hand_in_it_was_sent_for() {
+        use crate::forms::{LandSent, LandingAfter};
+        let by = Id::of(Purpose::new("test.person"), &[b"a"]);
+        let sent = LandingSeen {
+            work: "row-a".into(), repo: "/r".into(), branch: "row/a".into(), head: "h1".into(), handed_in_by: by,
+            state: LandState::Landing, reads: "landing".into(), target: Some("main".into()), remote: Some("origin".into()), landed_by: Some(by), machine: None,
+            commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: Some("r1".into()), after: None, grade: None,
+            attempt: Some(Id::of(Purpose::new("test.try"), &[b"1"])),
+        };
+        assert!(ProgramBody::still_sent(&sent, &sent), "the landing sent, still in flight, takes its outcome");
+        let mut replaced = sent.clone();
+        (replaced.head, replaced.receipt, replaced.state, replaced.target, replaced.remote) = ("h2".into(), None, LandState::HandedIn, None, None);
+        assert!(!ProgramBody::still_sent(&replaced, &sent), "a hand-in that replaced it does not take its outcome");
+        let mut sent_again = replaced.clone();
+        (sent_again.state, sent_again.receipt, sent_again.target, sent_again.remote) = (LandState::Landing, Some("r2".into()), Some("main".into()), Some("origin".into()));
+        assert!(!ProgramBody::still_sent(&sent_again, &sent), "nor its own landing in flight");
+        let mut other_try = sent.clone();
+        other_try.attempt = Some(Id::of(Purpose::new("test.try"), &[b"2"]));
+        assert!(!ProgramBody::still_sent(&other_try, &sent), "nor the same head handed in under another try");
+        let body = postcard::to_allocvec(&LandSent { work: "row-a".into(), landing: sent.clone() }).expect("plain data");
+        assert_eq!(postcard::from_bytes::<String>(&body).expect("the work id reads"), "row-a");
+        let before = LandingAfter {
+            work: sent.work.clone(), repo: sent.repo.clone(), branch: sent.branch.clone(), head: sent.head.clone(), handed_in_by: by, state: sent.state,
+            reads: sent.reads.clone(), target: sent.target.clone(), remote: sent.remote.clone(), landed_by: sent.landed_by, machine: None, commit: None,
+            scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: sent.receipt.clone(), after: Some("after: not set".into()), grade: None,
+        };
+        let bytes = postcard::to_allocvec(&before).expect("plain data");
+        assert!(postcard::from_bytes::<LandingSeen>(&bytes).is_err(), "a landing kept before the try does not read as one with a try");
+        let read = LandingSeen::from(postcard::from_bytes::<LandingAfter>(&bytes).expect("it reads in its own form"));
+        assert_eq!((read.attempt, read.after.as_deref(), read.receipt.as_deref()), (None, Some("after: not set"), Some("r1")));
+    }
+
     /// TEAM2-05: a landing kept at a restore reads landed at the copy's commit from its branch; asked again it stands.
     #[test]
     fn a_restored_landing_reads_landed_at_the_copys_commit_and_branch() {
@@ -777,6 +851,7 @@ mod tests {
             };
             let head: TaskHead = postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data")).expect("the head reads");
             assert_eq!((head.task, head.holder, head.assignee, head.owner, head.role, head.state), (task, holder, Some(id(b"assignee")), Some(id(b"owner")), Role::Ask as u32, state as u32));
+            assert_eq!(head.attempt, Some(id(b"try")), "the hand-in reads the open try it carries (TEAM3-02)");
         }
     }
 

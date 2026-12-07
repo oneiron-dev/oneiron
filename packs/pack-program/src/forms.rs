@@ -237,8 +237,8 @@ pub struct TaskRef {
     pub task: Id,
 }
 
-/// The head of `tasks.get`'s answer (`tasks`' `TaskSeen`), its fields in their order up to the holder of the open try;
-/// what follows the holder is not read. The role and the state are their variants' numbers. The tests compare it with
+/// The head of `tasks.get`'s answer (`tasks`' `TaskSeen`), its fields in their order up to the holder of the open try
+/// and that try (TEAM3-02: the hand-in names the try it was handed in under); what follows the try is not read. The role and the state are their variants' numbers. The tests compare it with
 /// the pack's own answer, byte for byte.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskHead {
@@ -254,6 +254,7 @@ pub struct TaskHead {
     pub owner: Option<Id>,
     pub assignee: Option<Id>,
     pub holder: Option<Id>,
+    pub attempt: Option<Id>,
 }
 
 /// `program.land`: the handed-in row's work id, the target branch of the repository, the remote it is pushed to, and
@@ -318,6 +319,55 @@ pub struct LandingSeen {
     pub after: Option<String>,
     /// Then: the last line of the grade command the Owner set (`grade: <line>`), or `grade: not set`.
     pub grade: Option<String>,
+    /// THE TRY IT CARRIES (TEAM3-02): the open try of the task the work id names, held by the one who handed it in, as
+    /// the hand-in read it; the landing closes that try and no other. None: plain work, the Owner's own hand-in, or a
+    /// landing kept before tries.
+    pub attempt: Option<Id>,
+}
+
+/// A landing as it was kept with the after and the grade and before the try: read in that form when the row does not
+/// read as [`LandingSeen`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandingAfter {
+    pub work: String,
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub handed_in_by: Id,
+    pub state: LandState,
+    pub reads: String,
+    pub target: Option<String>,
+    pub remote: Option<String>,
+    pub landed_by: Option<Id>,
+    pub machine: Option<Id>,
+    pub commit: Option<String>,
+    pub scan: Option<String>,
+    pub hits: Vec<String>,
+    pub files: Vec<String>,
+    pub why: Option<String>,
+    pub receipt: Option<String>,
+    pub after: Option<String>,
+    pub grade: Option<String>,
+}
+
+impl From<LandingAfter> for LandingSeen {
+    fn from(b: LandingAfter) -> LandingSeen {
+        LandingSeen {
+            work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
+            target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
+            hits: b.hits, files: b.files, why: b.why, receipt: b.receipt, after: b.after, grade: b.grade, attempt: None,
+        }
+    }
+}
+
+/// THE LANDING AS IT WAS SENT (TEAM3-01), kept by the act that sent it: its work id first (so a row kept before reads as
+/// that work id alone), then the landing as it read when its program started. Its program's outcome is the outcome of
+/// THAT hand-in: it is written on the work id's landing only while that is still the same hand-in in flight; a hand-in
+/// that replaced it is left as it reads, and the outcome is kept here, under the act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandSent {
+    pub work: String,
+    pub landing: LandingSeen,
 }
 
 /// A landing as it was kept with receipts and before the after and the grade: read in that form when the row does not
@@ -348,7 +398,7 @@ impl From<LandingReceipt> for LandingSeen {
         LandingSeen {
             work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
             target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
-            hits: b.hits, files: b.files, why: b.why, receipt: b.receipt, after: None, grade: None,
+            hits: b.hits, files: b.files, why: b.why, receipt: b.receipt, after: None, grade: None, attempt: None,
         }
     }
 }
@@ -379,7 +429,7 @@ impl From<LandingBefore> for LandingSeen {
         LandingSeen {
             work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
             target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
-            hits: b.hits, files: b.files, why: b.why, receipt: None, after: None, grade: None,
+            hits: b.hits, files: b.files, why: b.why, receipt: None, after: None, grade: None, attempt: None,
         }
     }
 }

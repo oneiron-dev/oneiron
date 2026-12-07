@@ -95,6 +95,8 @@ TEAM2-15 bash tools/m2/landing_held_finish.sh
 TEAM2-16 python3 -IB tools/review/team2_first_row_tail.py
 TEAM2-17 bash tools/m2/team2_recall_bytes.sh
 # the third team read (TEAM3-01 to TEAM3-09), each line added by the row that lands its finding
+TEAM3-01 bash tools/m2/team3_landing_record.sh replace
+TEAM3-02 bash tools/m2/team3_landing_old_try.sh
 TEAM3-03 bash tools/m2/team3_export_handins.sh
 TEAM3-05 bash tools/m2/team3_restore_blocked_held.sh
 TEAM3-06 bash tools/m2/team3_disconnect_at_accept.sh
