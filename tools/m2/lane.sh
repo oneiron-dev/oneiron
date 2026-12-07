@@ -384,6 +384,11 @@ PY
     [ -n "$want" ] || continue
     if [ "$(grep "^set $id " "$rec" | tail -1)" = "$want" ]; then continue; fi
     ask "tasks.revise of the row $id to its order $order and its wiring" "$T/order" oa call tasks.revise --place "$at" "$(cat "$T/args")" || return 1
+    # A REVISE ANSWERED held IS NOT SET (TEAM2-09), as a move of the first pass is not made: it is pending, nothing
+    # of it is recorded, and the import run again makes it
+    if [ "$(jget "$T/order" answer 2> /dev/null)" = held ]; then
+      pending="${pending:+$pending, }the Owner's tasks.revise of the row $id ($(jget "$T/order" held 2> /dev/null || echo held))"; continue
+    fi
     printf '%s\n' "$want" >> "$rec"
     wired=$((wired + 1))
   done < "$T/ids"
