@@ -179,6 +179,18 @@ both machines, `chars` and `bytes` of the whole text in every edit's and read's 
 The form is `core/core-gate-bodies/src/core_body/memory_edit.rs` (its bytes are the old form's and a tail, so a pack's
 splice reads as it always did); the length of an output's `text` is added by the MCP server for any other verb.
 
+`bash tools/m2/write_retry_once.sh` (row hole-write-retry-once; M2-12 of the batch read of M2): a write the caller names and
+sends twice makes one note. Alone, in its own vault on A only (the seats' side of the door; the pack notes), with a seat of
+the role member and its MCP config as the kit of `attach.sh` prints it. It prints `write_retry_once: green (...)` or
+`write_retry_once: red (...)`. Over MCP (`write_retry_once_client.py`), each send in a server process of its own:
+`notes_create`'s schema names `call`; a named write sent again from another session answers with the first answer (its
+note and receipt); a session that sends a named write and ends without reading the reply, then two more sends: one note;
+the used name with other args is refused by the Gate (`gate.call_id_reused`); two sends at the same moment: one note; an
+unnamed write sent twice: two notes; `notes_list` as the seat counts them. Then the booked check of the batch read as
+written (`tools/review/test_m2_builder.py Builder.test_mcp_retry_names_the_same_write_after_reconnect`). The piece is
+hosts/mcp (`CALL_FIELD`): the tool's `call` reaches the door as the call's name (under the seat's key id when the server
+holds a key), and the Gate's GA-3 gives a repeat its first answer.
+
 `bash tools/m2/list_by_edit.sh` (row hole-list-by-edit): a note list puts the note edited last first and says when each
 note was edited. Its own vault on A and on B, the lead at the seats' side of the door; it prints `list_by_edit: green
 (...)` or `list_by_edit: red (...)`. Over MCP (`list_by_edit_client.py`) tools/list shows `notes_list`'s field `order`;

@@ -245,7 +245,21 @@ struct CallParams {
 struct CallArguments {
     args: Option<Box<RawValue>>,
     place: Option<Box<RawValue>>,
+    /// The caller's own name for the call (row hole-write-retry-once): see [`CALL_FIELD`].
+    call: Option<Value>,
 }
+
+/// The field of a tool's arguments that names the call (row hole-write-retry-once; M2-12 of the batch read of M2;
+/// ARCH-0028: a call sent again under a new request id with the same idempotency key has one effect). A call sent
+/// again under the same name with the same args, after a lost reply or from another session, makes no second effect
+/// and answers with the first answer (the Gate's GA-3: the same call id and request give the first answer and write
+/// nothing); the same name with other args is refused by the Gate (`gate.call_id_reused`). A call that names none is
+/// a call of its own each time, as before. With a key, the name is the seat's own: the door is told it under the key's
+/// id, so two seats that pick the same name never meet.
+pub const CALL_FIELD: &str = "call";
+
+/// What a tool's schema says of [`CALL_FIELD`].
+const CALL_SAYS: &str = "your own name for this call (optional): a write sent again with the same name and the same args (after a lost reply, from another session) makes no second write and answers with the first answer; the same name with other args is refused. A read reads again. Give a new name for each new write.";
 
 /// A JSON-RPC error: its code and message.
 type Failed = (i64, String);
@@ -332,7 +346,10 @@ impl Server {
             Some(raw) if raw.get().trim() != "null" => serde_json::from_str(raw.get()).map_err(|e| (-32602, format!("the arguments of {} are {{\"args\": <the verb's input>, \"place\": <a place>}}: {e}", call.name)))?,
             _ => CallArguments::default(),
         };
-        let mut request = format!("{{\"verb\":{}", json!(verb));
+        let mut request = match arguments.call.as_ref().map(|given| self.call_name(given)).transpose()? {
+            Some(Some(name)) => format!("{{\"call\":{},\"verb\":{}", json!(name), json!(verb)),
+            _ => format!("{{\"verb\":{}", json!(verb)),
+        };
         if let Some(place) = arguments.place.as_deref().map(RawValue::get).or(self.place.as_deref()) {
             request.push_str(&format!(",\"place\":{place}"));
         }
@@ -344,6 +361,34 @@ impl Server {
             Ok(answer) => tool_result(answer),
             Err(e) => refused_result(&format!("host.door: {e}"), json!({"message": format!("host.door: {e}")})),
         })
+    }
+
+    /// The name the door is told for a call the caller named (`call`, [`CALL_FIELD`]): a text as it is, a number as
+    /// its digits; `null` or an empty text names none. With a key, the name is under the key's id.
+    fn call_name(&self, given: &Value) -> Result<Option<String>, Failed> {
+        let name = match given {
+            Value::Null => return Ok(None),
+            Value::String(text) if text.trim().is_empty() => return Ok(None),
+            Value::String(text) => text.clone(),
+            Value::Number(n) => n.to_string(),
+            other => return Err((-32602, format!("`{CALL_FIELD}` is the caller's own name for the call, a text; it was given {}", kind_of(other)))),
+        };
+        Ok(Some(match &self.key {
+            Some(key) => format!("mcp:{}:{name}", key.public().id().to_hex()),
+            None => name,
+        }))
+    }
+}
+
+/// What kind of JSON value `v` is, in a word, for an error that quotes no value.
+fn kind_of(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
     }
 }
 
@@ -369,7 +414,7 @@ fn initialized(asked: Option<&str>, budget: usize) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "oneiron", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>}}. Every refusal is the Gate's, in its own words.{}", if budget > 0 { format!(" A reply longer than {budget} bytes comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
+        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words.{}", if budget > 0 { format!(" A reply longer than {budget} bytes comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
     })
 }
 
@@ -423,6 +468,7 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
                 "properties": {
                     "args": args,
                     "place": {"type": "object", "description": "the place the call is made at, as the door's `id` prints it (default: the server's)"},
+                    CALL_FIELD: {"type": "string", "description": CALL_SAYS},
                 },
                 "required": ["args"],
             },
@@ -644,6 +690,80 @@ mod tests {
         assert_eq!(args_text(r#""{\"words\":\"lane\"}""#), r#"{"words":"lane"}"#);
         assert_eq!(args_text(r#""vault.crypto_policy""#), r#""vault.crypto_policy""#);
         assert_eq!(args_text(r#"{"z":1,"a":2}"#), r#"{"z":1,"a":2}"#, "the order of the fields is kept");
+    }
+
+    /// A door that answers each line with `done` and hands the test each line it was told.
+    fn recording_door(name: &str) -> (PathBuf, std::sync::mpsc::Receiver<Value>) {
+        use std::os::unix::net::UnixListener;
+        let at = std::env::temp_dir().join(format!("host-mcp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&at);
+        let listener = UnixListener::bind(&at).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let mut line = String::new();
+                if io::BufReader::new(&stream).read_line(&mut line).is_err() {
+                    return;
+                }
+                let _ = tell.send(serde_json::from_str::<Value>(&line).unwrap());
+                let mut out = &stream;
+                let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": {"note": "n1"}}}));
+            }
+        });
+        (at, told)
+    }
+
+    /// Row hole-write-retry-once (M2-12): the caller's own name for a call reaches the door as the call's name, so a
+    /// call sent again under it is the same call to the Gate; a call that names none is told with no name, as before.
+    #[test]
+    fn the_callers_name_for_a_call_reaches_the_door() {
+        let (at, told) = recording_door("call-name");
+        let s = Server { door: at.clone(), ..server() };
+        let call = |arguments: &str| -> Value {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"notes.create","arguments":{arguments}}}}}"#);
+            serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
+        };
+        let a = call(r#"{"args":{"text":"x"},"call":"test-one-result"}"#);
+        assert_eq!(a["result"]["isError"], false, "{a}");
+        let request = told.recv().unwrap();
+        assert_eq!(request["method"], "call");
+        assert_eq!(request["params"]["call"], "test-one-result", "{request}");
+        assert_eq!(request["params"]["verb"], "notes.create");
+        assert_eq!(request["params"]["args"], json!({"text": "x"}));
+        call(r#"{"args":{"text":"x"},"call":12}"#);
+        assert_eq!(told.recv().unwrap()["params"]["call"], "12", "a number names the call by its digits");
+        for none in [r#"{"args":{"text":"x"}}"#, r#"{"args":{"text":"x"},"call":null}"#, r#"{"args":{"text":"x"},"call":" "}"#] {
+            call(none);
+            assert!(told.recv().unwrap()["params"].get("call").is_none(), "{none}: no name, a call of its own");
+        }
+        let refused = call(r#"{"args":{"text":"x"},"call":{"a":1}}"#);
+        assert!(refused["error"]["message"].as_str().unwrap().contains("a text; it was given an object"), "{refused}");
+        assert!(told.try_recv().is_err(), "a call whose name does not read reaches no door");
+        let _ = std::fs::remove_file(&at);
+    }
+
+    /// With a key, the name the door is told is the seat's own: under the key's id, so two seats' names never meet.
+    #[test]
+    fn a_seats_name_for_a_call_is_under_its_key() {
+        let folder = std::env::temp_dir().join(format!("host-mcp-seat-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let key = OwnKey::make(&folder).unwrap();
+        let id = key.public().id().to_hex();
+        let s = Server { key: Some(key), ..server() };
+        assert_eq!(s.call_name(&json!("write-plan")).unwrap(), Some(format!("mcp:{id}:write-plan")));
+        assert_eq!(server().call_name(&json!("write-plan")).unwrap(), Some("write-plan".to_string()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn every_tool_names_the_call_field() {
+        let verbs = vec![json!({"name": "notes.create", "owner": "notes", "input": "notes.form.create_args", "writes": true})];
+        let tools = tools_of(&verbs, &Forms::walked(&[]));
+        let field = &tools["notes_create"]["inputSchema"]["properties"][CALL_FIELD];
+        assert_eq!(field["type"], "string");
+        assert!(field["description"].as_str().unwrap().contains("same name and the same args"));
+        assert_eq!(tools["notes_create"]["inputSchema"]["required"], json!(["args"]), "the name is optional");
     }
 
     #[test]
