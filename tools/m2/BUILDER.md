@@ -10,7 +10,9 @@ names it: where step 9 writes the table's export); `call` is `$P --as $ONEIRON_A
 <verb> --place $ONEIRON_PLACE '<json>'` and `tcall` the same with `--place "$TABLE"` (over MCP the same verbs are the
 tools tasks_list, tasks_take, ..., each with the argument place). tasks.*, program.* and the notes PAGE.md and
 DIRECTION.md are called with tcall; notes.create of a plan or a result with call.
-1. Open the turn: `$P hook start --query "<what you take on>" > recall.txt` (the recall; the turn opens in the room).
+1. Open the turn: `$P hook start --query "<what you take on>" > recall.txt` (the recall; the turn opens in the room). The
+   kit's export line carries ONEIRON_TABLE, the table's place (row m3-kit-names-the-table), so the recall also shows the
+   rows given to you by name there; a `--table` or an ONEIRON_TABLE set after that line wins.
 2. Next: `tcall tasks.list '{"asked":null,"origin":null,"role":null,"live_only":true,"count":0,"after":null,"ready_only":true}'`;
    take the smallest open row whose open_to_take is true.
 3. Take it: `tcall tasks.take '{"task":"<task>"}'` (a second taker is refused with "taken by <who> at <when>").

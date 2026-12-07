@@ -17,7 +17,8 @@
 #   writes the record lead-<company>.made beside the vault, and the place and the room into `places` and `rooms` there
 #   (tools/m2/trial.sh upgrade reads them).
 # Then it prints, and keeps in attach-<company>.txt beside the vault (the keys' paths, never a key), what the company is
-# handed: the MCP config, the two hook lines with their four variables and the call the lead asks the Owner with. After
+# handed: the MCP config, the two hook lines with their four variables (a lane's builder, whose record names the table,
+# five: ONEIRON_TABLE too, row m3-kit-names-the-table) and the call the lead asks the Owner with. After
 # them it prints, and keeps apart in attach-<company>.owner.txt, what is for the holder of the vault's Owner key alone:
 # the two commands that list the room's open asks and answer one. A second run makes nothing and prints the same.
 # --harness antigravity prints the company's lines as Antigravity reads them instead, each file ready to write into the
@@ -217,17 +218,24 @@ kit() {
   # THE LANE'S KIT NAMES ITS TABLE'S EXPORT (TEAM2-14): with tools/m2/lane.sh loaded (lane_export_to defined), the kit
   # of a builder names the destination of the table's export (M2_TABLE_EXPORT, else the record table-export beside the
   # vault), so that its landing with the two inputs (BUILDER.md step 9) exports the table; a company's kit has no table
-  local exports=-
+  local exports=- table=""
   if declare -F lane_export_to > /dev/null; then exports=$(lane_export_to 2> /dev/null); fi
-  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" <<'PY'
+  # THE KIT NAMES THE TABLE (row m3-kit-names-the-table; q67): when the lead's record names the lane's table (table=<place>,
+  # where tools/m2/lane.sh made it a member), the hooks' variables carry it as ONEIRON_TABLE, so that hook start shows the
+  # rows given to the seat by name with the kit's lines alone; a company's kit has no table and no such variable. A
+  # --table, or an ONEIRON_TABLE set at the hook's call after the kit's line, still wins
+  [ ! -f "$FA/lead-$1.made" ] || table=$(sed -n 's/^table=//p' "$FA/lead-$1.made" | tail -n 1)
+  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" <<'PY'
 import json, shlex, sys
-name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports = sys.argv[1:]
+name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table = sys.argv[1:]
 q = shlex.quote
 # ONEIRON_REPLY_BUDGET: the bytes of a tool reply the harness shows inline (the server's default; 0 turns it off): a
 # longer reply comes in parts, read on by the server's own tool reply_more (hosts/mcp, row hole-reply-budget)
 budget = "8000"
 env = {"ONEIRON_DOOR": seat, "ONEIRON_PLACE": place, "ONEIRON_REPLY_BUDGET": budget}
-four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room}"
+four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room}" + (f" ONEIRON_TABLE={q(table)}" if table else "")
+variables = "the hooks' four variables:" if not table else ("the hooks' five variables (ONEIRON_TABLE: the place of the lane's table, where hook start reads the rows "
+    "given to the seat by name; a --table, or an ONEIRON_TABLE set at the hook's call after this line, wins):")
 far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} {q(program)} --as {q(key)} mcp"
 answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
 ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answers": None, "addressed": [{"Person": owner}], "once_for": None,
@@ -241,7 +249,7 @@ company = [
     json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": env}}}),
     "MCP config for a harness on another machine (the server runs on A, through ssh):",
     json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far]}}}),
-    "the hooks' four variables:",
+    variables,
     f"export {four}",
     "hook line 1, before a turn (recall.txt goes to the lead with the task; the turn is opened in the room):",
     f'{q(program)} hook start --query "$TASK" > recall.txt',
@@ -265,7 +273,8 @@ if harness == "antigravity":
     # Antigravity reads a workspace's plugins (plugin.json and mcp_config.json in .agents/plugins/<name>/; the server is
     # named <plugin>_<server>) and its hooks (.agents/hooks.json: a name, then the events with their commands)
     plugin, at = "oneiron-vault", "<workspace>/.agents"
-    here = "env " + " ".join(q(f"{k}={v}") for k, v in [("ONEIRON_DOOR", seat), ("ONEIRON_AS", key), ("ONEIRON_PLACE", place), ("ONEIRON_ROOM", room)]) + " " + q(program)
+    here = "env " + " ".join(q(f"{k}={v}") for k, v in [("ONEIRON_DOOR", seat), ("ONEIRON_AS", key), ("ONEIRON_PLACE", place), ("ONEIRON_ROOM", room)]
+                             + ([("ONEIRON_TABLE", table)] if table else [])) + " " + q(program)
     there = f"ssh -o BatchMode=yes {host} {q(four + ' ' + q(program))}"
     hooks = lambda run: json.dumps({"oneiron": {event: [{"type": "command", "command": f"python3 -c {q(adapter)} {word} {run}", "timeout": 60}]
                                                 for event, word in [("SessionStart", "start"), ("Stop", "end")]}})
