@@ -189,8 +189,12 @@ lane_import() {
   # sets an open row's order as the priority and the wiring; WANT is what the record keeps of it. On stderr, after
   # a create: "move <done|take|-> <claimer> <result>".
   args() { python3 -I - "$rows" "$rec" "$FA" "$@" <<'PY'
-import json, os, sys
+import hashlib, json, os, sys
 rows, rec, fa, how, rid, order = sys.argv[1:7]
+# A ROW OUTSIDE THE TABLE (TEAM2-10): what a claimed row waits on that is not in this import has no task here; once the
+# claim stands, the row waits on the id such a task would have (01 and the sha256 of "lane row outside <id>"), which no
+# task here has: a dependency the door cannot see counts as not done, so a give-back leaves the row unready
+def outside_id(d): return "01" + hashlib.sha256(("lane row outside " + d).encode()).hexdigest()
 listed = json.load(open(rows)); r = next(x for x in listed if x["id"] == rid); ids = {x["id"] for x in listed}
 have = dict(l.split()[1:3] for l in open(rec) if l.startswith("row "))
 moved = dict(l.split()[1:3] for l in open(rec) if l.startswith("moved ") and len(l.split()) > 2)
@@ -223,11 +227,11 @@ if how_now == "done" and kind == "build":  # a done row keeps its dependencies t
 if how_now in ("cancel", "fail"):  # an ended row keeps its dependencies that stand (nothing waits for them to end it)
     waits = [have[d] for d in inside if d in have]
 open_to_take = how_now in ("done", "take") or (how_now == "open" and not outside and len(waits) == len(inside))
-limits = ["waits on the row " + d + " of the lane's table, not in this import" for d in outside] if how_now == "open" else []
+limits = ["waits on the row " + d + " of the lane's table, not in this import" for d in outside] if how_now in ("open", "take", "held") else []
 if kind == "question":  # a question is marked as one whether it is open or answered: the export reads it back as a question
     limits = ["a question of the lane's table about " + (r.get("about") or "-") + ": answered by the Owner, never taken"]
 elif how_now == "held":
-    limits = ["claimed outside the vault by " + claimer + ": held until it is handed back"]
+    limits = ["claimed outside the vault by " + claimer + ": held until it is handed back"] + limits
     # A HELD ROW KEEPS ITS PENDING HAND-IN (TEAM2-04): a row handed in on a branch at a head, its claimer not attached
     # here, carries both (and its repository) in its brief, so that the export of this vault says handed_in with them
     # and an import of that copy with the claimer attached hands it in again
@@ -279,7 +283,7 @@ elif how_now in ("take", "held", "assign", "held_assign") and kind == "build":
     # (TEAM2-02: an assigned row as a taken one, once its assignment stands)
     if how_now == "take" and moved.get(rid) != "Taken" or how_now == "assign" and moved.get(rid) != "Assigned":
         sys.exit(0)
-    waits = [have[d] for d in inside if d in have]
+    waits = [have[d] for d in inside if d in have] + ([outside_id(d) for d in outside] if how_now == "take" else [])
     print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None,
       "limits": limits if how_now in ("take", "assign") else None, "read_first": None,
       "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
@@ -541,7 +545,7 @@ lane_read_table() {
   # the builders the Owner named at the table's place (roster_note): every holder by its name, with two inputs too
   at_table call notes.list --place "$TABLE" "$M2_ROSTER_LIST" > "$d/roster" 2> "$d/roster.err" || : > "$d/roster"
   python3 -I - "$d" "$FA" "$out" "$SEAT_WHO" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
-import glob, json, os, re, sys
+import glob, hashlib, json, os, re, sys
 d, fa, out = sys.argv[1:4]
 def output(f):
     try: x = json.load(open(f))
@@ -625,7 +629,9 @@ for t in tasks:
     blocked_on = [line.get(w, w) for w in t.get("blocked_on") or []] if t["state"] == "Blocked" else []
     steps = b.get("intent", "")[len("unblocks step "):] if b.get("intent", "").startswith("unblocks step ") else ""
     steps = "" if steps == "-" else steps
-    deps = [line.get(w, w) for w in t.get("waits_on") or []] + outside
+    # (TEAM2-10: the id a claimed row waits on for a row outside the table is that row, named once, as waits_outside)
+    unseen = {"01" + hashlib.sha256(("lane row outside " + o).encode()).hexdigest() for o in outside}
+    deps = [line.get(w, w) for w in t.get("waits_on") or [] if w not in unseen] + outside
     rows.append({"id": t["line"], "kind": kind, "state": state, "order": brief.get("priority") or None,
         "piece": b.get("objective", "") if kind == "build" else "", "steps": steps,
         "done": means[0] if kind == "build" else "", "expect": means[1] if kind == "build" else "",
