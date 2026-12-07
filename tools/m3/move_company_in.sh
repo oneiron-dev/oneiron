@@ -11,6 +11,16 @@
 # STATE.md (what the company's loop carries from one turn to the next), the move writes it with the lead's own key as the
 # lead's first note at its place, of the kind plan (so hook start shows it as the newest plan), titled "handover: <file>,
 # carried in at the move", and keeps its id in the record (handover=<note> <file>); a second run carries nothing again.
+# WHAT THE LOOP KEEPS IN THE FOLDER (row m3-move-in-lacks-closed), carried in by the same move, each once, before the
+# handover (so the handover stays the lead's newest plan): the charter (CHARTER.md, TURN-LEAD.md, CLAUDE.md, AGENTS.md,
+# TURN-PROMPT*.md) and the plan (PLAN.md), each the lead's note of kind plan tagged charter or plan, its text the file's;
+# the orders and letters (ORDER-*.md, FROM-*.md), each a turn of the Owner in the company's room, oldest first, its
+# file's name first and then its text whole; the loop's logs (loop.log, turns.log), turns of the Owner in the room, the
+# bytes not carried yet in pieces cut at a line's end; the asks of ASK-THE-OWNER.md, the lead's post in the room
+# addressed to the Owner (an ask he reads by talk.read.asks); the answers of the loop's scripts to a turn's requests
+# (REQUEST-ANSWERS.md, TURN-CONTEXT.md), each a turn of the Owner in the room. Each is kept in the record (carried=<note or turn>
+# <file>[:<its sha256, 16 digits>][#<piece> of <pieces>] or <log>@<its end byte>); a run again carries only what is new:
+# an order, a letter or an ask file not carried yet or changed, and the bytes a log grew by.
 # Run again it makes nothing: the same person, place and room, and the same kit. The last line is "company move-in green:
 # <company>: place <p>, room <r>, lead <l>" or "company move-in red: <the first answer not expected>". Exit 0, 1, 2.
 # Sourced (tools/m3/company_moves_in.sh), it defines move_company_in and does nothing else.
@@ -24,14 +34,107 @@ M3_MOVE_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 START=""
 move_company_in() {
   local name=$1 folder=$2
-  attach "$name" && attached "$name" && carry_handover "$name" "$folder" || return 1
+  attach "$name" && attached "$name" && carry_in "$name" "$folder" && carry_handover "$name" "$folder" || return 1
   mkdir -p "$folder/.oneiron" && chmod 700 "$folder/.oneiron" || { WHY="the folder $folder/.oneiron could not be made"; return 1; }
   ( umask 077; kit "$name" > "$folder/.oneiron/kit.txt.new" && mv "$folder/.oneiron/kit.txt.new" "$folder/.oneiron/kit.txt" ) \
     || { WHY="the kit of $name was not written into $folder/.oneiron/kit.txt"; return 1; }
   START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
+  echo "carried in: $CARRIED_SAID"
   [ -z "$HANDOVER" ] || echo "the handover $HANDOVER_FILE: $HANDOVER_SAID"
   echo "the lead's start line (its kit: $folder/.oneiron/kit.txt):"
   echo "$START"
+}
+
+# carry_in <company> <folder>: the charter and the plan as the lead's notes, the orders, letters, logs and asks as turns
+# in the company's room, what is not carried yet (the record's carried= lines). CARRIED_SAID: what was done
+CARRIED_SAID=""
+carry_in() {
+  local name=$1 folder=$2 made=$FA/lead-$1.made list=$T/carry.$1 i who verb key args head="" got notes=0 posts=0
+  CARRIED_SAID=""
+  python3 -I - "$folder" "$made" "$ROOM" "$OWNER" "$list" > "$list.items" 2> "$list.err" <<'PY' || { WHY="what the folder of $name holds could not be read for the move: $(first "$list.err")"; return 1; }
+import fnmatch, hashlib, json, os, re, sys
+folder, made, room, owner, out = sys.argv[1:]
+PIECE = 48 * 1024   # the bytes of a log's piece: a post's arguments travel as one argument of the program
+have, ends = set(), {}
+for line in open(made, encoding="utf-8"):
+    if line.startswith("carried="):
+        key = line.rstrip("\n").split(" ", 1)[1]
+        have.add(key)
+        m = re.fullmatch(r"(.+)@(\d+)", key)
+        if m: ends[m[1]] = max(ends.get(m[1], 0), int(m[2]))
+top = sorted(f for f in os.listdir(folder) if not f.startswith(".") and os.path.isfile(os.path.join(folder, f))) if os.path.isdir(folder) else []
+raw = lambda f: open(os.path.join(folder, f), "rb").read()
+text = lambda b: b.decode("utf-8", errors="replace")
+sha = lambda b: hashlib.sha256(b).hexdigest()[:16]
+items = []
+def note(f, tag, what):
+    if f in have: return
+    args = {"kind": "plan", "title": f"{what}: {f}, carried in at the move", "tags": [tag], "about": [],
+            "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
+    items.append(("lead_a", "notes.create", f, json.dumps(args, ensure_ascii=False), text(raw(f))))
+def cut(b):
+    """pieces of at most PIECE bytes, each cut after a line's end when the piece holds one, else between characters"""
+    pieces = []
+    while b:
+        if len(b) <= PIECE: pieces.append(b); break
+        at = b.rfind(b"\n", 0, PIECE) + 1
+        if at == 0:
+            at = PIECE
+            while at > 0 and (b[at] & 0xC0) == 0x80: at -= 1
+        pieces.append(b[:at]); b = b[at:]
+    return pieces
+def post(who, key, title, body, to_owner):
+    args = {"placing": {"room": room, "thread": None, "head": "@HEAD@", "answers": None, "addressed": [{"Person": owner}] if to_owner else [],
+            "once_for": None, "continues": None, "regenerates": None, "started_session": None},
+            "parts": [{"text": f"{title}:\n\n{body}", "quote": None}], "end": "Complete"}
+    items.append((who, "talk.turn.post", key, json.dumps(args, ensure_ascii=False), None))
+def whole(who, f, title, to_owner):
+    b = raw(f); pieces = cut(b); n = len(pieces)
+    for i, p in enumerate(pieces, 1):
+        key = f"{f}:{sha(b)}" + (f"#{i} of {n}" if n > 1 else "")
+        if key not in have: post(who, key, title + (f", piece {i} of {n}" if n > 1 else ""), text(p), to_owner)
+for f in [f for f in ("CHARTER.md", "TURN-LEAD.md", "CLAUDE.md", "AGENTS.md") if f in top] + [f for f in top if fnmatch.fnmatch(f, "TURN-PROMPT*.md")]:
+    note(f, "charter", "charter")
+if "PLAN.md" in top: note("PLAN.md", "plan", "plan")
+orders = [f for f in top if fnmatch.fnmatch(f, "ORDER-*.md") or fnmatch.fnmatch(f, "FROM-*.md")]
+for f in sorted(orders, key=lambda f: (os.path.getmtime(os.path.join(folder, f)), f)):
+    whole("oa", f, f"{f}, carried in at the move", False)
+for f in ("loop.log", "turns.log"):
+    if f not in top: continue
+    b = raw(f); at = ends.get(f, 0)
+    if len(b) <= at: continue
+    for p in cut(b[at:]):
+        post("oa", f"{f}@{at + len(p)}", f"{f}, its bytes {at} to {at + len(p)}, carried in at the move", text(p), False); at += len(p)
+for f in ("REQUEST-ANSWERS.md", "TURN-CONTEXT.md"):
+    if f in top: whole("oa", f, f"{f}, the answers of the loop's scripts to the turn's requests, carried in at the move", False)
+if "ASK-THE-OWNER.md" in top:
+    whole("lead_a", "ASK-THE-OWNER.md", "ASK-THE-OWNER.md, the company's asks to the Owner, carried in at the move", True)
+for i, (who, verb, key, args, body) in enumerate(items):
+    open(f"{out}.{i}.args", "w", encoding="utf-8").write(args)
+    if body is not None: open(f"{out}.{i}.text", "w", encoding="utf-8").write(body)
+    print(f"{i}\t{who}\t{verb}\t{key}")
+PY
+  while IFS=$'\t' read -r -u 3 i who verb key; do
+    args=$(cat "$list.$i.args")
+    if [ "$verb" = notes.create ]; then
+      "$who" call notes.create --place "$COMPANY" "$args" --stdin text < "$list.$i.text" > "$list.$i.out" 2> "$list.$i.err" && [ "$(jget "$list.$i.out" answer)" = done ] \
+        && got=$(unwrap < "$list.$i.out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null) && [ -n "$got" ] \
+        || { WHY="$key of $name was not carried in as the lead's note: $(first "$list.$i.err" "$list.$i.out")"; return 1; }
+      notes=$((notes + 1))
+    else
+      if [ -z "$head" ]; then
+        oa call talk.read.room --place "$COMPANY" "{\"room\":\"$ROOM\",\"after\":null,\"rows\":1}" > "$list.room" 2> "$list.room.err" < /dev/null \
+          && head=$(unwrap < "$list.room" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["head"]))' 2> /dev/null) && [ -n "$head" ] \
+          || { WHY="the Owner's read of the room of $name gave no head: $(first "$list.room.err" "$list.room")"; return 1; }
+      fi
+      "$who" call talk.turn.post --place "$COMPANY" "${args/\"@HEAD@\"/$head}" > "$list.$i.out" 2> "$list.$i.err" < /dev/null && [ "$(jget "$list.$i.out" answer)" = done ] \
+        && got=$(unwrap < "$list.$i.out" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["turn"], json.dumps(d["head"]))' 2> /dev/null) && [ -n "$got" ] \
+        || { WHY="$key of $name was not carried into its room: $(first "$list.$i.err" "$list.$i.out")"; return 1; }
+      head=${got#* }; got=${got%% *}; posts=$((posts + 1))
+    fi
+    printf 'carried=%s %s\n' "$got" "$key" >> "$made"
+  done 3< "$list.items"
+  CARRIED_SAID="$notes notes of the lead (the charter, the plan) and $posts turns in the room (orders, letters, the loop's logs, the asks to the Owner)$( [ $((notes + posts)) -gt 0 ] || echo ": nothing new")"
 }
 
 # carry_handover <company> <folder>: the folder's handover (HANDOVER.md, else STATE.md) as the lead's first note, once.

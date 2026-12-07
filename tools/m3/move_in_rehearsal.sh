@@ -3,11 +3,17 @@
 # PAGE 06:05 and the owner's line 1: move the rest in). Its OWN scratch vault on A (this machine) and B (a second host on
 # this machine; no ssh), no unit, no lane or trial folder, no lead started, no model, no key printed. The vault already
 # holds one company, co1, moved in by the one command (tools/m3/move_company_in.sh) with two notes and a kept turn. Then:
-#   copy      the company folder named as the argument (else a fixture shaped like one: CHARTER.md, HANDOVER.md,
-#             HOLES-ONEIRON.md, loop.log) is copied to scratch, read only: its files at the top (each up to 1 MiB) and the
+#   copy      the company folder named as the argument (else a fixture shaped like one: CHARTER.md, HANDOVER.md, PLAN.md,
+#             HOLES-ONEIRON.md, a loop.log of more than one post's piece, an ORDER-*.md, a FROM-*.md, ASK-THE-OWNER.md,
+#             LOOP-STATE.json, a lifted pause file, TURN-CONTEXT.md, REQUEST-ANSWERS.md) is copied to scratch, read only: its files at the top (each up to 1 MiB) and the
 #             names of its subfolders (empty); nothing is written into the folder named;
 #   move      the copy moves in by the one command, and the move carries its handover (HANDOVER.md, else STATE.md) in as
 #             the lead's first note: the lead wrote it, kind plan, its text the file's;
+#   carried   what the move carried in besides (row m3-move-in-lacks-closed): the charter and PLAN.md the lead's notes of
+#             kind plan, each its file's text, written before the handover (the handover the newest of the place's notes);
+#             each ORDER-*.md and FROM-*.md a turn of the Owner in the room holding its file's text, the loop's logs the
+#             Owner's turns whose pieces joined are the log, ASK-THE-OWNER.md the lead's turn addressed to the Owner, its text,
+#             REQUEST-ANSWERS.md and TURN-CONTEXT.md each a turn of the Owner holding its text;
 #   turn1     the lead's first loop turn, with the kit's own lines alone and a scripted session (no lead, no model): the
 #             kit's hook line 1 shows the carried handover (its note and its words) and opens the turn in the kit's room;
 #             through the kit's MCP server the turn writes two notes (a decision, a result) and one post (the kit's ask to
@@ -15,6 +21,7 @@
 #   turn2     a second turn's hook start recalls the first (its kept turn, or both notes it wrote);
 #   standing  co1's record, notes and room's turns read the same as before the company came;
 #   again     the move run again for the company (and co1) adds nothing: the same records, kits, places, rooms and notes;
+#   new       a new order and more lines of the loop's log in the copy: the move run again carries those two in and nothing else;
 #   LACKS     one line "LACKS: <what>" for each thing the company's own loop does today with what the folder holds that the
 #             move and the kit do not yet cover, or "LACKS: nothing". The lines name kinds of files, never their words.
 # No line names the folder or prints a word of what it holds but the LACKS lines; the scratch copy goes with the vault.
@@ -77,7 +84,16 @@ if [ -z "$SRC" ]; then
   printf '# Charter of the fixture company\nWe read old ledgers and publish what we measure.\n' > "$SRC/CHARTER.md"
   printf '# Handover\nNEXT: fold the kestrel ledger, page 14, and measure the margin notes.\nOpen: the second column of page 12.\n' > "$SRC/HANDOVER.md"
   printf '# Holes we met in the vault\n- 2026-12-08 08:00 the recall misses a two-letter word\n' > "$SRC/HOLES-ONEIRON.md"
-  printf '2026-12-08 06:00 turn 20261208-0600 started\n2026-12-08 06:20 turn 20261208-0600 ended: NEXT: when the fold ends\n' > "$SRC/loop.log"
+  for i in $(seq 1 1200); do printf '2026-12-08 06:%02d turn 20261208-%04d started; the heron scroll, page %d of the copy\n' $((i % 60)) "$i" "$i"; done > "$SRC/loop.log"
+  printf '# Plan\n1. fold the kestrel ledger\n2. measure the margin notes of page 12\n' > "$SRC/PLAN.md"
+  printf '# Order of the Owner\nPublish the margin notes once the kestrel fold is measured.\n' > "$SRC/ORDER-OWNER-MARGIN-NOTES.md"
+  printf '# From the house\nThe second column of page 12 is ruled by the old scale.\n' > "$SRC/FROM-HOUSE-SECOND-COLUMN.md"
+  printf '# Asks to the owner\n- may we publish the kestrel margin notes before page 14\n' > "$SRC/ASK-THE-OWNER.md"
+  printf '{"next": "when the fold ends", "wake": "job-end"}\n' > "$SRC/LOOP-STATE.json"
+  : > "$SRC/FIXTURE-LEAD-PAUSED.lifted-20261208-0500"
+  printf '# Turn context\nREQUEST-ANSWERS: none open.\n' > "$SRC/TURN-CONTEXT.md"
+  printf '# Answers to the requests of the last turn\nFETCH: none.\n' > "$SRC/REQUEST-ANSWERS.md"
+  touch -d '2026-12-08 05:00' "$SRC/ORDER-OWNER-MARGIN-NOTES.md"; touch -d '2026-12-08 05:30' "$SRC/FROM-HOUSE-SECOND-COLUMN.md"
   WHAT="a fixture folder"
 else
   WHAT="a copy of the folder given"
@@ -98,19 +114,70 @@ grep -q "^the handover $H_FILE: carried in as the lead's first note $H_NOTE" "$T
 oa call notes.list --place "$(rec $CO place)" '{"kind":null,"tag":null,"about":null,"count":null}' > "$T/co.notes" 2> "$T/co.notes.err" \
   || red "the Owner's notes.list at the company's place: $(first "$T/co.notes.err")"
 oa call notes.brief.view --place "$(rec $CO place)" "{\"note\":\"$H_NOTE\"}" > "$T/co.view" 2> "$T/co.view.err" || red "notes.brief.view of the handover: $(first "$T/co.view.err")"
-python3 -I - "$T/co.notes" "$T/co.view" "$H_NOTE" "$(rec $CO person)" "$C/$H_FILE" > "$T/co.check" <<'PY' || red "the handover as the vault holds it: $(first "$T/co.check")"
+# the notes the move carried in besides the handover (the charter, the plan): each read, the lead's, kind plan, its file's text
+CARRIED_NOTES=$(python3 -I -c 'import sys
+for l in open(sys.argv[1], encoding="utf-8"):
+    if l.startswith("carried=") and ":" not in l.split(" ", 1)[1] and "@" not in l.split(" ", 1)[1]: print(l.rstrip("\n")[8:])' "$FA/lead-$CO.made")
+: > "$T/co.carried"
+while read -r cn cf; do
+  [ -n "$cn" ] || continue
+  oa call notes.brief.view --place "$(rec $CO place)" "{\"note\":\"$cn\"}" > "$T/co.view.$cf" 2> "$T/co.view.$cf.err" < /dev/null || red "notes.brief.view of the carried $cf: $(first "$T/co.view.$cf.err")"
+  printf '%s %s\n' "$cn" "$cf" >> "$T/co.carried"
+done <<< "$CARRIED_NOTES"
+python3 -I - "$T/co.notes" "$T/co.view" "$H_NOTE" "$(rec $CO person)" "$C/$H_FILE" "$T/co.carried" "$C" "$T" > "$T/co.check" <<'PY' || red "the handover as the vault holds it: $(first "$T/co.check")"
 import json, sys
-notes, view, note, lead, path = sys.argv[1:]
+notes, view, note, lead, path, carried, folder, tmp = sys.argv[1:]
 listed = json.load(open(notes))["output"]
 view = json.load(open(view))["output"]
 why = []
-if [n["note"] for n in listed] != [note]: why.append("the company's place holds %d notes, not the handover alone" % len(listed))
-elif listed[0]["writer"] != lead or listed[0]["kind"] != "plan": why.append("the handover is a note of kind %s written by %s" % (listed[0]["kind"], listed[0]["writer"][:12]))
+others = [l.split(" ", 1) for l in open(carried).read().splitlines()]
+by = {n["note"]: n for n in listed}
+if sorted(by) != sorted([note] + [n for n, _ in others]): why.append("the company's place holds %d notes, not the handover and the %d carried in" % (len(listed), len(others)))
+elif listed[0]["note"] != note: why.append("the handover is not the newest of the place's notes")
+elif any(by[n]["writer"] != lead or by[n]["kind"] != "plan" for n in by): why.append("a carried note is not the lead's of kind plan")
+for n, f in others:
+    if json.load(open(f"{tmp}/co.view.{f}"))["output"].get("text") != open(f"{folder}/{f}", encoding="utf-8", errors="replace").read(): why.append(f"the note's text is not {f}'s")
 if view.get("text") != open(path, encoding="utf-8", errors="replace").read(): why.append("the note's text is not the file's")
 print("; ".join(why)); sys.exit(1 if why else 0)
 PY
 grep -qF -- "$(rec $CO room)" "$C/.oneiron/kit.txt" || red "the company's kit does not name its room"
-echo "move: green (by the one command: a place, a room and a lead of its own; its kit in the copy; $H_FILE carried in as the lead's first note, kind plan, the file's text)"
+echo "move: green (by the one command: a place, a room and a lead of its own; its kit in the copy; $H_FILE carried in as the lead's newest note, kind plan, the file's text)"
+
+# carried: the turns the move carried into the room, each as the record names it, read by the Owner
+# room_carried <out>: every carried= turn of the record is in the room, by the Owner (the lead for the asks, addressed to
+# the Owner), and its text is its file's (a log's pieces joined are the log up to its last end)
+room_carried() {
+  oa call talk.read.room --place "$(rec $CO place)" "{\"room\":\"$(rec $CO room)\",\"after\":null,\"rows\":null}" > "$T/co.room.c" 2> "$T/co.room.c.err" < /dev/null \
+    || red "the Owner's read of the company's room: $(first "$T/co.room.c.err")"
+  python3 -I - "$T/co.room.c" "$FA/lead-$CO.made" "$C" "$(rec $CO person)" "$OWNER" > "$1" <<'PY'
+import hashlib, json, re, sys
+room, made, folder, lead, owner = sys.argv[1:]
+turns = {t["turn"]: t for t in json.load(open(room))["output"]["turns"]}
+why, logs, n = [], {}, 0
+for l in open(made, encoding="utf-8"):
+    if not l.startswith("carried="): continue
+    turn, key = l.rstrip("\n")[8:].split(" ", 1)
+    if ":" not in key and "@" not in key: continue
+    n += 1
+    t = turns.get(turn)
+    if not t: why.append(f"the turn of {key} is not in the room"); continue
+    said = "".join(m.get("text") or "" for m in t["messages"]).split("\n\n", 1)[-1]
+    asks = key.startswith("ASK-THE-OWNER.md:")
+    if t["row"]["author"] != (lead if asks else owner) or t["end"] != "Complete": why.append(f"the turn of {key} is not the {'lead' if asks else 'Owner'}'s, Complete")
+    if asks and owner not in json.dumps(t): why.append("the asks' turn is not addressed to the Owner")
+    m = re.fullmatch(r"(.+)@(\d+)", key)
+    if m: logs.setdefault(m[1], []).append((int(m[2]), said)); continue
+    f, h = re.fullmatch(r"(.+):([0-9a-f]{16})(?:#\d+ of \d+)?", key).groups()
+    b = open(f"{folder}/{f}", "rb").read()
+    if hashlib.sha256(b).hexdigest()[:16] == h and "#" not in key and said != b.decode("utf-8", errors="replace"): why.append(f"the turn of {f} does not hold its text")
+for f, pieces in logs.items():
+    pieces.sort(); end = pieces[-1][0]
+    if "".join(p for _, p in pieces) != open(f"{folder}/{f}", "rb").read()[:end].decode("utf-8", errors="replace"): why.append(f"the pieces of {f} joined are not the log")
+print("; ".join(why) or f"{n} turns, {len(logs)} logs"); sys.exit(1 if why else 0)
+PY
+}
+room_carried "$T/carried.check" || red "what the move carried into the room: $(first "$T/carried.check")"
+echo "carried: green ($(grep -c . <<< "$CARRIED_NOTES" | sed 's/^0$/no/') more notes of the lead before the handover, each its file's text; $(first "$T/carried.check" | sed 's/ *$//') in the room, each its file's text, as the record names them)"
 
 # turn1 and turn2: the kit's own lines, a scripted session (tools/m2/mcp_client.py, as a harness speaks MCP)
 kit_turn() {
@@ -229,29 +296,51 @@ snapshot "$CO" "$T/co.after"
 cmp -s "$T/co.before" "$T/co.after" || red "the move run again changed the company's notes or room: $(diff "$T/co.before" "$T/co.after" | head -4 | tr '\n' ' ')"
 echo "again: green (run again for the company and co1: the same records, kit, places, rooms, notes and turns; the handover not carried twice)"
 
+# new: a new order and more lines of the loop's log in the copy (the scratch copy only); the move carries those in alone
+grep '^carried=' "$FA/lead-$CO.made" > "$T/carried.0"
+printf '# A new order\nFold page 15 next.\n' > "$C/ORDER-NEW-AFTER-THE-MOVE.md"
+printf '2026-12-08 09:00 turn 20261208-0900 started after the move\n' >> "$C/loop.log"
+move "$CO" "$C"
+grep '^carried=' "$FA/lead-$CO.made" | grep -vxF -f "$T/carried.0" > "$T/carried.new"
+[ "$(grep -c . "$T/carried.new")" = 2 ] && grep -q ' ORDER-NEW-AFTER-THE-MOVE.md:' "$T/carried.new" && grep -q ' loop.log@' "$T/carried.new" \
+  || red "the move run again after a new order and a longer log carried in not those two alone: $(tr '\n' ' ' < "$T/carried.new" | cut -c1-200)"
+room_carried "$T/carried.check" || red "what the move carried into the room after a new order: $(first "$T/carried.check")"
+echo "new: green (a new order and the log's new lines carried in by the move run again, those two turns alone)"
+
 # LACKS: what the company's own loop does today with what the folder holds, that the move and the kit do not yet cover
 # (tools/companies: HOW-THE-LOOP-WORKS.md). Covered: the handover (carried in), the turn's memory (notes and kept turns),
 # an ask to the Owner (a post in the room); the folder itself stays the lead's workspace, as the attached move keeps it.
 n=0
 lack() { echo "LACKS: $1"; n=$((n + 1)); }
 there() { local g; for g in "$@"; do compgen -G "$C/$g" > /dev/null && return 0; done; return 1; }
-there CHARTER.md TURN-PROMPT*.md TURN-LEAD.md CLAUDE.md AGENTS.md \
-  && lack "the charter (CHARTER.md, a turn prompt): the loop hands it to the lead with each turn; the move carries it in as no note and hook start shows no standing order at the company's place"
-[ "$H_FILE" = PLAN.md ] || ! there PLAN.md \
+# carried <file or glob>...: every such file of the copy is in the record (carried=<id> <file>[:...|@...])
+carried() { local g f; for g in "$@"; do for f in "$C"/$g; do [ -f "$f" ] || continue; grep -q "^carried=[^ ]* ${f##*/}\([:@]\|\$\)" "$FA/lead-$CO.made" || return 1; done; done; }
+if there CHARTER.md TURN-PROMPT*.md TURN-LEAD.md CLAUDE.md AGENTS.md; then
+  carried CHARTER.md 'TURN-PROMPT*.md' TURN-LEAD.md CLAUDE.md AGENTS.md \
+    && lack "the charter shown each turn (CHARTER.md, a turn prompt): the move carries it in as the lead's note tagged charter, which hook start shows when the turn's words find it; the loop hands it whole with each turn, and hook start shows no standing order at the company's place" \
+    || lack "the charter (CHARTER.md, a turn prompt): the loop hands it to the lead with each turn; the move carries it in as no note and hook start shows no standing order at the company's place"
+fi
+! there PLAN.md || carried PLAN.md \
   || lack "PLAN.md: the company's plan is not carried in; only the handover ($H_FILE) is the lead's note, and hook start shows the newest plan alone"
-there loop.log turns.log \
-  && lack "loop.log: the turns the company took before the move are not carried into its room; its room starts with the first turn after the move"
+! there loop.log turns.log || carried loop.log turns.log \
+  || lack "loop.log: the turns the company took before the move are not carried into its room; its room starts with the first turn after the move"
 there LOOP-STATE.json \
   && lack "LOOP-STATE.json: the loop wakes the lead (its NEXT: line, a job's end, an answer); the kit has no wake, a turn starts only when the harness starts one"
 there '*-LEAD-PAUSED' '*-LEAD-PAUSED.*' \
   && lack "the pause file (*-LEAD-PAUSED): the loop's pause of the lead has no counterpart in the vault or the kit"
-there ASK-THE-OWNER.md bus \
-  && lack "ASK-THE-OWNER.md: the loop carries a new ask to the owner's phone and an answer back into TURN-CONTEXT.md; an ask posted in the room reaches him only by talk.read.asks at his door, and the asks of the file are not carried in"
-there 'ORDER-*.md' 'FROM-*.md' \
-  && lack "ORDER-*.md and FROM-*.md: orders and letters to the company come as files in its folder; the move carries none into its room and nothing posts a new one there"
-there turns REQUEST-ANSWERS.md TURN-CONTEXT.md \
-  && lack "the request files of a turn (FETCH, JOBS, QUEUE-ORDER, PUBLISH, PICTURES): the loop's scripts carry them out and answer in REQUEST-ANSWERS.md and TURN-CONTEXT.md; no answer reaches the room or the recall"
+if there ASK-THE-OWNER.md bus; then
+  ! there ASK-THE-OWNER.md || carried ASK-THE-OWNER.md \
+    && lack "the owner's phone (ASK-THE-OWNER.md, bus): the move carries the file's asks in as the lead's ask to the Owner in the room; the loop carries a new ask to the owner's phone and his answer back into TURN-CONTEXT.md, and an ask in the vault reaches him only by talk.read.asks at his door" \
+    || lack "ASK-THE-OWNER.md: the loop carries a new ask to the owner's phone and an answer back into TURN-CONTEXT.md; an ask posted in the room reaches him only by talk.read.asks at his door, and the asks of the file are not carried in"
+fi
+! there 'ORDER-*.md' 'FROM-*.md' || carried 'ORDER-*.md' 'FROM-*.md' \
+  || lack "ORDER-*.md and FROM-*.md: orders and letters to the company come as files in its folder; the move carries none into its room and nothing posts a new one there"
+if there turns REQUEST-ANSWERS.md TURN-CONTEXT.md; then
+  there REQUEST-ANSWERS.md TURN-CONTEXT.md && carried REQUEST-ANSWERS.md TURN-CONTEXT.md \
+    && lack "the request files of a turn carried out (FETCH, JOBS, QUEUE-ORDER, PUBLISH, PICTURES): the move carries the answers of REQUEST-ANSWERS.md and TURN-CONTEXT.md into the room, new or changed ones at each run again; the loop's scripts carry the requests out, and nothing in the vault or the kit does" \
+    || lack "the request files of a turn (FETCH, JOBS, QUEUE-ORDER, PUBLISH, PICTURES): the loop's scripts carry them out and answer in REQUEST-ANSWERS.md and TURN-CONTEXT.md; no answer reaches the room or the recall"
+fi
 there HOLES-ONEIRON.md \
   && lack "HOLES-ONEIRON.md: the company's holes reach the lane as a file; the move gives the company no ask or room at the lane's place"
 [ "$n" -gt 0 ] || echo "LACKS: nothing"
-echo "move-in rehearsal: green: $WHAT moved in by one command (place $(rec $CO place | cut -c1-40), room $(rec $CO room | cut -c1-12), lead $(rec $CO person | cut -c1-12)), its handover the lead's first note; a first turn through the kit kept, a second recalling it; co1 unchanged; the second run adding nothing; $n LACKS lines"
+echo "move-in rehearsal: green: $WHAT moved in by one command (place $(rec $CO place | cut -c1-40), room $(rec $CO room | cut -c1-12), lead $(rec $CO person | cut -c1-12)), its handover the lead's newest note, the charter, the plan, orders, letters, logs, asks and answers carried in; a first turn through the kit kept, a second recalling it; co1 unchanged; the second run adding nothing; $n LACKS lines"
