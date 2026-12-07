@@ -143,20 +143,42 @@ pub struct NoteSeen {
     pub tags: Vec<String>,
     pub about: Vec<Id>,
     pub status: Status,
-    /// When the Gate stamped its row last (the recording clock).
+    /// When the Gate stamped its row last (the recording clock): its first version, for a note's row is not written
+    /// again when its text is edited.
     pub written: Moment,
     /// Who wrote it, by the stamp.
     pub writer: Id,
+    /// Row hole-list-by-edit: when its newest version was stamped (the recording clock): the newest row of its text
+    /// (`memory.edit_document` edits it in place), else `written`. Never before `written`.
+    pub edited: Moment,
+    /// The version its text stands at now (`None`: no read of it is given), and that version as ONE pin where it has
+    /// one head: what `memory.read_document_at` takes as `at`.
+    pub version: Option<Version>,
+    pub pin: Option<OpId>,
+}
+
+/// The order of `notes.list` (row hole-list-by-edit). `written` (and none named): the newest first by when each note
+/// was first written; `edited`: the newest first by when each note's newest version was written, so a note edited in
+/// place comes first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListOrder {
+    #[default]
+    Written,
+    Edited,
 }
 
 /// `notes.list`: the notes the caller is shown inside the call's place, the newest first; each filter left out
-/// selects every note. `count`: at most so many (`None`: all).
+/// selects every note. `count`: at most so many (`None`: all). `order`: newest by first version (`written`, and when
+/// left out) or by newest version (`edited`: a note edited in place comes first).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListArgs {
     pub kind: Option<String>,
     pub tag: Option<String>,
     pub about: Option<Id>,
     pub count: Option<u32>,
+    #[serde(default)]
+    pub order: Option<ListOrder>,
 }
 
 /// `notes.find`: Memory's plain search by words of the title and the text, inside the call's place.

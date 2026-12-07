@@ -639,3 +639,43 @@ fn notes_pad_open_for_the_same_run_at_another_place_opens_another_pad_and_its_li
     let home_again: PadState = vault.owner(verbs::PAD_OPEN, &PadOpenArgs { run }, home());
     assert_eq!((home_again.pad, home_again.lines), (at_home.pad, 0), "the first place's pad holds no line of the other's");
 }
+
+/// Row hole-list-by-edit (ja-ocr's lead, its line of 11:04: a living plan, written first and edited in place since,
+/// fell off the top of `notes.list`): each note listed says when it was first written, when its newest version was
+/// written, its version and its pin; `order: edited` puts the note edited last first, and the order by first version
+/// (none named) is as it was.
+#[test]
+fn a_note_edited_in_place_is_listed_first_by_its_newest_version_and_every_note_says_when_it_was_written_and_edited() {
+    use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+    use core_pack_api::rows::memory::{EntityId, Source};
+    use pack_notes::forms::ListOrder;
+    let mut vault = vault();
+    let plan = create(&mut vault, "observation", "The plan", "read the order, then scan", home());
+    vault.machine.later(1_000);
+    let second = create(&mut vault, "observation", "Scan one", "the first page", home());
+    vault.machine.later(1_000);
+    let third = create(&mut vault, "research", "Scan two", "the second page", home());
+    vault.machine.later(5_000);
+    let edit = EditDocumentInput { entity: EntityId(plan), offset: 0, remove: 0, insert: "Rev 2: ".to_owned(), source: Source::UserStated, written_from: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..core_pack_api::ActInput::default() };
+    proofs_host::done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    let by = |vault: &mut proofs_host::Vault, order: Option<ListOrder>, count: Option<u32>| -> Vec<NoteSeen> { vault.owner(verbs::LIST, &ListArgs { order, count, ..ListArgs::default() }, home()) };
+    let ids = |listed: &[NoteSeen]| listed.iter().map(|n| n.note).collect::<Vec<_>>();
+    let written = by(&mut vault, None, None);
+    assert_eq!(ids(&written), vec![third, second, plan], "with no order named, the newest first by first version");
+    assert_eq!(ids(&by(&mut vault, Some(ListOrder::Written), None)), ids(&written));
+    let edited = by(&mut vault, Some(ListOrder::Edited), None);
+    assert_eq!(ids(&edited), vec![plan, third, second], "by newest version, the note edited in place first");
+    assert_eq!(ids(&by(&mut vault, Some(ListOrder::Edited), Some(1))), vec![plan], "the cut comes after the order");
+    let listed = &edited[0];
+    assert!(listed.edited > listed.written && listed.edited.0 >= listed.written.0 + 7_000, "{listed:?}");
+    assert!(edited[1..].iter().all(|n| n.edited == n.written), "a note never edited was edited when it was written: {edited:?}");
+    assert!(edited.iter().all(|n| n.pin.is_some() && n.version.as_ref().and_then(|v| v.pin()) == n.pin), "{edited:?}");
+    let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: plan }, home());
+    assert_eq!(view.text, "Rev 2: read the order, then scan");
+    assert_eq!((view.note.edited, view.note.pin, view.note.version.as_ref()), (listed.edited, listed.pin, view.version.as_ref()), "the view says what the list says");
+    let plans: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs { kind: Some("observation".into()), order: Some(ListOrder::Edited), ..ListArgs::default() }, home());
+    assert_eq!(ids(&plans), vec![plan, second], "the kind filter keeps its shape");
+    let found: Vec<NoteFound> = vault.owner(verbs::FIND, &find("rev"), home());
+    assert_eq!(found.iter().map(|f| (f.note.note, f.note.edited)).collect::<Vec<_>>(), vec![(plan, listed.edited)], "a search says it too");
+}

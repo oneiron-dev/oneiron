@@ -389,6 +389,11 @@ impl MemoryCalls for ActMemory<'_> {
     fn read_at(&self, _handed: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
         self.document_given(document.entity).then(|| narrowed::NarrowedMemory.read_at(self.0, document, at)).flatten()
     }
+    /// Row hole-list-by-edit: over the act's own view, only where it gives the document whole, as [`Self::read_at`]
+    /// is (no fold: a list asks it of every note).
+    fn document_edited(&self, _handed: &dyn View, entity: EntityId) -> Option<core_rows::scope::Moment> {
+        self.document_given(entity).then(|| core_memory::moves::document_edited(self.0, entity)).flatten()
+    }
     /// Over the act's own view: the ids of the operations it gives and of those `batch` puts.
     fn version_written(&self, _handed: &dyn View, batch: &Batch, entity: EntityId) -> Option<Version> {
         core_memory::text_ops::version_written(self.0, batch, entity)

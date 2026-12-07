@@ -173,3 +173,11 @@ of 1100 characters is replaced by 260 and by 2400 on A and by 180 and by 1900 on
 both machines, `chars` and `bytes` of the whole text in every edit's and read's reply; the old forms give what they gave.
 The form is `core/core-gate-bodies/src/core_body/memory_edit.rs` (its bytes are the old form's and a tail, so a pack's
 splice reads as it always did); the length of an output's `text` is added by the MCP server for any other verb.
+
+`bash tools/m2/list_by_edit.sh` (row hole-list-by-edit): a note list puts the note edited last first and says when each
+note was edited. Its own vault on A and on B, the lead at the seats' side of the door; it prints `list_by_edit: green
+(...)` or `list_by_edit: red (...)`. Over MCP (`list_by_edit_client.py`) tools/list shows `notes_list`'s field `order`;
+the lead writes 20 notes of mixed kinds, the plan first, then edits the plan in place; `notes_list` with count 15, no
+kind and `"order": "edited"` gives the plan as item 1 with `edited` later than `written` and the edit's pin, on A and on
+B. Where the plan stands with no order (by first version, as M2's step 5 pins it; q47) is said, not judged. The piece is
+packs/pack-notes (`ListOrder`; `NoteSeen.edited`, `version`, `pin`) and Memory's `document_edited`.

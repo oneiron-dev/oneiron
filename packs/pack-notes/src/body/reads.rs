@@ -9,7 +9,7 @@ use super::{Act, by_rule, no_such_note, read};
 use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
 use crate::diary_read_reason::diary_read_reason;
 use crate::dreamer_note_text::{DreamerReadMode, dreamer_note_text, note_parts};
-use crate::forms::{BriefView, CitationView, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview, NoteFound, NoteNamed, NoteSeen, ReadMode, ReadRecord, ReviewNextArgs, Status};
+use crate::forms::{BriefView, CitationView, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, ListOrder, NoteForReview, NoteFound, NoteNamed, NoteSeen, ReadMode, ReadRecord, ReviewNextArgs, Status};
 use crate::note_kinds::{Extraction, Level};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -148,7 +148,28 @@ fn cut<T>(mut rows: Vec<T>, count: Option<u32>) -> Vec<T> {
     rows
 }
 
-/// `notes.list`: the newest first.
+impl Act<'_> {
+    /// Row hole-list-by-edit: `seen` with the moment of its newest version (the newest row of its text, never before
+    /// its own row's moment): one scan of the note's document rows, no fold.
+    fn with_edited(&self, mut seen: NoteSeen) -> NoteSeen {
+        if let Some(at) = self.memory().document_edited(self.view, EntityId(seen.note)) {
+            seen.edited = seen.edited.max(at);
+        }
+        seen
+    }
+
+    /// `seen` with the version its text stands at now and that version's one pin: a read of its head, for the
+    /// notes an answer gives (after a list's or a search's cut).
+    fn with_version(&self, mut seen: NoteSeen) -> NoteSeen {
+        let version = self.memory().read_at(self.view, DocumentId::head(EntityId(seen.note)), None).map(|read| read.version);
+        seen.pin = version.as_ref().and_then(|version| version.pin());
+        seen.version = version;
+        seen
+    }
+}
+
+/// `notes.list`: the newest first, by first version or (`order: edited`) by newest version; each with both moments,
+/// its version and its pin.
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let mut seen: Vec<NoteSeen> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
@@ -158,10 +179,14 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
         .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
         .filter(|note| args.tag.as_ref().is_none_or(|tag| note.tags().contains(tag)))
         .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
-        .map(|note| note.seen(act.status(note.id)))
+        .map(|note| act.with_edited(note.seen(act.status(note.id))))
         .collect();
-    seen.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note)));
-    read(&cut(seen, args.count))
+    match args.order.unwrap_or_default() {
+        ListOrder::Written => seen.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note))),
+        ListOrder::Edited => seen.sort_by(|a, b| b.edited.cmp(&a.edited).then_with(|| b.written.cmp(&a.written)).then_with(|| a.note.cmp(&b.note))),
+    }
+    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| act.with_version(seen)).collect();
+    read(&seen)
 }
 
 /// `notes.find`: the core's plain search over the index rows the view gives, narrowed before any score; the body
@@ -190,7 +215,8 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         }
     }
     found.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.note.written.cmp(&a.note.written)).then_with(|| a.note.note.cmp(&b.note.note)));
-    read(&cut(found, args.count))
+    let found: Vec<NoteFound> = cut(found, args.count).into_iter().map(|found| NoteFound { score: found.score, note: act.with_version(act.with_edited(found.note)) }).collect();
+    read(&found)
 }
 
 /// `notes.brief.view`: the text with each citation resolved NOW, through the reader's view (NOTE-I5, NOTE-I6): how
@@ -253,7 +279,9 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
         })
     }).collect();
     let status = status.unwrap_or_else(|| act.status(note.id));
-    read(&BriefView { note: note.seen(status), text, version: at.map(|read| read.version), citations })
+    let version = at.map(|read| read.version);
+    let seen = NoteSeen { pin: version.as_ref().and_then(|version| version.pin()), version: version.clone(), ..act.with_edited(note.seen(status)) };
+    read(&BriefView { note: seen, text, version, citations })
 }
 
 /// `notes.diary.read`: another's private note, read with a stated reason in one line (NOTE-I4). The Gate leaves
@@ -261,7 +289,8 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
 pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     diary_read_reason(&args.reason).map_err(|_| Refusal::new(words::REASON_MISSING, "a read of a private note states its reason in one line"))?;
     let note = act.note_whoever_wrote_it(args.note)?;
-    read(&DiaryRead { note: note.seen(act.status(note.id)), text: act.text_of(note.id)? })
+    let text = act.text_of(note.id)?;
+    read(&DiaryRead { note: act.with_version(act.with_edited(note.seen(act.status(note.id)))), text })
 }
 
 /// `notes.diary.reads`: the recorded reads of one note, for its author: who read it, when, with which reason.

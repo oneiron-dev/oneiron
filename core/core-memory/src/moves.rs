@@ -525,6 +525,13 @@ pub(crate) fn document_rows(view: &dyn View, entity: EntityId) -> Vec<(RowKey, R
         .collect()
 }
 
+/// Row hole-list-by-edit: the moment the newest row of `entity`'s document was stamped (an edit of the old door, a
+/// text or a layout operation), through the view as given: whether the reader is given the document whole is the
+/// caller's to judge first. `None` for a document with no row.
+pub fn document_edited(view: &dyn View, entity: EntityId) -> Option<core_rows::scope::Moment> {
+    document_rows(view, entity).into_iter().map(|(_, row)| row.stamp.when).max()
+}
+
 /// A splice on characters; an offset or a length past the end is cut at the end.
 pub(crate) fn splice(text: &str, offset: usize, remove: usize, insert: &str) -> String {
     let chars: Vec<char> = text.chars().collect();

@@ -94,7 +94,10 @@ and the same for `decision` and `result`. The lead, through MCP:
   was decided and why, and names the plan in `about`. A result says what was measured, the numbers, and where the
   artefact is (a path and a commit: the file stays where it is).
 - lists with `notes_list` `{"kind": "plan", "tag": null, "about": null, "count": null}` (a kind, or `null` for all: the
-  newest first) and reads one with `notes_brief_view` `{"note": <id>}`.
+  newest first) and reads one with `notes_brief_view` `{"note": <id>}`. Each item says `written` (its first version),
+  `edited` (its newest version: a note revised in place was edited later than it was written), its `version` and its
+  `pin`. With `"order": "edited"` the list is the newest VERSION first, so the plan revised last is item 1; with no
+  order (or `"written"`) it is the newest first by first version.
 - revises the plan in place, whole, with `memory_edit_document` `{"entity": <the plan's id>, "replace": <the whole new
   text>, "at": <the pin it was read at>, "source": "Observed", "written_from": []}`: the document then reads exactly the
   new text (where another edit came after that pin, it stays, merged by the document's rule). The splice stays as it was:

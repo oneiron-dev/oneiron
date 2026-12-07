@@ -421,6 +421,11 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
         opened(&self.reader).and_then(|scope| crate::read::read_document_at(view, scope, document, at))
     }
+    /// Given only where this door's reader is given the head of the document whole.
+    fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<Moment> {
+        self.read_at(view, DocumentId::head(entity), None)?;
+        crate::moves::document_edited(view, entity)
+    }
     /// Given only where this door's reader is given the document at `at` whole.
     fn cursor_offset(&self, view: &dyn View, document: DocumentId, at: Option<&Version>, cursor: &core_rows::document::TextCursor) -> Option<usize> {
         self.read_at(view, document, at)?;
@@ -528,6 +533,11 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
         read_entity_seen(view, document.entity)?;
         crate::text_ops::read_at(view, document, at)
+    }
+    /// As the trusted view gives the document, as [`Self::read_at`].
+    fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<Moment> {
+        read_entity_seen(view, entity)?;
+        crate::moves::document_edited(view, entity)
     }
     /// Refused (`memory.side_rows_not_handed`), as a put that carries a document is: through this door a document
     /// whose rows the view withholds reads as an empty one. `ScopedMemory` judges the reader and makes the write.
