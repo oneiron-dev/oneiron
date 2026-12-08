@@ -51,6 +51,17 @@
 //!   own; a turn the person posts in the room, an ask, ends none); an answer to another seat is never in it; a room with
 //!   none shows what it showed before, byte for byte. The headers' page reads on toward older turns only when it does
 //!   not hold the person's newest Complete turn.
+//!   THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): a new seat (a harness and model swapped
+//!   under the same person, or a fresh harness session) starts with a plain task, and a recall by the task's words
+//!   alone showed it nothing of what was carried for it. So at a session's FIRST start in the room, whatever its words,
+//!   the start shows, after the newest plan: the newest handover carried for the person (its own newest plan titled
+//!   [`CARRIED`]) whole, as the charter is shown; the titles of its carried memory notes (its own notes of kind
+//!   [`MEMORY_KIND`] titled so), each with the one call that reads it; and its last Complete turns in the room's page
+//!   (at most [`FIRST_TURNS`]), oldest first. THE SIGN is what the vault holds already: the start names a session, and
+//!   the person's newest turn in the room's page that a start opened was not opened by that session (its opening's
+//!   `session:` line, read cut in the start's last request, no request more), or the page holds none. A start of a
+//!   session that opened a turn before, and a start that names no session, show what they showed before; only a first
+//!   start pays the two requests more (the key's proofs, and the reads).
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -169,6 +180,19 @@ const CHARTER_READ: &str = "charter.read";
 /// slices of [`DIRECTION_SHOWN`] until its end and shown whole, in order and once; one over this is shown to it, with
 /// one last line that says so and names the read that gives the rest. A start never fails for a charter's length.
 const CHARTER_SHOWN: u64 = 64_000;
+
+/// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the first words of the title a move-in
+/// gives each note it carries in for a seat ("carried <its path in the folder>": tools/m3/move_resident_in.sh).
+pub const CARRIED: &str = "carried ";
+/// The kind of a seat's carried memory notes (the move-in registers it at the seat's place).
+pub const MEMORY_KIND: &str = "memory";
+/// How many of the place's newest memory notes a first start lists, the seat's carried ones among them by title.
+const MEMORY_LISTED: usize = 64;
+/// How many of the person's last kept turns a first start shows, whatever the words.
+const FIRST_TURNS: usize = 5;
+/// The label the read of the person's newest opened turn is told under, in a start's last request: its opening's
+/// `session:` line tells whether this start is its session's first.
+const FIRST_SIGN: &str = "first.sign";
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
@@ -480,6 +504,26 @@ fn opened_of(opened: &str) -> (Option<String>, Option<String>) {
         None => (opened, None),
     };
     (head.lines().find_map(|l| l.strip_prefix(SESSION)).map(|s| s.trim().to_string()), asked)
+}
+
+/// Whether a start is its session's first in the room (row m3-first-start-shows-what-was-carried), as the room's page
+/// of headers tells it: a later start (or one that cannot tell: no session named), a first, or one the opening of the
+/// person's newest opened turn (`turn`, read as the one turn before `after`) tells.
+enum Sign {
+    Later,
+    First,
+    Ask { turn: Value, after: Value },
+}
+
+/// Whether the opening message of a turn (as a cut page gives it) was told by a start of another session than
+/// `session`: its `session:` line names another, or it names none and is read whole. An opening cut before that line,
+/// or no opening, tells nothing (false).
+fn opened_by_another_session(message: &Value, session: Option<&str>) -> bool {
+    let (Some(mine), Some(text)) = (session, message["text"].as_str().filter(|t| t.starts_with(OPENED))) else { return false };
+    match opened_of(text).0 {
+        Some(theirs) => theirs != mine,
+        None => message["bytes"].is_null() || message["shown"] == message["bytes"],
+    }
 }
 
 /// The first words of the ONE line a hook prints first when a part of what it reads was refused.
@@ -1188,7 +1232,10 @@ impl Hook {
         if self.place.is_some() {
             calls.push((CHARTER_TAG, "notes.list", format!("{{\"kind\":null,\"tag\":{},\"about\":null,\"count\":4}}", json!(CHARTER_TAG))));
         }
-        let told = match self.told(calls.len() + 2 + 3 * usize::from(self.table.is_some()) + usize::from(self.place.is_some())) {
+        // THE FIRST START OF A SESSION: one name more, for the read of the person's newest opened turn, when the start
+        // names a session and reads the room.
+        let sign_slot = calls.len() + 2 + 3 * usize::from(self.table.is_some()) + usize::from(self.place.is_some());
+        let told = match self.told(sign_slot + usize::from(room.is_some() && session.is_some())) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
@@ -1297,6 +1344,9 @@ impl Hook {
         let mut unkept_lines = Vec::new();
         // THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests), whole, oldest first.
         let mut answers: Vec<Value> = Vec::new();
+        // THE FIRST START OF A SESSION: the sign, and the person's last Complete turns in the page (newest first).
+        let mut sign = Sign::Later;
+        let mut last_turns: Vec<Value> = Vec::new();
         if let (Some(room), Some(page)) = (room, room_page) {
             match page {
                 Err(e) => unread.push(Unread::of("the room's turns", &e)),
@@ -1306,6 +1356,15 @@ impl Hook {
                     // The page's turns are headers (row t2-17-start-transfers-what-it-shows): a turn is read whole only
                     // when the start may show it, so a page of long turns it shows none of costs their headers alone.
                     let headers = page["turns"].as_array().cloned().unwrap_or_default();
+                    // The person's newest turn a start opened, newest first on the page: none, this session's first
+                    // start; else its opening names the session that opened it, read in the last request.
+                    if session.is_some() && !me.is_null() {
+                        sign = match headers.iter().position(|t| t["row"]["author"] == me && headed_kept_by_hooks(t)) {
+                            None => Sign::First,
+                            Some(i) => Sign::Ask { turn: headers[i]["turn"].clone(), after: if i == 0 { Value::Null } else { headers[i - 1]["turn"].clone() } },
+                        };
+                        last_turns = headers.iter().filter(|t| t["row"]["author"] == me && t["end"] == "Complete").take(FIRST_TURNS).cloned().collect();
+                    }
                     // The person's turns whose end an end could not keep (the transcript was not read), since its last
                     // Complete turn: the start tells the person so, first, whatever the words.
                     let mine = || headers.iter().filter(|t| !me.is_null() && t["row"]["author"] == me);
@@ -1460,9 +1519,18 @@ impl Hook {
         let charter_told = told.get(calls.len() + 2 + 3 * usize::from(self.table.is_some()));
         let charter_args = charter.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
         let direction_args = direction.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
-        let last: Vec<(&str, &str, &String, &Told, Option<&str>)> = read_args
+        // THE FIRST START OF A SESSION: the person's newest opened turn, its messages cut, read FIRST in the last request
+        // (before this start's own post): one turn, before the one newer than it on the page.
+        let sign_args = match (&sign, room) {
+            (Sign::Ask { after, .. }, Some(room)) => Some(format!("{{\"room\":{},\"after\":{after},\"rows\":1,\"order\":\"NewestFirst\",\"limit\":{SCORE_BYTES}}}", json!(room))),
+            _ => None,
+        };
+        let sign_told = told.get(sign_slot);
+        let last: Vec<(&str, &str, &String, &Told, Option<&str>)> = sign_args
             .iter()
-            .map(|a| ("memory.read_document_at", "memory.read_document_at", a, read_told, self.place.as_deref()))
+            .zip(sign_told)
+            .map(|(a, t)| (FIRST_SIGN, "talk.read.room", a, t, self.place.as_deref()))
+            .chain(read_args.iter().map(|a| ("memory.read_document_at", "memory.read_document_at", a, read_told, self.place.as_deref())))
             .chain(post.iter().map(|a| (POST, POST, a, post_told, self.place.as_deref())))
             .chain(given_args.iter().zip(given_told).map(|(a, t)| (GIVEN_VERB, GIVEN_VERB, a, t, self.table.as_deref())))
             .chain(questions_args.iter().zip(questions_told).map(|(a, t)| (QUESTIONS_VERB, QUESTIONS_VERB, a, t, self.table.as_deref())))
@@ -1477,6 +1545,19 @@ impl Hook {
                 Err(e) => last_answers = last.iter().map(|(label, verb, ..)| (*label, Err(format!("{verb}: {e}")))).collect(),
             }
         }
+        // THE FIRST START OF A SESSION: the page held no turn the person opened at a start, or the newest one's opening
+        // names another session (or none, read whole). A read refused or not the turn asked for: a later start, as today.
+        let first = match &sign {
+            Sign::Later => false,
+            Sign::First => true,
+            Sign::Ask { turn, .. } => match last_answers.remove(FIRST_SIGN).map(|read| read.and_then(|read| result_of("talk.read.room", &read))) {
+                Some(Ok(read)) => {
+                    let page = headed(read.get("output").cloned().unwrap_or(Value::Null));
+                    page["turns"].as_array().and_then(|t| t.first()).filter(|t| t["turn"] == *turn).is_some_and(|t| opened_by_another_session(&t["messages"][0], session))
+                }
+                _ => false,
+            },
+        };
         if let Some(plan) = &plan {
             let now = match last_answers.remove("memory.read_document_at").map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
                 Some(Ok(read)) => {
@@ -1585,7 +1666,14 @@ impl Hook {
             Some(Err(e)) => unread.push(Unread::of("the answers to your questions", &e)),
             None => {}
         }
+        // THE FIRST START OF A SESSION: what was carried for the person, after its newest plan, whatever the words.
+        let carried_at = unkept_lines.len() + usize::from(plan.is_some());
         lines.splice(0..0, unkept_lines);
+        if let (true, Some(session)) = (first, session) {
+            let handover = plans.iter().find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)));
+            let carried = self.carried_lines(room, session, &whom, handover, &last_turns, &recalled, &mut unread);
+            lines.splice(carried_at..carried_at, carried);
+        }
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
         if !unread.is_empty() {
             println!("{}", partial_line(&unread));
@@ -1648,6 +1736,107 @@ impl Hook {
                 }
             })
             .collect()
+    }
+
+    /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the lines of what was carried for
+    /// `person`, ONE request at the door after the one that gives the key's proofs: the newest handover carried for it
+    /// (`handover`, its own newest plan titled [`CARRIED`]) whole, as the charter is shown; the titles of its carried
+    /// memory notes, each with the one call that reads it; its last Complete turns of the room's page (`turns`, newest
+    /// first, at most [`FIRST_TURNS`]) read whole, shown oldest first. A note or turn the recall already shows
+    /// (`recalled`) is not shown twice. A memory list refused says nothing (a place with no kind `memory`); the
+    /// handover's text or a turn refused is named among what was not read. Nothing carried: no line.
+    #[allow(clippy::too_many_arguments)]
+    fn carried_lines(&self, room: Option<&str>, session: &str, person: &Value, handover: Option<&Value>, turns: &[Value], recalled: &[String], unread: &mut Vec<Unread>) -> Vec<String> {
+        if person.is_null() {
+            return Vec::new();
+        }
+        let turns: Vec<&Value> = turns.iter().filter(|t| room.is_some() && !recalled.contains(&format!("turn {}", text_of(&t["turn"])))).collect();
+        let mut calls: Vec<(&str, String)> = vec![("notes.list", format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{MEMORY_LISTED}}}", json!(MEMORY_KIND)))];
+        if let Some(note) = handover {
+            calls.push(("memory.read_document_at", format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"])));
+        }
+        let room_id = room.unwrap_or_default();
+        calls.extend(turns.iter().map(|t| (READ_TURN, turn_args(room_id, &t["turn"]))));
+        let answered = self.told(calls.len()).and_then(|told| {
+            let params: Vec<String> = calls.iter().zip(&told).map(|((verb, args), t)| self.params(verb, args, Some(t))).collect();
+            let answers = door::ask_calls(&self.door, &params).map_err(|e| e.to_string())?;
+            Ok(calls.iter().zip(&told).zip(answers).map(|(((verb, args), t), answer)| self.answered(verb, args, t, answer)).collect::<Vec<_>>())
+        });
+        let mut answered = match answered {
+            Ok(answered) => answered.into_iter(),
+            Err(e) => {
+                unread.push(Unread::of("what was carried for you", &e));
+                return Vec::new();
+            }
+        };
+        let mut lines = Vec::new();
+        let memory: Vec<Value> = match answered.next() {
+            Some(Ok(listed)) => listed["output"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|n| n["writer"] == *person && n["kind"] == MEMORY_KIND && n["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)))
+                .filter(|n| !recalled.contains(&format!("note {}", text_of(&n["note"]))))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        if let Some(note) = handover {
+            match answered.next() {
+                Some(Ok(read)) => {
+                    let read = read.get("output").cloned().unwrap_or(Value::Null);
+                    let (text, stopped) = self.charter_whole(&note["note"], &read, unread);
+                    lines.push(format!(
+                        "- note {}: \"{}\" (the handover carried for you, at its version {}, {} lines; a note of kind {}, written by {}):",
+                        text_of(&note["note"]),
+                        one_line(&text_of(&note["title"]), 200),
+                        text_of(&read["pin"]),
+                        text.lines().count(),
+                        text_of(&note["kind"]),
+                        text_of(&note["writer"])
+                    ));
+                    lines.extend(text.lines().map(|line| format!("  | {line}")));
+                    if let Some(at) = stopped {
+                        let rest = json!({ "document": { "entity": note["note"], "fork": null }, "at": read["version"], "offset": at });
+                        lines.push(format!("- the handover is shown to its first {at} of {} characters; the rest: memory.read_document_at {rest}", text_of(&read["chars"])));
+                    }
+                }
+                Some(Err(e)) => unread.push(Unread::of("the handover carried for you", &e)),
+                None => {}
+            }
+        }
+        for note in &memory {
+            lines.push(format!(
+                "- note {}: \"{}\" (a memory carried for you, written by {}; notes.brief.view {} reads it whole)",
+                text_of(&note["note"]),
+                one_line(&text_of(&note["title"]), 200),
+                text_of(&note["writer"]),
+                json!({ "note": note["note"] })
+            ));
+        }
+        let mut kept = Vec::new();
+        for answer in answered {
+            match answer {
+                Ok(read) => {
+                    if let Some(t) = read.pointer("/output/turn").filter(|t| !t.is_null()) {
+                        kept.push(format!(
+                            "- turn {} in room {room_id}, kept by {} at {}, before this session: {}",
+                            text_of(&t["turn"]),
+                            text_of(&t["row"]["author"]),
+                            text_of(&t["row"]["at"]),
+                            one_line(&scored_text(t), 400)
+                        ));
+                    }
+                }
+                Err(e) => unread.push(Unread::of("your last turns", &e)),
+            }
+        }
+        lines.extend(kept.into_iter().rev());
+        if lines.is_empty() {
+            return lines;
+        }
+        lines.insert(0, format!("- the first start of session {session} in this room: what was carried for you, once, whatever the task says (a later start of the session recalls by its words):"));
+        lines
     }
 
     fn wrote_since(&self, person: &Value, at: &Value, session: Option<&str>) -> String {
