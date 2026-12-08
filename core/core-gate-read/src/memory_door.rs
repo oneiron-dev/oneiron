@@ -394,6 +394,29 @@ impl MemoryCalls for ActMemory<'_> {
     fn document_edited(&self, _handed: &dyn View, entity: EntityId) -> Option<(core_rows::scope::Moment, core_base::fingerprint::Id)> {
         self.document_given(entity).then(|| core_memory::moves::document_edited(self.0, entity)).flatten()
     }
+    /// Row m3-notes-reads-flat-in-old-vault (q111): [`Self::read_at`]'s version of the head and
+    /// [`Self::document_edited`], judged as they are and over one scan of the document's rows.
+    fn head_edited(&self, _handed: &dyn View, entity: EntityId) -> (Option<Version>, Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>) {
+        // The judge of `document_given` scans the document's rows through the act's view; those same rows serve the
+        // read (each row served once, as before), where the judgement is made here and not kept from earlier.
+        let rows_of = entity.0.to_stored();
+        let mut scanned = None;
+        let given = self.0.document_given_once(entity, || {
+            if !self.shown(&core_memory::entity_key(entity)) {
+                return false;
+            }
+            let whole = self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len();
+            let rows = self.0.scan(&TABLE_DOCUMENT, &rows_of);
+            let given = whole == rows.len();
+            scanned = Some(rows);
+            given
+        });
+        if !given {
+            return (None, None);
+        }
+        let (version, edited) = core_memory::text_ops::head_edited_scanned(self.0, entity, scanned);
+        (version.filter(|_| core_memory::narrowed::read_entity_seen(self.0, entity).is_some()), edited)
+    }
     /// Over the act's own view: the ids of the operations it gives and of those `batch` puts.
     fn version_written(&self, _handed: &dyn View, batch: &Batch, entity: EntityId) -> Option<Version> {
         core_memory::text_ops::version_written(self.0, batch, entity)

@@ -14,8 +14,13 @@ use core_store::FeedPage;
 /// The Gate's own reader of the Store's feed, for the waits (ST-8: a cursor per reader).
 pub(crate) const FEED_READER: &[u8] = b"gate.tick.waits";
 
-/// At most this many commits of the feed are read in one tick.
-const FEED_PAGE: usize = 256;
+/// At most this many entries of the feed are read in one tick (a page ends at the end of a commit).
+// Row m3-notes-reads-flat-in-old-vault: sixteen pages of 256 in one tick, acknowledged by ONE commit. A tick's cost
+// behind a fill was the acknowledging commit (5 to 10 ms) for each page of 256 entries (about six commits of
+// notes.create) and its look (1 to 1.5 ms): a reader that read one such page a tick fell behind a fill of 50 notes
+// a line and paid the backlog off for seconds after it, in each line a caller sent meanwhile. A page of 4096
+// entries keeps up with such a fill, and a reader at rest reads only the few new entries of a tick as before.
+pub(super) const FEED_PAGE: usize = 4096;
 
 /// Step 4. The feed since this reader's cursor goes to Run's `waking`; each try it names is woken
 /// (`wake_held_by`: the wait marked used, so it wakes once, RN-8; the try is this process's worker's from then on) and the page is acknowledged in the same
@@ -43,7 +48,12 @@ pub(super) fn wake_waits(gate: &mut Gate, pass: &mut Pass<'_>) {
 
 fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     let view = gate.store.snapshot();
-    let entries: Vec<core_rows::store::FeedEntry> = page.items.iter().map(|i| i.entry.clone()).collect();
+    // Row m3-notes-reads-flat-in-old-vault: the entries an earlier tick looked through whole are not looked at again
+    // (a wait wakes only on a change after the commit that wrote its own row, so none of them wakes one now that it
+    // did not wake then); a tick costs the entries that are new, not the page left behind the cursor.
+    let looked = gate.waits_looked_through;
+    let entries: Vec<core_rows::store::FeedEntry> = page.items.iter().filter(|i| i.entry.seq > looked).map(|i| i.entry.clone()).collect();
+    let newest = page.items.iter().map(|i| i.entry.seq).max();
     let here = run_here(gate, pass.now());
     let lease_ms = match super::lease_ms(gate) {
         Ok(ms) => ms,
@@ -80,6 +90,9 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     let more = page.through < gate.seq();
     let only_own = page.items.iter().all(|i| crate::kinds::is_receipt_kind(&i.entry.kind)) && !more && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
     if woke == 0 && (!whole || only_own) {
+        if whole && let Some(newest) = newest {
+            gate.waits_looked_through = gate.waits_looked_through.max(newest);
+        }
         return;
     }
     let mut c = CoreCommit::new(gate, VERB_TICK, FEED_READER).batch(batch);
@@ -90,6 +103,12 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
         Ok(done) => {
             pass.landed(done);
             pass.drained(woke);
+            // Row m3-notes-reads-flat-in-old-vault: a reader left behind the newest commit (a fill of many commits
+            // between two turns) owes the next page at once, so the host ticks again before it sleeps and the
+            // backlog is read while the door is idle, not one page at each line a caller sends.
+            if more {
+                pass.report.more = true;
+            }
         }
         Err(r) => pass.refuse(r),
     }

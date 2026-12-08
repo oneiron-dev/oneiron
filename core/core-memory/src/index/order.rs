@@ -4,8 +4,9 @@
 //! An entry is keyed so that one range read from a prefix gives the newest first:
 //! `place ++ [0 by first version | 1 by newest version] ++ facet ++ 0 ++ (u64::MAX - moment) ++ encoded row key`.
 //! A row has entries under every place that holds its own (an axis it names, or that axis whole: at most eight), so
-//! a read at a place reaches every row inside it, as `Filter::inside` selects them; and under two facets, none ("")
-//! and the entity's field `kind` (a note's kind), so a list of one kind reads that kind alone. Each entry carries
+//! a read at a place reaches every row inside it, as `Filter::inside` selects them; and under its facets: none (""),
+//! the entity's field `kind` (a note's kind), so a list of one kind reads that kind alone, its row's kind, and each
+//! line of its field `tags` (row m3-notes-reads-flat-in-old-vault: a list of one tag reads that tag alone). Each entry carries
 //! the [`IndexedRow`] (the reader's cut comes before any row is read); the per-row list of entry keys
 //! ([`TABLE_ORDER_ROW`]) is how an edit or an erase reaches them from the row key alone (ME-8).
 
@@ -23,6 +24,12 @@ pub const TABLE_ORDER: Name = Name::new("memory.index.order");
 pub const TABLE_ORDER_ROW: Name = Name::new("memory.index.order.row");
 /// The field of an entity body that is its second facet.
 pub const ORDER_FACET_FIELD: &str = "kind";
+/// The field of an entity body whose lines are facets too (a note's tags, one a line).
+pub const ORDER_TAGS_FIELD: &str = "tags";
+/// What the row at [`order_built_key`] holds: the issue of the order this machine built at an open. `true` (read as
+/// 1) was the order of the kind facets alone; 2 files each tag too (row m3-notes-reads-flat-in-old-vault), so a vault
+/// built at 1 is filed again once, at its next open, and a list of one tag reads every note that has it.
+pub const ORDER_BUILT: u8 = 2;
 
 /// Whether this program keeps the order (row hole-list-edited-index): always, but in a program made to stand for one
 /// from before the order ([`keep_no_order`]).
@@ -40,15 +47,28 @@ pub fn order_kept() -> bool {
     KEPT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The facets an entity is filed under beside "": its field `kind` (a note's kind), and its row's kind as
-/// [`facet_of_row_kind`] spells it (a held kind's rows, read by their holders, are paged by it).
+/// The facets an entity is filed under beside "": its field `kind` (a note's kind), its row's kind as
+/// [`facet_of_row_kind`] spells it (a held kind's rows, read by their holders, are paged by it), and each line of its
+/// field `tags` as [`facet_of_tag`] spells it.
 pub fn facets_of(body: &crate::EntityBody) -> Vec<String> {
-    body.fields.get(ORDER_FACET_FIELD).filter(|f| !f.is_empty() && !f.starts_with('\u{1}')).cloned().into_iter().chain([facet_of_row_kind(&body.kind)]).collect()
+    let tags = body.fields.get(ORDER_TAGS_FIELD).into_iter().flat_map(|tags| tags.split('\n')).filter(|tag| !tag.is_empty()).map(facet_of_tag);
+    let mut facets: Vec<String> = body.fields.get(ORDER_FACET_FIELD).filter(|f| !f.is_empty() && !f.starts_with('\u{1}')).cloned().into_iter().chain([facet_of_row_kind(&body.kind)]).collect();
+    for tag in tags {
+        if !facets.contains(&tag) {
+            facets.push(tag);
+        }
+    }
+    facets
 }
 
 /// The facet of every entity row of one kind.
 pub fn facet_of_row_kind(kind: &Name) -> String {
     format!("\u{1}{kind}")
+}
+
+/// The facet of every entity row with one tag (a line of its field `tags`).
+pub fn facet_of_tag(tag: &str) -> String {
+    format!("\u{2}{tag}")
 }
 
 /// What [`TABLE_ORDER_ROW`] holds of one row.
@@ -158,11 +178,13 @@ pub fn order_built_key() -> RowKey {
 /// Once per machine, at an open (the Gate's upkeep): a vault that holds entity rows from before the order was
 /// kept gets their entries in this same batch (row hole-list-edited-index: so its first list after the upgrade is
 /// answered from the whole order, as it was by a read of every note; the entries are those the upkeep files for
-/// each row as it stands, held rows included), and the row that says so is written. Nothing is trimmed. Over a
-/// vault that has the row, or in a program that keeps no order: nothing.
+/// each row as it stands, held rows included), and the row that says so is written. Nothing is trimmed. A vault
+/// whose order was built at an older issue ([`ORDER_BUILT`]: before the tags were facets) is filed again the same
+/// way, once. Over a vault that has the row at this issue, or in a program that keeps no order: nothing.
 pub fn order_owed(view: &dyn View, world: core_base::fingerprint::Id) -> core_rows::store::Batch {
     let batch = core_rows::store::Batch::new();
-    if !order_kept() || view.get(&order_built_key()).is_some() {
+    let built = view.get(&order_built_key()).map(|row| crate::stored::Body::body::<u8>(&row).unwrap_or(1));
+    if !order_kept() || built.is_some_and(|issue| issue >= ORDER_BUILT) {
         return batch;
     }
     let mut ix = super::Upkeep::new(view);
@@ -171,5 +193,5 @@ pub fn order_owed(view: &dyn View, world: core_base::fingerprint::Id) -> core_ro
             ix.order(&doc);
         }
     }
-    batch.and(ix.finish()).put(crate::stored::draft(order_built_key(), TABLE_ORDER_ROW, Place::whole_world(world), &true))
+    batch.and(ix.finish()).put(crate::stored::draft(order_built_key(), TABLE_ORDER_ROW, Place::whole_world(world), &ORDER_BUILT))
 }

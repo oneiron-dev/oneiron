@@ -450,6 +450,13 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         self.read_at(view, DocumentId::head(entity), None)?;
         crate::moves::document_edited(view, entity)
     }
+    /// Row m3-notes-reads-flat-in-old-vault (q111): one read of the head, and its newest stamp where it reads.
+    fn head_edited(&self, view: &dyn View, entity: crate::EntityId) -> (Option<Version>, Option<(Moment, core_base::fingerprint::Id)>) {
+        match self.read_at(view, DocumentId::head(entity), None) {
+            Some(read) => (Some(read.version), crate::moves::document_edited(view, entity)),
+            None => (None, None),
+        }
+    }
     /// Given only where this door's reader is given the document at `at` whole.
     fn cursor_offset(&self, view: &dyn View, document: DocumentId, at: Option<&Version>, cursor: &core_rows::document::TextCursor) -> Option<usize> {
         self.read_at(view, document, at)?;
@@ -566,6 +573,13 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<(Moment, core_base::fingerprint::Id)> {
         read_entity_seen(view, entity)?;
         crate::moves::document_edited(view, entity)
+    }
+    /// Row m3-notes-reads-flat-in-old-vault (q111): the two reads above over one scan of the document's rows.
+    fn head_edited(&self, view: &dyn View, entity: crate::EntityId) -> (Option<Version>, Option<(Moment, core_base::fingerprint::Id)>) {
+        if read_entity_seen(view, entity).is_none() {
+            return (None, None);
+        }
+        crate::text_ops::head_edited(view, entity)
     }
     /// Refused (`memory.side_rows_not_handed`), as a put that carries a document is: through this door a document
     /// whose rows the view withholds reads as an empty one. `ScopedMemory` judges the reader and makes the write.

@@ -800,6 +800,15 @@ pub trait MemoryCalls {
     fn document_edited(&self, _view: &dyn View, _entity: EntityId) -> Option<(Moment, Id)> {
         None
     }
+    /// Row m3-notes-reads-flat-in-old-vault (q111): ONE read of the head of `entity`'s document for a note a list
+    /// gives: the version its head stands at, as [`MemoryCalls::read_at`] at `DocumentId::head(entity)` gives it,
+    /// and the moment and the actor of its newest row, as [`MemoryCalls::document_edited`] gives them; so a listed
+    /// note costs one read of its document, not two. It can NOT reach more than those two reads, and each half is
+    /// `None` where its read is. The body given here asks the two; a Memory that reads a document's rows replaces it
+    /// and reads them once.
+    fn head_edited(&self, view: &dyn View, entity: EntityId) -> (Option<Version>, Option<(Moment, Id)>) {
+        (self.read_at(view, DocumentId::head(entity), None).map(|read| read.version), self.document_edited(view, entity))
+    }
     /// Need G37 (DOCED-CURSOR): the offset in the text of `document` at `at` (`None`: as it stands) where `cursor`
     /// stands: just after its character, or, where that character was deleted, where it stood among those that remain
     /// ([`DocumentRead::offset`] answers `None` for such a cursor). `None` where [`MemoryCalls::read_at`] gives no read,

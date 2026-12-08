@@ -45,7 +45,7 @@ mod words;
 mod tests;
 
 pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
-pub use order::{ORDER_FACET_FIELD, OrderEntries, facet_of_row_kind, facets_of, keep_no_order, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_kept, order_owed, order_prefix};
+pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, facet_of_row_kind, facet_of_tag, facets_of, keep_no_order, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_kept, order_owed, order_prefix};
 pub use upkeep::{RowEntries, Upkeep};
 pub use vector_rows::{NodeEntry, node_key};
 pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_arrived_over, vector_fill, vector_key, vector_relink, vectors_owed_in};

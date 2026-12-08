@@ -715,3 +715,49 @@ fn a_list_since_a_moment_gives_the_notes_written_or_edited_since_and_no_older_no
     assert_eq!(all.len(), 7, "with no since every note, as ever");
     assert!(old.iter().all(|o| all.iter().any(|n| n.note == *o && n.edited < since)), "the older notes are there, before since");
 }
+
+/// Row m3-notes-reads-flat-in-old-vault (the charter hook start lists at every turn read every note of the place): a
+/// list of one tag cut at a count reads that tag's notes from Memory's order and gives what the read of every note
+/// gives: the newest first, of the tag alone, the kind filter kept, a held note of another writer never given and
+/// one's own given to its writer.
+#[test]
+fn a_list_of_one_tag_cut_at_a_count_gives_what_the_read_of_every_note_gives_and_a_held_note_to_its_writer_alone() {
+    use pack_notes::forms::{CreateArgs, Created, Overrides};
+    use pack_notes::note_kinds::Level;
+    let mut vault = vault();
+    let bea = vault.let_in("Bea", Some(home()));
+    let tagged = |kind: &str, title: &str, tags: &[&str], held: bool| CreateArgs {
+        tags: tags.iter().map(|t| t.to_string()).collect(),
+        overrides: Overrides { level: held.then_some(Level::WriterOnly), ..Overrides::default() },
+        ..a_note(kind, title, "the ledger stands")
+    };
+    let mut charters = Vec::new();
+    for i in 0..6 {
+        let made: Created = vault.owner(verbs::CREATE, &tagged(if i % 2 == 0 { "research" } else { "observation" }, &format!("Charter {i}"), &["charter", "ledger"], false), home());
+        charters.push(made.note);
+        vault.machine.later(1_000);
+        create(&mut vault, "research", &format!("Plain {i}"), "no tag", home());
+        vault.machine.later(1_000);
+    }
+    let owners_held: Created = vault.owner(verbs::CREATE, &tagged("research", "Held charter", &["charter"], true), home());
+    vault.machine.later(1_000);
+    let beas_held: Created = done_as(&mut vault, &bea, verbs::CREATE, &tagged("research", "Bea's charter", &["charter"], true), home());
+    vault.machine.later(1_000);
+    let ids = |listed: &[NoteSeen]| listed.iter().map(|n| n.note).collect::<Vec<_>>();
+    let by = |vault: &mut proofs_host::Vault, kind: Option<&str>, count: Option<u32>| -> Vec<NoteSeen> {
+        vault.owner(verbs::LIST, &ListArgs { kind: kind.map(str::to_owned), tag: Some("charter".into()), count, ..ListArgs::default() }, home())
+    };
+    let every = by(&mut vault, None, None);
+    let mut newest: Vec<_> = charters.iter().rev().copied().collect();
+    newest.insert(0, owners_held.note);
+    assert_eq!(ids(&every), newest, "the read of every note: the Owner's charters and her own held one, newest first");
+    for count in [1, 4, 7, 9] {
+        assert_eq!(ids(&by(&mut vault, None, Some(count))), ids(&every)[..(count as usize).min(every.len())].to_vec(), "cut at {count}");
+    }
+    assert_eq!(ids(&by(&mut vault, Some("observation"), Some(2))), vec![charters[5], charters[3]], "the kind filter keeps its shape");
+    let beas: Vec<NoteSeen> = done_as(&mut vault, &bea, verbs::LIST, &ListArgs { tag: Some("charter".into()), count: Some(4), ..ListArgs::default() }, home());
+    assert_eq!(ids(&beas)[0], beas_held.note, "her own held charter to her: {beas:?}");
+    assert!(!ids(&beas).contains(&owners_held.note), "the Owner's held charter never to Bea: {beas:?}");
+    let ledger: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs { tag: Some("ledger".into()), count: Some(3), ..ListArgs::default() }, home());
+    assert_eq!(ids(&ledger), vec![charters[5], charters[4], charters[3]], "a second tag has its own list");
+}

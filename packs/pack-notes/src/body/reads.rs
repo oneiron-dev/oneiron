@@ -168,6 +168,20 @@ impl Act<'_> {
         seen.version = version;
         seen
     }
+
+    /// `seen` as [`Self::with_edited`] and then [`Self::with_version`] give it, by ONE read of its head (q111 of row
+    /// m3-notes-reads-flat-in-old-vault: a note a list or a find gives costs one read of its document, not two).
+    fn with_edited_and_version(&self, mut seen: NoteSeen) -> NoteSeen {
+        let (version, edited) = self.memory().head_edited(self.view, EntityId(seen.note));
+        if let Some((at, who)) = edited {
+            if at >= seen.edited {
+                (seen.edited, seen.editor) = (at, who);
+            }
+        }
+        seen.pin = version.as_ref().and_then(|version| version.pin());
+        seen.version = version;
+        seen
+    }
 }
 
 /// `notes.list`: the newest first, by first version or (`order: edited`) by newest version; each with both moments,
@@ -180,7 +194,7 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let order = args.order.unwrap_or_default();
     let by_order = match (args.since, args.count) {
         (Some(since), _) if args.tag.is_none() && args.about.is_none() => listed_since(act, &args, since),
-        (None, Some(count)) if args.tag.is_none() && args.about.is_none() => listed_by_order(act, &args, order, count as usize),
+        (None, Some(count)) if args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet) => listed_by_order(act, &args, order, count as usize),
         _ => None,
     };
     let mut seen: Vec<NoteSeen> = match by_order {
@@ -192,7 +206,8 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
         }
     };
     sort_listed(&mut seen, order);
-    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| act.with_version(if order == ListOrder::Written && args.since.is_none() { act.with_edited(seen) } else { seen })).collect();
+    let both = order == ListOrder::Written && args.since.is_none();
+    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| if both { act.with_edited_and_version(seen) } else { act.with_version(seen) }).collect();
     read(&seen)
 }
 
@@ -218,11 +233,22 @@ fn sort_listed(seen: &mut [NoteSeen], order: ListOrder) {
     }
 }
 
+/// Whether Memory's order files the notes of `tag` under a facet of their own (row m3-notes-reads-flat-in-old-vault):
+/// a tag as a note keeps it, one line with no NUL.
+fn tag_is_a_facet(tag: &str) -> bool {
+    !tag.is_empty() && !tag.contains(['\n', '\r', '\0'])
+}
+
 /// Row hole-list-index: the first `count` notes of the list, read page by page from Memory's order of the place's
-/// notes (of the kind asked, else of every kind; a writer-only note is in it too, read back as its reader's view
-/// gives it); `None` where this Memory keeps no order.
+/// notes (of the tag asked, else of the kind asked, else of every kind; a writer-only note is in it too, read back as
+/// its reader's view gives it); `None` where this Memory keeps no order. Row m3-notes-reads-flat-in-old-vault: a list
+/// of one tag (the charter hook start reads at every turn) reads that tag's notes alone, not every note of the place.
 fn listed_by_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize) -> Option<Vec<NoteSeen>> {
-    let at = Newest { place: act.cx.place, facet: args.kind.clone().unwrap_or_default(), edited: order == ListOrder::Edited };
+    let facet = match args.tag.as_deref() {
+        Some(tag) => format!("\u{2}{tag}"),
+        None => args.kind.clone().unwrap_or_default(),
+    };
+    let at = Newest { place: act.cx.place, facet, edited: order == ListOrder::Edited };
     let page = count.clamp(1, 64);
     let mut seen: Vec<NoteSeen> = Vec::new();
     let mut after: Option<Vec<u8>> = None;
@@ -294,7 +320,7 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         all
     });
     sort_found(&mut found);
-    let found: Vec<NoteFound> = cut(found, args.count).into_iter().map(|found| NoteFound { score: found.score, note: act.with_version(act.with_edited(found.note)) }).collect();
+    let found: Vec<NoteFound> = cut(found, args.count).into_iter().map(|found| NoteFound { score: found.score, note: act.with_edited_and_version(found.note) }).collect();
     read(&found)
 }
 
@@ -442,7 +468,7 @@ pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     diary_read_reason(&args.reason).map_err(|_| Refusal::new(words::REASON_MISSING, "a read of a private note states its reason in one line"))?;
     let note = act.note_whoever_wrote_it(args.note)?;
     let text = act.text_of(note.id)?;
-    read(&DiaryRead { note: act.with_version(act.with_edited(note.seen(act.status(note.id)))), text })
+    read(&DiaryRead { note: act.with_edited_and_version(note.seen(act.status(note.id))), text })
 }
 
 /// `notes.diary.reads`: the recorded reads of one note, for its author: who read it, when, with which reason.

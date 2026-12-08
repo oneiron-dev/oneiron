@@ -618,6 +618,108 @@ fn rn_8_a_parked_try_wakes_once_when_its_row_is_in_the_feed() {
     assert_eq!(report.drained, 0, "a wait wakes once");
 }
 
+/// Row m3-notes-reads-flat-in-old-vault: a waits reader left far behind (many commits between two ticks) says
+/// more is owed until it has read them all, and then stops: its own acknowledgements do not keep it ticking.
+#[test]
+fn a_waits_reader_behind_a_backlog_says_more_until_it_is_through_and_then_rests() {
+    let mut g = gate();
+    let kinds = g.tables.clone();
+    commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
+    quiet(&tick(&mut g, 1));
+    assert!(g.store.cursor(super::waits::FEED_READER).is_some(), "the reader has a place");
+    // Commits of 64 notes each, past two pages of entries.
+    let backlog = (2 * super::waits::FEED_PAGE / 64 + 1) as u64;
+    for n in 0..backlog {
+        let batch = (0..64).fold(Batch::new(), |b, k| b.put(Draft::of(RowKey::new(KIND_NOTE, format!("backlog {n} {k}").into_bytes()), KIND_NOTE, place(), &1u8)));
+        write(&mut g, batch, 2);
+    }
+    let mut ticks = 0;
+    loop {
+        let report = tick(&mut g, 3 + ticks);
+        quiet(&report);
+        ticks += 1;
+        if !report.more {
+            break;
+        }
+        assert!(ticks <= backlog, "each tick reads at least one commit of the backlog: the reader does not spin");
+    }
+    assert!(ticks >= 2, "a backlog past one page is owed at once: {ticks} tick(s)");
+    // At rest: the next ticks owe nothing and land nothing of their own.
+    let report = tick(&mut g, 100);
+    quiet(&report);
+    let seq = g.seq();
+    let report = tick(&mut g, 101);
+    quiet(&report);
+    assert!(!report.more, "a reader through the feed owes no more");
+    assert_eq!(g.seq(), seq, "a tick at rest lands no commit");
+}
+
+/// Row m3-notes-reads-flat-in-old-vault: a wait whose row changes in the LAST commit of a backlog the reader reads over
+/// several ticks wakes once, by the tick whose page holds that change, and no later tick wakes it again.
+#[test]
+fn a_wait_whose_row_changes_at_the_end_of_a_backlog_wakes_once() {
+    let mut g = gate();
+    let kinds = g.tables.clone();
+    commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
+    quiet(&tick(&mut g, 1));
+    // A try of this machine parked on a row, through Run's own moves (as in rn_8).
+    let here = super::due::run_here(&g, Moment(2));
+    let holder = core_run::Holder::worker(MachineId(g.machine), id("worker"), g.boot);
+    let note = RowKey::new(KIND_NOTE, b"the answer at the end".to_vec());
+    let new = core_run::NewWork {
+        work: core_run::WorkId(id("work at the end")),
+        kind: core_run::WorkKind::new(Name::new("gate.trial_work")),
+        place: place(),
+        paid: false,
+        named: BTreeSet::from([MachineId(g.machine)]),
+        root: None,
+        started_under: core_run::StartedUnder { act: id("act"), grant: None },
+        parent: None,
+    };
+    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 1_000_000).expect("enqueued");
+    write(&mut g, batch, 2);
+    let batch = core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 1_000_000, true, None).expect("claimed");
+    write(&mut g, batch, 2);
+    let fence = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").fence();
+    let at = TryRef { try_id, fence };
+    let core_run::Started::Running(batch) = core_run::start(&g.store.snapshot(), &here, at, &holder, true, None).expect("started")
+    else {
+        panic!("the Grant is live")
+    };
+    write(&mut g, batch, 2);
+    let batch = core_run::park(&g.store.snapshot(), &here, at, WaitFor::Row(note.clone())).expect("parked");
+    write(&mut g, batch, 2);
+    quiet(&tick(&mut g, 3));
+    // A backlog past two pages of entries; the row the try waits for is written in its last commit.
+    let backlog = (2 * super::waits::FEED_PAGE / 64 + 1) as u64;
+    for n in 0..backlog {
+        let mut batch = (0..64).fold(Batch::new(), |b, k| b.put(Draft::of(RowKey::new(KIND_NOTE, format!("backlog {n} {k}").into_bytes()), KIND_NOTE, place(), &1u8)));
+        if n + 1 == backlog {
+            batch = batch.put(Draft::of(note.clone(), KIND_NOTE, place(), &1u8));
+        }
+        write(&mut g, batch, 4);
+    }
+    let mut ticks = 0;
+    let mut woke = 0;
+    loop {
+        let report = tick(&mut g, 5 + ticks);
+        quiet(&report);
+        ticks += 1;
+        woke += report.drained;
+        if !report.more {
+            break;
+        }
+        assert!(ticks <= backlog, "each tick reads at least one commit of the backlog: the reader does not spin");
+        assert_eq!(woke, 0, "the change is in the last commit: no page before the last wakes the wait");
+    }
+    assert!(ticks >= 2, "a backlog past one page is read over several ticks: {ticks} tick(s)");
+    assert_eq!(woke, 1, "the wait in the last entries wakes once");
+    assert_eq!(core_run::read_try(&g.store.snapshot(), try_id).expect("the try").state(), TryState::Running);
+    let report = tick(&mut g, 100);
+    quiet(&report);
+    assert_eq!(report.drained, 0, "a wait wakes once");
+}
+
 #[test]
 fn st_8_after_a_change_of_the_kinds_known_the_reader_resyncs() {
     let mut g = gate();

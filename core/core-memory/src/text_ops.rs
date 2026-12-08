@@ -417,6 +417,61 @@ pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> O
     Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped, waiting })
 }
 
+/// Row m3-notes-reads-flat-in-old-vault (q111): the version the head of `entity`'s document stands at, as [`read_at`]
+/// gives it, and the moment and the actor of its newest row, as [`crate::moves::document_edited`] gives them, through
+/// the view as given and over ONE scan of the document's rows: the two reads, each row read once (a list gives each
+/// note with both). Whether the reader is given the document whole is the caller's to judge first, as for the two.
+pub fn head_edited(view: &dyn View, entity: EntityId) -> (Option<Version>, Option<(Moment, Id)>) {
+    head_edited_scanned(view, entity, None)
+}
+
+/// [`head_edited`] where the caller already scanned the document's rows through this same `view`
+/// (`view.scan(&TABLE_DOCUMENT, &entity.0.to_stored())`, as a judge of whether the reader is given the document
+/// whole does): those rows serve both reads and the view is not scanned for them again (`None`: scanned here, once).
+pub fn head_edited_scanned(view: &dyn View, entity: EntityId, scanned: Option<Vec<(Vec<u8>, Row)>>) -> (Option<Version>, Option<(Moment, Id)>) {
+    let rows = scanned.map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from);
+    let once = ScannedOnce { view, prefix: entity.0.to_stored().to_vec(), rows };
+    (read_at(&once, DocumentId::head(entity), None).map(|read| read.version), crate::moves::document_edited(&once, entity))
+}
+
+/// A view that scans one document's rows once and gives that scan again to every read of them; every other read
+/// goes to the view under it as asked.
+struct ScannedOnce<'a> {
+    view: &'a dyn View,
+    prefix: Vec<u8>,
+    rows: std::cell::OnceCell<Vec<(Vec<u8>, Row)>>,
+}
+
+impl View for ScannedOnce<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.view.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if *table == TABLE_DOCUMENT && prefix == self.prefix.as_slice() {
+            return self.rows.get_or_init(|| self.view.scan(table, prefix)).clone();
+        }
+        self.view.scan(table, prefix)
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+    fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
+        self.view.callers_value(key)
+    }
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.view.kind_of(kind)
+    }
+    fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
+        self.view.kept(what)
+    }
+    fn keep(&self, what: &[u8], sum: &[u8]) {
+        self.view.keep(what, sum)
+    }
+    fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
+        self.view.scan_range(table, from, to, limit)
+    }
+}
+
 /// The pin of a write: the version the head of `entity`'s document stands at once `batch` is written over `view`.
 /// Read from the keys and the bodies of the rows the batch puts (the fold reads no stamp). `None` where the line is
 /// missing.
