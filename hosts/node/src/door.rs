@@ -247,7 +247,7 @@ impl Host {
             // (tools/m2/room_read_flat.sh), never by a clock.
             "rows_read" => Ok(json!({"rows_read": DOOR_ROWS_READ.load(Ordering::Relaxed)})),
             "challenge" => self.door_challenge(&params),
-            "arrived" => self.door_arrived(&params),
+            "arrived" => self.door_arrived(&params, side),
             "linked" => Ok(self.door_linked()),
             "call" => self.door_call(params, side),
             "calls" => self.door_calls(&params, side),
@@ -296,22 +296,65 @@ impl Host {
     /// late, at a moment older than what a reader read last, is found by its arrival. With them `commit`, the store's
     /// commit now (the `after` of the next read), and `kept`: false when this open does not hold every turn that came
     /// in after `after` (a host that started since): then no turn is named, and the reader reads the room back once.
-    /// Ids alone: what a turn holds is read through the Gate (`talk.read.turn`), as the reader may see it.
-    fn door_arrived(&self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
-        let room = params
+    ///
+    /// An id is told only to a caller who may read that turn (row m3-arrived-ids-held-to-the-roster): each is read by
+    /// `talk.read.turn` at `place` as the caller, by the same call a reader makes ([`Host::door_call`]), and kept only
+    /// when that read gives the turn, so the room's roster and a row's holders judge it as they judge the read. The
+    /// caller is proved by `calls`, its proofs for calls of its own names (`[{"call": <name>, "as": <proof>}]`, as
+    /// `challenge` with `calls` gives them to sign), one for each turn read in turn. None given: on the Owner's side
+    /// the key this machine signs with reads; on the seats' side nobody is proved and no id is told. A caller told
+    /// no id is answered as for a room where nothing came in; its cursor moves past the ids all the same. More turns
+    /// than proofs: no id, `kept` false, and the reader reads the room back once.
+    fn door_arrived(&mut self, params: &Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
+        let asked = params
             .room
             .as_deref()
             .and_then(core_base::hex::decode_vec_any_case)
             .and_then(|room| Id::from_stored(&room))
             .ok_or_else(|| (-32602, "`room` of arrived is a room's id in hex".to_string(), None))?;
+        let mut told = Vec::new();
+        for one in params.calls.iter().flatten() {
+            let one: Told = serde_json::from_str(one.get()).map_err(|_| (-32602, "`calls` of arrived is a list of a call's name and its proof (`call`, `as`)".to_string(), None))?;
+            told.push(one);
+        }
         // A room's turns are kept under its conversation's key (pack-talk's `conversation_of`).
-        let room = Id::of(TALK_CONVERSATION, &[room.to_stored().as_slice()]).to_stored();
+        let room = Id::of(TALK_CONVERSATION, &[asked.to_stored().as_slice()]).to_stored();
         let after = params.after.unwrap_or(0);
-        let Some((last, keys)) = self.gate.turns_came_in(&room, after) else {
-            return Ok(json!({"commit": self.gate.seq(), "kept": false, "turns": []}));
+        let came_in = self.gate.turns_came_in(&room, after);
+        let answer = match came_in {
+            None => json!({"commit": self.gate.seq(), "kept": false, "turns": []}),
+            Some((_, keys)) if !told.is_empty() && told.len() < keys.len() => json!({"commit": self.gate.seq(), "kept": false, "turns": []}),
+            Some((last, keys)) => {
+                let ids: Vec<Id> = keys.iter().filter_map(|key| Id::from_stored(key.key.get(room.len()..)?)).collect();
+                let mut turns = Vec::new();
+                for (i, turn) in ids.iter().enumerate() {
+                    let proof = told.get(i);
+                    if proof.is_none() && side == Side::Seats {
+                        break;
+                    }
+                    let args = json!({"room": asked.to_hex(), "turn": turn.to_hex()}).to_string();
+                    let one = Params {
+                        verb: Some(READ_TURN.to_string()),
+                        args: RawValue::from_string(args).ok(),
+                        place: params.place.clone(),
+                        call: proof.and_then(|p| p.call.clone()),
+                        as_: proof.and_then(|p| p.as_.clone()),
+                        ..Params::default()
+                    };
+                    if self.door_call(one, side).is_ok_and(|read| read.pointer("/output/turn").is_some_and(|t| !t.is_null())) {
+                        turns.push(turn.to_hex());
+                    }
+                }
+                json!({"commit": last, "kept": true, "turns": turns})
+            }
         };
-        let turns: Vec<String> = keys.iter().filter_map(|key| Id::from_stored(key.key.get(room.len()..)?)).map(|turn| turn.to_hex()).collect();
-        Ok(json!({"commit": last, "kept": true, "turns": turns}))
+        // The challenges asked for proofs no read used are let go.
+        for one in &told {
+            if let Some(name) = &one.call {
+                self.asked.remove(&CallId::of(&[name.as_bytes()]));
+            }
+        }
+        Ok(answer)
     }
 
     fn door_linked(&self) -> Value {
@@ -536,6 +579,14 @@ struct Params {
     after: Option<u64>,
 }
 
+/// One proof `arrived` reads a turn with: a call's name and the caller's proof over its challenge.
+#[derive(serde::Deserialize)]
+struct Told {
+    call: Option<String>,
+    #[serde(rename = "as")]
+    as_: Option<Value>,
+}
+
 /// The caller a line presents in `as`: `None` for none or `"this_machine"`, else a key and its signature.
 fn presented_of(params: &Params) -> Result<Option<Presented>, (i64, String, Option<Value>)> {
     match params.as_.as_ref() {
@@ -676,6 +727,9 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> String {
 /// The purpose a room's conversation id is drawn under (pack-talk's `kept_forms::PURPOSE_CONVERSATION`): the door's
 /// `arrived` finds a room's turns under its conversation's key.
 const TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
+
+/// `arrived` reads each turn it may name by this verb, as the caller.
+const READ_TURN: &str = "talk.read.turn";
 
 static DOOR_ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

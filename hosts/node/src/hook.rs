@@ -192,6 +192,9 @@ pub const ROOMS_READ_BACK: &str = "rooms-read-back";
 /// turns carried into it from another machine (row m3-late-carried-answer-is-recalled: an answer carried in late, at
 /// a moment older than the room's read back, is found by its arrival).
 pub const ROOMS_ARRIVED: &str = "rooms-arrived";
+
+/// The proofs a start hands the door's `arrived` for one room: it reads that many turns carried in as the person.
+const ARRIVED_PROOFS: usize = 32;
 /// The verb that revises a document in place; its input names the document at its top level (`entity`).
 const DOCUMENT_EDIT: &str = "memory.edit_document";
 /// The tag of the lane's direction note (row m3-look-cycle-inside): ONE note at the table's place, at most ten lines,
@@ -2191,7 +2194,19 @@ impl Hook {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(|kept| kept["person"] == *me)
             .and_then(|kept| kept["commit"].as_u64());
-        let read = match door::ask(&self.door, "arrived", &json!({"room": room, "after": kept.unwrap_or(0)})) {
+        // The door names a turn only to a reader who may read it (row m3-arrived-ids-held-to-the-roster): the key's
+        // proofs for the reads it makes as this person, one a turn; more turns than proofs, and the room is read back.
+        // With no commit kept no turn is shown (below): the commit alone is asked, with no proof.
+        let told = match (self.key.is_some() && kept.is_some()).then(|| self.told(ARRIVED_PROOFS)).transpose() {
+            Ok(told) => told.unwrap_or_default(),
+            Err(e) => {
+                unread.push(Unread::of("the turns carried into the room since your last start", &e));
+                return Vec::new();
+            }
+        };
+        let calls: Vec<Value> = told.iter().filter_map(|t| Some(json!({"call": t.name, "as": t.proof.clone()?}))).collect();
+        let place: Value = self.place.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or(Value::Null);
+        let read = match door::ask(&self.door, "arrived", &json!({"room": room, "after": kept.unwrap_or(0), "place": place, "calls": calls})) {
             Ok(answer) if answer["result"].is_object() => answer["result"].clone(),
             Ok(answer) => {
                 let _ = std::fs::remove_file(&file);
