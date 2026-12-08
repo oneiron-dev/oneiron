@@ -15,6 +15,13 @@
 #             the whole's length, and the calls of the parts it lacks; those calls made through the lead's kit (its MCP
 #             server, a long reply joined by reply_more as a harness reads it) give the charter whole, in order, once.
 #             A cut no shorter than the start keeps it whole: its end mark is there and nothing lacks.
+#   many parts  (row m3-cut-start-every-part-has-a-read) the lead holds 64 carried memory notes, 40 open tasks given to it
+#             by name at a table (its own place; a start shows 16) and 6 answers to its asks beside the charter of
+#             60,000; its session's first start, cut at 2,000 characters as Claude Code shows it: the map stands whole
+#             inside them; the check runs EVERY call they name exactly as printed (`<verb> [--place <json>] <args>`;
+#             when the head was shortened, `start_map {}` first and then every call of the whole map it prints) through
+#             the kit, and their answers together hold every line of the uncut start's parts of the vault's (charter,
+#             note, memory, turns, plan, tasks, answers), compared by text: each id, each quoted word, each text line.
 # With no M1_PROGRAM it builds this tree's program first (cargo). The lengths by part of each start are printed.
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/start_cut_by_harness.sh [--keep]
 # One line a case, then the last line: "start cut by a harness: green: ..." or "start cut by a harness: red, <first
@@ -66,7 +73,7 @@ HEAD, PART, END, AGAIN = "the start in parts: ", "start part ", "the end of the 
 def red(why):
     print(f"RED {why}"); sys.exit(1)
 
-def head_of(text, where):
+def head_of(text, where, limit=1000):
     """The head as the lead reads it from `text`: (whole length, [(part, length, what, call or None)], where the head ends)."""
     lines, at, head, parts, end = text.split("\n"), 0, None, [], None
     for line in lines:
@@ -84,16 +91,98 @@ def head_of(text, where):
             break
         at += len(line) + 1
     if head is None: red(f"{where}: no head in the first {len(text)} characters: {text[:200]!r}")
-    if end is None or end > 1000: red(f"{where}: the head does not end within the first 1,000 characters (at {end})")
+    if end is None or end > limit: red(f"{where}: the head does not end within the first {limit:,} characters (at {end})")
     if len(parts) != count or [p[0] for p in parts] != list(range(1, count + 1)): red(f"{where}: the head names {count} parts and lists {len(parts)}")
     if sum(p[1] for p in parts) != head: red(f"{where}: the parts' lengths add up to {sum(p[1] for p in parts)}, not the whole's {head}")
     return head, parts, end
+
+MAP_CALL = "start_map {}"
+OWN = "lines the start writes itself"
+PARTIAL = "what the vault could not read"
+
+def strings_of(v, out):
+    if isinstance(v, str): out.append(v)
+    elif isinstance(v, dict):
+        for k, x in v.items(): out.append(str(k)); strings_of(x, out)
+    elif isinstance(v, list):
+        for x in v: strings_of(x, out)
+    elif v is not None: out.append(json.dumps(v))
+    return out
+
+def run_call(s, call, where):
+    """A call as the head prints it, run exactly so through the kit: `<verb> [--place <json>] <args>`."""
+    verb, _, rest = call.partition(" ")
+    dec, place = json.JSONDecoder(), None
+    if rest.startswith("--place "):
+        place, at = dec.raw_decode(rest, len("--place "))
+        rest = rest[at:].lstrip(" ")
+    args, at = dec.raw_decode(rest)
+    if rest[at:].strip(): red(f"{where}: the call {call[:120]!r} has more after its arguments")
+    r = s.call(verb.replace(".", "_"), args, place)
+    if r.get("isError"): red(f"{where}: the call {call[:160]!r} came back as an error: {r['content'][0]['text'][:200]}")
+    if verb == "start_map": return r["content"][0]["text"]
+    out = whole(s, r, where)
+    if out.get("answer") != "done": red(f"{where}: the call {call[:120]!r} answered {out.get('answer')}: {json.dumps(out)[:200]}")
+    return out
+
+def many():
+    """MANY PARTS (row m3-cut-start-every-part-has-a-read): the start as Claude Code shows it, its first 2,000 characters:
+    the map whole inside them; every call they name run as printed (the whole map's, then each part's), and their answers
+    together hold every line of the uncut start's parts, compared by text."""
+    where = "many parts, cut to 2000"
+    total = len(start)
+    if total <= 10000: red(f"{where}: the start is {total} characters, not a long one")
+    kept = start[:2000]
+    whole_len, kparts, head_end = head_of(kept, where, 2000)
+    if whole_len != total: red(f"{where}: the kept part says {whole_len} characters, the start is {total}")
+    first = next(l for l in kept.split("\n") if l.startswith(HEAD))
+    s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", program, "--as", key, "mcp"], 120)
+    try:
+        r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-harness", "version": "1"}})
+        s.send("notifications/initialized", notify=True)
+        parts, calls_run = kparts, 0
+        if first.endswith(MAP_CALL):
+            if any(p[3] for p in kparts): red(f"{where}: a shortened head names a part's call beside the map's")
+            mapped = run_call(s, MAP_CALL, where); calls_run += 1
+            mlen, parts, _ = head_of(mapped, f"{where}, the whole map", len(mapped))
+            if mlen != total or [(p[0], p[1]) for p in parts] != [(p[0], p[1]) for p in kparts]:
+                red(f"{where}: the whole map's parts are not the kept head's: {[(p[0], p[1]) for p in parts][:6]} against {[(p[0], p[1]) for p in kparts][:6]}")
+            for p, k in zip(parts, kparts):
+                if not p[2].startswith(k[2].rstrip(".")): red(f"{where}: the kept head's part {k[0]} {k[2]!r} is not the map's {p[2]!r}")
+        answers = []
+        for n, length, what, call in parts:
+            if call:
+                answers.append(run_call(s, call, f"{where}: part {n}")); calls_run += 1
+        held = "\n".join(strings_of(answers, []))
+        dumped = json.dumps(answers, ensure_ascii=False)
+        # every line of a part of the vault's, compared by text: its ids, its quoted words and its text lines
+        at, lines_held, named = 0, 0, []
+        for n, length, what, call in parts:
+            block = start[at:at + length]; at += length
+            if what in ("this head", "the end mark") or what.startswith(OWN) or what.startswith(PARTIAL): continue
+            if not call: red(f"{where}: part {n} ({what}) of the vault's has no call")
+            named.append(what.split(",")[0][:40])
+            for line in block.split("\n")[:-1]:
+                bits = re.findall(r"\b[0-9a-f]{30,}\b", line) + re.findall(r'"([^"]+)"', line)
+                if line.startswith("  | "): bits.append(line[4:])
+                for b in bits:
+                    if b not in held and b not in dumped:
+                        red(f"{where}: part {n} ({what[:60]}): the line {line[:160]!r} holds {b[:80]!r}, which no answer of the calls holds")
+                lines_held += 1
+        if at != total: red(f"{where}: the parts tile {at} characters, not {total}")
+        print(f"{where}: green (the start of {total} characters in {len(kparts)} parts; the map whole inside the first 2,000, its head ending at character {head_end}{', shortened, the whole map by ' + MAP_CALL if first.endswith(MAP_CALL) else ''}; {calls_run} calls run as printed through the kit; their answers hold every one of the {lines_held} lines of the vault's parts: {'; '.join(named)})")
+    finally:
+        s.close()
 
 def charter_part(parts, where):
     named = [p for p in parts if p[2].startswith(f"the charter, note {note}")]
     if len(named) != 1: red(f"{where}: the head names the charter {len(named)} times, not once")
     if not (named[0][3] or "").startswith("memory.read_document_at "): red(f"{where}: the charter's part names no read: {named[0]}")
     return named[0]
+
+if cuts == [0]:
+    many()
+    sys.exit(0)
 
 # uncut: the head, every part where the head puts it, the charter whole in its part, the end mark last
 total, parts, head_end = head_of(start, "uncut")
@@ -148,7 +237,7 @@ try:
         text = got[cp[0]].get("text")
         if text != charter:
             red(f"{where}: the charter's call gives {len(text or '')} characters, not the charter's {len(charter)} whole and in order")
-        if sum(1 for o in got.values() if charter in (o.get("text") or "")) != 1: red(f"{where}: the charter came more than once")
+        if sum(1 for o in got.values() if isinstance(o, dict) and charter in (o.get("text") or "")) != 1: red(f"{where}: the charter came more than once")
         print(f"{where}: green (the kept part says {total} characters and no end mark: cut; it lacks parts {', '.join(str(n) for n, _, _ in lacks)}; {len(calls)} call(s) through the kit: the charter's gives its {len(charter)} characters whole, in order, once)")
 finally:
     s.close()
@@ -168,4 +257,40 @@ for size in 13300 60000; do
   sed -e '/^RED /d' "$T/cut.$size"
   [ "$rc" = 0 ] || red "$(sed -n 's/^RED //p' "$T/cut.$size" | head -1)$(first "$T/cut.$size.err" | cut -c1-300)"
 done
-echo "start cut by a harness: green: a start with a charter of 13,300 and of 60,000 characters names, within its first 1,000 characters, its whole length and its parts with the call for each; cut to 2,000, 10,000 and 30,000 characters the kept part tells the lead it was cut, the length and the calls, and the charter's call through the kit gives the charter whole, in order, once; uncut, the end mark is its last line"
+# MANY PARTS (row m3-cut-start-every-part-has-a-read): 40 open tasks, 64 carried memory notes and 6 answers to the lead's asks beside
+# the charter of 60,000, at a session's first start; cut at 2,000 characters as Claude Code shows it
+P=$(rec $CO place); ROOM=$(rec $CO room)
+oa call notes.kind.register --place "$P" '{"kind":"memory","name":"Memory","extraction":"allowed","level":"writer_only","retention":"durable","archive_after_days":null}' > "$T/kind" 2> "$T/kind.err" \
+  || grep -q -F already "$T/kind" "$T/kind.err" || red "the kind memory at the lead's place: $(first "$T/kind.err" "$T/kind")"
+memory_args() { python3 -I -c 'import json, sys; print(json.dumps({"kind": "memory", "title": sys.argv[1], "text": sys.argv[2], "tags": [], "about": [],
+  "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}))' "$@"; }
+for i in $(seq -w 1 64); do
+  as_lead "$CO" call notes.create --place "$P" "$(memory_args "carried memory/lesson-$i.md" "lesson $i: the kestrel ledger folds on line $i")" > "$T/m.$i" 2> "$T/m.$i.err" \
+    && [ "$(jget "$T/m.$i" answer)" = done ] || red "the lead's memory note $i: $(first "$T/m.$i.err" "$T/m.$i")"
+done
+asks() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$DOOR_A" timeout 300 bash "$here/company_asks.sh" "$@" ); }
+lead_asks() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$LEAD" timeout 300 bash "$here/company_asks.sh" "$@" ); }
+for i in 1 2 3 4 5 6; do
+  lead_asks ask "$P" "$ROOM" "$OWNER" "which scale rules column $i of page 12" > "$T/ask.$i" 2>&1 || red "the lead's ask $i: $(first "$T/ask.$i")"
+  A=$(sed -n 's/^asked: //p' "$T/ask.$i"); [ -n "$A" ] || red "the lead's ask $i named no turn: $(first "$T/ask.$i")"
+  asks answer "$P" "$ROOM" "$A" "the old scale rules column $i; read it so" > "$T/ans.$i" 2>&1 || red "the answer to ask $i: $(first "$T/ans.$i")"
+done
+# 40 open tasks given to the lead by name, at its own place as the table
+LP=$(rec $CO person)
+need_pack tasks || red "$WHY"
+for i in $(seq -w 1 40); do
+  oa call tasks.create --place "$P" "$(python3 -I -c '
+import json, sys
+print(json.dumps({"line": sys.argv[1], "role": "Task", "brief": {"objective": "the piece of " + sys.argv[1], "intent": "the lead folds it", "limits": [], "read_first": [], "done_means": ["true", ""], "ask_when": []},
+  "parent": None, "waits_on": [], "due": None, "type_ref": None, "assignee": sys.argv[2], "open_to_take": False, "watch": False, "origin": None, "written_from": []}))' "fold the ledger of row $i" "$LP")" > "$T/t.$i" 2> "$T/t.$i.err" \
+    && [ "$(jget "$T/t.$i" answer)" = done ] || red "the Owner's task $i given to the lead: $(first "$T/t.$i.err" "$T/t.$i")"
+done
+as_lead "$CO" hook start --query "the turn under many parts" --session cut-many-parts --table "$P" > "$T/start.many" 2> "$T/start.many.err" || red "the many parts' hook start: $(first "$T/start.many.err")"
+! grep -q 'oneiron hook:' "$T/start.many.err" || red "the many parts' hook start said: $(first "$T/start.many.err")"
+[ "$(grep -c -F ' given to you by name at the table, ' "$T/start.many")" = 16 ] && grep -q -F "a memory carried for you" "$T/start.many" && [ "$(grep -c -F '  | the old scale rules column' "$T/start.many")" = 6 ] \
+  || red "the many parts' start does not show 16 of the 40 tasks (as many as a start shows), the 64 memory notes and the 6 answers: $(grep -c -F ' given to you by name at the table, ' "$T/start.many") task lines; $(head -c 600 "$T/start.many" | tr '\n' ' ')"
+python3 -I "$T/cut_reader.py" "$m2" "$T/start.many" "$T/charter.60000" "$C" "$PA" "$LEAD" "$SEAT_A" "$P" 0 > "$T/cut.many" 2> "$T/cut.many.err"
+rc=$?
+sed -e '/^RED /d' "$T/cut.many"
+[ "$rc" = 0 ] || red "$(sed -n 's/^RED //p' "$T/cut.many" | head -1)$(first "$T/cut.many.err" | cut -c1-300)"
+echo "start cut by a harness: green: a start with a charter of 13,300 and of 60,000 characters names, within its first 1,000 characters, its whole length and its parts with the call for each; cut to 2,000, 10,000 and 30,000 characters the kept part tells the lead it was cut, the length and the calls, and the charter's call through the kit gives the charter whole, in order, once; uncut, the end mark is its last line; with 40 open tasks, 64 memory notes and 6 answers beside, the map stands whole inside the first 2,000 characters and every call it names, run as printed, gives every line of the vault's parts"

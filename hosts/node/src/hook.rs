@@ -207,12 +207,23 @@ const START_WHOLE: usize = 10_000;
 pub const START_HEAD: &str = "the start in parts: ";
 pub const START_PART: &str = "start part ";
 pub const START_END: &str = "the end of the start: ";
-/// How a part's line names the ONE call that reads it again (and, for a part read at the table, where).
+/// How a part's line names the ONE call that reads it again. The call is printed as it is run (row
+/// m3-cut-start-every-part-has-a-read): `<verb> <args>` at the seat's own place, `<verb> --place <place> <args>` at
+/// another (the table's), the place as JSON, as `call` takes it.
 pub const READ_AGAIN: &str = "; read it again: ";
-const READ_AGAIN_AT_TABLE: &str = "; read it again at the table's place: ";
+/// EVERY PART HAS ITS READ AND THE MAP STAYS IN WHAT A HARNESS SHOWS (row m3-cut-start-every-part-has-a-read): Claude
+/// Code shows a long start as its first 2,000 characters. The head stands whole inside them, after the partial line:
+/// when the head with each part's call does not fit, each part's line is shortened to its number, length and name
+/// (no part goes unnamed) and the head's first line names the ONE call that prints the whole map, each part with
+/// its call: the kit's own tool [`MAP_TOOL`], which reads the map the start left in the key folder ([`START_MAP`]).
+pub const START_SHOWN: usize = 2_000;
+/// The file, in a key folder, where a start whose head was shortened leaves its whole map, one part a line.
+pub const START_MAP: &str = "start-map";
+/// The kit's own tool (no verb of the vault; `oneiron mcp`) that prints the whole map of the key's newest long start.
+pub const MAP_TOOL: &str = "start_map";
 
 /// A part of a start that one call at the door reads again: the first line of its block as the start prints it, how many
-/// lines the block has, what it is and its call (with where, when not at the seat's place).
+/// lines the block has, what it is and its call, as it is run.
 struct Part {
     first: String,
     lines: usize,
@@ -221,10 +232,14 @@ struct Part {
 }
 
 impl Part {
-    fn document(first: &str, lines: usize, name: String, note: &Value, at_table: bool) -> Part {
-        let call = format!("memory.read_document_at {}", json!({ "document": { "entity": note, "fork": null }, "at": null }));
-        let said = if at_table { READ_AGAIN_AT_TABLE } else { READ_AGAIN };
-        Part { first: first.to_owned(), lines, name, call: format!("{said}{call}") }
+    /// A part read again by `verb` with `args`, at `at` (none: the seat's own place), printed as the call is run.
+    fn of(first: &str, lines: usize, name: String, verb: &str, args: &str, at: Option<&str>) -> Part {
+        let place = at.map(|p| format!("--place {} ", serde_json::from_str::<Value>(p).map(|v| v.to_string()).unwrap_or_else(|_| p.to_owned()))).unwrap_or_default();
+        Part { first: first.to_owned(), lines, name, call: format!("{READ_AGAIN}{verb} {place}{args}") }
+    }
+
+    fn document(first: &str, lines: usize, name: String, note: &Value, at: Option<&str>) -> Part {
+        Part::of(first, lines, name, "memory.read_document_at", &json!({ "document": { "entity": note, "fork": null }, "at": null }).to_string(), at)
     }
 }
 
@@ -235,31 +250,51 @@ fn chars_of(lines: &[String]) -> usize {
 /// The lines a start prints (`out`): as they are, to [`START_WHOLE`] characters; else with the head after the partial
 /// line (when `partial`) or first, and the end mark last. The parts tile the start in order, the head and the end mark
 /// among them, so a lead that sees the first k characters adds the lengths up to know which parts it lacks. A block of
-/// `parts` is found by its first line; the lines between them are the recall's, which the next start shows again.
+/// `parts` is found by its first line; a line of no part is one the start writes itself (the recall's first line).
+#[cfg(test)]
 fn with_head(out: Vec<String>, parts: &[Part], partial: bool) -> Vec<String> {
-    if chars_of(&out) <= START_WHOLE {
-        return out;
+    with_map(out, parts, partial).0
+}
+
+/// The name of a part cut to `most` characters (row m3-cut-start-every-part-has-a-read): a shortened head still names
+/// every part.
+fn cut_name(what: &str, most: usize) -> String {
+    if what.chars().count() <= most {
+        return what.to_owned();
     }
-    // The body's segments in order: (lines, what it is with its call).
-    let mut segments: Vec<(Vec<String>, String)> = Vec::new();
+    format!("{}...", what.chars().take(most.saturating_sub(3)).collect::<String>().trim_end())
+}
+
+/// [`with_head`], and the whole map when the head shown is shortened to stand inside [`START_SHOWN`] characters (row
+/// m3-cut-start-every-part-has-a-read): the head's lines with each part's call, the lengths those the start shows.
+/// Empty when the head shows every call. The head comes after a partial line no longer than half of what a harness
+/// shows; before a longer one, so the map stays inside it whatever that line's length.
+fn with_map(out: Vec<String>, parts: &[Part], partial: bool) -> (Vec<String>, Vec<String>) {
+    if chars_of(&out) <= START_WHOLE {
+        return (out, Vec::new());
+    }
+    // The body's segments in order: (lines, what it is, its call).
+    let mut segments: Vec<(Vec<String>, String, String)> = Vec::new();
     let mut used = vec![false; parts.len()];
     let mut other: Vec<String> = Vec::new();
     let mut i = 0;
-    let at = usize::from(partial);
+    let head_first = partial && out[0].chars().count() + 1 > START_SHOWN / 2;
+    let at = usize::from(partial && !head_first);
     if partial {
-        segments.push((out[..1].to_vec(), "what the vault could not read (the next start says it again)".into()));
+        segments.push((out[..1].to_vec(), "what the vault could not read (the next start says it again)".into(), String::new()));
         i = 1;
     }
-    let head_at = segments.len();
+    let head_at = if head_first { 0 } else { segments.len() };
+    let own = "lines the start writes itself (no text of the vault's)";
     while i < out.len() {
         let found = parts.iter().enumerate().find(|(k, p)| !used[*k] && p.first == out[i] && i + p.lines <= out.len());
         match found {
             Some((k, p)) => {
                 used[k] = true;
                 if !other.is_empty() {
-                    segments.push((std::mem::take(&mut other), "lines of the recall (the next start shows them again)".into()));
+                    segments.push((std::mem::take(&mut other), own.into(), String::new()));
                 }
-                segments.push((out[i..i + p.lines].to_vec(), format!("{}{}", p.name, p.call)));
+                segments.push((out[i..i + p.lines].to_vec(), p.name.clone(), p.call.clone()));
                 i += p.lines;
             }
             None => {
@@ -269,46 +304,75 @@ fn with_head(out: Vec<String>, parts: &[Part], partial: bool) -> Vec<String> {
         }
     }
     if !other.is_empty() {
-        segments.push((other, "lines of the recall (the next start shows them again)".into()));
+        segments.push((other, own.into(), String::new()));
     }
-    let body: Vec<usize> = segments.iter().map(|(lines, _)| chars_of(lines)).collect();
-    // The head and the end mark name the whole's length, theirs among it: rendered again until the numbers hold.
-    let (mut head_len, mut end_len, mut head, mut end) = (0, 0, Vec::new(), String::new());
-    for _ in 0..8 {
+    let body: Vec<usize> = segments.iter().map(|(lines, ..)| chars_of(lines)).collect();
+    // The head's lines and the end mark for the head's and the mark's own lengths; `cap`: each part's name cut to so
+    // many characters and no call (the head's first line names the one that prints the whole map), none: whole.
+    let render = |head_len: usize, end_len: usize, cap: Option<usize>| -> (Vec<String>, String) {
         let total: usize = body.iter().sum::<usize>() + head_len + end_len;
         let n = segments.len() + 2;
-        let mut lines = vec![format!(
-            "{START_HEAD}{total} characters in all, {n} parts in order; a harness that shows less cut it, and its last line, the end mark, repeats the {total}: read a part it cut by its call"
-        )];
+        let mut lines = vec![match cap {
+            None => format!(
+                "{START_HEAD}{total} characters in all, {n} parts in order; a harness that shows less cut it, and its last line, the end mark, repeats the {total}: read a part it cut by its call"
+            ),
+            Some(_) => format!(
+                "{START_HEAD}{total} characters in all, {n} parts in order; a harness that shows less cut it, and its last line, the end mark, repeats the {total}; the parts' lines are cut here: the whole map, each part with the ONE call that reads it, is the call {MAP_TOOL} {{}}"
+            ),
+        }];
         let mut k = 0;
-        let mut name = |len: usize, what: &str| {
+        let mut name = |len: usize, what: &str, call: &str| {
             k += 1;
-            format!("{START_PART}{k}, {len} characters: {what}")
-        };
-        for (s, (_, what)) in segments.iter().enumerate() {
-            if s == head_at {
-                lines.push(name(head_len, "this head"));
+            match cap {
+                None => format!("{START_PART}{k}, {len} characters: {what}{call}"),
+                Some(most) => format!("{START_PART}{k}, {len} characters: {}", cut_name(what, most)),
             }
-            lines.push(name(body[s], what));
+        };
+        for (s, (_, what, call)) in segments.iter().enumerate() {
+            if s == head_at {
+                lines.push(name(head_len, "this head", ""));
+            }
+            lines.push(name(body[s], what, call));
         }
         if head_at == segments.len() {
-            lines.push(name(head_len, "this head"));
+            lines.push(name(head_len, "this head", ""));
         }
-        lines.push(name(end_len, "the end mark"));
-        let mark = format!("{START_END}{total} characters in all");
-        let (h, e) = (chars_of(&lines), mark.chars().count() + 1);
-        let settled = h == head_len && e == end_len;
-        (head_len, end_len, head, end) = (h, e, lines, mark);
-        if settled {
-            break;
+        lines.push(name(end_len, "the end mark", ""));
+        (lines, format!("{START_END}{total} characters in all"))
+    };
+    // The head and the end mark name the whole's length, theirs among it: rendered again until the numbers hold.
+    let settle = |cap: Option<usize>| {
+        let (mut head_len, mut end_len) = (0, 0);
+        let (mut head, mut end) = (Vec::new(), String::new());
+        for _ in 0..8 {
+            (head, end) = render(head_len, end_len, cap);
+            let (h, e) = (chars_of(&head), end.chars().count() + 1);
+            let settled = h == head_len && e == end_len;
+            (head_len, end_len) = (h, e);
+            if settled {
+                break;
+            }
         }
+        (head_len, end_len, head, end)
+    };
+    let before = chars_of(&out[..at]);
+    let mut map = Vec::new();
+    let (mut head_len, mut end_len, mut head, mut end) = settle(None);
+    if before + head_len > START_SHOWN {
+        for cap in [80, 48, 24, 12, 0] {
+            (head_len, end_len, head, end) = settle(Some(cap));
+            if before + head_len <= START_SHOWN {
+                break;
+            }
+        }
+        map = render(head_len, end_len, None).0;
     }
     let mut shown = Vec::with_capacity(out.len() + head.len() + 1);
     shown.extend(out[..at].iter().cloned());
     shown.extend(head);
     shown.extend(out[at..].iter().cloned());
     shown.push(end);
-    shown
+    (shown, map)
 }
 
 /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the first words of the title a move-in
@@ -1568,8 +1632,9 @@ impl Hook {
         // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
         let list_of = |kind: &str| format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{PLANS}}}", json!(kind));
         let mut calls: Vec<(&str, &str, String)> = Vec::new();
+        let find_args = format!("{{\"words\":{},\"kind\":null,\"count\":{}}}", json!(words.join(" ")), slots + 1 + NEWEST_KINDS.len());
         if !words.is_empty() {
-            calls.push(("notes.find", "notes.find", format!("{{\"words\":{},\"kind\":null,\"count\":{}}}", json!(words.join(" ")), slots + 1 + NEWEST_KINDS.len())));
+            calls.push(("notes.find", "notes.find", find_args.clone()));
         }
         if self.place.is_some() {
             calls.push((PLAN_KIND, "notes.list", list_of(PLAN_KIND)));
@@ -1676,6 +1741,9 @@ impl Hook {
         // project's handover or plan as its own note of kind plan, tagged `project` and the project's name. Whatever the
         // words, a line a project names its newest such note, after the person's newest plan.
         let mut named: Vec<String> = Vec::new();
+        // EVERY PART HAS ITS READ (row m3-cut-start-every-part-has-a-read): each block of the recall is a part of the
+        // head with the ONE call that gives its lines again, the call the start read them by.
+        let projects_at = lines.len();
         for note in &plans {
             let tags: Vec<&str> = note["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let Some(name) = tags.iter().find(|t| **t != PROJECT_TAG).filter(|_| tags.contains(&PROJECT_TAG)) else { continue };
@@ -1687,11 +1755,20 @@ impl Hook {
             recalled.push(format!("note {}", text_of(&note["note"])));
             lines.push(format!("- project {name}: {}", note_line(note).trim_start_matches("- ")));
         }
-        for (kind, note) in &standing {
-            shown.push(note["note"].clone());
-            recalled.push(format!("note {}", text_of(&note["note"])));
-            let line = note_line(note);
-            lines.push(format!("{}; your newest {kind})", line.strip_suffix(')').unwrap_or(&line)));
+        if lines.len() > projects_at {
+            parts.push(Part::of(&lines[projects_at], lines.len() - projects_at, format!("the plans of your {} projects", lines.len() - projects_at), "notes.list", &list_of(PLAN_KIND), None));
+        }
+        for kind in NEWEST_KINDS {
+            let kind_at = lines.len();
+            for (_, note) in standing.iter().filter(|(k, _)| *k == kind) {
+                shown.push(note["note"].clone());
+                recalled.push(format!("note {}", text_of(&note["note"])));
+                let line = note_line(note);
+                lines.push(format!("{}; your newest {kind})", line.strip_suffix(')').unwrap_or(&line)));
+            }
+            if lines.len() > kind_at {
+                parts.push(Part::of(&lines[kind_at], lines.len() - kind_at, format!("your newest notes of kind {kind}"), "notes.list", &list_of(kind), None));
+            }
         }
         // The notes the words find take the slots left; of two of near rank the newer comes first; none stands twice.
         let mut found_any = false;
@@ -1705,9 +1782,13 @@ impl Hook {
                 let hits = near_rank_newer_first(found["output"].as_array().map(Vec::as_slice).unwrap_or_default());
                 found_any = !hits.is_empty();
                 let left = slots.saturating_sub(shown.len());
+                let found_at = lines.len();
                 for note in hits.into_iter().filter(|n| !shown.contains(&n["note"])).take(left) {
                     recalled.push(format!("note {}", text_of(&note["note"])));
                     lines.push(note_line(note));
+                }
+                if lines.len() > found_at {
+                    parts.push(Part::of(&lines[found_at], lines.len() - found_at, "the notes your words find".into(), "notes.find", &find_args, None));
                 }
             }
         }
@@ -1809,9 +1890,17 @@ impl Hook {
                         })
                         .collect();
                     kept.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.as_u64().cmp(&a.1.as_u64())));
+                    let turns_at = lines.len();
                     for (_, at, t, text) in kept.into_iter().take(count) {
                         recalled.push(format!("turn {}", text_of(&t["turn"])));
                         lines.push(format!("- turn {} in room {room}, kept by {} at {}: {}", text_of(&t["turn"]), text_of(&t["row"]["author"]), text_of(&at), one_line(&text, 400)));
+                    }
+                    if lines.len() > turns_at {
+                        let n = lines.len() - turns_at;
+                        parts.push(Part::of(&lines[turns_at], n, format!("the {n} turns of the room your words find"), "talk.read.room", &newest_room_args(room, &Value::Null, Some(ROOM_TURNS)), None));
+                    }
+                    if let Some(first) = unkept_lines.first() {
+                        parts.push(Part::of(first, unkept_lines.len(), "your turns whose end is not kept".into(), "talk.read.room", &newest_room_args(room, &Value::Null, Some(ROOM_TURNS)), None));
                     }
                 }
             }
@@ -1821,6 +1910,9 @@ impl Hook {
             Some(room) if !answers.is_empty() => answer_block(&answers, room),
             _ => Vec::new(),
         };
+        if let (Some(first), Some(room)) = (answer_lines_shown.first(), room) {
+            parts.push(Part::of(first, answer_lines_shown.len(), "the answers to your asks and requests".into(), "talk.read.room", &newest_room_args(room, &Value::Null, Some(ROOM_TURNS)), None));
+        }
         recalled.extend(answers.iter().map(|t| format!("turn {}", text_of(&t["turn"]))));
         // The person's open asks, each as the vault gives it (the person they were answered to: the tasks given to it).
         let mut asker = Value::Null;
@@ -1829,6 +1921,7 @@ impl Hook {
                 if asker.is_null() {
                     asker = asks.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
                 }
+                let asks_at = lines.len();
                 for ask in asks["output"].as_array().into_iter().flatten() {
                     lines.push(format!(
                         "- open ask {} ({}), asked by {}, on rung {}; checkin.answer takes it with the effect {}",
@@ -1838,6 +1931,10 @@ impl Hook {
                         text_of(&ask["rung"]),
                         text_of(&ask["effect"])
                     ));
+                }
+                if lines.len() > asks_at {
+                    let n = lines.len() - asks_at;
+                    parts.push(Part::of(&lines[asks_at], n, format!("your {n} open asks"), "checkin.open_asks", "null", None));
                 }
             }
             Err(e) => unread.push(Unread::of("your open asks", &e)),
@@ -1974,7 +2071,11 @@ impl Hook {
                 None => ")".into(),
             };
             let line = note_line(plan);
-            lines.insert(0, format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line)));
+            let line = format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line));
+            // Read again by the list the start found it by (its id, title, kind and writer); a plan that is the charter
+            // too is read whole by the charter's part, once.
+            parts.push(Part::of(&line, 1, format!("your newest plan, note {}", text_of(&plan["note"])), "notes.list", &list_of(PLAN_KIND), None));
+            lines.insert(0, line);
         }
         // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): one line that names the note, who wrote it and who last
         // rewrote it, then its text whole, line by line.
@@ -1992,7 +2093,7 @@ impl Hook {
                         text_of(&note["editor"]),
                         text.lines().count()
                     );
-                    parts.push(Part::document(&first, 1 + text.lines().count(), format!("the direction at the table, note {}", text_of(&note["note"])), &note["note"], true));
+                    parts.push(Part::document(&first, 1 + text.lines().count(), format!("the direction at the table, note {}", text_of(&note["note"])), &note["note"], self.table.as_deref()));
                     lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                 }
@@ -2017,7 +2118,7 @@ impl Hook {
                         text.lines().count()
                     );
                     let capped = usize::from(stopped.is_some_and(|at| at >= CHARTER_SHOWN));
-                    parts.push(Part::document(&first, 1 + text.lines().count() + capped, format!("the charter, note {}", text_of(&note["note"])), &note["note"], false));
+                    parts.push(Part::document(&first, 1 + text.lines().count() + capped, format!("the charter, note {}", text_of(&note["note"])), &note["note"], None));
                     lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                     if let Some(at) = stopped.filter(|at| *at >= CHARTER_SHOWN) {
@@ -2059,19 +2160,31 @@ impl Hook {
         // THE STATE AN EARLIER TRY LEFT (row m3-handover-to-next-seat): a builder that ends mid-row writes its state on
         // the row as it gives it back; the next seat that takes the row reads that state here, whole, under the task.
         let left = if given.is_empty() { Vec::new() } else { self.left_by_earlier_tries(&given, &mut unread) };
-        for ((_, line), left) in given.into_iter().zip(left) {
+        // The tasks' lines are parts read again by the list of them; the state a try left under one, by its tries.
+        let tasks_part = |lines: &[String], from: usize| {
+            let n = lines.len() - from;
+            (n > 0).then(|| Part::of(&lines[from], n, format!("{n} tasks given to you at the table"), GIVEN_VERB, given_args.as_deref().unwrap_or("null"), self.table.as_deref()))
+        };
+        let mut run_at = lines.len();
+        for ((task, line), left) in given.into_iter().zip(left) {
             // A closed task's line says why already: the try the close set aside left nothing of its own.
             let closed = line.contains(" given to you by name at the table, closed (");
             lines.push(line);
-            if !closed {
+            if !closed && !left.is_empty() {
+                parts.extend(tasks_part(&lines, run_at));
+                let left_at = lines.len();
                 lines.extend(left);
+                parts.push(Part::of(&lines[left_at], lines.len() - left_at, format!("the state an earlier try left on task {}", text_of(&task)), TRIES_VERB, &json!({ "task": task }).to_string(), self.table.as_deref()));
+                run_at = lines.len();
             }
         }
+        parts.extend(tasks_part(&lines, run_at));
         // THE ANSWERS TO THE PERSON'S QUESTIONS (row m3-question-rows-inside): a question the person asked on a row at
         // the table that the steering one answered is shown here, the question and the answer in full, once: the key
         // folder keeps a mark of each answer shown.
         match last_answers.remove(QUESTIONS_VERB).map(|read| read.and_then(|read| result_of(QUESTIONS_VERB, &read))) {
             Some(Ok(read)) => {
+                let questions_at = lines.len();
                 for question in read.pointer("/output/questions").and_then(Value::as_array).into_iter().flatten() {
                     let ask = text_of(&question["ask"]);
                     if question["answer"].is_null() || question["asker"] != whom || self.folder.as_deref().is_some_and(|folder| answer_shown(folder, &ask)) {
@@ -2081,6 +2194,9 @@ impl Hook {
                     if let Some(folder) = self.folder.as_deref() {
                         mark_answer_shown(folder, &ask);
                     }
+                }
+                if lines.len() > questions_at {
+                    parts.push(Part::of(&lines[questions_at], lines.len() - questions_at, "the answers to your questions at the table".into(), QUESTIONS_VERB, questions_args.as_deref().unwrap_or("null"), self.table.as_deref()));
                 }
             }
             Some(Err(e)) => unread.push(Unread::of("the answers to your questions", &e)),
@@ -2134,7 +2250,16 @@ impl Hook {
             out.extend(lines);
         }
         // A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole): a long one names its length and its parts.
-        for line in with_head(out, &parts, !unread.is_empty()) {
+        // EVERY PART HAS ITS READ (row m3-cut-start-every-part-has-a-read): a head shortened to stand inside what a
+        // harness shows leaves the whole map in the key folder, where the kit's own tool prints it.
+        let (shown_lines, map) = with_map(out, &parts, !unread.is_empty());
+        if let Some(folder) = self.folder.as_deref().filter(|_| !map.is_empty()) {
+            let text: String = map.iter().map(|l| format!("{l}\n")).collect();
+            if let Err(e) = std::fs::write(folder.join(START_MAP), text) {
+                eprintln!("oneiron hook: the whole map of this start is not left in the key folder: {e}");
+            }
+        }
+        for line in shown_lines {
             println!("{line}");
         }
         // Another session of the key may have opened its turn in the room since the head was read (a builder and its
@@ -2269,7 +2394,7 @@ impl Hook {
                         text_of(&note["writer"])
                     );
                     named.push(format!("the handover \"{}\" (note {}, {} lines)", one_line(&text_of(&note["title"]), 200), text_of(&note["note"]), text.lines().count()));
-                    parts.push(Part::document(&first, 1 + text.lines().count() + usize::from(stopped.is_some()), format!("the handover carried for you, note {}", text_of(&note["note"])), &note["note"], false));
+                    parts.push(Part::document(&first, 1 + text.lines().count() + usize::from(stopped.is_some()), format!("the handover carried for you, note {}", text_of(&note["note"])), &note["note"], None));
                     lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                     if let Some(at) = stopped {
@@ -3018,7 +3143,7 @@ mod tests {
         out.push(first.clone());
         out.extend((0..600).map(|i| format!("  | clause {i} of the charter")));
         out.push("- a line after".to_string());
-        let parts = [Part::document(&first, 601, "the charter, note n-charter".into(), &note, false)];
+        let parts = [Part::document(&first, 601, "the charter, note n-charter".into(), &note, None)];
         let shown = with_head(out.clone(), &parts, true);
         let text: String = shown.iter().map(|l| format!("{l}\n")).collect();
         let total = text.chars().count();
@@ -3032,5 +3157,35 @@ mod tests {
         let head_end: usize = shown[..2 + heads.len()].iter().map(|l| l.chars().count() + 1).sum();
         assert!(head_end <= 1000, "the head ends at character {head_end}");
         assert_eq!(&shown[2 + heads.len()..shown.len() - 1], &out[1..]);
+    }
+
+    /// Row m3-cut-start-every-part-has-a-read: many parts with long calls after a partial line of 400 characters: the
+    /// head stands whole inside the first 2,000 characters, names every part and the ONE call that prints the whole
+    /// map; the map names each part's call as it is run, the table's place in its form.
+    #[test]
+    fn a_head_of_many_parts_stays_inside_what_a_harness_shows() {
+        let partial = format!("{PARTIAL}not read: {}", "x".repeat(400 - PARTIAL.len() - 10));
+        let mut out = vec![partial.clone(), "the vault recalls for p (9 lines):".to_string()];
+        let mut parts = Vec::new();
+        let table = r#"{"world": "01aa", "project": "Whole", "facet": "Whole", "relationship": "Whole"}"#;
+        for k in 0..30 {
+            let first = format!("- block {k} of the recall, a line that names it");
+            out.push(first.clone());
+            out.extend((0..40).map(|i| format!("  | line {i} of block {k}")));
+            let at = if k % 2 == 0 { Some(table) } else { None };
+            parts.push(Part::of(&first, 41, format!("the block {k} of the recall, with a long name that a short head cuts"), "tasks.list", &format!("{{\"asked\":\"{}\",\"count\":16}}", "0".repeat(66)), at));
+        }
+        let (shown, map) = with_map(out.clone(), &parts, true);
+        assert_eq!(shown[0], partial);
+        let heads: Vec<&String> = shown.iter().skip(1).take_while(|l| l.starts_with(START_HEAD) || l.starts_with(START_PART)).collect();
+        let head_end: usize = shown[..1 + heads.len()].iter().map(|l| l.chars().count() + 1).sum();
+        assert!(head_end <= START_SHOWN, "the head ends at character {head_end}");
+        assert!(heads[0].contains(&format!("{MAP_TOOL} {{}}")), "{}", heads[0]);
+        assert_eq!(heads.len(), 1 + 30 + 4, "{heads:?}");
+        assert_eq!(map.len(), heads.len());
+        assert!(map[1..].iter().zip(&heads[1..]).all(|(m, h)| m.split(": ").next() == h.split(": ").next()));
+        assert!(map.iter().any(|l| l.ends_with(&format!("{READ_AGAIN}tasks.list --place {} {{\"asked\":\"{}\",\"count\":16}}", serde_json::from_str::<Value>(table).unwrap(), "0".repeat(66)))));
+        let text: String = shown.iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(shown.last().unwrap(), &format!("{START_END}{} characters in all", text.chars().count()));
     }
 }

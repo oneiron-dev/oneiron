@@ -55,7 +55,7 @@
 
 use host_node::door::{self, OwnKey};
 use host_node::forms::{Forms, WalkForms};
-use host_node::hook::{AS_VAR, DOOR_SESSION, PLACE_VAR, SESSION_VAR};
+use host_node::hook::{AS_VAR, DOOR_SESSION, MAP_TOOL, PLACE_VAR, SESSION_VAR, START_MAP};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -338,6 +338,19 @@ fn more_line(left: usize, cursor: Option<&str>) -> String {
     }
 }
 
+/// THE WHOLE MAP OF A CUT START (row m3-cut-start-every-part-has-a-read): the server's own tool that prints the map a
+/// long start of this key left in its key folder ([`START_MAP`]), each part with the ONE call that reads it again; the
+/// start's head names it when it had to shorten its parts' lines to stand inside what a harness shows.
+fn map_tool() -> Value {
+    json!({
+        "name": MAP_TOOL,
+        "description": "The server's own tool, no verb of the vault: prints the whole map of this key's newest start whose head was shortened to stand inside the first 2,000 characters a harness shows: its length, its parts in order, each with its length and the ONE call that reads it again, as the call is run.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": true},
+        "_meta": {"server": true},
+    })
+}
+
 /// The server's own tool, as `tools/list` names it.
 fn more_tool(budget: usize) -> Value {
     json!({
@@ -450,10 +463,15 @@ impl Server {
             Some("tools/list") => self.verbs().map(|verbs| {
                 let mut tools = tools_of(&granted(&verbs), &self.forms);
                 tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
+                // Listed while the key folder holds a whole map to print: a start that showed every call leaves none.
+                if self.folder.as_deref().is_some_and(|folder| folder.join(START_MAP).is_file()) {
+                    tools.insert(MAP_TOOL.to_string(), map_tool());
+                }
                 json!({"tools": tools.into_values().collect::<Vec<_>>()})
             }),
             Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
                 Ok(call) if call.name == MORE_TOOL => Ok(replies.more(&id, &cursor_of(call.arguments.as_deref()))),
+                Ok(call) if call.name == MAP_TOOL => Ok(replies.budgeted_with(&id, self.start_map(), None)),
                 Ok(call) => self.call_tool(&call).map(|result| replies.budgeted_with(&id, result, self.start_for_reply(replies).as_deref())),
                 Err(why) => Err((-32602, why)),
             },
@@ -538,6 +556,17 @@ impl Server {
             };
         }
         door_start_text(&start, twice)
+    }
+
+    /// The whole map the key's newest long start left in the key folder, as [`map_tool`] prints it; a refusal that says
+    /// why when there is none.
+    fn start_map(&self) -> Value {
+        let refused = |why: String| refused_result(&why, json!({"word": "start_map.refused", "message": why}));
+        let Some(folder) = &self.folder else { return refused("start_map.refused: this server holds no key folder, where a start leaves its map".into()) };
+        match std::fs::read_to_string(folder.join(START_MAP)) {
+            Ok(map) => json!({"content": [{"type": "text", "text": map}], "isError": false}),
+            Err(e) => refused(format!("start_map.refused: no start of this key left a whole map in its key folder ({e}): a start whose head shows every call leaves none")),
+        }
     }
 
     /// One call through the door, proved by this server's key; the door's answer as it came (`result` or `error`).
