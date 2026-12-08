@@ -20,6 +20,10 @@
 #                                          (ONEIRON_WAKE_ROWS=1: "rows read: N" on the standard error)
 #   take <place> <room> <lead>             the carrier (its own key, tools/m3/carrier.sh make; or the Owner's): when due (and not paused), "taken: <reason>" once (the
 #                                          room's mark, a row of talk.wake.mark, holds what it took); else the read's line and exit 1
+#   poll <place> <room> <lead>             the carrier's poll (row m3-wake-read-flat-in-old-vault): the read, then, when it read
+#                                          more than a page of rows (a room with no mark, or one far past its mark) and nothing
+#                                          is due, the take, which then takes nothing and leaves the mark at the point it read
+#                                          to; prints the read's line (ONEIRON_WAKE_ROWS=1: the rows of both on the standard error)
 # read and take are the verbs talk.wake.read and talk.wake.take (row m3-carrier-reads-are-verbs-of-their-own): the read
 # is made inside the vault, so the carrier's Grant holds those two and no read of a room's page or a note's text.
 # Exit 0, 1 (take: nothing to take; a call refused), 2 usage.
@@ -29,8 +33,8 @@ exec python3 -I - "$@" <<'PY'
 import json, os, subprocess, sys, time
 verb, place, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
 program = os.environ.get("ONEIRON_PROGRAM") or os.environ.get("M1_PROGRAM")
-if not program or verb not in ("set", "pause", "resume", "end", "read", "take") or (verb == "set" and len(rest) != 2) or (verb in ("end", "read", "take") and len(rest) != 2):
-    print("usage: company_wake.sh set|pause|resume|end|read|take <place> ...", file=sys.stderr); sys.exit(2)
+if not program or verb not in ("set", "pause", "resume", "end", "read", "take", "poll") or (verb == "set" and len(rest) != 2) or (verb in ("end", "read", "take", "poll") and len(rest) != 2):
+    print("usage: company_wake.sh set|pause|resume|end|read|take|poll <place> ...", file=sys.stderr); sys.exit(2)
 def call(name, args):
     p = subprocess.run([program, "call", name, "--place", place, json.dumps(args)], capture_output=True, text=True, timeout=60)
     try:
@@ -62,9 +66,14 @@ room, lead = rest
 # THE CARRIER'S OWN VERBS (row m3-carrier-reads-are-verbs-of-their-own): the read and the take are talk.wake.read and
 # talk.wake.take, read inside the vault from the point the room's mark holds (the take's own record, no note), so a
 # carrier's Grant holds them and no read of a room's page or a note's text. The line is the one printed before.
-got = call("talk.wake.read" if verb == "read" else "talk.wake.take", {"room": room, "lead": lead, "page": PAGE})
+got = call("talk.wake.read" if verb in ("read", "poll") else "talk.wake.take", {"room": room, "lead": lead, "page": PAGE})
+if verb == "poll":
+    rows = got.get("rows", 0)
+    if rows > PAGE and not got["line"].startswith("due now"):
+        rows += call("talk.wake.take", {"room": room, "lead": lead, "page": PAGE}).get("rows", 0)
+    got["rows"] = rows
 if os.environ.get("ONEIRON_WAKE_ROWS"):
     print(f"rows read: {got.get('rows', 0)}", file=sys.stderr)
 print(got["line"])
-sys.exit(0 if verb == "read" or got.get("taken") else 1)
+sys.exit(0 if verb in ("read", "poll") or got.get("taken") else 1)
 PY

@@ -12,7 +12,7 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
-use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Newest, Seen, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,23 +37,54 @@ struct Noted {
     writer: Id,
 }
 
+/// A note's row as the view gave it, at the act's ONE place.
+fn noted(call: &Call<'_>, seen: Seen) -> Option<Noted> {
+    if !NOTE_KINDS.contains(&seen.row.kind) || !seen.row.place.is_inside(&call.cx.place) {
+        return None;
+    }
+    let id = Id::from_stored(&seen.key.key)?;
+    let body = seen.row.read::<EntityBody>()?;
+    let tags = body.fields.get("tags").map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
+    Some(Noted { id, title: body.label, tags, written: seen.row.stamp.when, writer: seen.row.stamp.who })
+}
+
+fn newest_first(got: &mut [Noted]) {
+    got.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.id.cmp(&b.id)));
+}
+
 /// Every note at the act's ONE place the view gives, newest first.
 fn notes(call: &Call<'_>) -> Vec<Noted> {
     let filter = Filter { kinds: NOTE_KINDS.to_vec(), inside: Some(call.cx.place), written: Window::ALWAYS };
-    let mut got: Vec<Noted> = call
-        .core
-        .memory()
-        .read_rows(call.view, &TABLE_ENTITY, &filter, 0)
-        .into_iter()
-        .filter(|seen| seen.row.place.is_inside(&call.cx.place))
-        .filter_map(|seen| {
-            let id = Id::from_stored(&seen.key.key)?;
-            let body = seen.row.read::<EntityBody>()?;
-            let tags = body.fields.get("tags").map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
-            Some(Noted { id, title: body.label, tags, written: seen.row.stamp.when, writer: seen.row.stamp.who })
-        })
-        .collect();
-    got.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.id.cmp(&b.id)));
+    let mut got: Vec<Noted> = call.core.memory().read_rows(call.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| noted(call, seen)).collect();
+    newest_first(&mut got);
+    got
+}
+
+/// The notes at the act's ONE place tagged `tag` that the view gives, newest first (row m3-wake-read-flat-in-old-vault):
+/// read from Memory's order of the place's rows by that tag, newest first, a page at a time, so a read touches the
+/// notes of that tag and not every note at the place; `all` false: the newest alone. `rows` counts every row the order
+/// gave. Where this Memory keeps no order, every note of the place is read, as before.
+fn tagged(call: &Call<'_>, tag: &str, all: bool, rows: &mut u64) -> Vec<Noted> {
+    let has = |n: &Noted| n.tags.iter().any(|t| t == tag);
+    let at = Newest { place: call.cx.place, facet: format!("\u{2}{tag}"), edited: false };
+    let mut got: Vec<Noted> = Vec::new();
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let Some((page, next)) = call.core.memory().newest(call.view, &at, after.as_deref(), if all { 64 } else { 1 }) else {
+            let mut every: Vec<Noted> = notes(call).into_iter().filter(has).collect();
+            *rows += every.len().min(if all { usize::MAX } else { 1 }) as u64;
+            every.truncate(if all { usize::MAX } else { 1 });
+            return every;
+        };
+        *rows += page.len() as u64;
+        got.extend(page.into_iter().filter_map(|seen| noted(call, seen)).filter(has));
+        match next {
+            Some(next) if all || got.is_empty() => after = Some(next),
+            _ => break,
+        }
+    }
+    newest_first(&mut got);
+    got.truncate(if all { usize::MAX } else { 1 });
     got
 }
 
@@ -75,10 +106,10 @@ fn at_of(title: &str) -> Option<u64> {
 /// `talk.wake.read` and `talk.wake.take`: the line the read-out printed (tools/m3/company_wake.sh read), read from
 /// the point the room's mark holds; a take that finds something due writes the mark and nothing else.
 pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
-    let notes = notes(call);
-    let newest = |tag: &str| notes.iter().find(|n| n.tags.iter().any(|t| t == tag));
     let mut rows: u64 = 0;
-    let paused = newest("wake-pause").inspect(|_| rows += 1).is_some_and(|n| n.title == "paused");
+    // The newest notes tagged wake-pause and wake through the order by tag: the notes read do not grow with the place.
+    let paused = tagged(call, "wake-pause", false, &mut rows).first().is_some_and(|n| n.title == "paused");
+    let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
     let mark_row = call.view.get(&mark_key(args.room));
     // A take expects the mark it read: two takes at once, and the second is stale and reads again.
     let expected = mark_row.as_ref().map_or(Expected::Absent, |row| Expected::Version(row.version()));
@@ -105,8 +136,7 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
     // carried into the room so, and a take before the mark was such a note): its ids, every one of them.
     let mut noted_taken: BTreeSet<String> = BTreeSet::new();
     if mark.is_none() {
-        for n in notes.iter().filter(|n| n.tags.iter().any(|t| t == "wake-taken")) {
-            rows += 1;
+        for n in tagged(call, "wake-taken", true, &mut rows) {
             noted_taken.extend(text_of(call, n.id).split_whitespace().map(str::to_owned));
         }
     }
@@ -116,8 +146,7 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
     let now_s = call.cx.at.0 / 1_000;
     let mut later: Option<(Option<u64>, String)> = None;
     let mut wake_due = None;
-    if let Some(w) = newest("wake") {
-        rows += 1;
+    if let Some(w) = &newest_wake {
         if !taken(w.id) {
             let at = at_of(&w.title);
             let reason = one_line(&text_of(call, w.id), 160);
@@ -143,6 +172,20 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
         "nothing due".to_string()
     };
     let takes = mark.as_ref().map_or(0, |m| m.takes);
+    // A take that finds nothing due leaves the mark at the point it read to (row m3-wake-read-flat-in-old-vault), when
+    // the room had no mark or it read more than a page past it: so a poll where nothing is ever due does not read the
+    // room from its first turn again each time. Nothing is taken: no take is counted, the wake and the ids the mark
+    // took stay; a first mark keeps the wake a note tagged wake-taken named, which counts only before a mark.
+    if take && due.is_none() && (mark.is_none() || turns.len() > page) && read_on != mark.as_ref().and_then(|m| m.read_on) {
+        let named = newest_wake.as_ref().map(|w| w.id).filter(|w| taken(*w));
+        let moved = match &mark {
+            Some(m) => WakeMark { read_on, ..m.clone() },
+            None => WakeMark { read_on, wake: named, took: Vec::new(), by: call.cx.actor.id, at: call.cx.at, takes: 0 },
+        };
+        let body = postcard::to_allocvec(&moved).map_err(|_| refuse(words::INPUT_UNREADABLE, "the wake's mark does not encode".into()))?;
+        let batch = Batch::new().expect(mark_key(args.room), expected).put(Draft::new(mark_key(args.room), kinds::WAKE_MARK, call.cx.place, body));
+        return Ok(done(&WakeLine { line, taken: false, rows, takes }, batch));
+    }
     if !take || paused || due.is_none() {
         return Ok(done(&WakeLine { line, taken: false, rows, takes }, Batch::new()));
     }
