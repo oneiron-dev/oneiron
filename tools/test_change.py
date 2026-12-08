@@ -38,7 +38,11 @@ The canary packs are named in ONE place, `[workspace.metadata.tests]` of the roo
 How it runs them. `cargo test -p a -p b` builds side by side and then runs the test programs one after another, so a
 change pays the sum of its members' tests. Here:
   1. ONE build of everything: `cargo test --no-run` for the members (a build fault is told once, and stops the run);
-     cargo names the test programs it built (`--message-format=json-render-diagnostics`).
+     cargo names the test programs it built (`--message-format=json-render-diagnostics`). A build cache spoiled by a
+     full disk is the one fault it mends: when rust-lld finds a crate's archive without its own hidden symbols
+     (`undefined hidden symbol`, `in archive .../lib<crate>-<hash>.rlib`), cargo still counts that archive fresh and
+     every later link of it fails the same way; those crates are cleaned (`cargo clean -p`, an outside crate's archive
+     removed) and the build runs again, at most once for each crate, saying so.
   2. The test programs run side by side, at most `--jobs` at a time, each as cargo runs it: in its member's folder,
      with `CARGO_MANIFEST_DIR` and the `CARGO_PKG_*` of the member. Every program runs to its end whatever the others
      say (the meaning of `--no-fail-fast`). Each program's output is kept and printed whole, under the `Running` line
@@ -332,6 +336,44 @@ def run_build(ws, names):
     return p.wait(), "".join(said), json_lines
 
 
+# A build cache spoiled by a full disk (an archive written in part): rust-lld finds symbols that one crate's code units
+# share missing from that crate's own archive. Its lines: `rust-lld: error: undefined hidden symbol: anon.<h>.<n>.llvm.<n>`,
+# then `>>> ... in archive <target>/debug/deps/lib<crate>-<hash>.rlib` for each place that refers to it.
+HIDDEN_SYMBOL = "undefined hidden symbol:"
+IN_ARCHIVE = re.compile(r"in archive (\S*/lib(\w+)-[0-9a-f]+\.rlib)")
+
+
+def spoiled_archives(out, metadata):
+    """The archives a spoiled build cache left, from cargo's output: (members, paths of outside crates' archives).
+
+    Only the archives under an `undefined hidden symbol` error count; an ordinary undefined symbol is a fault of the
+    code and names nothing here. A member is named by its package, an outside crate by its archive's path.
+    """
+    libs = {t["name"].replace("-", "_"): p["name"] for p in metadata["packages"] for t in p.get("targets", []) if "lib" in t["kind"]}
+    members, outside, hidden = set(), set(), False
+    for line in out.splitlines():
+        if "error: " in line:
+            hidden = HIDDEN_SYMBOL in line
+        m = IN_ARCHIVE.search(line) if hidden else None
+        if m:
+            (members.add(libs[m.group(2)]) if m.group(2) in libs else outside.add(m.group(1)))
+    return sorted(members), sorted(outside)
+
+
+def clean_spoiled(ws, members, outside, target_dir):
+    """cargo cleans the members (their archives, fingerprints and incremental caches); an outside crate's archive is
+    removed when it lies under the workspace's target folder (cargo then builds it again)."""
+    if members:
+        subprocess.run(["cargo", "clean"] + [x for m in members for x in ("-p", m)], cwd=ws)
+    root = os.path.realpath(target_dir) + os.sep
+    for path in outside:
+        if os.path.realpath(path).startswith(root):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+
+
 def run_tests(ws, names, targets, metadata, jobs):
     """Builds once, then runs the test programs and the doc tests of `names`; (exit code, the output, seconds).
 
@@ -346,6 +388,17 @@ def run_tests(ws, names, targets, metadata, jobs):
     print(ran_line(names, targets), flush=True)
     t0 = time.monotonic()
     code, out, json_lines = run_build(ws, selected)
+    cleaned = set()
+    while code != 0:  # a spoiled cache: its crates cleaned, once each, and the build again (only the last build's words count)
+        members, outside = spoiled_archives(out, metadata)
+        members, outside = [m for m in members if m not in cleaned], [o for o in outside if o not in cleaned]
+        if not members and not outside:
+            break
+        print(f"a build cache spoiled: rust-lld finds hidden symbols missing from the archives of {' '.join(members + outside)}; "
+              "they are cleaned and the build runs again", flush=True)
+        clean_spoiled(ws, members, outside, metadata.get("target_directory") or os.path.join(ws, "target"))
+        cleaned |= set(members + outside)
+        code, out, json_lines = run_build(ws, selected)
     built = time.monotonic() - t0
     if code != 0:
         return code, out, built
@@ -502,6 +555,30 @@ def self_test():
          after_merge_verdict("test result: ok. 4 passed; 0 failed; 0 ignored;\n", 0, packs, ["pack-third"]), (0, [], ["pack-third"], []))
     case("the counts are summed over every result line", "two result lines",
          test_counts(test_fails + "test result: ok. 2 passed; 0 failed; 5 ignored;\n"), [5, 1, 5])
+
+    # a build cache spoiled by a full disk: the archives named under rust-lld's `undefined hidden symbol`, no other
+    libs = {"packages": [{"name": n, "targets": [{"name": n.replace("-", "_"), "kind": ["lib"]}, {"name": "walk", "kind": ["test"]}]}
+                         for n in ("core-top", "host", "core-low")]}
+    deps_dir = "/t/target/debug/deps"
+
+    def lld(kind, symbol, *crates):
+        return (f"          rust-lld: error: {kind}: {symbol}\n" + "".join(
+            f"          >>> referenced by mod.rs:810 (/rustc/0/library/core/src/ptr/mod.rs:810)\n"
+            f"          >>>               {c}-0.rcgu.o:({c}::error::Error::new::h0) in archive {deps_dir}/lib{c}-0123456789abcdef.rlib\n"
+            for c in crates))
+    spoiled = ("error: linking with `cc` failed: exit status: 1\n  = note: some arguments are omitted\n"
+               + lld("undefined hidden symbol", "anon.1f9b.7.llvm.1771", "host", "serde_json")
+               + lld("undefined hidden symbol", "core::ptr::drop_in_place$LT$core_low..Placement$GT$::hdd54 (.llvm.5659)", "core_top")
+               + "          rust-lld: error: too many errors emitted, stopping now\n"
+               + "error: could not compile `pack-wire` (test \"wire\") due to 1 previous error\n")
+    case("a spoiled cache: the members and the outside crates whose archives lack their own hidden symbols", "host serde_json core_top",
+         spoiled_archives(spoiled, libs), (["core-top", "host"], [f"{deps_dir}/libserde_json-0123456789abcdef.rlib"]))
+    case("an ordinary undefined symbol is a fault of the code: no archive is named", "undefined symbol",
+         spoiled_archives("error: linking with `cc` failed\n" + lld("undefined symbol", "core_low::gone", "host"), libs), ([], []))
+    case("after a hidden symbol, an ordinary one's archives do not count", "hidden core_low, then undefined host",
+         spoiled_archives(lld("undefined hidden symbol", "anon.0.1.llvm.2", "core_low") + lld("undefined symbol", "core_low::gone", "host"), libs),
+         (["core-low"], []))
+    case("a build that fails with no link error names nothing", "could not compile", spoiled_archives(no_compile, libs), ([], []))
 
     # the line that names what ran: written and read back
     targets = {"core-low": ["core_low", "core_low[doc]", "walk[tests/walk.rs]"], "host": []}
