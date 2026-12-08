@@ -114,7 +114,10 @@ impl Gate {
     /// Takes in encoded units that arrived from another machine of the vault. A row that names large bytes this
     /// machine lacks waits ([`ReceiveReport::waiting`]): this entry has no way to ask for them.
     pub fn receive(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times) -> ReceiveReport {
-        self.receive_through(from, units, times, &mut None)
+        let before = self.seq();
+        let report = self.receive_through(from, units, times, &mut None);
+        self.note_came_in(before);
+        report
     }
 
     /// [`Gate::receive`], with the way to ask the sending machine for the large bytes its rows name (need G3 on a
@@ -122,7 +125,10 @@ impl Gate {
     /// and the hash, bounded by this machine's two Settings for large bytes, and kept only when the whole is the
     /// bytes the hash names; a unit over the bound is refused before a byte is asked.
     pub fn receive_asking(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: AskSender<'_>) -> ReceiveReport {
-        self.receive_through(from, units, times, &mut Some(ask))
+        let before = self.seq();
+        let report = self.receive_through(from, units, times, &mut Some(ask));
+        self.note_came_in(before);
+        report
     }
 
     /// This machine's answer to one encoded ask of `peer` for a piece of the large bytes of a row
@@ -232,6 +238,38 @@ impl Gate {
     /// The commit up to which the Store's feed is no longer kept.
     pub fn feed_pruned_through(&self) -> u64 {
         self.store.feed_pruned_through()
+    }
+
+    /// The turns whose key begins with `prefix` (a room's) that came in from another machine after commit `after`,
+    /// each once, in the order they came in, with the commit now; `None` when this open does not hold every turn that
+    /// came in after `after` (a host that started since, or a list that let them go): then the reader reads the room
+    /// back once (row m3-late-carried-answer-is-recalled). A read of keys the caller's own reads then judge.
+    pub fn turns_came_in(&self, prefix: &[u8], after: u64) -> Option<(u64, Vec<core_rows::store::RowKey>)> {
+        let commit = self.seq();
+        if after < self.came_in_from || after > commit {
+            return None;
+        }
+        let mut keys: Vec<core_rows::store::RowKey> = Vec::new();
+        for (_, key) in self.came_in.iter().filter(|(seq, key)| *seq > after && key.key.starts_with(prefix)) {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+        Some((commit, keys))
+    }
+
+    /// Notes the turn rows the commits after `before` took in from another machine ([`Gate::turns_came_in`]).
+    fn note_came_in(&mut self, before: u64) {
+        for entry in self.store.feed_since(before) {
+            if !entry.deleted && entry.key.table == core_rows::conversation::TABLE_TURN {
+                self.came_in.push_back((entry.seq, entry.key));
+            }
+        }
+        while self.came_in.len() > crate::CAME_IN_MOST {
+            if let Some((seq, _)) = self.came_in.pop_front() {
+                self.came_in_from = self.came_in_from.max(seq);
+            }
+        }
     }
 
     /// Keeps the Store's feed after `commit` for `peer` (the commit it applied last), from the tick's next prune on,

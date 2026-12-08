@@ -205,7 +205,17 @@ pub struct Gate {
     /// said so ([`Gate::hold_feed_for`]). The tick's prune keeps the Store's feed after the lowest of them that moved
     /// within the feed's retention. Memory of this open Gate only: after an open each peer is passed over in full once.
     pub(crate) feed_held: std::collections::BTreeMap<core_machine::MachineId, (u64, core_rows::scope::Moment)>,
+    /// The turn rows that came in from another machine ([`Gate::receive`]), each with the commit that took it in, in
+    /// that order, at most [`CAME_IN_MOST`] (row m3-late-carried-answer-is-recalled: a turn carried in late, at a
+    /// moment older than what a reader read last, is found by its arrival). Memory of this open Gate only.
+    pub(crate) came_in: std::collections::VecDeque<(u64, core_rows::store::RowKey)>,
+    /// The commit after which `came_in` holds every turn row that came in: the store's commit at this open, raised
+    /// when the list lets its oldest go.
+    pub(crate) came_in_from: u64,
 }
+
+/// The most turn rows [`Gate::turns_came_in`] keeps in memory.
+pub const CAME_IN_MOST: usize = 4096;
 
 impl Gate {
     /// Puts a Gate together from parts already made. For `open.rs`, and for the tests of one
@@ -222,6 +232,7 @@ impl Gate {
         copy: core_rows::replica::CopyState,
         ports: Ports,
     ) -> Gate {
+        let came_in_from = core_rows::store::View::seq(&store.snapshot());
         Gate {
             store,
             writer: commit::Writer::new(handle),
@@ -250,6 +261,8 @@ impl Gate {
             waits_looked_through: 0,
             fresh: Arc::new(open::SecretFresh),
             feed_held: Default::default(),
+            came_in: Default::default(),
+            came_in_from,
         }
     }
 

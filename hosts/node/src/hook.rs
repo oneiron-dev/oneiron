@@ -188,6 +188,10 @@ pub const ANSWERS_SHOWN: &str = "answers-shown";
 /// turn, so a first start with no ended turn of the person on the room's newest page reads the pages written since,
 /// not the whole room again. The seat's own index, beside its other marks: never a row of the vault.
 pub const ROOMS_READ_BACK: &str = "rooms-read-back";
+/// The folder of a key folder that keeps, for each room, the commit of the host's store up to which a start read the
+/// turns carried into it from another machine (row m3-late-carried-answer-is-recalled: an answer carried in late, at
+/// a moment older than the room's read back, is found by its arrival).
+pub const ROOMS_ARRIVED: &str = "rooms-arrived";
 /// The verb that revises a document in place; its input names the document at its top level (`entity`).
 const DOCUMENT_EDIT: &str = "memory.edit_document";
 /// The tag of the lane's direction note (row m3-look-cycle-inside): ONE note at the table's place, at most ten lines,
@@ -1908,6 +1912,12 @@ fn answers_until(turns: &[Value], me: &Value, through: Option<&Value>) -> (Vec<V
     (ids, Reach::Neither)
 }
 
+/// The file of a key folder that keeps the commit of the host's store a start in a room read the turns carried in
+/// up to (row m3-late-carried-answer-is-recalled); none for a room id that is not plain hex.
+fn arrived_file(folder: &std::path::Path, room: &str) -> Option<PathBuf> {
+    (!room.is_empty() && room.chars().all(|c| c.is_ascii_hexdigit())).then(|| folder.join(ROOMS_ARRIVED).join(room))
+}
+
 /// The file of a key folder that keeps a room's read back; none for a room id that is not plain hex.
 fn read_back_file(folder: &std::path::Path, room: &str) -> Option<PathBuf> {
     (!room.is_empty() && room.chars().all(|c| c.is_ascii_hexdigit())).then(|| folder.join(ROOMS_READ_BACK).join(room))
@@ -2161,6 +2171,65 @@ impl Hook {
             keep_read_back(folder, room, me, &top, &ids, ended);
         }
         Ok(ids)
+    }
+
+    /// The turns that came into `room` from another machine since this person's last start in it, as the host's
+    /// store took them in (its feed by commit: the door's `arrived`, after the commit the key folder keeps in
+    /// [`ROOMS_ARRIVED`]), that may be answers to the person: a turn on the room's newest page `newest` only when its
+    /// header begins as an answer, is Complete and is another's; a turn not on it, by its id (it is read whole and
+    /// shown only when it is an answer addressed to the person). The commit now is kept for the next start, so each
+    /// comes in once. No commit kept (a first start, a missing or cut-short file): none, and the commit is kept. A
+    /// feed that no longer keeps what follows the kept commit (or a host that does not answer `arrived`): none, and the
+    /// room's read back ([`ROOMS_READ_BACK`]) is dropped, so the room is read back once.
+    fn arrived_answers(&self, room: &str, newest: &[Value], me: &Value, unread: &mut Vec<Unread>) -> Vec<Value> {
+        let (Some(folder), Some(file)) = (self.folder.as_deref(), self.folder.as_deref().and_then(|f| arrived_file(f, room))) else { return Vec::new() };
+        if me.is_null() {
+            return Vec::new();
+        }
+        let kept: Option<u64> = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(|kept| kept["person"] == *me)
+            .and_then(|kept| kept["commit"].as_u64());
+        let read = match door::ask(&self.door, "arrived", &json!({"room": room, "after": kept.unwrap_or(0)})) {
+            Ok(answer) if answer["result"].is_object() => answer["result"].clone(),
+            Ok(answer) => {
+                let _ = std::fs::remove_file(&file);
+                if kept.is_some() {
+                    unread.push(Unread::of("the turns carried into the room since your last start", &text_of(&answer["error"]["message"])));
+                }
+                return Vec::new();
+            }
+            Err(e) => {
+                unread.push(Unread::of("the turns carried into the room since your last start", &e.to_string()));
+                return Vec::new();
+            }
+        };
+        if let Some(commit) = read["commit"].as_u64() {
+            let _ = std::fs::create_dir_all(folder.join(ROOMS_ARRIVED));
+            let new = file.with_extension(format!("{}.new", std::process::id()));
+            if std::fs::write(&new, json!({"person": me, "commit": commit}).to_string()).is_ok() && std::fs::rename(&new, &file).is_err() {
+                let _ = std::fs::remove_file(&new);
+            }
+        }
+        if read["kept"] == false {
+            if let Some(file) = read_back_file(folder, room) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        if kept.is_none() {
+            return Vec::new();
+        }
+        read["turns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|id| match newest.iter().find(|t| t["turn"] == **id) {
+                Some(t) => t["row"]["author"] != *me && t["end"] == "Complete" && begins_as_answer(t),
+                None => true,
+            })
+            .cloned()
+            .collect()
     }
 
     /// The turns of `room` that `turns` name (their ids), each whole as `talk.read.turn` gives it, in their order: ONE
@@ -2521,6 +2590,14 @@ impl Hook {
                         match self.answers_read_back(room, &headers, page["next_after"].clone(), &me) {
                             Ok(all) => answer_ids = all,
                             Err(e) => unread.push(Unread::of("the answers to your asks and requests", &e)),
+                        }
+                    }
+                    // THE ANSWERS CARRIED IN LATE (row m3-late-carried-answer-is-recalled): an answer written on another
+                    // machine at a moment older than the person's newest ended turn, or than the kept read back, that came
+                    // in since the last start; found by its arrival, shown once.
+                    for id in self.arrived_answers(room, &headers, &me, &mut unread) {
+                        if !answer_ids.contains(&id) {
+                            answer_ids.push(id);
                         }
                     }
                     let mut ids: Vec<Value> = not_kept.iter().map(|t| t["turn"].clone()).chain(to_read).collect();

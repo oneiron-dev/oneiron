@@ -247,6 +247,7 @@ impl Host {
             // (tools/m2/room_read_flat.sh), never by a clock.
             "rows_read" => Ok(json!({"rows_read": DOOR_ROWS_READ.load(Ordering::Relaxed)})),
             "challenge" => self.door_challenge(&params),
+            "arrived" => self.door_arrived(&params),
             "linked" => Ok(self.door_linked()),
             "call" => self.door_call(params, side),
             "calls" => self.door_calls(&params, side),
@@ -287,6 +288,30 @@ impl Host {
                 "act": core_pack::verbs::ACCEPT_UPGRADE.as_str(),
             })).collect::<Vec<Value>>(),
         })
+    }
+
+    /// The turns of a room that came in from another machine after a commit (row m3-late-carried-answer-is-recalled):
+    /// the Gate notes each turn row its commits took in from another machine, in the order of receipt
+    /// ([`core_gate::Gate::turns_came_in`]); of them, the turns of `room` after `after`, by id, so a turn carried in
+    /// late, at a moment older than what a reader read last, is found by its arrival. With them `commit`, the store's
+    /// commit now (the `after` of the next read), and `kept`: false when this open does not hold every turn that came
+    /// in after `after` (a host that started since): then no turn is named, and the reader reads the room back once.
+    /// Ids alone: what a turn holds is read through the Gate (`talk.read.turn`), as the reader may see it.
+    fn door_arrived(&self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let room = params
+            .room
+            .as_deref()
+            .and_then(core_base::hex::decode_vec_any_case)
+            .and_then(|room| Id::from_stored(&room))
+            .ok_or_else(|| (-32602, "`room` of arrived is a room's id in hex".to_string(), None))?;
+        // A room's turns are kept under its conversation's key (pack-talk's `conversation_of`).
+        let room = Id::of(TALK_CONVERSATION, &[room.to_stored().as_slice()]).to_stored();
+        let after = params.after.unwrap_or(0);
+        let Some((last, keys)) = self.gate.turns_came_in(&room, after) else {
+            return Ok(json!({"commit": self.gate.seq(), "kept": false, "turns": []}));
+        };
+        let turns: Vec<String> = keys.iter().filter_map(|key| Id::from_stored(key.key.get(room.len()..)?)).map(|turn| turn.to_hex()).collect();
+        Ok(json!({"commit": last, "kept": true, "turns": turns}))
     }
 
     fn door_linked(&self) -> Value {
@@ -505,6 +530,10 @@ struct Params {
     machine: Option<String>,
     /// A sealed capsule, in hex (`open_sealed_row`).
     sealed: Option<String>,
+    /// A room's id in hex (`arrived`).
+    room: Option<String>,
+    /// A commit number of this host's store (`arrived`: the turns that came in after it).
+    after: Option<u64>,
 }
 
 /// The caller a line presents in `as`: `None` for none or `"this_machine"`, else a key and its signature.
@@ -644,6 +673,10 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> String {
 
 /// The rows the store's reads handed out while the host's loop answered a line at its door, since it started: the
 /// host's own turns between two lines are not counted (row hole-room-read-flat).
+/// The purpose a room's conversation id is drawn under (pack-talk's `kept_forms::PURPOSE_CONVERSATION`): the door's
+/// `arrived` finds a room's turns under its conversation's key.
+const TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
+
 static DOOR_ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
