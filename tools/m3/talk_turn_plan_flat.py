@@ -3,13 +3,17 @@
 Run by that script alone, with M3_T (the scratch folder), M3_PA (the program), M3_DOOR_A (the Owner's side of A's door),
 M3_M2 (tools/m2), M3_HERE (tools/m3) and M3_STAGES (the turns in the room at each stage, comma separated). One line a
 stage's fill, one a call at each stage, then the last line. The fill, the kit's calls and the timing are those of
-tools/m3/year_old_vault.py (row m3-year-old-vault-answers-in-time), cut to one room."""
+tools/m3/year_old_vault.py (row m3-year-old-vault-answers-in-time), cut to one room. A TIMING CHECK COMPARES ANSWERS OF ONE
+SIZE AT EVERY STAGE (row m3-room-page-flat-in-a-long-room): at the first stage the room already holds one full page (PAGE turns of
+the same kind the fills write, written before the first measure), each timed answer's count of turns and bytes is printed, and a
+stage whose counts differ from the first stage's is red by name (answers of different sizes)."""
 import json, os, shlex, socket, statistics, subprocess, sys, time
 
 T, PA, DOOR_A, M2, HERE = (os.environ[k] for k in ("M3_T", "M3_PA", "M3_DOOR_A", "M3_M2", "M3_HERE"))
 STAGES = [int(x) for x in os.environ.get("M3_STAGES", "0,2000,6000").split(",")]
 RUNS = 5
 BOUND = 1.5
+PAGE = 64
 sys.path.insert(0, M2)
 import mcp_client  # noqa: E402
 from mcp_client import Red, Session  # noqa: E402
@@ -110,6 +114,7 @@ def fill(c, upto):
 
 
 def turn_times(kit, stage, run):
+    """The two calls' times at a stage, and what each answered: its count of turns and its bytes."""
     c = kit.c
     tag = stage * 10 + run
     task = f"{c['name']} run {tag}: where does the {c['word']} ledger stand, {words(tag, 4)}"
@@ -117,14 +122,16 @@ def turn_times(kit, stage, run):
     s = kit.session()
     try:
         t0 = time.monotonic()
-        page = s.done("talk_read_room", {"room": c["room"], "after": None, "rows": 64}, None, c["person"])
+        page = s.done("talk_read_room", {"room": c["room"], "after": None, "rows": PAGE}, None, c["person"])
         rp = time.monotonic() - t0
-        if not isinstance(page.get("turns"), list) or len(page["turns"]) < min(64, stage):
+        if not isinstance(page.get("turns"), list) or len(page["turns"]) < min(PAGE, stage):
             raise Red(f"the page of the room at {stage} turns has {len(page.get('turns') or [])} turns: {flat(json.dumps(page))[:200]}")
     finally:
         s.close()
-    _, et = kit.hook(kit.hook2, TASK=task, RESULT=f"{c['word']}-run-{tag}, the ledger stands")
-    return {"hook end": et, "a page of the room": rp}
+    out, et = kit.hook(kit.hook2, TASK=task, RESULT=f"{c['word']}-run-{tag}, the ledger stands")
+    sizes = {"hook end": (sum(1 for l in out.splitlines() if l.startswith("kept turn ")), len(out.encode())),
+             "a page of the room": (len(page["turns"]), len(json.dumps(page, separators=(",", ":")).encode()))}
+    return {"hook end": et, "a page of the room": rp}, sizes
 
 
 CALLS = ["hook end", "a page of the room"]
@@ -134,21 +141,34 @@ def main():
     c = json.load(open(f"{T}/company.json"))
     kit = Kit(c)
     medians = {}
-    for n in STAGES:
+    # The first stage already holds one full page, so that the page answers as many turns there as at every later stage.
+    stages = [max(STAGES[0], PAGE)] + STAGES[1:]
+    first = {}
+    for i, n in enumerate(stages):
         t0 = time.monotonic()
         fill(c, n)
         secs = time.monotonic() - t0
-        print(f"fill to {n}: {FILLED['turns']} turns of the Owner's in the one room in {secs:.1f} s, by A's door, one request a turn on the head the one before gave", flush=True)
-        warm = turn_times(kit, n, 0)
-        rec = {}
+        what = f" (one full page; the stage of {STAGES[0]} turns)" if i == 0 and n != STAGES[0] else ""
+        print(f"fill to {n}{what}: {FILLED['turns']} turns of the Owner's in the one room in {secs:.1f} s, by A's door, one request a turn on the head the one before gave", flush=True)
+        warm, _ = turn_times(kit, n, 0)
+        rec, size = {}, {}
         for run in range(1, RUNS + 1):
-            for k, v in turn_times(kit, n, run).items():
+            times, sizes = turn_times(kit, n, run)
+            for k, v in times.items():
                 rec.setdefault(k, []).append(v)
+                size.setdefault(k, []).append(sizes[k])
         medians[n] = {k: statistics.median(rec[k]) for k in CALLS}
         load = os.getloadavg()[0]
         for k in CALLS:
             print(f"stage {n}: {k}: median {medians[n][k]:.3f} s of " + ", ".join(f"{x:.3f}" for x in rec[k]) + f" (warm-up {warm[k]:.3f}, not counted; host's 1-minute load {load:.1f})", flush=True)
-    small, large = STAGES[0], STAGES[-1]
+            print(f"stage {n}: {k}: answered " + ", ".join(f"{t} turns in {b} bytes" for t, b in size[k]), flush=True)
+        if i == 0:
+            first = {k: size[k][0][0] for k in CALLS}
+        differ = [f"{k}: {', '.join(str(t) for t, _ in size[k])} turns at {n}, {first[k]} at {stages[0]}" for k in CALLS if any(t != first[k] for t, _ in size[k])]
+        if differ:
+            print(f"talk turn plan flat: red, answers of different sizes ({'; '.join(differ)}): a timing check compares answers of one size at every stage")
+            return 1
+    small, large = stages[0], stages[-1]
     grows = []
     for k in CALLS:
         a, b = medians[small][k], medians[large][k]

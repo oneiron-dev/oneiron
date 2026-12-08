@@ -11,7 +11,10 @@
 #   clock   at each stage the lead times, through its kit as a lead makes them, a hook end (hook line 2: the turn its
 #           hook start opened, posted on) and a page of the room (talk_read_room through the kit's MCP server, 64
 #           turns); five runs a call after one warm-up run (printed, not counted), every time printed, the median
-#           counted, and the host's 1-minute load printed at each stage.
+#           counted, and the host's 1-minute load printed at each stage. ONE SIZE AT EVERY STAGE (row
+#           m3-room-page-flat-in-a-long-room): the first stage already holds one full page (64 turns of the fill's kind,
+#           written before its measure); each timed answer's count of turns and bytes is printed, and a stage whose
+#           counts differ from the first stage's is red: "answers of different sizes".
 # GREEN: at the largest stage each call's median is within 1.5 times its median at the smallest. Else one line a cost
 # that grows: "GROWS: <call>: <small> s at <n> turns, <large> s at <m> turns".
 # With no M1_PROGRAM it builds this tree's program first (cargo).
