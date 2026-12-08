@@ -448,9 +448,21 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 }
             };
             let session = session_named(session.or(given).or_else(env_session));
+            // ONE START (row m3-hooked-seat-gets-one-start): the door's MCP server gave this harness session its start
+            // before this hook ran, so the hook gives none; the door's mark is taken, so a later start gives its own.
+            let door_gave = match (&hook.folder, &session) {
+                (Some(folder), Some(s)) if !s.starts_with(DOOR_SESSION) => door_gave_start(folder),
+                (Some(folder), None) => door_gave_start(folder),
+                _ => None,
+            };
             // The turn of a named session is marked open in the key folder, for the kit's MCP server (no session).
             if let (Some(folder), Some(session)) = (&hook.folder, &session) {
                 mark_open(folder, session);
+            }
+            if let (Some(folder), Some(door)) = (&hook.folder, door_gave) {
+                mark_closed(folder, &door);
+                println!("{GIVEN_AT_DOOR}{door}): the hook gives it no second time; the next start gives its own");
+                return ExitCode::SUCCESS;
             }
             hook.start(&words, count, session.as_deref())
         }
@@ -569,21 +581,66 @@ fn open_session(folder: &std::path::Path) -> Option<String> {
 /// a turn marked open under such a session is the door's, never a hook's.
 pub const DOOR_SESSION: &str = "door-start-";
 
+/// The first words of what a hook start prints in place of the start when the door gave it first in the session (row
+/// m3-hooked-seat-gets-one-start); the door's session and the rest of the line follow.
+pub const GIVEN_AT_DOOR: &str = "the start of this session was given at the door (the MCP server's start, its turn ";
+
 /// THE START AT THE DOOR (row m3-start-at-the-door-with-no-hook): whether a hook start already gave this harness session
 /// its start, as the key folder's marks of open turns tell it to the kit's MCP server: the mark of `session` (the
-/// harness's `ONEIRON_SESSION`, which the wrapper kits hand their harness), or a mark whose start shares this process's
-/// parent or grandparent (the harness that started the hook and the server, or the wrapper that started the hook and
-/// the harness). A mark of the door's own ([`DOOR_SESSION`]) is none.
+/// harness's `ONEIRON_SESSION`, which the wrapper kits hand their harness), or a mark whose start shares the harness
+/// with this server ([`same_harness`]: the harness that started the hook and the server, or the wrapper that started
+/// the hook and the harness). A mark of the door's own ([`DOOR_SESSION`]) is none. THE SSH FORM (row m3-hooked-seat-gets-one-start):
+/// a server started through ssh shares no process with a hook started through ssh, so there any open mark of a hook's
+/// start in the seat's key folder on the vault's host is the seat's own start mark, and counts.
 pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
     let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return false };
     let mine = lineage();
-    let near: Vec<&str> = mine.iter().skip(1).take(2).map(String::as_str).collect();
     let session = session.map(str::trim).filter(|s| !s.is_empty());
+    let far = over_ssh();
     files.flatten().filter(|f| f.path().extension().is_none()).any(|file| {
         let Ok(text) = std::fs::read_to_string(file.path()) else { return false };
         let mut lines = text.lines().map(str::trim);
         let Some(theirs) = lines.next().filter(|s| !s.starts_with(DOOR_SESSION)) else { return false };
-        session == Some(theirs) || lines.skip(1).any(|p| near.contains(&p))
+        // the mark's processes: the hook start, its parent, its grandparent
+        let hook: Vec<&str> = lines.skip(1).collect();
+        far || session == Some(theirs) || same_harness(&mine, &hook)
+    })
+}
+
+/// Whether a server (its lineage, itself first) and a hook start (its lineage, itself first) were started by the same
+/// harness: the server's parent is the hook's parent or grandparent (a harness that runs its hooks directly or through
+/// a shell), or the server's grandparent is the hook's parent (a wrapper that ran the hook and then the harness). Two
+/// harnesses under one shell share only their grandparents, which is no match.
+fn same_harness(server: &[impl AsRef<str>], hook: &[impl AsRef<str>]) -> bool {
+    fn at(l: &[impl AsRef<str>], i: usize) -> Option<&str> {
+        l.get(i).map(AsRef::as_ref)
+    }
+    let (parent, grand) = (at(server, 1), at(server, 2));
+    let (their_parent, their_grand) = (at(hook, 1), at(hook, 2));
+    parent.is_some() && (parent == their_parent || parent == their_grand) || grand.is_some() && grand == their_parent
+}
+
+/// Whether this process runs at the far end of an ssh connection (the SSH form of a kit: its server and its hooks run
+/// on the vault's host, each started by its own ssh).
+fn over_ssh() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_some_and(|v| !v.is_empty())
+}
+
+/// ONE START, THE OTHER WAY (row m3-hooked-seat-gets-one-start): the session of the door's own start that gave this
+/// harness session its start before a hook did: an open mark of the door's ([`DOOR_SESSION`]) whose server shares this
+/// hook's parent or grandparent (the harness that started both), or in the SSH form any open mark of the door's in the
+/// seat's key folder; none when there is none.
+fn door_gave_start(folder: &std::path::Path) -> Option<String> {
+    let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
+    let mine = lineage();
+    let far = over_ssh();
+    files.flatten().filter(|f| f.path().extension().is_none()).find_map(|file| {
+        let text = std::fs::read_to_string(file.path()).ok()?;
+        let mut lines = text.lines().map(str::trim);
+        let theirs = lines.next().filter(|s| s.starts_with(DOOR_SESSION))?;
+        // the mark's processes: the door's hook start, then the server that ran it and the server's ancestors
+        let server: Vec<&str> = lines.skip(2).collect();
+        (far || same_harness(&server, &mine)).then(|| theirs.to_string())
     })
 }
 

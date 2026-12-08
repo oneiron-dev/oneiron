@@ -14,8 +14,11 @@
 #             second and the third reply hold no start.
 #   hook      the stub runs hook start (its session named) and then starts the server: the hook's start is the one
 #             start, the instructions and every reply hold none.
-#   late      the stub starts the server first (the instructions hold the start) and runs hook start after: the first
-#             tool reply holds no start (the hook gave it since).
+#   late      the stub starts the server first (the instructions hold the start) and runs hook start after: the hook
+#             gives no second start (one line says the door gave it) and the first tool reply holds none: ONE start
+#             (row m3-hooked-seat-gets-one-start; the look's ruling, q125).
+# Every entry the stub starts is made with the word --start-at-door (a harness with no hook and no wrapper: the door
+# gives the start in the instructions), as tools/m3/hooked_seat_gets_one_start.sh checks the entries without it.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/start_at_the_door_with_no_hook.sh [--keep]
 # One line a case, then the last line: "start at the door: green: ..." or "start at the door: red, <first unexpected
@@ -61,6 +64,7 @@ from mcp_client import Red, Session, whole
 case, charter_file, note, program, key, door, place, room = sys.argv[2:10]
 charter = open(charter_file, encoding="utf-8").read()
 HEAD, PART, END, DOOR = "the start in parts: ", "start part ", "the end of the start: ", "THE START AT THE DOOR"
+GIVEN = "the start of this session was given at the door"
 SHOWN = 2000
 
 def red(why):
@@ -101,14 +105,14 @@ def starts_in(r):
 env = {"PATH": "/usr/bin:/bin", "ONEIRON_DOOR": door, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
 def hook_start(session):
     p = subprocess.run([program, "hook", "start", "--session", session], input="", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
-    if p.returncode != 0 or "oneiron hook:" in p.stderr or HEAD not in p.stdout: red(f"the hook's start of {session}: {p.stderr.strip()[:200] or p.stdout[:200]!r}")
+    if p.returncode != 0 or "oneiron hook:" in p.stderr or (HEAD not in p.stdout and not (case == "late" and p.stdout.startswith(GIVEN))): red(f"the hook's start of {session}: {p.stderr.strip()[:200] or p.stdout[:200]!r}")
     if DOOR in p.stdout: red("the hook's start holds the door's line")
     return p.stdout
 
 hooked = None
 if case == "hook":
     hooked = hook_start("stub-harness-hook")
-s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", f"ONEIRON_ROOM={room}", program, "--as", key, "mcp"], 120)
+s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", f"ONEIRON_ROOM={room}", program, "--as", key, "mcp", "--start-at-door"], 120)
 try:
     r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-harness", "version": "1"}})
     words = (r.get("result") or {}).get("instructions")
@@ -132,9 +136,13 @@ try:
         if case == "hook" and block is not None: red(f"the instructions hold the start, yet the hook gave it: {block[:200]!r}")
         if case == "late" and block is None: red("the instructions hold no start, and no hook had given it then")
         if starts_in(replies[0]): red("the first reply holds the start, yet the hook gave it")
+        if case == "late":
+            if not hooked.startswith(GIVEN) or HEAD in hooked: red(f"the hook after the door's start gave a second start: {hooked[:200]!r}")
+            h, _, _ = head_of(block.partition(chr(10))[2], "the door's start in the instructions")
+            print(f"late: green (the instructions held the door's start before the hook ran, {h} characters with its head; the hook after it gave none and said so; the first, second and third replies held none: ONE start in all)")
+            sys.exit(0)
         h, _, _ = head_of(hooked, "the hook's start")
-        given = 1 + (case == "late")
-        print(f"{case}: green (the hook's start, {h} characters with its head; the instructions {'held the door' + chr(39) + 's start before the hook ran' if case == 'late' else 'held no start'}; the first, second and third replies held none: {given} start{'s' if given > 1 else ''} in all, the reply none after the hook)")
+        print(f"hook: green (the hook's start, {h} characters with its head; the instructions held no start; the first, second and third replies held none: 1 start in all, the reply none after the hook)")
         sys.exit(0)
     # no hook: the instructions hold the start's first 2,000 characters after the line that says so
     if block is None: red(f"the instructions hold no start: {words[-300:]!r}")

@@ -41,6 +41,17 @@
 //! once more in the first tool reply of the session, as a second text after the reply's own (whose first text and
 //! structured copy are as before; the budget counts both); no later reply carries it. A hook that gave the start
 //! before the instructions, or before the first reply, gives the seat the only one. Nothing is cut silently.
+//!
+//! ONE START FOR A HOOKED SEAT (row m3-hooked-seat-gets-one-start): a harness may connect its MCP servers before its
+//! start hook runs (Claude Code may), and the SSH form's server and hooks share no process. So the instructions hold
+//! the start only when the kit's MCP entry says the door gives it, the word [`START_WORD`] after `mcp`, which
+//! tools/m2/attach.sh writes only for a harness with no hook and no wrapper; an entry without it (every kit attached
+//! before this row) answers `initialize` as before the door's row. The first tool reply still carries the start when no
+//! hook gave it by then (a seat whose hook never ran gets it there); a hook start that comes after the door's start
+//! gives none ([`host_node::hook::GIVEN_AT_DOOR`]). In the SSH form the seat's own start mark in its key folder on the
+//! vault's host tells it, where no `ONEIRON_SESSION` is handed on. When the server ends (its input closes, or SIGTERM,
+//! SIGINT or SIGHUP) it ends the turn its own start opened in the seat's room by `hook end`, as a harness's hook end
+//! does; a server killed without an end leaves that turn open.
 
 use host_node::door::{self, OwnKey};
 use host_node::forms::{Forms, WalkForms};
@@ -49,6 +60,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -74,7 +86,11 @@ pub const HELD_REPLIES: usize = 8;
 /// The server's own tool that gives the next part of a long reply.
 pub const MORE_TOOL: &str = "reply_more";
 
-/// `<program> [--as <folder>] mcp [--place <json>] [--door <path>] [--reply-budget <bytes>]`, when the command line is that; `None` for any
+/// The word of a kit's MCP entry, after `mcp`, that says the door gives the start in `initialize`'s instructions: a
+/// harness with no start hook and no wrapper (row m3-hooked-seat-gets-one-start).
+pub const START_WORD: &str = "--start-at-door";
+
+/// `<program> [--as <folder>] mcp [--start-at-door] [--place <json>] [--door <path>] [--reply-budget <bytes>]`, when the command line is that; `None` for any
 /// other command line, which is the host program's. The key folder is `--as`, else `ONEIRON_AS` (as the hooks read
 /// it); with neither, each call is proved by this machine's key, on the Owner's side of the door, as `call` is. The
 /// place is the one a tool call takes when it names none (also `ONEIRON_PLACE`); the door is `ONEIRON_DOOR` unless
@@ -92,13 +108,15 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     let mut place = std::env::var(PLACE_VAR).ok().filter(|p| !p.trim().is_empty());
     let mut at = door::found_door();
     let mut budget = std::env::var(BUDGET_VAR).ok().filter(|b| !b.trim().is_empty());
+    let at_initialize = rest.contains(&START_WORD);
+    let rest: Vec<&str> = rest.iter().copied().filter(|w| *w != START_WORD).collect();
     for pair in rest.chunks(2) {
         match pair {
             ["--place", text] => place = Some((*text).to_string()),
             ["--door", path] => at = Some(PathBuf::from(path)),
             ["--reply-budget", bytes] => budget = Some((*bytes).to_string()),
             _ => {
-                eprintln!("usage: [--as <key folder>] mcp [--place <json>] [--door <path>] [--reply-budget <bytes>] (the door is {} unless --door names it; the budget is {BUDGET_VAR}, else {DEFAULT_BUDGET}; 0 turns it off)", door::DOOR_VAR);
+                eprintln!("usage: [--as <key folder>] mcp [{START_WORD}] [--place <json>] [--door <path>] [--reply-budget <bytes>] (the door is {} unless --door names it; the budget is {BUDGET_VAR}, else {DEFAULT_BUDGET}; 0 turns it off)", door::DOOR_VAR);
                 return Some(ExitCode::from(2));
             }
         }
@@ -129,10 +147,11 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
         }
     };
     let server = Server { door: at, key, folder: folder.map(PathBuf::from), place, forms: Forms::walked(&walks()) };
+    ends_on_signal();
     let stdin = io::stdin();
-    let replies = Replies::new(budget).giving_start();
+    let replies = Replies::new(budget).giving_start(at_initialize);
     let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
-    server.end_door_start(&replies);
+    end_door_start();
     match served {
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(e) => {
@@ -163,6 +182,7 @@ pub struct Replies {
     stamp: String,
     held: RefCell<(u64, VecDeque<(String, String)>)>,
     start: RefCell<DoorStart>,
+    at_initialize: bool,
 }
 
 /// The start at the door in a session: not given by this server (`Off`, as a server made in code is), not yet asked,
@@ -188,12 +208,15 @@ impl Replies {
         // this process's own mark in every cursor, so a cursor of another run of the server names nothing here
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(0);
         let stamp = format!("{:06x}", (nanos ^ u64::from(std::process::id()).rotate_left(20)) & 0xff_ffff);
-        Replies { budget, stamp, held: RefCell::new((0, VecDeque::new())), start: RefCell::new(DoorStart::Off) }
+        Replies { budget, stamp, held: RefCell::new((0, VecDeque::new())), start: RefCell::new(DoorStart::Off), at_initialize: false }
     }
 
-    /// The same session, giving the start at the door once (the server of the command line).
-    pub fn giving_start(self) -> Replies {
+    /// The same session, giving the start at the door once (the server of the command line): in the first tool reply
+    /// when no hook gave it, and in `initialize`'s instructions too when `at_initialize` (the kit's entry says
+    /// [`START_WORD`]).
+    pub fn giving_start(mut self, at_initialize: bool) -> Replies {
         *self.start.borrow_mut() = DoorStart::Unasked;
+        self.at_initialize = at_initialize;
         self
     }
 
@@ -448,14 +471,14 @@ impl Server {
     /// THE START AT THE DOOR for `initialize`'s instructions: the start as the door gives it when this session gives one
     /// and no hook gave it; it is then owed to the first tool reply.
     fn start_for_instructions(&self, replies: &Replies) -> Option<String> {
-        if replies.door_start() != DoorStart::Unasked {
+        if replies.door_start() != DoorStart::Unasked || !replies.at_initialize {
             return None;
         }
         if self.hook_gave_start() {
             *replies.start.borrow_mut() = DoorStart::Done;
             return None;
         }
-        let shown = self.start_shown(&replies.door_session());
+        let shown = self.start_shown(&replies.door_session(), true);
         *replies.start.borrow_mut() = DoorStart::Owed(shown.clone());
         Some(shown)
     }
@@ -465,7 +488,7 @@ impl Server {
     fn start_for_reply(&self, replies: &Replies) -> Option<String> {
         let owed = match replies.door_start() {
             DoorStart::Off | DoorStart::Done => return None,
-            DoorStart::Unasked => (!self.hook_gave_start()).then(|| self.start_shown(&replies.door_session())),
+            DoorStart::Unasked => (!self.hook_gave_start()).then(|| self.start_shown(&replies.door_session(), false)),
             DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some(shown),
         };
         *replies.start.borrow_mut() = DoorStart::Done;
@@ -481,7 +504,7 @@ impl Server {
     /// The start as the door gives it: `hook start` run by this program as this server's seat (its key folder, door,
     /// place; the room and the table as the harness set them), under `session`, no words; its first [`START_SHOWN`]
     /// characters after one line that says how many of how many. A start that could not run says so in that line.
-    fn start_shown(&self, session: &str) -> String {
+    fn start_shown(&self, session: &str, twice: bool) -> String {
         let mut run = match std::env::current_exe() {
             Ok(program) => Command::new(program),
             Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: this program is not found ({e})"),
@@ -495,10 +518,17 @@ impl Server {
             Some(place) => run.env(PLACE_VAR, place),
             None => run.env_remove(PLACE_VAR),
         };
+        let mut open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
         let said = match run.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output() {
             Ok(said) => said,
             Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: hook start did not run ({e})"),
         };
+        // a start printed is a turn opened in the seat's room (a hook start says its failures on the standard error)
+        if said.status.success() && !said.stdout.trim_ascii().is_empty() {
+            let envs = run.get_envs().map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string))).collect();
+            *open = Some(DoorEnd { program: PathBuf::from(run.get_program()), envs, session: session.to_string() });
+        }
+        drop(open);
         let start = String::from_utf8_lossy(&said.stdout).into_owned();
         if start.trim().is_empty() {
             let why = String::from_utf8_lossy(&said.stderr).lines().find(|l| !l.trim().is_empty()).map(str::to_string);
@@ -507,14 +537,7 @@ impl Server {
                 None => format!("{DOOR_START} (no hook gave this session its start): the vault recalls nothing for this seat here."),
             };
         }
-        door_start_text(&start)
-    }
-
-    /// The door's own start, done with when the server ends: its mark of an open turn goes.
-    pub fn end_door_start(&self, replies: &Replies) {
-        if let (Some(folder), DoorStart::Owed(_) | DoorStart::Done) = (&self.folder, replies.door_start()) {
-            host_node::hook::close_open(folder, &replies.door_session());
-        }
+        door_start_text(&start, twice)
     }
 
     /// One call through the door, proved by this server's key; the door's answer as it came (`result` or `error`).
@@ -716,9 +739,89 @@ fn cursor_of(arguments: Option<&RawValue>) -> String {
 const ASK_TOOL: &str = "talk_turn_post";
 const REQUEST_TOOL: &str = "notes_create";
 
+/// The turn the door's own start opened in the seat's room: the `hook start` that opened it (its program, door, key
+/// folder and place) and its session; `hook end` of the same ends it.
+struct DoorEnd {
+    program: PathBuf,
+    envs: Vec<(OsString, Option<OsString>)>,
+    session: String,
+}
+
+/// The door's own start of this process, while its turn stands open.
+static DOOR_OPEN: std::sync::Mutex<Option<DoorEnd>> = std::sync::Mutex::new(None);
+
+/// THE SERVER'S END (row m3-hooked-seat-gets-one-start): the turn its own start opened is ended by `hook end` of its
+/// session, as a hook end does, saying the server ended; once (the input's end and a signal may both come).
+pub fn end_door_start() {
+    let mut open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(DoorEnd { program, envs, session }) = open.take() else { return };
+    let mut end = Command::new(program);
+    end.args(["hook", "end", "--session", &session]);
+    for (k, v) in envs {
+        match v {
+            Some(v) => end.env(k, v),
+            None => end.env_remove(k),
+        };
+    }
+    let said = "asked: the start at the door\ndone and said: the door's MCP server ended (its input closed, or it was signalled to end), and with it the session its own start opened\n";
+    match end.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+        Ok(mut child) => {
+            if let Some(mut input) = child.stdin.take() {
+                let _ = input.write_all(said.as_bytes());
+            }
+            match child.wait_with_output() {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => eprintln!("host.mcp: the end of the door's own start {session}: {}", String::from_utf8_lossy(&out.stderr).trim()),
+                Err(e) => eprintln!("host.mcp: the end of the door's own start {session} did not run: {e}"),
+            }
+        }
+        Err(e) => eprintln!("host.mcp: the end of the door's own start {session} did not run: {e}"),
+    }
+}
+
+/// SIGTERM, SIGINT and SIGHUP end the server as its input's end does: one thread waits for them (blocked in every
+/// other), ends the door's own start and exits. Linux only; elsewhere a signal ends the server as before.
+#[cfg(target_os = "linux")]
+fn ends_on_signal() {
+    // the C library's own calls (the workspace keeps no libc crate); a set of signals is 1,024 bits there
+    type SigSet = [u64; 16];
+    unsafe extern "C" {
+        fn sigemptyset(set: *mut SigSet) -> i32;
+        fn sigaddset(set: *mut SigSet, signal: i32) -> i32;
+        fn pthread_sigmask(how: i32, set: *const SigSet, old: *mut SigSet) -> i32;
+        fn sigwait(set: *const SigSet, signal: *mut i32) -> i32;
+    }
+    const SIG_BLOCK: i32 = 0;
+    /// The three signals blocked in this thread (and so in every thread it starts after); `None` when not.
+    #[allow(unsafe_code)] // three calls of the C library on a set this function owns; a child's mask is reset at its start
+    fn blocked() -> Option<SigSet> {
+        let mut set: SigSet = [0; 16];
+        // SAFETY: `set` lives across each call and none keeps it; SIGHUP, SIGINT and SIGTERM are 1, 2 and 15 on Linux.
+        let done = unsafe { sigemptyset(&mut set) == 0 && [1, 2, 15].iter().all(|s| sigaddset(&mut set, *s) == 0) && pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut()) == 0 };
+        done.then_some(set)
+    }
+    /// The next of the signals in `set`.
+    #[allow(unsafe_code)] // one call of the C library on the set made above
+    fn waited(set: &SigSet) -> i32 {
+        let mut signal = 0;
+        // SAFETY: `set` and `signal` live across the call, which keeps neither.
+        while unsafe { sigwait(set, &mut signal) } != 0 {}
+        signal
+    }
+    let Some(set) = blocked() else { return };
+    let _ = std::thread::Builder::new().name("door-end".into()).spawn(move || {
+        let signal = waited(&set);
+        end_door_start();
+        std::process::exit(128 + signal);
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ends_on_signal() {}
+
 /// The start as the door gives it (`start`, what `hook start` printed): one line that says how many of its characters
 /// follow, of how many, then they: the first [`START_SHOWN`], or all of a start no longer.
-pub fn door_start_text(start: &str) -> String {
+pub fn door_start_text(start: &str, twice: bool) -> String {
     let whole = start.chars().count();
     let shown: String = start.chars().take(START_SHOWN).collect();
     let said = if whole <= START_SHOWN {
@@ -726,7 +829,8 @@ pub fn door_start_text(start: &str) -> String {
     } else {
         format!("its first {START_SHOWN} of {whole} characters, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call")
     };
-    format!("{DOOR_START} (no hook gave this session its start; the door gives it once in the instructions and once in the first tool reply): {said}:\n{shown}")
+    let given = if twice { "once in the instructions and once in the first tool reply" } else { "once, in this first tool reply" };
+    format!("{DOOR_START} (no hook gave this session its start; the door gives it {given}): {said}:\n{shown}")
 }
 
 /// What `initialize` answers; `start`, the start at the door, after the server's words.
