@@ -320,15 +320,9 @@ pub(crate) fn depths<T: Caused>(ops: &BTreeMap<OpId, T>) -> Option<BTreeMap<OpId
 fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
     let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
     let depth = depths(&chosen)?;
-    // Each character: its anchor's place, its own (depth, op) priority, and its char when shown.
-    let mut chars: BTreeMap<CharId, Option<char>> = BTreeMap::new();
-    let mut children: BTreeMap<Option<CharId>, Vec<(u64, OpId, CharId)>> = BTreeMap::new();
-    let mut previous = None;
-    for (place, c) in base {
-        chars.insert(*place, *c);
-        children.entry(previous).or_default().push((0, place.op, *place));
-        previous = Some(*place);
-    }
+    // Row hole-long-document-edit-returns-in-time: the fold walks RUNS, an operation's characters at a time, never a
+    // map entry for each character, so a long document costs a few vectors, not a tree of every character.
+    let base_places: BTreeSet<CharId> = base.iter().map(|(place, _)| *place).collect();
     // In causal order, so an anchor is placed before every run that hangs on it.
     let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
     in_order.sort();
@@ -337,7 +331,7 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
     for (d, id) in in_order {
         let op = chosen[&id];
         let len = if op.emptied > 0 { op.emptied } else { u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX) };
-        if len > MOST_CHARS_OF_ONE_OP || op.after.is_some_and(|after| !chars.contains_key(&after) && lens.get(&after.op).is_none_or(|l| after.index >= *l)) {
+        if len > MOST_CHARS_OF_ONE_OP || op.after.is_some_and(|after| !base_places.contains(&after) && lens.get(&after.op).is_none_or(|l| after.index >= *l)) {
             skipped.push(id);
             continue;
         }
@@ -362,42 +356,112 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
         }
     }
     let hangs: BTreeSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
+    // The runs: each placed operation's characters (`None`: hidden), and the runs that hang on each anchor
+    // (`None`: the start), each with its (depth, id) priority.
+    let mut runs: Vec<(OpId, Vec<Option<char>>)> = Vec::new();
+    let mut run_of: BTreeMap<OpId, usize> = BTreeMap::new();
+    let mut kids: BTreeMap<Option<CharId>, Vec<(u64, OpId, usize)>> = BTreeMap::new();
     for (d, id, op, len) in placed {
         let gone = op.emptied > 0 || hidden.get(&id).is_some_and(|h| *h >= len);
-        if gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id)) {
+        if len == 0 || (gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id))) {
             continue;
         }
-        let mut anchor = op.after;
-        let mut text = op.insert.chars();
-        for index in 0..len {
-            let place = CharId { op: id, index };
-            chars.insert(place, if op.emptied > 0 { None } else { text.next() });
-            children.entry(anchor).or_default().push((d, id, place));
-            anchor = Some(place);
+        let chars: Vec<Option<char>> = if op.emptied > 0 { vec![None; len as usize] } else { op.insert.chars().map(Some).collect() };
+        kids.entry(op.after).or_default().push((d, id, runs.len()));
+        run_of.insert(id, runs.len());
+        runs.push((id, chars));
+    }
+    for k in kids.values_mut() {
+        k.sort();
+    }
+    // The merged spans, walked over the characters that exist: of a run, or of the base.
+    let mut base_hidden: BTreeMap<OpId, Vec<(u32, u32)>> = BTreeMap::new();
+    for (op, from, to) in merged {
+        if let Some(r) = run_of.get(&op) {
+            let chars = &mut runs[*r].1;
+            let to = (to as usize).min(chars.len());
+            for c in chars.iter_mut().take(to).skip(from as usize) {
+                *c = None;
+            }
+        }
+        base_hidden.entry(op).or_default().push((from, to));
+    }
+    let base_shown = |place: &CharId, c: Option<char>| {
+        c.filter(|_| base_hidden.get(&place.op).is_none_or(|spans| !spans.iter().any(|(from, to)| *from <= place.index && place.index < *to)))
+    };
+    // Where a run stops to give way to the runs that hang on one of its characters: the indexes, in order.
+    let mut stops: Vec<Vec<u32>> = vec![Vec::new(); runs.len()];
+    let mut base_stops: BTreeSet<CharId> = BTreeSet::new();
+    for at in kids.keys().flatten() {
+        match run_of.get(&at.op) {
+            Some(r) if (at.index as usize) < runs[*r].1.len() => stops[*r].push(at.index),
+            _ => {
+                base_stops.insert(*at);
+            }
         }
     }
-    // The merged spans, walked over the characters that exist.
-    for (op, from, to) in merged {
-        chars.range_mut(CharId { op, index: from }..CharId { op, index: to }).for_each(|(_, c)| *c = None);
+    for s in &mut stops {
+        s.sort_unstable();
+    }
+    // The walk: a run goes just after its anchor, before every run anchored there by a shallower operation, and two
+    // runs of one depth in the order of their ids, highest first; the anchor's own next character comes after them.
+    enum Frame {
+        Base(usize),
+        Run(usize, u32),
     }
     let mut folded = Folded { skipped, ..Folded::default() };
-    let mut stack: Vec<CharId> = Vec::new();
-    let push = |stack: &mut Vec<CharId>, at: Option<CharId>| {
-        if let Some(kids) = children.get(&at) {
-            let mut kids = kids.clone();
-            kids.sort();
-            stack.extend(kids.into_iter().map(|(_, _, place)| place));
+    let mut stack: Vec<Frame> = Vec::new();
+    let push = |stack: &mut Vec<Frame>, at: Option<CharId>| {
+        if let Some(k) = kids.get(&at) {
+            stack.extend(k.iter().map(|(_, _, r)| Frame::Run(*r, 0)));
         }
     };
+    if !base.is_empty() {
+        stack.push(Frame::Base(0));
+    }
     push(&mut stack, None);
-    while let Some(place) = stack.pop() {
-        let shown = chars[&place];
-        folded.order.push((place, shown.is_some()));
-        if let Some(c) = shown {
-            folded.text.push(c);
-            folded.places.push(place);
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Base(mut i) => loop {
+                let (place, c) = base[i];
+                let shown = base_shown(&place, c);
+                folded.order.push((place, shown.is_some()));
+                if let Some(c) = shown {
+                    folded.text.push(c);
+                    folded.places.push(place);
+                }
+                i += 1;
+                if !base_stops.is_empty() && base_stops.contains(&place) {
+                    if i < base.len() {
+                        stack.push(Frame::Base(i));
+                    }
+                    push(&mut stack, Some(place));
+                    break;
+                }
+                if i == base.len() {
+                    break;
+                }
+            },
+            Frame::Run(r, from) => {
+                let (id, chars) = (&runs[r].0, &runs[r].1);
+                let stop = stops[r].get(stops[r].partition_point(|s| *s < from)).copied();
+                let to = stop.map_or(chars.len(), |s| s as usize + 1);
+                for (index, c) in chars.iter().enumerate().take(to).skip(from as usize) {
+                    let place = CharId { op: *id, index: index as u32 };
+                    folded.order.push((place, c.is_some()));
+                    if let Some(c) = c {
+                        folded.text.push(*c);
+                        folded.places.push(place);
+                    }
+                }
+                if let Some(s) = stop {
+                    if (s as usize) + 1 < chars.len() {
+                        stack.push(Frame::Run(r, s + 1));
+                    }
+                    push(&mut stack, Some(CharId { op: *id, index: s }));
+                }
+            }
         }
-        push(&mut stack, Some(place));
     }
     Some(folded)
 }
@@ -432,6 +496,13 @@ pub fn head_edited_scanned(view: &dyn View, entity: EntityId, scanned: Option<Ve
     let rows = scanned.map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from);
     let once = ScannedOnce { view, prefix: entity.0.to_stored().to_vec(), rows };
     (read_at(&once, DocumentId::head(entity), None).map(|read| read.version), crate::moves::document_edited(&once, entity))
+}
+
+/// Row hole-long-document-edit-returns-in-time: `view` with the rows of `entity`'s document scanned once and that scan
+/// given again to every read of them, for the reads of ONE act (an edit's body reads the document several times: the
+/// head as it stood, the text at its pin, the write, the head written). Every other read goes to `view` as asked.
+pub fn scanned_once(view: &dyn View, entity: EntityId) -> impl View + '_ {
+    ScannedOnce { view, prefix: entity.0.to_stored().to_vec(), rows: std::cell::OnceCell::new() }
 }
 
 /// A view that scans one document's rows once and gives that scan again to every read of them; every other read

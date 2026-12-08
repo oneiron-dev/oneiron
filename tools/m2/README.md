@@ -190,6 +190,15 @@ budget 0 gives byte for byte (each call's own receipt set aside); the short note
 the budget; after eight more long replies the first one's cursor is refused with the word to call the tool again. The
 piece is hosts/mcp (`Replies`): the budget, the parts, the eight held replies and the tool `reply_more`.
 
+`bash tools/m2/long_document_edit_in_time.sh` (row hole-long-document-edit-returns-in-time): an edit of a long living
+document returns in seconds. Its own vault on this machine, the lead at the seats' side of the door, through its MCP
+server (`long_document_edit_in_time_client.py`): three plans of 2,000 characters each get an append of 1,900 (revision
+2); a plan written in 29 revisions up to 34,000 characters gets the same append (revision 30). Each edit prints its
+seconds, the rows the store read for it (`rows_read` at the Owner's door around it) and its line's ms from the host's
+trace (ONEIRON_TURN_TRACE). Green: the long append within 5 s and within 3 times the short one (their median). The
+pieces are the fold of `core/core-memory/src/text_ops.rs` (it walks runs, not a tree entry for each character) and
+`memory.edit_document`, which reads its document's rows once (`text_ops::scanned_once`).
+
 `bash tools/m2/doc_replace.sh` (row hole-doc-replace): a seat replaces a document whole in one call and reads its length in
 every reply. Its own vault on A and on B, the lead at the seats' side of the door; it prints `doc_replace: green (...)` or
 `doc_replace: red (...)`. Over MCP (`doc_replace_client.py`) tools/list shows `memory_edit_document`'s replace form

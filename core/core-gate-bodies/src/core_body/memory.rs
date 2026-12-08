@@ -639,6 +639,9 @@ fn put_entity(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: DocumentEditForm = args(&edit_document_decl(), cx, input)?;
     let id = a.entity;
+    // The document's rows read once for the whole edit (row hole-long-document-edit-returns-in-time).
+    let scanned = core_memory::text_ops::scanned_once(view, id);
+    let view: &dyn View = &scanned;
     let key = entity_key(id);
     let row = row_inside(view, cx, &key)?;
     hangs_on_shown(view, cx, None, &a.written_from)?;
