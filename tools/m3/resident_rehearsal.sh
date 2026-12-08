@@ -199,7 +199,7 @@ finally:
 print(json.dumps(out))
 PY
 # plan <out> <step...>: the calls of a turn, as JSON (note <kind> <title> <text> | ask <q> | post <text> | find <words> |
-# view <note> | reads)
+# view <note> | reads | opening: the room's newest turns whole, its own opening among them)
 plan() {
   python3 -I - "$@" "$ROOM_R" "$OWNER" "$T/carried" <<'PY'
 import json, sys
@@ -215,6 +215,8 @@ while i < len(a):
             "parts": [{"text": a[i + 1], "quote": None}], "end": "Complete"}}); i += 2
     elif a[i] == "find":
         steps.append({"tool": "notes_find", "as": "find", "args": {"words": a[i + 1], "kind": None, "count": None}}); i += 2
+    elif a[i] == "opening":
+        steps.append({"tool": "talk_read_room", "as": "opening", "args": {"room": room, "after": None, "rows": 8, "order": "NewestFirst"}}); i += 1
     elif a[i] == "view":
         steps.append({"tool": "notes_brief_view", "as": "view " + a[i + 1], "args": {"note": a[i + 1]}}); i += 2
     elif a[i] == "reads":
@@ -267,7 +269,7 @@ sed -n '/^#!\/usr\/bin\/env python3$/,/^# end of oneiron-seat$/p' "$T/kit.codex"
 N1=$(python3 -I -c 'import json, sys; print(" ".join(r["output"]["note"] for f in sys.argv[1:] for r in json.load(open(f))["results"] if r["as"].startswith("note ")))' "$T/s1.mcp.1" "$T/s1.mcp.2" "$T/s1.mcp.3")
 read -r ND NR NH <<< "$N1"
 [ -n "$NH" ] || red "swap: the first seat's three notes are not named in its answers"
-plan "$T/plan2" reads find "${W}wren" view "$NH" note result "seat two's result $W" "The second seat read the ${W}wren shelf's handover." post "seat two carries on with the ${W}wren shelf." || red "swap: no plan of the new seat"
+plan "$T/plan2" reads opening find "${W}wren" view "$NH" note result "seat two's result $W" "The second seat read the ${W}wren shelf's handover." post "seat two carries on with the ${W}wren shelf." || red "swap: no plan of the new seat"
 TASK2="carry on where the last session stopped"
 S2=seat2-$W
 ( cd "$C" && printf '%s' "$TASK2" | env -i PATH=/usr/bin:/bin HOME="$T/home-codex" ONEIRON_SESSION="$S2" "$C/.codex/oneiron-seat" \
@@ -304,9 +306,9 @@ fi
 echo "swap: green (seat 1 ended; the same person by the Codex kit in the same folder, $MODEL_B named in .codex/config.toml, its key folder a copy of the first seat's; the wrapper ran the stand-in, which made its calls through the codex MCP entry)"
 
 # ---- cases
-python3 -I - "$T" "$C" "$P" "$ROOM_R" "$MODEL_A" "$MODEL_B" "$TASK2" "$([ -n "$MEM" ] || [ "$WHAT" = "a fixture folder" ] || echo owed)" <<'PY'
+python3 -I - "$T" "$C" "$P" "$ROOM_R" "$MODEL_A" "$MODEL_B" "$TASK2" "$([ -n "$MEM" ] || [ "$WHAT" = "a fixture folder" ] || echo owed)" "$S2" <<'PY'
 import json, os, re, sys
-T, C, P, ROOM, MA, MB, TASK2, OWED = sys.argv[1:]
+T, C, P, ROOM, MA, MB, TASK2, OWED, S2 = sys.argv[1:]
 def load(f): return json.load(open(os.path.join(T, f)))
 def text(f): return open(os.path.join(T, f), encoding="utf-8", errors="replace").read()
 kinds = {}
@@ -416,6 +418,27 @@ case("handover read", "Handover of the first seat" in (v.get("text") or ""), "th
 r2 = json.dumps((res(s2, "room") or {}).get("output"))
 case("turns read", len(s1turns) == 3 and all(t in r2 for t in s1turns), "the new seat's talk_read_room holds the first seat's three kept turns",
      f"the new seat's talk_read_room holds {sum(t in r2 for t in s1turns)} of the first seat's {len(s1turns)} kept turns")
+# THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried; q114's joint): the opening the new seat's
+# first start posted, read from the vault through the codex kit (talk_read_room), names each carried part that start
+# showed, with its count (the handover by its title, the memory notes, the kept turns), and no part it did not show.
+def carried_shown_at(start):
+    ho = [(m[1], m[2], m[3]) for m in re.finditer(r'^- note (\S+): "(.*)" \(the handover carried for you, at its version \S+, (\d+) lines;', start, re.M)]
+    me = sorted(m[1] for m in re.finditer(r'^- note (\S+): ".*" \(a memory carried for you, ', start, re.M))
+    tu = sorted(m[1] for m in re.finditer(r'^- turn (\S+) in room \S+, kept by .*, before this session: ', start, re.M))
+    return ho, me, tu
+opening = None
+for t in ((res(s2, "opening") or {}).get("output") or {}).get("turns") or []:
+    whole_t = "".join(m.get("text") or "" for m in t.get("messages") or [])
+    if whole_t.startswith("turn started with the vault's recall") and f"\nsession: {S2}\n" in whole_t: opening = whole_t; break
+named = next((l[len("carried and shown at this first start of the session: "):] for l in (opening or "").splitlines() if l.startswith("carried and shown at this first start of the session: ")), "")
+n_ho = [(m[2], m[1], m[3]) for m in re.finditer(r'the handover "(.*?)" \(note (\S+), (\d+) lines\)', named)]
+n_me = next((sorted(x.strip() for x in m[2].split(",") if x.strip()) for m in re.finditer(r'(\d+) memory notes \(([^)]*)\)', named) if int(m[1]) == len(m[2].split(","))), [])
+n_tu = next((sorted(x.strip() for x in m[2].split(",") if x.strip()) for m in re.finditer(r'(\d+) kept turns \(([^)]*)\)', named) if int(m[1]) == len(m[2].split(","))), [])
+s_ho, s_me, s_tu = carried_shown_at(recall)
+case("opening", opening is not None and bool(s_ho or s_me or s_tu) and n_ho == s_ho and n_me == s_me and n_tu == s_tu,
+     f"the new seat's opening, read through the codex kit's talk_read_room, names each carried part its first start showed and none it did not: {'the handover by its title (' + s_ho[0][2] + ' lines), ' if s_ho else ''}{len(s_me)} memory notes, {len(s_tu)} kept turns",
+     "the new seat's opening is not in the room the codex kit reads" if opening is None
+     else f"the new seat's first start showed {len(s_ho)} handover, {len(s_me)} memory notes and {len(s_tu)} kept turns; its opening names {len(n_ho)} handover ({'the same' if n_ho == s_ho else 'not the one shown'}), {len(n_me)} memory notes ({'the same' if n_me == s_me else 'not those shown'}) and {len(n_tu)} kept turns ({'the same' if n_tu == s_tu else 'not those shown'})" + ("" if named else ": it names no carried part (the carried block is read after the opening is posted)"))
 case("turns recalled", len(s1turns) == 3 and all(f"- turn {t} " in recall for t in s1turns),
      "the new seat's first hook start, with a plain task, shows the first seat's three turns",
      f"the new seat's first hook start, with a plain task (no word of the old turns), shows {sum(f'- turn {t} ' in recall for t in s1turns)} of the first seat's {len(s1turns)} kept turns: a turn is recalled by its words alone, so the new seat is not shown what the last session did")

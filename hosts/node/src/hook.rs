@@ -64,6 +64,13 @@
 //!   `session:` line, read cut in the start's last request, no request more), or the page holds none. A start of a
 //!   session that opened a turn before, and a start that names no session, show what they showed before; only a first
 //!   start pays the two requests more (the key's proofs, and the reads).
+//!   THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried): a start with a key folder, of a named
+//!   session, in a room the folder does not note as opened by that session ([`SESSIONS_OPENED`]) reads what was carried
+//!   in its last request (their proofs come with the first) and opens its turn after it, in one request of its own: its
+//!   opening names, in one line after the session's ([`CARRIED_SHOWN`]), each carried part the start showed with its
+//!   count (the handover by its title, the memory notes, the kept turns, each by its ids). Once the turn is opened the
+//!   folder notes the room, so a later start of the session posts in its last request as before and reads no sign. A
+//!   start with no key folder does as before: its opening is posted before the carried block is read.
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -151,6 +158,10 @@ pub const SESSIONS: &str = "sessions";
 /// file a session (its name in hex), and its end takes the mark away (row t06-kit-names-session): an MCP server started
 /// from the kit's config names no session and notes its write under the open turn its harness started.
 pub const OPEN_TURNS: &str = "sessions-open";
+/// The folder, in a key folder, where a start that opened its session's turn in a room notes that room, one file a
+/// session (its name in hex), one room a line (row m3-opening-names-what-was-carried): a later start of the session
+/// in that room knows so before it posts, so a first start's opening can name what was carried and shown.
+pub const SESSIONS_OPENED: &str = "sessions-opened";
 /// The verb whose answer names the note it wrote (`output.note`).
 const NOTE_WRITE: &str = "notes.create";
 /// The verb a start reads the tasks given to the person with, at the table.
@@ -310,6 +321,29 @@ const FIRST_TURNS: usize = 5;
 /// The label the read of the person's newest opened turn is told under, in a start's last request: its opening's
 /// `session:` line tells whether this start is its session's first.
 const FIRST_SIGN: &str = "first.sign";
+/// THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried): the label the reads of what was carried
+/// are told under in a start's last request, and the first words of the line of a session's first opening that names
+/// each carried part the start showed, with its count.
+const CARRIED_READ: &str = "carried.read";
+pub const CARRIED_SHOWN: &str = "carried and shown at this first start of the session: ";
+
+/// The person's last Complete turns of the page (`turns`, newest first) a first start reads whole and shows: those the
+/// recall does not show already, in a room.
+fn carried_turns(room: Option<&str>, turns: &[Value], recalled: &[String]) -> Vec<Value> {
+    turns.iter().filter(|t| room.is_some() && !recalled.contains(&format!("turn {}", text_of(&t["turn"])))).cloned().collect()
+}
+
+/// The reads of what was carried, in their order: the place's newest memory notes, the handover's text (when there is
+/// one) and each of `turns` whole.
+fn carried_calls(room: Option<&str>, handover: Option<&Value>, turns: &[Value]) -> Vec<(&'static str, String)> {
+    let mut calls: Vec<(&str, String)> = vec![("notes.list", format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{MEMORY_LISTED}}}", json!(MEMORY_KIND)))];
+    if let Some(note) = handover {
+        calls.push(("memory.read_document_at", format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"])));
+    }
+    let room_id = room.unwrap_or_default();
+    calls.extend(turns.iter().map(|t| (READ_TURN, turn_args(room_id, &t["turn"]))));
+    calls
+}
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
@@ -481,6 +515,29 @@ fn mark_open(folder: &std::path::Path, session: &str) {
 /// An end of `session` takes its turn's mark away.
 fn mark_closed(folder: &std::path::Path, session: &str) {
     let _ = std::fs::remove_file(open_file(folder, session));
+}
+
+/// THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried): the file of a key folder that names the
+/// rooms where `session` opened a turn at a start, one room a line.
+fn opened_file(folder: &std::path::Path, session: &str) -> PathBuf {
+    folder.join(SESSIONS_OPENED).join(core_base::hex::encode(session.as_bytes()))
+}
+
+/// Whether the key folder holds that `session` opened a turn in `room` at a start before.
+fn opened_before(folder: &std::path::Path, session: &str, room: &str) -> bool {
+    std::fs::read_to_string(opened_file(folder, session)).is_ok_and(|text| text.lines().any(|l| l.trim() == room))
+}
+
+/// A start of `session` that opened its turn in `room` notes so in the key folder. Nothing is said when it cannot.
+fn mark_opened(folder: &std::path::Path, session: &str, room: &str) {
+    use std::io::Write;
+    if opened_before(folder, session, room) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(folder.join(SESSIONS_OPENED));
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(opened_file(folder, session)) {
+        let _ = file.write_all(format!("{room}\n").as_bytes());
+    }
 }
 
 /// The session a write with no session of its own is noted under: of the turns marked open in the key folder, the one
@@ -1379,7 +1436,17 @@ impl Hook {
         // THE FIRST START OF A SESSION: one name more, for the read of the person's newest opened turn, when the start
         // names a session and reads the room.
         let sign_slot = calls.len() + 2 + 3 * usize::from(self.table.is_some()) + usize::from(self.place.is_some());
-        let told = match self.told(sign_slot + usize::from(room.is_some() && session.is_some())) {
+        // THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried): a start of a named session in a
+        // room that the key folder does not note as opened there before may be its session's first: it reads what was
+        // carried in its last request (the names of those reads come with these) and opens its turn after it, so the
+        // opening names what the start showed. A start the folder notes so is a later one and reads no sign.
+        let opened = match (self.folder.as_deref(), session, room) {
+            (Some(folder), Some(session), Some(room)) => Some(opened_before(folder, session, room)),
+            _ => None,
+        };
+        let maybe_first = opened == Some(false);
+        let carried_slot = sign_slot + 1;
+        let told = match self.told(sign_slot + usize::from(room.is_some() && session.is_some()) + if maybe_first { 2 + FIRST_TURNS } else { 0 }) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
@@ -1504,7 +1571,7 @@ impl Hook {
                     let headers = page["turns"].as_array().cloned().unwrap_or_default();
                     // The person's newest turn a start opened, newest first on the page: none, this session's first
                     // start; else its opening names the session that opened it, read in the last request.
-                    if session.is_some() && !me.is_null() {
+                    if session.is_some() && !me.is_null() && opened != Some(true) {
                         sign = match headers.iter().position(|t| t["row"]["author"] == me && headed_kept_by_hooks(t)) {
                             None => Sign::First,
                             Some(i) => Sign::Ask { turn: headers[i]["turn"].clone(), after: if i == 0 { Value::Null } else { headers[i - 1]["turn"].clone() } },
@@ -1634,17 +1701,25 @@ impl Hook {
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
         let read_args = plan_id.as_ref().map(|id| plan_slice(id, &Value::Null, 0));
-        let opening = match (room, head) {
-            (Some(room), Some(head)) => {
-                let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
-                // What was asked stands whole, every byte as given: an end that finds it here carries it no second time.
-                // The turn is bound to the harness's session when it names one; else what was asked tells it apart.
-                let bound = session.map(|s| format!("{SESSION}{s}\n")).unwrap_or_default();
-                Some((room, head, format!("{OPENED}: {total} lines{of}\n{bound}{ASKED}{asked}")))
-            }
+        // The opening's text; `named`, the line that names what was carried and shown at a session's first start (row
+        // m3-opening-names-what-was-carried), after the session's line and before what was asked.
+        let opening_text = |named: &str| {
+            let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
+            // What was asked stands whole, every byte as given: an end that finds it here carries it no second time.
+            // The turn is bound to the harness's session when it names one; else what was asked tells it apart.
+            let bound = session.map(|s| format!("{SESSION}{s}\n")).unwrap_or_default();
+            format!("{OPENED}: {total} lines{of}\n{bound}{named}{ASKED}{asked}")
+        };
+        let mut opening = match (room, head) {
+            (Some(room), Some(head)) => Some((room, head, opening_text(""))),
             _ => None,
         };
         let post = opening.as_ref().map(|(room, head, text)| post_args(room, head, &Value::Null, text, "Incomplete"));
+        // THE OPENING NAMES WHAT WAS CARRIED: a start that may be its session's first reads what was carried in this
+        // request, and opens its turn after it, in one request of its own.
+        let handover = plans.iter().find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED))).cloned();
+        let to_carry: Vec<Value> = if maybe_first && !matches!(sign, Sign::Later) { carried_turns(room, &last_turns, &recalled) } else { Vec::new() };
+        let carry_calls: Vec<(&str, String)> = if maybe_first && !matches!(sign, Sign::Later) { carried_calls(room, handover.as_ref(), &to_carry) } else { Vec::new() };
         // The tasks given to the person at the table, read with them once the person is known.
         let whom = [&person, &room_actor, &asker].into_iter().find(|p| !p.is_null()).cloned().unwrap_or(Value::Null);
         let given_args = match (&self.table, told.get(calls.len() + 2)) {
@@ -1672,24 +1747,29 @@ impl Hook {
             _ => None,
         };
         let sign_told = told.get(sign_slot);
-        let last: Vec<(&str, &str, &String, &Told, Option<&str>)> = sign_args
+        let mut last: Vec<(&str, &str, &String, &Told, Option<&str>)> = sign_args
             .iter()
             .zip(sign_told)
             .map(|(a, t)| (FIRST_SIGN, "talk.read.room", a, t, self.place.as_deref()))
             .chain(read_args.iter().map(|a| ("memory.read_document_at", "memory.read_document_at", a, read_told, self.place.as_deref())))
-            .chain(post.iter().map(|a| (POST, POST, a, post_told, self.place.as_deref())))
+            .chain(post.iter().filter(|_| !maybe_first).map(|a| (POST, POST, a, post_told, self.place.as_deref())))
             .chain(given_args.iter().zip(given_told).map(|(a, t)| (GIVEN_VERB, GIVEN_VERB, a, t, self.table.as_deref())))
             .chain(questions_args.iter().zip(questions_told).map(|(a, t)| (QUESTIONS_VERB, QUESTIONS_VERB, a, t, self.table.as_deref())))
             .chain(direction_args.iter().zip(direction_told).map(|(a, t)| (DIRECTION_READ, "memory.read_document_at", a, t, self.table.as_deref())))
             .chain(charter_args.iter().zip(charter_told).map(|(a, t)| (CHARTER_READ, "memory.read_document_at", a, t, self.place.as_deref())))
             .collect();
+        let carried_from = last.len();
+        last.extend(carry_calls.iter().zip(told.get(carried_slot..).unwrap_or_default()).map(|((verb, args), t)| (CARRIED_READ, *verb, args, t, self.place.as_deref())));
         let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
+        let mut carried_answers: Vec<Result<Value, String>> = Vec::new();
         if !last.is_empty() {
             let params: Vec<String> = last.iter().map(|(_, verb, args, told, at)| self.params_at(*at, verb, args, Some(told))).collect();
-            match door::ask_calls(&self.door, &params) {
-                Ok(answers) => last_answers = last.iter().zip(answers).map(|((label, verb, args, told, _), answer)| (*label, self.answered_raw(verb, args, told, answer))).collect(),
-                Err(e) => last_answers = last.iter().map(|(label, verb, ..)| (*label, Err(format!("{verb}: {e}")))).collect(),
-            }
+            let mut all: Vec<(&str, &str, Result<Value, String>)> = match door::ask_calls(&self.door, &params) {
+                Ok(answers) => last.iter().zip(answers).map(|((label, verb, args, told, _), answer)| (*label, *verb, self.answered_raw(verb, args, told, answer))).collect(),
+                Err(e) => last.iter().map(|(label, verb, ..)| (*label, *verb, Err(format!("{verb}: {e}")))).collect(),
+            };
+            carried_answers = all.split_off(carried_from.min(all.len())).into_iter().map(|(_, verb, answer)| answer.and_then(|answer| result_of(verb, &answer))).collect();
+            last_answers = all.into_iter().map(|(label, _, answer)| (label, answer)).collect();
         }
         // THE FIRST START OF A SESSION: the page held no turn the person opened at a start, or the newest one's opening
         // names another session (or none, read whole). A read refused or not the turn asked for: a later start, as today.
@@ -1834,9 +1914,16 @@ impl Hook {
         let carried_at = unkept_lines.len() + usize::from(plan.is_some());
         lines.splice(0..0, unkept_lines);
         if let (true, Some(session)) = (first, session) {
-            let handover = plans.iter().find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)));
-            let carried = self.carried_lines(room, session, &whom, handover, &last_turns, &recalled, &mut unread, &mut parts);
+            let (carried, named) = if maybe_first {
+                self.carried_shown(room, session, &whom, handover.as_ref(), &recalled, carried_answers, &mut unread, &mut parts)
+            } else {
+                self.carried_lines(room, session, &whom, handover.as_ref(), &last_turns, &recalled, &mut unread, &mut parts)
+            };
             lines.splice(carried_at..carried_at, carried);
+            // THE OPENING NAMES WHAT WAS CARRIED: the opening, not posted yet, names each carried part the start shows.
+            if let (Some(named), Some((_, _, text))) = (named.filter(|_| maybe_first), opening.as_mut()) {
+                *text = opening_text(&format!("{named}\n"));
+            }
         }
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
         let mut out: Vec<String> = Vec::new();
@@ -1857,10 +1944,27 @@ impl Hook {
         }
         // Another session of the key may have opened its turn in the room since the head was read (a builder and its
         // helper start together): the post is told again after the head as it stands then.
-        if let (Some((room, _, text)), Some(first)) = (&opening, last_answers.remove(POST)) {
+        // A start that may be its session's first opens its turn now, in one request of its own, its opening naming what
+        // was carried and shown; the key folder then notes the room, so a later start of the session posts as before.
+        let posted_now = match (&opening, maybe_first) {
+            (Some((room, head, text)), true) => {
+                let args = post_args(room, head, &Value::Null, text, "Incomplete");
+                Some(match door::ask_calls(&self.door, &[self.params(POST, &args, Some(post_told))]) {
+                    Ok(answers) => answers.into_iter().next().ok_or_else(|| format!("{POST}: no answer")).and_then(|answer| self.answered_raw(POST, &args, post_told, answer)),
+                    Err(e) => Err(format!("{POST}: {e}")),
+                })
+            }
+            _ => None,
+        };
+        if let (Some((room, _, text)), Some(first)) = (&opening, posted_now.or_else(|| last_answers.remove(POST))) {
             let (posted, tries) = self.post_after_head(room, first, |head| post_args(room, head, &Value::Null, text, "Incomplete"));
-            if let Err(e) = posted {
-                eprintln!("oneiron hook: the turn is not opened in the room: {e} (told {tries} times)");
+            match posted {
+                Err(e) => eprintln!("oneiron hook: the turn is not opened in the room: {e} (told {tries} times)"),
+                Ok(_) => {
+                    if let (Some(folder), Some(session)) = (self.folder.as_deref(), session) {
+                        mark_opened(folder, session, room);
+                    }
+                }
             }
         }
         ExitCode::SUCCESS
@@ -1911,30 +2015,39 @@ impl Hook {
     /// (`recalled`) is not shown twice. A memory list refused says nothing (a place with no kind `memory`); the
     /// handover's text or a turn refused is named among what was not read. Nothing carried: no line.
     #[allow(clippy::too_many_arguments)]
-    fn carried_lines(&self, room: Option<&str>, session: &str, person: &Value, handover: Option<&Value>, turns: &[Value], recalled: &[String], unread: &mut Vec<Unread>, parts: &mut Vec<Part>) -> Vec<String> {
+    fn carried_lines(&self, room: Option<&str>, session: &str, person: &Value, handover: Option<&Value>, turns: &[Value], recalled: &[String], unread: &mut Vec<Unread>, parts: &mut Vec<Part>) -> (Vec<String>, Option<String>) {
         if person.is_null() {
-            return Vec::new();
+            return (Vec::new(), None);
         }
-        let turns: Vec<&Value> = turns.iter().filter(|t| room.is_some() && !recalled.contains(&format!("turn {}", text_of(&t["turn"])))).collect();
-        let mut calls: Vec<(&str, String)> = vec![("notes.list", format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{MEMORY_LISTED}}}", json!(MEMORY_KIND)))];
-        if let Some(note) = handover {
-            calls.push(("memory.read_document_at", format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"])));
-        }
-        let room_id = room.unwrap_or_default();
-        calls.extend(turns.iter().map(|t| (READ_TURN, turn_args(room_id, &t["turn"]))));
+        let turns = carried_turns(room, turns, recalled);
+        let calls = carried_calls(room, handover, &turns);
         let answered = self.told(calls.len()).and_then(|told| {
             let params: Vec<String> = calls.iter().zip(&told).map(|((verb, args), t)| self.params(verb, args, Some(t))).collect();
             let answers = door::ask_calls(&self.door, &params).map_err(|e| e.to_string())?;
             Ok(calls.iter().zip(&told).zip(answers).map(|(((verb, args), t), answer)| self.answered(verb, args, t, answer)).collect::<Vec<_>>())
         });
-        let mut answered = match answered {
-            Ok(answered) => answered.into_iter(),
+        match answered {
+            Ok(answered) => self.carried_shown(room, session, person, handover, recalled, answered, unread, parts),
             Err(e) => {
                 unread.push(Unread::of("what was carried for you", &e));
-                return Vec::new();
+                (Vec::new(), None)
             }
-        };
+        }
+    }
+
+    /// The lines of what was carried for `person` from the answers to [`carried_calls`] (in their order), and the ONE
+    /// line the opening names them by (row m3-opening-names-what-was-carried): each carried part the lines show, with
+    /// its count, after [`CARRIED_SHOWN`]: the handover by its title, the memory notes and the kept turns, each by its
+    /// ids. A part not shown (refused, or none) is not named; nothing shown, no line.
+    #[allow(clippy::too_many_arguments)]
+    fn carried_shown(&self, room: Option<&str>, session: &str, person: &Value, handover: Option<&Value>, recalled: &[String], answered: Vec<Result<Value, String>>, unread: &mut Vec<Unread>, parts: &mut Vec<Part>) -> (Vec<String>, Option<String>) {
+        if person.is_null() {
+            return (Vec::new(), None);
+        }
+        let room_id = room.unwrap_or_default();
+        let mut answered = answered.into_iter();
         let mut lines = Vec::new();
+        let mut named: Vec<String> = Vec::new();
         let memory: Vec<Value> = match answered.next() {
             Some(Ok(listed)) => listed["output"]
                 .as_array()
@@ -1960,6 +2073,7 @@ impl Hook {
                         text_of(&note["kind"]),
                         text_of(&note["writer"])
                     );
+                    named.push(format!("the handover \"{}\" (note {}, {} lines)", one_line(&text_of(&note["title"]), 200), text_of(&note["note"]), text.lines().count()));
                     parts.push(Part::document(&first, 1 + text.lines().count() + usize::from(stopped.is_some()), format!("the handover carried for you, note {}", text_of(&note["note"])), &note["note"], false));
                     lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
@@ -1982,11 +2096,16 @@ impl Hook {
                 json!({ "note": note["note"] })
             ));
         }
+        if !memory.is_empty() {
+            named.push(format!("{} memory notes ({})", memory.len(), memory.iter().map(|n| text_of(&n["note"])).collect::<Vec<_>>().join(", ")));
+        }
         let mut kept = Vec::new();
+        let mut kept_ids = Vec::new();
         for answer in answered {
             match answer {
                 Ok(read) => {
                     if let Some(t) = read.pointer("/output/turn").filter(|t| !t.is_null()) {
+                        kept_ids.push(text_of(&t["turn"]));
                         kept.push(format!(
                             "- turn {} in room {room_id}, kept by {} at {}, before this session: {}",
                             text_of(&t["turn"]),
@@ -1998,6 +2117,10 @@ impl Hook {
                 }
                 Err(e) => unread.push(Unread::of("your last turns", &e)),
             }
+        }
+        if !kept_ids.is_empty() {
+            kept_ids.reverse();
+            named.push(format!("{} kept turns ({})", kept_ids.len(), kept_ids.join(", ")));
         }
         // The carried memory notes are one part, read again by the one list of them (each line names its own read too);
         // the last turns one part, read again by the room's newest page of them.
@@ -2011,10 +2134,11 @@ impl Hook {
         }
         lines.extend(kept.into_iter().rev());
         if lines.is_empty() {
-            return lines;
+            return (lines, None);
         }
         lines.insert(0, format!("- the first start of session {session} in this room: what was carried for you, once, whatever the task says (a later start of the session recalls by its words):"));
-        lines
+        let named = (!named.is_empty()).then(|| format!("{CARRIED_SHOWN}{}", named.join("; ")));
+        (lines, named)
     }
 
     fn wrote_since(&self, person: &Value, at: &Value, session: Option<&str>) -> String {
