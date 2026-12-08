@@ -20,6 +20,15 @@ each line, the readings it was judged by. (Row m3-paired-clocks-shown-in-the-pap
   whose first is ONE text alone within the budget, the start inside it (tools/m2/reply_budget.sh read red, 'part 1 is not
   one text alone'). KEPT: everything the check asks. The start is given once, at the first call. The second reply holds
   none. The seat's room holds ONE start turn of the door's, by the seat, and no second one. Nothing else changed.
+- 2026-12-09, row m3-move-in-ssh-form-holds-the-door-start: tools/m3/move_in_ssh_form.sh reads both forms in one state.
+  The host A form's MCP session is held open after its people_read until the ssh form's has answered and ended (the
+  hold of tools/m3/kits_ssh_form.sh; it is the session's own, so it holds for an entry that names no room too), for the
+  mcp case, the short list and the second machine; the turn the move's start line opened is ended by the kit's hook
+  line 2 through ssh before them; the two bodies are compared whole, each with its own door session (a door start names
+  its own where a first start shows what was carried). WHY: the first form's door start kept its turn in the seat's
+  room between the two calls, and an open hook start in the seat's key folder is the ssh form's own harness's start
+  (m3-hooked-seat-gets-one-start) but not the host A form's: the check read red on the head with both forms answering
+  as designed. KEPT: the same bytes from both forms for every kit it names. Nothing changed in core/ or hosts/.
 
 ## Both readings, side by side, at one commit: ae7fe8fb55 (rebuild's head where the clocks landed)
 

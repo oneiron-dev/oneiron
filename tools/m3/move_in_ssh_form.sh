@@ -16,7 +16,13 @@
 #             to the vault's host, its wrapper names the host, no Owner's door; codex's entry names env_vars =
 #             ["SSH_AUTH_SOCK"]; its start line runs hook start on the vault's host through ssh; the other lines unchanged;
 #   mcp       the ssh form's MCP entry, started as the harness starts it, answers initialize, tools/list and ONE tool call
-#             (people_read at the company's place) as the lead, through ssh, the same bytes as the host A form's;
+#             (people_read at the company's place) as the lead, through ssh, the same bytes as the host A form's. THE SAME
+#             STATE (row m3-move-in-ssh-form-holds-the-door-start, the hold of tools/m3/kits_ssh_form.sh): an entry that
+#             names the seat's room gives its session a door start whose turn is kept in the room when the session ends, so
+#             the host A form's session is held open after its answer (its door's start not ended, its turn not kept)
+#             until the ssh form's session has answered and ended; only then does it end. The hold is the session's
+#             alone, so it holds as well for an entry that names no room. Each comparison below with the host A form's
+#             bytes (the short list's, the second machine's) is made the same way;
 #   hooks     the ssh form's wrapper around a stand-in harness (no model) runs hook start and hook end through ssh: the
 #             recall shows the company's handover and the turn is kept Complete in the company's room; the move's start
 #             line, run as printed, answers the recall through ssh too.
@@ -41,8 +47,8 @@ red() { echo "move-in ssh form: red, $1"; exit 1; }
 # the account's ssh folder (names, sizes, times, modes and bytes), here and on the second machine: read again at the end
 SSH_STATE='if [ -d "$HOME/.ssh" ]; then cd "$HOME/.ssh" && { find . -xdev -type f -printf "%p %s %T@ %m\n" | sort; find . -xdev -type f -exec sha256sum {} + 2>/dev/null | sort; } | sha256sum | cut -c1-16; else echo absent; fi'
 SSH_BEFORE=$(bash -c "$SSH_STATE")
-AGENT_PID=""; FAR_DIR=""; HB=""
-leave() { [ -z "$AGENT_PID" ] || kill "$AGENT_PID" 2> /dev/null; [ -z "$FAR_DIR" ] || "${M1_SSH[@]}" "$HB" "rm -rf $FAR_DIR" < /dev/null > /dev/null 2>&1; m1_cleanup; }
+AGENT_PID=""; FAR_DIR=""; HB=""; HOLD_AT=""; HOLD_PID=""
+leave() { [ -z "$HOLD_AT" ] || touch "$HOLD_AT.go" 2> /dev/null; [ -z "$HOLD_PID" ] || wait "$HOLD_PID" 2> /dev/null; [ -z "$AGENT_PID" ] || kill "$AGENT_PID" 2> /dev/null; [ -z "$FAR_DIR" ] || "${M1_SSH[@]}" "$HB" "rm -rf $FAR_DIR" < /dev/null > /dev/null 2>&1; m1_cleanup; }
 trap leave EXIT
 build || red "$WHY"
 need_a && need_pack notes && need_pack talk && need_b || red "$WHY"
@@ -96,14 +102,16 @@ calls() { grep -c -P "^\Q$1\E\t.*$2\$" "$T/ssh.log"; }
 
 # the MCP client: the entry as the harness reads it (TOML for codex and grok, prime-agent's settings for sol). plain: the
 # entry's variables with PATH (and HOME) alone; codex: as codex starts it, codex's short list of the caller's variables,
-# those the entry names in env_vars, and the entry's own. initialize, tools/list, people_read at the company's place
+# those the entry names in env_vars, and the entry's own. initialize, tools/list, people_read at the company's place;
+# <kept>: the call's body (receipt aside) written there; <hold>: after its answer, <hold>.held is written and the session
+# stays open (its door's start, when it gave one, not ended) until <hold>.go is there (at most 600 s)
 cp "$m2/mcp_client.py" "$T/mcp_client.py"
 cat > "$T/client.py" <<'PY'
-import hashlib, json, os, sys, tomllib
+import hashlib, json, os, sys, time, tomllib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mcp_client import Red, Session, whole
 SHORT = ("HOME", "LOGNAME", "PATH", "SHELL", "USER", "__CF_USER_TEXT_ENCODING", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ")
-mode, path, person, place, home = (sys.argv[1:] + [""])[:5]
+mode, path, person, place, home, hold, kept = (sys.argv[1:] + [""] * 3)[:7]
 s = None
 try:
     if path.endswith(".toml"):
@@ -131,14 +139,48 @@ try:
     if actor != person: raise Red(f"people_read was answered as {actor}, not the lead {person}")
     body = json.dumps({k: v for k, v in o.items() if k != "receipt"}, sort_keys=True)
     h = lambda b: hashlib.sha256(b.encode()).hexdigest()[:16]
+    if kept: open(kept, "w").write(body)
     print(json.dumps({"ok": True, "tools": len(names), "list": h(json.dumps(tl["result"], sort_keys=True)), "call": h(body), "bytes": len(body), "actor": actor,
-                      "answer": o.get("answer"), "vars": sorted(os.environ)}))
+                      "answer": o.get("answer"), "vars": sorted(os.environ)}), flush=True)
+    if hold:
+        open(hold + ".held", "w").close()
+        t = time.time()
+        while not os.path.exists(hold + ".go") and time.time() - t < 600:
+            time.sleep(0.1)
 except (Red, OSError, KeyError, ValueError, tomllib.TOMLDecodeError) as x:
     print(json.dumps({"ok": False, "why": f"{type(x).__name__}: {x}"})); sys.exit(1)
 finally:
     if s is not None: s.close()
 PY
 STANDIN='import sys; d = sys.stdin.read(); sys.stdout.write("stand-in was handed:\n" + d + "\n[end of what it was handed]\n")'
+# held_a <entry> <person> <place> <out>: the host A form's people_read, its session held open after its answer (as
+# kits_ssh_form.sh holds it) until released; 0 once it answered and holds, else 1 (it has ended)
+held_a() {
+  HOLD_AT=$4.hold; rm -f "$HOLD_AT.held" "$HOLD_AT.go"
+  PATH=$SPATH python3 -I "$T/client.py" plain "$1" "$2" "$3" "" "$HOLD_AT" "$4.body" > "$4" 2> "$4.err" & HOLD_PID=$!
+  for _ in $(seq 1 1500); do [ -e "$HOLD_AT.held" ] || ! kill -0 "$HOLD_PID" 2> /dev/null && break; sleep 0.1; done
+  [ -e "$HOLD_AT.held" ] || { release; return 1; }
+}
+# release: the held session ends (its door's start ends and keeps its turn); the host A form's client's exit
+release() { local rc=0; [ -z "$HOLD_AT" ] || touch "$HOLD_AT.go"; [ -z "$HOLD_PID" ] || wait "$HOLD_PID" || rc=$?; HOLD_AT=""; HOLD_PID=""; return $rc; }
+# same_body <a.body> <s.body>: the two bodies of people_read, the same bytes but the door's session each server names
+# (as tools/m3/kits_ssh_form.sh compares its two recalls): a door start names its own session (door-start-<process>-
+# <stamp>, the server's own) where the seat's first start shows what was carried, so the ssh form's body must be the
+# host A form's with the ssh form's door session in place of the host A form's (a session named in one body alone, at
+# most one each; the sessions both name stay as they are). Prints "same <lines naming its own session>" or where they
+# first part, a few bytes of each around it (exit 1)
+same_body() { python3 -I -c '
+import re, sys
+a, b = (open(p, errors="replace").read() for p in sys.argv[1:3])
+door = lambda t: set(re.findall(r"door-start-[0-9]+-[0-9a-f]{6}", t))
+oa, ob = sorted(door(a) - door(b)), sorted(door(b) - door(a))
+if len(oa) > 1 or len(ob) > 1 or len(oa) != len(ob):
+    print(f"the door sessions named in one body alone: {oa} against {ob}"); sys.exit(1)
+if oa: a = a.replace(oa[0], ob[0])
+if a == b:
+    print(f"same {sum(1 for l in b.splitlines() if ob and ob[0] in l)}"); sys.exit(0)
+i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+print(f"first apart (each with its own door session) at byte {i} of {len(a)} and {len(b)}: {a[max(0, i - 40):i + 80]!r} against {b[max(0, i - 40):i + 80]!r}"); sys.exit(1)' "$1" "$2" 2>&1; }
 
 # write the two files of a printed kit into a workspace: the MCP entry by its file and the wrapper; prints the entry's path
 files() {
@@ -220,14 +262,16 @@ else: assert "env_vars" not in e, "the entry names env_vars"' "$e_s" "$VH" "$k" 
   echo "kit ($k): green (--vault-host: attach.sh's ssh form, the entry runs ssh to the vault's host$([ "$k" = codex ] && echo ' with env_vars = ["SSH_AUTH_SOCK"]'), the wrapper names it; the start line runs hook start there through ssh; the other lines unchanged)"
 
   # mcp: through ssh, the same bytes as the host A form
+  # the same state: the host A form's session held open after its answer until the ssh form's session has ended
   before=$(calls "$VH" mcp)
-  PATH=$SPATH python3 -I "$T/client.py" plain "$e_a" "$P" "$place" "" > "$T/mcp.$k.a" 2> "$T/mcp.$k.a.err" || red "$k: the host A form's MCP entry: $(jget "$T/mcp.$k.a" why 2>/dev/null || first "$T/mcp.$k.a" "$T/mcp.$k.a.err")"
-  PATH=$SPATH python3 -I "$T/client.py" plain "$e_s" "$P" "$place" "$SSH_HOME" > "$T/mcp.$k.s" 2> "$T/mcp.$k.s.err" || red "$k: the ssh form's MCP entry: $(jget "$T/mcp.$k.s" why 2>/dev/null || first "$T/mcp.$k.s" "$T/mcp.$k.s.err")"
+  held_a "$e_a" "$P" "$place" "$T/mcp.$k.a" || red "$k: the host A form's MCP entry: $(jget "$T/mcp.$k.a" why 2>/dev/null || first "$T/mcp.$k.a" "$T/mcp.$k.a.err")"
+  PATH=$SPATH python3 -I "$T/client.py" plain "$e_s" "$P" "$place" "$SSH_HOME" "" "$T/mcp.$k.s.body" > "$T/mcp.$k.s" 2> "$T/mcp.$k.s.err"; rc_s=$?
+  release || red "$k: the host A form's MCP entry, held: $(jget "$T/mcp.$k.a" why 2>/dev/null || first "$T/mcp.$k.a" "$T/mcp.$k.a.err")"
+  [ "$rc_s" = 0 ] || red "$k: the ssh form's MCP entry: $(jget "$T/mcp.$k.s" why 2>/dev/null || first "$T/mcp.$k.s" "$T/mcp.$k.s.err")"
   [ "$(calls "$VH" mcp)" -gt "$before" ] || red "$k: the ssh form's MCP server did not run through ssh to the vault's host"
-  for x in list call; do
-    [ "$(jget "$T/mcp.$k.s" $x)" = "$(jget "$T/mcp.$k.a" $x)" ] || red "$k: the ssh form's $x answered other bytes than the host A form's"
-  done
-  echo "mcp ($k): green (through ssh: initialize, tools/list $(jget "$T/mcp.$k.s" tools) tools and people_read answered $(jget "$T/mcp.$k.s" answer) as the lead ${P:0:12}, the same bytes as the host A form's: $(jget "$T/mcp.$k.s" call))"
+  [ "$(jget "$T/mcp.$k.s" list)" = "$(jget "$T/mcp.$k.a" list)" ] || red "$k: the ssh form's list answered other bytes than the host A form's ($(jget "$T/mcp.$k.s" list) against $(jget "$T/mcp.$k.a" list))"
+  same=$(same_body "$T/mcp.$k.a.body" "$T/mcp.$k.s.body") || red "$k: the ssh form's call answered other bytes than the host A form's, the host A form's session held ($(jget "$T/mcp.$k.s" call) against $(jget "$T/mcp.$k.a" call); $same)"
+  echo "mcp ($k): green (through ssh: initialize, tools/list $(jget "$T/mcp.$k.s" tools) tools and people_read answered $(jget "$T/mcp.$k.s" answer) as the lead ${P:0:12}, the same $(jget "$T/mcp.$k.s" bytes) bytes as the host A form's$([ "${same#same }" != 0 ] && echo " (each naming its own door session in ${same#same } line)"), its session held open until the ssh form's ended: $(jget "$T/mcp.$k.s" call))"
 
   # hooks: the wrapper around the stand-in, through ssh; the move's start line as printed
   ask="lima$RANDOM$RANDOM"; bs=$(calls "$VH" "hook start"); be=$(calls "$VH" "hook end")
@@ -240,7 +284,16 @@ else: assert "env_vars" not in e, "the entry names env_vars"' "$e_s" "$VH" "$k" 
   ( cd "$T" && env -i PATH="$SPATH" HOME="${SSH_HOME:-$T}" TASK="the $word ledger" bash -c "$START_S" ) > "$T/start.$k" 2> "$T/start.$k.err" \
     || red "$k: the move's start line, run as printed, failed: $(first "$T/start.$k.err" "$T/start.$k")"
   tail -n +$((n0 + 1)) "$T/ssh.log" | grep -qP "^\Q$VH\E\t" && grep -qF -- "$word" "$T/start.$k" || red "$k: the move's start line did not answer the recall through ssh: $(first "$T/start.$k" "$T/start.$k.err")"
-  echo "hooks ($k): green (the ssh form's wrapper: hook start through ssh handed the stand-in the handover, hook end through ssh kept turn ${turn:0:12} Complete in the room ${room:0:12}; the move's start line answered the recall through ssh)"
+  # THE SAME STATE (row m3-move-in-ssh-form-holds-the-door-start): the turn the start line opened is ended as the lead's
+  # harness ends it, by the kit's hook line 2 from another machine (through ssh, the same task). Left open, its hook's
+  # start mark stays in the seat's key folder on the vault's host, and there the ssh form's door takes it as its own
+  # harness's start and gives none (row m3-hooked-seat-gets-one-start) while the host A form's door gives its own: the
+  # comparisons below would read the two forms in two states
+  pat='hook\ start\ --query\ '
+  END_S="printf 'asked: %s\\ndone and said: %s\\n' \"\$TASK\" \"\$RESULT\" | ${START_S%"$pat"*}hook\\ end"
+  ( cd "$T" && env -i PATH="$SPATH" HOME="${SSH_HOME:-$T}" TASK="the $word ledger" RESULT="the ledger read" bash -c "$END_S" ) > "$T/end.$k" 2> "$T/end.$k.err" \
+    || red "$k: the start line's turn was not ended by the kit's hook line 2 through ssh: $(first "$T/end.$k.err" "$T/end.$k")"
+  echo "hooks ($k): green (the ssh form's wrapper: hook start through ssh handed the stand-in the handover, hook end through ssh kept turn ${turn:0:12} Complete in the room ${room:0:12}; the move's start line answered the recall through ssh, and its turn was ended by hook line 2 through ssh)"
   SAID[$k]="$k (the ssh form written by the move: hook start, hook end and people_read through ssh)"
   [ "$k" = codex ] && { CODEX_ENTRY=$e_s; CODEX_WS=$T/ws-$k-s; CODEX_P=$P; CODEX_PLACE=$place; CODEX_ROOM=$room; CODEX_WORD=$word; CODEX_ENTRY_A=$e_a; CODEX_KA=$KA; CODEX_COMPANY=$COMPANY; }
 done
@@ -262,15 +315,18 @@ else HELD="a throwaway agent (the stub asks only for a live agent)"; fi
 ( cd "$T" && env -i "${short[@]}" python3 -I "$T/client.py" codex "$CODEX_ENTRY" "$CODEX_P" "$CODEX_PLACE" ) > "$T/mcp.short" 2> "$T/mcp.short.err" \
   && red "codex's entry under its short list alone (no SSH_AUTH_SOCK) was answered: the key is not only in the agent ($(first "$T/mcp.short"))"
 grep -q 'Permission denied\|publickey' "$T/mcp.short.err" "$T/mcp.short" || red "codex's entry under its short list alone was not refused by ssh for want of a key: $(first "$T/mcp.short" "$T/mcp.short.err")"
-# a_call: people_read through the codex kit's host A form now (the place's answer moves as the check goes on)
-a_call() { PATH=$SPATH python3 -I "$T/client.py" plain "$CODEX_ENTRY_A" "$CODEX_P" "$CODEX_PLACE" "" > "$T/mcp.a.now" 2> "$T/mcp.a.now.err" && jget "$T/mcp.a.now" call; }
+# a_held <out>: people_read through the codex kit's host A form now (the place's answer moves as the check goes on), its
+# session held open until release, so the call it is compared with reads the same state
+a_held() { held_a "$CODEX_ENTRY_A" "$CODEX_P" "$CODEX_PLACE" "$1" || red "the codex kit's host A form's MCP entry: $(jget "$1" why 2>/dev/null || first "$1" "$1.err")"; }
 agent_calls() { grep -c -P "^\\Q$VH\\E\tagent .* mcp\$" "$T/ssh.log"; }
 before=$(agent_calls)
-( cd "$T" && env -i "${short[@]}" SSH_AUTH_SOCK="$T/agent.sock" python3 -I "$T/client.py" codex "$CODEX_ENTRY" "$CODEX_P" "$CODEX_PLACE" ) > "$T/mcp.agent" 2> "$T/mcp.agent.err" \
-  || red "codex's entry under its short list and SSH_AUTH_SOCK, the key only in the agent: $(jget "$T/mcp.agent" why 2>/dev/null || first "$T/mcp.agent" "$T/mcp.agent.err")"
+a_held "$T/mcp.a.agent"
+( cd "$T" && env -i "${short[@]}" SSH_AUTH_SOCK="$T/agent.sock" python3 -I "$T/client.py" codex "$CODEX_ENTRY" "$CODEX_P" "$CODEX_PLACE" "" "" "$T/mcp.agent.body" ) > "$T/mcp.agent" 2> "$T/mcp.agent.err"; rc_s=$?
+release || red "the codex kit's host A form's MCP entry, held: $(jget "$T/mcp.a.agent" why 2>/dev/null || first "$T/mcp.a.agent" "$T/mcp.a.agent.err")"
+[ "$rc_s" = 0 ] || red "codex's entry under its short list and SSH_AUTH_SOCK, the key only in the agent: $(jget "$T/mcp.agent" why 2>/dev/null || first "$T/mcp.agent" "$T/mcp.agent.err")"
 [ "$(agent_calls)" -gt "$before" ] || red "codex's entry under its short list did not run through the ssh that reads no key file"
-CODEX_CALL=$(a_call); [ "$(jget "$T/mcp.agent" call)" = "$CODEX_CALL" ] || red "codex's call under its short list answered other bytes than the host A form's"
-echo "short list (codex): green (under env -i with codex's short list alone ssh found no key: $(grep -h -m1 -o 'Permission denied[^"]*' "$T/mcp.short.err" "$T/mcp.short" | head -1 | cut -c1-60); with SSH_AUTH_SOCK, named by env_vars, people_read answered as the lead through ssh, the same bytes $(jget "$T/mcp.agent" call); the key: $HELD)"
+same=$(same_body "$T/mcp.a.agent.body" "$T/mcp.agent.body") || red "codex's call under its short list answered other bytes than the host A form's, its session held ($(jget "$T/mcp.agent" call) against $(jget "$T/mcp.a.agent" call); $same)"
+echo "short list (codex): green (under env -i with codex's short list alone ssh found no key: $(grep -h -m1 -o 'Permission denied[^"]*' "$T/mcp.short.err" "$T/mcp.short" | head -1 | cut -c1-60); with SSH_AUTH_SOCK, named by env_vars, people_read answered as the lead through ssh, the same $(jget "$T/mcp.agent" bytes) bytes as the host A form's$([ "${same#same }" != 0 ] && echo " (each naming its own door session in ${same#same } line)"), its session held: $(jget "$T/mcp.agent" call); the key: $HELD)"
 
 # two machines: the codex kit's three calls from the second machine of M1, when it reaches this machine with what it has
 HB=$(sed -n 's/^M1_HOST_B=//p' "${M1_CONFIG:-$HOME/.config/oneiron/m1.env}" 2> /dev/null | tail -n 1); TWO=""
@@ -291,14 +347,17 @@ cd "$(dirname "$0")" || exit 1
 set -- "$@"
 what=$1; shift
 if [ "$what" = mcp ]; then
-  exec env -i HOME="$HOME" LOGNAME="${LOGNAME:-$USER}" PATH=/usr/bin:/bin SHELL=/bin/sh USER="$USER" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} python3 -I client.py codex ws/.codex/config.toml "$1" "$2"
+  exec env -i HOME="$HOME" LOGNAME="${LOGNAME:-$USER}" PATH=/usr/bin:/bin SHELL=/bin/sh USER="$USER" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} python3 -I client.py codex ws/.codex/config.toml "$1" "$2" "" "" mcp.body
 fi
 cd ws && printf '%s' "$1" | env -i HOME="$HOME" PATH=/usr/bin:/bin USER="$USER" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} .codex/oneiron-seat python3 -I -c 'import sys; d = sys.stdin.read(); sys.stdout.write("stand-in was handed:\n" + d + "\n[end of what it was handed]\n")'
 SH
   tar -C "$T/far" -cf - . | "${M1_SSH[@]}" "$HB" "tar -C $FAR_DIR -xf -" 2> "$T/hb.err" || red "the codex kit's files did not reach M1_HOST_B: $(first "$T/hb.err")"
-  "${M1_SSH[@]}" "$HB" "sh $FAR_DIR/far.sh mcp $(printf %q "$CODEX_P") $(printf %q "$CODEX_PLACE")" < /dev/null > "$T/far.mcp" 2> "$T/far.mcp.err" \
-    || red "from M1_HOST_B the codex entry's MCP call was not answered: $(jget "$T/far.mcp" why 2>/dev/null || first "$T/far.mcp" "$T/far.mcp.err")"
-  CODEX_CALL=$(a_call); [ "$(jget "$T/far.mcp" call)" = "$CODEX_CALL" ] || red "from M1_HOST_B the codex call answered other bytes than the host A form's"
+  a_held "$T/mcp.a.far"
+  "${M1_SSH[@]}" "$HB" "sh $FAR_DIR/far.sh mcp $(printf %q "$CODEX_P") $(printf %q "$CODEX_PLACE")" < /dev/null > "$T/far.mcp" 2> "$T/far.mcp.err"; rc_s=$?
+  release || red "the codex kit's host A form's MCP entry, held: $(jget "$T/mcp.a.far" why 2>/dev/null || first "$T/mcp.a.far" "$T/mcp.a.far.err")"
+  [ "$rc_s" = 0 ] || red "from M1_HOST_B the codex entry's MCP call was not answered: $(jget "$T/far.mcp" why 2>/dev/null || first "$T/far.mcp" "$T/far.mcp.err")"
+  "${M1_SSH[@]}" "$HB" "cat $FAR_DIR/mcp.body" < /dev/null > "$T/far.mcp.body" 2> "$T/far.mcp.err" || red "from M1_HOST_B the codex call's body did not come back: $(first "$T/far.mcp.err")"
+  same=$(same_body "$T/mcp.a.far.body" "$T/far.mcp.body") || red "from M1_HOST_B the codex call answered other bytes than the host A form's, its session held ($(jget "$T/far.mcp" call) against $(jget "$T/mcp.a.far" call); $same)"
   ask="mike$RANDOM$RANDOM"
   "${M1_SSH[@]}" "$HB" "sh $FAR_DIR/far.sh wrap $ask" < /dev/null > "$T/far.run" 2> "$T/far.run.err" || red "from M1_HOST_B the codex wrapper exited non-zero: $(first "$T/far.run.err" "$T/far.run")"
   grep -qF -- "$CODEX_WORD" "$T/far.run" || red "from M1_HOST_B hook start did not hand the stand-in the company's handover: $(first "$T/far.run" "$T/far.run.err")"
@@ -307,7 +366,7 @@ SH
   "${M1_SSH[@]}" "$HB" "rm -rf $FAR_DIR" < /dev/null > /dev/null 2>&1 && FAR_DIR=""
   HB_AFTER=$("${M1_SSH[@]}" "$HB" "$SSH_STATE" < /dev/null 2> /dev/null)
   [ -n "$HB_AFTER" ] && [ "$HB_AFTER" = "$HB_BEFORE" ] || red "M1_HOST_B's ~/.ssh does not read the same after the check ($HB_BEFORE, then $HB_AFTER)"
-  TWO="measured (from the second machine of M1, M1_HOST_B, by its own ssh: the codex kit's people_read answered the same bytes $(jget "$T/far.mcp" call), hook start handed the handover and hook end kept turn ${turn:0:12}; its ~/.ssh read the same before and after)"
+  TWO="measured (from the second machine of M1, M1_HOST_B, by its own ssh: the codex kit's people_read answered the same $(jget "$T/far.mcp" bytes) bytes as the host A form's (its session held) $(jget "$T/far.mcp" call), hook start handed the handover and hook end kept turn ${turn:0:12}; its ~/.ssh read the same before and after)"
 fi
 echo "two machines: $TWO"
 SSH_AFTER=$(bash -c "$SSH_STATE")
