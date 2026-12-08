@@ -50,7 +50,7 @@ use core_pack_api::ActInput;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Row, RowKey};
-use core_secret::Keystore;
+use core_secret::{FileKey, Keystore};
 use core_store::Store;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -58,6 +58,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 /// Written while a process that a test started runs, read while a test opens a keystore or a vault. A started
 /// process holds, from its start until a moment after it runs its own program, a copy of every lock file the
@@ -71,6 +72,31 @@ static NO_STARTED_PROCESS_RUNS: RwLock<()> = RwLock::new(());
 pub fn output_of(program: &mut Command) -> Output {
     let _it_runs = NO_STARTED_PROCESS_RUNS.write().unwrap_or_else(PoisonError::into_inner);
     program.output().expect("the program runs")
+}
+
+/// How long the open of a CLOSED vault's folder waits for a started process to let go of its copy of their lock.
+const A_STARTED_COPY_LETS_GO: Duration = Duration::from_secs(10);
+
+/// Runs `open` again while it is refused with `locked`, for at most [`A_STARTED_COPY_LETS_GO`]. A process that is
+/// started outside [`output_of`] (a host or a client a test of this binary runs, a host's own child, an outside
+/// program, a sandbox) holds, as [`NO_STARTED_PROCESS_RUNS`] says, a copy of every lock file open here until a
+/// moment after it runs its own program: the keystore or the Store that a test has just closed is refused for that
+/// moment. The vault was closed, so that copy is the only other holder and lets go. A lock that is still held
+/// after the bound is refused as before.
+fn once_a_started_copy_lets_go<T>(locked: Name, mut open: impl FnMut() -> Result<T, Refusal>) -> Result<T, Refusal> {
+    let since = Instant::now();
+    loop {
+        match open() {
+            Err(refusal) if refusal.word == locked && since.elapsed() < A_STARTED_COPY_LETS_GO => std::thread::sleep(Duration::from_millis(10)),
+            opened => return opened,
+        }
+    }
+}
+
+/// The keystore of a CLOSED vault, opened again at `keys` by a test (the host is closed first: one writer). The
+/// caller holds [`NO_STARTED_PROCESS_RUNS`] for reading while it is open.
+pub(crate) fn keystore_again(keys: &Path) -> Keystore {
+    once_a_started_copy_lets_go(core_secret::words::KEYSTORE_LOCKED, || Keystore::open(keys)).expect("the keystore opens again")
 }
 
 /// A clock the test sets: the host reads its time from the value it is handed.
@@ -149,9 +175,10 @@ impl Machine {
     /// row). The host must be closed first: the folder has one writer.
     pub fn closed_store(&self) -> Store {
         let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
-        let mut keystore = Keystore::open(&self.keys()).expect("the keystore opens again");
+        let mut keystore = keystore_again(&self.keys());
         let (_, key) = keystore.file_key_for_folder(&self.data()).expect("the Store's file key, found by the folder");
-        Store::open(&self.data(), key, FORMAT_STAMP).expect("the Store opens again").0
+        let key: Arc<FileKey> = Arc::new(key);
+        once_a_started_copy_lets_go(core_store::words::WRITER_LOCKED, || Store::open(&self.data(), key.clone(), FORMAT_STAMP)).expect("the Store opens again").0
     }
 
     /// Every row of the closed vault as it is stored: the scan behind "no token in any row" and "no content after

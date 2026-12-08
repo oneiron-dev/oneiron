@@ -1,7 +1,7 @@
 //! A project started in a rooted vault as the Owner's own device starts one (needs SETUP-PROJECT, OFFER-N2): his
 //! card proposed with Project's verb, the birth signed by his key, and the project started from that card.
 
-use crate::{NO_STARTED_PROCESS_RUNS, Vault};
+use crate::{NO_STARTED_PROCESS_RUNS, Vault, keystore_again};
 use core_gate::core_body::part_a::project::{self as project_verbs, CardProposal, StartInput, Started};
 use core_gate::types::{CallId, Times};
 use core_pack_api::base::fingerprint::Id;
@@ -9,7 +9,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_people::Presented;
 use core_project::moves::{NewCard, birth_of, root_id};
 use core_project::{CardId, SignedRevision, Slice};
-use core_secret::{KeyHandle, Keystore};
+use core_secret::KeyHandle;
 use std::sync::PoisonError;
 
 impl Vault {
@@ -34,7 +34,7 @@ impl Vault {
             // The birth is made from the card as it is stored, with the moment of the act that proposed it.
             let card = core_project::moves::card(&self.machine.closed_store().snapshot(), card).expect("the card the Owner proposed is stored");
             let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
-            let keystore = Keystore::open(&self.machine.keys()).expect("the keystore opens again");
+            let keystore = keystore_again(&self.machine.keys());
             SignedRevision::sign(birth_of(&card), owner, &keystore, &KeyHandle(key.id())).expect("the Owner's key signs the birth")
         };
         self.reopen();

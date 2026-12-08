@@ -2,11 +2,11 @@
 //! `replica.export`, and the bring-in of that archive (design step 3, 1.13 "A copy brought back"), proved by the
 //! Owner's key.
 
-use crate::{Machine, NO_STARTED_PROCESS_RUNS, Vault};
+use crate::{Machine, NO_STARTED_PROCESS_RUNS, Vault, keystore_again};
 use core_gate::core_body::part_b::replica::{EXPORT, EXPORT_WITH_SECRETS};
 use core_gate::types::{CallId, Clock};
 use core_people::Presented;
-use core_secret::{KeyHandle, Keystore};
+use core_secret::KeyHandle;
 use host_node::outside::{NoPath, SharedPath};
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
@@ -32,7 +32,7 @@ impl Vault {
         self.close();
         let masked = {
             let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
-            Keystore::open(&self.machine.keys()).expect("this machine's keystore opens again").mask_known_values(text)
+            keystore_again(&self.machine.keys()).mask_known_values(text)
         };
         self.reopen();
         masked
@@ -56,7 +56,7 @@ impl Vault {
         self.close();
         let signature = {
             let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
-            let keystore = Keystore::open(&self.machine.keys()).expect("this machine's keystore opens again");
+            let keystore = keystore_again(&self.machine.keys());
             keystore.sign(&KeyHandle(owner_key.id()), core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the Owner's key is in this machine's keystore")
         };
         self.reopen();
