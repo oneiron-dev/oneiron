@@ -25,6 +25,7 @@ impl Act<'_> {
     /// give-back or the refusal that names it, else it is set aside when the fold closed it; else it is open.
     pub fn tries(&self, args: TaskRef) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
+        let closing = task.closing().filter(|(seen, _)| seen.attempt.is_none());
         let tries = task.standing.tries.iter().map(|holder| {
             let result = task.results.iter().filter(|(seen, _)| seen.attempt == Some(holder.attempt) && seen.by == holder.by).max_by_key(|(seen, _)| (seen.at, seen.id));
             let result = result.map(|(seen, row)| TryEnded { how: if row.outcome == Outcome::Done { TryEnd::Done } else { TryEnd::Failed }, at: Some(seen.at), text: row.text.clone() });
@@ -33,7 +34,10 @@ impl Act<'_> {
                 report.map(|(seen, row)| TryEnded { how: if seen.kind == ReportKind::Refused { TryEnd::Refused } else { TryEnd::GivenBack }, at: Some(seen.at), text: row.text.clone() })
             };
             let set_aside = || task.standing.overruled.contains(&holder.attempt).then(|| TryEnded { how: TryEnd::SetAside, at: None, text: String::new() });
-            TrySeen { attempt: holder.attempt, number: holder.number, by: holder.by, at: holder.at, ended: result.or_else(back).or_else(set_aside) }
+            // A try still open on a task that ended by a result with no try (the Owner's close, a close as failed)
+            // ends with it: set aside at that result's time, its words the close's reason (row m3-table-close-is-closed-in-the-vault).
+            let closed = || closing.filter(|_| task.state.is_end()).map(|(seen, row)| TryEnded { how: TryEnd::SetAside, at: Some(seen.at), text: row.text.clone() });
+            TrySeen { attempt: holder.attempt, number: holder.number, by: holder.by, at: holder.at, ended: result.or_else(back).or_else(set_aside).or_else(closed) }
         });
         // Who made it and when: the earliest Owner fact its own writer stamped (the one that proves the owner).
         let made = task.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
@@ -80,6 +84,11 @@ impl Act<'_> {
         done(&QuestionsSeen { questions }, Batch::new())
     }
 
+    /// The task ended by a steering close: its closing result is one a Closed fact names.
+    fn closed_by_the_table(task: &Loaded) -> bool {
+        task.closing().is_some_and(|(seen, _)| task.standing.closed_by_steering.iter().any(|(result, _)| *result == seen.id))
+    }
+
     fn states(tasks: &[Loaded]) -> BTreeMap<Id, TaskState> {
         tasks.iter().map(|task| (task.id, task.state)).collect()
     }
@@ -94,7 +103,10 @@ impl Act<'_> {
             // What is still open with a person: the open asks that name them, and the open tasks assigned to them.
             let open_with = |person: Id| match task.meta.role {
                 Role::Ask => task.state == TaskState::Asked && task.meta.ask.as_ref().is_some_and(|spec| spec.who.contains(&person)),
-                _ => !task.state.is_end() && task.standing.assignee == Some(person),
+                // A task the table closed (the steering close, `tasks.steer` Close) while the person's try stands (row
+                // m3-table-close-is-closed-in-the-vault) is still with them: their start shows it closed, by whom and why,
+                // until their try ends. Any other ended task is not.
+                _ => task.standing.assignee == Some(person) && (!task.state.is_end() || (task.standing.holder.is_some_and(|holder| holder.by == person) && Self::closed_by_the_table(task))),
             };
             let asked = args.asked.is_none_or(open_with);
             asked && args.origin.is_none_or(|origin| task.meta.origin == Some(origin)) && args.role.is_none_or(|role| task.meta.role == role) && !(args.live_only && task.state.is_end())

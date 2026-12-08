@@ -531,6 +531,12 @@ impl Act<'_> {
         let task = self.load(args.task)?;
         self.not_forked(&task)?;
         self.no_watcher(&task, verb)?;
+        // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended is taken by nobody, held or not
+        // when it ended; the refusal names its state, and who closed it and why when a result with no try closed it.
+        if task.state.is_end() {
+            let closed = task.closing().filter(|(seen, _)| seen.attempt.is_none()).map(|(seen, row)| format!(" (closed by {}: {})", seen.by.to_hex(), row.text)).unwrap_or_default();
+            return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}{closed}, and {verb} is no move from there", task.state.word())));
+        }
         // A second take of a taken task is the refusal it always was, and says who took it and when.
         if let Some(holder) = task.standing.holder {
             return Err(refuse(words::NOT_HOLDER, format!("taken by {} at {} (try {})", holder.by.to_hex(), holder.at.0, holder.number)));

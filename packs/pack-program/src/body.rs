@@ -305,6 +305,12 @@ impl ProgramBody {
             InnerCall::Refused(refusal) => return Err(unread(format!("tasks.get was refused, {}: {}", refusal.word, refusal.why))),
             InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(unread("tasks.get gave no answer at hand".to_string())),
         };
+        // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled: the
+        // states 5 to 7 of `tasks`' TaskState) is handed in by nobody, its holder's try set aside by the close.
+        if (5..=7).contains(&seen.state) {
+            let state = ["done", "failed", "cancelled"][seen.state as usize - 5];
+            return Err(Refusal::new(words::NOT_THE_HOLDER, format!("the task {work} is closed (it reads as {state}): nobody holds it to hand in; nothing was handed in")));
+        }
         if seen.holder == Some(cx.actor.id) {
             return Ok(seen.attempt);
         }

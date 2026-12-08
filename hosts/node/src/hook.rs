@@ -24,6 +24,8 @@
 //!   table (`--table <json>`, else `ONEIRON_TABLE`: the place where a lane's rows stand), the live tasks there given
 //!   to the person by name (`tasks.list` with `asked`, read in the start's last request, once the person is known),
 //!   each as `- task <id> given to you by name at the table, <state>: <line>`. No word is left out for its length.
+//!   A task closed by another's hand while the person's try stands (row m3-table-close-is-closed-in-the-vault) is
+//!   shown `closed (<state>) by <who>, why: <reason>` in place of its state, until that try ends.
 //!   THE STATE AN EARLIER TRY LEFT (row m3-handover-to-next-seat): under each such task, the words the newest earlier
 //!   try that ended left on it (`tasks.tries`: a seat that ended mid-row gave the row back with its state, what is
 //!   done, what runs, what to check next, the files, its branch and newest commit), whole, line by line; two more
@@ -1619,7 +1621,7 @@ impl Hook {
         // The tasks given to the person at the table, read with them once the person is known.
         let whom = [&person, &room_actor, &asker].into_iter().find(|p| !p.is_null()).cloned().unwrap_or(Value::Null);
         let given_args = match (&self.table, told.get(calls.len() + 2)) {
-            (Some(_), Some(_)) if !whom.is_null() => Some(format!("{{\"asked\":{whom},\"origin\":null,\"role\":null,\"live_only\":true,\"count\":{GIVEN},\"after\":null}}")),
+            (Some(_), Some(_)) if !whom.is_null() => Some(format!("{{\"asked\":{whom},\"origin\":null,\"role\":null,\"live_only\":false,\"count\":{GIVEN},\"after\":null}}")),
             _ => None,
         };
         let given_told = told.get(calls.len() + 2);
@@ -1755,7 +1757,16 @@ impl Hook {
                     // A page's item is the task as it is seen, or a pair of a number and it.
                     let task = seen.as_array().and_then(|pair| pair.last()).unwrap_or(seen);
                     if task["assignee"] == whom && task["role"] != "Ask" {
-                        given.push((task["task"].clone(), format!("- task {} given to you by name at the table, {}: {}", text_of(&task["task"]), text_of(&task["state"]).to_lowercase(), one_line(&text_of(&task["line"]), 200))));
+                        // A task closed by another's hand while your try stands (row m3-table-close-is-closed-in-the-vault):
+                        // closed, by whom and why (its closing result with no try), not its bare state.
+                        let state = text_of(&task["state"]).to_lowercase();
+                        let closed = task["result"].as_object().filter(|result| ["done", "failed", "cancelled"].contains(&state.as_str()) && result.get("attempt").is_none_or(Value::is_null));
+                        let state = match closed {
+                            Some(result) => format!("closed ({state}) by {}, why: {}", text_of(&result["by"]), one_line(&text_of(&result["text"]), 400)),
+                            None if state == "cancelled" => "closed (cancelled)".to_string(),
+                            None => state,
+                        };
+                        given.push((task["task"].clone(), format!("- task {} given to you by name at the table, {}: {}", text_of(&task["task"]), state, one_line(&text_of(&task["line"]), 200))));
                     }
                 }
             }
@@ -1766,8 +1777,12 @@ impl Hook {
         // the row as it gives it back; the next seat that takes the row reads that state here, whole, under the task.
         let left = if given.is_empty() { Vec::new() } else { self.left_by_earlier_tries(&given, &mut unread) };
         for ((_, line), left) in given.into_iter().zip(left) {
+            // A closed task's line says why already: the try the close set aside left nothing of its own.
+            let closed = line.contains(" given to you by name at the table, closed (");
             lines.push(line);
-            lines.extend(left);
+            if !closed {
+                lines.extend(left);
+            }
         }
         // THE ANSWERS TO THE PERSON'S QUESTIONS (row m3-question-rows-inside): a question the person asked on a row at
         // the table that the steering one answered is shown here, the question and the answer in full, once: the key
