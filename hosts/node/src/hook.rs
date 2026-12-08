@@ -865,7 +865,11 @@ fn session_written(verb: &str, args: Option<&str>, answer: &Value) -> Option<Str
 /// end's own session noted a write there, it books those alone (row t06-mcp-note-own-session: a note another session
 /// wrote through a COPY of the key folder, here or on another machine, is noted in that copy, not in this one, so
 /// "every note but the others' noted ones" would book it): `Only(mine)`. Else every note but those another session
-/// noted and the end's own did not: `AllBut(others)`. With no session, every noted session is another.
+/// noted and the end's own did not: `AllBut(others)`. With no session, every noted session is another. A session of the
+/// door's own start ([`DOOR_SESSION`]) is no other (row m3-move-in-kept-turn-names-its-notes): the kit's MCP server
+/// gives that start when it finds no hook's mark (a hook start that names no session leaves none), and the writes it
+/// carries after are the harness session's own; so an end that noted none books them as before the door gave starts,
+/// and the door's own end books its own alone.
 enum Bookable {
     Only(BTreeSet<String>),
     AllBut(BTreeSet<String>),
@@ -884,11 +888,16 @@ fn bookable(folder: Option<&std::path::Path>, session: Option<&str>) -> Bookable
     let Some(folder) = folder else { return Bookable::AllBut(BTreeSet::new()) };
     let Ok(files) = std::fs::read_dir(folder.join(SESSIONS)) else { return Bookable::AllBut(BTreeSet::new()) };
     let own = session.map(|s| session_file(folder, s));
+    let door = core_base::hex::encode(DOOR_SESSION.as_bytes());
     let (mut mine, mut others) = (BTreeSet::new(), BTreeSet::new());
     for file in files.flatten() {
         let path = file.path();
+        let ours = own.as_ref() == Some(&path);
+        if !ours && file.file_name().to_str().is_some_and(|name| name.starts_with(&door)) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let into = if own.as_ref() == Some(&path) { &mut mine } else { &mut others };
+        let into = if ours { &mut mine } else { &mut others };
         into.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
     }
     if !mine.is_empty() {
@@ -3106,6 +3115,27 @@ mod tests {
         let none = bookable(Some(folder), None);
         assert!(none.books("n-unnoted") && !none.books("n-alpha"));
         assert!(bookable(None, Some("alpha")).books("n-anything"));
+    }
+
+    /// Row m3-move-in-kept-turn-names-its-notes: the writes the kit's MCP server noted under the door's own start are
+    /// no other session's: an end that noted none (or names no session) books them; the door's own end books its own
+    /// alone; another named session's notes stay another's.
+    #[test]
+    fn the_doors_own_session_is_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
+        let door = format!("{DOOR_SESSION}42-abcdef");
+        std::fs::write(session_file(folder, &door), "n-decision\nn-result\n").unwrap();
+        std::fs::write(session_file(folder, "beta"), "n-beta\n").unwrap();
+        let none = bookable(Some(folder), None);
+        assert!(none.books("n-decision") && none.books("n-result") && none.books("n-unnoted") && !none.books("n-beta"));
+        let gamma = bookable(Some(folder), Some("gamma"));
+        assert!(gamma.books("n-decision") && !gamma.books("n-beta"));
+        let own = bookable(Some(folder), Some(&door));
+        assert!(own.books("n-decision") && own.books("n-result") && !own.books("n-beta") && !own.books("n-unnoted"));
+        let beta = bookable(Some(folder), Some("beta"));
+        assert!(beta.books("n-beta") && !beta.books("n-decision"), "a session that noted its own books those alone");
     }
 
     /// Row t06-kit-names-session: a write with no session of its own goes to the open turn whose start shares the
