@@ -9,7 +9,13 @@
 #   [M1_HOST_B=<ssh name>] [M3_CENSUS=<vault_census.py>] bash tools/m3/readback_in_a_minute.sh [--keep]
 # Its OWN vault (tools/m2/trial.sh start with M2_VAULT=readback-in-a-minute, on A and B; never the lane's or the trial
 # vault), with notes, talk and tasks installed, filled by tools/m3/fill_history.py: 300 rows at the table's place, a
-# place and a room for each seat, plans, results and the seats' turns. Then the readback of trial.sh (holds, as
+# place and a room for each seat, plans, results and the seats' turns; then THE LANE'S ACTS on that table (row
+# m3-readback-check-fills-the-whole-table), by tools/m3/fill_lane_acts.py: three builders attached as the lane attaches
+# one (lane_builder of tools/m2/lane.sh), each with its own key at the seats' side, take 200 rows (tasks.take), hand in
+# 150 (program.hand_in), 120 land (program.restore_landing as the Owner, the landed record lane.sh import keeps, then
+# tasks.finish "landed at <commit> from <branch>" by the holder, as the landing closes a row), 30 are reopened
+# (tasks.give_back "reopened on the lane's table: ...") and 40 questions are asked (tasks.ask), 30 answered by the Owner
+# (tasks.answer); one line counts each kind. Then the readback of trial.sh (holds, as
 # `lane.sh upgrade` runs it) on A and on B, the unmended path (M2_READBACK=one) and the mended one, each timed; then the
 # census by the command the upgrade ships to A (`python3 -I - <vault> 120 < <census>`): the unmended one (M3_CENSUS, the
 # lane's vault_census.py, else tools/m2/door_census.py with M2_CENSUS=one, one `oneiron call` a read as that one asks) and
@@ -25,6 +31,8 @@ ROOT=$(cd "$HERE/../.." && pwd)
 M2=$ROOT/tools/m2
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
+# shellcheck source=../m2/lane.sh
+. "$M2/lane.sh"
 KEEP=no
 case "$#:${1:-}" in 0:) ;; 1:--keep) KEEP=yes ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
 exec < /dev/null
@@ -32,12 +40,13 @@ m1_config
 export M2_VAULT=readback-in-a-minute M2_VAULT_SAYS="The vault of the check readback_in_a_minute"
 export M1_COMMIT=${M1_COMMIT:-$(git -C "$ROOT" rev-parse --short=10 HEAD 2>/dev/null || echo readback-in-a-minute)}
 ROWS=${M3_ROWS:-300}
+SEATS="s1 s2 s3"
 UNIT=oneiron-$M2_VAULT
 REL=.local/share/oneiron/$M2_VAULT
 DA=$HOME/$REL
 DB=""
 T=$(mktemp -d /tmp/readback-in-a-minute.XXXXXX)
-WHY=""
+WHY=""; ACTS=""
 oa() { ( cd "$T" && ONEIRON_DOOR=$DA/keys/door timeout "${M1_CALL_SECS:-60}" "$DA/bin/oneiron" "$@" ); }
 ob() { local q; q=$(printf '%q ' "$@"); on_b "cd $DB && ONEIRON_DOOR=$DB/keys/door timeout ${M1_CALL_SECS:-60} $DB/bin/oneiron $q"; }
 on_side() { if [ "$1" = a ]; then bash -c "$2"; else "${M1_SSH[@]}" "$M1_HOST_B" "$2"; fi; }
@@ -83,9 +92,22 @@ check() {
   done
   local table i; table=$(oa id 2> "$T/id.err" | head -1); [ -n "$table" ] || { WHY="\`id\` on A drew no place: $(first "$T/id.err")"; return 1; }
   { echo "$table"; for i in $(seq 1 40); do oa id; done; } > "$DA/places"; : > "$DA/rooms"
-  t0=$(ms)
-  python3 -I "$HERE/fill_history.py" "$DA/keys/door" "$table" "$DA/places" "$DA/rooms" "$ROWS" > "$T/fill" 2>&1 || { WHY="the fill failed: $(first "$T/fill")"; return 1; }
+  t0=$(ms); local f0=$t0 s
+  python3 -I "$HERE/fill_history.py" "$DA/keys/door" "$table" "$DA/places" "$DA/rooms" "$ROWS" "$T/tasks" > "$T/fill" 2>&1 || { WHY="the fill failed: $(first "$T/fill")"; return 1; }
   echo "filled in $(secs $(( $(ms) - t0 ))) s: $(cat "$T/fill")"
+  # THE LANE'S ACTS: the builders attached at the table's place (the record `table` beside the vault names it), then
+  # their claims, hand-ins, landings, reopens and questions, and the Owner's answers
+  printf '%s\n' "$table" > "$DA/table"
+  t0=$(ms)
+  trial_vault || return 1
+  for s in $SEATS; do lane_builder "$s" > "$T/attach.$s" 2>&1 || { WHY="the builder $s was not attached as the lane attaches one: $WHY"; return 1; }; done
+  echo "time $(wc -w <<< "$SEATS") builders attached: $(secs $(( $(ms) - t0 ))) s"
+  t0=$(ms)
+  python3 -I "$HERE/fill_lane_acts.py" "$DA/keys/door" "$SEAT_A" "$PA" "$table" "$T/tasks" "$T/repo" $(for s in $SEATS; do echo "$DA/lead-$s"; done) > "$T/acts" 2>&1 \
+    || { WHY="the lane's acts failed: $(first "$T/acts")"; return 1; }
+  ACTS=$(tail -1 "$T/acts")
+  echo "the lane's acts in $(secs $(( $(ms) - t0 ))) s: $ACTS"
+  echo "time the whole fill: $(secs $(( $(ms) - f0 ))) s"
   # B holds what A holds once its copy has come: the mended readbacks of both agree (at most 3 minutes)
   for i in $(seq 1 36); do
     ( HERE=$M2; holds_calls a "$T/sa" && holds_calls b "$T/sb" ) > /dev/null 2>&1 && cmp -s "$T/sa" "$T/sb" && break
@@ -118,7 +140,7 @@ check() {
   [ "$TOOK" -le 60000 ] || { WHY="the mended census took $(secs "$TOOK") s, over 60 s"; return 1; }
   c=$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); n = lambda k: sum(len(v) for v in d[k].values()); print("%d places, %d rooms, %d notes, %d turns, %d tasks" % (len(d["places"]), len(d["rooms"]), n("notes"), n("turns"), n("tasks")))' "$T/census.calls.json")
   local census="the census in time and unchanged:$ctook, the same JSON ($c)"
-  WHY="the readback and the census are in time and unchanged: the readback$took the same $lines lines on each path; $census"
+  WHY="the readback and the census are in time and unchanged, on a table of $ROWS rows with $ACTS: the readback$took the same $lines lines on each path; $census"
 }
 
 if check; then echo "readback_in_a_minute: green ($WHY)"; exit 0; else echo "readback_in_a_minute: red (${WHY:-no answer})"; exit 1; fi

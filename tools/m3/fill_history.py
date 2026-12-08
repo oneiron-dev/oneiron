@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""fill_history.py <door> <table place> <places file> <rooms file> <rows> (row m3-readback-and-census-in-a-minute): fills a
+"""fill_history.py <door> <table place> <places file> <rooms file> <rows> [<tasks file>] (row m3-readback-and-census-in-a-minute): fills a
 check's OWN throwaway vault, as its Owner at A's door through `calls`, with what a night of landings leaves: <rows> tasks at
 the table's place (the table's rows), a place and its room for each fortieth row (the seats), notes at each place (plans and
 results) and turns in each room (the seats' talk). It adds the places and the rooms to the two files beside the vault that
-an upgrade's readback reads. Prints one line: what it made. Exit 1 with the first refusal."""
+an upgrade's readback reads; with <tasks file>, it writes there "<line> <task>" a row (tools/m3/fill_lane_acts.py reads it).
+Prints one line: what it made. Exit 1 with the first refusal."""
 import json, socket, sys
 
 
@@ -56,6 +57,10 @@ tasks = calls(door, [{"verb": "tasks.create", "place": table, "args": {
               "done_means": [f"bash tools/m3/row_{i}.sh", "exit 0"], "ask_when": []},
     "parent": None, "waits_on": [], "due": None, "type_ref": None, "assignee": None, "open_to_take": True,
     "watch": False, "origin": None, "written_from": [], "caller_key": list(f"lane row row-{i:03d}".encode())}} for i in range(rows)])
+if len(sys.argv) > 6:
+    with open(sys.argv[6], "w") as f:
+        for i, t in enumerate(tasks):
+            f.write(f"row-{i:03d} {found(t.get('output'), 'task')}\n")
 rooms = calls(door, [{"verb": "scope.make_room", "place": p, "args": None} for p in seats])
 room_ids = [r["output"] for r in rooms]
 notes = calls(door, [{"verb": "notes.create", "place": p, "args": note(f"{kind} of seat {k} night {n}", f"the {kind} of the seat {k}: row-{(k * 7 + n) % max(rows, 1):03d}, " + "words " * 40)}
