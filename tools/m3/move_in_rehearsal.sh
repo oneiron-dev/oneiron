@@ -27,7 +27,9 @@
 #             out as the carrier by tools/m3/company_asks.sh read, each once with its id and kind; the STUB carrier prints
 #             kind and id. The asks to the Owner a carrier's read does not show (talk.read.asks reads the reader's own
 #             asks) are a JOINT line, the product lacks it (row m3-carrier-reads-are-verbs-of-their-own), and the Owner's
-#             door reads them alone; the answer stays the Owner's (row m3-carried-answer-on-one-ask);
+#             door reads them alone; the answer stays the Owner's (row m3-carried-answer-on-one-ask). No ASK-THE-OWNER.md
+#             and a bus/ holding answers alone (q94 (2)): the move says in ONE line that nothing is open, the read lists
+#             no ask, and the phone's line is a CARRIER line; an open ask the move cannot hold stays a LACKS;
 #   turn1     the lead's first loop turn, with the kit's own lines alone and a scripted session (no lead, no model): the
 #             kit's hook line 1 shows the carried handover (its note and its words) and opens the turn in the kit's room;
 #             through the kit's MCP server the turn writes two notes (a decision, a result) and one post (the kit's ask to
@@ -138,9 +140,13 @@ mkdir -p "$C" || red "no scratch folder for the copy"
 ( cd "$SRC" && [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f -size -1025k \
     \( -name FETCH.json -o -name JOBS.json -o -name QUEUE-ORDER.json -o -name PUBLISH.json -o -name PICTURES.json \) -printf 'r %p\n' ) >> "$T/copied" 2>> "$T/copied.err" \
   || red "the turns' request files of the folder given could not be listed: $(first "$T/copied.err")"
+# and what the bus folder holds at its top (q94 (2)): the names of its folders (bus/answers: no file of an answer) and its
+# files up to 1 MiB, so the move sees whether an ask is open there
+( cd "$SRC" && [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'bd %p\n' -o -type f -size -1025k -printf 'bf %p\n' \) ) >> "$T/copied" 2>> "$T/copied.err" \
+  || red "the bus folder of the folder given could not be listed: $(first "$T/copied.err")"
 while read -r kind name; do
   case "$kind" in
-    d) mkdir -p "$C/$name" ;;
+    d|bd) mkdir -p "$C/$name" ;;
     r) mkdir -p "$C/${name%/*}" && cp -p "$SRC/$name" "$C/$name" 2>> "$T/copied.err" || red "a request file of the folder did not copy: $(first "$T/copied.err")" ;;
     *) cp -p "$SRC/$name" "$C/$name" 2>> "$T/copied.err" || red "a file of the folder did not copy: $(first "$T/copied.err")" ;;
   esac
@@ -166,6 +172,16 @@ if [ -n "$NO_HARNESS" ]; then
   echo "harness: green (no loop or turn script names the lead's harness: moved in with none named, ONE line says the kit waits for its name, no kit; then named claude-code for the turns below)"
 fi
 move "$CO" "$C"
+# nothing open on the owner's phone (q94 (2)): no ASK-THE-OWNER.md and the bus folder holding answers alone, the move says
+# so in ONE line and holds no ask; the case asks reads it out as the carrier
+PHONE_NONE=""
+if [ ! -f "$C/ASK-THE-OWNER.md" ] && [ -d "$C/bus" ] && [ -z "$(cd "$C/bus" && find . -mindepth 1 -maxdepth 1 ! -name '.*' ! \( -name answers -type d \) -print -quit)" ]; then
+  [ "$(grep -c "^the owner's phone: nothing open: " "$T/move.$CO")" = 1 ] \
+    || red "the move of a folder whose bus/ holds answers alone, with no ASK-THE-OWNER.md, did not say in ONE line that nothing is open: $(first "$T/move.$CO")"
+  PHONE_NONE=1
+elif grep -q "^the owner's phone: nothing open" "$T/move.$CO"; then
+  red "the move said nothing is open on the owner's phone, but the folder holds ASK-THE-OWNER.md or a bus/ with more than answers"
+fi
 [ -n "$HANDOVER" ] || red "the move carried no handover in and wrote no note that none was found"
 H_NOTE=$HANDOVER; H_FILE=$HANDOVER_FILE   # the company's handover (a move of co1 sets the two anew); no file: none found
 if [ -n "$H_FILE" ]; then
@@ -289,6 +305,9 @@ if [ -n "$WAKE_WANT" ] || compgen -G "$C/*-LEAD-PAUSED*" > /dev/null; then
   stub_wake "$GOT"
   if [ -f "$C/$PF" ]; then mv "$C/$PF" "$C/$PF.lifted-rehearsal"; else mv "$C/$PF.lifted-rehearsal" "$C/$PF"; fi
   move "$CO" "$C"; GOT=$(wake_read); [ "$GOT" = "$W1" ] || red "the read-out after the pause file turned back says '${GOT:0:200}', not '${W1:0:200}'"
+  # the copy as the case found it (q94 (3)): a pause file the case put in, lifted again, is taken out (the vault keeps its
+  # state, and a move run again holds nothing new for it)
+  rm -f -- "$C/$PF.lifted-rehearsal"
   # the carrier's take: when due (and not paused) it takes it once and the read is due no more; else it answers the read's
   # line, exit 1, and takes nothing
   TOOK=$(wake take "$(rec $CO place)" "$(rec $CO room)" "$(rec $CO person)" 2> "$T/take.err"); RC=$?
@@ -333,8 +352,8 @@ if [int(r[2]) for r in rows] != sorted(int(r[2]) for r in rows): why.append("not
 print("; ".join(why) or f"{len(got_asks)} asks of the file and {len(got)} open requests ({', '.join(sorted(got.values())) or 'none open'})"); sys.exit(1 if why else 0)
 PY
 }
-ASKS_HELD="" REQUESTS_HELD="" ASKS_JOINT=""
-if [ -f "$C/ASK-THE-OWNER.md" ] || [ -d "$C/turns" ]; then
+ASKS_HELD="" REQUESTS_HELD="" ASKS_JOINT="" PHONE_NONE_READ=""
+if [ -f "$C/ASK-THE-OWNER.md" ] || [ -d "$C/turns" ] || [ -n "$PHONE_NONE" ]; then
   asks read "$(rec $CO place)" "$(rec $CO room)" > "$T/asks.list" 2> "$T/asks.err" || red "the carrier's read-out of the asks and requests: $(first "$T/asks.err" "$T/asks.list")"
   N_ASKS=$(grep -c '^carried=[^ ]* ASK-THE-OWNER.md:' "$FA/lead-$CO.made")
   if [ "$N_ASKS" -gt 0 ] && ! grep -qP '^[^\t]+\task\t' "$T/asks.list"; then
@@ -350,6 +369,8 @@ if [ -f "$C/ASK-THE-OWNER.md" ] || [ -d "$C/turns" ]; then
   while IFS=$'\t' read -r id kind at line; do echo "stub carrier (nothing sent): would carry the $kind ${id:0:16}"; done < "$T/asks.list"
   [ ! -f "$C/ASK-THE-OWNER.md" ] || ASKS_HELD=1
   [ ! -d "$C/turns" ] || REQUESTS_HELD=1
+  # nothing open on the phone: the carrier's read lists no ask (asks_check above: none carried, none listed)
+  [ -z "$PHONE_NONE" ] || PHONE_NONE_READ=1
   echo "asks: green (read as the carrier, with its own key alone, by tools/m3/company_asks.sh read: $(first "$T/asks.check" | sed 's/ *$//'), each once with its id and kind, oldest first; the stub carrier only printed; the answer not run here, it stays the Owner's)"
   [ -z "$ASKS_JOINT" ] || echo "JOINT: the $N_ASKS asks of ASK-THE-OWNER.md to the Owner are not in the carrier's read-out: talk.read.asks reads the reader's own open asks and the carrier is not the one asked (the product lacks a read of the open asks at ONE place for the carrier: row m3-carrier-reads-are-verbs-of-their-own); the Owner's door reads them out ($(first "$T/asks.owner.check" | sed 's/ and [0-9]* open requests.*//'))"
 fi
@@ -557,9 +578,15 @@ if there '*-LEAD-PAUSED' '*-LEAD-PAUSED.*'; then
     || lack "the pause file (*-LEAD-PAUSED): the loop's pause of the lead has no counterpart in the vault or the kit"
 fi
 if there ASK-THE-OWNER.md bus; then
-  [ -n "$ASKS_HELD" ] \
-    && carrier_line "the owner's phone (ASK-THE-OWNER.md, bus): the file's asks are held in the vault as the lead's asks to the Owner and read out by tools/m3/company_asks.sh read, answered by its answer; the bus outside is not pointed at it yet (the Orchestrator's switch)" \
-    || lack "the owner's phone (bus): the loop carries a new ask to the owner's phone and his answer back into TURN-CONTEXT.md; the folder holds no ASK-THE-OWNER.md whose asks the move holds in the vault"
+  if [ -n "$ASKS_HELD" ]; then
+    carrier_line "the owner's phone (ASK-THE-OWNER.md, bus): the file's asks are held in the vault as the lead's asks to the Owner and read out by tools/m3/company_asks.sh read, answered by its answer; the bus outside is not pointed at it yet (the Orchestrator's switch)"
+  elif [ -n "$PHONE_NONE_READ" ]; then
+    # q94 (2): nothing open (no ASK-THE-OWNER.md, bus/ holds answers alone): the move said so and held no ask, the
+    # carrier's read lists none; the phone's line stays a CARRIER line, as for the file's asks
+    carrier_line "the owner's phone (bus): nothing open at the move (no ASK-THE-OWNER.md; bus/ holds answers alone, which stay files of the folder): the move held no ask and the carrier's read-out by tools/m3/company_asks.sh read lists none; a new ask is the lead's post to the Owner in its room; the bus outside is not pointed at it yet (the Orchestrator's switch)"
+  else
+    lack "the owner's phone (bus): the loop carries a new ask to the owner's phone and his answer back into TURN-CONTEXT.md; the folder holds no ASK-THE-OWNER.md whose asks the move holds in the vault"
+  fi
 fi
 ! there 'ORDER-*.md' 'FROM-*.md' || carried 'ORDER-*.md' 'FROM-*.md' \
   || lack "ORDER-*.md and FROM-*.md: orders and letters to the company come as files in its folder; the move carries none into its room and nothing posts a new one there"

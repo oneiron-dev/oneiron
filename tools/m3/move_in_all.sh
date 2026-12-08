@@ -30,13 +30,16 @@
 # company prints a LACKS line other than the holes file's or does not show its shape covered (exit 1); 2 usage. No line
 # names a company, its path or a word of its files but the LACKS lines, which name kinds of files; the scratch copies go
 # at the end (--keep keeps them).
-# With no folder it makes TEN fixture companies in scratch (row m3-every-company-rehearsed-with-no-lack), one for each
+# With no folder it makes TWELVE fixture companies in scratch (row m3-every-company-rehearsed-with-no-lack), one for each
 # LACKS line of the real run of 08:48 (q77 (1) to (10)) in the shape of the fixture of the row that mended it: the loop's
 # wake (LOOP-STATE.json), the owner's phone (ASK-THE-OWNER.md, with a holes file), the pause file, a turn's request files
 # open and answered, the charter, a loop that starts sol, nested project folders, a loop that names no harness, no
-# handover, and the answers kept in turns/ alone; beside a folder that is no company and the house loop's table and turn
-# scripts. Each fixture company's line names what it stands for; it is red when it prints a LACKS line other than the
-# holes file's or when the line that shows its shape covered (a CARRIER line, a case green, the harness read) is missing.
+# handover, and the answers kept in turns/ alone; and two for the lines the run of 11:02 gave unearned (q94 (2), (3), row
+# m3-rehearsal-gives-no-unearned-line): a bus folder holding answers alone with no ASK-THE-OWNER.md (nothing open: no
+# LACKS of the owner's phone), and LOOP-STATE.json with no pause file (no pause CARRIER line); beside a folder that is no
+# company and the house loop's table and turn scripts. Each fixture company's line names what it stands for; it is red when
+# it prints a LACKS line other than the holes file's, when the line that shows its shape covered (a CARRIER line, a case
+# green, the harness read) is missing, or when it prints the line its folder did not earn.
 # --copy-to <dir> only copies (and reads the harness) into <dir>, for a machine that cannot see the companies folder;
 # --copied <dir> rehearses the copies such a run made. No company's folder is written, no lead started, no live company
 # switched.
@@ -66,13 +69,14 @@ trap cleanup EXIT
 
 # fixture: one company for each of the ten LACKS lines of the real run of 08:48 (q77 (1) to (10)), each in the shape of
 # the fixture of the row that mended it, beside a folder that is no company and the house loop that names some of them.
-# <fixture>/shapes: one line a company, "<name>|<what it stands for>|<out or harness>|<the line that shows it covered>"
+# <fixture>/shapes: one line a company, "<name>|<what it stands for>|<out or harness>|<the line that shows it covered>|<a line
+# it must not print, a line it did not earn (q94), or empty>"
 fixture() {
   local f=$S/fixture c t
   c=$f/companies; t=$f/tools/companies
   mkdir -p "$c/STYLE" "$t" || return 1
   : > "$f/shapes"
-  shape() { echo "$1|$2|$3|$4" >> "$f/shapes"; mkdir -p "$c/$1"; }
+  shape() { echo "$1|$2|$3|$4|${5:-}" >> "$f/shapes"; mkdir -p "$c/$1"; }
   # (1) alder: the loop's wake, LOOP-STATE.json (row m3-wake-and-pause-held-in-the-vault)
   shape alder "the loop's wake (LOOP-STATE.json)" out '^CARRIER: LOOP-STATE.json: '
   printf '# State\nNEXT: when the osprey probe job ends, read its numbers.\n' > "$c/alder/STATE.md"
@@ -135,6 +139,16 @@ fixture() {
   printf '{"door": "answered", "jobs": ["the gannet census"]}\n' > "$c/juniper/turns/R-20261208-050000-bb02/DOOR-ANSWER.json"
   printf '# Jobs answer\nJOBS: the gannet census queued as job 7.\n' > "$c/juniper/turns/R-20261208-050000-bb02/JOBS-ANSWER.md"
   printf '# Publish answer\nPUBLISH: held.\n' > "$c/juniper/turns/.20261208-0510-PUBLISH-1/PUBLISH-ANSWER.md"
+  # (11) larch: the bus folder holds answers alone and no ASK-THE-OWNER.md: nothing open, no LACKS of the owner's phone (q94 (2))
+  shape larch "the bus folder holding answers alone, no ASK-THE-OWNER.md (nothing open)" out "^CARRIER: the owner's phone (bus): nothing open " '^LACKS: the owner.s phone'
+  mkdir -p "$c/larch/bus/answers/B-20261207-0813-01"
+  printf '# Handover\nNEXT: count the curlew ledger, box 2.\n' > "$c/larch/HANDOVER.md"
+  printf '# Answer\nYes, keep the second scale.\n' > "$c/larch/bus/answers/B-20261207-0813-01/answer.md"
+  # (12) maple: LOOP-STATE.json and no pause file: the loop's wake held, and no pause CARRIER line (q94 (3))
+  shape maple "LOOP-STATE.json and no pause file" out '^CARRIER: LOOP-STATE.json: ' '^CARRIER: the pause file '
+  printf '# State\nNEXT: when the curlew count job ends, read its numbers.\n' > "$c/maple/STATE.md"
+  python3 -I -c 'import json, time; print(json.dumps({"last_turn": "20261208-0700", "waiting_for": "the end of the curlew count job", "card_ids": ["CU-002-count"],
+    "until": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + 7200)), "since": time.time(), "updated": time.strftime("%Y-%m-%d %H:%M:%S")}))' > "$c/maple/LOOP-STATE.json"
   # STYLE: pictures and a style page, no company
   printf '# House style\n' > "$c/STYLE/STYLE.md"; printf 'png' > "$c/STYLE/logo.png"
   # the house loop beside the companies folder: its table names four of them, and their turn scripts
@@ -224,6 +238,15 @@ copy_company() {
       b) big=$((big + 1)) ;;
     esac
   done < <(cd "$src" && find . -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'd %P\n' -o -type f -size -1025k -printf 'f %P\n' -o -type f -printf 'b %P\n' \))
+  # what its bus folder holds at its top (q94 (2)): the names of its folders (bus/answers: no answer's file) and its files up
+  # to 1 MiB, so the move sees whether an ask is open there
+  while read -r kind name; do
+    case "$kind" in
+      d) mkdir -p "$out/$name" ;;
+      f) cp -p "$src/$name" "$out/$name" || return 1 ;;
+      b) big=$((big + 1)) ;;
+    esac
+  done < <(cd "$src" && [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'd %p\n' -o -type f -size -1025k -printf 'f %p\n' -o -type f -printf 'b %p\n' \))
   # the request files of its turns' folders (turns/<stamp>/<KIND>.json; their answers are copied above): the move holds the
   # ones still open
   while read -r name; do
@@ -307,7 +330,7 @@ for i in $(seq 1 "$N"); do
   # the fixture's company: what it stands for, and the line that shows it covered
   label="" shown=""
   if [ "${WHAT:-}" = fixture ] && [ -f "$W/$i.name" ]; then
-    IFS='|' read -r fname what where pat < <(grep "^$(cat "$W/$i.name")|" "$SRC/../shapes")
+    IFS='|' read -r fname what where pat nopat < <(grep "^$(cat "$W/$i.name")|" "$SRC/../shapes")
     label=" (fixture $fname: $what)"
   fi
   if [ "$rc" = 0 ] && [[ "$last" == "move-in rehearsal: green"* ]]; then
@@ -347,6 +370,8 @@ for i in $(seq 1 "$N"); do
     [ "$k" = 0 ] || fixture_red="${fixture_red:+$fixture_red; }company $i$label still prints $(grep -v "^$HOLES" "$S/lacks.$i" | head -n 1 | cut -c1-160)"
     if [ "$where" = harness ]; then grep -q -- "$pat" "$W/$i.harness"; else grep -q -- "$pat" "$out"; fi \
       || fixture_red="${fixture_red:+$fixture_red; }company $i$label does not show its shape covered (no line $pat)"
+    [ -z "$nopat" ] || ! grep -q -- "$nopat" "$out" \
+      || fixture_red="${fixture_red:+$fixture_red; }company $i$label prints a line its folder did not earn ($nopat)"
   fi
 done
 

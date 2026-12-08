@@ -25,7 +25,8 @@
 # the orders and letters (ORDER-*.md, FROM-*.md), each a turn of the Owner in the company's room, oldest first, its
 # file's name first and then its text whole; the loop's logs (loop.log, turns.log), turns of the Owner in the room, the
 # bytes not carried yet in pieces cut at a line's end; the asks of ASK-THE-OWNER.md, the lead's post in the room
-# addressed to the Owner (an ask he reads by talk.read.asks); the answers of the loop's scripts to a turn's requests
+# addressed to the Owner (an ask he reads by talk.read.asks), and with no such file and a bus/ folder holding answers alone,
+# ONE line "the owner's phone: nothing open: ..." (no ask held; the answers stay files of the folder); the answers of the loop's scripts to a turn's requests
 # (REQUEST-ANSWERS.md, TURN-CONTEXT.md; a folder with neither at its top: turns/<turn>/*-ANSWER.md and *-ANSWER.json, where
 # such a company keeps them), each a turn of the Owner in the room; the handover or plan of a project in a subfolder (one
 # or two deep: HANDOVER.md, STATE.md, PLAN.md), the lead's note of kind plan tagged project and the project's name, which
@@ -60,6 +61,7 @@ move_company_in() {
   attach "$name" && attached "$name" && carry_in "$name" "$folder" && carry_handover "$name" "$folder" || return 1
   START=""
   echo "carried in: $CARRIED_SAID"
+  [ -z "$PHONE_SAID" ] || echo "the owner's phone: $PHONE_SAID"
   [ -z "$HANDOVER" ] || echo "the handover${HANDOVER_FILE:+ $HANDOVER_FILE}: $HANDOVER_SAID"
   # THE HARNESS NOT NAMED (q77 (8)): HARNESS set and empty (the command with no --harness) writes no kit and guesses none:
   # the folder is carried in all the same, and ONE line says the kit waits for the harness's name. Unset (a caller that
@@ -80,10 +82,10 @@ move_company_in() {
 
 # carry_in <company> <folder>: the charter and the plan as the lead's notes, the orders, letters, logs and asks as turns
 # in the company's room, what is not carried yet (the record's carried= lines). CARRIED_SAID: what was done
-CARRIED_SAID=""
+CARRIED_SAID="" PHONE_SAID=""
 carry_in() {
   local name=$1 folder=$2 made=$FA/lead-$1.made list=$T/carry.$1 i who verb rk key args head="" got notes=0 posts=0
-  CARRIED_SAID=""
+  CARRIED_SAID="" PHONE_SAID=""
   python3 -I - "$folder" "$made" "$ROOM" "$OWNER" "$list" > "$list.items" 2> "$list.err" <<'PY' || { WHY="what the folder of $name holds could not be read for the move: $(first "$list.err")"; return 1; }
 import fnmatch, hashlib, json, os, re, sys, time
 folder, made, room, owner, out = sys.argv[1:]
@@ -174,6 +176,16 @@ if not {"REQUEST-ANSWERS.md", "TURN-CONTEXT.md"} & set(top) and os.path.isdir(tu
                 whole("oa", f, f"{f}, the answer of the loop's scripts to the turn's request, carried in at the move", False)
 if "ASK-THE-OWNER.md" in top:
     whole("lead_a", "ASK-THE-OWNER.md", "ASK-THE-OWNER.md, the company's asks to the Owner, carried in at the move", True)
+# NOTHING OPEN ON THE OWNER'S PHONE (q94 (2)): no ASK-THE-OWNER.md, and the bus folder holds answers alone (the bridge's
+# answers to asks already answered, bus/answers): the move holds no ask, the answers stay files of the folder as they are,
+# and ONE line says so. A bus folder holding anything else gets no such line: an ask the move cannot hold stays open
+phone, bus = "", os.path.join(folder, "bus")
+if "ASK-THE-OWNER.md" not in top and os.path.isdir(bus):
+    rest = [e for e in os.listdir(bus) if not e.startswith(".")]
+    if all(e == "answers" and os.path.isdir(os.path.join(bus, e)) for e in rest):
+        phone = "nothing open: no ASK-THE-OWNER.md, and bus/ holds " + ("answers alone" if rest else "nothing") + \
+                "; the move holds no ask, the answers stay files of the folder as they are"
+print(phone, file=open(f"{out}.phone", "w"))
 # the wake: LOOP-STATE.json's until and waiting_for, the lead's note tagged wake (company_wake.sh set)
 if "LOOP-STATE.json" in top:
     try:
@@ -212,6 +224,7 @@ for i, (who, verb, rec, key, args, body) in enumerate(items):
 print("LOOP" if "LOOP-STATE.json" in top else "", file=open(f"{out}.loop", "w"))
 PY
   local took="" held=0
+  PHONE_SAID=$(cat "$list.phone" 2> /dev/null)
   while IFS=$'\t' read -r -u 3 i who verb rk key; do
     args=$(cat "$list.$i.args")
     if [ "$verb" = notes.create ]; then
