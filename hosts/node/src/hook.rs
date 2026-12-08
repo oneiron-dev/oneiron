@@ -39,6 +39,15 @@
 //!   [`CHARTER_TAG`] (a company's standing order: the move-in carries its charter in as that note), listed in the recall
 //!   request, its text read in the last one, whole, line by line, with its id, version and writer; a newer such note
 //!   shows in its stead. A place with none shows what it showed before, byte for byte.
+//!   THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): in the start's room,
+//!   every Complete turn of another whose first line begins [`ANSWER_TO`] `ask ` or `request ` (the Owner's answer, as
+//!   `tools/m3/company_asks.sh answer` posts it) that stands after the person's newest Complete turn and is addressed
+//!   to the person, read whole (with the turns read whole above), oldest first, in a block of its own before the
+//!   recall: its words whole, line by line, with what it answers, its turn, who answered and when. It is shown at each
+//!   start until a turn of the person begun after it has ended (a turn the hooks kept: opened by a start, or an end's
+//!   own; a turn the person posts in the room, an ask, ends none); an answer to another seat is never in it; a room with
+//!   none shows what it showed before, byte for byte. The headers' page reads on toward older turns only when it does
+//!   not hold the person's newest Complete turn.
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -800,6 +809,70 @@ fn mark_answer_shown(folder: &std::path::Path, ask: &str) {
     }
 }
 
+/// The first words of the Owner's answer to a lead's ask or request (row m3-lead-sees-answers-and-knows-requests; the
+/// carrier's `tools/m3/company_asks.sh answer`): ONE turn of his in the lead's room, addressed to who asked, whose first
+/// line is `answer to ask <id> (<kind>): ...` or `answer to request <id> (<kind>): ...`.
+pub const ANSWER_TO: &str = "answer to ";
+/// What an answer answers, the word after [`ANSWER_TO`].
+const ANSWERED: [&str; 2] = ["ask ", "request "];
+
+/// Whether a turn (a header or whole) begins as an answer to an ask or a request does.
+fn begins_as_answer(t: &Value) -> bool {
+    t["messages"][0]["text"].as_str().and_then(|m| m.strip_prefix(ANSWER_TO)).is_some_and(|rest| ANSWERED.iter().any(|w| rest.starts_with(w)))
+}
+
+/// Of a room's turns NEWEST first, the ids of the answers to asks and requests that stand after the person's newest
+/// ended turn (a turn of its harness the hooks kept, begun after them and Complete: they were shown at its start), newest
+/// first; and whether that turn of the person was among them (else older turns may hold more). An answer is a Complete
+/// turn of another. A turn the person posts itself in the room (an ask of its own, by `talk.turn.post`) ends no turn.
+fn answers_since_ended(turns: &[Value], me: &Value) -> (Vec<Value>, bool) {
+    let mut ids = Vec::new();
+    if me.is_null() {
+        return (ids, true);
+    }
+    let kept = |t: &Value| t["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED) || m.starts_with(ASKED));
+    for t in turns {
+        if t["row"]["author"] == *me {
+            if t["end"] == "Complete" && kept(t) {
+                return (ids, true);
+            }
+        } else if t["end"] == "Complete" && begins_as_answer(t) {
+            ids.push(t["turn"].clone());
+        }
+    }
+    (ids, false)
+}
+
+/// Whether a turn read whole is addressed to the person: an answer to another seat's ask or request never is.
+fn addressed_to(t: &Value, me: &Value) -> bool {
+    !me.is_null() && t["row"]["addressed_to"].as_array().is_some_and(|to| to.contains(me))
+}
+
+/// The block of the answers to the person's asks and requests (oldest first): one line that names them, then for each
+/// one line that names what it answers, the turn, who answered and when, and its words whole, line by line.
+fn answer_block(answers: &[Value], room: &str) -> Vec<String> {
+    let mut lines = vec![format!(
+        "the answers to your asks and requests ({}), shown at each start until a turn of yours begun after the answer has ended:",
+        answers.len()
+    )];
+    for t in answers {
+        let text = whole_text(t);
+        let first = text.lines().next().unwrap_or_default();
+        let rest = first.strip_prefix(ANSWER_TO).unwrap_or(first);
+        let (what, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+        let id = rest.split(' ').next().unwrap_or_default();
+        lines.push(format!(
+            "- the answer to your {what} {id}: turn {} in room {room}, by {} at {} ({} lines):",
+            text_of(&t["turn"]),
+            text_of(&t["row"]["author"]),
+            text_of(&t["row"]["at"]),
+            text.lines().count()
+        ));
+        lines.extend(text.lines().map(|line| format!("  | {line}")));
+    }
+    lines
+}
+
 /// The line of a note found or listed: its id, its title, its kind and its writer.
 fn note_line(note: &Value) -> String {
     format!("- note {}: \"{}\" (a note of kind {}, written by {})", text_of(&note["note"]), one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"]))
@@ -904,6 +977,24 @@ impl Hook {
                 next if *next == after => {
                     return Err(format!("talk.read.room gave the page before {after} again, after {} turns: the turns before it are not read", turns.len()));
                 }
+                next => after = next.clone(),
+            }
+        }
+    }
+
+    /// The answers to the person's asks and requests on the room's older pages (as headers, newest first, from
+    /// `after`), read on only until a page holds the person's newest Complete turn: a room whose newest page holds it
+    /// reads none of them.
+    fn older_answers(&self, room: &str, mut after: Value, me: &Value) -> Result<Vec<Value>, String> {
+        let mut ids = Vec::new();
+        loop {
+            let args = format!("{{\"room\":{},\"after\":{after},\"rows\":{ROOM_TURNS},\"order\":\"NewestFirst\",\"limit\":0}}", json!(room));
+            let page = headed(self.call("talk.read.room", &args)?.get("output").cloned().unwrap_or(Value::Null));
+            let (more, found) = answers_since_ended(page["turns"].as_array().map(Vec::as_slice).unwrap_or_default(), me);
+            ids.extend(more);
+            match &page["next_after"] {
+                next if found || next.is_null() => return Ok(ids),
+                next if *next == after => return Err(format!("talk.read.room gave the page before {after} again: the turns before it are not read")),
                 next => after = next.clone(),
             }
         }
@@ -1131,6 +1222,8 @@ impl Hook {
         // words (the person has those in its harness and pages them); the room's talk whatever the notes hold.
         let mut head = None;
         let mut unkept_lines = Vec::new();
+        // THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests), whole, oldest first.
+        let mut answers: Vec<Value> = Vec::new();
         if let (Some(room), Some(page)) = (room, room_page) {
             match page {
                 Err(e) => unread.push(Unread::of("the room's turns", &e)),
@@ -1159,7 +1252,22 @@ impl Hook {
                     // the page gives whole is scored there; a cut turn is read whole only when its cut text holds one
                     // of the words. A page that could not be read leaves every one of them to be read whole, as before.
                     let (cut_whole, to_read) = self.scored_on_a_cut_page(room, &may_show, &terms);
-                    let ids: Vec<Value> = not_kept.iter().map(|t| t["turn"].clone()).chain(to_read).collect();
+                    // The answers to the person's asks and requests since its newest Complete turn: from their headers
+                    // (their first line), read whole with the turns above, and shown when addressed to the person. Only
+                    // a page that does not hold that turn of the person reads on toward older turns.
+                    let (mut answer_ids, ended) = answers_since_ended(&headers, &me);
+                    if !ended && !page["next_after"].is_null() {
+                        match self.older_answers(room, page["next_after"].clone(), &me) {
+                            Ok(more) => answer_ids.extend(more),
+                            Err(e) => unread.push(Unread::of("the answers to your asks and requests", &e)),
+                        }
+                    }
+                    let mut ids: Vec<Value> = not_kept.iter().map(|t| t["turn"].clone()).chain(to_read).collect();
+                    for id in &answer_ids {
+                        if !ids.contains(id) {
+                            ids.push(id.clone());
+                        }
+                    }
                     let whole = match self.whole_turns(room, &ids) {
                         Ok(whole) => whole,
                         Err(e) => {
@@ -1167,6 +1275,7 @@ impl Hook {
                             Vec::new()
                         }
                     };
+                    answers = answer_ids.iter().rev().filter_map(|id| whole.iter().find(|w| w["turn"] == *id)).filter(|t| addressed_to(t, &me) && begins_as_answer(t)).cloned().collect();
                     let whole_of = |t: &Value| whole.iter().chain(&cut_whole).find(|w| w["turn"] == t["turn"]);
                     // Its why from the turn read whole; when that read failed, from the header (its first line, cut).
                     for t in not_kept {
@@ -1186,6 +1295,7 @@ impl Hook {
                         .filter_map(|t| whole_of(t))
                         .filter(|t| t["end"] != "Incomplete")
                         .filter(|t| !found_any || !kept_by_hooks(t))
+                        .filter(|t| !answers.iter().any(|a| a["turn"] == t["turn"]))
                         .filter_map(|t| {
                             let text = scored_text(t);
                             let n = held_of(&terms, &text);
@@ -1200,6 +1310,12 @@ impl Hook {
                 }
             }
         }
+        // The answers' block, and the turns it shows among what the opening names as recalled.
+        let answer_lines_shown = match room {
+            Some(room) if !answers.is_empty() => answer_block(&answers, room),
+            _ => Vec::new(),
+        };
+        recalled.extend(answers.iter().map(|t| format!("turn {}", text_of(&t["turn"]))));
         // The person's open asks, each as the vault gives it (the person they were answered to: the tasks given to it).
         let mut asker = Value::Null;
         match answered.remove("checkin.open_asks").unwrap_or_else(|| Err("checkin.open_asks: not asked".into())) {
@@ -1236,7 +1352,7 @@ impl Hook {
             Some(Ok(listed)) => listed["output"].as_array().into_iter().flatten().filter(|n| n["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == CHARTER_TAG))).cloned().collect(),
             _ => Vec::new(),
         };
-        let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some());
+        let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some()) + answers.len();
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
         let read_args = plan_id.as_ref().map(|id| plan_slice(id, &Value::Null, 0));
@@ -1392,6 +1508,11 @@ impl Hook {
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
         if !unread.is_empty() {
             println!("{}", partial_line(&unread));
+        }
+        // THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): a block of its own,
+        // before the recall; none, no line.
+        for line in &answer_lines_shown {
+            println!("{line}");
         }
         if !lines.is_empty() {
             let who = if person.is_null() { String::new() } else { format!(" for {}", text_of(&person)) };
@@ -1718,6 +1839,41 @@ fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row m3-lead-sees-answers-and-knows-requests: the answers since the person's newest turn its hooks kept and that
+    /// ended, newest first; its own ask, an open turn and another's talk end nothing and are no answer; the block shows
+    /// each whole with what it answers, and only those addressed to the person.
+    #[test]
+    fn answers_stand_until_a_kept_turn_of_the_person_ends() {
+        let turn = |id: &str, author: &str, end: &str, first: &str| json!({"turn": id, "row": {"author": author, "at": 1}, "end": end, "messages": [{"text": first}]});
+        let me = json!("me");
+        let page = vec![
+            turn("t7", "me", "Incomplete", &format!("{OPENED}: 1 lines")),
+            turn("t6", "me", "Complete", "and the third column"),
+            turn("t5", "owner", "Complete", "answer to request 01aa (publish): the publish"),
+            turn("t4", "owner", "Complete", "answer to ask 01bb (ask): which scale"),
+            turn("t3", "owner", "Complete", "answer to nothing"),
+            turn("t2", "me", "Complete", &format!("{OPENED}: 0 lines")),
+            turn("t1", "owner", "Complete", "answer to ask 01cc (ask): older"),
+        ];
+        assert_eq!(answers_since_ended(&page, &me), (vec![json!("t5"), json!("t4")], true));
+        assert_eq!(answers_since_ended(&page[..4], &me), (vec![json!("t5"), json!("t4")], false));
+        assert_eq!(answers_since_ended(&page, &Value::Null), (vec![], true));
+        let mut whole = turn("t4", "owner", "Complete", "answer to ask 01bb (ask): which scale");
+        whole["messages"] = json!([{"text": "answer to ask 01bb (ask): which scale\n\nthe old one"}]);
+        whole["row"]["addressed_to"] = json!(["me"]);
+        assert!(addressed_to(&whole, &me) && !addressed_to(&whole, &json!("other")));
+        assert_eq!(
+            answer_block(&[whole], "r1"),
+            vec![
+                "the answers to your asks and requests (1), shown at each start until a turn of yours begun after the answer has ended:",
+                "- the answer to your ask 01bb: turn t4 in room r1, by owner at 1 (3 lines):",
+                "  | answer to ask 01bb (ask): which scale",
+                "  | ",
+                "  | the old one"
+            ]
+        );
+    }
 
     /// Row m3-question-rows-inside: an answered question shows the question and the answer whole, line by line; an
     /// answer is marked shown once in the key folder.

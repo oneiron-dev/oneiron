@@ -569,6 +569,11 @@ fn cursor_of(arguments: Option<&RawValue>) -> String {
     }
 }
 
+/// The tool a lead asks the Owner with, and the one it makes a request with (row m3-lead-sees-answers-and-knows-requests):
+/// the server's words name both.
+const ASK_TOOL: &str = "talk_turn_post";
+const REQUEST_TOOL: &str = "notes_create";
+
 /// What `initialize` answers.
 fn initialized(asked: Option<&str>, budget: usize) -> Value {
     let version = PROTOCOL_VERSIONS.iter().copied().find(|v| Some(*v) == asked).unwrap_or(PROTOCOL_VERSIONS[0]);
@@ -576,7 +581,7 @@ fn initialized(asked: Option<&str>, budget: usize) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "oneiron", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words.{}", if budget > 0 { format!(" A reply longer than {budget} bytes as it is sent (its structured copy counted) comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
+        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words. A company's lead ASKS the Owner with {ASK_TOOL} in its room, a turn addressed to him (\"addressed\": [{{\"Person\": <the Owner>}}]), and makes a REQUEST with {REQUEST_TOOL}: a note of kind observation tagged request and request-<kind>, the kind one of fetch, job, queue-order, publish, picture (the same as tools/m3/company_asks.sh ask and request). The Owner's answer to either is a turn of his in the lead's room addressed to the lead, its first line \"answer to ask <id> (<kind>): ...\" or \"answer to request <id> (<kind>): ...\"; hook start shows each, whole, in a block of its own until a turn of the lead begun after it has ended.{}", if budget > 0 { format!(" A reply longer than {budget} bytes as it is sent (its structured copy counted) comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
     })
 }
 

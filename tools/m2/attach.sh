@@ -18,7 +18,8 @@
 #   (tools/m2/trial.sh upgrade reads them).
 # Then it prints, and keeps in attach-<company>.txt beside the vault (the keys' paths, never a key), what the company is
 # handed: the MCP config, the two hook lines with their four variables (a lane's builder, whose record names the table,
-# five: ONEIRON_TABLE too, row m3-kit-names-the-table) and the call the lead asks the Owner with. After
+# five: ONEIRON_TABLE too, row m3-kit-names-the-table), how the lead makes a request and its kinds and asks by one command, where
+# the answers reach it (row m3-lead-sees-answers-and-knows-requests), and the call the lead asks the Owner with. After
 # them it prints, and keeps apart in attach-<company>.owner.txt, what is for the holder of the vault's Owner key alone:
 # the two commands that list the room's open asks and answer one. A second run makes nothing and prints the same.
 # --harness antigravity prints the company's lines as Antigravity reads them instead, each file ready to write into the
@@ -239,9 +240,9 @@ kit() {
   # rows given to the seat by name with the kit's lines alone; a company's kit has no table and no such variable. A
   # --table, or an ONEIRON_TABLE set at the hook's call after the kit's line, still wins
   [ ! -f "$FA/lead-$1.made" ] || table=$(sed -n 's/^table=//p' "$FA/lead-$1.made" | tail -n 1)
-  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" <<'PY'
+  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" "$(cd "$M2_HERE/../m3" && pwd)/company_asks.sh" <<'PY'
 import json, shlex, sys
-name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host = sys.argv[1:]
+name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host, asks = sys.argv[1:]
 q = shlex.quote
 # the wrapper of the codex and grok kits (below): its task on the standard input; ONE session id for its start and end
 WRAPPER = """#!/usr/bin/env python3
@@ -414,6 +415,27 @@ elif harness == "sol":
         "sol's command through it, in the workspace, the task on its standard input (sol reads its brief there when no words are given; any other command after the wrapper's name, such as sol with its -t, -C and --done-file, takes the place of sol's own):",
         f"{at}/oneiron-seat {' '.join(map(q, own))}",
     ] + company[-2 - len(table_export):]
+# THE KIT NAMES THE ASK AND THE REQUEST (row m3-lead-sees-answers-and-knows-requests), in every harness's kit: how the lead
+# makes a request and its kinds (notes_create tagged request and request-<kind>, or company_asks.sh request), how it asks
+# by one command too, and where the Owner's answers to both reach it (hook start, a block of its own); set before the
+# lines of the ask, which stay the last two
+KINDS = ["fetch", "job", "queue-order", "publish", "picture"]
+request = {"args": {"kind": "observation", "title": "request KIND: WHAT", "text": "WHAT", "tags": ["request", "request-KIND"], "about": [],
+                    "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed",
+                    "written_from": [], "origin": None}}
+by_one = f"ONEIRON_PROGRAM={q(program)} ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} bash {q(asks)}"
+requests = [
+    "the lead makes a REQUEST of the Owner (its kinds: " + ", ".join(KINDS) + ") as a note at the company's place through MCP, tool notes_create, "
+    "of kind observation tagged request and request-<kind> (KIND: one of the kinds; WHAT: the request's words):",
+    json.dumps(request),
+    "the request and the ask by one command each, with the lead's key (KIND and WHAT as above; QUESTION: the ask's words):",
+    f"{by_one} request {q(place)} KIND \"$WHAT\"",
+    f"{by_one} ask {q(place)} {room} {owner} \"$QUESTION\"",
+    "the Owner's answer to an ask or a request is a turn of his in the room addressed to the lead, its first line "
+    "'answer to ask <the ask's turn> (ask): ...' or 'answer to request <the request's note> (<kind>): ...'; hook start shows each, "
+    "whole, in a block of its own at every start until a turn of the lead begun after it has ended; an answer to another seat is never in it",
+]
+company = company[:-2] + requests + company[-2:]
 owners = [
     f"for the holder of the vault's Owner key alone, on A (no line of the company's; the Owner's side of the door): the open asks of the room of {name}, each with its turn, its messages and its text:",
     f"ONEIRON_DOOR={q(door)} {q(program)} call talk.read.asks --place {q(place)} null",
