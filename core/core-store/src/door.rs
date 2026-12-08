@@ -65,6 +65,10 @@ pub struct WriteHandle {
     inner: Arc<Inner>,
     /// The number of the next record of the journal (its piece number when sealed).
     next_record: u64,
+    /// The plain bytes of the last image this handle wrote or its store opened from (0: none yet). The tick's
+    /// compaction waits until the log after the image holds at least as many bytes as the image itself, so the
+    /// bytes a compaction writes for each byte of log stay flat however large the vault grows.
+    image_bytes: u64,
     /// The keystore's witness key, once the Gate handed it in at open (store-15, fourth pass):
     /// every proof of a commit then carries a tag only this handle can make.
     witness: Option<CommitWitnessKey>,
@@ -314,7 +318,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folder_bytes: Box::default() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, image_bytes: 0, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folder_bytes: Box::default() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -421,6 +425,7 @@ impl Store {
         }
         let next_record = opened.first_record + opened.records.len() as u64;
         let (store, mut w) = Store::over(engine, state, next_record);
+        w.image_bytes = opened.image.as_ref().map_or(0, |image| image.len() as u64);
         if writes {
             w.open_folders()?;
         }
@@ -749,6 +754,7 @@ impl WriteHandle {
         let image = current.image();
         let log_bytes_before = self.inner.engine.log_bytes();
         self.inner.engine.compact(self.next_record, &image)?;
+        self.image_bytes = image.len() as u64;
         Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: image.len() as u64 })
     }
 
@@ -786,6 +792,20 @@ impl WriteHandle {
             return Ok(None);
         }
         self.compact().map(Some)
+    }
+
+    /// The plain bytes of the last image this handle wrote or its store opened from; 0 before the first.
+    pub fn image_bytes(&self) -> u64 {
+        self.image_bytes
+    }
+
+    /// The tick's compaction: compacts when the log after the last image holds more than the larger of `floor`
+    /// (the Setting `store.compaction_threshold_bytes`) and the bytes of that image. A fixed limit alone writes
+    /// the whole image again every `floor` bytes of log, so an old vault wrote more for each act the larger it
+    /// grew; with the image as the limit, the bytes written whole stay within those of the log written since.
+    /// An erase still compacts at once with [`WriteHandle::compact_when_larger`] and a limit of 0.
+    pub fn compact_past_image(&mut self, floor: u64) -> Result<Option<Compacted>, Refusal> {
+        self.compact_when_larger(floor.max(self.image_bytes))
     }
 
     /// Hands the Store the table of kinds (step 2, 4.3; ST-7). Rows of a kind not in it are kept

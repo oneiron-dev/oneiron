@@ -616,6 +616,12 @@ pub(crate) fn compact_when_larger(gate: &mut Gate, limit: u64) -> Result<Option<
     gate.writer.handle.compact_when_larger(limit)
 }
 
+/// The tick's compaction: when the log holds more than the larger of `floor` (the Setting) and the last image's
+/// bytes, so a compaction's bytes for each act stay flat as the vault grows.
+pub(crate) fn compact_past_image(gate: &mut Gate, floor: u64) -> Result<Option<Compacted>, Refusal> {
+    gate.writer.handle.compact_past_image(floor)
+}
+
 /// Keeps large bytes beside the rows before the commit that uses them. A batch cannot say that a
 /// row uses them (store-10), so the plan's maker puts `Op::UseBlob` / `Op::DropBlob` in
 /// `plan.arrived`, the one field of ops that are applied as they are.

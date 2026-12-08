@@ -371,6 +371,44 @@ fn a_compaction_runs_when_the_caller_s_limit_is_passed() {
     }
 }
 
+/// The tick's compaction waits for a log as large as the last image (m3-write-flat-in-old-vault): with the
+/// Setting alone as the limit an old vault wrote its whole image again every 64 MB of log. The image's bytes are
+/// known again after an open, and the Setting stays the floor.
+#[test]
+fn the_tick_s_compaction_waits_for_a_log_as_large_as_the_image() {
+    let fk = Arc::new(FileKey::generate());
+    let dir = tempfile::tempdir().unwrap();
+    for d in disks() {
+        let path = dir.path().join(d.name);
+        let name = d.name;
+        let image = {
+            let (_store, mut w) = d.open(&path, &fk);
+            assert_eq!(w.image_bytes(), 0, "{name}: no image yet");
+            for i in 0..40 {
+                commit(&mut w, put(&format!("k{i}"), "a value of some length to fill the image"));
+            }
+            let floor = w.log_bytes() - 1;
+            let done = w.compact_past_image(floor).unwrap().expect("no image yet: the floor alone");
+            assert_eq!(w.image_bytes(), done.image_bytes, "{name}");
+            commit(&mut w, put("x", "1"));
+            assert!(w.log_bytes() < done.image_bytes, "{name}: one row is less than the image");
+            assert_eq!(w.compact_past_image(0).unwrap(), None, "{name}: a log under the image waits");
+            done.image_bytes
+        };
+        let (_store, mut w) = d.open(&path, &fk);
+        assert_eq!(w.image_bytes(), image, "{name}: the image's bytes after an open");
+        assert_eq!(w.compact_past_image(0).unwrap(), None, "{name}: still under the image after an open");
+        let mut i = 0;
+        while w.log_bytes() <= image {
+            commit(&mut w, put(&format!("y{i}"), "a value of some length to fill the image"));
+            i += 1;
+        }
+        assert_eq!(w.compact_past_image(u64::MAX).unwrap(), None, "{name}: the floor holds");
+        assert!(w.compact_past_image(0).unwrap().is_some(), "{name}: a log past the image compacts");
+        assert_eq!(w.compact_when_larger(0).unwrap(), None, "{name}: an erase's compaction is unchanged");
+    }
+}
+
 /// Old-fix property ST24 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_compacted_journal_follows_the_image_it_names_and_no_other() {

@@ -26,8 +26,9 @@ pub(super) fn idle_past_retention(gate: &Gate, reader: &[u8], now: Moment) -> bo
 }
 
 /// Step 7. `prune_feed` with the Setting `store.feed_retention_ms` in force (ST-8: an idle
-/// cursor holds the feed back no longer than that), and `compact_when_larger` with the Setting
-/// `store.compaction_threshold_bytes` in force at this machine. Neither is a commit of rows, so
+/// cursor holds the feed back no longer than that), and `compact_past_image` with the Setting
+/// `store.compaction_threshold_bytes` in force at this machine as its floor (the log must also pass the last
+/// image's bytes, so an old vault does not write its whole image again every 64 MB of log). Neither is a commit of rows, so
 /// neither writes a receipt; a prune moves no commit number. A retention that cannot be read
 /// prunes nothing: a longer retention loses no reader's place; a threshold that cannot be read
 /// compacts nothing (a compaction loses no row, so waiting costs only room).
@@ -42,7 +43,7 @@ pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
     match super::number_in_force(gate, &crate::tables::keys::COMPACTION_THRESHOLD_BYTES, crate::tables::COMPACTION_THRESHOLD_DEFAULT_BYTES) {
         Ok(bytes) => {
-            if let Err(r) = crate::commit::compact_when_larger(gate, bytes) {
+            if let Err(r) = crate::commit::compact_past_image(gate, bytes) {
                 pass.refuse(r);
             }
         }
