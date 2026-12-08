@@ -265,11 +265,48 @@ impl Gate {
                 self.came_in.push_back((entry.seq, entry.key));
             }
         }
+        self.cut_came_in();
+    }
+
+    fn cut_came_in(&mut self) {
         while self.came_in.len() > crate::CAME_IN_MOST {
             if let Some((seq, _)) = self.came_in.pop_front() {
                 self.came_in_from = self.came_in_from.max(seq);
             }
         }
+    }
+
+    /// The turn rows noted as come in ([`Gate::turns_came_in`]) by a commit after `after`, each with that commit, in
+    /// the order they came in; with the commit after which the list holds every turn that came in. What a host keeps
+    /// beside the Store as a derived file, to give back at its next open ([`Gate::take_back_came_in`]).
+    pub fn came_in_after(&self, after: u64) -> (u64, Vec<(u64, core_rows::store::RowKey)>) {
+        (self.came_in_from, self.came_in.iter().filter(|(seq, _)| *seq > after).cloned().collect())
+    }
+
+    /// Takes back at open what a host kept of the turns that came in before (row
+    /// m3-carried-answer-recalled-after-restart): `kept`, the turn rows (each with the commit that took it in) that
+    /// came in after commit `from`, written through commit `through`. The commits after `through` up to this open's
+    /// (a receive the file missed, a stop between its commit and its line, and this machine's own writes) are read
+    /// from the Store's feed: every turn row among them is noted, a superset the reader's own reads judge. Taken only
+    /// when it fits this Store (`from` <= `through` <= its commit) and its feed still keeps what follows `through`;
+    /// else nothing is taken and the reader reads the room back once, as after any open. At most [`crate::CAME_IN_MOST`].
+    /// Only before anything came in at this open.
+    pub fn take_back_came_in(&mut self, from: u64, through: u64, kept: Vec<(u64, core_rows::store::RowKey)>) -> bool {
+        let commit = self.seq();
+        if !self.came_in.is_empty() || from > through || through > commit || self.store.feed_pruned_through() > through {
+            return false;
+        }
+        let mut list: Vec<(u64, core_rows::store::RowKey)> = kept.into_iter().filter(|(seq, key)| *seq > from && *seq <= through && key.table == core_rows::conversation::TABLE_TURN).collect();
+        list.sort_by_key(|(seq, _)| *seq);
+        for entry in self.store.feed_since(through) {
+            if !entry.deleted && entry.key.table == core_rows::conversation::TABLE_TURN {
+                list.push((entry.seq, entry.key));
+            }
+        }
+        self.came_in = list.into();
+        self.came_in_from = from;
+        self.cut_came_in();
+        true
     }
 
     /// Keeps the Store's feed after `commit` for `peer` (the commit it applied last), from the tick's next prune on,

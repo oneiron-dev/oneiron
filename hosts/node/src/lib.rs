@@ -111,6 +111,16 @@ pub const RECOVERY_KIT_HEAD: &str = "oneiron recovery kit 1";
 /// The host's word when a file the Owner named for the recovery kit was not written; nothing was made.
 pub const RECOVERY_KIT_NOT_WRITTEN: Name = Name::new("host.recovery_kit_not_written");
 
+/// The file of a host's keys folder that keeps the turns that came in from another machine (row
+/// m3-carried-answer-recalled-after-restart; q160 (i)): the Gate's list of them ([`core_gate::Gate::turns_came_in`]),
+/// so a reader's start after a restart still finds an answer carried in late by its arrival. A DERIVED cache beside
+/// the store, never the store and never carried: a line `from <commit>` (it holds every turn that came in after that
+/// commit), then for each receive that took in commits a line `<commit> <the turn row's key in hex>` a turn and a line
+/// `through <commit>`. Appended after each receive, read back at open and written whole again then, cut to the newest
+/// [`core_gate::CAME_IN_MOST`]. Missing, cut short or of another store: the host opens as with none (the reader then
+/// reads the room back once).
+pub const CAME_IN_FILE: &str = "turns-came-in";
+
 /// The text of the kit whose seed is `seed`.
 fn kit_text(seed: &[u8; 32]) -> Zeroizing<String> {
     let mut text = Zeroizing::new(String::with_capacity(RECOVERY_KIT_HEAD.len() + 66));
@@ -283,6 +293,43 @@ fn fill_leaving_ports(outside: &mut BTreeMap<Name, Arc<dyn OutsidePort + Send + 
 }
 
 /// One open vault on this machine, and the values the host reads the world through.
+/// Where the kept file of the turns that came in stands ([`CAME_IN_FILE`]).
+#[derive(Default)]
+struct CameInFile {
+    file: PathBuf,
+    /// The commit the file is written through.
+    through: u64,
+    /// The commit its first line names.
+    from: u64,
+    /// The turn lines it holds.
+    lines: usize,
+}
+
+/// What a kept file of the turns that came in holds ([`CAME_IN_FILE`]): the commit after which it holds every turn
+/// that came in, the commit it is written through, and the turns, each with the commit that took it in. Read up to
+/// its last whole `through` line: a file cut short gives what stands before the cut; one that does not begin with a
+/// whole `from` line gives nothing.
+fn read_came_in(file: &Path) -> Option<(u64, u64, Vec<(u64, core_rows::store::RowKey)>)> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let mut lines = text.split_inclusive('\n');
+    let from: u64 = lines.next()?.strip_suffix('\n')?.strip_prefix("from ")?.parse().ok()?;
+    let (mut through, mut kept, mut pending) = (from, Vec::new(), Vec::new());
+    for line in lines {
+        // a line with no end is cut short: what stands before it is read
+        let Some(line) = line.strip_suffix('\n') else { break };
+        if let Some(at) = line.strip_prefix("through ") {
+            let Ok(at) = at.parse() else { break };
+            through = at;
+            kept.append(&mut pending);
+        } else {
+            let Some((seq, key)) = line.split_once(' ') else { break };
+            let (Ok(seq), Some(key)) = (seq.parse(), core_base::hex::decode_vec_any_case(key)) else { break };
+            pending.push((seq, core_rows::store::RowKey::new(core_rows::conversation::TABLE_TURN, key)));
+        }
+    }
+    Some((from, through, kept))
+}
+
 pub struct Host {
     gate: Gate,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -323,6 +370,9 @@ pub struct Host {
     /// Set once the host's loop serves ([`Host::serve_with_seats`]): from then on the ports with an awaited send run
     /// their sends beside it ([`outside::Beside`]).
     serving: Arc<AtomicBool>,
+    /// The kept file of the turns that came in ([`CAME_IN_FILE`]); with the commit it is written through, the commit
+    /// its first line names, and the turn lines it holds.
+    came_in: CameInFile,
     /// Who each key speaks for, as the Gate's People's part stands: written when the commit moved, before each tick
     /// and each call ([`Host::speakers_now`]).
     speakers: outside::Speakers,
@@ -446,7 +496,64 @@ impl Host {
         files.keep = kit_key.is_some() && gate.first_recovery_root() == kit_key;
         let kit = kit.filter(|_| files.keep).map(|seed| kit_text(&seed));
         let (met, handed, owed, pieces, waiting) = Default::default();
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit, serving, speakers })
+        let came_in = CameInFile { file: keys.join(CAME_IN_FILE), ..CameInFile::default() };
+        let mut host = Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit, serving, speakers, came_in };
+        host.take_back_came_in();
+        Ok(host)
+    }
+
+    /// At open: the turns that came in before, as the kept file holds them, handed back to the Gate
+    /// ([`core_gate::Gate::take_back_came_in`]), and the file written whole again from the Gate's list.
+    fn take_back_came_in(&mut self) {
+        if let Some((from, through, kept)) = read_came_in(&self.came_in.file) {
+            self.gate.take_back_came_in(from, through, kept);
+        }
+        self.write_came_in();
+    }
+
+    /// The kept file written whole from the Gate's list of the turns that came in (written, then moved in place).
+    fn write_came_in(&mut self) {
+        let (from, list) = self.gate.came_in_after(0);
+        let through = self.gate.seq();
+        let mut text = format!("from {from}\n");
+        for (seq, key) in &list {
+            text.push_str(&format!("{seq} {}\n", core_base::hex::encode(&key.key)));
+        }
+        text.push_str(&format!("through {through}\n"));
+        let new = self.came_in.file.with_extension(format!("{}.new", std::process::id()));
+        if std::fs::write(&new, text).is_ok() && std::fs::rename(&new, &self.came_in.file).is_ok() {
+            self.came_in = CameInFile { file: self.came_in.file.clone(), through, from, lines: list.len() };
+        } else {
+            let _ = std::fs::remove_file(&new);
+        }
+    }
+
+    /// After a receive: the turns that came in since the kept file was written through, appended with the commit now.
+    /// The Gate's list cut since, the file over [`core_gate::CAME_IN_MOST`] lines, or an append that fails: written
+    /// whole again.
+    fn keep_came_in(&mut self) {
+        let through = self.gate.seq();
+        if through == self.came_in.through {
+            return;
+        }
+        let (from, new) = self.gate.came_in_after(self.came_in.through);
+        if from != self.came_in.from || self.came_in.lines + new.len() > core_gate::CAME_IN_MOST {
+            self.write_came_in();
+            return;
+        }
+        let mut text = String::new();
+        for (seq, key) in &new {
+            text.push_str(&format!("{seq} {}\n", core_base::hex::encode(&key.key)));
+        }
+        text.push_str(&format!("through {through}\n"));
+        let appended = std::fs::OpenOptions::new().append(true).open(&self.came_in.file).and_then(|mut f| f.write_all(text.as_bytes()));
+        match appended {
+            Ok(()) => {
+                self.came_in.through = through;
+                self.came_in.lines += new.len();
+            }
+            Err(_) => self.write_came_in(),
+        }
     }
 
     /// The text of the recovery kit of the vault this open made, once: the kit's seed is in no file this program
@@ -537,7 +644,9 @@ impl Host {
     /// lacks waits (`ReceiveReport::waiting`), nothing of it written, until [`Host::receive_asking`] takes it.
     pub fn receive(&mut self) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived().0;
-        arrived.into_iter().map(|(from, _, units)| (from, self.gate.receive(from, units, self.clock.now()))).collect()
+        let received = arrived.into_iter().map(|(from, _, units)| (from, self.gate.receive(from, units, self.clock.now()))).collect();
+        self.keep_came_in();
+        received
     }
 
     /// [`Host::receive`], with the way to the sending machine for the large bytes its rows name: `ask` carries one
@@ -546,7 +655,9 @@ impl Host {
     /// bytes only.
     pub fn receive_asking(&mut self, ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived().0;
-        arrived.into_iter().map(|(from, _, units)| (from, self.gate.receive_asking(from, units, self.clock.now(), &mut |bytes| ask(from, bytes)))).collect()
+        let received = arrived.into_iter().map(|(from, _, units)| (from, self.gate.receive_asking(from, units, self.clock.now(), &mut |bytes| ask(from, bytes)))).collect();
+        self.keep_came_in();
+        received
     }
 
     /// This machine's answer to one encoded ask of `peer` for a piece of the large bytes of a row: the Gate judges
@@ -699,6 +810,7 @@ impl Host {
             received.push((from, report));
         }
         self.owed.retain(|_, frames| !frames.is_empty());
+        self.keep_came_in();
         received
     }
 
