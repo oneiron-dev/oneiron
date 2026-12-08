@@ -26,16 +26,24 @@
 #             move and the kit do not yet cover, or "LACKS: nothing". The lines name kinds of files, never their words.
 # No line names the folder or prints a word of what it holds but the LACKS lines; the scratch copy goes with the vault.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
-#   [M1_PROGRAM=<oneiron>] bash tools/m3/move_in_rehearsal.sh [--keep] [<company folder>]
+#   [M1_PROGRAM=<oneiron>] bash tools/m3/move_in_rehearsal.sh [--keep] [--no-harness] [<company folder>]
+# THE FOLDER SHAPES (row m3-move-in-takes-every-folder-shape): a copy with no HANDOVER.md and no STATE.md moves in all the
+# same (the lead's first note says so and names the files read; the turns go on with it as the newest plan); the copy
+# takes the projects' own HANDOVER.md, STATE.md and PLAN.md (subfolders one or two deep, not data, models, runs, results,
+# turns, checkpoints) and the answers kept in turns/<turn>/*-ANSWER.md|json, and the case "projects" checks that hook
+# start names each project; --no-harness (no loop or turn script names the lead's harness) moves the copy first with no
+# harness named (case "harness": ONE line says the kit waits for its name, no kit), then with claude-code's for the turns.
+# A LACKS line of these shapes is printed only when its case is not green.
 # One line a case, the LACKS lines, then the last line: "move-in rehearsal: green: ..." or "move-in rehearsal: red, <first
 # unexpected answer>"; exit 0, 1, 2 (usage).
 # M3 piece: 5
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
-SRC="" KEEP=""
+SRC="" KEEP="" NO_HARNESS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP=--keep; shift ;;
+    --no-harness) NO_HARNESS=1; shift ;;
     -*) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
     *) [ -z "$SRC" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; SRC=$1; shift ;;
   esac
@@ -104,13 +112,34 @@ mkdir -p "$C" || red "no scratch folder for the copy"
 while read -r kind name; do
   if [ "$kind" = d ]; then mkdir -p "$C/$name"; else cp -p "$SRC/$name" "$C/$name" 2>> "$T/copied.err" || red "a file of the folder did not copy: $(first "$T/copied.err")"; fi
 done < "$T/copied"
-echo "copy: green ($WHAT: $(grep -c '^f ' "$T/copied") files at its top and $(grep -c '^d ' "$T/copied") names of subfolders, to scratch)"
+# the projects' handovers and plans, and the answers kept in turns/ (each up to 1 MiB), at the same paths
+( cd "$SRC" && find . -mindepth 2 -maxdepth 3 \( -type d \( -name '.*' -o -iname data -o -iname models -o -iname runs -o -iname 'results*' -o -iname turns \
+   -o -iname checkpoints -o -iname node_modules \) -prune \) -o -type f \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -size -1025k -printf '%P\n'
+  [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f \( -name '*-ANSWER.md' -o -name '*-ANSWER.json' \) -size -1025k -print ) > "$T/copied.deep" 2>> "$T/copied.err" \
+  || red "the folder's projects and turns could not be listed: $(first "$T/copied.err")"
+while read -r name; do
+  [ -n "$name" ] || continue
+  mkdir -p "$C/$(dirname "$name")" && cp -p "$SRC/$name" "$C/$name" 2>> "$T/copied.err" || red "a file of the folder did not copy: $(first "$T/copied.err")"
+done < "$T/copied.deep"
+echo "copy: green ($WHAT: $(grep -c '^f ' "$T/copied") files at its top and $(grep -c '^d ' "$T/copied") names of subfolders, $(grep -vc '^turns/' "$T/copied.deep") projects' handovers or plans and $(grep -c '^turns/' "$T/copied.deep") answers kept in turns/, to scratch)"
 
 # move: by the one command, the handover carried in as the lead's first note
+if [ -n "$NO_HARNESS" ]; then
+  # harness: no harness named, the copy moves in all the same, ONE line says the kit waits, no kit is written
+  HARNESS="" move "$CO" "$C"
+  [ "$(grep -c "^the kit waits for the harness's name" "$T/move.$CO")" = 1 ] && [ ! -e "$C/.oneiron/kit.txt" ] \
+    || red "the move with no harness named did not say in ONE line that the kit waits for its name, or wrote a kit: $(first "$T/move.$CO")"
+  echo "harness: green (no loop or turn script names the lead's harness: moved in with none named, ONE line says the kit waits for its name, no kit; then named claude-code for the turns below)"
+fi
 move "$CO" "$C"
-[ -n "$HANDOVER" ] || red "the move carried no handover in: the folder holds no HANDOVER.md and no STATE.md"
-H_NOTE=$HANDOVER; H_FILE=$HANDOVER_FILE   # the company's handover (a move of co1 sets the two anew)
-grep -q "^the handover $H_FILE: carried in as the lead's first note $H_NOTE" "$T/move.$CO" || red "the move did not say it carried the handover in: $(first "$T/move.$CO")"
+[ -n "$HANDOVER" ] || red "the move carried no handover in and wrote no note that none was found"
+H_NOTE=$HANDOVER; H_FILE=$HANDOVER_FILE   # the company's handover (a move of co1 sets the two anew); no file: none found
+if [ -n "$H_FILE" ]; then
+  grep -q "^the handover $H_FILE: \(carried in as the lead's first note\|already carried in as the lead's note\) $H_NOTE" "$T/move.$CO" || red "the move did not say it carried the handover in: $(first "$T/move.$CO")"
+else
+  grep -q "^the handover: none found (no HANDOVER.md, no STATE.md): the lead's first note $H_NOTE says so\|^the handover: none found; already said so in the lead's note $H_NOTE" "$T/move.$CO" \
+    || red "the move of a folder with no handover did not say so in the lead's first note: $(first "$T/move.$CO")"
+fi
 oa call notes.list --place "$(rec $CO place)" '{"kind":null,"tag":null,"about":null,"count":null}' > "$T/co.notes" 2> "$T/co.notes.err" \
   || red "the Owner's notes.list at the company's place: $(first "$T/co.notes.err")"
 oa call notes.brief.view --place "$(rec $CO place)" "{\"note\":\"$H_NOTE\"}" > "$T/co.view" 2> "$T/co.view.err" || red "notes.brief.view of the handover: $(first "$T/co.view.err")"
@@ -121,11 +150,11 @@ for l in open(sys.argv[1], encoding="utf-8"):
 : > "$T/co.carried"
 while read -r cn cf; do
   [ -n "$cn" ] || continue
-  oa call notes.brief.view --place "$(rec $CO place)" "{\"note\":\"$cn\"}" > "$T/co.view.$cf" 2> "$T/co.view.$cf.err" < /dev/null || red "notes.brief.view of the carried $cf: $(first "$T/co.view.$cf.err")"
+  oa call notes.brief.view --place "$(rec $CO place)" "{\"note\":\"$cn\"}" > "$T/co.view.${cf//\//_}" 2> "$T/co.view.${cf//\//_}.err" < /dev/null || red "notes.brief.view of the carried $cf: $(first "$T/co.view.${cf//\//_}.err")"
   printf '%s %s\n' "$cn" "$cf" >> "$T/co.carried"
 done <<< "$CARRIED_NOTES"
 python3 -I - "$T/co.notes" "$T/co.view" "$H_NOTE" "$(rec $CO person)" "$C/$H_FILE" "$T/co.carried" "$C" "$T" > "$T/co.check" <<'PY' || red "the handover as the vault holds it: $(first "$T/co.check")"
-import json, sys
+import json, os, sys
 notes, view, note, lead, path, carried, folder, tmp = sys.argv[1:]
 listed = json.load(open(notes))["output"]
 view = json.load(open(view))["output"]
@@ -136,12 +165,14 @@ if sorted(by) != sorted([note] + [n for n, _ in others]): why.append("the compan
 elif listed[0]["note"] != note: why.append("the handover is not the newest of the place's notes")
 elif any(by[n]["writer"] != lead or by[n]["kind"] != "plan" for n in by): why.append("a carried note is not the lead's of kind plan")
 for n, f in others:
-    if json.load(open(f"{tmp}/co.view.{f}"))["output"].get("text") != open(f"{folder}/{f}", encoding="utf-8", errors="replace").read(): why.append(f"the note's text is not {f}'s")
-if view.get("text") != open(path, encoding="utf-8", errors="replace").read(): why.append("the note's text is not the file's")
+    if json.load(open(f"{tmp}/co.view.{f.replace('/', '_')}"))["output"].get("text") != open(f"{folder}/{f}", encoding="utf-8", errors="replace").read(): why.append(f"the note's text is not {f}'s")
+if os.path.isfile(path):
+    if view.get("text") != open(path, encoding="utf-8", errors="replace").read(): why.append("the note's text is not the file's")
+elif not (view.get("text") or "").startswith("No handover was found at the top of the folder"): why.append("the note of no handover does not say none was found")
 print("; ".join(why)); sys.exit(1 if why else 0)
 PY
 grep -qF -- "$(rec $CO room)" "$C/.oneiron/kit.txt" || red "the company's kit does not name its room"
-echo "move: green (by the one command: a place, a room and a lead of its own; its kit in the copy; $H_FILE carried in as the lead's newest note, kind plan, the file's text)"
+echo "move: green (by the one command: a place, a room and a lead of its own; its kit in the copy; $([ -n "$H_FILE" ] && echo "$H_FILE carried in as the lead's newest note, kind plan, the file's text" || echo "no handover found: the lead's newest note, kind plan, says so and names the files the move read"))"
 
 # carried: the turns the move carried into the room, each as the record names it, read by the Owner
 # room_carried <out>: every carried= turn of the record is in the room, by the Owner (the lead for the asks, addressed to
@@ -178,6 +209,29 @@ PY
 }
 room_carried "$T/carried.check" || red "what the move carried into the room: $(first "$T/carried.check")"
 echo "carried: green ($(grep -c . <<< "$CARRIED_NOTES" | sed 's/^0$/no/') more notes of the lead before the handover, each its file's text; $(first "$T/carried.check" | sed 's/ *$//') in the room, each its file's text, as the record names them)"
+
+# projects: each project's handover or plan the lead's note tagged project and its name, which hook start names, a line each
+PROJECTS=$(grep -vc '^turns/' "$T/copied.deep")
+if [ "${PROJECTS:-0}" -gt 0 ]; then
+  # hook start with the lead's key at its place, no room named: it opens no turn (the first turn below opens the one)
+  ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$CO" ONEIRON_PLACE="$(rec $CO place)" timeout 60 "$PA" hook start --query "the projects" ) \
+    > "$T/co.projects" 2> "$T/co.projects.err" || red "the lead's hook start for the projects: $(first "$T/co.projects.err")"
+  python3 -I - "$T/co.notes" "$FA/lead-$CO.made" "$T/copied.deep" "$T/co.projects" > "$T/projects.check" <<'PY' || red "the projects: $(first "$T/projects.check")"
+import json, os, sys
+listed, made, deep, start = json.load(open(sys.argv[1]))["output"], sys.argv[2], sys.argv[3], open(sys.argv[4], encoding="utf-8").read().splitlines()
+carried = dict(l.rstrip("\n")[8:].split(" ", 1)[::-1] for l in open(made, encoding="utf-8") if l.startswith("carried="))
+by = {n["note"]: n for n in listed}
+why, names = [], set()
+for f in [l for l in open(deep).read().splitlines() if l and not l.startswith("turns/")]:
+    p = os.path.basename(os.path.dirname(f)); n = by.get(carried.get(f))
+    if not n or sorted(n["tags"]) != sorted(["project", p]): why.append(f"a project's file is not the lead's note tagged project and its name"); continue
+    names.add(p)
+for p in names:
+    if sum(l.startswith(f"- project {p}: note ") for l in start) != 1: why.append("hook start does not name a project in one line")
+print("; ".join(why) or f"{len(names)} projects"); sys.exit(1 if why else 0)
+PY
+  echo "projects: green ($(first "$T/projects.check") of nested folders, each its own handover or plan the lead's note tagged project and its name, at the company's ONE place and room; hook start names each, a line each)"
+fi
 
 # turn1 and turn2: the kit's own lines, a scripted session (tools/m2/mcp_client.py, as a harness speaks MCP)
 kit_turn() {
@@ -253,7 +307,7 @@ except Exception as e:
 print(json.dumps(out))
 PY
 }
-WORDS=$(grep -v '^[[:space:]]*$' "$C/$H_FILE" | head -n 1)
+if [ -n "$H_FILE" ]; then WORDS=$(grep -v '^[[:space:]]*$' "$C/$H_FILE" | head -n 1); else WORDS="No handover was found at the top of the folder"; fi
 kit_turn first kestrel "$H_NOTE" "$WORDS" > "$T/turn1" 2> "$T/turn1.err"
 [ "$(jget "$T/turn1" ok)" = true ] || red "the first turn: $(jget "$T/turn1" why 2> /dev/null || first "$T/turn1" "$T/turn1.err")"
 FIRST=$(jget "$T/turn1" kept)
@@ -288,7 +342,7 @@ snapshot "$CO" "$T/co.before"
 for c in co1 "$CO"; do cp "$FA/lead-$c.made" "$T/made.$c"; done
 cp "$C/.oneiron/kit.txt" "$T/kit.co"; cp "$FA/places" "$T/places.0"; cp "$FA/rooms" "$T/rooms.0"
 move "$CO" "$C"; move co1 "$T/folder-co1"
-grep -q "^the handover $H_FILE: already carried in as the lead's note $H_NOTE" "$T/move.$CO" || red "the move run again did not say the handover was already carried: $(first "$T/move.$CO")"
+grep -q "^the handover${H_FILE:+ $H_FILE}: \(already carried in as the lead's note\|none found; already said so in the lead's note\) $H_NOTE" "$T/move.$CO" || red "the move run again did not say the handover was already carried: $(first "$T/move.$CO")"
 for c in co1 "$CO"; do cmp -s "$FA/lead-$c.made" "$T/made.$c" || red "the move run again changed $c's record"; done
 cmp -s "$C/.oneiron/kit.txt" "$T/kit.co" || red "the move run again changed the company's kit"
 cmp -s "$FA/places" "$T/places.0" && cmp -s "$FA/rooms" "$T/rooms.0" || red "the move run again added a place or a room"
@@ -336,7 +390,8 @@ fi
 ! there 'ORDER-*.md' 'FROM-*.md' || carried 'ORDER-*.md' 'FROM-*.md' \
   || lack "ORDER-*.md and FROM-*.md: orders and letters to the company come as files in its folder; the move carries none into its room and nothing posts a new one there"
 if there turns REQUEST-ANSWERS.md TURN-CONTEXT.md; then
-  there REQUEST-ANSWERS.md TURN-CONTEXT.md && carried REQUEST-ANSWERS.md TURN-CONTEXT.md \
+  { there REQUEST-ANSWERS.md TURN-CONTEXT.md && carried REQUEST-ANSWERS.md TURN-CONTEXT.md \
+    || { ! there REQUEST-ANSWERS.md TURN-CONTEXT.md && grep -q '^carried=[^ ]* turns/' "$FA/lead-$CO.made"; }; } \
     && lack "the request files of a turn carried out (FETCH, JOBS, QUEUE-ORDER, PUBLISH, PICTURES): the move carries the answers of REQUEST-ANSWERS.md and TURN-CONTEXT.md into the room, new or changed ones at each run again; the loop's scripts carry the requests out, and nothing in the vault or the kit does" \
     || lack "the request files of a turn (FETCH, JOBS, QUEUE-ORDER, PUBLISH, PICTURES): the loop's scripts carry them out and answer in REQUEST-ANSWERS.md and TURN-CONTEXT.md; no answer reaches the room or the recall"
 fi

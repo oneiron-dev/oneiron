@@ -6,8 +6,8 @@
 # company's files, a turns/ or code/ folder, or that the house loop names, is a company; --skip <name> leaves one out, any
 # case), for each company in the order of its name:
 #   copy      what the move reads, read only, into scratch under the company's ordinal: the files at its top and the
-#             handover-kind files (HANDOVER.md, STATE.md, PLAN.md) of its subfolders two deep, and the names of its top
-#             subfolders; no data, models or runs (data/, models/, runs/, results*/, turns/, checkpoints/ and hidden folders
+#             handover-kind files (HANDOVER.md, STATE.md, PLAN.md) of its subfolders two deep (copied at their paths), the
+#             answers kept in turns/<turn>/*-ANSWER.md|json, and the names of its top subfolders; no data, models or runs (data/, models/, runs/, results*/, turns/, checkpoints/ and hidden folders
 #             are not entered) and no file over 1 MiB: those are skipped and counted;
 #   harness   which loop starts its lead today and with which harness, read only: a loop or turn script in its folder, else
 #             the house loop's turn script for it (tools/companies/ beside the companies folder: run_company_loop.py's table,
@@ -15,8 +15,9 @@
 #   rehearse  the rehearsal on the copy (M1_PROGRAM built once from this tree when not given).
 # One line a company, "company <n>: green" or "company <n>: <k> LACKS" (with the files over 1 MiB skipped); its LACKS lines are
 # the rehearsal's, one when the rehearsal stopped after its copy (its first words), one a harness the kit has no hook and MCP
-# pair for (the kit's: claude-code, antigravity, codex, grok, sol), one when no loop or turn script names a harness, and one for
-# subfolders holding their own handover. Then the TALLY: each distinct LACKS line with the number of companies it hits, the
+# pair for (the kit's: claude-code, antigravity, codex, grok, sol), one when no loop or turn script names a harness and
+# the rehearsal's case harness (--no-harness) is not green, and one for subfolders holding their own handover when its
+# case projects is not green. Then the TALLY: each distinct LACKS line with the number of companies it hits, the
 # most hit first. The last line: "move-in all: every rehearsal ran: ..." (exit 0), or "move-in all: red, ..." when a
 # rehearsal did not reach its company's copy or nothing was rehearsed (exit 1); 2 usage. No line names a company, its path
 # or a word of its files but the LACKS lines, which name kinds of files; the scratch copies go at the end (--keep keeps them).
@@ -55,10 +56,11 @@ fixture() {
   c=$f/companies; t=$f/tools/companies
   mkdir -p "$c/alder/turns/20261208-0600" "$c/alder/code/probe" "$c/birch/projects/ledger" "$c/birch/projects/margins" \
     "$c/birch/code/fold" "$c/birch/data" "$c/cedar/turns" "$c/STYLE" "$t" || return 1
-  # alder: no handover (a charter, a loop log, a turn's folder, a package), and one file over 1 MiB
+  # alder: no handover (a charter, a loop log, a turn's folder with its answer, a package), and one file over 1 MiB
   printf '# Charter of alder\nWe probe runtimes and publish what we measure.\n' > "$c/alder/CHARTER.md"
   printf '2026-12-08 06:00 turn 20261208-0600 started\n' > "$c/alder/loop.log"
   printf '[]\n' > "$c/alder/turns/20261208-0600/JOBS.json"
+  printf '# Jobs answer\nJOBS: none queued.\n' > "$c/alder/turns/20261208-0600/JOBS-ANSWER.md"
   printf 'print("probe")\n' > "$c/alder/code/probe/job.py"
   head -c 1200000 /dev/zero > "$c/alder/weights.bin"
   # birch: a handover at its top and nested project folders, each with its own handover or plan; data that is not read
@@ -149,7 +151,8 @@ PY
 }
 
 # copy_company <folder> <out>: what the move reads; prints the count of files over 1 MiB skipped. <out>.nested: how many
-# handover-kind files its subfolders hold (counted, not copied: the rehearsal reads the top alone)
+# handover-kind files its subfolders hold, copied at their paths (the move carries each in as a project's note), and the
+# answers its turns' folders keep (turns/<turn>/*-ANSWER.md|json), copied too (row m3-move-in-takes-every-folder-shape)
 copy_company() {
   local src=$1 out=$2 big=0 kind name
   mkdir -p "$out" || return 1
@@ -161,8 +164,13 @@ copy_company() {
     esac
   done < <(cd "$src" && find . -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'd %P\n' -o -type f -size -1025k -printf 'f %P\n' -o -type f -printf 'b %P\n' \))
   (cd "$src" && find . -mindepth 2 -maxdepth 3 \( -type d \( -name '.*' -o -iname data -o -iname models -o -iname runs -o -iname 'results*' -o -iname turns \
-     -o -iname checkpoints -o -iname node_modules \) -prune \) -o -type f \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -printf '%s\n') > "$out.sizes" || return 1
+     -o -iname checkpoints -o -iname node_modules \) -prune \) -o -type f \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -printf '%s %P\n') > "$out.sizes" || return 1
   awk '$1 <= 1048576' "$out.sizes" | grep -c . > "$out.nested"
+  (cd "$src" && [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f \( -name '*-ANSWER.md' -o -name '*-ANSWER.json' \) -printf '%s %p\n') >> "$out.sizes" || return 1
+  while read -r size name; do
+    [ "$size" -le 1048576 ] || continue
+    mkdir -p "$out/$(dirname "$name")" && cp -p "$src/$name" "$out/$name" || return 1
+  done < "$out.sizes"
   big=$((big + $(awk '$1 > 1048576' "$out.sizes" | grep -c .))); rm -f "$out.sizes"
   echo "$big"
 }
@@ -221,7 +229,9 @@ ran=0 green=0 big_all=0 failed=""
 : > "$S/all.lacks"
 for i in $(seq 1 "$N"); do
   out=$S/rehearsal.$i
-  bash "$here/move_in_rehearsal.sh" "$W/$i" > "$out" 2>&1 < /dev/null; rc=$?
+  # no loop or turn script names the lead's harness: the rehearsal moves the copy first with none named (its case harness)
+  nh=""; grep -q '^harness ' "$W/$i.harness" || nh=--no-harness
+  bash "$here/move_in_rehearsal.sh" $nh "$W/$i" > "$out" 2>&1 < /dev/null; rc=$?
   last=$(grep -v '^[[:space:]]*$' "$out" | tail -n 1)
   : > "$S/lacks.$i"
   if [ "$rc" = 0 ] && [[ "$last" == "move-in rehearsal: green"* ]]; then
@@ -243,9 +253,9 @@ for i in $(seq 1 "$N"); do
       *) echo "LACKS: the harness $k: the company's loop starts a session with it (its lead or a leg), and the kit has no hook and MCP pair for it (the kit's: claude-code, antigravity, codex, grok, sol)" >> "$S/lacks.$i" ;;
     esac
   done < "$W/$i.harness"
-  grep -q '^harness ' "$W/$i.harness" \
+  grep -q '^harness ' "$W/$i.harness" || grep -q '^harness: green' "$out" \
     || echo "LACKS: the harness: no loop or turn script read names the one the company's lead starts with, so no kit can be chosen for it" >> "$S/lacks.$i"
-  [ "$(cat "$W/$i.nested" 2> /dev/null || echo 0)" = 0 ] \
+  [ "$(cat "$W/$i.nested" 2> /dev/null || echo 0)" = 0 ] || grep -q '^projects: green' "$out" \
     || echo "LACKS: nested project folders: a subfolder holds its own handover or plan (HANDOVER.md, STATE.md, PLAN.md); the move carries the top's alone and gives a project no note, place or room" >> "$S/lacks.$i"
   sort -u -o "$S/lacks.$i" "$S/lacks.$i"; cat "$S/lacks.$i" >> "$S/all.lacks"
   k=$(grep -c . "$S/lacks.$i"); b=$(cat "$W/$i.big" 2> /dev/null || echo 0); big_all=$((big_all + b))

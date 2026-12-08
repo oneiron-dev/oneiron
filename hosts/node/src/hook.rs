@@ -158,6 +158,8 @@ const CHARTER_READ: &str = "charter.read";
 const WORDS: usize = 16;
 /// The kind of note that holds a person's plan: the notes pack's own kind, as a company registers it.
 pub const PLAN_KIND: &str = "plan";
+/// The tag of a project's own plan (with the project's name as its other tag): hook start names each, a line a project.
+pub const PROJECT_TAG: &str = "project";
 /// How many of the place's newest plans a start reads to find the person's own: one bounded read.
 const PLANS: usize = 16;
 /// How many characters of the plan's text a start shows (its whitespace made single spaces; `...` when more follows).
@@ -1068,7 +1070,8 @@ impl Hook {
                 }
             }
         };
-        let plan = own_of(PLAN_KIND, &mut person).into_iter().next();
+        let plans = own_of(PLAN_KIND, &mut person);
+        let plan = plans.first().cloned();
         // After the plan, where the person stands, whatever the words: of each kind its own newest note, and with it
         // every other note of the kind it wrote in the same turn of its room (since the start that opened that turn).
         let mut standing: Vec<(&str, Value)> = Vec::new();
@@ -1084,6 +1087,21 @@ impl Hook {
         let mut shown: Vec<Value> = plan_id.iter().cloned().collect();
         let mut lines = Vec::new();
         let mut recalled: Vec<String> = plan_id.iter().map(|id| format!("note {}", text_of(id))).collect();
+        // THE PROJECTS (row m3-move-in-takes-every-folder-shape): a company moved in with nested project folders has each
+        // project's handover or plan as its own note of kind plan, tagged `project` and the project's name. Whatever the
+        // words, a line a project names its newest such note, after the person's newest plan.
+        let mut named: Vec<String> = Vec::new();
+        for note in &plans {
+            let tags: Vec<&str> = note["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let Some(name) = tags.iter().find(|t| **t != PROJECT_TAG).filter(|_| tags.contains(&PROJECT_TAG)) else { continue };
+            if named.iter().any(|n| n == name) || plan_id.as_ref() == Some(&note["note"]) {
+                continue;
+            }
+            named.push(name.to_string());
+            shown.push(note["note"].clone());
+            recalled.push(format!("note {}", text_of(&note["note"])));
+            lines.push(format!("- project {name}: {}", note_line(note).trim_start_matches("- ")));
+        }
         for (kind, note) in &standing {
             shown.push(note["note"].clone());
             recalled.push(format!("note {}", text_of(&note["note"])));

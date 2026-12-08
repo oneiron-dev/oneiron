@@ -5,12 +5,15 @@
 # Owner's key at A's door it does what tools/m2/attach.sh does for a company, in one go: the company's own place, its ONE
 # room there, the lead's person (an agent, a member at that place and no further) with its key folder lead-<company>
 # beside the vault on A and on B; then it writes the lead's kit, as tools/m2/attach.sh prints it for the harness (<kind>:
-# claude-code, antigravity, codex, grok or sol; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the
-# keys' paths, never a key) and prints the lead's start line: the hooks' variables and hook line 1. It starts no lead.
+# claude-code, antigravity, codex, grok or sol), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key)
+# and prints the lead's start line: the hooks' variables and hook line 1. With no --harness it guesses none: the folder
+# is carried in and ONE line says the kit waits for the harness's name. It starts no lead.
 # THE HANDOVER (row m3-move-in-rehearsed-on-a-company-copy): when the folder holds the lead's handover, HANDOVER.md, else
 # STATE.md (what the company's loop carries from one turn to the next), the move writes it with the lead's own key as the
 # lead's first note at its place, of the kind plan (so hook start shows it as the newest plan), titled "handover: <file>,
 # carried in at the move", and keeps its id in the record (handover=<note> <file>); a second run carries nothing again.
+# A folder with neither moves in all the same: the lead's first note says no handover was found and names the files the
+# move read (nohandover=<note>).
 # WHAT THE LOOP KEEPS IN THE FOLDER (row m3-move-in-lacks-closed), carried in by the same move, each once, before the
 # handover (so the handover stays the lead's newest plan): the charter (CHARTER.md, TURN-LEAD.md, CLAUDE.md, AGENTS.md,
 # TURN-PROMPT*.md) and the plan (PLAN.md), each the lead's note of kind plan tagged charter or plan, its text the file's;
@@ -18,7 +21,10 @@
 # file's name first and then its text whole; the loop's logs (loop.log, turns.log), turns of the Owner in the room, the
 # bytes not carried yet in pieces cut at a line's end; the asks of ASK-THE-OWNER.md, the lead's post in the room
 # addressed to the Owner (an ask he reads by talk.read.asks); the answers of the loop's scripts to a turn's requests
-# (REQUEST-ANSWERS.md, TURN-CONTEXT.md), each a turn of the Owner in the room. Each is kept in the record (carried=<note or turn>
+# (REQUEST-ANSWERS.md, TURN-CONTEXT.md; a folder with neither at its top: turns/<turn>/*-ANSWER.md and *-ANSWER.json, where
+# such a company keeps them), each a turn of the Owner in the room; the handover or plan of a project in a subfolder (one
+# or two deep: HANDOVER.md, STATE.md, PLAN.md), the lead's note of kind plan tagged project and the project's name, which
+# hook start names, a line a project (row m3-move-in-takes-every-folder-shape). Each is kept in the record (carried=<note or turn>
 # <file>[:<its sha256, 16 digits>][#<piece> of <pieces>] or <log>@<its end byte>); a run again carries only what is new:
 # an order, a letter or an ask file not carried yet or changed, and the bytes a log grew by.
 # Run again it makes nothing: the same person, place and room, and the same kit. The last line is "company move-in green:
@@ -35,12 +41,20 @@ START=""
 move_company_in() {
   local name=$1 folder=$2
   attach "$name" && attached "$name" && carry_in "$name" "$folder" && carry_handover "$name" "$folder" || return 1
+  START=""
+  echo "carried in: $CARRIED_SAID"
+  [ -z "$HANDOVER" ] || echo "the handover${HANDOVER_FILE:+ $HANDOVER_FILE}: $HANDOVER_SAID"
+  # THE HARNESS NOT NAMED (q77 (8)): HARNESS set and empty (the command with no --harness) writes no kit and guesses none:
+  # the folder is carried in all the same, and ONE line says the kit waits for the harness's name. Unset (a caller that
+  # sources this file), the kit is claude-code's, as before
+  if [ -z "${HARNESS-claude-code}" ]; then
+    echo "the kit waits for the harness's name: run the move again with --harness claude-code|antigravity|codex|grok|sol"
+    return 0
+  fi
   mkdir -p "$folder/.oneiron" && chmod 700 "$folder/.oneiron" || { WHY="the folder $folder/.oneiron could not be made"; return 1; }
   ( umask 077; kit "$name" > "$folder/.oneiron/kit.txt.new" && mv "$folder/.oneiron/kit.txt.new" "$folder/.oneiron/kit.txt" ) \
     || { WHY="the kit of $name was not written into $folder/.oneiron/kit.txt"; return 1; }
   START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
-  echo "carried in: $CARRIED_SAID"
-  [ -z "$HANDOVER" ] || echo "the handover $HANDOVER_FILE: $HANDOVER_SAID"
   echo "the lead's start line (its kit: $folder/.oneiron/kit.txt):"
   echo "$START"
 }
@@ -96,6 +110,21 @@ def whole(who, f, title, to_owner):
 for f in [f for f in ("CHARTER.md", "TURN-LEAD.md", "CLAUDE.md", "AGENTS.md") if f in top] + [f for f in top if fnmatch.fnmatch(f, "TURN-PROMPT*.md")]:
     note(f, "charter", "charter")
 if "PLAN.md" in top: note("PLAN.md", "plan", "plan")
+# NESTED PROJECT FOLDERS (q77 (7)): a subfolder (one or two deep; not data, models, runs, results, turns, checkpoints or a
+# hidden one) that holds its own handover or plan (HANDOVER.md, STATE.md, PLAN.md) is a project: each such file is the
+# lead's note of kind plan tagged project and the project's name (its folder's), at the company's ONE place
+SKIP = re.compile(r"(\..*|data|models|runs|results.*|turns|checkpoints|node_modules)", re.I)
+def projects(at, depth):
+    for d in sorted(os.listdir(os.path.join(folder, at) if at else folder)):
+        p = f"{at}/{d}" if at else d
+        if SKIP.fullmatch(d) or not os.path.isdir(os.path.join(folder, p)): continue
+        for f in ("HANDOVER.md", "STATE.md", "PLAN.md"):
+            if os.path.isfile(os.path.join(folder, p, f)) and os.path.getsize(os.path.join(folder, p, f)) <= 1 << 20 and f"{p}/{f}" not in have:
+                args = {"kind": "plan", "title": f"project {d}: {p}/{f}, carried in at the move", "tags": ["project", d], "about": [],
+                        "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
+                items.append(("lead_a", "notes.create", f"{p}/{f}", json.dumps(args, ensure_ascii=False), text(raw(f"{p}/{f}"))))
+        if depth < 2: projects(p, depth + 1)
+if os.path.isdir(folder): projects("", 1)
 orders = [f for f in top if fnmatch.fnmatch(f, "ORDER-*.md") or fnmatch.fnmatch(f, "FROM-*.md")]
 for f in sorted(orders, key=lambda f: (os.path.getmtime(os.path.join(folder, f)), f)):
     whole("oa", f, f"{f}, carried in at the move", False)
@@ -107,6 +136,16 @@ for f in ("loop.log", "turns.log"):
         post("oa", f"{f}@{at + len(p)}", f"{f}, its bytes {at} to {at + len(p)}, carried in at the move", text(p), False); at += len(p)
 for f in ("REQUEST-ANSWERS.md", "TURN-CONTEXT.md"):
     if f in top: whole("oa", f, f"{f}, the answers of the loop's scripts to the turn's requests, carried in at the move", False)
+# A COMPANY THAT KEEPS ITS ANSWERS IN turns/ ALONE (q77 (10)): no answers file at its top, each turn's folder holds the
+# answers of the loop's scripts to that turn's requests (FETCH-ANSWER.md, JOBS-ANSWER.md, DOOR-ANSWER.json, ...): each is
+# a turn of the Owner in the room, as REQUEST-ANSWERS.md is for the others, the turns' folders in the order of their names
+turns = os.path.join(folder, "turns")
+if not {"REQUEST-ANSWERS.md", "TURN-CONTEXT.md"} & set(top) and os.path.isdir(turns):
+    for t in sorted(d for d in os.listdir(turns) if not d.startswith(".") and os.path.isdir(os.path.join(turns, d))):
+        for a in sorted(os.listdir(os.path.join(turns, t))):
+            f = f"turns/{t}/{a}"
+            if re.fullmatch(r"[A-Z][A-Z0-9-]*-ANSWER\.(md|json)", a) and os.path.isfile(os.path.join(folder, f)) and os.path.getsize(os.path.join(folder, f)) <= 1 << 20:
+                whole("oa", f, f"{f}, the answer of the loop's scripts to the turn's request, carried in at the move", False)
 if "ASK-THE-OWNER.md" in top:
     whole("lead_a", "ASK-THE-OWNER.md", "ASK-THE-OWNER.md, the company's asks to the Owner, carried in at the move", True)
 for i, (who, verb, key, args, body) in enumerate(items):
@@ -134,7 +173,7 @@ PY
     fi
     printf 'carried=%s %s\n' "$got" "$key" >> "$made"
   done 3< "$list.items"
-  CARRIED_SAID="$notes notes of the lead (the charter, the plan) and $posts turns in the room (orders, letters, the loop's logs, the asks to the Owner)$( [ $((notes + posts)) -gt 0 ] || echo ": nothing new")"
+  CARRIED_SAID="$notes notes of the lead (the charter, the plan, the projects' handovers and plans) and $posts turns in the room (orders, letters, the loop's logs, the asks to the Owner)$( [ $((notes + posts)) -gt 0 ] || echo ": nothing new")"
 }
 
 # carry_handover <company> <folder>: the folder's handover (HANDOVER.md, else STATE.md) as the lead's first note, once.
@@ -144,7 +183,31 @@ carry_handover() {
   local name=$1 folder=$2 f made=$FA/lead-$1.made args
   HANDOVER=""; HANDOVER_FILE=""; HANDOVER_SAID=""
   for f in HANDOVER.md STATE.md; do [ -f "$folder/$f" ] && { HANDOVER_FILE=$f; break; }; done
-  [ -n "$HANDOVER_FILE" ] || return 0
+  if [ -z "$HANDOVER_FILE" ]; then
+    # NO HANDOVER AT ITS TOP (q77 (9)): the company moves in all the same, and the lead's first note says that no handover
+    # was found and names the files the move read (the record's carried= files); nothing is invented. Kept in the record
+    # as nohandover=<note>, once; a folder that holds nothing (a company made by the move itself) gets no such note
+    [ -n "$(ls -A "$folder" 2> /dev/null | grep -v '^\.')" ] || return 0
+    HANDOVER=$(sed -n 's/^nohandover=\([^ ]*\).*/\1/p' "$made" | tail -n 1)
+    if [ -n "$HANDOVER" ]; then HANDOVER_SAID="none found; already said so in the lead's note $HANDOVER"; return 0; fi
+    args=$(python3 -I -c 'import json, re, sys
+read = []
+for l in open(sys.argv[1], encoding="utf-8"):
+    if l.startswith("carried="):
+        f = re.sub(r"(:[0-9a-f]{16}(#\d+ of \d+)?|@\d+)$", "", l.rstrip("\n").split(" ", 1)[1])
+        if f not in read: read.append(f)
+text = "No handover was found at the top of the folder: no HANDOVER.md and no STATE.md.\nThe move read: %s.\n" % (", ".join(read) if read else "no file it carries in")
+print(json.dumps({"kind": "plan", "title": "no handover: none found at the move", "text": text, "tags": ["handover"], "about": [],
+  "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}))' \
+      "$made") || { WHY="the record of $name could not be read"; return 1; }
+    lead_a call notes.create --place "$COMPANY" "$args" > "$T/handover.$name" 2> "$T/handover.$name.err" && [ "$(jget "$T/handover.$name" answer)" = done ] \
+      || { WHY="the lead's note that no handover was found for $name was not written: $(first "$T/handover.$name.err" "$T/handover.$name")"; return 1; }
+    HANDOVER=$(unwrap < "$T/handover.$name" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null)
+    [ -n "$HANDOVER" ] || { WHY="notes.create of the no-handover note of $name named no note: $(first "$T/handover.$name")"; return 1; }
+    printf 'nohandover=%s\n' "$HANDOVER" >> "$made"
+    HANDOVER_SAID="none found (no HANDOVER.md, no STATE.md): the lead's first note $HANDOVER says so and names the files the move read"
+    return 0
+  fi
   HANDOVER=$(sed -n 's/^handover=\([^ ]*\) .*/\1/p' "$made" | tail -n 1)
   if [ -n "$HANDOVER" ]; then HANDOVER_SAID="already carried in as the lead's note $HANDOVER"; return 0; fi
   args=$(python3 -I -c 'import json, sys
@@ -161,7 +224,7 @@ print(json.dumps({"kind": "plan", "title": "handover: %s, carried in at the move
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
-NAME=""; FOLDER=""; HARNESS=claude-code
+NAME=""; FOLDER=""; HARNESS=""
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -170,7 +233,7 @@ while [ $# -gt 0 ]; do
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
   esac
 done
-case "$HARNESS" in claude-code|antigravity|codex|grok|sol) ;; *) usage ;; esac
+case "$HARNESS" in ""|claude-code|antigravity|codex|grok|sol) ;; *) usage ;; esac
 [ -n "$NAME" ] && [ -n "$FOLDER" ] || usage
 exec < /dev/null
 m1_config
