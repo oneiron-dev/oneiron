@@ -156,7 +156,12 @@ impl CompiledBody for TalkBody {
             let args: PostArgs = self.args(name, cx, input)?;
             kept::keep(&call, Ask::post(cx, &args, self.ceilings(cx)?, None)?)
         } else if is(&verbs::TURN_JOB_END) {
-            let args: PostArgs = self.args(name, cx, input)?;
+            let mut args: PostArgs = self.args(name, cx, input)?;
+            // No head named on the trunk: the room's own head, read inside the vault (a carrier's Grant holds no
+            // talk.read.room; q102), so the job's end follows the newest turn.
+            if args.placing.head.is_none() && args.placing.thread.is_none() {
+                args.placing.head = carrier::room_head(&call, args.placing.room)?;
+            }
             kept::keep(&call, Ask::post(cx, &args, self.ceilings(cx)?, Some(crate::forms::TurnMark::JobEnd))?)
         } else if is(&verbs::TURN_ASK_AGAIN) {
             kept::keep(&call, Ask::AskAgain(self.args::<AskAgainArgs>(name, cx, input)?))

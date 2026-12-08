@@ -54,8 +54,8 @@ if verb in ("pause", "resume"):
     print(f"{verb}d:", note("wake-pause", "paused" if verb == "pause" else "resumed", f"the Owner {verb}d the lead")); sys.exit(0)
 if verb == "end":
     room, said = rest
-    head = call("talk.read.room", {"room": room, "after": None, "rows": 1, "order": "NewestFirst"}).get("head")
-    posted = call("talk.turn.job_end", {"placing": {"room": room, "thread": None, "head": head, "answers": None, "addressed": [], "once_for": None,
+    # no head named: talk.turn.job_end follows the room's own head (a carrier's Grant holds no talk.read.room; q102)
+    posted = call("talk.turn.job_end", {"placing": {"room": room, "thread": None, "head": None, "answers": None, "addressed": [], "once_for": None,
         "continues": None, "regenerates": None, "started_session": None}, "parts": [{"text": said, "quote": None}], "end": "Complete"})
     print("job end:", posted["turn"]); sys.exit(0)
 room, lead = rest

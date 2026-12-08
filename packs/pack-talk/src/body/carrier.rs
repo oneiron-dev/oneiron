@@ -181,11 +181,17 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
     let mut messages: BTreeMap<Id, Vec<(u32, Id, String)>> = BTreeMap::new();
     // Each turn's first line, for the answers that name a request by its id.
     let mut request_answered: BTreeMap<String, Id> = BTreeMap::new();
+    // The turns whose first line names what they answer ("answer to ask|request <id>"): an answer, addressed to the one
+    // who asked, is no ask (an answer to a request answers a note, so its row names no message it answers).
+    let mut answer_turns: BTreeSet<Id> = BTreeSet::new();
     for room in &rooms {
         for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(*room)) {
             let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else { continue };
             answered.extend(message.answers);
             if message.order == 0 {
+                if text.lines().next().is_some_and(|first| first.starts_with("answer to request ") || first.starts_with("answer to ask ")) {
+                    answer_turns.insert(message.turn);
+                }
                 if let Some(rest) = text.lines().next().and_then(|first| first.strip_prefix("answer to request ")) {
                     let named = rest.split(' ').next().unwrap_or_default().to_string();
                     if let Some(author) = authors.get(&message.turn) {
@@ -199,6 +205,9 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
     let mut items: Vec<PlaceAsk> = asks
         .into_iter()
         .filter_map(|(id, turn)| {
+            if answer_turns.contains(&id) {
+                return None;
+            }
             let mut held = messages.remove(&id).unwrap_or_default();
             held.sort_by_key(|(order, id, _)| (*order, *id));
             if held.iter().any(|(_, message, _)| answered.contains(message)) {
@@ -222,6 +231,16 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
     Ok(done(&PlaceAsks { items }, Batch::new()))
 }
 
+
+/// The room's head as a page of it reads it, inside the vault: for a writer whose Grant holds no `talk.read.room` (a
+/// carrier's carried answer and its job's end, q102).
+pub(crate) fn room_head(call: &Call<'_>, room: Id) -> Result<Option<Id>, Refusal> {
+    let page = call.body.page_rows(call.cx, Some(1), &keys::READ_ROOM_PAGE_MAX)?;
+    let read = ReadRoomArgs { room, after: None, rows: Some(1), order: None, limit: None };
+    let answer = kept::keep(call, Ask::Read(ReadAsk::Room(read), page))?;
+    let got: RoomPage = postcard::from_bytes(&answer.output).map_err(|_| refuse(words::INPUT_UNREADABLE, "a page of the room does not read back".into()))?;
+    Ok(got.head)
+}
 
 /// `talk.turn.carry_answer` (q84; row m3-carried-answer-on-one-ask): the Owner's answer on ONE ask or request at the
 /// act's ONE place, CARRIED: a turn of the carrier's own (its key signs it), marked `TurnMark::Carried`, addressed to
@@ -265,11 +284,8 @@ pub(crate) fn carry(call: &Call<'_>, args: CarryArgs, ceilings: crate::turn_plan
     };
     let what = if kind == "ask" { "ask" } else { "request" };
     let first = format!("answer to {what} {} ({kind}, carried, not signed by the Owner): {}", args.ask.to_hex(), one_line(&args.text, 120));
-    let page = call.body.page_rows(call.cx, Some(1), &keys::READ_ROOM_PAGE_MAX)?;
-    let read = ReadRoomArgs { room: args.room, after: None, rows: Some(1), order: None, limit: None };
-    let answer = kept::keep(call, Ask::Read(ReadAsk::Room(read), page))?;
-    let got: RoomPage = postcard::from_bytes(&answer.output).map_err(|_| refuse(words::INPUT_UNREADABLE, "a page of the room does not read back".into()))?;
-    let placing = TurnPlacing { room: args.room, thread: None, head: got.head, answers, addressed: vec![Addressed::Person(asker)], once_for: None, continues: None, regenerates: None, started_session: None };
+    let head = room_head(call, args.room)?;
+    let placing = TurnPlacing { room: args.room, thread: None, head, answers, addressed: vec![Addressed::Person(asker)], once_for: None, continues: None, regenerates: None, started_session: None };
     let post = PostArgs { placing, parts: vec![PartArgs { text: format!("{first}\n\n{}", args.text), quote: None }], end: End::Complete, level: None };
     // Addressed to the ask's writer alone, with no read of the room's roster by the core (a carrier's Grant holds no
     // `memory.read`): see `Ask::Carry`.
