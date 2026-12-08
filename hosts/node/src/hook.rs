@@ -35,6 +35,10 @@
 //!   THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, the lane's direction note there (the newest
 //!   note at the table's place tagged [`DIRECTION_TAG`], listed in the recall request, its text read in the last one),
 //!   whole, line by line, with who wrote it and who rewrote it last: the one note the steering seat rewrites in place.
+//!   THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): at a place, the person's own newest note there tagged
+//!   [`CHARTER_TAG`] (a company's standing order: the move-in carries its charter in as that note), listed in the recall
+//!   request, its text read in the last one, whole, line by line, with its id, version and writer; a newer such note
+//!   shows in its stead. A place with none shows what it showed before, byte for byte.
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -143,6 +147,12 @@ pub const DIRECTION_TAG: &str = "direction";
 const DIRECTION_READ: &str = "direction.read";
 /// How many characters of the direction note a start reads in one slice: the note is short; it is shown whole.
 const DIRECTION_SHOWN: usize = 8000;
+
+/// The tag of a company's standing order (row m3-charter-shown-each-turn): the lead's newest note at the place tagged so
+/// (the move-in carries the charter in as that note) is shown whole at each start, as the direction at a table is.
+pub const CHARTER_TAG: &str = "charter";
+/// The label the charter's text is read under, in a start's last request.
+const CHARTER_READ: &str = "charter.read";
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
@@ -1007,7 +1017,12 @@ impl Hook {
         if self.table.is_some() {
             calls.push((DIRECTION_TAG, "notes.list", format!("{{\"kind\":null,\"tag\":{},\"about\":null,\"count\":4}}", json!(DIRECTION_TAG))));
         }
-        let told = match self.told(calls.len() + 2 + 3 * usize::from(self.table.is_some())) {
+        // THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): the notes tagged `charter` there, in the same request;
+        // the lead's newest one's text in the last one. A place with none shows what it showed before, byte for byte.
+        if self.place.is_some() {
+            calls.push((CHARTER_TAG, "notes.list", format!("{{\"kind\":null,\"tag\":{},\"about\":null,\"count\":4}}", json!(CHARTER_TAG))));
+        }
+        let told = match self.told(calls.len() + 2 + 3 * usize::from(self.table.is_some()) + usize::from(self.place.is_some())) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
@@ -1196,6 +1211,13 @@ impl Hook {
             }
             Some(Ok(listed)) => listed["output"].as_array().into_iter().flatten().find(|n| n["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == DIRECTION_TAG))).cloned(),
         };
+        // The charter at the place: the notes there tagged `charter`, the person's own newest among them once the person
+        // is known (below). A list refused says nothing of its own: the plan's list at the same place says the notes are
+        // not read, and a place's output stays as it was.
+        let charters: Vec<Value> = match answered.remove(CHARTER_TAG) {
+            Some(Ok(listed)) => listed["output"].as_array().into_iter().flatten().filter(|n| n["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == CHARTER_TAG))).cloned().collect(),
+            _ => Vec::new(),
+        };
         let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some());
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
@@ -1226,6 +1248,10 @@ impl Hook {
         };
         // The direction note's text, whole, at the table's place (row m3-look-cycle-inside), in the same request.
         let direction_told = told.get(calls.len() + 4);
+        // The charter's text, whole, at the place (row m3-charter-shown-each-turn), in the same request.
+        let charter = charters.into_iter().find(|n| !whom.is_null() && n["writer"] == whom);
+        let charter_told = told.get(calls.len() + 2 + 3 * usize::from(self.table.is_some()));
+        let charter_args = charter.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
         let direction_args = direction.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
         let last: Vec<(&str, &str, &String, &Told, Option<&str>)> = read_args
             .iter()
@@ -1234,6 +1260,7 @@ impl Hook {
             .chain(given_args.iter().zip(given_told).map(|(a, t)| (GIVEN_VERB, GIVEN_VERB, a, t, self.table.as_deref())))
             .chain(questions_args.iter().zip(questions_told).map(|(a, t)| (QUESTIONS_VERB, QUESTIONS_VERB, a, t, self.table.as_deref())))
             .chain(direction_args.iter().zip(direction_told).map(|(a, t)| (DIRECTION_READ, "memory.read_document_at", a, t, self.table.as_deref())))
+            .chain(charter_args.iter().zip(charter_told).map(|(a, t)| (CHARTER_READ, "memory.read_document_at", a, t, self.place.as_deref())))
             .collect();
         let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
         if !last.is_empty() {
@@ -1278,6 +1305,27 @@ impl Hook {
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                 }
                 Some(Err(e)) => unread.push(Unread::of("the direction's text", &e)),
+                None => {}
+            }
+        }
+        // THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): one line that names the note and who wrote it, then
+        // its text whole, line by line.
+        if let Some(note) = &charter {
+            match last_answers.remove(CHARTER_READ).map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
+                Some(Ok(read)) => {
+                    let read = read.get("output").cloned().unwrap_or(Value::Null);
+                    let text = text_of(&read["text"]);
+                    let more = read["next_offset"].as_u64().map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
+                    lines.push(format!(
+                        "- the charter at this place, note {} at its version {}, written by {} ({} lines{more}):",
+                        text_of(&note["note"]),
+                        text_of(&read["pin"]),
+                        text_of(&note["writer"]),
+                        text.lines().count()
+                    ));
+                    lines.extend(text.lines().map(|line| format!("  | {line}")));
+                }
+                Some(Err(e)) => unread.push(Unread::of("the charter's text", &e)),
                 None => {}
             }
         }
