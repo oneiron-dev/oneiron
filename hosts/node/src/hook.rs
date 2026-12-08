@@ -191,6 +191,9 @@ const NEAR_RANK: f64 = 0.25;
 /// (row t2-17-start-transfers-what-it-shows): each message's first line and its length, no body; it reads whole only
 /// the turns it may show.
 const ROOM_TURNS: usize = 64;
+
+/// The turns of the first page an end reads to find the turn its start opened (the room's newest as a rule).
+const ROOM_TURNS_FIRST: usize = 8;
 /// How many bytes of each message of a turn the start may show a start reads to score the turn by the words (row
 /// t3-09-recall-no-match): the turns are scored on a page cut to this many bytes a message, and a turn is read whole
 /// only when its cut text holds one of the words (a turn shorter than this is scored whole on the page). A start whose
@@ -979,8 +982,12 @@ impl Hook {
     /// started is an error that says where the read stopped, never a whole room.
     fn room_turns(&self, room: &str, wanted: impl Fn(&Value, &Value) -> bool) -> Result<(Vec<Value>, Value, Value), String> {
         let (mut turns, mut after) = (Vec::new(), Value::Null);
+        // The first page is small (row m3-talk-turn-plan-flat-in-old-vault): the turn sought is the newest as a rule
+        // (a start opened it), so the end reads a few turns, not a page of the room's size; the pages after it are the
+        // room's size, and the turns read until the one sought, newest first, are the same.
+        let mut rows = Some(ROOM_TURNS_FIRST);
         loop {
-            let page = self.call("talk.read.room", &newest_room_args(room, &after, None))?;
+            let page = self.call("talk.read.room", &newest_room_args(room, &after, rows.take()))?;
             let person = page.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
             let page = page.get("output").cloned().unwrap_or(Value::Null);
             let read = page["turns"].as_array().cloned().unwrap_or_default();

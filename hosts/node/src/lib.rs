@@ -330,7 +330,7 @@ pub struct Host {
 
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
 /// on the other machine's own word alone: a path that took the units says only that they left.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Handed {
     /// The commit number of this machine up to which the other machine holds what it is handed: the hand-over it
     /// said its Gate applied ([`frame::APPLIED`]), or a commit at which the Gate handed it nothing.
@@ -338,14 +338,16 @@ struct Handed {
     /// The mark of the other machine's wants at `applied` (`core_replica::wants_mark`): while it holds, the next
     /// hand-over is only what changed since `applied` (`Gate::units_since`).
     applied_wants: Option<core_base::fingerprint::Id>,
-    /// The mark of its wants the units handed at `sent` were judged by.
-    sent_wants: Option<core_base::fingerprint::Id>,
     /// What the other machine is owed beyond the rows changed since `applied`, and why: the hand-over it applied left
     /// rows out (their large bytes could not be read here) or it said it refused units of it ([`frame::REFUSED`]).
     /// While it stands, the next hand-over passes over the whole vault, until one is applied that owes nothing.
     applied_owes: Option<&'static str>,
-    /// What the hand-over at `sent` leaves owed, and why: it moves to `applied_owes` with the other machine's word.
-    sent_owes: Option<&'static str>,
+    /// The hand-overs the path took whose word is not in yet, by the commit they were handed at (the newest is at
+    /// `sent`): the mark of the wants their units were judged by, and what each leaves owed and why. The other
+    /// machine's word for any of them moves `applied` there with these (each hand-over holds every row changed
+    /// since `applied` when it left): under a stream of commits a newer one has left before the word for an older
+    /// one is in. At most [`FLYING_KEPT`], the newest.
+    flying: BTreeMap<u64, (Option<core_base::fingerprint::Id>, Option<&'static str>)>,
     /// The commit number this machine's units were last handed at and the path took them; none since the path last
     /// refused.
     sent: Option<u64>,
@@ -357,6 +359,10 @@ struct Handed {
     pause_ms: u64,
     retry_at: u64,
 }
+
+/// The hand-overs to one machine kept while its word for them is not in ([`Handed::flying`]): a word for an older one
+/// moves nothing, as a word for no hand-over.
+const FLYING_KEPT: usize = 64;
 
 impl Handed {
     /// The moment the loop turns for this machine again with no new commit: the end of the pause after a refusal, or
@@ -554,7 +560,7 @@ impl Host {
     /// another machine is answered here by the Gate ([`Host::piece_for`]) and its piece is owed to that machine (a
     /// refused ask is answered with nothing); a piece is kept for the ask it answers only from a machine whose run
     /// waits for one here. Another machine's word that it applied a hand-over moves this machine's progress with it,
-    /// when it names the hand-over that waits for that word.
+    /// when it names a hand-over that waits for that word and is newer than the one applied.
     fn arrived(&mut self) -> (Vec<Run>, BTreeSet<MachineId>) {
         let now = self.clock.now();
         let mut runs: Vec<Run> = Vec::new();
@@ -567,11 +573,12 @@ impl Host {
                 },
                 Some((&frame::APPLIED, at)) => {
                     if let Some(handed) = self.handed.get_mut(&from)
-                        && handed.sent.is_some()
-                        && handed.sent == frame::commit_of(at)
-                        && handed.applied < handed.sent
+                        && let Some(at) = frame::commit_of(at)
+                        && handed.applied < Some(at)
+                        && let Some(&(wants, owes)) = handed.flying.get(&at)
                     {
-                        (handed.applied, handed.applied_wants, handed.applied_owes) = (handed.sent, handed.sent_wants, handed.sent_owes);
+                        (handed.applied, handed.applied_wants, handed.applied_owes) = (Some(at), wants, owes);
+                        handed.flying.retain(|commit, _| *commit > at);
                         self.gate.hold_feed_for(from, handed.applied, now.recording);
                     }
                 }
@@ -579,8 +586,8 @@ impl Host {
                     if let Some(handed) = self.handed.get_mut(&from)
                         && let Some((at, _count)) = frame::refused_of(rest)
                     {
-                        if handed.sent == Some(at) {
-                            handed.sent_owes = Some(REFUSED_OWES);
+                        if let Some((_, owes)) = handed.flying.get_mut(&at) {
+                            *owes = Some(REFUSED_OWES);
                         } else if handed.applied == Some(at) {
                             handed.applied_owes = Some(REFUSED_OWES);
                         }
@@ -744,6 +751,7 @@ impl Host {
             if due && units.is_empty() {
                 // The Gate hands that machine nothing at this commit: there is nothing for it to apply.
                 (handed.applied, handed.applied_wants, handed.applied_owes) = (Some(commit), wants, owes);
+                handed.flying.retain(|at, _| *at > commit);
                 self.gate.hold_feed_for(*peer, Some(commit), now.recording);
             }
             if units.is_empty() && owed.is_empty() {
@@ -757,7 +765,10 @@ impl Host {
                     if !units.is_empty() {
                         handed.again_ms = if again { doubled(handed.again_ms) } else { carriage.first_pause_ms };
                         (handed.sent, handed.again_at) = (Some(commit), now.authority.0.saturating_add(handed.again_ms));
-                        (handed.sent_wants, handed.sent_owes) = (wants, owes);
+                        handed.flying.insert(commit, (wants, owes));
+                        while handed.flying.len() > FLYING_KEPT {
+                            handed.flying.pop_first();
+                        }
                     }
                     sent.push((*peer, Ok(units.len())));
                 }

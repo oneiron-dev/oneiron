@@ -420,3 +420,40 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
     };
     Some(Ok(answer))
 }
+
+/// What a post reads of the room by the index (row m3-talk-turn-plan-flat-in-old-vault), when this act is shown both
+/// markers and the post is a plain one (no thread, quote, answer, once-for, retry, ask again or stream) whose head,
+/// this machine's head, is none or a turn this act is shown: by point reads, this machine's head as the whole read
+/// finds it, the newest turn shown (the open session), the turn the input names as its head and the turn it goes
+/// on with, each with its messages and tail, and the close of each one's session. So the post costs what it names,
+/// not the room's length. The plan answers over these as over the whole room: every other turn it would read is
+/// asked of by none of its checks for such a post, and the chain above them is cut (`Standing::chain_cut`).
+/// `None`: the room is read whole, as before.
+pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) -> Option<Read> {
+    let placing = &ask.placing;
+    let plain = ask.from_stream.is_none() && ask.asks_again.is_none() && placing.thread.is_none() && placing.answers.is_none() && placing.once_for.is_none() && placing.regenerates.is_none() && ask.parts.iter().all(|part| part.quote.is_none());
+    let room = placing.room;
+    if !plain || !crate::room_index_written() || call.view.get(&marker_key(room)).is_none() || call.view.get(&place_marker_key(room)).is_none() {
+        return None;
+    }
+    let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
+    let head = points.head();
+    if head.is_some_and(|head| points.turn(head).is_none()) {
+        return None;
+    }
+    let newest = points.walk(NEWEST, None, 1).into_iter().next().map(|(id, _)| id);
+    let mut texts = BTreeMap::new();
+    let mut standing = crate::turn_plan::Standing { head, head_version: call.view.get(&crate::turn_plan::head_key(room)).map(|row| row.version()), ..Default::default() };
+    let wanted: BTreeSet<Id> = [head, newest, placing.head, placing.continues].into_iter().flatten().collect();
+    for id in wanted {
+        let Some(turn) = points.turn(id) else { continue };
+        let mut standing_turn = points.standing(id, turn, &mut texts);
+        standing_turn.tail = call.view.get(&crate::turn_plan::tail_key(room, id)).and_then(|row| Some(crate::turn_plan::TailRead { last_order: postcard::from_bytes(&row.body).ok()?, version: row.version() }));
+        if call.view.get(&crate::turn_plan::closed_key(room, standing_turn.row.session)).is_some() {
+            standing.closed_sessions.insert(standing_turn.row.session);
+        }
+        standing.chain_cut.insert(id);
+        standing.turns.push(standing_turn);
+    }
+    Some(Read { standing, messages: texts })
+}

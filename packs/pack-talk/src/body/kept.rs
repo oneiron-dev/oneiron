@@ -230,7 +230,17 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
     match ask {
         Ask::Post { ask, stream, stated } => {
             let handles = ask.placing.addressed.iter().any(|one| matches!(one, crate::forms::Addressed::Handle(_)));
-            let read = read_room(call, ask.placing.room, Roster::of(!ask.placing.addressed.is_empty() || ask.from_stream.is_some(), handles))?;
+            let roster = Roster::of(!ask.placing.addressed.is_empty() || ask.from_stream.is_some(), handles);
+            // A plain post in an indexed room reads what it names, not the room (row m3-talk-turn-plan-flat-in-old-vault).
+            let read = match room_index::read_for_post(call, &ask).filter(|_| stream.is_none()) {
+                Some(mut read) => {
+                    if roster != Roster::Unread {
+                        read.standing.roster = roster_now(call, ask.placing.room, roster == Roster::WithHandles)?;
+                    }
+                    read
+                }
+                None => read_room(call, ask.placing.room, roster)?,
+            };
             write_post(call, &read, &ask, stream, stated)
         }
         Ask::Carry { ask, asker } => {

@@ -46,6 +46,38 @@ pub struct Rosters<'v> {
     folded: OnceCell<Vec<(Place, Vec<Sight>)>>,
 }
 
+/// The bytes of roster bodies [`kept_sights`] keeps on one thread before it lets them go.
+pub const SIGHTS_KEPT_BYTES: usize = 16 << 20;
+
+/// The windows a roster body gives a reader, by the kind of roster (0 a room, 1 a private thread), the reader and the
+/// body's exact bytes.
+#[derive(Default)]
+struct KeptSights {
+    by_kind: [std::collections::HashMap<Id, std::collections::HashMap<Vec<u8>, Vec<Sight>>>; 2],
+    bytes: usize,
+}
+
+thread_local! {
+    static KEPT_SIGHTS: std::cell::RefCell<KeptSights> = std::cell::RefCell::new(KeptSights::default());
+}
+
+/// `fold`'s windows for `reader` over the roster body `body` of kind `kind`, kept on this thread ([`Rosters::folded`]).
+fn kept_sights(kind: usize, reader: &Id, body: &[u8], fold: impl FnOnce() -> Vec<Sight>) -> Vec<Sight> {
+    if let Some(sights) = KEPT_SIGHTS.with(|kept| kept.borrow().by_kind[kind].get(reader).and_then(|bodies| bodies.get(body)).cloned()) {
+        return sights;
+    }
+    let sights = fold();
+    KEPT_SIGHTS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.bytes.saturating_add(body.len()) > SIGHTS_KEPT_BYTES {
+            *kept = KeptSights::default();
+        }
+        kept.bytes += body.len();
+        kept.by_kind[kind].entry(*reader).or_default().insert(body.to_vec(), sights.clone());
+    });
+    sights
+}
+
 /// What the rosters say of one reader over a row written at one place and moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Judged {
@@ -63,10 +95,16 @@ impl<'v> Rosters<'v> {
         Rosters { view, reader, folded: OnceCell::new() }
     }
 
+    /// Row m3-year-old-vault-answers-in-time: a read of a room folds the rosters again for each row it gives (each
+    /// reader's rule makes its own `Rosters`), and the decode and fold of each roster body was a fifth of a post's
+    /// cost. The windows a body gives a reader are a function of the body's bytes and the reader alone, so they are
+    /// kept on this thread by the reader and the body's exact bytes; every roster row is still read from the view
+    /// each time, so a roster that changed, came or went is folded as it stands. Let go whole past
+    /// [`SIGHTS_KEPT_BYTES`].
     fn folded(&self) -> &[(Place, Vec<Sight>)] {
         self.folded.get_or_init(|| {
-            let rooms = self.view.scan(&TABLE_ROOM, b"").into_iter().map(|(_, r)| (r.place, RoomRoster::from_bytes(&r.body).map(|room| room.sights_of(&self.reader)).unwrap_or_default()));
-            let threads = self.view.scan(&TABLE_THREAD, b"").into_iter().map(|(_, r)| (r.place, PrivateThread::from_bytes(&r.body).map(|thread| thread.sights_of(&self.reader)).unwrap_or_default()));
+            let rooms = self.view.scan(&TABLE_ROOM, b"").into_iter().map(|(_, r)| (r.place, kept_sights(0, &self.reader, &r.body, || RoomRoster::from_bytes(&r.body).map(|room| room.sights_of(&self.reader)).unwrap_or_default())));
+            let threads = self.view.scan(&TABLE_THREAD, b"").into_iter().map(|(_, r)| (r.place, kept_sights(1, &self.reader, &r.body, || PrivateThread::from_bytes(&r.body).map(|thread| thread.sights_of(&self.reader)).unwrap_or_default())));
             rooms.chain(threads).collect()
         })
     }

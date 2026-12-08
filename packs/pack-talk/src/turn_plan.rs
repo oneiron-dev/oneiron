@@ -131,6 +131,12 @@ pub struct Standing {
     /// Turns a shown turn or the head names that this act is NOT shown (they stand unseen, or were erased: the
     /// pack cannot tell which). They stand in the shape as ids alone; no input may name one.
     pub unseen: BTreeSet<Id>,
+    /// Turns read without the turns above them (row m3-talk-turn-plan-flat-in-old-vault: a post that reads the room
+    /// by its index, not whole): their parent is not read, so their chain ends at them in the shape. A post walks the
+    /// chain of its parent alone: a thread turn there is refused at itself, and a trunk turn's ancestors are trunk
+    /// turns by the write rule (a trunk post follows a trunk turn: a named head is refused off it, and this machine's
+    /// head never enters a thread), so the shape's checks answer as over the whole room.
+    pub chain_cut: BTreeSet<Id>,
 }
 
 impl Standing {
@@ -478,7 +484,7 @@ pub fn message_id(act: Id, index: u32) -> Id {
 fn shape_of(standing: &Standing) -> Result<ConversationShape, PlanRefused> {
     ConversationShape::new(standing.turns.iter().map(|turn| ShapeRecord {
         id: turn.id,
-        parent: turn.row.follows,
+        parent: turn.row.follows.filter(|_| !standing.chain_cut.contains(&turn.id)),
         thread: turn.row.thread.is_some(),
         live: turn.live,
         placement: Some(SessionPlacement::Ordinary { session: turn.row.session }),

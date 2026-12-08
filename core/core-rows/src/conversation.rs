@@ -140,8 +140,41 @@ pub struct MessageBody {
 
 /// The band stamped on a body of one of the four tables (a row's, or a put's: the commit holds it at or above what its
 /// act read): `None` for another table; SEALED (`u8::MAX`) for a body whose form does not read. THE one read of it.
+///
+/// Row m3-year-old-vault-answers-in-time: every read of a room asks it for each row it gives, once in the pack's view
+/// and once a reader in Memory's rule, and the strict read of the whole form is most of what a read of a room costs. The
+/// band is a function of the table and the bytes alone, so each body's answer is kept on this thread, by its exact
+/// bytes (never a digest of them), and asked again only for bytes not seen; the memory is let go whole past
+/// [`STAMPED_LEVELS_KEPT_BYTES`]. The answer is the strict read's, every time.
 pub fn stamped_level(table: &Name, body: &[u8]) -> Option<u8> {
-    decode_kept(table, body).map(|kept| kept.map_or(u8::MAX, |kept| kept.level()))
+    let at = KEPT_TABLES.iter().position(|kept| kept == table)?;
+    STAMPED_LEVELS.with(|memo| {
+        if let Some(level) = memo.borrow().by_table[at].get(body) {
+            return Some(*level);
+        }
+        let level = decode_kept(table, body).map(|kept| kept.map_or(u8::MAX, |kept| kept.level()))?;
+        let mut memo = memo.borrow_mut();
+        if memo.bytes.saturating_add(body.len()) > STAMPED_LEVELS_KEPT_BYTES {
+            *memo = StampedLevels::default();
+        }
+        memo.bytes += body.len();
+        memo.by_table[at].insert(body.to_vec(), level);
+        Some(level)
+    })
+}
+
+/// The bytes of bodies [`stamped_level`] keeps on one thread before it lets them go.
+pub const STAMPED_LEVELS_KEPT_BYTES: usize = 16 << 20;
+
+/// The bands [`stamped_level`] read, a map for each of the four tables, by the body's exact bytes.
+#[derive(Default)]
+struct StampedLevels {
+    by_table: [std::collections::HashMap<Vec<u8>, u8>; 4],
+    bytes: usize,
+}
+
+thread_local! {
+    static STAMPED_LEVELS: std::cell::RefCell<StampedLevels> = std::cell::RefCell::new(StampedLevels::default());
 }
 
 /// One of the four forms, read.
