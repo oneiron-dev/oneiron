@@ -217,6 +217,10 @@ pub const READ_AGAIN: &str = "; read it again: ";
 /// (no part goes unnamed) and the head's first line names the ONE call that prints the whole map, each part with
 /// its call: the kit's own tool [`MAP_TOOL`], which reads the map the start left in the key folder ([`START_MAP`]).
 pub const START_SHOWN: usize = 2_000;
+/// Where a long start's head ends at the latest when it can (row m3-start-cut-by-a-harness-still-whole): its first
+/// 1,000 characters name its length and its parts; a part's call printed on every line (row
+/// m3-cut-start-every-part-has-a-read) does not move it past them: the lines are shortened and the map named instead.
+pub const START_HEAD_WITHIN: usize = 1_000;
 /// The file, in a key folder, where a start whose head was shortened leaves its whole map, one part a line.
 pub const START_MAP: &str = "start-map";
 /// The kit's own tool (no verb of the vault; `oneiron mcp`) that prints the whole map of the key's newest long start.
@@ -358,14 +362,26 @@ fn with_map(out: Vec<String>, parts: &[Part], partial: bool) -> (Vec<String>, Ve
     let before = chars_of(&out[..at]);
     let mut map = Vec::new();
     let (mut head_len, mut end_len, mut head, mut end) = settle(None);
-    if before + head_len > START_SHOWN {
-        for cap in [80, 48, 24, 12, 0] {
-            (head_len, end_len, head, end) = settle(Some(cap));
-            if before + head_len <= START_SHOWN {
-                break;
+    // A long start names its length and parts within its first [`START_HEAD_WITHIN`] characters: shortened to stand
+    // there when a cap of the names makes it so; else the head with every call when it stands inside [`START_SHOWN`];
+    // else the longest names that stand inside it.
+    if before + head_len > START_HEAD_WITHIN {
+        const CAPS: [usize; 5] = [80, 48, 24, 12, 0];
+        let mut fitted = CAPS.iter().map(|&cap| settle(Some(cap))).find(|s| before + s.0 <= START_HEAD_WITHIN);
+        if fitted.is_none() && before + head_len > START_SHOWN {
+            for cap in CAPS {
+                let s = settle(Some(cap));
+                let fits = before + s.0 <= START_SHOWN;
+                fitted = Some(s);
+                if fits {
+                    break;
+                }
             }
         }
-        map = render(head_len, end_len, None).0;
+        if let Some(s) = fitted {
+            (head_len, end_len, head, end) = s;
+            map = render(head_len, end_len, None).0;
+        }
     }
     let mut shown = Vec::with_capacity(out.len() + head.len() + 1);
     shown.extend(out[..at].iter().cloned());
@@ -3436,5 +3452,28 @@ mod tests {
         assert!(map.iter().any(|l| l.ends_with(&format!("{READ_AGAIN}tasks.list --place {} {{\"asked\":\"{}\",\"count\":16}}", serde_json::from_str::<Value>(table).unwrap(), "0".repeat(66)))));
         let text: String = shown.iter().map(|l| format!("{l}\n")).collect();
         assert_eq!(shown.last().unwrap(), &format!("{START_END}{} characters in all", text.chars().count()));
+    }
+
+    /// Row m3-start-at-the-door-green-on-the-head: a few parts whose calls carry long ids put the head with every call
+    /// past 1,000 characters, inside 2,000: it is shortened to stand within the first 1,000 and names the map.
+    #[test]
+    fn a_head_of_a_few_long_calls_stays_within_its_first_thousand() {
+        let id = "1".repeat(66);
+        let mut out = vec!["the vault recalls for p (9 lines):".to_string()];
+        let mut parts = Vec::new();
+        for k in 0..5 {
+            let first = format!("- block {k} of the recall, note {id}");
+            out.push(first.clone());
+            out.extend((0..400).map(|i| format!("  | line {i} of block {k}")));
+            parts.push(Part::document(&first, 401, format!("the block {k}, note {id}"), &json!(id), None));
+        }
+        let (shown, map) = with_map(out, &parts, false);
+        let heads: Vec<&String> = shown.iter().take_while(|l| l.starts_with(START_HEAD) || l.starts_with(START_PART)).collect();
+        let head_end: usize = heads.iter().map(|l| l.chars().count() + 1).sum();
+        assert!(head_end <= START_HEAD_WITHIN, "the head ends at character {head_end}");
+        assert!(heads[0].ends_with(&format!("{MAP_TOOL} {{}}")), "{}", heads[0]);
+        assert_eq!(map.len(), heads.len());
+        let map_end: usize = map.iter().map(|l| l.chars().count() + 1).sum();
+        assert!(map_end > START_HEAD_WITHIN && map_end <= START_SHOWN, "the head with every call ends at {map_end}");
     }
 }

@@ -161,12 +161,20 @@ try:
     for n, length, what, call in parts:
         if not call: continue
         verb, _, args = call.partition(" ")
-        r = s.call(verb.replace(".", "_"), json.loads(args), None)
+        at = None
+        if args.startswith("--place "):
+            # a part read at another place (the table's) is printed as `<verb> --place <place> <args>`, as `call` takes it
+            at, end = json.JSONDecoder().raw_decode(args, len("--place "))
+            args = args[end:].lstrip()
+        r = s.call(verb.replace(".", "_"), json.loads(args), at)
         if r.get("isError"): red(f"the call of part {n} came back as an error: {r['content'][0]['text'][:200]}")
         if starts_in(r): red(f"the call of part {n} holds the start again")
         out = whole(s, r, f"part {n}")
         if out.get("answer") != "done": red(f"the call of part {n} answered {out.get('answer')}")
-        text = out["output"].get("text") or ""
+        # a part's output is the verb's own: a document's is an object with its text; a list's (notes.list,
+        # talk.read.room, checkin.open_asks) is a list and holds no text of its own (as the cut reader reads it)
+        output = out["output"]
+        text = (output.get("text") if isinstance(output, dict) else None) or ""
         if what.startswith(f"the charter, note {note}"):
             if text != charter: red(f"the charter's call gives {len(text)} characters, not the charter's {len(charter)} whole and in order")
         charter_by += charter in text
