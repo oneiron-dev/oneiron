@@ -310,8 +310,13 @@ python3 -I - "$T/return.out" "$ACT" "$DECISION" "$RESULT" > "$T/return.check" <<
 import json, sys
 recall, act, decision, result = json.load(open(sys.argv[1]))["recall"], *sys.argv[2:]
 lines = recall.splitlines()
+# from the recall's head on: a line before it is hook start's own (since row m3-killed-hook-start-is-closed-at-next, the
+# close of the 'next' step's start, which this check leaves open, says so there)
+head = next((i for i, l in enumerate(lines) if l.startswith("the vault recalls")), None)
+lines = lines[head:] if head is not None else []
 why = []
-if len(lines) < 2 or act not in lines[1]: why.append("its first recalled line is not the going back")
+if head is None: why.append(f"its recall has no head line ('the vault recalls for ...'): {(recall.splitlines() or [''])[0][:160]}")
+elif len(lines) < 2 or act not in lines[1]: why.append("its first recalled line is not the going back")
 elif "publish the kestrel margin notes" not in lines[1]: why.append("the going back it shows does not hold the handover it took back")
 for name, n in (("decision", decision), ("result", result)):
     if n not in recall: why.append(f"it does not recall the {name} {n[:12]}")
