@@ -303,6 +303,15 @@ four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONE
 variables = "the hooks' four variables:" if not table else ("the hooks' five variables (ONEIRON_TABLE: the place of the lane's table, where hook start reads the rows "
     "given to the seat by name; a --table, or an ONEIRON_TABLE set at the hook's call after this line, wins):")
 far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} {q(program)} --as {q(key)} mcp"
+# THE DOOR'S START KEEPS ITS TURN ON ANY KIT (row m3-every-kit-door-start-keeps-its-turn; checked by
+# tools/m3/every_kit_door_start_keeps_its_turn.sh): a seat started bare (no wrapper, no hook) gets its start from the
+# kit's MCP server, whose start opens the turn in the room the server is told; so the entries of antigravity, codex and
+# grok name the seat's room, in both forms (sol's does since row m3-sol-door-start-keeps-its-turn). Claude Code's
+# (.mcp.json, both forms: env and far) does NOT yet: with the room there, the rehearsal (tools/m2/rehearse.sh) finds
+# the lead's result named in the door's own start turn, not in the hooks' turn its step 7 counts (the row's question).
+# A kit written before this row is mended by attaching again
+roomed = dict(env, ONEIRON_ROOM=room)
+far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} ONEIRON_ROOM={q(room)} {q(program)} --as {q(key)} mcp"
 answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
 ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answers": None, "addressed": [{"Person": owner}], "once_for": None,
                             "continues": None, "regenerates": None, "started_session": None},
@@ -357,11 +366,11 @@ if harness == "antigravity":
         f"Antigravity: three files in the lead's workspace, each the one line after its path. The plugin, {at}/plugins/{plugin}/plugin.json:",
         json.dumps({"name": plugin, "version": "1.0.0", "description": f"The vault of {name} through its own keyed door, as its lead: notes (plan, decision, result), the room, the asks."}),
         f"{at}/plugins/{plugin}/mcp_config.json, for a harness on A (the lead sees the server as {plugin}_oneiron; a session allows its tools with the permission mcp({plugin}_oneiron/*); with the sandbox on, Antigravity starts it outside the sandbox):",
-        company[4],
+        json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": roomed}}}),
         f"{at}/hooks.json, for a harness on A (SessionStart: the vault's recall reaches the lead as a system message and the turn is opened in the room; Stop: the turn is kept in the room, with the notes the lead wrote in it):",
         hooks(here),
         f"{at}/plugins/{plugin}/mcp_config.json, for a harness on another machine (the server runs on A, through ssh):",
-        company[6],
+        json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far_roomed]}}}),
         f"{at}/hooks.json, for a harness on another machine (the two hook lines run on A, through ssh):",
         hooks(there),
     ] + company[-2 - len(table_export):]
@@ -381,8 +390,8 @@ elif harness in ("codex", "grok"):
     # CODEX'S SHORT LIST (row m3-move-in-prints-the-ssh-form; q90 (3)): codex starts an MCP server with a short list of the
     # caller's variables (HOME, LOGNAME, PATH, SHELL, USER, LANG, LC_ALL, TERM, TMPDIR, TZ) and those its entry names in
     # env_vars; its ssh form names SSH_AUTH_SOCK, so a seat machine whose ssh key is held only in an agent reaches the host
-    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": env} if not ssh else
-                                            {"command": "ssh", "args": ssh[1:] + ["env " + far], **({"env_vars": ["SSH_AUTH_SOCK"]} if harness == "codex" else {})})
+    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": roomed} if not ssh else
+                                            {"command": "ssh", "args": ssh[1:] + ["env " + far_roomed], **({"env_vars": ["SSH_AUTH_SOCK"]} if harness == "codex" else {})})
     script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", seat_of(own, hook_env))
     company = company[:3] + [
         f"{harness.capitalize()}: two files in the seat's workspace, each after its path line, {on}. The MCP entry, {at}/config.toml ({harness}'s own TOML; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; " + ("Codex reads a project's file in a trusted project" + ("; codex hands the server only a short list of the caller's variables and those named in env_vars: SSH_AUTH_SOCK, for an ssh key held in an agent" if ssh else "") if harness == "codex" else "Grok reads a project's file once the folder is trusted: /hooks-trust, or ~/.grok/trusted_folders.toml") + "), one line:",
