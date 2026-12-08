@@ -200,7 +200,9 @@ const CHARTER_SHOWN: u64 = 64_000;
 /// line (else first) that names its whole length and its parts in order, each with its length and the ONE call that
 /// reads it again, and an end mark as its last line that repeats the length: a lead that does not see the end mark
 /// knows its start was cut and reads by the head what it lacks.
-const START_WHOLE: usize = 2000;
+/// 10,000, not less: a start of the length a lead had before this head (a recall of a few thousand characters) prints
+/// as before, first line the recall's head (tools/m3/company_way_back.sh reads it so).
+const START_WHOLE: usize = 10_000;
 /// The head's first words, and the end mark's.
 pub const START_HEAD: &str = "the start in parts: ";
 pub const START_PART: &str = "start part ";
@@ -2795,11 +2797,11 @@ mod tests {
         assert_eq!(with_head(short.clone(), &[], false), short);
         let note = json!("n-charter");
         let mut out = vec!["partial: not read: x".to_string(), "the vault recalls for p (2 lines):".to_string(), "- a line".to_string()];
-        let first = "- the charter at this place, note n-charter at its version v, written by p (300 lines):".to_string();
+        let first = "- the charter at this place, note n-charter at its version v, written by p (600 lines):".to_string();
         out.push(first.clone());
-        out.extend((0..300).map(|i| format!("  | clause {i} of the charter")));
+        out.extend((0..600).map(|i| format!("  | clause {i} of the charter")));
         out.push("- a line after".to_string());
-        let parts = [Part::document(&first, 301, "the charter, note n-charter".into(), &note, false)];
+        let parts = [Part::document(&first, 601, "the charter, note n-charter".into(), &note, false)];
         let shown = with_head(out.clone(), &parts, true);
         let text: String = shown.iter().map(|l| format!("{l}\n")).collect();
         let total = text.chars().count();
