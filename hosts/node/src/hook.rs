@@ -1002,24 +1002,22 @@ fn harness_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
     })
 }
 
-/// How far above a server the wrapper that ran the hook may stand (row m3-wrapper-start-reaches-the-model): from the
-/// server's grandparent (the harness the wrapper ran started the server) to this ancestor, for a harness that starts
-/// its servers from a process below its own command: a launcher and its agent (codex's), a script and the agent it
-/// runs under a time limit (sol's and prime-agent's).
-const WRAPPER_UP: usize = 6;
-
 /// Whether a server (its lineage, itself first) and a hook start (its lineage, itself first) were started by the same
 /// harness: the server's parent is the hook's parent or grandparent (a harness that runs its hooks directly or through
-/// a shell), or the hook's parent is the server's grandparent or an ancestor above it to [`WRAPPER_UP`] (a wrapper that
-/// ran the hook and then the harness, whose launcher or script may start the agent that starts the server). Two
-/// harnesses under one shell share only their grandparents, which is no match.
+/// a shell), or the hook's parent is the server's grandparent or ANY ancestor above it (a wrapper that ran the hook and
+/// then the harness, whose launcher, script, time limit or runner may start the agent that starts the server through
+/// as many layers as it has; row m3-wrapper-any-generation-is-one-start, after m3-wrapper-start-reaches-the-model's
+/// bound of six). The wrapper is the hook's parent itself, its pid and its start time: an ancestor above it that the
+/// wrapper shares with another process (the shell both wrappers run under) is no match, so a start whose wrapper is
+/// not an ancestor of the server is never taken. Two harnesses under one shell share only their grandparents, which
+/// is no match.
 fn same_harness(server: &[impl AsRef<str>], hook: &[impl AsRef<str>]) -> bool {
     fn at(l: &[impl AsRef<str>], i: usize) -> Option<&str> {
         l.get(i).map(AsRef::as_ref)
     }
     let parent = at(server, 1);
     let (their_parent, their_grand) = (at(hook, 1), at(hook, 2));
-    let wrapper = their_parent.is_some() && server.iter().take(WRAPPER_UP + 1).skip(2).any(|p| Some(p.as_ref()) == their_parent);
+    let wrapper = their_parent.is_some_and(|w| !w.is_empty() && server.iter().skip(2).any(|p| p.as_ref() == w));
     parent.is_some() && (parent == their_parent || parent == their_grand) || wrapper
 }
 
@@ -3704,7 +3702,7 @@ mod tests {
 
     /// The wrapper's start is a hook's for the server its harness starts (row m3-wrapper-start-reaches-the-model): the
     /// wrapper ran the hook (its parent) and the harness, which starts the server from below its own command (a
-    /// launcher and its agent); a hook of another harness under the same shell, and a wrapper too far above, are not.
+    /// launcher and its agent); a hook of another harness under the same shell, and a wrapper that is not the server's ancestor, are not.
     #[test]
     fn a_wrapper_that_ran_the_hook_shares_the_harness_of_a_server_below_its_launcher() {
         let hook = ["hook/1", "wrapper/1", "shell/1"];
@@ -3718,9 +3716,20 @@ mod tests {
         // a harness that runs its hooks directly or through a shell, as before
         assert!(same_harness(&["server/4", "harness/4", "shell/1"], &["hook/5", "harness/4", "shell/1"]));
         assert!(same_harness(&["server/4", "harness/4", "shell/1"], &["hook/5", "sh/5", "harness/4"]));
-        // a wrapper further up than WRAPPER_UP generations is no match
-        let deep: Vec<String> = std::iter::once("server/6".to_string()).chain((1..=WRAPPER_UP).map(|i| format!("p{i}/6"))).chain(["wrapper/1".to_string()]).collect();
-        assert!(!same_harness(&deep[..], &hook));
+        // the wrapper at any generation above the server (row m3-wrapper-any-generation-is-one-start): 4, 8, 12, 40
+        let under = |up: usize, wrapper: &str| -> Vec<String> {
+            std::iter::once("server/6".to_string()).chain((1..up).map(|i| format!("p{i}/6"))).chain([wrapper.to_string(), "shell/1".to_string()]).collect()
+        };
+        for up in [4, 8, 12, 40] {
+            assert_eq!(under(up, "wrapper/1")[up], "wrapper/1");
+            assert!(same_harness(&under(up, "wrapper/1")[..], &hook), "the wrapper at generation {up}");
+            // another wrapper of the same seat under the same shell: its own start, never this one's
+            assert!(!same_harness(&under(up, "wrapper/2")[..], &hook), "a sibling wrapper at generation {up}");
+        }
+        // the same pid with another start time is another process: no match
+        assert!(!same_harness(&under(8, "wrapper/9")[..], &["hook/1", "wrapper/1", "shell/1"]));
+        // a server with no wrapper above it, under the shell the wrapper runs under: the shell is no wrapper of it
+        assert!(!same_harness(&["server/7", "agent/7", "launcher/7", "shell/1"], &hook));
     }
 
     /// A start a harness may cut (row m3-start-cut-by-a-harness-still-whole): a short one prints as before; a long one
