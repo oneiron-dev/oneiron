@@ -1,0 +1,35 @@
+# The list of changes of M3's pre-registered checks
+
+One dated line for each change of a check that counts toward M3 (tools/m3/pieces.sh): what changed, why, the row. Below
+each line, the readings it was judged by. (Row m3-paired-clocks-shown-in-the-papers; the Orchestrator's condition on q151.)
+
+- 2026-12-09, landed at ae7fe8fb55, row m3-piece-5-clocks-are-paired: tools/m3/talk_turn_plan_flat.sh and
+  tools/m3/talk_other_verbs_flat.sh take their clock from the paired pass (tools/m3/paired_pass.py) instead of the stage
+  clock. Two vaults stand at once: the old side is filled through the stages and the new side stays at the smallest stage.
+  Each call is made in both, pair after pair, and judged by the median of its paired ratios (old / new). The writes of
+  talk_other_verbs_flat run in order on both sides in lockstep (paired_steps), 60 pairs a call. WHY: the host's load leaves
+  the clock. A stage after a stage measured the load as much as the room (the stage clock read red at load 21 to 35 and
+  green at 19 on one head), while a pair takes the load on both of its sides alike. KEPT: the same calls, the same stage
+  sizes (0, 2000 and 6000 turns; 64 is the first stage of talk_turn_plan_flat), answers of one size (a call whose answers
+  differ between the sides is red), BOUND 1.5. The stage medians are still printed beside each pair's line, named but not
+  judged. Nothing changed in core/ or hosts/.
+
+## Both readings, side by side, at one commit: ae7fe8fb55 (rebuild's head where the clocks landed)
+
+All four were read on the build host on 2026-12-09 between 00:13 and 00:31 JST, one after another. Each is written as read.
+The OLD stage clock is each check's script as it stood just before the clocks row (git show 8b4981216:tools/m3/<check>,
+the same files as at 05bddbb24). It was run from an uncommitted copy against the same head's program and kept out of
+the tree. The PAIRED clock is the check as it stands at ae7fe8fb55.
+
+| check | clock | reading | load (1 min, start to end) |
+|---|---|---|---|
+| talk_turn_plan_flat | old stage clock (64 to 6000 turns, 5 runs a stage) | GREEN: hook end 0.026 to 0.028 s (1.06 times), a page of the room 0.026 to 0.027 s (1.07 times) | 20.2 to 11.5 |
+| talk_turn_plan_flat | paired (6000 beside 64) | GREEN: hook end 1.17 (60 pairs; 0.0299 s old, 0.0257 s new; 152/152 bytes), a page of the room 1.16 (100 pairs; 0.0259 s, 0.0222 s; 61381/61381 bytes) | 11.0 to 12.5 |
+| talk_other_verbs_flat | old stage clock (0 to 6000 turns, 5 runs a stage) | RED, 6 calls over 1.5: post an answer 1.59, post in a thread 1.72, head.move 1.52, read replies 1.68, read span 1.76, read turn_models 1.54; within: post with a quote 1.48, session.close 1.36, post once_for 1.11, ask_again 1.42, post a retry 1.39, read thread 1.40 (stage medians 0.015 to 0.027 s at 0 turns, 0.025 to 0.039 s at 6000) | 11.5 to 11.0 |
+| talk_other_verbs_flat | paired (6000 beside 0, 60 pairs a call, answers of one size on both sides) | GREEN: post an answer 1.27, post in a thread 1.31, post with a quote 1.31, session.close 1.25, post once_for 1.32, head.move 1.23, ask_again 1.30, post a retry 1.25, read thread 1.22, read replies 1.17, read span 1.15, read turn_models 1.24 | 12.5 to 9.5 |
+
+What a reader of the move should see: the paired clock reads every call of both checks within 1.5. Its ratios are not 1.0,
+though. They lie between 1.15 and 1.32 for reads and writes alike, session.close included. So the old vault is about a
+quarter slower on every call, whatever the call reads. That is a cost of the vault's size, not of the room's length, and
+the bound does not judge it. The old stage clock read talk_other_verbs_flat red at a load of 11, the lowest of the four
+runs.
