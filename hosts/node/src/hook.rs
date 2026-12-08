@@ -129,7 +129,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 /// The variables a harness may set in place of the flags.
 pub const PLACE_VAR: &str = "ONEIRON_PLACE";
@@ -611,6 +611,13 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 }
             };
             let session = session_named(session.or(given).or_else(env_session));
+            // THE KILLED START IS CLOSED AT THE NEXT (row m3-killed-start-is-closed-at-the-next): the door's starts of
+            // this seat whose server is gone are closed first, and the start says so in ONE line, its first.
+            if let Some(folder) = &hook.folder
+                && let Some(line) = close_killed_starts(folder, session.as_deref(), hook.place.as_deref(), hook.room.as_deref())
+            {
+                println!("{line}");
+            }
             // ONE START (row m3-hooked-seat-gets-one-start): the door's MCP server gave this harness session its start
             // before this hook ran, so the hook gives none; the door's mark is taken, so a later start gives its own.
             let door_gave = match (&hook.folder, &session) {
@@ -684,7 +691,10 @@ fn mark_open(folder: &std::path::Path, session: &str) {
     let _ = std::fs::create_dir_all(folder.join(OPEN_TURNS));
     let file = open_file(folder, session);
     let staged = file.with_extension(format!("{}.part", std::process::id()));
-    if std::fs::write(&staged, format!("{session}\n{at}\n{}\n", lineage().join("\n"))).is_ok() && std::fs::rename(&staged, &file).is_err() {
+    // the machine line last (row m3-killed-start-is-closed-at-the-next): a later start of the seat tells by it whether
+    // the start's processes can be looked at from where it runs
+    let made = format!("{session}\n{at}\n{}\n{MACHINE}{}\n", lineage().join("\n"), this_machine());
+    if std::fs::write(&staged, made).is_ok() && std::fs::rename(&staged, &file).is_err() {
         let _ = std::fs::remove_file(&staged);
     }
 }
@@ -818,6 +828,186 @@ fn door_gave_start(folder: &std::path::Path) -> Option<String> {
 /// The door's own start of `session` ended with its server: its mark goes, as an end takes a hook's away.
 pub fn close_open(folder: &std::path::Path, session: &str) {
     mark_closed(folder, session);
+}
+
+/// The first words of a mark's last line: the machine its start ran on (row m3-killed-start-is-closed-at-the-next).
+const MACHINE: &str = "machine ";
+
+/// How often the door's MCP server renews the mark of its own start's open turn (its beat), in seconds.
+pub const BEAT_SECONDS: u64 = 60;
+
+/// THE BOUND: a door's start marked by a server on ANOTHER machine (whose process cannot be looked at from here) is
+/// taken as ended without an end only when its beat is older than this, in seconds: ten beats.
+pub const BEAT_BOUND_SECONDS: u64 = 10 * BEAT_SECONDS;
+
+/// The first words of the ONE line a start says when it closed turns of the seat's door starts whose server was gone.
+pub const ENDED_WITHOUT_END: &str = "an earlier session of this seat ended without an end: ";
+
+/// The words a turn so closed is ended with (its end's "done and said"); the finding follows.
+pub const ENDED_WITHOUT_END_MARK: &str = "ENDED WITHOUT AN END: ";
+
+/// This machine, as a mark names it: its machine id and the id of its boot (Linux; `-` for one not read).
+fn this_machine() -> String {
+    let read = |path: &str| std::fs::read_to_string(path).map(|t| t.trim().to_string()).ok().filter(|t| !t.is_empty() && !t.contains(char::is_whitespace));
+    let machine = read("/etc/machine-id").unwrap_or_else(|| "-".into());
+    let boot = read("/proc/sys/kernel/random/boot_id").unwrap_or_else(|| "-".into());
+    format!("{machine} {boot}")
+}
+
+/// THE SERVER'S BEAT: the door's MCP server renews the mark of its own start's open turn (the mark's time of change),
+/// so a start on another machine can tell a server that lives from one that is gone. Nothing is said when it cannot.
+pub fn beat(folder: &std::path::Path, session: &str) {
+    if let Ok(file) = std::fs::OpenOptions::new().append(true).open(open_file(folder, session)) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Whether the process `<pid>/<its start time>` (as [`lineage`] names it) lives on this machine.
+fn lives(process: &str) -> bool {
+    let Some((pid, started)) = process.split_once('/') else { return false };
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    let Some(after) = stat.rfind(')').map(|i| &stat[i + 1..]) else { return false };
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    // a zombie has ended: only its parent has not read its end yet
+    fields.first() != Some(&"Z") && fields.get(19) == Some(&started)
+}
+
+/// Why the server of a door's start whose mark is `text` (last changed `beat_age` seconds ago) is gone, by a fact this
+/// start can check; `None` while it may live. The mark's lines: the session, the moment, the hook start's processes
+/// (the hook start, then the server that ran it, then the server's ancestors), and the machine line last.
+fn server_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let machine = lines.iter().find_map(|l| l.strip_prefix(MACHINE));
+    let processes: Vec<&str> = lines.iter().skip(2).copied().filter(|l| !l.starts_with(MACHINE)).collect();
+    let server = processes.get(1).copied();
+    let here = this_machine();
+    let (ours, our_boot) = here.split_once(' ').unwrap_or((here.as_str(), "-"));
+    let theirs = machine.map(|m| m.split_once(' ').unwrap_or((m, "-")));
+    let checkable = match theirs {
+        // a mark made before this row: its start ran where its key folder is, as every start did then
+        None => true,
+        Some((m, _)) => m == ours && m != "-",
+    };
+    if !checkable || server.is_none() {
+        let age = beat_age?;
+        return (age > BEAT_BOUND_SECONDS).then(|| {
+            format!("its server on another machine cannot be looked at from here, and its beat is {age} s old, over the bound of {BEAT_BOUND_SECONDS} s")
+        });
+    }
+    let server = server.unwrap_or_default();
+    if let Some((_, boot)) = theirs
+        && boot != our_boot
+        && boot != "-"
+    {
+        return Some(format!("its machine has started again since (its server was process {server})"));
+    }
+    (!lives(server)).then(|| format!("its server, process {server} on this machine, is gone"))
+}
+
+/// A moment (seconds since the epoch) as UTC text, `YYYY-MM-DDTHH:MM:SSZ`.
+fn utc_text(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // days to the civil date (H. Hinnant's algorithm, from 1970-01-01)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rest / 3_600, rest % 3_600 / 60, rest % 60)
+}
+
+/// THE KILLED START IS CLOSED AT THE NEXT (row m3-killed-start-is-closed-at-the-next): a start of the seat (`folder`,
+/// its key folder), by the door or by a hook, finds the turns the door's own starts opened ([`DOOR_SESSION`]) still
+/// marked open whose server is gone ([`server_gone`]: its process is gone from this machine, its machine started again,
+/// or, on another machine, its beat is older than [`BEAT_BOUND_SECONDS`]), and ends each by `hook end` of its session,
+/// as the server's own end does, with a mark that says it ended without an end and when that was found (the end is
+/// kept at that finding; no end time is made up). A server that lives is never touched: two live sessions of one seat
+/// stay two. Each mark is taken first (renamed), so two starts at once close it once. The ONE line the start says, or
+/// `None` when nothing was closed.
+fn close_killed_starts(folder: &std::path::Path, session: Option<&str>, place: Option<&str>, room: Option<&str>) -> Option<String> {
+    let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
+    let now = std::time::SystemTime::now();
+    let found_at = utc_text(now.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    let mut closed: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().is_some() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Some(theirs) = text.lines().next().map(str::trim).filter(|s| s.starts_with(DOOR_SESSION)) else { continue };
+        if Some(theirs) == session {
+            continue;
+        }
+        let beat_age = file.metadata().and_then(|m| m.modified()).ok().and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
+        let Some(why) = server_gone(&text, beat_age) else { continue };
+        // the mark is taken by this start alone; a start that lost the race leaves it to the one that won
+        let taken = path.with_extension(format!("{}.closing", std::process::id()));
+        if std::fs::rename(&path, &taken).is_err() {
+            continue;
+        }
+        let by = session.map(|s| format!("the start of session {s}")).unwrap_or_else(|| "a start of this seat".into());
+        let said = format!(
+            "asked: the start at the door\ndone and said: {ENDED_WITHOUT_END_MARK}the door's MCP server of session {theirs} ended without an end (killed, cut, or its machine lost): {why}. Found at {found_at} by {by} of this seat, which closed this turn then; when the server ended is not known, and this end is kept at the finding.\n"
+        );
+        match end_session(folder, theirs, place, room, &said) {
+            Ok(turn) => {
+                let _ = std::fs::remove_file(&taken);
+                closed.push(format!("session {theirs}{} ({why})", turn.map(|t| format!(", turn {t}")).unwrap_or_default()));
+            }
+            Err(e) => {
+                // kept for a later start, which tries again
+                let _ = std::fs::rename(&taken, &path);
+                failed.push(format!("session {theirs} ({why}) could not be closed: {e}"));
+            }
+        }
+    }
+    if closed.is_empty() && failed.is_empty() {
+        return None;
+    }
+    let mut line = String::from(ENDED_WITHOUT_END);
+    if !closed.is_empty() {
+        line.push_str(&format!("{} closed now, at {found_at}, by this start, marked ended without an end", closed.join("; ")));
+    }
+    if !failed.is_empty() {
+        line.push_str(&format!("{}{}", if closed.is_empty() { "" } else { "; " }, failed.join("; ")));
+    }
+    Some(line)
+}
+
+/// `hook end` of `session` as this program, the seat's key folder `folder`, handed `said`: the turn kept, as it says.
+fn end_session(folder: &std::path::Path, session: &str, place: Option<&str>, room: Option<&str>, said: &str) -> Result<Option<String>, String> {
+    use std::io::Write;
+    let program = std::env::current_exe().map_err(|e| format!("this program is not found ({e})"))?;
+    let mut end = Command::new(program);
+    end.arg("--as").arg(folder).args(["hook", "end", "--session", session]).env_remove(SESSION_VAR);
+    if let Some(place) = place {
+        end.args(["--place", place]);
+    }
+    if let Some(room) = room {
+        end.args(["--room", room]);
+    }
+    let mut child = end.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("hook end did not run ({e})"))?;
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(said.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| format!("hook end did not run ({e})"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(one_line(stderr.trim(), 300));
+    }
+    let turn = stdout.lines().find_map(|l| l.strip_prefix("kept turn ")).and_then(|r| r.split_whitespace().next()).unwrap_or("not named");
+    // its turn no longer open in the room (closed some other way): the end was kept as a turn of its own, said so
+    if stderr.contains("has no open turn of its own") {
+        return Ok(Some(format!("{turn}, kept as a turn of its own: its turn was not found open in the room")));
+    }
+    Ok(Some(turn.to_string()))
 }
 
 /// This process and its ancestors up to the first, nearest first, each `<pid>/<its start time>` (Linux's /proc; none

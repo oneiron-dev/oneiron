@@ -148,6 +148,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     };
     let server = Server { door: at, key, folder: folder.map(PathBuf::from), place, forms: Forms::walked(&walks()) };
     ends_on_signal();
+    beats(server.folder.clone());
     let stdin = io::stdin();
     let replies = Replies::new(budget).giving_start(at_initialize);
     let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
@@ -541,8 +542,10 @@ impl Server {
             Ok(said) => said,
             Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: hook start did not run ({e})"),
         };
-        // a start printed is a turn opened in the seat's room (a hook start says its failures on the standard error)
-        if said.status.success() && !said.stdout.trim_ascii().is_empty() {
+        // a start printed is a turn opened in the seat's room (a hook start says its failures on the standard error); so
+        // is a start that printed nothing and said nothing: the vault recalled nothing, and the turn was opened all the
+        // same (row m3-killed-start-is-closed-at-the-next: its end was lost before)
+        if said.status.success() && (!said.stdout.trim_ascii().is_empty() || said.stderr.trim_ascii().is_empty()) {
             let envs = run.get_envs().map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string))).collect();
             *open = Some(DoorEnd { program: PathBuf::from(run.get_program()), envs, session: session.to_string() });
         }
@@ -799,13 +802,31 @@ pub fn end_door_start() {
                 let _ = input.write_all(said.as_bytes());
             }
             match child.wait_with_output() {
-                Ok(out) if out.status.success() => {}
+                // a hook end says what it could not do on the standard error, and exits 0 all the same
+                Ok(out) if out.status.success() && out.stderr.trim_ascii().is_empty() => {}
                 Ok(out) => eprintln!("host.mcp: the end of the door's own start {session}: {}", String::from_utf8_lossy(&out.stderr).trim()),
                 Err(e) => eprintln!("host.mcp: the end of the door's own start {session} did not run: {e}"),
             }
         }
         Err(e) => eprintln!("host.mcp: the end of the door's own start {session} did not run: {e}"),
     }
+}
+
+/// THE SERVER'S BEAT (row m3-killed-start-is-closed-at-the-next): while the turn its own start opened stands open, the
+/// server renews that turn's mark in the seat's key folder every [`host_node::hook::BEAT_SECONDS`], so a start of the
+/// seat on another machine, which cannot look at this process, closes it only when the beat is older than
+/// [`host_node::hook::BEAT_BOUND_SECONDS`]. On this machine a start looks at the process itself.
+fn beats(folder: Option<PathBuf>) {
+    let Some(folder) = folder else { return };
+    let _ = std::thread::Builder::new().name("door-beat".into()).spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(host_node::hook::BEAT_SECONDS));
+            let open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(DoorEnd { session, .. }) = open.as_ref() {
+                host_node::hook::beat(&folder, session);
+            }
+        }
+    });
 }
 
 /// SIGTERM, SIGINT and SIGHUP end the server as its input's end does: one thread waits for them (blocked in every
