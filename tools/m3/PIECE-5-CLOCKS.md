@@ -13,6 +13,13 @@ each line, the readings it was judged by. (Row m3-paired-clocks-shown-in-the-pap
   sizes (0, 2000 and 6000 turns; 64 is the first stage of talk_turn_plan_flat), answers of one size (a call whose answers
   differ between the sides is red), BOUND 1.5. The stage medians are still printed beside each pair's line, named but not
   judged. Nothing changed in core/ or hosts/.
+- 2026-12-09, row hole-reply-budget-with-the-door-start: tools/m3/every_kit_door_start_keeps_its_turn.sh's stub finds
+  the door's start in the first call's reply in either of the product's two shapes: as a second text after the reply's
+  own (a reply within the budget, as before), or inside the one first text of a reply that comes in parts, on its first
+  line after the part's words. WHY: the product changed. A first reply over the budget with the start now comes in parts
+  whose first is ONE text alone within the budget, the start inside it (tools/m2/reply_budget.sh read red, 'part 1 is not
+  one text alone'). KEPT: everything the check asks. The start is given once, at the first call. The second reply holds
+  none. The seat's room holds ONE start turn of the door's, by the seat, and no second one. Nothing else changed.
 
 ## Both readings, side by side, at one commit: ae7fe8fb55 (rebuild's head where the clocks landed)
 

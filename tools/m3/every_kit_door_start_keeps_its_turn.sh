@@ -132,7 +132,11 @@ try:
     for i in (1, 2):
         r = s.call("people_read", None, json.loads(place))
         texts = [c.get("text") or "" for c in r.get("content") or [] if c.get("type") == "text"]
-        calls.append({"error": bool(r.get("isError")), "first": texts[0][:200] if texts else "", "starts": [t.split("\n", 1)[0][:160] for t in texts[1:] if t.startswith(DOOR)],
+        # a first reply over the budget comes in parts and holds the start INSIDE its one first text, on its first line
+        # after the part's words (row hole-reply-budget-with-the-door-start); one within it, as a second text
+        line = texts[0].split("\n", 1)[0] if texts else ""
+        inline = [line.split("] ", 1)[1][:160]] if line.startswith("[reply_more: ") and "] " + DOOR in line else []
+        calls.append({"error": bool(r.get("isError")), "first": texts[0][:200] if texts else "", "starts": inline + [t.split("\n", 1)[0][:160] for t in texts[1:] if t.startswith(DOOR)],
                       "room": room_now()})
     out["calls"] = calls
     s.close(); s = None

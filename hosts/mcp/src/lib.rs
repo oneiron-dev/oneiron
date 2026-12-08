@@ -41,8 +41,11 @@
 //! once more in the first tool reply of the session, as a second text after the reply's own (whose first text is as
 //! before; the budget counts both), and in that reply's structured copy under [`START_FIELD`] beside the answer's own
 //! fields (row m3-sol-door-start-keeps-its-turn: prime-agent's REPL hands its agent the structured copy alone); no
-//! later reply carries it. A hook that gave the start
-//! before the instructions, or before the first reply, gives the seat the only one. Nothing is cut silently.
+//! later reply carries it. A first reply that is over the budget with it comes in parts, and its first part is still
+//! ONE text alone within the budget (row hole-reply-budget-with-the-door-start: a seat that reads its replies inline
+//! reads that one text): the start stands inside it on its first line, after the part's words, as one JSON string
+//! ([`start_on_one_line`]), counted in the budget; the parts joined, each without its first line, are the reply. A
+//! hook that gave the start before the instructions, or before the first reply, gives the seat the only one. Nothing is cut silently.
 //!
 //! ONE START FOR A HOOKED SEAT (row m3-hooked-seat-gets-one-start): a harness may connect its MCP servers before its
 //! start hook runs (Claude Code may), and the SSH form's server and hooks share no process. So the instructions hold
@@ -244,8 +247,12 @@ impl Replies {
         self.budgeted_with(asked, result, None)
     }
 
-    /// The same, with `extra` (the start at the door) as one text more after the reply's own; the budget counts it, so
-    /// a long reply's first part is that much shorter.
+    /// The same, with `extra` (the start at the door): a reply within the budget with it carries it as one text more
+    /// after the reply's own and in its structured copy; a reply over the budget comes in parts as any long reply, and
+    /// its first part stays ONE text alone (row hole-reply-budget-with-the-door-start: a seat that reads its replies
+    /// inline reads that one text): the start stands inside it, on its first line after the words of the part
+    /// ([`start_on_one_line`]), and the budget counts it, so that part's slice of the reply is that much shorter. The
+    /// parts joined, each without its first line, are still the reply byte for byte.
     pub fn budgeted_with(&self, asked: &Value, result: Value, extra: Option<&str>) -> Value {
         let with_extra = |mut result: Value| {
             if let (Some(extra), Some(content)) = (extra, result.get_mut("content").and_then(Value::as_array_mut)) {
@@ -267,19 +274,19 @@ impl Replies {
         let mut held = self.held.borrow_mut();
         held.0 += 1;
         let id = format!("r{}-{}", held.0, self.stamp);
-        let first = part(&id, &text, 0, self.room(asked, &failed, extra));
+        let room = self.room(asked, &failed);
+        let said = extra.map(|start| start_on_one_line(start, room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE)));
+        let first = part_said(&id, &text, 0, room, said.as_deref());
         held.1.push_back((id, text));
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        with_extra(json!({"content": [{"type": "text", "text": first}], "isError": failed}))
+        json!({"content": [{"type": "text", "text": first}], "isError": failed})
     }
 
-    /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked` (with `extra` after it).
-    fn room(&self, asked: &Value, failed: &Value, extra: Option<&str>) -> usize {
-        let mut content = vec![json!({"type": "text", "text": ""})];
-        content.extend(extra.map(|extra| json!({"type": "text", "text": extra})));
-        self.budget.saturating_sub(line_of(asked, &json!({"content": content, "isError": failed})).len())
+    /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked`.
+    fn room(&self, asked: &Value, failed: &Value) -> usize {
+        self.budget.saturating_sub(line_of(asked, &json!({"content": [{"type": "text", "text": ""}], "isError": failed})).len())
     }
 
     /// What `reply_more` answers for a cursor in the request `asked`: the next part, or a refusal that says why and
@@ -295,7 +302,7 @@ impl Replies {
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
             )),
             Some((_, text)) if at > text.len() || !text.is_char_boundary(at) => refused(format!("reply_more.refused: the cursor {cursor} names no part of its reply")),
-            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false), None))}], "isError": false}),
+            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false)))}], "isError": false}),
         }
     }
 }
@@ -323,7 +330,23 @@ fn sent_len(text: &str) -> usize {
 /// `room` bytes, the line first: how many bytes are left after it and the cursor of the next part. A part ends on a
 /// character's edge and holds one character at least.
 pub fn part(id: &str, text: &str, at: usize, room: usize) -> String {
-    let widest = sent_len(&more_line(text.len() - at, Some(format!("{id}@{}", text.len()).as_str()))).max(sent_len(&more_line(0, None)));
+    part_said(id, text, at, room, None)
+}
+
+/// The bytes the first line of a part of `text` (held as `id`) may take at most, escaped as it is sent, with its line
+/// break: the widest its count and cursor can be.
+fn part_line_width(id: &str, text: &str) -> usize {
+    sent_len(&more_line(text.len(), Some(format!("{id}@{}", text.len()).as_str()))).max(sent_len(&more_line(0, None))) + sent_width('\n')
+}
+
+/// The bytes of the reply that a first part carrying the start keeps for its own slice at least (two characters as
+/// wide as they are sent).
+const MIN_SLICE: usize = 12;
+
+/// [`part`], with `said` (one line, no line break: the start at the door) on the part's first line after its words.
+fn part_said(id: &str, text: &str, at: usize, room: usize, said: Option<&str>) -> String {
+    let said = said.map(|said| format!(" {said}")).unwrap_or_default();
+    let widest = sent_len(&more_line(text.len() - at, Some(format!("{id}@{}", text.len()).as_str()))).max(sent_len(&more_line(0, None))) + sent_len(&said);
     let mut left = room.saturating_sub(widest + sent_width('\n'));
     let mut end = at;
     for c in text[at..].chars() {
@@ -339,7 +362,37 @@ pub fn part(id: &str, text: &str, at: usize, room: usize) -> String {
     }
     let left = text.len() - end;
     let next = (left > 0).then(|| format!("{id}@{end}"));
-    format!("{}\n{}", more_line(left, next.as_deref()), &text[at..end])
+    format!("{}{said}\n{}", more_line(left, next.as_deref()), &text[at..end])
+}
+
+/// THE START ON ONE LINE (row hole-reply-budget-with-the-door-start): the start at the door as the first part of a long
+/// reply carries it, inside its one text on its first line: the door's line before the start, then the start as ONE
+/// JSON string (each line break written `\n`), whole when it stands in `room` bytes as it is sent; else its first
+/// characters that do, and the line says how many of how many and that the rest is cut here for the reply budget (the
+/// whole start is the turn the door opened in the seat's room, as it is without a budget).
+pub fn start_on_one_line(start: &str, room: usize) -> String {
+    let (head, rest) = start.split_once('\n').unwrap_or((start, ""));
+    let head = head.replace(['\r', '\n'], " ");
+    if rest.is_empty() {
+        return head;
+    }
+    let head = head.trim_end().trim_end_matches(':');
+    let whole = format!("{head}, on this line as one JSON string (each line break written \\n): {}", json!(rest));
+    if sent_len(&whole) <= room {
+        return whole;
+    }
+    let chars: Vec<char> = rest.chars().collect();
+    let cut = |n: usize| {
+        let shown: String = chars[..n].iter().collect();
+        format!("{head}, on this line as one JSON string (each line break written \\n), its first {n} of {} characters, cut here to stand within the reply budget: {}", chars.len(), json!(shown))
+    };
+    // the most characters that stand in the room (none, when not even the words do)
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if sent_len(&cut(mid)) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    cut(lo)
 }
 
 /// The first line of a part.
@@ -1295,6 +1348,36 @@ mod tests {
         assert_eq!(first["structuredContent"][START_FIELD], start.as_str());
         assert_eq!(first["structuredContent"]["output"], short["structuredContent"]["output"]);
         assert_eq!(first["structuredContent"]["answer"], "done");
+    }
+
+    /// Row hole-reply-budget-with-the-door-start: a first reply over the budget with the start comes in parts whose
+    /// first is ONE text alone within the budget, the start inside it on its first line (as one JSON string, whole when
+    /// it stands there, else its first characters and the line says so); the parts joined are the reply byte for byte.
+    #[test]
+    fn a_long_first_reply_holds_the_start_inside_its_one_first_text() {
+        let text: String = (0..4000).map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7))).collect();
+        let start = door_start_text("turn started with the vault's recall\n- a note: \"quoted\" 設計\n- the table: one row", false);
+        for budget in [1200, 8000] {
+            let replies = Replies::new(budget);
+            let first = replies.budgeted_with(&json!(3), reply(&text), Some(&start));
+            assert_eq!(first["content"].as_array().unwrap().len(), 1, "part 1 is one text alone: {first}");
+            assert!(first.get("structuredContent").is_none());
+            let (line, _) = first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap();
+            let (words, said) = line.split_once("] ").unwrap();
+            assert!(words.starts_with("[reply_more: ") && said.starts_with(DOOR_START), "{line}");
+            let shown: String = serde_json::from_str(said.split_once("written \\n): ").unwrap().1).unwrap();
+            assert_eq!(shown, start.split_once('\n').unwrap().1, "the start whole, budget {budget}");
+            let (joined, parts) = read_all(&replies, &first);
+            assert_eq!(joined, text, "budget {budget}");
+            assert!(parts.len() > 1 && parts[1..].iter().all(|p| !p.contains(DOOR_START)), "no later part carries the start");
+        }
+        let long: String = (0..60).map(|i| format!("- note {i}: 設計の行\n")).collect();
+        let start = door_start_text(&long, false);
+        let replies = Replies::new(1200);
+        let first = replies.budgeted_with(&json!(3), reply(&text), Some(&start));
+        let line = first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().0.to_string();
+        assert!(line.contains("cut here to stand within the reply budget"), "{line}");
+        assert_eq!(read_all(&replies, &first).0, text, "a small budget: the start cut on its line, the reply whole");
     }
 
     fn content_text(result: &Value) -> String {
