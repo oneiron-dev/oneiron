@@ -5,7 +5,7 @@
 # Owner's key at A's door it does what tools/m2/attach.sh does for a company, in one go: the company's own place, its ONE
 # room there, the lead's person (an agent, a member at that place and no further) with its key folder lead-<company>
 # beside the vault on A and on B; then it writes the lead's kit, as tools/m2/attach.sh prints it for the harness (<kind>:
-# claude-code, antigravity, codex or grok; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the
+# claude-code, antigravity, codex, grok or sol; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the
 # keys' paths, never a key) and prints the lead's start line: the hooks' variables and hook line 1. It starts no lead.
 # THE HANDOVER (row m3-move-in-rehearsed-on-a-company-copy): when the folder holds the lead's handover, HANDOVER.md, else
 # STATE.md (what the company's loop carries from one turn to the next), the move writes it with the lead's own key as the
@@ -170,7 +170,7 @@ while [ $# -gt 0 ]; do
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
   esac
 done
-case "$HARNESS" in claude-code|antigravity|codex|grok) ;; *) usage ;; esac
+case "$HARNESS" in claude-code|antigravity|codex|grok|sol) ;; *) usage ;; esac
 [ -n "$NAME" ] && [ -n "$FOLDER" ] || usage
 exec < /dev/null
 m1_config

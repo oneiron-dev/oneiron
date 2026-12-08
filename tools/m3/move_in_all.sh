@@ -15,7 +15,7 @@
 #   rehearse  the rehearsal on the copy (M1_PROGRAM built once from this tree when not given).
 # One line a company, "company <n>: green" or "company <n>: <k> LACKS" (with the files over 1 MiB skipped); its LACKS lines are
 # the rehearsal's, one when the rehearsal stopped after its copy (its first words), one a harness the kit has no hook and MCP
-# pair for (the kit's: claude-code, antigravity, codex, grok), one when no loop or turn script names a harness, and one for
+# pair for (the kit's: claude-code, antigravity, codex, grok, sol), one when no loop or turn script names a harness, and one for
 # subfolders holding their own handover. Then the TALLY: each distinct LACKS line with the number of companies it hits, the
 # most hit first. The last line: "move-in all: every rehearsal ran: ..." (exit 0), or "move-in all: red, ..." when a
 # rehearsal did not reach its company's copy or nothing was rehearsed (exit 1); 2 usage. No line names a company, its path
@@ -110,8 +110,8 @@ else:
         if p and os.path.isfile(p) and p not in scripts:
             scripts.append(p)
             if loop == "none found": loop = "a turn script of the house loop's folder"
-KIT = {"claude": "claude-code", "antigravity": "antigravity", "codex": "codex", "grok": "grok"}
-OTHER = {"gemini", "aider", "opencode", "goose", "cursor-agent", "amp", "qwen", "crush", "droid", "kiro-cli", "copilot", "cline", "openhands", "sol"}
+KIT = {"claude": "claude-code", "antigravity": "antigravity", "codex": "codex", "grok": "grok", "sol": "sol"}
+OTHER = {"gemini", "aider", "opencode", "goose", "cursor-agent", "amp", "qwen", "crush", "droid", "kiro-cli", "copilot", "cline", "openhands"}
 WRAP = {"exec", "timeout", "env", "nice", "nohup", "command", "stdbuf", "setsid", "sudo", "time", "ionice", "chrt", "taskset", "then", "do", "else", "!"}
 def kind(word):
     b = os.path.basename(word.strip("\"'{}"))
@@ -239,8 +239,8 @@ for i in $(seq 1 "$N"); do
   ran=$((ran + 1))
   while read -r w k; do
     [ "$w" = harness ] || continue
-    case "$k" in claude-code|antigravity|codex|grok) ;;
-      *) echo "LACKS: the harness $k: the company's loop starts a session with it (its lead or a leg), and the kit has no hook and MCP pair for it (the kit's: claude-code, antigravity, codex, grok)" >> "$S/lacks.$i" ;;
+    case "$k" in claude-code|antigravity|codex|grok|sol) ;;
+      *) echo "LACKS: the harness $k: the company's loop starts a session with it (its lead or a leg), and the kit has no hook and MCP pair for it (the kit's: claude-code, antigravity, codex, grok, sol)" >> "$S/lacks.$i" ;;
     esac
   done < "$W/$i.harness"
   grep -q '^harness ' "$W/$i.harness" \

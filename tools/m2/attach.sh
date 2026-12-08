@@ -4,7 +4,7 @@
 # the person whose key the kit makes. THE COMPANY IS HANDED ONLY ITS OWN KEYED DOOR: the seats' side of the vault's door
 # (`run --seats <path>`, a socket outside the keys folder), where a call is proved by the caller's own key or not carried;
 # nothing it is handed names the Owner's side, <keys>/door. Host A is the machine this runs on; host B is reached by ssh.
-#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok] <company>
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok|sol] <company>
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
@@ -30,6 +30,10 @@
 # <workspace>/.grok/config.toml, and ONE wrapper script (<workspace>/.codex/oneiron-seat, .grok/oneiron-seat) around the
 # harness's command that runs hook start before it (the recall in front of the task; with the lane's table, ONEIRON_TABLE
 # too, so the rows given to the seat by name are in it) and hook end after it. tools/m3/seat_kits.sh checks them.
+# --harness sol prints them as sol reads them (row m3-kit-for-the-fifth-harness), kept in attach-<company>.sol.txt: sol
+# runs prime-agent, which reads its MCP servers from <workspace>/.prime/agent/settings.json and has no hooks of its own,
+# so the pair is that file's entry and the same wrapper around sol's command (<workspace>/.prime/oneiron-seat), and the
+# kit says so in one line. tools/m3/kit_fifth_harness.sh checks them.
 # The last line is "attach green: ..." or "attach red: <the first answer that was not the expected one>". Exit 0, 1, 2.
 set -uo pipefail
 M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -342,6 +346,31 @@ elif harness in ("codex", "grok"):
         f"the harness's command through it, in the workspace, the task on its standard input (any other command after the wrapper's name takes the place of {harness}'s own):",
         f"{at}/oneiron-seat {' '.join(map(q, own))}",
     ] + company[-2 - len(table_export):]
+elif harness == "sol":
+    # THE SEAT KIT OF SOL (row m3-kit-for-the-fifth-harness; checked by tools/m3/kit_fifth_harness.sh). sol runs
+    # prime-agent with its -C folder (else the current one) as the session's folder and its brief as words or, when none
+    # is given, on its standard input. prime-agent reads the MCP servers of <that folder>/.prime/agent/settings.json:
+    # {"mcpServers": {<name>: {"type": "stdio", "command", "args", "env"}}}, where an env value is only {"env": <a
+    # variable of the caller's>} and a plain string makes it pass over the whole file; so the seat's variables are words
+    # of /usr/bin/env in args. prime-agent has no hooks of its own, so the pair wraps sol's command with the same
+    # wrapper as codex's and grok's.
+    at, own = "<workspace>/.prime", ["sol", "--tools"]
+    hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
+    if table:
+        hook_env["ONEIRON_TABLE"] = table
+    entry = {"mcpServers": {"oneiron": {"type": "stdio", "command": "/usr/bin/env",
+                                        "args": [f"{k}={v}" for k, v in env.items()] + [program, "--as", key, "mcp"]}}}
+    script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", json.dumps({"program": program, "env": hook_env, "harness": own}))
+    company = company[:3] + [
+        "Sol has no hooks of its own (sol runs prime-agent, which has none), so the pair wraps sol's command: hook start before it, hook end after it exits.",
+        f"Sol: two files in the seat's workspace (the folder sol runs in, its -C), each after its path line, for a harness on A. The MCP server, {at}/agent/settings.json (prime-agent's settings of that folder; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; prime-agent takes an env value only from the caller's own variables, so the seat's are words of /usr/bin/env; a settings file already there takes oneiron as one more key of mcpServers), one line:",
+        json.dumps(entry),
+        f"the wrapper around sol's command, {at}/oneiron-seat (mode 700): hook start before the command (the vault's recall, with the rows given to the seat by name at the table, in front of the task; the turn opened in the seat's room), hook end after it (the turn kept in the room); its lines up to the line '# end of oneiron-seat':",
+    ] + script.splitlines() + [
+        "# end of oneiron-seat",
+        "sol's command through it, in the workspace, the task on its standard input (sol reads its brief there when no words are given; any other command after the wrapper's name, such as sol with its -t, -C and --done-file, takes the place of sol's own):",
+        f"{at}/oneiron-seat {' '.join(map(q, own))}",
+    ] + company[-2 - len(table_export):]
 owners = [
     f"for the holder of the vault's Owner key alone, on A (no line of the company's; the Owner's side of the door): the open asks of the room of {name}, each with its turn, its messages and its text:",
     f"ONEIRON_DOOR={q(door)} {q(program)} call talk.read.asks --place {q(place)} null",
@@ -442,7 +471,7 @@ while [ $# -gt 0 ]; do
     *) [ -z "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; NAME=$1; shift ;;
   esac
 done
-case "$HARNESS" in claude-code) KEPT="" ;; antigravity|codex|grok) KEPT=.$HARNESS ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
+case "$HARNESS" in claude-code) KEPT="" ;; antigravity|codex|grok|sol) KEPT=.$HARNESS ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
 [ -n "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config

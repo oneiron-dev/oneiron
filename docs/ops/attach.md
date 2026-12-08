@@ -184,6 +184,19 @@ as Antigravity's files instead, each ready to write into the lead's workspace, a
 Antigravity's payloads through the seat door and the MCP command lists the seat's tools. It starts no Antigravity
 session: what Antigravity itself does with the files (the events it fires, the payload of each) is taken from its docs.
 
+`--harness codex`, `--harness grok` and `--harness sol` print the lines of a harness that gives a session no hook's words
+before it starts: the MCP entry in the harness's own file, and ONE wrapper script around the harness's command that runs
+`hook start` before it (the recall in front of the task on its standard input) and `hook end` after it exits. Sol runs
+prime-agent, which has no hooks at all and reads its MCP servers from `<workspace>/.prime/agent/settings.json` (the
+folder sol runs in, its `-C`): `{"mcpServers": {"oneiron": {"type": "stdio", "command": "/usr/bin/env", "args":
+["ONEIRON_DOOR=<seat door>", "ONEIRON_PLACE=<place JSON>", "ONEIRON_REPLY_BUDGET=8000", "<oneiron>", "--as", "<key
+folder>", "mcp"]}}}`. prime-agent takes an `env` value only as `{"env": "<a variable of the caller's>"}` and passes over
+the whole file when one is a plain string, so the seat's variables are words of `/usr/bin/env`. The wrapper is
+`<workspace>/.prime/oneiron-seat`; a loop runs `printf '%s' "$BRIEF" | .prime/oneiron-seat sol --tools -t max -C <workspace>
+--done-file <file>` (sol reads its brief on its standard input when no words are given). A loop that rewrites
+`settings.json` each turn keeps `oneiron` as one more key of `mcpServers`. `bash tools/m3/seat_kits.sh` checks the codex and
+grok kits and `bash tools/m3/kit_fifth_harness.sh` sol's, each with a stand-in for the harness and no model.
+
 Step 7 of M2 (`tools/m2/step7.sh`) reads the trial vault through the company's seat door alone, with the lead's key, and
 is green when the company's room holds a real turn of the lead: opened by `hook start` and completed by `hook end` with the lead's key, naming at least one plan, decision or result
 the lead wrote in between, and read the same with the lead's key on the second machine.
