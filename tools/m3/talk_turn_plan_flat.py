@@ -9,7 +9,12 @@ the same kind the fills write, written before the first measure), each timed ans
 stage whose counts differ from the first stage's is red by name (answers of different sizes)."""
 import json, os, shlex, socket, statistics, subprocess, sys, time
 
-T, PA, DOOR_A, M2, HERE = (os.environ[k] for k in ("M3_T", "M3_PA", "M3_DOOR_A", "M3_M2", "M3_HERE"))
+M2, HERE = os.environ["M3_M2"], os.environ["M3_HERE"]
+# THE PAIRED CLOCK (row m3-piece-5-clocks-are-paired): M3_OLD and M3_NEW name the two sides' folders (company.json and the
+# door of each vault, standing at once); without them, one vault in M3_T at the door M3_DOOR_A, as before.
+OLD, NEW = os.environ.get("M3_OLD"), os.environ.get("M3_NEW")
+T, DOOR_A = os.environ.get("M3_T"), os.environ.get("M3_DOOR_A")
+PAIRS = int(os.environ.get("M3_PAIRS", "60"))
 STAGES = [int(x) for x in os.environ.get("M3_STAGES", "0,2000,6000").split(",")]
 RUNS = 5
 BOUND = 1.5
@@ -17,6 +22,8 @@ PAGE = 64
 sys.path.insert(0, M2)
 import mcp_client  # noqa: E402
 from mcp_client import Red, Session  # noqa: E402
+sys.path.insert(0, HERE)
+from paired_pass import paired_pass, line  # noqa: E402
 
 mcp_client.NEEDED = ["talk_turn_post", "talk_read_room"]
 flat = lambda s: " ".join(str(s).split())
@@ -54,16 +61,16 @@ def words(i, n=12):
     return " ".join(VOCAB[(i * 7919 + k * 104729) % len(VOCAB)] for k in range(n))
 
 
-def ask(method, params):
+def ask(method, params, door=None):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(900)
-        s.connect(DOOR_A)
+        s.connect(door or DOOR_A)
         s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n").encode())
         return json.loads(s.makefile("rb").readline())
 
 
-def calls(items):
-    got = ask("calls", {"calls": items})
+def calls(items, door=None):
+    got = ask("calls", {"calls": items}, door)
     answers = (got.get("result") or {}).get("answers") or []
     if len(answers) != len(items):
         raise Red(f"the door answered {len(answers)} of {len(items)} calls: {flat(json.dumps(got))[:300]}")
@@ -97,20 +104,34 @@ def owner_post(c, head, text):
 
 
 def room_head(c):
-    out = calls([{"verb": "talk.read.room", "place": json.loads(c["place"]), "args": {"room": c["room"], "after": None, "rows": 1}}])[0]
+    out = calls([{"verb": "talk.read.room", "place": json.loads(c["place"]), "args": {"room": c["room"], "after": None, "rows": 1}}], c.get("door"))[0]
     return found(out.get("output"), "head") if isinstance(out.get("output"), dict) else None
 
 
 FILLED = {"turns": 0}
 
 
-def fill(c, upto):
+def fill(c, upto, filled=FILLED):
     """The room to `upto` turns of the Owner's: each on the head the one before gave, one request a turn."""
     head = room_head(c)
-    for j in range(FILLED["turns"], upto):
-        t = calls([owner_post(c, head, f"{c['name']} turn {j}: the {c['word']} ledger page {j}: {words(j)}")])[0]
+    for j in range(filled["turns"], upto):
+        t = calls([owner_post(c, head, f"{c['name']} turn {j}: the {c['word']} ledger page {j}: {words(j)}")], c.get("door"))[0]
         head = found(t.get("output"), "turn") or head
-        FILLED["turns"] += 1
+        filled["turns"] += 1
+
+
+def settled(door, most=600, still=5.0):
+    """The vault at rest after a fill (q115; the wait of tools/m3/verb_list_flat.sh): its A's commit number held still
+    `still` seconds (the carriage to the second replica done), at most `most` seconds. Gives the seconds and the commit."""
+    t0, last, since = time.monotonic(), None, time.monotonic()
+    while True:
+        seq = (ask("status", {}, door).get("result") or {}).get("commit")
+        now = time.monotonic()
+        if seq != last:
+            last, since = seq, now
+        elif now - since >= still or now - t0 >= most:
+            return now - t0, seq
+        time.sleep(0.5)
 
 
 def turn_times(kit, stage, run):
@@ -184,9 +205,88 @@ def main():
     return 0
 
 
+def side(folder):
+    c = json.load(open(f"{folder}/company.json"))
+    c["door"] = open(f"{folder}/door").read().strip()
+    return c
+
+
+def paired_main():
+    """The old side filled in the check's stages (each stage's medians printed, named, not judged), the new side at the
+    smallest; both at rest; then each call paired, old against new, and judged by its paired ratio."""
+    old, new = side(OLD), side(NEW)
+    kits = {"old": Kit(old), "new": Kit(new)}
+    filled = {"old": {"turns": 0}, "new": {"turns": 0}}
+    stages = [max(STAGES[0], PAGE)] + STAGES[1:]
+    t0 = time.monotonic()
+    fill(new, stages[0], filled["new"])
+    print(f"new side: fill to {stages[0]} (one full page; the stage of {STAGES[0]} turns): {filled['new']['turns']} turns of the Owner's in {time.monotonic() - t0:.1f} s", flush=True)
+    staged = {}
+    for n in stages:
+        t0 = time.monotonic()
+        fill(old, n, filled["old"])
+        print(f"old side: fill to {n}: {filled['old']['turns']} turns of the Owner's in the one room in {time.monotonic() - t0:.1f} s, by its A's door, one request a turn", flush=True)
+        rec = {}
+        for run in range(1, RUNS + 1):
+            times, _ = turn_times(kits["old"], n, run)
+            for k, v in times.items():
+                rec.setdefault(k, []).append(v)
+        staged[n] = {k: statistics.median(rec[k]) for k in CALLS}
+    for name, c in (("old", old), ("new", new)):
+        waited, seq = settled(c["door"])
+        print(f"{name} side: at rest after {waited:.1f} s (its A's commit {seq} held still 5 s: the fill's carriage to its second replica done)", flush=True)
+    sessions = {k: kits[k].session() for k in kits}
+    tasks = {}
+
+    def hook_end(k):
+        def prep(i):
+            c = kits[k].c
+            tasks[k] = f"pair {i + 1000}: where does the {c['word']} ledger stand, {words(i + 1000, 4)}"
+            kits[k].hook(kits[k].hook1, TASK=tasks[k])
+
+        def call(i):
+            out, _ = kits[k].hook(kits[k].hook2, TASK=tasks[k], RESULT=f"pair {i + 1000}, the ledger stands")
+            return len(out.encode())
+        return prep, call
+
+    def page(k):
+        def call(i):
+            c = kits[k].c
+            got = sessions[k].done("talk_read_room", {"room": c["room"], "after": None, "rows": PAGE}, None, c["person"])
+            return len(json.dumps(got, separators=(",", ":")).encode())
+        return call
+
+    results = []
+    try:
+        po, eo = hook_end("old")
+        pn, en = hook_end("new")
+        results.append(paired_pass("hook end", eo, en, pairs=PAIRS, prep_old=po, prep_new=pn))
+        results.append(paired_pass("a page of the room", page("old"), page("new"), pairs=100))
+    finally:
+        for s in sessions.values():
+            s.close()
+    small, large = stages[0], stages[-1]
+    bad = []
+    for r in results:
+        k = r["name"]
+        print(line(r) + f"; the stage medians (named, not judged): {staged[small][k]:.3f} s at {small} turns, {staged[large][k]:.3f} s at {large} turns", flush=True)
+        if r["sizes_old"] != r["sizes_new"]:
+            bad.append(f"SIZE DIFFERS: {k}: answers {sorted(r['sizes_old'])} bytes old, {sorted(r['sizes_new'])} new")
+        elif r["ratio"] > BOUND:
+            bad.append(f"GROWS: {k}: paired ratio {r['ratio']:.2f} ({r['old_median']:.3f} s at {large} turns, {r['new_median']:.3f} s at {small})")
+    for b in bad:
+        print(b)
+    ratio = ", ".join(f"{r['name']} {r['ratio']:.2f} ({r['pairs']} pairs)" for r in results)
+    if bad:
+        print(f"talk turn plan flat: red, {len(bad)} calls over {BOUND} times or of different sizes, paired ({ratio})")
+        return 1
+    print(f"talk turn plan flat: green: a turn posted in an old room takes the time of one in a new room ({large} turns beside {small}, paired: {ratio}; each within {BOUND} times)")
+    return 0
+
+
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        sys.exit(paired_main() if OLD and NEW else main())
     except Red as e:
         print(f"talk turn plan flat: red, {e}")
         sys.exit(1)

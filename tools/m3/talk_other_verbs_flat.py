@@ -3,16 +3,26 @@
 Run by that script alone, with M3_T (the scratch folder), M3_PA (the program), M3_DOOR_A (the Owner's side of A's door),
 M3_M2 (tools/m2), M3_HERE (tools/m3) and M3_STAGES (the turns in the room at each stage, comma separated). One line a
 stage's fill, one a call at each stage, then the last line. The fill, the kit's calls and the timing are those of
-tools/m3/talk_turn_plan_flat.py (row m3-talk-turn-plan-flat-in-old-vault)."""
+tools/m3/talk_turn_plan_flat.py (row m3-talk-turn-plan-flat-in-old-vault). THE PAIRED CLOCK (row m3-piece-5-clocks-are-paired):
+with M3_OLD and M3_NEW (the two sides' folders, each with company.json and the door of its vault, standing at once), the old
+side is filled through the stages (each stage's medians printed, named, not judged), the new side stays at the smallest, one
+fixture is placed on each, and each call is judged by its paired ratio (tools/m3/paired_pass.py, paired_steps)."""
 import json, os, shlex, socket, statistics, subprocess, sys, time
 
-T, PA, DOOR_A, M2, HERE = (os.environ[k] for k in ("M3_T", "M3_PA", "M3_DOOR_A", "M3_M2", "M3_HERE"))
+M2, HERE = os.environ["M3_M2"], os.environ["M3_HERE"]
+# THE PAIRED CLOCK (row m3-piece-5-clocks-are-paired): M3_OLD and M3_NEW name the two sides' folders; without them, one vault
+# in M3_T at the door M3_DOOR_A, as before.
+OLD, NEW = os.environ.get("M3_OLD"), os.environ.get("M3_NEW")
+T, DOOR_A = os.environ.get("M3_T"), os.environ.get("M3_DOOR_A")
+PAIRS = int(os.environ.get("M3_PAIRS", "60"))
 STAGES = [int(x) for x in os.environ.get("M3_STAGES", "0,2000,6000").split(",")]
 RUNS = 5
 BOUND = 1.5
 sys.path.insert(0, M2)
 import mcp_client  # noqa: E402
 from mcp_client import Red, Session  # noqa: E402
+sys.path.insert(0, HERE)
+from paired_pass import paired_steps, line  # noqa: E402
 
 mcp_client.NEEDED = ["talk_turn_post", "talk_turn_ask_again", "talk_head_move", "talk_session_close", "talk_read_thread", "talk_read_replies",
                      "talk_read_span", "talk_read_turn_models"]
@@ -51,16 +61,16 @@ def words(i, n=12):
     return " ".join(VOCAB[(i * 7919 + k * 104729) % len(VOCAB)] for k in range(n))
 
 
-def ask(method, params):
+def ask(method, params, door=None):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(900)
-        s.connect(DOOR_A)
+        s.connect(door or DOOR_A)
         s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n").encode())
         return json.loads(s.makefile("rb").readline())
 
 
-def calls(items):
-    got = ask("calls", {"calls": items})
+def calls(items, door=None):
+    got = ask("calls", {"calls": items}, door)
     answers = (got.get("result") or {}).get("answers") or []
     if len(answers) != len(items):
         raise Red(f"the door answered {len(answers)} of {len(items)} calls: {flat(json.dumps(got))[:300]}")
@@ -100,25 +110,39 @@ def owner_post(c, head, text, **how):
 
 
 def room_head(c):
-    out = calls([{"verb": "talk.read.room", "place": json.loads(c["place"]), "args": {"room": c["room"], "after": None, "rows": 1}}])[0]
+    out = calls([{"verb": "talk.read.room", "place": json.loads(c["place"]), "args": {"room": c["room"], "after": None, "rows": 1}}], c.get("door"))[0]
     return found(out.get("output"), "head") if isinstance(out.get("output"), dict) else None
 
 
 FILLED = {"turns": 0}
 
 
-def fill(c, upto):
+def fill(c, upto, filled=FILLED):
     """The room to `upto` turns of the Owner's: each on the head the one before gave, one request a turn."""
     head = room_head(c)
-    for j in range(FILLED["turns"], upto):
-        t = calls([owner_post(c, head, f"{c['name']} turn {j}: the {c['word']} ledger page {j}: {words(j)}")])[0]
+    for j in range(filled["turns"], upto):
+        t = calls([owner_post(c, head, f"{c['name']} turn {j}: the {c['word']} ledger page {j}: {words(j)}")], c.get("door"))[0]
         head = found(t.get("output"), "turn") or head
-        FILLED["turns"] += 1
+        filled["turns"] += 1
+
+
+def settled(door, most=600, still=5.0):
+    """The vault at rest after a fill (q115; the wait of tools/m3/talk_turn_plan_flat.py): its A's commit number held still
+    `still` seconds (the carriage to the second replica done), at most `most` seconds. Gives the seconds and the commit."""
+    t0, last, since = time.monotonic(), None, time.monotonic()
+    while True:
+        seq = (ask("status", {}, door).get("result") or {}).get("commit")
+        now = time.monotonic()
+        if seq != last:
+            last, since = seq, now
+        elif now - since >= still or now - t0 >= most:
+            return now - t0, seq
+        time.sleep(0.5)
 
 
 def owner_turn(c, head, text, **how):
     """One post of the Owner's through A's door: its turn and its first message."""
-    out = calls([owner_post(c, head, text, **how)])[0]
+    out = calls([owner_post(c, head, text, **how)], c.get("door"))[0]
     o = out.get("output") or {}
     return o["turn"], (o.get("messages") or [None])[0], ((out.get("receipt") or {}).get("actor") or {}).get("id")
 
@@ -144,34 +168,62 @@ REST = ["ask_again", "post a retry", "read thread", "read replies", "read span",
 CALLS = WRITES + REST
 
 
+def steps(s, c, fx, st, stage):
+    """The calls of a run as the lead makes them through its kit, in order, each a callable of (run) that makes it once and
+    gives its answer's size; st carries the tip, the head and the quoted turn from call to call."""
+    room, me = c["room"], c["person"]
+    tag = lambda run: f"{stage:06d}.{run:03d}"
+    go = lambda tool, args: s.done(tool, args, None, me)
+
+    def answer(run):
+        out = go("talk_turn_post", post_args(c, st["tip"], f"answer {tag(run)}: the margin stands at {words(run, 4)}", thread=fx["a"], answers=fx["msg_a"], addressed=[x for x in [fx["owner"]] if x]))
+        st["tip"] = out["turn"]
+        return size(out)
+
+    def in_thread(run):
+        out = go("talk_turn_post", post_args(c, st["tip"], f"thread {tag(run)}: and the notes go under it {words(run, 4)}", thread=fx["a"]))
+        st["tip"] = out["turn"]
+        return size(out)
+
+    def quote(run):
+        out = go("talk_turn_post", post_args(c, st["head"], f"quote {tag(run)}: as asked, {words(run, 4)}", quote={"message": fx["msg_a"], "start": 0, "end": 5}))
+        st["quoted"], st["head"] = out["turn"], out["head"]
+        return size(out)
+
+    def once(run):
+        out = go("talk_turn_post", post_args(c, st["head"], f"once {tag(run)}: said once, {words(run, 4)}", once_for={"turn": st["quoted"], "scope": "Author"}))
+        st["head"] = out["head"]
+        return size(out)
+
+    def head_move(run):
+        out = go("talk_head_move", {"room": room, "from": st["head"], "to": fx["a"]})
+        st["head"] = out["head"]
+        return size(out)
+
+    return {
+        "post an answer": answer,
+        "post in a thread": in_thread,
+        "post with a quote": quote,
+        "session.close": lambda run: size(go("talk_session_close", {"room": room})),
+        "post once_for": once,
+        "head.move": head_move,
+        "ask_again": lambda run: size(go("talk_turn_ask_again", {"room": room, "ask": {"turn": st["quoted"], "how": "MakeAgain"}})),
+        "post a retry": lambda run: size(go("talk_turn_post", post_args(c, fx["a"], f"retry {tag(run)}: said again, {words(run, 4)}", regenerates=st["quoted"]))),
+        "read thread": lambda run: size(go("talk_read_thread", {"room": room, "thread": fx["b"], "after": None, "rows": 64})),
+        "read replies": lambda run: size(go("talk_read_replies", {"room": room, "turn": fx["b"], "after": None, "rows": 64})),
+        "read span": lambda run: size(go("talk_read_span", {"room": room, "after": fx["b"], "through": fx["a"], "session": None, "include_forks": False})),
+        "read turn_models": lambda run: size(go("talk_read_turn_models", {"room": room, "thread": fx["b"], "after": None})),
+    }
+
+
 def one_run(s, c, fx, st, stage, run):
     """Each call once, as the lead makes it through its kit: its time and its answer's size."""
-    room, me, tag = c["room"], c["person"], f"{stage:06d}.{run}"
     times, sizes = {}, {}
-
-    def timed(name, tool, args):
+    step = steps(s, c, fx, st, stage)
+    for k in CALLS:
         t0 = time.monotonic()
-        out = s.done(tool, args, None, me)
-        times[name], sizes[name] = time.monotonic() - t0, size(out)
-        return out
-
-    out = timed("post an answer", "talk_turn_post", post_args(c, st["tip"], f"answer {tag}: the margin stands at {words(run, 4)}", thread=fx["a"], answers=fx["msg_a"], addressed=[x for x in [fx["owner"]] if x]))
-    st["tip"] = out["turn"]
-    out = timed("post in a thread", "talk_turn_post", post_args(c, st["tip"], f"thread {tag}: and the notes go under it {words(run, 4)}", thread=fx["a"]))
-    st["tip"] = out["turn"]
-    out = timed("post with a quote", "talk_turn_post", post_args(c, st["head"], f"quote {tag}: as asked, {words(run, 4)}", quote={"message": fx["msg_a"], "start": 0, "end": 5}))
-    quoted, st["head"] = out["turn"], out["head"]
-    timed("session.close", "talk_session_close", {"room": room})
-    out = timed("post once_for", "talk_turn_post", post_args(c, st["head"], f"once {tag}: said once, {words(run, 4)}", once_for={"turn": quoted, "scope": "Author"}))
-    st["head"] = out["head"]
-    out = timed("head.move", "talk_head_move", {"room": room, "from": st["head"], "to": fx["a"]})
-    st["head"] = out["head"]
-    timed("ask_again", "talk_turn_ask_again", {"room": room, "ask": {"turn": quoted, "how": "MakeAgain"}})
-    timed("post a retry", "talk_turn_post", post_args(c, fx["a"], f"retry {tag}: said again, {words(run, 4)}", regenerates=quoted))
-    timed("read thread", "talk_read_thread", {"room": room, "thread": fx["b"], "after": None, "rows": 64})
-    timed("read replies", "talk_read_replies", {"room": room, "turn": fx["b"], "after": None, "rows": 64})
-    timed("read span", "talk_read_span", {"room": room, "after": fx["b"], "through": fx["a"], "session": None, "include_forks": False})
-    timed("read turn_models", "talk_read_turn_models", {"room": room, "thread": fx["b"], "after": None})
+        sizes[k] = step[k](run)
+        times[k] = time.monotonic() - t0
     return times, sizes
 
 
@@ -221,9 +273,83 @@ def main():
     return 0
 
 
+def side(folder):
+    c = json.load(open(f"{folder}/company.json"))
+    c["door"] = open(f"{folder}/door").read().strip()
+    return c
+
+
+def stage_runs(c, n):
+    """One stage's measure as main() makes it: a fixture placed, one warm-up run, RUNS runs; each call's median and sizes."""
+    fx = place_fixture(c, n)
+    st = {"tip": fx["a"], "head": fx["a"]}
+    s = Kit(c).session()
+    try:
+        warm, _ = one_run(s, c, fx, st, n, 0)
+        rec, sz = {}, {}
+        for run in range(1, RUNS + 1):
+            times, sizes = one_run(s, c, fx, st, n, run)
+            for k in CALLS:
+                rec.setdefault(k, []).append(times[k])
+                sz.setdefault(k, set()).add(sizes[k])
+    finally:
+        s.close()
+    return {k: statistics.median(rec[k]) for k in CALLS}, sz
+
+
+def paired_main():
+    """The old side filled through the check's stages (each stage's medians printed, named, not judged), the new side at the
+    smallest; both at rest; one fixture placed on each; then the runs of both sides in lockstep, each call paired, old
+    against new (paired_steps), and judged by its paired ratio."""
+    old, new = side(OLD), side(NEW)
+    filled = {"old": {"turns": 0}, "new": {"turns": 0}}
+    small, large = STAGES[0], STAGES[-1]
+    t0 = time.monotonic()
+    fill(new, small, filled["new"])
+    print(f"new side: fill to {small} (the smallest stage): {filled['new']['turns']} turns of the Owner's in {time.monotonic() - t0:.1f} s", flush=True)
+    staged = {}
+    for n in STAGES:
+        t0 = time.monotonic()
+        fill(old, n, filled["old"])
+        print(f"old side: fill to {n}: {filled['old']['turns']} turns of the Owner's in the one room in {time.monotonic() - t0:.1f} s, by its A's door, one request a turn", flush=True)
+        staged[n], sz = stage_runs(old, n)
+        load = os.getloadavg()[0]
+        print(f"old side: stage {n} (named, not judged): " + "; ".join(f"{k} {staged[n][k]:.3f} s, {'/'.join(str(x) for x in sorted(sz[k]))} bytes" for k in CALLS)
+              + f" (host's 1-minute load {load:.1f})", flush=True)
+    for name, c in (("old", old), ("new", new)):
+        waited, seq = settled(c["door"])
+        print(f"{name} side: at rest after {waited:.1f} s (its A's commit {seq} held still 5 s: the fill's carriage to its second replica done)", flush=True)
+    fx = {"old": place_fixture(old, large), "new": place_fixture(new, small)}
+    st = {k: {"tip": fx[k]["a"], "head": fx[k]["a"]} for k in fx}
+    print(f"the fixture placed on both sides (a trunk turn with a thread of three replies and an ask on it; old at {large} turns, new at {small})", flush=True)
+    sessions = {"old": Kit(old).session(), "new": Kit(new).session()}
+    try:
+        step = {"old": steps(sessions["old"], old, fx["old"], st["old"], large), "new": steps(sessions["new"], new, fx["new"], st["new"], small)}
+        results = paired_steps(CALLS, lambda i, k: step["old"][k](i + 100), lambda i, k: step["new"][k](i + 100), pairs=PAIRS)
+    finally:
+        for s in sessions.values():
+            s.close()
+    bad = []
+    for r in results:
+        k = r["name"]
+        print(line(r) + f"; the stage medians (named, not judged): {staged[small][k]:.3f} s at {small} turns, {staged[large][k]:.3f} s at {large} turns", flush=True)
+        if r["sizes_old"] != r["sizes_new"]:
+            bad.append(f"SIZE DIFFERS: {k}: answers {sorted(r['sizes_old'])} bytes old, {sorted(r['sizes_new'])} new")
+        elif r["ratio"] > BOUND:
+            bad.append(f"GROWS: {k}: paired ratio {r['ratio']:.2f} ({r['old_median']:.3f} s at {large} turns, {r['new_median']:.3f} s at {small})")
+    for b in bad:
+        print(b)
+    ratio = ", ".join(f"{r['name']} {r['ratio']:.2f}" for r in results)
+    if bad:
+        print(f"talk other verbs flat: red, {len(bad)} calls over {BOUND} times or answer another size, paired ({PAIRS} pairs: {ratio})")
+        return 1
+    print(f"talk other verbs flat: green: every verb of Talk takes in an old room the time it takes in a new one ({large} turns beside {small}, paired, {PAIRS} pairs a call, answers of one size on both sides: {ratio}; each within {BOUND} times)")
+    return 0
+
+
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        sys.exit(paired_main() if OLD and NEW else main())
     except Red as e:
         print(f"talk other verbs flat: red, {e}")
         sys.exit(1)
