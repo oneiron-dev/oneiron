@@ -197,6 +197,17 @@ the whole file when one is a plain string, so the seat's variables are words of 
 `settings.json` each turn keeps `oneiron` as one more key of `mcpServers`. `bash tools/m3/seat_kits.sh` checks the codex and
 grok kits and `bash tools/m3/kit_fifth_harness.sh` sol's, each with a stand-in for the harness and no model.
 
+THE SSH FORM of these three kits, for a harness on another machine than the vault's host A: ONE parameter names the vault's
+host as that machine reaches it by ssh (`attach.sh --harness codex|grok|sol --vault-host <ssh name>`, or `VAULT_HOST` when a
+script calls `kit`; the name is the caller's, never the tree's). The same two files are printed, kept in
+`attach-<company>.<harness>.ssh.txt`: the MCP entry runs `ssh -o BatchMode=yes -o ConnectTimeout=10 <host> env ... <oneiron>
+--as <key folder> mcp`, and the wrapper names the host and runs `hook start` and `hook end` there through ssh, the seat's
+variables on ssh's command line, so each acts on the vault's host as the seat with the key folder that stays there. The
+far machine needs ssh to the host in BatchMode and holds no key of the seat. Each hook of the wrapper (both forms) has its
+own time limit of 60 s: a host not reached, or a hook not answered in time, ends that hook with one line on the standard
+error that names it (`oneiron-seat: hook start: the vault's host <host> was not reached through ssh (...)`), and the turn
+goes on without it. `bash tools/m3/kits_ssh_form.sh` checks the three, with ssh to the build host itself or a stub ssh.
+
 Step 7 of M2 (`tools/m2/step7.sh`) reads the trial vault through the company's seat door alone, with the lead's key, and
 is green when the company's room holds a real turn of the lead: opened by `hook start` and completed by `hook end` with the lead's key, naming at least one plan, decision or result
 the lead wrote in between, and read the same with the lead's key on the second machine.

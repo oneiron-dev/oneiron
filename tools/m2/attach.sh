@@ -4,7 +4,7 @@
 # the person whose key the kit makes. THE COMPANY IS HANDED ONLY ITS OWN KEYED DOOR: the seats' side of the vault's door
 # (`run --seats <path>`, a socket outside the keys folder), where a call is proved by the caller's own key or not carried;
 # nothing it is handed names the Owner's side, <keys>/door. Host A is the machine this runs on; host B is reached by ssh.
-#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok|sol] <company>
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok|sol] [--vault-host <ssh name>] <company>
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
@@ -34,6 +34,11 @@
 # runs prime-agent, which reads its MCP servers from <workspace>/.prime/agent/settings.json and has no hooks of its own,
 # so the pair is that file's entry and the same wrapper around sol's command (<workspace>/.prime/oneiron-seat), and the
 # kit says so in one line. tools/m3/kit_fifth_harness.sh checks them.
+# --vault-host <ssh name> (codex, grok and sol alone; row m3-kits-ssh-form-for-wrapper-harnesses) prints their SSH FORM
+# instead, for a harness on another machine, kept in attach-<company>.<harness>.ssh.txt: the same two files, whose MCP
+# entry runs the server on the vault's host through ssh and whose wrapper runs both hooks there through ssh, as the seat;
+# a host not reached ends a hook with one named line inside its time limit and the turn goes on. The name is the
+# parameter's alone (no host is named in the tree). tools/m3/kits_ssh_form.sh checks them.
 # The last line is "attach green: ..." or "attach red: <the first answer that was not the expected one>". Exit 0, 1, 2.
 set -uo pipefail
 M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -234,9 +239,9 @@ kit() {
   # rows given to the seat by name with the kit's lines alone; a company's kit has no table and no such variable. A
   # --table, or an ONEIRON_TABLE set at the hook's call after the kit's line, still wins
   [ ! -f "$FA/lead-$1.made" ] || table=$(sed -n 's/^table=//p' "$FA/lead-$1.made" | tail -n 1)
-  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" <<'PY'
+  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" <<'PY'
 import json, shlex, sys
-name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table = sys.argv[1:]
+name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host = sys.argv[1:]
 q = shlex.quote
 # the wrapper of the codex and grok kits (below): its task on the standard input; ONE session id for its start and end
 WRAPPER = """#!/usr/bin/env python3
@@ -246,20 +251,48 @@ WRAPPER = """#!/usr/bin/env python3
 # room; the recall goes in front of the task on the command's standard input. After it, hook end keeps the turn in the
 # room: what was asked and what the command said (its standard output, passed on whole). The command is the words after
 # the wrapper's name, else the harness's own. What a hook says goes to the standard error and never stops the command.
-import json, os, subprocess, sys, uuid
+# THE SSH FORM (SEAT's host: the vault's host, the kit's one parameter): both hooks run there through ssh, the seat's
+# variables on ssh's command line, and act there as the seat. Each hook has its own time limit (LIMIT seconds; ssh's
+# connect limit is shorter): a host not reached, or a hook not answered in time, ends that hook with one line on the
+# standard error that names it, and the turn goes on without it, as with any failed hook.
+import json, os, shlex, signal, subprocess, sys, uuid
 SEAT = @SEAT@
+LIMIT = 60
 run = sys.argv[1:] or SEAT["harness"]
 hook_env = dict(os.environ, **SEAT["env"])
 session = os.environ.get("ONEIRON_SESSION") or "seat-" + uuid.uuid4().hex
 task = sys.stdin.read()
-recall = subprocess.run([SEAT["program"], "hook", "start"], input=json.dumps({"prompt": task, "session_id": session}),
-                        stdout=subprocess.PIPE, env=hook_env, text=True).stdout
+def hook(event, said):
+    host = SEAT.get("host")
+    if host:
+        far = "env " + " ".join(shlex.quote(f"{k}={v}") for k, v in SEAT["env"].items()) + " " + shlex.quote(SEAT["program"]) + " hook " + event
+        line, env, where = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, far], os.environ, f"the vault's host {host} through ssh"
+    else:
+        line, env, where = [SEAT["program"], "hook", event], hook_env, "the vault"
+    try:
+        p = subprocess.Popen(line, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True, start_new_session=True)
+    except OSError as e:
+        sys.stderr.write(f"oneiron-seat: hook {event} did not run ({e}); the turn goes on without it\\n")
+        return ""
+    try:
+        out, err = p.communicate(json.dumps(said), timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        sys.stderr.write(f"oneiron-seat: hook {event}: {where} did not answer within the hook's time limit of {LIMIT} s; the turn goes on without it\\n")
+        return ""
+    sys.stderr.write(err)
+    if host and p.returncode == 255:
+        why = (err.strip().splitlines() or ["ssh gave no reason"])[-1]
+        sys.stderr.write(f"oneiron-seat: hook {event}: the vault's host {host} was not reached through ssh ({why}); the turn goes on without it\\n")
+        return ""
+    return out
+recall = hook("start", {"prompt": task, "session_id": session})
 brief = recall.rstrip("\\n") + "\\n\\n" + task if recall.strip() else task
 done = subprocess.run(run, input=brief, stdout=subprocess.PIPE, env=dict(os.environ, ONEIRON_SESSION=session), text=True)
 sys.stdout.write(done.stdout)
 sys.stdout.flush()
-subprocess.run([SEAT["program"], "hook", "end"], input=json.dumps({"asked": task, "said": done.stdout, "session_id": session}),
-               stdout=sys.stderr, env=hook_env, text=True)
+sys.stderr.write(hook("end", {"asked": task, "said": done.stdout, "session_id": session}))
 sys.exit(done.returncode)"""
 # ONEIRON_REPLY_BUDGET: the bytes of a tool reply the harness shows inline (the server's default; 0 turns it off): a
 # longer reply comes in parts, read on by the server's own tool reply_more (hosts/mcp, row hole-reply-budget)
@@ -301,6 +334,15 @@ table_export = [] if exports == "-" else [
     f"export M2_TABLE_EXPORT={q(exports)}",
 ]
 company = company[:-2] + table_export + company[-2:]
+# THE SSH FORM OF THE WRAPPER HARNESSES' KITS (row m3-kits-ssh-form-for-wrapper-harnesses; checked by
+# tools/m3/kits_ssh_form.sh): ONE parameter, VAULT_HOST (attach.sh --vault-host), names the vault's host as the seat's
+# machine reaches it by ssh; with it the codex, grok and sol kits print their second form, for a harness on another
+# machine: the MCP entry runs the server on that host through ssh, and the wrapper runs both hooks there through ssh
+# (SEAT's host), each acting there as the seat with the seat's key folder on the vault's host. Without it: the host A form.
+ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", vault_host] if vault_host else []
+on = "for a harness on A" if not vault_host else (f"for a harness on another machine (the ssh form: the MCP server and both hooks run on the vault's host {vault_host} "
+    "through ssh and act there as the seat; that machine needs ssh to the host in BatchMode and holds no key of the seat; a host not reached ends a hook with one line that names it, and the turn goes on)")
+seat_of = lambda own, hook_env: json.dumps({"program": program, "env": hook_env, "harness": own, **({"host": vault_host} if vault_host else {})})
 if harness == "antigravity":
     # Antigravity reads a workspace's plugins (plugin.json and mcp_config.json in .agents/plugins/<name>/; the server is
     # named <plugin>_<server>) and its hooks (.agents/hooks.json: a name, then the events with their commands)
@@ -335,10 +377,10 @@ elif harness in ("codex", "grok"):
     hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
     if table:
         hook_env["ONEIRON_TABLE"] = table
-    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": env})
-    script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", json.dumps({"program": program, "env": hook_env, "harness": own}))
+    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": env} if not ssh else {"command": "ssh", "args": ssh[1:] + ["env " + far]})
+    script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", seat_of(own, hook_env))
     company = company[:3] + [
-        f"{harness.capitalize()}: two files in the seat's workspace, each after its path line, for a harness on A. The MCP entry, {at}/config.toml ({harness}'s own TOML; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; " + ("Codex reads a project's file in a trusted project" if harness == "codex" else "Grok reads a project's file once the folder is trusted: /hooks-trust, or ~/.grok/trusted_folders.toml") + "), one line:",
+        f"{harness.capitalize()}: two files in the seat's workspace, each after its path line, {on}. The MCP entry, {at}/config.toml ({harness}'s own TOML; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; " + ("Codex reads a project's file in a trusted project" if harness == "codex" else "Grok reads a project's file once the folder is trusted: /hooks-trust, or ~/.grok/trusted_folders.toml") + "), one line:",
         entry,
         f"the wrapper around {harness}'s command, {at}/oneiron-seat (mode 700): hook start before the command (the vault's recall, with the rows given to the seat by name at the table, in front of the task; the turn opened in the seat's room), hook end after it (the turn kept in the room); its lines up to the line '# end of oneiron-seat':",
     ] + script.splitlines() + [
@@ -359,11 +401,12 @@ elif harness == "sol":
     if table:
         hook_env["ONEIRON_TABLE"] = table
     entry = {"mcpServers": {"oneiron": {"type": "stdio", "command": "/usr/bin/env",
-                                        "args": [f"{k}={v}" for k, v in env.items()] + [program, "--as", key, "mcp"]}}}
-    script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", json.dumps({"program": program, "env": hook_env, "harness": own}))
+                                        "args": [f"{k}={v}" for k, v in env.items()] + [program, "--as", key, "mcp"]} if not ssh else
+                            {"type": "stdio", "command": "ssh", "args": ssh[1:] + ["env " + far]}}}
+    script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", seat_of(own, hook_env))
     company = company[:3] + [
         "Sol has no hooks of its own (sol runs prime-agent, which has none), so the pair wraps sol's command: hook start before it, hook end after it exits.",
-        f"Sol: two files in the seat's workspace (the folder sol runs in, its -C), each after its path line, for a harness on A. The MCP server, {at}/agent/settings.json (prime-agent's settings of that folder; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; prime-agent takes an env value only from the caller's own variables, so the seat's are words of /usr/bin/env; a settings file already there takes oneiron as one more key of mcpServers), one line:",
+        f"Sol: two files in the seat's workspace (the folder sol runs in, its -C), each after its path line, {on}. The MCP server, {at}/agent/settings.json (prime-agent's settings of that folder; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; prime-agent takes an env value only from the caller's own variables, so the seat's are words of /usr/bin/env; a settings file already there takes oneiron as one more key of mcpServers), one line:",
         json.dumps(entry),
         f"the wrapper around sol's command, {at}/oneiron-seat (mode 700): hook start before the command (the vault's recall, with the rows given to the seat by name at the table, in front of the task; the turn opened in the seat's room), hook end after it (the turn kept in the room); its lines up to the line '# end of oneiron-seat':",
     ] + script.splitlines() + [
@@ -463,15 +506,18 @@ turn_kept() {
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
-NAME=""; HARNESS=claude-code
+NAME=""; HARNESS=claude-code; VAULT_HOST=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; HARNESS=$2; shift 2 ;;
+    --vault-host) [ $# -ge 2 ] && [ -n "$2" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; VAULT_HOST=$2; shift 2 ;;
     -*) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
     *) [ -z "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; NAME=$1; shift ;;
   esac
 done
 case "$HARNESS" in claude-code) KEPT="" ;; antigravity|codex|grok|sol) KEPT=.$HARNESS ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
+# the ssh form is the wrapper harnesses' (the other two kits print both forms already); kept apart from the host A form
+case "$HARNESS:$VAULT_HOST" in *:) ;; codex:*|grok:*|sol:*) KEPT=$KEPT.ssh ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
 [ -n "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config
