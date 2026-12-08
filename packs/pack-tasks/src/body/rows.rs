@@ -329,6 +329,14 @@ impl Act<'_> {
     // NEED[TASK-READ-AFTER]: Memory's filtered read takes no cursor, so a walk that goes on after one asks for the
     // tasks of the place from the first and passes those before the cursor unloaded.
     pub fn walk(&self, after: Option<Id>, tasks_most: usize, keep: impl Fn(&Loaded) -> bool) -> Walked {
+        self.walk_where(after, tasks_most, |_| true, keep)
+    }
+
+    /// [`Rows::walk`], where a task whose own row reads and whose fields `first` turns down is passed over UNLOADED
+    /// (row m3-seat-answered-while-six-others-call: `tasks.questions` read every fact, result, report and answer of
+    /// the 2000 rows of a table to keep its asks): neither held nor counted unreadable. Only for a `keep` that turns
+    /// down every task `first` does, so the tasks held are the same.
+    pub fn walk_where(&self, after: Option<Id>, tasks_most: usize, first: impl Fn(&Meta) -> bool, keep: impl Fn(&Loaded) -> bool) -> Walked {
         let filter = Filter { kinds: vec![kinds::TASK], inside: Some(self.cx.place), ..Filter::default() };
         let most = if after.is_some() { ceilings::ROWS_WALKED } else { tasks_most + 1 };
         let rows = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &filter, most);
@@ -338,6 +346,10 @@ impl Act<'_> {
         let mut last = None;
         for key in keys.by_ref().take(tasks_most) {
             last = task_of_key(key);
+            let passed = last.and_then(|task| self.task_row(task)).and_then(|row| row.read::<EntityBody>()).and_then(|body| Meta::read(&body.fields)).is_some_and(|meta| !first(&meta));
+            if passed {
+                continue;
+            }
             match last.and_then(|task| self.try_load(task)) {
                 Some(task) if keep(&task) => walked.tasks.push(task),
                 Some(_) => {}

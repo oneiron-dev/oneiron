@@ -52,7 +52,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// What a host is handed at open: where the vault is on this machine's disk, and every value through which the engine
@@ -384,6 +384,8 @@ pub struct Turn {
     /// How each hand-over of the turn was found: only the rows changed since the commit that machine applied, or a
     /// pass over the whole vault and why, with the rows passed over (`core_gate::receive::Pass`).
     pub passes: Vec<(MachineId, Pass)>,
+    /// How long each part of the turn took: carrying in what other machines handed, the tick, carrying out.
+    pub took: [Duration; 3],
 }
 
 impl Host {
@@ -790,11 +792,15 @@ impl Host {
 
     /// One turn of the loop: what arrived is handed in, one tick, then each machine is handed what it is owed.
     pub fn turn(&mut self, budget: TickBudget) -> Turn {
+        let began = Instant::now();
         let received = self.carry_in();
+        let carried_in = Instant::now();
         let tick = self.tick(budget);
+        let ticked = Instant::now();
         let mut passes = Vec::new();
         let sent = self.carry_out(&mut passes);
-        Turn { received, tick, sent, passes }
+        let took = [carried_in - began, ticked - carried_in, ticked.elapsed()];
+        Turn { received, tick, sent, passes, took }
     }
 
     /// This machine states its keys to the vault (`Gate::state_this_machines_keys`: the key it receives sealed things

@@ -53,7 +53,8 @@ impl Act<'_> {
         };
         let (mut questions, mut from) = (Vec::new(), None);
         loop {
-            let walked = self.walk(from, ceilings::TASKS_READ, keep);
+            // A task that is no ask is passed over on its own row, its parts unread (`keep` turns it down).
+            let walked = self.walk_where(from, ceilings::TASKS_READ, |meta| meta.role == Role::Ask && meta.ask.is_some(), keep);
             for ask in &walked.tasks {
                 let Some(spec) = &ask.meta.ask else { continue };
                 let row = ask.meta.parent.and_then(|parent| self.try_load(parent));

@@ -73,7 +73,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The variable a client finds the door by.
 pub const DOOR_VAR: &str = "ONEIRON_DOOR";
@@ -82,6 +82,14 @@ pub const DOOR_VAR: &str = "ONEIRON_DOOR";
 pub fn door_in(keys: &Path) -> PathBuf {
     keys.join("door")
 }
+
+/// THE LOOP'S OWN CLOCK (row m3-seat-answered-while-six-others-call): with this variable set (to anything) at `run`,
+/// the door's loop says on its standard error, after each turn, `host.turn: <end, ms since 1970> <ms> in=<ms>
+/// tick=<ms> out=<ms> keys=<ms>` (the turn's three parts, then the statement of keys and the proof lent after it), and
+/// after each line it answered, `host.line: <end> <ms answering> <ms it waited from its arrival> <method> <verb>`, and
+/// after each call of a line of several (`calls`), `host.call: <end> <ms> <rows the store read> <verb>`. It
+/// changes no answer and no turn: tools/m3/seat_answered_while_others_call.sh reads it to say what a slow call waited for.
+pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 
 /// The longest the host sleeps between two looks at its door when no work is due.
 const LONGEST_SLEEP: Duration = Duration::from_millis(50);
@@ -107,6 +115,8 @@ struct Asked {
     line: String,
     side: Side,
     reply: mpsc::Sender<Answer>,
+    /// When the line came in at the door (the loop's clock, `TURN_TRACE_VAR`).
+    came: Instant,
 }
 
 impl Host {
@@ -161,11 +171,18 @@ impl Host {
         }
         drop(send);
         let budget = TickBudget::default();
+        let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
         let mut stop = false;
         while !stop {
+            let began = Instant::now();
             let turn = self.turn(budget);
+            let kept = Instant::now();
             self.state_keys_once();
             self.lend_peer_proof();
+            if trace {
+                let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
+                eprintln!("host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={}", unix_ms(), began.elapsed().as_millis(), kept.elapsed().as_millis());
+            }
             // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
             for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
                 eprintln!("host.path: the machine {} was not reached: {}: {}", machine.0.to_hex(), refusal.word.as_str(), refusal.why);
@@ -178,8 +195,13 @@ impl Host {
             };
             while let Some(one) = next {
                 let before = core_store::rows_read();
+                let answering = Instant::now();
                 let (answer, stops) = self.answer_line(&one.line, one.side);
                 DOOR_ROWS_READ.fetch_add(core_store::rows_read().saturating_sub(before), Ordering::Relaxed);
+                if trace {
+                    let (method, verb) = method_and_verb(&one.line);
+                    eprintln!("host.line: {} {} {} {method} {verb}", unix_ms(), answering.elapsed().as_millis(), answering.duration_since(one.came).as_millis());
+                }
                 let (written, wait_written) = mpsc::channel::<()>();
                 let _ = one.reply.send(Answer { line: answer, _written: written });
                 if stops {
@@ -347,9 +369,19 @@ impl Host {
     /// Each item of `calls` told as one `call`, in their order: what each was answered.
     fn door_calls(&mut self, params: &Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
         let mut answers = Vec::new();
+        let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
         for one in params.calls.iter().flatten() {
+            let (began, before) = (Instant::now(), core_store::rows_read());
             let answered = match serde_json::from_str::<Params>(one.get()) {
-                Ok(one) => self.door_call(one, side),
+                Ok(one) => {
+                    let verb = trace.then(|| one.verb.clone().unwrap_or_else(|| "-".into()));
+                    let answered = self.door_call(one, side);
+                    // The loop's clock (TURN_TRACE_VAR): each call of the line, `host.call: <end> <ms> <rows read> <verb>`.
+                    if let Some(verb) = verb {
+                        eprintln!("host.call: {} {} {} {verb}", unix_ms(), began.elapsed().as_millis(), core_store::rows_read().saturating_sub(before));
+                    }
+                    answered
+                }
                 Err(e) => Err((-32602, format!("the params do not read: {}", unquoted_text(&e, one.get())), None)),
             };
             answers.push(match answered {
@@ -560,6 +592,25 @@ fn bind(at: &Path) -> io::Result<UnixListener> {
 }
 
 /// The call's id: from its name when the caller gives one, else fresh.
+/// Now, in milliseconds since 1970 (the trace's clock, which a check compares with its own).
+fn unix_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis())
+}
+
+/// A line's method and, for a `call`, its verb (for `calls`, the verbs of its calls joined by `+`), as the trace says them.
+fn method_and_verb(line: &str) -> (String, String) {
+    let Ok(request) = serde_json::from_str::<Value>(line) else { return ("-".into(), "-".into()) };
+    let method = request["method"].as_str().unwrap_or("-").to_string();
+    let verb_of = |params: &Value| params["verb"].as_str().map(str::to_string);
+    let verb = match &request["params"] {
+        Value::Object(_) if method == "calls" => request["params"]["calls"].as_array().map(|calls| {
+            calls.iter().filter_map(|call| verb_of(call).or_else(|| call.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|call| verb_of(&call)))).collect::<Vec<_>>().join("+")
+        }),
+        params => verb_of(params),
+    };
+    (method, verb.filter(|verb| !verb.is_empty()).unwrap_or_else(|| "-".into()))
+}
+
 fn call_id(params: &Params) -> CallId {
     match params.call.as_deref() {
         Some(name) => CallId::of(&[name.as_bytes()]),
@@ -636,7 +687,7 @@ fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Op
             continue;
         }
         let (reply, answer) = mpsc::channel();
-        if send.send(Asked { line, side, reply }).is_err() {
+        if send.send(Asked { line, side, reply, came: Instant::now() }).is_err() {
             return;
         }
         let Ok(answer) = answer.recv() else { return };
