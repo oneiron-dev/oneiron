@@ -15,11 +15,19 @@
 #             each ORDER-*.md and FROM-*.md a turn of the Owner in the room holding its file's text, the loop's logs the
 #             Owner's turns whose pieces joined are the log, ASK-THE-OWNER.md the lead's turn addressed to the Owner, its text,
 #             REQUEST-ANSWERS.md and TURN-CONTEXT.md each a turn of the Owner holding its text;
+#   carrier   (row m3-rehearsal-reads-out-as-the-carrier; q88 (5)) after the move the company's carrier is made by
+#             tools/m3/carrier.sh make: its own person and key at the seats' side, ONE Grant at the company's place alone;
+#             the cases wake and asks read with THAT key alone, as a carrier outside reads at the company's switch;
 #   wake      (row m3-rehearsal-uses-the-landed-pieces) LOOP-STATE.json's wake and the pause file's state, held by the
-#             move, read out by tools/m3/company_wake.sh read as the folder says them; a pause file put in the copy (or the
-#             standing one lifted) and the move run again: the read turns, and back; a STUB carrier only prints;
+#             move, read out as the carrier by tools/m3/company_wake.sh read as the folder says them; a pause file put in
+#             the copy (or the standing one lifted) and the move run again: the read turns, and back; then the carrier's
+#             tools/m3/company_wake.sh take: taken once when due, else the read's line and nothing taken; a STUB carrier
+#             only prints;
 #   asks      the asks of ASK-THE-OWNER.md and the request files still open (no <KIND>-ANSWER.md), held by the move, read
-#             out by tools/m3/company_asks.sh read, each once with its id and kind; the STUB carrier prints kind and id;
+#             out as the carrier by tools/m3/company_asks.sh read, each once with its id and kind; the STUB carrier prints
+#             kind and id. The asks to the Owner a carrier's read does not show (talk.read.asks reads the reader's own
+#             asks) are a JOINT line, the product lacks it (row m3-carrier-reads-are-verbs-of-their-own), and the Owner's
+#             door reads them alone; the answer stays the Owner's (row m3-carried-answer-on-one-ask);
 #   turn1     the lead's first loop turn, with the kit's own lines alone and a scripted session (no lead, no model): the
 #             kit's hook line 1 shows the carried handover (its note and its words) and opens the turn in the kit's room;
 #             through the kit's MCP server the turn writes two notes (a decision, a result) and one post (the kit's ask to
@@ -63,6 +71,8 @@ set -- $KEEP
 eval "$(sed -e '/^team_claim_dep() {/,$d' -e "s|^HERE=.*|HERE=$m2|" "$m2/team_claim_dep.sh")"
 # shellcheck source=move_company_in.sh
 . "$here/move_company_in.sh"
+# shellcheck source=carrier.sh
+. "$here/carrier.sh"
 red() { echo "move-in rehearsal: red, $1"; exit 1; }
 build || red "$WHY"
 need_a && need_pack notes && need_pack talk && need_b || red "$WHY"
@@ -235,9 +245,18 @@ PY
 room_carried "$T/carried.check" || red "what the move carried into the room: $(first "$T/carried.check")"
 echo "carried: green ($(grep -c . <<< "$CARRIED_NOTES" | sed 's/^0$/no/') more notes of the lead before the handover, each its file's text; $(first "$T/carried.check" | sed 's/ *$//') in the room, each its file's text, as the record names them)"
 
+# carrier: the company's carrier, made after the move by tools/m3/carrier.sh make (as row m3-carrier-seat-reads-what-is-due
+# landed it): its own person and key at the seats' side, ONE Grant at the company's place alone. The wake, the pause, the
+# asks and the requests below are read with THAT key alone (q88 (5)); its Grant is not widened here
+carrier_make "$CO" > "$T/carrier.$CO" 2>&1 || red "the company's carrier was not made: $WHY $(first "$T/carrier.$CO")"
+[ -f "$FA/carrier-$CO.made" ] || red "the company's carrier left no record"
+CKEY=$FA/carrier-$CO
+echo "carrier: green (by tools/m3/carrier.sh make after the move: the company's carrier, its own person ${CARRIER:0:12} and key at the seats' side, ONE Grant at the company's place alone; the wake, the pause, the asks and the requests below are read with that key alone)"
+
 # wake: LOOP-STATE.json's wake and the pause file's state, held in the vault by the move and read out by the one command
-# (tools/m3/company_wake.sh read, the Owner's door), with a STUB carrier that only prints what it would do: no lead is woken
-wake() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$DOOR_A" timeout 120 bash "$here/company_wake.sh" "$@" ); }
+# (tools/m3/company_wake.sh read and take) as the carrier, its own key at the seats' side, with a STUB in the loop's place
+# that only prints what it would do: no lead is woken
+wake() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$CKEY" timeout 120 bash "$here/company_wake.sh" "$@" ); }
 wake_read() { wake read "$(rec $CO place)" "$(rec $CO room)" "$(rec $CO person)" 2> "$T/wake.err" || echo "exit $?: $(first "$T/wake.err")"; }
 stub_wake() { case "$1" in "due now: "*) echo "stub carrier (nothing started): would wake the lead now" ;; paused) echo "stub carrier (nothing started): the lead is paused, no wake" ;;
   *) echo "stub carrier (nothing started): no wake yet (${1%%:*})" ;; esac; }
@@ -270,36 +289,69 @@ if [ -n "$WAKE_WANT" ] || compgen -G "$C/*-LEAD-PAUSED*" > /dev/null; then
   stub_wake "$GOT"
   if [ -f "$C/$PF" ]; then mv "$C/$PF" "$C/$PF.lifted-rehearsal"; else mv "$C/$PF.lifted-rehearsal" "$C/$PF"; fi
   move "$CO" "$C"; GOT=$(wake_read); [ "$GOT" = "$W1" ] || red "the read-out after the pause file turned back says '${GOT:0:200}', not '${W1:0:200}'"
+  # the carrier's take: when due (and not paused) it takes it once and the read is due no more; else it answers the read's
+  # line, exit 1, and takes nothing
+  TOOK=$(wake take "$(rec $CO place)" "$(rec $CO room)" "$(rec $CO person)" 2> "$T/take.err"); RC=$?
+  case "$GOT" in
+    "due now: "*)
+      [ "$RC" = 0 ] && [ "$TOOK" = "taken: ${GOT#due now: }" ] || red "the carrier's take of '${GOT:0:200}' says '${TOOK:0:200}' (exit $RC): $(first "$T/take.err")"
+      AGAIN=$(wake_read); [ "${AGAIN#due now: }" != "${GOT#due now: }" ] || red "after the carrier's take the read-out still says '${AGAIN:0:200}'"
+      TAKE="took it once ('${TOOK%%:*}'), then the read says '${AGAIN%%:*}'" ;;
+    *)
+      [ "$RC" = 1 ] && [ "$TOOK" = "$GOT" ] || red "the carrier's take with nothing due says '${TOOK:0:200}' (exit $RC), not the read's '${GOT:0:200}': $(first "$T/take.err")"
+      TAKE="nothing due to take: it answered the read's '${GOT%%:*}' and took nothing" ;;
+  esac
+  echo "stub carrier (nothing started): its take $TAKE"
   [ -z "$WAKE_WANT" ] || WAKE_HELD=1
   PAUSE_HELD=1
-  echo "wake: green (by tools/m3/company_wake.sh read: $([ -n "$WAKE_WANT" ] && echo "LOOP-STATE.json's wake (${WAKE_WANT%%:*})" || echo "no wake in LOOP-STATE.json"), and the pause file's state: '${W1%%:*}', then '${W2%%:*}' when it turned and the move ran again, then '${W1%%:*}' again; the stub carrier only printed)"
+  echo "wake: green (read as the carrier, with its own key alone, by tools/m3/company_wake.sh read and take: $([ -n "$WAKE_WANT" ] && echo "LOOP-STATE.json's wake (${WAKE_WANT%%:*})" || echo "no wake in LOOP-STATE.json"), and the pause file's state: '${W1%%:*}', then '${W2%%:*}' when it turned and the move ran again, then '${W1%%:*}' again; the take $TAKE; the stub carrier only printed)"
 fi
 
 # asks: the asks of ASK-THE-OWNER.md and the request files still open, held in the vault by the move and read out by the
-# one command (tools/m3/company_asks.sh read, the Owner's door), with the STUB carrier: it prints the kind and id alone
-asks() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$DOOR_A" timeout 300 bash "$here/company_asks.sh" "$@" ); }
-ASKS_HELD="" REQUESTS_HELD=""
-if [ -f "$C/ASK-THE-OWNER.md" ] || [ -d "$C/turns" ]; then
-  asks read "$(rec $CO place)" "$(rec $CO room)" > "$T/asks.list" 2> "$T/asks.err" || red "the read-out of the asks and requests: $(first "$T/asks.err" "$T/asks.list")"
-  python3 -I - "$T/asks.list" "$FA/lead-$CO.made" > "$T/asks.check" <<'PY' || red "the asks and requests read out: $(first "$T/asks.check")"
+# one command (tools/m3/company_asks.sh read) as the carrier, its own key at the seats' side, with the STUB carrier: it
+# prints the kind and id alone. The answer is not run here: it stays the Owner's (row m3-carried-answer-on-one-ask)
+asks() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$CKEY" timeout 300 bash "$here/company_asks.sh" "$@" ); }
+owner_asks() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$DOOR_A" timeout 300 bash "$here/company_asks.sh" "$@" ); }
+# asks_check <read-out> <ask|request|both>: the read-out's asks are those the move carried of ASK-THE-OWNER.md, its
+# requests those still open the move held, each with its kind, oldest first; "none" for the asks: a read with no ask line
+asks_check() {
+  python3 -I - "$1" "$FA/lead-$CO.made" "$2" <<'PY'
 import sys
 rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
 made = open(sys.argv[2], encoding="utf-8").read().splitlines()
+what = sys.argv[3]
 asks = [l.split(" ", 1)[0][len("carried="):] for l in made if l.startswith("carried=") and l.split(" ", 1)[1].startswith("ASK-THE-OWNER.md:")]
 KIND = {"FETCH": "fetch", "JOBS": "job", "QUEUE-ORDER": "queue-order", "PUBLISH": "publish", "PICTURES": "picture"}
 want = {l.split(" ")[0][len("held="):]: KIND[l.split(" ")[2].split(":")[0].rsplit("/", 1)[-1][:-len(".json")]] for l in made if l.startswith("held=") and l.split(" ")[1] == "request"}
 got_asks = [r[0] for r in rows if r[1] == "ask"]
 got = {r[0]: r[1] for r in rows if r[1] != "ask"}
 why = []
-if sorted(got_asks) != sorted(asks): why.append(f"{len(got_asks)} asks listed, the move carried {len(asks)} of ASK-THE-OWNER.md")
-if got != want: why.append(f"{len(got)} requests listed, not the {len(want)} still open the move held, each with its kind")
+if what == "none" and got_asks: why.append(f"{len(got_asks)} asks listed, not the {len(asks)} the move carried or none")
+elif what != "none" and sorted(got_asks) != sorted(asks): why.append(f"{len(got_asks)} asks listed, the move carried {len(asks)} of ASK-THE-OWNER.md")
+if what != "asks" and got != want: why.append(f"{len(got)} requests listed, not the {len(want)} still open the move held, each with its kind")
 if [int(r[2]) for r in rows] != sorted(int(r[2]) for r in rows): why.append("not oldest first")
 print("; ".join(why) or f"{len(got_asks)} asks of the file and {len(got)} open requests ({', '.join(sorted(got.values())) or 'none open'})"); sys.exit(1 if why else 0)
 PY
+}
+ASKS_HELD="" REQUESTS_HELD="" ASKS_JOINT=""
+if [ -f "$C/ASK-THE-OWNER.md" ] || [ -d "$C/turns" ]; then
+  asks read "$(rec $CO place)" "$(rec $CO room)" > "$T/asks.list" 2> "$T/asks.err" || red "the carrier's read-out of the asks and requests: $(first "$T/asks.err" "$T/asks.list")"
+  N_ASKS=$(grep -c '^carried=[^ ]* ASK-THE-OWNER.md:' "$FA/lead-$CO.made")
+  if [ "$N_ASKS" -gt 0 ] && ! grep -qP '^[^\t]+\task\t' "$T/asks.list"; then
+    # the carrier's read shows no ask to the Owner: a JOINT (talk.read.asks reads the reader's own open asks); its
+    # requests are checked, and the asks the move holds are read by the Owner's door alone, as before
+    asks_check "$T/asks.list" none > "$T/asks.check" || red "the asks and requests the carrier read out: $(first "$T/asks.check")"
+    owner_asks read "$(rec $CO place)" "$(rec $CO room)" > "$T/asks.owner" 2> "$T/asks.owner.err" || red "the Owner's read-out of the asks: $(first "$T/asks.owner.err" "$T/asks.owner")"
+    asks_check "$T/asks.owner" asks > "$T/asks.owner.check" || red "the asks the Owner's door reads out: $(first "$T/asks.owner.check")"
+    ASKS_JOINT=1
+  else
+    asks_check "$T/asks.list" both > "$T/asks.check" || red "the asks and requests the carrier read out: $(first "$T/asks.check")"
+  fi
   while IFS=$'\t' read -r id kind at line; do echo "stub carrier (nothing sent): would carry the $kind ${id:0:16}"; done < "$T/asks.list"
   [ ! -f "$C/ASK-THE-OWNER.md" ] || ASKS_HELD=1
   [ ! -d "$C/turns" ] || REQUESTS_HELD=1
-  echo "asks: green (by tools/m3/company_asks.sh read: $(first "$T/asks.check" | sed 's/ *$//'), each once with its id and kind, oldest first; the stub carrier only printed)"
+  echo "asks: green (read as the carrier, with its own key alone, by tools/m3/company_asks.sh read: $(first "$T/asks.check" | sed 's/ *$//'), each once with its id and kind, oldest first; the stub carrier only printed; the answer not run here, it stays the Owner's)"
+  [ -z "$ASKS_JOINT" ] || echo "JOINT: the $N_ASKS asks of ASK-THE-OWNER.md to the Owner are not in the carrier's read-out: talk.read.asks reads the reader's own open asks and the carrier is not the one asked (the product lacks a read of the open asks at ONE place for the carrier: row m3-carrier-reads-are-verbs-of-their-own); the Owner's door reads them out ($(first "$T/asks.owner.check" | sed 's/ and [0-9]* open requests.*//'))"
 fi
 
 # projects: each project's handover or plan the lead's note tagged project and its name, which hook start names, a line each
