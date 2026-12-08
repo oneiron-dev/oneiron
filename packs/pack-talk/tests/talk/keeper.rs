@@ -1136,3 +1136,260 @@ fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_in
     let whole: RoomPage = room.read(Some(&member_c), verbs::READ_ROOM, &ReadRoomArgs { room: room.room, after: None, rows: None, order: None, limit: None });
     assert_eq!(whole.turns.iter().map(|t| t.turn).collect::<Vec<_>>(), turns, "the third member's pages hold the trunk's turns alone");
 }
+
+// Row m3-head-move-marks-equal-a-whole-write (q117 (b) and q124 (2) of row m3-talk-other-verbs-flat-in-old-vault): a head's
+// move that writes only the marks that differ leaves the talk.line rows a whole write of the same head leaves. The
+// oracle is today's whole write (q117: `main_line_to` kept as the tests' oracle): the marks before the move with every
+// mark of the main line to the new head put, that line read up from the head by the stored turn rows, under each parent
+// the mover is shown. Each move prints one line (tools/m3/head_move_marks.sh runs these tests alone). A post by the
+// Owner that names a turn a member is not shown is refused (the post's audience is the room's roster), so a turn under
+// a parent held from the late member is posted with no head, on the head the Owner moved there.
+
+/// The turns of one room by the names the test gave them, and what one machine's Store holds of their line.
+struct Line {
+    room: Id,
+    place: Place,
+    names: Vec<(String, Id)>,
+}
+
+/// One machine's talk.line rows of the room: under each parent, the child its mark names and the row's version.
+type Marks = std::collections::BTreeMap<Id, (Id, Id)>;
+
+impl Line {
+    fn of(room: &Room) -> Line {
+        Line { room: room.room, place: room.place, names: Vec::new() }
+    }
+    fn named(&mut self, name: &str, turn: Id) -> Id {
+        self.names.push((name.into(), turn));
+        turn
+    }
+    fn name(&self, id: Id) -> String {
+        self.names.iter().find(|(_, turn)| *turn == id).map_or_else(|| id.to_hex()[..8].to_string(), |(name, _)| name.clone())
+    }
+    /// The marks this machine holds under the named turns, and the turn each named turn follows, from its Store.
+    fn read(&self, vault: &mut Vault) -> (Marks, std::collections::BTreeMap<Id, Option<Id>>) {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        let (mut marks, mut follows) = (Marks::new(), std::collections::BTreeMap::new());
+        for (_, turn) in &self.names {
+            let line = pack_talk::turn_plan::line_key(self.room, *turn);
+            if let Some((_, row)) = rows.iter().find(|(key, row)| *key == line && !row.body.is_empty()) {
+                marks.insert(*turn, (postcard::from_bytes(&row.body).expect("the line names a turn"), row.version()));
+            }
+            let key = turn_row_key(self.room, *turn);
+            let body = rows.iter().find(|(k, _)| *k == key).and_then(|(_, row)| row.read_in_form::<TurnBody>().ok()).expect("the turn's row stands");
+            follows.insert(*turn, body.follows.map(|t| t.0));
+        }
+        (marks, follows)
+    }
+    fn children(&self, vault: &mut Vault) -> std::collections::BTreeMap<Id, Id> {
+        self.read(vault).0.into_iter().map(|(parent, (child, _))| (parent, child)).collect()
+    }
+    /// This machine's word on its line (`whole`, `owed`, or `none` before any move), as its Store holds it.
+    fn state(&self, vault: &mut Vault) -> String {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        rows.into_iter().find(|(key, row)| key.table == kinds::HEAD && key.key.ends_with(b"/head/line") && !row.body.is_empty()).map_or("none".into(), |(_, row)| String::from_utf8_lossy(&row.body).into_owned())
+    }
+    fn under(&self, vault: &mut Vault, parent: Id) -> Option<Id> {
+        self.children(vault).get(&parent).copied()
+    }
+    fn show(&self, marks: &std::collections::BTreeMap<Id, Id>) -> String {
+        let mut shown: Vec<String> = marks.iter().map(|(parent, child)| format!("{}>{}", self.name(*parent), self.name(*child))).collect();
+        shown.sort();
+        shown.join(" ")
+    }
+    /// The head this machine's Owner reads.
+    fn head(&self, vault: &mut Vault) -> Option<Id> {
+        let args = ReadRoomArgs { room: self.room, after: None, rows: None, order: None, limit: None };
+        let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
+        let page: RoomPage = decode(&done(vault.call(None, verbs::READ_ROOM, frame, self.place), &verbs::READ_ROOM).0);
+        page.head
+    }
+    fn head_move(&self, vault: &mut Vault, who: Option<&LetIn>, from: Option<Id>, to: Id) {
+        let args = HeadMoveArgs { room: self.room, from, to };
+        let frame = ActInput { place: Some(self.place), args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
+        done(vault.call(who.map(|w| w.key.clone()), verbs::HEAD_MOVE, frame, self.place), &verbs::HEAD_MOVE);
+    }
+    /// talk.head.move by `who` (`None`: the Owner) on `vault` from `from` to `to`, checked against the whole write: the
+    /// marks after it are the marks before it with the main line to `to` put under each parent `shown` holds. One line
+    /// printed: the case, the move, how many marks it put (a new row or a new version) of the main line's, the marks
+    /// and the line's word. Those two counts.
+    fn moved(&self, vault: &mut Vault, who: Option<&LetIn>, from: Option<Id>, to: Id, shown: &dyn Fn(Id) -> bool, case: &str) -> (usize, usize) {
+        let (before, follows) = self.read(vault);
+        self.head_move(vault, who, from, to);
+        let (after, _) = self.read(vault);
+        let (mut path, mut cursor) = (vec![to], to);
+        while let Some(Some(parent)) = follows.get(&cursor) {
+            assert!(!path.contains(parent) && path.len() <= self.names.len(), "{case}: the turns' parents make no loop");
+            path.push(*parent);
+            cursor = *parent;
+        }
+        let line: Vec<(Id, Id)> = path.windows(2).map(|pair| (pair[1], pair[0])).collect();
+        let mut want: std::collections::BTreeMap<Id, Id> = before.iter().map(|(parent, (child, _))| (*parent, *child)).collect();
+        for (parent, child) in line.iter().filter(|(parent, _)| shown(*parent)) {
+            want.insert(*parent, *child);
+        }
+        let got: std::collections::BTreeMap<Id, Id> = after.iter().map(|(parent, (child, _))| (*parent, *child)).collect();
+        let put = after.iter().filter(|(parent, mark)| before.get(*parent) != Some(*mark)).count();
+        let from_name = from.map_or("none".to_string(), |from| self.name(from));
+        let state = self.state(vault);
+        println!("{case}: {from_name} -> {}: {put} of the main line's {} marks put; marks {}; line {state}", self.name(to), line.len(), self.show(&got));
+        assert_eq!(self.show(&got), self.show(&want), "{case}: after the move from {from_name} to {} the marks are a whole write's", self.name(to));
+        if who.is_none() {
+            assert_eq!(self.head(vault), Some(to), "{case}: the head stands on {}", self.name(to));
+        }
+        (put, line.len())
+    }
+    /// The product's own whole write of the same head by the Owner changes no mark: the move from the head to itself
+    /// with the room's index off on this thread (`pack_talk::writes_room_index`), so it reads the room and writes the
+    /// line whole, as before row m3-talk-other-verbs-flat-in-old-vault; then the index is on again.
+    fn whole_again(&self, vault: &mut Vault, head: Id, case: &str) {
+        let before = self.children(vault);
+        pack_talk::writes_room_index(false);
+        self.head_move(vault, None, Some(head), head);
+        pack_talk::writes_room_index(true);
+        let after = self.children(vault);
+        println!("{case}: the whole write of {} leaves marks {}", self.name(head), self.show(&after));
+        assert_eq!(self.show(&after), self.show(&before), "{case}: a whole write of the same head changes no mark");
+    }
+}
+
+// Runs of moves forward and back by the Owner, who is shown every head, in a room with a thread, a member who joined
+// late and a parent held from them (`hp`, and `r`, `a`, `b`, `b1` and `c`, written before they joined): after EVERY
+// move the marks are a whole write's, and at each run's end the product's own whole write of the same head changes
+// none. A post on the head between the runs marks its own step; the last run is the member's moves among the turns
+// they are shown, under the held parent.
+#[test]
+fn head_move_marks_after_every_move_of_runs_forward_and_back_equal_a_whole_writes() {
+    let mut room = a_room();
+    let mut line = Line::of(&room);
+    let r = line.named("r", room.posted(None, room.placing(None), "r").turn);
+    let a = line.named("a", room.posted(None, room.placing(Some(r)), "a").turn);
+    let hp = line.named("hp", room.posted(None, room.placing(Some(a)), "hp, held from the member").turn);
+    let c = line.named("c", room.posted(None, room.placing(Some(a)), "c, a fork at a").turn);
+    let b = line.named("b", room.posted(None, room.placing(Some(r)), "b, a fork at r").turn);
+    let b1 = line.named("b1", room.posted(None, room.placing(Some(b)), "b1, under b").turn);
+    let member = room.person("member", Some(History::FromNow));
+    let h1 = room.posted(None, room.placing(None), "h1, on the head: under the held parent");
+    assert!(h1.head_moved, "{h1:?}");
+    let h1 = line.named("h1", h1.turn);
+    let m1 = room.posted(Some(&member), room.placing(Some(h1)), "m1, the member's");
+    assert!(m1.head_moved, "the member posts on the head they are shown: {m1:?}");
+    let m1 = line.named("m1", m1.turn);
+    let t1 = line.named("t1", room.posted(None, TurnPlacing { thread: Some(h1), ..room.placing(Some(h1)) }, "t1, in h1's thread").turn);
+    line.named("t2", room.posted(Some(&member), TurnPlacing { thread: Some(h1), ..room.placing(Some(t1)) }, "t2, the member's in the thread").turn);
+    assert_eq!(line.head(&mut room.vault), Some(m1), "no fork and no thread turn moved the head");
+    let d = line.named("d", room.posted(None, room.placing(Some(h1)), "d, a fork at h1 the member is shown").turn);
+    assert_eq!(line.head(&mut room.vault), Some(m1), "no fork moved the head");
+    let owner = |_: Id| true;
+    let mut head = m1;
+    let runs = [("runs, run 1 (forward and back on one line)", vec![r, a, hp, h1, m1, hp, r, m1, m1]), ("runs, run 2 (across the forks)", vec![b1, c, m1, b, hp, d, b1, a, d, m1])];
+    for (case, targets) in runs {
+        for (i, to) in targets.into_iter().enumerate() {
+            line.moved(&mut room.vault, None, Some(head), to, &owner, &format!("{case}, move {}", i + 1));
+            head = to;
+        }
+        line.whole_again(&mut room.vault, head, case);
+    }
+    let m2 = room.posted(None, room.placing(Some(head)), "m2, a post on the head");
+    assert!(m2.head_moved, "{m2:?}");
+    let m2 = line.named("m2", m2.turn);
+    head = m2;
+    let trunk = [r, a, hp, h1, m1, b, b1, c, d, m2];
+    let mut seed: u64 = 0x5eed;
+    for i in 0..24 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let to = trunk[usize::try_from(seed >> 33).expect("small") % trunk.len()];
+        line.moved(&mut room.vault, None, Some(head), to, &owner, &format!("runs, run 3 (a walk over the trunk), move {}", i + 1));
+        head = to;
+    }
+    line.whole_again(&mut room.vault, head, "runs, run 3 (a walk over the trunk)");
+    line.moved(&mut room.vault, None, Some(head), m2, &owner, "runs, run 4 (the member's), the Owner's move to m2");
+    let member_shown = |id: Id| ![r, a, hp, b, b1, c].contains(&id);
+    let mut head = m2;
+    for (i, to) in [m1, d, m2, h1, m2].into_iter().enumerate() {
+        line.moved(&mut room.vault, Some(&member), Some(head), to, &member_shown, &format!("runs, run 4 (the member's), move {}", i + 1));
+        head = to;
+    }
+    line.whole_again(&mut room.vault, m2, "runs, run 4 (the member's)");
+}
+
+// The line owed: the late member's move from none (the head `x` is held from them) onto `shown` leaves the mark under
+// its parent `old`, held from them, as it stood (`old` still names `x`) and the line says owed. The Owner's NEXT move,
+// from `shown` to `s2` under it, writes the line whole: it puts every mark of the main line, and the one under `old`,
+// above the turn the move's two ends share, is put right (a write of only the differing marks from `shown` down would
+// put none and leave `old` naming `x`); the line says whole again and the move after it writes only what differs.
+#[test]
+fn head_move_marks_after_a_move_that_left_a_mark_unwritten_under_a_held_parent_the_next_move_writes_whole() {
+    let mut room = a_room();
+    let mut line = Line::of(&room);
+    let old = line.named("old", room.posted(None, room.placing(None), "old, held from the member").turn);
+    let x = line.named("x", room.posted(None, room.placing(Some(old)), "x, held from the member too").turn);
+    let member = room.person("member", Some(History::FromNow));
+    let owner = |_: Id| true;
+    line.moved(&mut room.vault, None, Some(x), old, &owner, "owed, the Owner's move 1");
+    let shown = room.posted(None, room.placing(None), "shown, on the head: under old");
+    assert!(shown.head_moved, "{shown:?}");
+    let shown = line.named("shown", shown.turn);
+    let s2 = line.named("s2", room.posted(None, room.placing(Some(shown)), "s2, under shown").turn);
+    line.moved(&mut room.vault, None, Some(s2), x, &owner, "owed, the Owner's move 2");
+    assert_eq!((line.state(&mut room.vault), line.under(&mut room.vault, old)), ("whole".to_string(), Some(x)), "the Owner's moves leave the line whole, old naming x");
+    let member_shown = |id: Id| id != old && id != x;
+    line.moved(&mut room.vault, Some(&member), None, shown, &member_shown, "owed, the member's move from none");
+    assert_eq!(line.state(&mut room.vault), "owed", "the move that left a mark unwritten says so");
+    assert_eq!(line.under(&mut room.vault, old), Some(x), "the mark under the held parent is left as it stood");
+    println!("owed: the line is owed: old still names x, the mark the member's move left unwritten under the held parent");
+    let (put, of) = line.moved(&mut room.vault, None, Some(shown), s2, &owner, "owed, the Owner's next move");
+    assert_eq!(put, of, "the next move wrote the line whole: every mark of its main line put");
+    assert_eq!(line.under(&mut room.vault, old), Some(shown), "old names shown");
+    assert_eq!(line.state(&mut room.vault), "whole", "and the line says whole again");
+    println!("owed: the next move wrote the line whole ({put} of {of} marks put): old names shown, the line whole again");
+    let (put, _) = line.moved(&mut room.vault, None, Some(s2), shown, &owner, "owed, the move after it");
+    assert_eq!(put, 0, "the move after it writes only what differs: nothing");
+    line.whole_again(&mut room.vault, shown, "owed");
+}
+
+// The head carried by another machine's turns: the member's two turns on the second machine follow the first
+// machine's head, and after the exchange they carry it on there, while the first machine holds no mark under them
+// (the line rows travel nowhere). The first machine's next move, from the carried head `p2` to `p1x`, a fork at `p1`,
+// writes the line whole: every mark of its main line is put and `a1` names `p1` (a write of only the differing marks
+// from `p1` down would leave none there); the moves after it are a whole write's each.
+#[test]
+fn head_move_marks_after_another_machines_turns_carried_the_head_the_next_move_writes_whole() {
+    let mut room = a_room();
+    let member = room.person("member", Some(History::Full));
+    let mut line = Line::of(&room);
+    let r = line.named("r", room.posted(None, room.placing(None), "r").turn);
+    let a = line.named("a", room.posted(None, room.placing(Some(r)), "a").turn);
+    let a1 = line.named("a1", room.posted(None, room.placing(Some(a)), "a1").turn);
+    let owner = |_: Id| true;
+    line.moved(&mut room.vault, None, Some(a1), a, &owner, "carried, the first machine's move 1");
+    line.moved(&mut room.vault, None, Some(a), a1, &owner, "carried, the first machine's move 2");
+    let at = (room.room, room.place);
+    let mut second = room.vault.pair_a_second_machine();
+    room.vault.give_a_full_copy(&mut second);
+    second.reopen();
+    room.vault.machine.later(1_000);
+    assert_eq!(page_on(&mut second, &member, at).head, Some(a1), "the second machine reads the first machine's head");
+    let p1 = line.named("p1", posted_on(&mut second, &member, at, Some(a1), "p1, on the second machine").turn);
+    let p2 = line.named("p2", posted_on(&mut second, &member, at, Some(p1), "p2, on the second machine").turn);
+    room.vault.exchange_with(&mut second);
+    room.vault.machine.later(1_000);
+    assert_eq!(line.head(&mut room.vault), Some(p2), "the second machine's turns carried the first machine's head on");
+    let p1x = room.posted(None, room.placing(Some(p1)), "p1x, a fork at p1 on the first machine");
+    assert!(!p1x.head_moved, "{p1x:?}");
+    let p1x = line.named("p1x", p1x.turn);
+    assert_eq!((line.under(&mut room.vault, a1), line.under(&mut room.vault, p1)), (None, None), "the first machine holds no mark under the carried turns");
+    println!("carried: the head stands on p2 by the second machine's turns; the first machine holds no mark under a1 or p1");
+    let (put, of) = line.moved(&mut room.vault, None, Some(p2), p1x, &owner, "carried, the first move after the carry");
+    assert_eq!(put, of, "the move from the carried head wrote the line whole: every mark of its main line put");
+    assert_eq!(line.under(&mut room.vault, a1), Some(p1), "a1 names p1");
+    println!("carried: the move from the carried head wrote the line whole ({put} of {of} marks put): a1 names p1");
+    let mut head = p1x;
+    for (i, to) in [a, p2, r, p1x, p1].into_iter().enumerate() {
+        line.moved(&mut room.vault, None, Some(head), to, &owner, &format!("carried, move {}", i + 1));
+        head = to;
+    }
+    line.whole_again(&mut room.vault, head, "carried");
+}
