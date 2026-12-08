@@ -528,7 +528,10 @@ impl Server {
     /// Whether a hook start gave this harness session its start (the key folder's marks; none without a folder).
     fn hook_gave_start(&self) -> bool {
         let session = std::env::var(SESSION_VAR).ok();
-        self.folder.as_deref().is_some_and(|folder| host_node::hook::start_given(folder, session.as_deref()))
+        // THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a server told the seat's room joins
+        // the hook start whose turn stands open there, whatever the processes' kinship
+        let room = std::env::var(host_node::hook::ROOM_VAR).ok().filter(|r| !r.trim().is_empty());
+        self.folder.as_deref().is_some_and(|folder| host_node::hook::start_given_in(folder, session.as_deref(), room.as_deref()))
     }
 
     /// The start as the door gives it: `hook start` run by this program as this server's seat (its key folder, door,
@@ -798,6 +801,12 @@ static DOOR_OPEN: std::sync::Mutex<Option<DoorEnd>> = std::sync::Mutex::new(None
 pub fn end_door_start() {
     let mut open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(DoorEnd { program, envs, session }) = open.take() else { return };
+    // a hook start took this start's turn as its session's (row m3-door-start-joins-the-seats-open-turn): it took the
+    // mark away, and its end keeps that turn; the server ends none
+    let folder = envs.iter().find(|(k, _)| k.as_os_str() == AS_VAR).and_then(|(_, v)| v.clone()).map(PathBuf::from);
+    if folder.is_some_and(|folder| !host_node::hook::still_open(&folder, &session)) {
+        return;
+    }
     let mut end = Command::new(program);
     end.args(["hook", "end", "--session", &session]);
     for (k, v) in envs {

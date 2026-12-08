@@ -306,10 +306,10 @@ far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={bu
 # THE DOOR'S START KEEPS ITS TURN ON ANY KIT (row m3-every-kit-door-start-keeps-its-turn; checked by
 # tools/m3/every_kit_door_start_keeps_its_turn.sh): a seat started bare (no wrapper, no hook) gets its start from the
 # kit's MCP server, whose start opens the turn in the room the server is told; so the entries of antigravity, codex and
-# grok name the seat's room, in both forms (sol's does since row m3-sol-door-start-keeps-its-turn). Claude Code's
-# (.mcp.json, both forms: env and far) does NOT yet: with the room there, the rehearsal (tools/m2/rehearse.sh) finds
-# the lead's result named in the door's own start turn, not in the hooks' turn its step 7 counts (the row's question).
-# A kit written before this row is mended by attaching again
+# grok name the seat's room, in both forms (sol's does since row m3-sol-door-start-keeps-its-turn), and so does Claude
+# Code's (.mcp.json, both forms: env and far) since row m3-door-start-joins-the-seats-open-turn: a door told the room
+# joins the turn the seat's hook start opened there, whatever the processes' kinship (checked by
+# tools/m3/door_start_joins_the_seats_open_turn.sh). A kit written before this row is mended by attaching again
 roomed = dict(env, ONEIRON_ROOM=room)
 far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} ONEIRON_ROOM={q(room)} {q(program)} --as {q(key)} mcp"
 answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
@@ -321,9 +321,9 @@ company = [
     f"the company's place: {place}",
     f"the company's door on A: {seat} (the seats' side of the vault's door: it carries a call proved by the key in the lead's key folder, and no other; the company is handed no other socket)",
     "MCP config (Claude Code: .mcp.json; for Antigravity's files run the kit with --harness antigravity), for a harness on A (ONEIRON_REPLY_BUDGET: a tool reply longer than that many bytes comes in parts, the tool reply_more reads on; 0 turns it off):",
-    json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": env}}}),
+    json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": roomed}}}),
     "MCP config for a harness on another machine (the server runs on A, through ssh):",
-    json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far]}}}),
+    json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far_roomed]}}}),
     variables,
     f"export {four}",
     "hook line 1, before a turn (recall.txt goes to the lead with the task; the turn is opened in the room):",

@@ -660,29 +660,31 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             // ONE START (row m3-hooked-seat-gets-one-start): the door's MCP server gave this harness session its start
             // before this hook ran, so the hook gives none; the door's mark is taken, so a later start gives its own.
             let door_gave = match (&hook.folder, &session) {
-                (Some(folder), Some(s)) if !s.starts_with(DOOR_SESSION) => door_gave_start(folder),
-                (Some(folder), None) => door_gave_start(folder),
+                (Some(folder), Some(s)) if !s.starts_with(DOOR_SESSION) => door_gave_start(folder, hook.room.as_deref()),
+                (Some(folder), None) => door_gave_start(folder, hook.room.as_deref()),
                 _ => None,
             };
             // The turn of a named session is marked open in the key folder, for the kit's MCP server (no session); a
             // start that names none marks it under a session of the mark's own (row m3-hook-start-no-session-is-one-start).
+            let mark = session.clone().unwrap_or_else(|| sessionless_mark(&words));
             if let Some(folder) = &hook.folder {
-                match &session {
-                    Some(session) => mark_open(folder, session),
-                    None => mark_open(folder, &sessionless_mark(&words)),
-                }
+                mark_open(folder, &mark);
             }
+            // THE DOOR'S TURN IS THE SEAT'S (row m3-door-start-joins-the-seats-open-turn): the hook takes the turn the
+            // door's start opened as this session's own; its mark says so, and its end goes on with that turn: ONE turn
             if let (Some(folder), Some(door)) = (&hook.folder, door_gave) {
+                mark_line(folder, &mark, &format!("{TOOK}{door}"));
                 mark_closed(folder, &door);
                 println!("{GIVEN_AT_DOOR}{door}): the hook gives it no second time; the next start gives its own");
                 return ExitCode::SUCCESS;
             }
-            hook.start(&words, count, session.as_deref())
+            hook.start(&words, count, session.as_deref(), Some(&mark))
         }
         "end" => {
             let handed = Handed::of(&stdin());
             let session = session_named(session.or_else(|| handed.session.clone()).or_else(env_session));
-            let ended = hook.end(&handed, session.as_deref());
+            let took = hook.folder.as_deref().map(|folder| doors_taken(folder, session.as_deref(), handed.asked.as_deref())).unwrap_or_default();
+            let ended = hook.end(&handed, session.as_deref(), &took);
             match (&hook.folder, &session) {
                 (Some(folder), Some(session)) => mark_closed(folder, session),
                 (Some(folder), None) => close_sessionless(folder, handed.asked.as_deref()),
@@ -751,6 +753,59 @@ fn mark_open(folder: &std::path::Path, session: &str) {
 /// An end of `session` takes its turn's mark away.
 fn mark_closed(folder: &std::path::Path, session: &str) {
     let _ = std::fs::remove_file(open_file(folder, session));
+}
+
+/// THE ROOM OF AN OPEN TURN (row m3-door-start-joins-the-seats-open-turn): the first words of a mark's line that names
+/// the room its start opened its turn in, written once the turn is posted there. A door told that room
+/// (`ONEIRON_ROOM`) joins that turn, and a hook start told it takes a door's turn there, whatever the processes' kinship.
+const ROOM_LINE: &str = "room ";
+
+/// The first words of a hook start's mark's line that names the door's start whose turn the hook took as its own
+/// session's (row m3-door-start-joins-the-seats-open-turn): its end goes on with that turn.
+const TOOK: &str = "took ";
+
+/// One line more under the open mark of `session`, once; nothing when the mark is gone or it cannot be written.
+fn mark_line(folder: &std::path::Path, session: &str, line: &str) {
+    use std::io::Write;
+    let file = open_file(folder, session);
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    if text.lines().any(|l| l.trim() == line) {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&file) {
+        let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+/// Whether a mark's text says its start opened its turn in `room`.
+fn open_in_room(text: &str, room: &str) -> bool {
+    let room = room.trim().trim_matches('"');
+    !room.is_empty() && text.lines().any(|l| l.trim().strip_prefix(ROOM_LINE) == Some(room))
+}
+
+/// Whether the turn of `session` (a door's own start) still stands open in the key folder: the mark is there. A hook
+/// start that took the door's turn as its session's took its mark away, and the door's server then ends no turn.
+pub fn still_open(folder: &std::path::Path, session: &str) -> bool {
+    open_file(folder, session).exists()
+}
+
+/// The door's starts whose turns an end's session took as its own at its start (row
+/// m3-door-start-joins-the-seats-open-turn): the [`TOOK`] lines of its mark; with no session, of the marks of the
+/// session-less starts of its asks.
+fn doors_taken(folder: &std::path::Path, session: Option<&str>, asked: Option<&str>) -> Vec<String> {
+    let took = |text: &str| -> Vec<String> { text.lines().filter_map(|l| l.trim().strip_prefix(TOOK)).map(str::to_string).collect() };
+    if let Some(session) = session {
+        return std::fs::read_to_string(open_file(folder, session)).map(|t| took(&t)).unwrap_or_default();
+    }
+    let Some(digest) = asked.map(|a| format!("{HOOK_SESSION}{}-", asks_digest(a))) else { return Vec::new() };
+    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return Vec::new() };
+    files
+        .flatten()
+        .filter(|f| f.path().extension().is_none())
+        .filter_map(|f| std::fs::read_to_string(f.path()).ok())
+        .filter(|t| t.lines().next().is_some_and(|s| s.trim().starts_with(&digest)))
+        .flat_map(|t| took(&t))
+        .collect()
 }
 
 /// THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried): the file of a key folder that names the
@@ -873,6 +928,15 @@ pub const GIVEN_AT_DOOR: &str = "the start of this session was given at the door
 /// a hook start that NAMED its session, unless it is this server's own session (`session`): by the same rule
 /// ([`harness_gone`]) it counts for no session once its harness is gone, and a mark that counts is kept and beaten so.
 pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
+    start_given_in(folder, session, None)
+}
+
+/// THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): [`start_given`] for a server told the seat's
+/// room (`room`, its `ONEIRON_ROOM`): a hook start's mark whose turn stands open in that room ([`ROOM_LINE`]) counts
+/// too, whatever the processes' kinship (the hook and the server are separate processes of one seat). A killed start
+/// is no start here either: its mark counts for no session once its harness is gone. A server told no room keeps the
+/// kinship's test alone.
+pub fn start_given_in(folder: &std::path::Path, session: Option<&str>, room: Option<&str>) -> bool {
     let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return false };
     let mine = lineage();
     let session = session.map(str::trim).filter(|s| !s.is_empty());
@@ -890,7 +954,10 @@ pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
         }
         // the mark's processes: the hook start, its parent, its grandparent
         let hook: Vec<&str> = lines.skip(1).collect();
-        (far || session == Some(theirs) || same_harness(&mine, &hook)).then(|| theirs.to_string())
+        // the room joins a turn no other door of the seat holds now: a server that took it and still runs is another
+        // session's (a second harness of the seat in its room gets its own start, as the m3-killed-* checks hold)
+        let joined = session.is_none() && room.is_some_and(|room| open_in_room(&text, room)) && !kept_by_live(&text);
+        (far || session == Some(theirs) || joined || same_harness(&mine, &hook)).then(|| theirs.to_string())
     });
     let Some(theirs) = found else { return false };
     keep_mark(folder, &theirs, &mine);
@@ -926,6 +993,20 @@ fn keep_mark(folder: &std::path::Path, session: &str, mine: &[String]) {
     }
 }
 
+/// Whether a kit's MCP server that took the start of the mark `text` as its harness's ([`KEPT_BY`]) still runs: a
+/// process of this machine that lives, or one of another machine, which cannot be looked at from here.
+fn kept_by_live(text: &str) -> bool {
+    let here = this_machine();
+    let (ours, our_boot) = here.split_once(' ').unwrap_or((here.as_str(), "-"));
+    text.lines().filter_map(|l| l.trim().strip_prefix(KEPT_BY)).filter_map(|k| k.split_once(' ')).any(|(process, machine)| {
+        let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
+        if m != ours || m == "-" {
+            return true;
+        }
+        boot == our_boot && lives(process)
+    })
+}
+
 /// THE SERVER'S BEAT of the hook starts it took as its harness's (row m3-killed-hook-start-is-closed-at-next).
 pub fn beat_kept(folder: &std::path::Path) {
     let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -958,6 +1039,9 @@ fn runner(process: &str) -> bool {
             args.iter().skip(1).take_while(|a| a.starts_with('-')).any(|a| !a.starts_with("--") && a.contains('c'))
         }
         "timeout" | "env" | "nice" | "nohup" | "stdbuf" | "setsid" => true,
+        // a hook line's adapter given as code (row m3-door-start-joins-the-seats-open-turn: Antigravity's hooks run the
+        // kit's adapter as `python3 -c <code> start ...`, which ends with its hook): it is no harness either
+        n if n.starts_with("python") => args.get(1).is_some_and(|a| a == "-c"),
         _ => false,
     }
 }
@@ -1034,7 +1118,11 @@ fn over_ssh() -> bool {
 /// harness session its start before a hook did: an open mark of the door's ([`DOOR_SESSION`]) whose server shares this
 /// hook's parent or grandparent (the harness that started both), or in the SSH form any open mark of the door's in the
 /// seat's key folder; none when there is none.
-fn door_gave_start(folder: &std::path::Path) -> Option<String> {
+///
+/// THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a hook start told the seat's room (`room`)
+/// takes an open mark of the door's whose turn stands open in that room ([`ROOM_LINE`]), whatever the kinship; a door
+/// whose server is gone was closed before ([`close_killed_starts`]).
+fn door_gave_start(folder: &std::path::Path, room: Option<&str>) -> Option<String> {
     let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
     let mine = lineage();
     let far = over_ssh();
@@ -1044,7 +1132,7 @@ fn door_gave_start(folder: &std::path::Path) -> Option<String> {
         let theirs = lines.next().filter(|s| s.starts_with(DOOR_SESSION))?;
         // the mark's processes: the door's hook start, then the server that ran it and the server's ancestors
         let server: Vec<&str> = lines.skip(2).collect();
-        (far || same_harness(&server, &mine)).then(|| theirs.to_string())
+        (far || room.is_some_and(|room| open_in_room(&text, room)) || same_harness(&server, &mine)).then(|| theirs.to_string())
     })
 }
 
@@ -1316,7 +1404,15 @@ impl Bookable {
     }
 }
 
+#[cfg(test)]
 fn bookable(folder: Option<&std::path::Path>, session: Option<&str>) -> Bookable {
+    bookable_taking(folder, session, &[])
+}
+
+/// [`bookable`] for an end whose session took the turns of the door's starts `took` as its own (row
+/// m3-door-start-joins-the-seats-open-turn): a session that noted its own writes books those and the writes noted
+/// under those door starts.
+fn bookable_taking(folder: Option<&std::path::Path>, session: Option<&str>, took: &[String]) -> Bookable {
     let Some(folder) = folder else { return Bookable::AllBut(BTreeSet::new()) };
     let Ok(files) = std::fs::read_dir(folder.join(SESSIONS)) else { return Bookable::AllBut(BTreeSet::new()) };
     let own = session.map(|s| session_file(folder, s));
@@ -1335,6 +1431,11 @@ fn bookable(folder: Option<&std::path::Path>, session: Option<&str>) -> Bookable
         into.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
     }
     if !mine.is_empty() {
+        for door in took {
+            if let Ok(text) = std::fs::read_to_string(session_file(folder, door)) {
+                mine.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
+            }
+        }
         return Bookable::Only(mine);
     }
     Bookable::AllBut(others)
@@ -2113,7 +2214,7 @@ impl Hook {
         }
     }
 
-    fn start(&self, asked: &str, count: usize, session: Option<&str>) -> ExitCode {
+    fn start(&self, asked: &str, count: usize, session: Option<&str>, mark: Option<&str>) -> ExitCode {
         let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
         if !words.is_empty() && self.place.is_none() {
             return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
@@ -2794,6 +2895,10 @@ impl Hook {
                     if let (Some(folder), Some(session)) = (self.folder.as_deref(), session) {
                         mark_opened(folder, session, room);
                     }
+                    // the mark names the room its turn stands open in (row m3-door-start-joins-the-seats-open-turn)
+                    if let (Some(folder), Some(mark)) = (self.folder.as_deref(), mark) {
+                        mark_line(folder, mark, &format!("{ROOM_LINE}{room}"));
+                    }
                 }
             }
         }
@@ -2971,13 +3076,13 @@ impl Hook {
         (lines, named)
     }
 
-    fn wrote_since(&self, person: &Value, at: &Value, session: Option<&str>) -> String {
+    fn wrote_since(&self, person: &Value, at: &Value, session: Option<&str>, took: &[String]) -> String {
         let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": at.as_u64()});
         let Ok(listed) = self.call("notes.list", &asked.to_string()) else { return String::new() };
         let since = |moment: &Value| moment.as_u64() >= at.as_u64();
         // A note another session of the key wrote is that session's, however near in time; a session that noted its
         // own writes books those alone.
-        let bookable = bookable(self.folder.as_deref(), session);
+        let bookable = bookable_taking(self.folder.as_deref(), session, took);
         let mut wrote: Vec<(u64, String)> = listed["output"]
             .as_array()
             .into_iter()
@@ -3003,7 +3108,7 @@ impl Hook {
         }
     }
 
-    fn end(&self, handed: &Handed, session: Option<&str>) -> ExitCode {
+    fn end(&self, handed: &Handed, session: Option<&str>, took: &[String]) -> ExitCode {
         let Some(room) = &self.room else { return said(&format!("no room: give --room <id> or set {ROOM_VAR}")) };
         if self.place.is_none() {
             return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
@@ -3019,7 +3124,12 @@ impl Hook {
         let whole_of = |t: &Value| -> String { whole_text(t) };
         let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
         let own_open = |t: &Value, person: &Value| {
-            t["end"] == "Incomplete" && t["row"]["author"] == *person && unkept(t).is_none() && own_turn(session, asked.as_deref(), &whole_of(t))
+            let whole = whole_of(t);
+            // or the turn of a door's start this session took as its own (row m3-door-start-joins-the-seats-open-turn)
+            t["end"] == "Incomplete"
+                && t["row"]["author"] == *person
+                && unkept(t).is_none()
+                && (own_turn(session, asked.as_deref(), &whole) || took.iter().any(|door| own_turn(Some(door), None, &whole)))
         };
         // The room is read from its newest turn back to that open turn, not from its first: the start opened it as
         // the room's newest, so the end reads the pages posted since, not the room's history.
@@ -3056,7 +3166,7 @@ impl Hook {
         let mut posted = Err(String::new());
         if let Some(open) = open {
             let going_on = handed.going_on(&whole_of(open));
-            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"], session)), end);
+            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"], session, took)), end);
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
@@ -3697,6 +3807,64 @@ mod tests {
             assert!(!start_given(folder, None), "a named session whose harness is gone counts for no other session");
             assert!(start_given(folder, Some("alpha")), "its own session's mark counts as the landed rule says");
         }
+    }
+
+    /// Row m3-door-start-joins-the-seats-open-turn: the join key is the room. A server told the room joins a live hook
+    /// start whose turn stands open there with no kinship; a hook told the room takes the door's turn there and its end
+    /// finds the door's start it took; a killed hook start is joined by no room.
+    #[test]
+    fn the_room_joins_a_door_and_a_hook_of_one_seat() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let here = this_machine();
+        let me = lineage().remove(0);
+        // a hook start of another process tree (no kinship): its harness lives (this process), its turn open in r-1
+        let hook = format!("beta\n1\n111111111/1\n222222222/1\n333333333/1\n{MACHINE}{here}\n{HARNESS}{me}\n");
+        std::fs::create_dir_all(folder.join(OPEN_TURNS)).unwrap();
+        std::fs::write(open_file(folder, "beta"), &hook).unwrap();
+        // at the far end of an ssh (a test run there) every live mark counts by the SSH form's rule: the negatives
+        // are looked at only here
+        let near = !over_ssh();
+        assert!(!near || !start_given_in(folder, None, Some("r-1")), "a mark that names no room is not joined by the room");
+        mark_line(folder, "beta", &format!("{ROOM_LINE}r-1"));
+        mark_line(folder, "beta", &format!("{ROOM_LINE}r-1"));
+        assert_eq!(std::fs::read_to_string(open_file(folder, "beta")).unwrap().matches(ROOM_LINE).count(), 1, "a line is written once");
+        assert!(!near || !start_given(folder, None), "with no room, the kinship's test alone");
+        assert!(!near || !start_given_in(folder, None, Some("r-2")), "another room is not joined");
+        assert!(start_given_in(folder, None, Some("r-1")), "the room joins it whatever the kinship");
+        assert!(!near || !start_given_in(folder, Some("zeta"), Some("r-1")), "a server of a session of its own joins no other's turn by the room");
+        let taken = format!("beta\n1\n111111111/1\n{MACHINE}{here}\n{HARNESS}{me}\n{ROOM_LINE}r-1\n{KEPT_BY}{me} {here}\n");
+        std::fs::write(open_file(folder, "beta"), &taken).unwrap();
+        assert!(!near || !start_given_in(folder, None, Some("r-1")), "a turn a live server took is another session's");
+        if !here.starts_with('-') {
+            let left = format!("beta\n1\n111111111/1\n{MACHINE}{here}\n{HARNESS}{me}\n{ROOM_LINE}r-1\n{KEPT_BY}999999999/1 {here}\n");
+            std::fs::write(open_file(folder, "beta"), &left).unwrap();
+            assert!(start_given_in(folder, None, Some("r-1")), "a turn whose server ended is joined by the next door");
+        }
+        if !here.starts_with('-') {
+            let dead = format!("beta\n1\n111111111/1\n{MACHINE}{here}\n{HARNESS}999999999/1\n{ROOM_LINE}r-1\n");
+            std::fs::write(open_file(folder, "beta"), dead).unwrap();
+            assert!(!start_given_in(folder, None, Some("r-1")), "a killed session's turn is not joined as though alive");
+        }
+        mark_closed(folder, "beta");
+        // the door first: a door's mark of no kinship whose turn stands open in r-1
+        let door = format!("{DOOR_SESSION}7-abc");
+        std::fs::write(open_file(folder, &door), format!("{door}\n1\n444444444/1\n555555555/1\n{MACHINE}{here}\n{ROOM_LINE}r-1\n")).unwrap();
+        assert!(!near || door_gave_start(folder, None).is_none(), "no room, no kinship: not taken");
+        assert!(!near || door_gave_start(folder, Some("r-2")).is_none(), "another room: not taken");
+        assert_eq!(door_gave_start(folder, Some("r-1")).as_deref(), Some(door.as_str()), "the room takes it");
+        mark_open(folder, "gamma");
+        mark_line(folder, "gamma", &format!("{TOOK}{door}"));
+        mark_closed(folder, &door);
+        assert!(!still_open(folder, &door), "the door's server ends no turn a hook took");
+        assert_eq!(doors_taken(folder, Some("gamma"), None), vec![door.clone()]);
+        let mark = sessionless_mark("fold the heron");
+        mark_open(folder, &mark);
+        mark_line(folder, &mark, &format!("{TOOK}{door}"));
+        assert_eq!(doors_taken(folder, None, Some("fold  the heron")), vec![door.clone()], "a session-less end finds it by its asks");
+        assert!(doors_taken(folder, None, Some("another task")).is_empty());
+        let opened = format!("{OPENED}: 0 lines\n{SESSION}{door}\n{ASKED}");
+        assert!(own_turn(Some(&door), None, &opened), "the door's turn is found by its session");
     }
 
     /// Row t06-kit-names-session: a write with no session of its own goes to the open turn whose start shares the
