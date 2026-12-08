@@ -57,7 +57,7 @@ impl StreamRow {
         };
         let end = if by == HandOver::Finish { End::Complete } else { End::Incomplete };
         let from_stream = Some(StreamRead { writer: self.writer, stream: self.stream, version, turn: self.turn, by });
-        PostAsk { writer: self.writer, at, act, placing, parts: vec![PartArgs { text, quote: self.quote.filter(|_| !self.flushed) }], end, asks_again: None, may_be_empty: false, from_stream }
+        PostAsk { writer: self.writer, at, act, placing, parts: vec![PartArgs { text, quote: self.quote.filter(|_| !self.flushed) }], end, asks_again: None, may_be_empty: false, mark: None, from_stream }
     }
 
     /// The row after a flush that kept `kept` bytes as the stream's one part.

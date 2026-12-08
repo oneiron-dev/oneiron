@@ -16,7 +16,8 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Sh
 // 0.3.0: the read talk.read.asks, a person's open asks.
 // 0.4.0: the kinds talk.room.index and talk.room.by_place (a room's and a thread's read cost what they return), so that a
 // standing vault takes them by the Owner's accept of the changed declaration.
-pub const VERSION: Version = Version::new(0, 4, 0);
+// 0.5.0: the verb talk.turn.job_end under a power of its own (a job's end is a named mark on its turn's row).
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
@@ -99,6 +100,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // (a verb that can make money leave names a quote and a payer, and this one takes no hold).
         // NEED[TALK-N3]: a mark for "it wakes an author whose answer is a paid run".
         at_the_room(write(verbs::TURN_ASK_AGAIN, form::ASK_AGAIN_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
+        // A job's end: a post whose turn is marked `JobEnd`, written from outside by whoever ran the job, under its
+        // own power (no role preset holds it: a Grant names it, or the Owner writes it). It records an end, no more.
+        // NEED[TALK-N2]: as `talk.turn.post`.
+        shown_to_the_room(at_the_room(write(verbs::TURN_JOB_END, form::POST_ARGS, form::POSTED, Undo::Unstated, powers::JOB_END))),
         // NEED[TALK-N2]: as `talk.turn.post`.
         shown_to_the_room(at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
         // NEED[TALK-N2]: as `talk.turn.post`, for each of the four below: an append that flushes and the three

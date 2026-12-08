@@ -3,7 +3,7 @@
 //! travel in each row's `kept`, this pack's own stored form, which the core never reads. Pure values: nothing here
 //! reads a row or a clock.
 
-use crate::forms::{AskAgain, End, Message, OnceFor, QuoteArgs, Turn};
+use crate::forms::{AskAgain, End, Message, OnceFor, QuoteArgs, Turn, TurnMark};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::conversation::{ConversationId, MessageBody, MessageId, SessionId, TurnBody, TurnId, conversation_key, message_key, turn_key};
 use core_pack_api::rows::form::{decode, encode};
@@ -42,6 +42,9 @@ pub struct TurnKept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_session: Option<Id>,
     pub end: End,
+    /// The turn's named mark (`talk.turn.job_end`); a turn written before the mark reads `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<TurnMark>,
 }
 
 /// What a message keeps beside the core's fields.
@@ -67,7 +70,7 @@ pub fn stamped_level(stated: Option<u8>, read: impl IntoIterator<Item = u8>) -> 
 
 /// The core's turn row of a planned turn, at `level`.
 pub fn turn_body(turn: &Turn, text: String, level: u8) -> Result<TurnBody, String> {
-    let kept = TurnKept { room: turn.room, answers: turn.answers, addressed_to: turn.addressed_to.clone(), once_for: turn.once_for, regenerates: turn.regenerates, asks_again: turn.asks_again, started_session: turn.started_session, end: turn.end };
+    let kept = TurnKept { room: turn.room, answers: turn.answers, addressed_to: turn.addressed_to.clone(), once_for: turn.once_for, regenerates: turn.regenerates, asks_again: turn.asks_again, started_session: turn.started_session, end: turn.end, mark: turn.mark };
     Ok(TurnBody {
         conversation: conversation_of(turn.room),
         session: SessionId(turn.session),
@@ -121,6 +124,7 @@ pub fn turn_of(row: &Row) -> Option<(Turn, String, u8)> {
         asks_again: kept.asks_again,
         started_session: kept.started_session,
         end: kept.end,
+        mark: kept.mark,
     };
     (conversation_of(turn.room) == body.conversation).then_some((turn, body.text, body.level))
 }

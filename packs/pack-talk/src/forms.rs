@@ -50,6 +50,13 @@ pub enum End {
     Incomplete,
 }
 
+/// A named mark on a turn's row. `JobEnd`: the turn is a job's end, written by `talk.turn.job_end` alone; a reader
+/// finds a job's end by this mark, never by the turn's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnMark {
+    JobEnd,
+}
+
 /// The scope of `once_for`: one answer of this author, or one answer in all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OnceScope {
@@ -260,6 +267,8 @@ pub struct Turn {
     /// The end it was first written with. A later post that `continues` it writes messages; the newest end is on
     /// the turn's last message.
     pub end: End,
+    /// Its named mark: `JobEnd` on a turn of `talk.turn.job_end`; `None` on every other turn.
+    pub mark: Option<TurnMark>,
 }
 
 /// The row of the kind `talk.message`: one ordered part of a turn, written once.
@@ -753,7 +762,7 @@ mod headers {
     use crate::tests::id;
 
     fn turn(texts: &[&str]) -> TurnSeen {
-        let row = Turn { room: id(100), session: id(101), author: id(1), at: Moment(7), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete };
+        let row = Turn { room: id(100), session: id(101), author: id(1), at: Moment(7), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete, mark: None };
         let message = |(order, text): (usize, &&str)| MessageSeen { message: id(200 + order as u64), row: Message { turn: id(50), order: order as u32, parent: None, answers: None, quote: None, end: None }, text: Some(text.to_string()) };
         TurnSeen { turn: id(50), row, messages: texts.iter().enumerate().map(message).collect(), end: End::Complete }
     }

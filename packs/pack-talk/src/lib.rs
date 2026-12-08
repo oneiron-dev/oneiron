@@ -87,6 +87,10 @@ pub mod verbs {
     pub const TURN_POST: Name = Name::new("talk.turn.post");
     /// Write: asks the author of a turn to go on with it or to make it again; a turn with no text.
     pub const TURN_ASK_AGAIN: Name = Name::new("talk.turn.ask_again");
+    /// Write: a job's end, written from outside by whoever ran the job (a carrier's seat, the Owner): a turn as
+    /// `talk.turn.post` writes it (`forms::PostArgs` to `forms::Posted`), marked `forms::TurnMark::JobEnd` on its row.
+    /// Under a power of its own, so a Grant can hold it without the power to post, and a post never carries the mark.
+    pub const TURN_JOB_END: Name = Name::new("talk.turn.job_end");
     /// Write: opens a turn that arrives in parts. `forms::StreamBeginArgs` to `forms::StreamSeen`.
     pub const STREAM_BEGIN: Name = Name::new("talk.stream.begin");
     /// Write: saves the next part of the text. `forms::StreamAppendArgs` to `forms::StreamSeen`.
@@ -123,12 +127,13 @@ pub mod verbs {
     pub const BOARD_SECTION: Name = Name::new("talk.board_section");
 }
 
-/// The two powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
-/// `talk.turn.post`, every read and the head move under the power of `talk.read.room`.
+/// The three powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
+/// `talk.turn.post`, every read and the head move under the power of `talk.read.room`, a job's end under its own.
 pub mod powers {
     use core_pack_api::base::register::Name;
     pub const POST: Name = super::verbs::TURN_POST;
     pub const READ: Name = super::verbs::READ_ROOM;
+    pub const JOB_END: Name = super::verbs::TURN_JOB_END;
 }
 
 /// Its Setting keys. Every one is NORMAL.

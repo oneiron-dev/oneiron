@@ -290,6 +290,8 @@ pub struct PostAsk {
     pub asks_again: Option<AskAgain>,
     /// A stream's end and a request turn may hold no text; a post by hand may not.
     pub may_be_empty: bool,
+    /// Set by `talk.turn.job_end`: the new turn's named mark.
+    pub mark: Option<crate::forms::TurnMark>,
     /// Set by a stream's end and by its flush: the stream's row as that act read it.
     pub from_stream: Option<StreamRead>,
 }
@@ -675,6 +677,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         asks_again: ask.asks_again,
         started_session: placing.started_session,
         end: ask.end,
+        mark: ask.mark,
     };
     let word = if ask.asks_again.is_some() {
         receipts::ASKED_AGAIN
@@ -742,5 +745,5 @@ pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id,
         regenerates: None,
         started_session: None,
     };
-    Ok(PostAsk { writer, at, act, placing, parts: Vec::new(), end: End::Complete, asks_again: Some(ask), may_be_empty: true, from_stream: None })
+    Ok(PostAsk { writer, at, act, placing, parts: Vec::new(), end: End::Complete, asks_again: Some(ask), may_be_empty: true, mark: None, from_stream: None })
 }

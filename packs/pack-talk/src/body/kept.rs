@@ -73,10 +73,14 @@ pub(crate) struct StreamRows {
 }
 
 impl Ask {
-    /// The ask of `talk.turn.post`: the writer is the proved actor, the moment the act's.
-    pub(crate) fn post(cx: &ActContext, args: &crate::forms::PostArgs, ceilings: turn_plan::Ceilings) -> Result<Ask, Refusal> {
+    /// The ask of `talk.turn.post` (`mark` None) and of `talk.turn.job_end` (`mark` JobEnd): the writer is the proved
+    /// actor, the moment the act's. A job's end is a turn of its own: it goes on with no earlier turn.
+    pub(crate) fn post(cx: &ActContext, args: &crate::forms::PostArgs, ceilings: turn_plan::Ceilings, mark: Option<crate::forms::TurnMark>) -> Result<Ask, Refusal> {
         turn_plan::check_ask(&args.placing, &args.parts, false, ceilings).map_err(refused)?;
-        let ask = PostAsk { writer: cx.actor.id, at: cx.at, act: cx.act, placing: args.placing.clone(), parts: args.parts.clone(), end: args.end, asks_again: None, may_be_empty: false, from_stream: None };
+        if mark.is_some() && args.placing.continues.is_some() {
+            return Err(refuse(words::LINK_REFUSED, "a job's end is a turn of its own: it does not go on with (continues) an earlier turn".into()));
+        }
+        let ask = PostAsk { writer: cx.actor.id, at: cx.at, act: cx.act, placing: args.placing.clone(), parts: args.parts.clone(), end: args.end, asks_again: None, may_be_empty: false, mark, from_stream: None };
         Ok(Ask::Post { ask: Box::new(ask), stream: None, stated: args.level })
     }
 }
@@ -159,7 +163,7 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
     for id in &unseen {
         let session = Id::of(PURPOSE_UNSEEN, &[id.to_stored().as_slice()]);
         standing.closed_sessions.insert(session);
-        let row = Turn { room, session, author: *id, at: Moment(0), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete };
+        let row = Turn { room, session, author: *id, at: Moment(0), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete, mark: None };
         standing.turns.push(StandingTurn { id: *id, row, live: true, messages: Vec::new(), end: End::Complete, tail: None });
     }
     if roster != Roster::Unread {

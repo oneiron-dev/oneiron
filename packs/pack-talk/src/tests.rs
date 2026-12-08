@@ -31,7 +31,7 @@ pub(crate) fn placing(head: Option<Id>) -> TurnPlacing {
 }
 
 pub(crate) fn ask(writer: u64, act: u64, at: u64, placing: TurnPlacing, text: &str) -> PostAsk {
-    PostAsk { writer: id(writer), at: Moment(at), act: id(1_000 + act), placing, parts: vec![PartArgs { text: text.to_string(), quote: None }], end: End::Complete, asks_again: None, may_be_empty: false, from_stream: None }
+    PostAsk { writer: id(writer), at: Moment(at), act: id(1_000 + act), placing, parts: vec![PartArgs { text: text.to_string(), quote: None }], end: End::Complete, asks_again: None, may_be_empty: false, mark: None, from_stream: None }
 }
 
 /// What stands after a plan is written: the test's stand-in for the commit, which the keeper's run makes real.
@@ -87,11 +87,11 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     // The four ceilings are keys at today's numbers (the old constants in code), and a smaller value is stricter.
     assert_eq!([keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX].map(int), [4_096, 4_096, 1_048_576, 256].map(|n| Some(Int(n))));
     assert_eq!(d.keys.len(), 10, "no key that no code reads");
-    // The people of the room see what a post, an origin link and EVERY verb that can hand a stream's text to the
+    // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
-    assert_eq!(shown, [verbs::TURN_POST, verbs::STREAM_BEGIN, verbs::STREAM_APPEND, verbs::STREAM_FINISH, verbs::STREAM_CANCEL, verbs::STREAM_END_IDLE, verbs::ROOM_LINK_ORIGIN]);
-    assert_eq!(d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller).count(), d.verbs.len() - 7);
+    assert_eq!(shown, [verbs::TURN_POST, verbs::TURN_JOB_END, verbs::STREAM_BEGIN, verbs::STREAM_APPEND, verbs::STREAM_FINISH, verbs::STREAM_CANCEL, verbs::STREAM_END_IDLE, verbs::ROOM_LINK_ORIGIN]);
+    assert_eq!(d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller).count(), d.verbs.len() - 8);
     // Every write that names a room is judged at the place its frame names, the room's; the idle firing is fired
     // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.
     let at_the_room: Vec<_> = d.verbs.iter().filter(|verb| verb.place == core_pack_api::PlaceFrom::Input).map(|verb| verb.name.clone()).collect();
@@ -531,11 +531,36 @@ fn a_streams_cancel_drops_a_text_whose_links_are_not_shown_and_its_finish_leaves
     assert!(matches!(plan_post(&standing, &ask(1, 2, 9, answering, "by hand"), LIMITS), Err(PlanRefused::Link(_))));
 }
 
+/// A job's end is a named mark (row m3-wake-read-by-mark-and-since): `talk.turn.job_end` is declared under a power of
+/// its own that no role preset holds, its turn carries `TurnMark::JobEnd` on its row and keeps it in the stored form,
+/// and a post whose words say "job end" carries no mark.
+#[test]
+fn a_job_end_is_a_named_mark_on_its_turn_and_words_alone_are_none() {
+    use crate::forms::TurnMark;
+    use crate::kept_forms::turn_body;
+    let d = declaration();
+    let verb = d.verbs.iter().find(|verb| verb.name == verbs::TURN_JOB_END).expect("talk.turn.job_end is declared");
+    assert_eq!(verb.power, crate::powers::JOB_END);
+    assert!(d.words.role_presets.iter().all(|preset| !preset.powers.contains(&crate::powers::JOB_END)), "no role preset holds the power of a job's end");
+    let mut standing = room();
+    let words = posted(&mut standing, &ask(1, 1, 1, placing(None), "job end: the margin notes are folded"));
+    assert_eq!(words.new_turn.as_ref().and_then(|turn| turn.mark), None, "words alone make no mark");
+    let end = posted(&mut standing, &PostAsk { mark: Some(TurnMark::JobEnd), ..ask(2, 2, 2, placing(Some(words.turn)), "the run is over") });
+    let turn = end.new_turn.expect("a job's end is a turn of its own");
+    assert_eq!(turn.mark, Some(TurnMark::JobEnd));
+    let body = turn_body(&turn, "the run is over".into(), core_pack_api::rows::scope::level::PRIVATE).expect("the turn's row encodes");
+    let kept: crate::kept_forms::TurnKept = core_pack_api::rows::form::decode(&body.kept).expect("the kept form reads back");
+    assert_eq!(kept.mark, Some(TurnMark::JobEnd), "the mark is kept with the turn");
+    let plain = turn_body(words.new_turn.as_ref().expect("a turn"), "job end".into(), core_pack_api::rows::scope::level::PRIVATE).expect("encodes");
+    let unmarked: crate::kept_forms::TurnKept = core_pack_api::rows::form::decode(&plain.kept).expect("reads back");
+    assert_eq!(unmarked.mark, None);
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.4.0 5d359dc80dc7551bcea955723f3edf0ef3ccc7435e4fc78763ddbb0623714450");
+    declaration_pin::holds(&[crate::declaration()], "0.5.0 4269a852f2cd885ccb8e6e5463b9e06cea42d22898314ac42519d82c2685f53e");
 }
 
 /// One kind more under the same VERSION is another digest, the one the Gate pins: the pin refuses it and says to raise

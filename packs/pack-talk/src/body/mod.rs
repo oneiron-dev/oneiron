@@ -153,7 +153,10 @@ impl CompiledBody for TalkBody {
         let is = |verb: &Name| name == verb;
         if is(&verbs::TURN_POST) {
             let args: PostArgs = self.args(name, cx, input)?;
-            kept::keep(&call, Ask::post(cx, &args, self.ceilings(cx)?)?)
+            kept::keep(&call, Ask::post(cx, &args, self.ceilings(cx)?, None)?)
+        } else if is(&verbs::TURN_JOB_END) {
+            let args: PostArgs = self.args(name, cx, input)?;
+            kept::keep(&call, Ask::post(cx, &args, self.ceilings(cx)?, Some(crate::forms::TurnMark::JobEnd))?)
         } else if is(&verbs::TURN_ASK_AGAIN) {
             kept::keep(&call, Ask::AskAgain(self.args::<AskAgainArgs>(name, cx, input)?))
         } else if is(&verbs::STREAM_BEGIN) {
