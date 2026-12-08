@@ -34,6 +34,10 @@
 # STATE.md and no HANDOVER.md, a PROGRESS.md, and its memory in a folder outside its own, named to the move by --memory;
 # the cases state, progress and memory carried read them. With --copied, --memory names the real resident's memory
 # folder (a copy); without it the case memory carried prints REAL RUN OWED (counted apart, neither green nor LACKS).
+# THE WORDS, THE ASKS AND THE LETTERS (row m3-resident-move-takes-words-and-asks): the move carries the standing words as
+# the seat's charter and the asks, requests and letters as turns of its room; the cases standing words, open asks and
+# requests and rooms' turns read them. The case handover is green only when the new seat's first start shows the carried
+# file's text whole, line for line (a file over the start's one cap: to the cap, the rest by the one read it names).
 # Exit 0, 1, 2 (usage).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
@@ -129,6 +133,11 @@ VARS=$(grep -m1 '^export ONEIRON_DOOR=' "$C/.oneiron/kit.txt") || red "the Claud
 mkdir -p "$C/.claude" && printf '{"model": "%s"}\n' "$MODEL_A" > "$C/.claude/settings.json"
 sed -n 's/^carried now: //p' "$T/move" > "$T/carried"
 echo "move: green (by the one command with the Claude Code kit: the person ${P:0:12}, its own place and room ${ROOM_R:0:12}; $(grep -c . "$T/carried") notes carried; its kit and start line; .mcp.json from the kit, $MODEL_A named in the harness's settings)"
+# the one command run again (row m3-resident-move-takes-words-and-asks): it carries nothing twice, no note, no charter and
+# no turn of the asks and letters; the case "again" reads what it said
+HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.again" 2>&1 || red "the resident's move run again: $WHY $(first "$T/move.again")"
+printf '%s %s %s %s\n' "$(grep -c '^carried now: ' "$T/move.again")" "$(sed -n 's/^carried before: //p' "$T/move.again")" \
+  "$(grep -c '^the charter: carried now' "$T/move.again")" "$(sed -n 's/^the room: \([0-9]*\) turns carried in now.*/\1/p' "$T/move.again")" > "$T/again"
 
 # the MCP driver: a harness's calls through a kit's MCP entry (json: .mcp.json; toml: .codex/config.toml); the plan a
 # JSON list of {"tool", "as", "args", "head_of": <room>}, one JSON object out: the tools and the answers
@@ -278,11 +287,40 @@ case("person", ok(res(s2, "people")) and f"the vault recalls for {P} " in handed
 case("newest plan", any(l.startswith(f"- note {w1.get('plan')}") and "your newest plan" in l for l in recall.splitlines()),
      "the first seat's own handover, its last plan, is the new seat's newest plan at its first hook start",
      "the new seat's first hook start does not show the first seat's last plan as its newest plan")
-h = [n for k, n, f in carried if k == "plan"]
+def whole(n, f): return ((res(s2, "whole " + n) or {}).get("output") or {}).get("text") == open(os.path.join(C, f), encoding="utf-8", errors="replace").read()
+h = [(n, f) for k, n, f in carried if k == "plan"]
+def rust_lines(t):
+    ls = t.split("\n")
+    if ls and ls[-1] == "": ls.pop()
+    return [l[:-1] if l.endswith("\r") else l for l in ls]
+def shown_text(start, note):
+    """the text a first start shows under the handover's line of `note` ("  | " lines), and the character the start says
+    it stops at (None: shown whole)"""
+    out, at, on = [], None, False
+    for l in start.splitlines():
+        if l.startswith(f"- note {note}: ") and "(the handover carried for you" in l: on = True; continue
+        if on and (l.startswith("  | ") or l.rstrip() == "  |"): out.append(l[4:]); continue
+        if on:
+            m = re.match(r"- the handover is shown to its first (\d+) of", l)
+            at = int(m[1]) if m else None
+            break
+    return (out if on else None), at
+# THE HANDOVER SHOWN WHOLE (q114 (1)): the folder's handover, or its STATE.md when it holds none, is green only when the
+# new seat's first start (a plain task) shows the file's text whole, line for line: never its presence alone. A file
+# longer than the start's one cap (64,000 characters) is shown to the cap, character for character, with the one read
+# that gives the rest, and the new seat's read of that note gives the file's text whole.
 if kinds.get("handover") or (kinds.get("state") and h):
-    case("handover", bool(h) and shown(h[0]), "the folder's handover (or its STATE.md when it holds none), carried as a plan, is shown at the new seat's first hook start",
-         "the folder's handover, carried as a plan, is " + ("not carried" if not h else "shown at the first seat's first hook start (its task held the words) and not at the new seat's (a plain task)" if shown1(h[0])
-         else "shown at neither seat's first hook start") + ": beside the newest plan, an older note is recalled by the task's words alone")
+    hn, hf = h[0] if h else (None, None)
+    lines_, at = shown_text(recall, hn) if hn else (None, None)
+    ftext = open(os.path.join(C, hf), encoding="utf-8", errors="replace").read() if hf else ""
+    whole_shown = lines_ is not None and at is None and lines_ == rust_lines(ftext)
+    capped = lines_ is not None and at is not None and lines_ == rust_lines(ftext[:at]) and whole(hn, hf)
+    case("handover", whole_shown or capped, f"the folder's {hf} ({'its handover' if hf != 'STATE.md' or kinds.get('handover') else 'its state, the handover of a folder with no HANDOVER.md'}), carried as a plan, is shown at the new seat's first hook start "
+         + ("whole, its text the file's line for line" if whole_shown else f"to the start's cap, its first {at} of {len(ftext)} characters the file's line for line, with the one read that gives the rest, which gives the file's text whole"),
+         "the folder's handover, carried as a plan, is " + ("not carried" if not h
+         else f"shown at the new seat's first hook start but not as the file's text ({len(lines_)} lines shown{'' if at is None else f' to character {at}'}, the file has {len(rust_lines(ftext))})" if lines_ is not None
+         else "shown at the first seat's first hook start (its task held the words) and not at the new seat's (a plain task): beside the newest plan, an older note is recalled by the task's words alone" if shown1(hn)
+         else "shown at neither seat's first hook start"))
 elif kinds.get("state"):
     case("handover", False, "", "the folder holds no HANDOVER.md but a STATE.md: the move carries HANDOVER.md alone, so the folder's state reaches neither seat")
 else:
@@ -307,7 +345,6 @@ case("notes of seat 1", all(shown(w1.get(k)) for k in ("decision", "result")),
 case("notes read", bool(listed1) and listed1 <= listed2, f"the new seat's notes_list holds all {len(listed1)} notes the first seat listed at its end",
      f"the new seat's notes_list misses {len(listed1 - listed2)} of the {len(listed1)} notes the first seat listed")
 whole_ok = sum(1 for k, n, f in carried if ((res(s2, "whole " + n) or {}).get("output") or {}).get("text") == open(os.path.join(C, f), encoding="utf-8", errors="replace").read())
-def whole(n, f): return ((res(s2, "whole " + n) or {}).get("output") or {}).get("text") == open(os.path.join(C, f), encoding="utf-8", errors="replace").read()
 if kinds.get("state"):
     st = [n for k, n, f in carried if f == "STATE.md"]
     case("state", len(st) == 1 and whole(st[0], "STATE.md"), "the folder's STATE.md is carried as the seat's " + ("plan (no HANDOVER.md)" if not kinds.get("handover") else "note beside the handover") + " and the new seat reads it whole",
@@ -353,6 +390,11 @@ for kind, what, why in (("standing", "standing words", "the standing words (CLAU
 seen = json.dumps(room_after) + reads2
 case("model", MA in seen and MB in seen, "the vault holds which model each seat ran",
      "the vault holds no word of which harness or model a seat ran: the first seat's turns and the new seat's read alike, so nothing tells the new seat it follows a swap")
+a_notes, a_before, a_charter, a_turns = (text("again").split() + ["?"] * 4)[:4]
+words_turns = sum(len(kinds.get(k, [])) for k in ("asks", "turns"))
+case("again", a_notes == "0" and a_before == str(len(carried)) and a_charter == "0" and a_turns == "0",
+     f"the one command run again carries nothing twice: no note ({a_before} carried before), no charter, no turn of the {words_turns} files of asks and letters",
+     f"the one command run again carried {a_notes} notes ({a_before} before, of {len(carried)}), {a_charter} charters and {a_turns} turns of asks and letters")
 # what the new seat can do
 t1, t2 = set(s1[0]["tools"]), set(s2["tools"])
 case("tools", bool(t1) and t1 <= t2, f"the codex MCP entry lists all {len(t1)} tools the Claude Code entry listed",

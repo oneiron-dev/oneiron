@@ -14,6 +14,24 @@
 #   memory/*.md (not MEMORY.md, the index of the others)   one note of kind memory each, and so the *.md of every
 #                                      folder named by --memory (outside the folder);
 #   JOURNAL.md, journal/*.md           one note of kind diary each (the shipped kind: no Dreamer extraction).
+# THE STANDING WORDS, THE ASKS AND THE LETTERS (row m3-resident-move-takes-words-and-asks; q108's lacks 3, 7 and 8):
+#   CHARTER.md, CLAUDE.md, AGENTS.md, GEMINI.md, BRIEF.md (any case)   the standing words a harness reads from a file of
+#                                      its own: ONE note of the resident, kind plan tagged charter, titled "charter: <the
+#                                      files>, carried in at the move", each file's text whole under one line that names
+#                                      it, carried before the plan, so that hook start shows it as a company's charter is
+#                                      shown, whole, in any harness, and the handover stays the newest plan;
+#   ASK-THE-OWNER.md, (THE-)OWNER-ASKS.md   the resident's asks to the Owner: its turn in its room addressed to the
+#                                      Owner, as the company's move carries a company's (an ask he reads by talk.read.asks);
+#   ASK-FROM-<who>*.md, REQUEST(S)-FROM-<who>*.md, <who>-ASKS.md   an ask to the resident, or the asks between it and
+#                                      one who is not in the vault: a turn of the Owner in the room, addressed to nobody;
+#   ASK-<who>*.md, REQUEST(S)-<who>*.md   the resident's own ask to one who is not in the vault: its turn, addressed to
+#                                      nobody;
+#   FROM-<who>*.md, ORDER-*.md          a letter or an order to the resident: a turn of the Owner in the room;
+#   ANSWER-TO-<who>*.md, ANSWER-*.md   the resident's letter: its own turn in the room.
+# Each turn's first line names its file, its sender (or to whom it went) and its date (the name's eight digits, else
+# the file's time), then the text whole (a file over 48 KiB in pieces cut at a line's end), oldest first; a carried ask
+# is a record: it starts nothing and notifies nobody. Each is kept in the record (carried=<turn> <file>:<its sha256, 16
+# digits>[#<piece> of <pieces>]); a run again posts only a file not carried yet or changed since.
 # It writes the resident's kit, as tools/m2/attach.sh prints it for the harness (<kind>: claude-code, antigravity, codex
 # or grok; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key) and
 # prints the resident's start line: the hooks' variables and hook line 1. It starts no resident, switches none, reads no
@@ -54,6 +72,125 @@ carried_files() {
     done )
 }
 
+# carry_charter <folder>: the folder's standing words as ONE note of the resident tagged charter, once (a title its notes
+# hold already, $T/res.titles, is not carried again). CHARTER_SAID: what was done
+CHARTER_SAID=""
+carry_charter() {
+  local folder=$1 n title
+  python3 -I - "$folder" "$T/charter.args" "$T/charter.text" 2> "$T/charter.err" <<'PY' || { WHY="the standing words of the folder could not be read: $(first "$T/charter.err")"; return 1; }
+import json, os, sys
+folder, args, text = sys.argv[1:]
+ORDER = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
+top = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and os.path.isfile(os.path.join(folder, f)) and os.path.getsize(os.path.join(folder, f)) <= 1 << 20),
+             key=lambda f: (ORDER.index(f.upper()), f))
+parts = []
+for f in top:
+    t = open(os.path.join(folder, f), encoding="utf-8", errors="replace").read()
+    parts.append(f"# {f}: standing words, carried in at the move\n\n{t}" + ("" if t.endswith("\n") else "\n"))
+open(text, "w", encoding="utf-8").write("\n".join(parts))
+open(args, "w", encoding="utf-8").write(json.dumps({"kind": "plan", "title": f"charter: {', '.join(top)}, carried in at the move", "tags": ["charter"], "about": [],
+    "overrides": {"extraction": None, "level": "writer_only", "retention": None, "archive_after_days": None},
+    "source": "Imported", "written_from": [], "origin": None}, ensure_ascii=False) if top else "")
+PY
+  [ -s "$T/charter.args" ] || { CHARTER_SAID="no standing words in the folder"; return 0; }
+  title=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["title"])' "$T/charter.args")
+  if grep -qxF -- "$title" "$T/res.titles"; then CHARTER_SAID="carried before ($title)"; return 0; fi
+  lead_a call notes.create --place "$COMPANY" "$(cat "$T/charter.args")" --stdin text < "$T/charter.text" > "$T/charter.out" 2> "$T/charter.err" \
+    && [ "$(jget "$T/charter.out" answer)" = done ] && n=$(unwrap < "$T/charter.out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null) && [ -n "$n" ] \
+    || { WHY="notes.create of the standing words (the charter) with the resident's key: $(first "$T/charter.err" "$T/charter.out")"; return 1; }
+  printf '%s\n' "$title" >> "$T/res.titles"
+  CHARTER_SAID="carried now as the resident's note $n, tagged charter ($title)"
+}
+
+# carry_words <resident> <folder>: the folder's asks, requests and letters as turns in the resident's room, each file
+# (each piece) once by the record's carried= lines. WORDS_SAID: what was done
+WORDS_SAID=""
+carry_words() {
+  local name=$1 folder=$2 made=$FA/lead-$1.made list=$T/words.$1 i who rk key args head="" got posts=0
+  python3 -I - "$folder" "$made" "$ROOM" "$OWNER" "$list" > "$list.items" 2> "$list.err" <<'PY' || { WHY="the asks and letters of the folder could not be read: $(first "$list.err")"; return 1; }
+import hashlib, json, os, re, sys, time
+folder, made, room, owner, out = sys.argv[1:]
+PIECE = 48 * 1024   # a post's arguments travel as one argument of the program
+have = {l.rstrip("\n").split(" ", 1)[1] for l in open(made, encoding="utf-8") if l.startswith("carried=") and " " in l}
+top = [f for f in os.listdir(folder) if not f.startswith(".") and f.upper().endswith(".MD") and os.path.isfile(os.path.join(folder, f)) and os.path.getsize(os.path.join(folder, f)) <= 1 << 20]
+def who_when(f, *prefixes, cut=-3):
+    """the party a file's name names (its words in capitals after the prefix, before the name's character cut) and its
+    date (the name's eight digits, else the file's time)"""
+    stem = f[:cut]
+    for p in prefixes:
+        if stem.upper().startswith(p): stem = stem[len(p):]; break
+    m = re.search(r"(?<!\d)(\d{4})-?(\d{2})-?(\d{2})(?!\d)", stem)
+    when = f"{m[1]}-{m[2]}-{m[3]}" if m else time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(os.path.join(folder, f)))) + " (the file's time)"
+    words = []
+    for w in re.split(r"[-_ ]+", stem):
+        if not w or re.fullmatch(r"\d+", w) or w != w.upper(): break
+        words.append(w)
+    return (" ".join(words).lower() or "one the name does not say"), when
+OWNER_ASKS = re.compile(r"(ASKS?-(TO-)?(THE-)?OWNER.*|(THE-)?OWNER-ASKS)\.MD")
+items = []
+for f in top:
+    u = f.upper()
+    if OWNER_ASKS.fullmatch(u):
+        _, when = who_when(f)
+        items.append((f, "lead_a", True, f"{f}, the resident's asks to the Owner, dated {when}, carried in at the move (a record: it notifies nobody)"))
+    elif re.match(r"(ASKS?|REQUESTS?)-FROM-", u):
+        who, when = who_when(f, "ASKS-FROM-", "ASK-FROM-", "REQUESTS-FROM-", "REQUEST-FROM-")
+        items.append((f, "oa", False, f"{f}, an ask to you from {who}, dated {when}, carried in at the move (a record: open until you answer it; it notifies nobody)"))
+    elif u.endswith("-ASKS.MD") or u.endswith("-REQUESTS.MD"):
+        who, when = who_when(f, cut=f.rfind("-"))
+        items.append((f, "oa", False, f"{f}, the open asks between you and {who}, dated {when}, carried in at the move (a record: it notifies nobody)"))
+    elif re.match(r"(ASKS?|REQUESTS?)(-|\.MD)", u):
+        who, when = who_when(f, "ASKS-TO-", "ASK-TO-", "ASKS-", "ASK-", "REQUESTS-TO-", "REQUEST-TO-", "REQUESTS-", "REQUEST-")
+        items.append((f, "lead_a", False, f"{f}, your ask to {who}, dated {when}, carried in at the move (a record: it notifies nobody)"))
+    elif u.startswith("FROM-"):
+        who, when = who_when(f, "FROM-")
+        items.append((f, "oa", False, f"{f}, a letter to you from {who}, dated {when}, carried in at the move"))
+    elif u.startswith("ORDER-"):
+        who, when = who_when(f, "ORDER-FROM-", "ORDER-")
+        items.append((f, "oa", False, f"{f}, an order to you, dated {when}, carried in at the move"))
+    elif u.startswith("ANSWER-"):
+        who, when = who_when(f, "ANSWER-TO-", "ANSWERS-TO-", "ANSWER-")
+        items.append((f, "lead_a", False, f"{f}, your letter to {who}, dated {when}, carried in at the move"))
+def cut(b):
+    """pieces of at most PIECE bytes, each cut after a line's end when the piece holds one, else between characters"""
+    pieces = []
+    while b:
+        if len(b) <= PIECE: pieces.append(b); break
+        at = b.rfind(b"\n", 0, PIECE) + 1
+        if at == 0:
+            at = PIECE
+            while at > 0 and (b[at] & 0xC0) == 0x80: at -= 1
+        pieces.append(b[:at]); b = b[at:]
+    return pieces
+n = 0
+for f, who, to_owner, title in sorted(items, key=lambda it: (os.path.getmtime(os.path.join(folder, it[0])), it[0])):
+    b = open(os.path.join(folder, f), "rb").read(); pieces = cut(b)
+    for i, p in enumerate(pieces, 1):
+        key = f"{f}:{hashlib.sha256(b).hexdigest()[:16]}" + (f"#{i} of {len(pieces)}" if len(pieces) > 1 else "")
+        if key in have: continue
+        args = {"placing": {"room": room, "thread": None, "head": "@HEAD@", "answers": None, "addressed": [{"Person": owner}] if to_owner else [],
+                "once_for": None, "continues": None, "regenerates": None, "started_session": None},
+                "parts": [{"text": title + (f", piece {i} of {len(pieces)}" if len(pieces) > 1 else "") + ":\n\n" + p.decode("utf-8", errors="replace"), "quote": None}], "end": "Complete"}
+        open(f"{out}.{n}.args", "w", encoding="utf-8").write(json.dumps(args, ensure_ascii=False))
+        print(f"{n}\t{who}\t{key}"); n += 1
+print(sum(1 for f, *_ in items), file=open(f"{out}.files", "w"))
+PY
+  while IFS=$'\t' read -r -u 3 i who key; do
+    args=$(cat "$list.$i.args")
+    if [ -z "$head" ]; then
+      oa call talk.read.room --place "$COMPANY" "{\"room\":\"$ROOM\",\"after\":null,\"rows\":1}" > "$list.room" 2> "$list.room.err" < /dev/null \
+        && head=$(unwrap < "$list.room" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["head"]))' 2> /dev/null) && [ -n "$head" ] \
+        || { WHY="the Owner's read of the resident's room gave no head: $(first "$list.room.err" "$list.room")"; return 1; }
+    fi
+    "$who" call talk.turn.post --place "$COMPANY" "${args/\"@HEAD@\"/$head}" > "$list.$i.out" 2> "$list.$i.err" < /dev/null && [ "$(jget "$list.$i.out" answer)" = done ] \
+      && got=$(unwrap < "$list.$i.out" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["turn"], json.dumps(d["head"]))' 2> /dev/null) && [ -n "$got" ] \
+      || { WHY="${key%%:*} was not carried into the resident's room: $(first "$list.$i.err" "$list.$i.out")"; return 1; }
+    head=${got#* }; got=${got%% *}; posts=$((posts + 1))
+    printf 'carried=%s %s\n' "$got" "$key" >> "$made"
+  done 3< "$list.items"
+  WORDS_SAID="$posts turns carried in now (of $(cat "$list.files" 2> /dev/null || echo 0) files of asks, requests and letters; a file carried before is not carried again)"
+}
+
 # move_resident_in <resident> <folder>: attach (made once; a second run reads the record), the kind memory at its place,
 # the folder's notes carried in by the resident's key (each once), the kit into the folder, and START: the resident's
 # start line, printed. CARRIED: the notes carried now ("<kind> <note> <path>" a line); BEFORE: how many were carried before
@@ -71,6 +208,7 @@ move_resident_in() {
     && unwrap < "$T/res.listed" | python3 -I -c 'import json, sys; [print(n["title"]) for n in json.load(sys.stdin) if n["writer"] == sys.argv[1]]' "$LEAD" > "$T/res.titles" \
     || { WHY="notes.list at the resident's place with its own key: $(first "$T/res.listed.err" "$T/res.listed")"; return 1; }
   OVER=0
+  carry_charter "$folder" || return 1
   while read -r kind rel; do
     [ -n "$rel" ] || continue
     src=$folder/$rel; title="carried $rel"
@@ -88,12 +226,15 @@ print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about"
     printf '%s\n' "$title" >> "$T/res.titles"
     CARRIED="$CARRIED$kind $n $rel"$'\n'
   done < <(carried_files "$folder")
+  carry_words "$name" "$folder" || return 1
   mkdir -p "$folder/.oneiron" && chmod 700 "$folder/.oneiron" || { WHY="the folder $folder/.oneiron could not be made"; return 1; }
   ( umask 077; kit "$name" > "$folder/.oneiron/kit.txt.new" && mv "$folder/.oneiron/kit.txt.new" "$folder/.oneiron/kit.txt" ) \
     || { WHY="the kit of $name was not written into $folder/.oneiron/kit.txt"; return 1; }
   START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
   printf '%s' "$CARRIED" | sed 's/^/carried now: /'
   echo "carried before: $BEFORE"
+  echo "the charter: $CHARTER_SAID"
+  echo "the room: $WORDS_SAID"
   echo "left out over 1 MiB: $OVER"
   echo "the resident's start line (its kit: $folder/.oneiron/kit.txt):"
   echo "$START"
