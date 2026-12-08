@@ -109,6 +109,13 @@
 //! `session_id`, Antigravity's `conversationId`), else `ONEIRON_SESSION`. A harness that gives none (a company's loop
 //! with `--query` and `asked: ...`) is told apart by what was asked: its end goes on with the newest open turn,
 //! opened with no session, whose start wrote the same asks.
+//! A START THAT NAMES NO SESSION IS THE SEAT'S ONE START (row m3-hook-start-no-session-is-one-start): the kit's hook
+//! line names none, yet its start marks its turn open in the key folder all the same, under a session of the mark's
+//! own ([`HOOK_SESSION`], a digest of what was asked, the start's process and moment); the turn it opens names no
+//! session, as before. So the kit's MCP server finds the hook's start by that mark (the same harness, as for a named
+//! session) and gives no second start at the door, and notes the seat's writes under that session, which no end takes
+//! for another's: the session-less end books them, and takes away the marks of the session-less starts of its asks
+//! (of its own harness first).
 //!
 //! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`.
 //! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
@@ -641,9 +648,13 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 (Some(folder), None) => door_gave_start(folder),
                 _ => None,
             };
-            // The turn of a named session is marked open in the key folder, for the kit's MCP server (no session).
-            if let (Some(folder), Some(session)) = (&hook.folder, &session) {
-                mark_open(folder, session);
+            // The turn of a named session is marked open in the key folder, for the kit's MCP server (no session); a
+            // start that names none marks it under a session of the mark's own (row m3-hook-start-no-session-is-one-start).
+            if let Some(folder) = &hook.folder {
+                match &session {
+                    Some(session) => mark_open(folder, session),
+                    None => mark_open(folder, &sessionless_mark(&words)),
+                }
             }
             if let (Some(folder), Some(door)) = (&hook.folder, door_gave) {
                 mark_closed(folder, &door);
@@ -656,8 +667,10 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             let handed = Handed::of(&stdin());
             let session = session_named(session.or_else(|| handed.session.clone()).or_else(env_session));
             let ended = hook.end(&handed, session.as_deref());
-            if let (Some(folder), Some(session)) = (&hook.folder, &session) {
-                mark_closed(folder, session);
+            match (&hook.folder, &session) {
+                (Some(folder), Some(session)) => mark_closed(folder, session),
+                (Some(folder), None) => close_sessionless(folder, handed.asked.as_deref()),
+                _ => {}
             }
             ended
         }
@@ -769,6 +782,54 @@ fn open_session(folder: &std::path::Path) -> Option<String> {
 /// The first words of the session the MCP server names for a start it gives itself (row m3-start-at-the-door-with-no-hook):
 /// a turn marked open under such a session is the door's, never a hook's.
 pub const DOOR_SESSION: &str = "door-start-";
+
+/// The first words of the session a hook start that names NO session marks its turn open under (row
+/// m3-hook-start-no-session-is-one-start): then the digest of what it was asked ([`asks_digest`]), its process and its
+/// moment. Such a session is no other session's: its noted writes are the session-less turn's.
+pub const HOOK_SESSION: &str = "hook-start-";
+
+/// What was asked, its words joined by one space, as a digest of 16 hex digits (FNV-1a, 64 bits): a start and an end
+/// of no session that were handed the same asks give the same.
+fn asks_digest(asked: &str) -> String {
+    let digest = flat(asked).bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{digest:016x}")
+}
+
+/// The session a start that names none marks its turn open under: [`HOOK_SESSION`], the digest of its asks, its
+/// process and its moment.
+fn sessionless_mark(asked: &str) -> String {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{HOOK_SESSION}{}-{}-{at}", asks_digest(asked), std::process::id())
+}
+
+/// An end that names no session takes away the marks of the session-less starts it ends (row
+/// m3-hook-start-no-session-is-one-start): of the marks of its asks, those whose start shares its harness (a parent or
+/// a grandparent of each), else the newest of them; with no mark of its asks (or no asks handed), those whose start
+/// shares its harness by a parent ([`same_harness`] either way round). Nothing is said when none is found.
+fn close_sessionless(folder: &std::path::Path, asked: Option<&str>) {
+    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return };
+    let mine = lineage();
+    let ours: Vec<&str> = mine.iter().skip(1).take(2).map(String::as_str).collect();
+    let digest = asked.map(|a| format!("{HOOK_SESSION}{}-", asks_digest(a)));
+    // (session, moment, its start's processes) of each session-less start's mark
+    let mut marks: Vec<(String, u128, Vec<String>)> = Vec::new();
+    for file in files.flatten().filter(|f| f.path().extension().is_none()) {
+        let Ok(text) = std::fs::read_to_string(file.path()) else { continue };
+        let mut lines = text.lines().map(str::trim);
+        let (Some(theirs), Some(at)) = (lines.next().filter(|s| s.starts_with(HOOK_SESSION)), lines.next().and_then(|a| a.parse::<u128>().ok())) else { continue };
+        marks.push((theirs.to_string(), at, lines.filter(|l| !l.is_empty() && !l.starts_with(MACHINE)).map(str::to_string).collect()));
+    }
+    let of_asks: Vec<&(String, u128, Vec<String>)> = marks.iter().filter(|(s, _, _)| digest.as_deref().is_some_and(|d| s.starts_with(d))).collect();
+    let closing: Vec<&String> = if of_asks.is_empty() {
+        marks.iter().filter(|(_, _, started)| same_harness(&mine, started) || same_harness(started, &mine)).map(|(s, _, _)| s).collect()
+    } else {
+        let near: Vec<&String> = of_asks.iter().filter(|(_, _, started)| started.iter().skip(1).take(2).any(|p| ours.contains(&p.as_str()))).map(|(s, _, _)| s).collect();
+        if near.is_empty() { of_asks.iter().max_by_key(|(_, at, _)| *at).map(|(s, _, _)| s).into_iter().collect() } else { near }
+    };
+    for session in closing {
+        mark_closed(folder, session);
+    }
+}
 
 /// The first words of what a hook start prints in place of the start when the door gave it first in the session (row
 /// m3-hooked-seat-gets-one-start); the door's session and the rest of the line follow.
@@ -1075,7 +1136,9 @@ fn session_written(verb: &str, args: Option<&str>, answer: &Value) -> Option<Str
 /// door's own start ([`DOOR_SESSION`]) is no other (row m3-move-in-kept-turn-names-its-notes): the kit's MCP server
 /// gives that start when it finds no hook's mark (a hook start that names no session leaves none), and the writes it
 /// carries after are the harness session's own; so an end that noted none books them as before the door gave starts,
-/// and the door's own end books its own alone.
+/// and the door's own end books its own alone. So is the session a hook start that names none marks its turn under
+/// ([`HOOK_SESSION`], row m3-hook-start-no-session-is-one-start): the server notes the seat's writes there, and the
+/// session-less end books them.
 enum Bookable {
     Only(BTreeSet<String>),
     AllBut(BTreeSet<String>),
@@ -1094,12 +1157,14 @@ fn bookable(folder: Option<&std::path::Path>, session: Option<&str>) -> Bookable
     let Some(folder) = folder else { return Bookable::AllBut(BTreeSet::new()) };
     let Ok(files) = std::fs::read_dir(folder.join(SESSIONS)) else { return Bookable::AllBut(BTreeSet::new()) };
     let own = session.map(|s| session_file(folder, s));
+    // the door's own start's, and a session-less hook start's (row m3-hook-start-no-session-is-one-start): no other's
     let door = core_base::hex::encode(DOOR_SESSION.as_bytes());
+    let sessionless = core_base::hex::encode(HOOK_SESSION.as_bytes());
     let (mut mine, mut others) = (BTreeSet::new(), BTreeSet::new());
     for file in files.flatten() {
         let path = file.path();
         let ours = own.as_ref() == Some(&path);
-        if !ours && file.file_name().to_str().is_some_and(|name| name.starts_with(&door)) {
+        if !ours && file.file_name().to_str().is_some_and(|name| name.starts_with(&door) || name.starts_with(&sessionless)) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
@@ -3342,6 +3407,32 @@ mod tests {
         assert!(own.books("n-decision") && own.books("n-result") && !own.books("n-beta") && !own.books("n-unnoted"));
         let beta = bookable(Some(folder), Some("beta"));
         assert!(beta.books("n-beta") && !beta.books("n-decision"), "a session that noted its own books those alone");
+    }
+
+    /// Row m3-hook-start-no-session-is-one-start: a start that names no session marks its turn open under a session of
+    /// the mark's own, which the kit's server finds as this harness's start and notes its writes under; the session-less
+    /// end books them and takes away the mark of its asks, and a mark of other asks stays.
+    #[test]
+    fn a_start_with_no_session_is_marked_and_its_end_takes_the_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let mine = sessionless_mark("the  lead's\ntask");
+        let other = sessionless_mark("another task");
+        assert!(mine.starts_with(&format!("{HOOK_SESSION}{}-", asks_digest("the lead's task"))), "the same asks give the same digest");
+        mark_open(folder, &mine);
+        mark_open(folder, &other);
+        assert!(start_given(folder, None), "the mark of a start of this process's own harness is found");
+        assert_eq!(open_session(folder).map(|s| s.starts_with(HOOK_SESSION)), Some(true));
+        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
+        std::fs::write(session_file(folder, &mine), "n-plan\n").unwrap();
+        std::fs::write(session_file(folder, "beta"), "n-beta\n").unwrap();
+        let none = bookable(Some(folder), None);
+        assert!(none.books("n-plan") && none.books("n-unnoted") && !none.books("n-beta"), "the session-less mark's writes are the session-less end's");
+        close_sessionless(folder, Some("the lead's task"));
+        assert!(!open_file(folder, &mine).exists(), "the end of the same asks takes its mark away");
+        assert!(open_file(folder, &other).exists(), "a mark of other asks stays");
+        close_sessionless(folder, None);
+        assert!(!open_file(folder, &other).exists(), "an end handed no asks takes the marks of its own harness");
     }
 
     /// Row t06-kit-names-session: a write with no session of its own goes to the open turn whose start shares the
