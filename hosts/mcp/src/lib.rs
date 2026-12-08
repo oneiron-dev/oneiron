@@ -415,8 +415,10 @@ impl Server {
             _ => CallArguments::default(),
         };
         // Row hole-mcp-no-args-empty-object: a verb whose input form takes nothing takes its args left out, null or {}
-        // alike; the door is told none, which every form without fields reads (its bytes are none).
-        if arguments.args.as_deref().is_none_or(|args| no_args(args.get())) {
+        // alike; the door is told none, which every form without fields reads (its bytes are none). Args left out are told
+        // as none whatever the listing says, so only a null or {} given asks the door for the listing (row
+        // m3-verb-list-flat-in-old-vault: a dotted tool called with no args cost a second pack.list_verbs).
+        if arguments.args.as_deref().is_some_and(|args| no_args(args.get())) {
             // A listing the door does not give leaves the args as they came: the door answers the call as before.
             let verbs = listed.unwrap_or_else(|| self.verbs().unwrap_or_default());
             if verbs.iter().any(|v| v.get("name").and_then(Value::as_str) == Some(verb.as_str()) && input_schema(v, &self.forms).is_some_and(|s| takes_nothing(&s))) {

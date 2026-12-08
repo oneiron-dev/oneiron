@@ -639,7 +639,9 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         }
         // Each verb says whether the caller's Grant gives its power here, by the judgement every call gets.
         Step::ListVerbs => {
-            let granted = |verb: &core_pack_api::VerbDecl| crate::judge::judge_power(read, verb, &judged.actor, None, &f.place).is_ok();
+            // What does not change from verb to verb (the chain, the role table in force, the pause) is read once.
+            let judge = crate::judge::powers_at(read, &judged.actor, &f.place);
+            let granted = |verb: &core_pack_api::VerbDecl| judge.gives(verb);
             // A verb whose body is not here is listed with why (row hole-verbs-listed-when-passed-on): a pack this program
             // links under another declaration than the one in force waits on the Owner's pack.accept_upgrade.
             let changed = gate.changed_packs();

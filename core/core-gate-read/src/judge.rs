@@ -433,6 +433,8 @@ pub(crate) fn holders_of(actor: &ProvedActor, for_whom: Option<Holder>) -> Vec<H
 /// The chain of parents of a place (Scope's value, made from Project's links): a place in a
 /// project gets the project's chain; any other place stands alone.
 pub(crate) fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentChain, Refusal> {
+    #[cfg(test)]
+    reads::one(reads::CHAIN);
     match place.project {
         Axis::One(project) => core_project::parent_chain(&read.snapshot, ProjectId(project)),
         Axis::Whole => Ok(ParentChain::alone(*place)),
@@ -445,6 +447,8 @@ pub(crate) fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentC
 // TRIAL[gate-g3-8]: Grant's judgement needs this Setting (and Project's chain) before step 2's step "Setting (the values in force)"; it is read here, from the same snapshot, so SG-3 still holds.
 // CHOICE[role-presets-at-the-judgement]: the presets join where a call's power is judged, and the Setting's own value stays what the Owner set: the fold of Grants and `setting.read` show the Setting, so no pack's install changes a stored value or what a Grant given earlier folds to.
 pub(crate) fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
+    #[cfg(test)]
+    reads::one(reads::ROLE_TABLE);
     let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None, row: None };
     value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at).map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
 }
@@ -634,6 +638,82 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
     }
     let agent = agent_reach_of(read, &holders);
     Ok(Power { power: power.clone(), holders, asked, on_the_way: None, place: *place, reach, chain, role_table, allowed, agent })
+}
+
+/// [`judge_power`] of many verbs for ONE caller at ONE place, as `pack.list_verbs` asks it of every verb in force: each
+/// verb's yes or no is the one [`judge_power`] gives (`for_whom` none), and what does not depend on the verb (the holders
+/// standing, the place's chain, the role table in force and its read, the pause's value) is read once for the list, not
+/// once a verb (row m3-verb-list-flat-in-old-vault: 186 verbs each read the role table in force again).
+pub struct PowersAt<'r> {
+    read: &'r ReadState,
+    actor: &'r ProvedActor,
+    place: Place,
+    holders: Vec<Holder>,
+    /// `None`: no verb is given here, for a reason that is the same for every verb (a holder not standing, no chain, no
+    /// role table, the pause's value unreadable).
+    stands: Option<Standing>,
+}
+
+struct Standing {
+    chain: ParentChain,
+    role_table: Value,
+    table: Result<core_grant::RoleTable, Refusal>,
+    pause_after: Result<Value, Refusal>,
+}
+
+/// The judge of every verb's power for `actor` at `place` ([`PowersAt::gives`]).
+pub fn powers_at<'r>(read: &'r ReadState, actor: &'r ProvedActor, place: &Place) -> PowersAt<'r> {
+    let holders = holders_of(actor, None);
+    let stands = (|| {
+        if holders.iter().any(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
+            return None;
+        }
+        let chain = parent_chain_of(read, place).ok()?;
+        let role_table = role_table_in_force(read, &chain).ok()?;
+        let table = core_grant::RoleTable::read(&role_table);
+        let pause_after = pause_after(read, &chain);
+        Some(Standing { chain, role_table, table, pause_after })
+    })();
+    PowersAt { read, actor, place: *place, holders, stands }
+}
+
+impl PowersAt<'_> {
+    /// Whether the caller's Grants give `verb`'s power at the place: `judge_power(read, verb, actor, None, place).is_ok()`.
+    pub fn gives(&self, verb: &VerbDecl) -> bool {
+        let Some(s) = &self.stands else { return false };
+        let (read, actor) = (self.read, self.actor);
+        if let ProvedActor::Invitee { invitation, .. } = actor {
+            return invitation_power(read, verb, invitation, actor.holder()).is_ok();
+        }
+        let reach = Reach::At(self.place);
+        let judged = core_grant::judge_all_with(&self.holders, &verb.power, &reach, &read.folded.grant, s.table.as_ref(), &read.folded.people, &s.chain, read.times.authority).into_result();
+        let Ok(allowed) = judged.and_then(|allowed| packs_grants_count(read, actor, &self.holders, &verb.power, &reach, &s.role_table, &s.chain, allowed)) else { return false };
+        s.pause_after.as_ref().is_ok_and(|after| not_paused_after(read, &allowed, after).is_ok())
+    }
+}
+
+/// What [`powers_at`] reads once for a list and [`judge_power`] once a verb, counted in this crate's tests only (row
+/// m3-verb-list-flat-in-old-vault): the chain of parents, the role table in force, the pause's value. One count a thread.
+#[cfg(test)]
+pub(crate) mod reads {
+    use std::cell::Cell;
+    thread_local! {
+        static COUNTS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+    }
+    pub(crate) const CHAIN: usize = 0;
+    pub(crate) const ROLE_TABLE: usize = 1;
+    pub(crate) const PAUSE: usize = 2;
+    pub(crate) fn one(which: usize) {
+        COUNTS.with(|c| {
+            let mut n = c.get();
+            n[which] += 1;
+            c.set(n);
+        });
+    }
+    /// The reads since the last take, `[chain, role table, pause]`; the count starts again at nothing.
+    pub(crate) fn take() -> [u32; 3] {
+        COUNTS.with(|c| c.replace([0; 3]))
+    }
 }
 
 /// The pack a holder on the way is: the acting pack by its name, another by the packs whose verbs are in force.
@@ -1298,16 +1378,27 @@ pub fn wait_facts_reaching(
 /// `grant.paused` (Grant's `access::paused`, from the Grant's last-use row) until the Owner resumes it. A person's
 /// Grant never pauses; nothing here lets through what the judgement refused.
 fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Result<(), Refusal> {
+    not_paused_after(read, allowed, &pause_after(read, chain)?)
+}
+
+/// The value of the pause in force along `chain` (`grant.agent_access_pauses_after_unused_ms`; absent: no pause).
+fn pause_after(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
+    #[cfg(test)]
+    reads::one(reads::PAUSE);
     let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
     // A build that declares no such key (a bench's own tables) pauses nothing; every build of the Gate declares it.
-    let after = match read.tables.keys.get(&key) {
+    Ok(match read.tables.keys.get(&key) {
         Some(_) => int_in_force(read, &key, chain)?.map_or(Value::Absent, Value::Int),
         None => Value::Absent,
-    };
+    })
+}
+
+/// [`not_paused`] with the pause's value in force already read.
+fn not_paused_after(read: &ReadState, allowed: &Allowed, after: &Value) -> Result<(), Refusal> {
     for id in allowed.under.iter().filter_map(|u| u.basis.grant()) {
         if let Some((grant, _)) = read.folded.grant.grant(&id) {
             // One clock for the pause: the last use is written on the recording clock (the commit, the give, the resume).
-            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), &after, &read.folded.people, read.times.recording)?;
+            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), after, &read.folded.people, read.times.recording)?;
         }
     }
     Ok(())
@@ -2100,6 +2191,70 @@ mod tests {
 
     fn word_of<T: std::fmt::Debug>(r: Result<T, Refusal>) -> Name {
         r.expect_err("the call is refused").word
+    }
+
+    /// Row m3-verb-list-flat-in-old-vault, by count: `pack.list_verbs` judges every verb in force through ONE
+    /// [`powers_at`], which reads the chain of parents, the role table in force and the pause's value once for the whole
+    /// list, however many verbs, where the one-by-one judgement reads them once a verb. And it gives every verb, to every
+    /// caller (the Owner, a role at the vault, a role at one place, an agent's named powers, nobody's Grant, a pack's
+    /// own Grant, a call carried through a body) at every place (a world, another world, a project not in the vault),
+    /// the verdict [`judge_power`] gives.
+    #[test]
+    fn verb_list_reads_its_powers_once_for_the_list() {
+        use core_decls::grant::roles;
+        let v = vault();
+        let mut p = People::new(&["ann", "bob", "cy", "dee", "eve"], &["scribe"]);
+        let (ann, bob, cy, dee, scribe) = (p.holder("ann"), p.holder("bob"), p.holder("cy"), p.holder("dee"), p.holder("scribe"));
+        let mut role = |to: Holder, role: Name, reach: Reach| {
+            let g = Give { holder: to, role: Some(role), powers: BTreeSet::new(), reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+            p.fold("ann", act_kinds::GIVE, payload(&g)).expect("the Owner gives a role");
+        };
+        role(bob, roles::ADMIN, Reach::Vault);
+        role(cy, roles::MEMBER, Reach::At(world("a")));
+        role(dee, roles::DEPUTY, Reach::At(world("b")));
+        p.give(scribe, &[powers::READ, n("notes.list"), n("notes.write")], Reach::At(world("a")));
+        p.give(pack_holder(&n("notes")), &[n("notes.write")], Reach::At(world("a")));
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let j = judged(&read, &request(&p, "ann", "notes.list", ActInput::default())).expect("the Owner is judged");
+        let ProvedActor::Person(proved) = j.actor.clone() else { panic!("the Owner is proved as a person") };
+        let person = |name: &str, owner_grade: bool| ProvedActor::Person(Proved { person: p.person(name), owner_grade, ..proved });
+        let actors: Vec<(&str, ProvedActor)> = vec![
+            ("the Owner", person("ann", true)),
+            ("the Owner, not at owner grade", person("ann", false)),
+            ("an admin at the vault", person("bob", false)),
+            ("a member at world a", person("cy", false)),
+            ("a deputy at world b", person("dee", false)),
+            ("a person with no Grant", person("eve", false)),
+            ("an agent with named powers", person("scribe", false)),
+            ("a pack under its own Grant", ProvedActor::Pack(n("notes"))),
+            ("a call carried from the Owner through the agent", ProvedActor::Carried { outer: j.call, first: ann, chain: vec![ann, scribe], owner_grade: true, sign_in_alone: false }),
+        ];
+        let places = [("world a", world("a"), true), ("world b", world("b"), true), ("a project not in the vault", Place { project: Axis::One(id("no such project")), ..world("a") }, false)];
+        let verbs: Vec<&VerbDecl> = read.tables.verbs.iter().map(|e| &e.what.decl).collect();
+        assert!(verbs.len() > 3, "the bench declares many verbs: {}", verbs.len());
+        let (mut yes, mut no) = (0, 0);
+        for (who, actor) in &actors {
+            for (where_, place, chained) in &places {
+                reads::take();
+                let judge = powers_at(&read, actor, place);
+                let listed: Vec<bool> = verbs.iter().map(|d| judge.gives(d)).collect();
+                let once = reads::take();
+                let one_by_one: Vec<bool> = verbs.iter().map(|d| judge_power(&read, d, actor, None, place).is_ok()).collect();
+                let each = reads::take();
+                for ((d, l), o) in verbs.iter().zip(&listed).zip(&one_by_one) {
+                    assert_eq!(l, o, "{}: {who} at {where_}: the list says {l}, the one-by-one judgement {o}", d.name);
+                }
+                yes += listed.iter().filter(|g| **g).count();
+                no += listed.iter().filter(|g| !**g).count();
+                // [chain, role table, pause]: each at most once for the list; the chain always once.
+                assert!(once[0] == 1 && once[1] <= 1 && once[2] <= 1, "{who} at {where_}: the list read [chain, role table, pause] {once:?} times for {} verbs", verbs.len());
+                if *chained {
+                    assert_eq!(once, [1, 1, 1], "{who} at {where_}: the list reads the chain, the role table in force and the pause once each");
+                    assert!(each[0] as usize >= verbs.len() && each[1] as usize >= verbs.len(), "{who} at {where_}: one by one reads them once a verb: {each:?}");
+                }
+            }
+        }
+        assert!(yes > 0 && no > 0, "the bench gives some verbs and refuses others: {yes} given, {no} refused");
     }
 
     #[test]

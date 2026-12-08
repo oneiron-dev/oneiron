@@ -55,7 +55,7 @@ pub use fold::{
 pub use ends::{ActAt, EndCause, Ended, Ends, ProvedEnd, ends_of, stands_for};
 pub use rule::{GrantRule, RuleHanded};
 pub use judge::{
-    Allowed, Basis, Under, Verdict, admitted_grant, is_owner, judge, judge_act, judge_all, judge_at, judge_under, WorkBinding, owner_grants_naming, owner_grants_naming_keys,
+    Allowed, Basis, Under, Verdict, admitted_grant, is_owner, judge, judge_act, judge_all, judge_all_with, judge_at, judge_under, WorkBinding, owner_grants_naming, owner_grants_naming_keys,
     setting_key_power, setting_keys_named, judge_guest, judge_on_machine, judge_own_data, judge_with,
     owners,
 };

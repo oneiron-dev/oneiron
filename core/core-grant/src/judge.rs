@@ -694,13 +694,28 @@ pub fn judge_all(
     parents: &ParentChain,
     now: Moment,
 ) -> Verdict {
+    judge_all_with(actors, power, at, part, RoleTable::read(role_table).as_ref(), people, parents, now)
+}
+
+/// [`judge_all`] with the role table already read: for a caller that judges many powers for the same holders at the
+/// same place (the list of verbs, each verb's power), reading the table in force once and not once a power.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_all_with(
+    actors: &[Holder],
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    parents: &ParentChain,
+    now: Moment,
+) -> Verdict {
     if actors.is_empty() {
         return Verdict::No(Refusal::new(words::MISSING_POWER, "no holder to judge under"));
     }
-    let table = RoleTable::read(role_table);
     let mut all = Allowed { under: Vec::new(), line_maxima: BTreeMap::new() };
     for actor in actors {
-        match judge_with(actor, power, at, part, table.as_ref(), people, parents, now) {
+        match judge_with(actor, power, at, part, table, people, parents, now) {
             Verdict::No(r) => return Verdict::No(r),
             Verdict::Yes(a) => {
                 all.under.extend(a.under);
