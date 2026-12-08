@@ -38,11 +38,18 @@
 # the seat's charter and the asks, requests and letters as turns of its room; the cases standing words, open asks and
 # requests and rooms' turns read them. The case handover is green only when the new seat's first start shows the carried
 # file's text whole, line for line (a file over the start's one cap: to the cap, the rest by the one read it names).
+# A MEMORY FOLDER ONLY FROM THE PAGE (row m3-resident-move-memory-only-from-page): the move takes a --memory folder only
+# when the resident's page (its standing words) holds the line "memory folder: <whole path>"; the fixture's BRIEF.md
+# names its memory folder so. With --copied the copy's page must name the --memory folder. Three cases, on the fixture
+# only: memory not on the page (a move given a second folder the page does not name is refused by name, before anything
+# is made, and names the line that would allow it), memory on the page (the named folder's files are carried), memory
+# proposed (a second fixture resident, a Claude Code seat whose page names none: the move prints the folder it proposes
+# under a scratch config folder, says it is there and its count of files, carries nothing of it and goes on).
 # Exit 0, 1, 2 (usage).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
-SRC="" KEEP="" MEM=""
+SRC="" KEEP="" MEM="" MEM_OFF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP=--keep; shift ;;
@@ -70,9 +77,11 @@ MODEL_A=stand-in-model-a; MODEL_B=stand-in-model-b
 if [ -z "$SRC" ]; then
   SRC=$T/fixture; mkdir -p "$SRC/memory"
   printf '# Standing words\nYou are the %sloom seat of the house. Answer the owner in short lines; never ship a screen unchecked.\n' "$W" > "$SRC/CLAUDE.md"
-  printf '# Brief\nThe %sloom screens: the home, the library and the decisions page, drawn by hand and checked on a phone.\n' "$W" > "$SRC/BRIEF.md"
-  printf '# State\n- done: the %sloom home screen, pass 4\n- next: the library shelf, then the decisions page\n' "$W" > "$SRC/STATE.md"
   MEM=$T/fixture-memory-outside; mkdir -p "$MEM"   # the harness's own memory folder, outside the resident's
+  MEM_OFF=$T/fixture-memory-not-on-page; mkdir -p "$MEM_OFF"   # a memory folder the page does not name
+  printf -- '---\nname: off the page\ntype: project\n---\nThe %sloom shelf was once blue.\n' "$W" > "$MEM_OFF/project_off_the_page.md"
+  printf '# Brief\nThe %sloom screens: the home, the library and the decisions page, drawn by hand and checked on a phone.\nmemory folder: %s\n' "$W" "$MEM" > "$SRC/BRIEF.md"
+  printf '# State\n- done: the %sloom home screen, pass 4\n- next: the library shelf, then the decisions page\n' "$W" > "$SRC/STATE.md"
   mem() { printf -- '---\nname: %s\ntype: %s\n---\n%s\n' "$2" "$3" "$4" > "$MEM/$1.md"; }
   mem user_owner "who the owner is" user "The owner reads the ${W}loom screens on a phone first."
   mem feedback_checked "checked screens" feedback "Every ${W}loom screen is checked at two widths before it is shown."
@@ -121,6 +130,21 @@ if len(sys.argv) > 2 and sys.argv[2]:
 PY
 count() { grep -c "^$1 " "$T/kinds"; }
 echo "copy: green ($WHAT to scratch, $(find "$C" -type f | wc -l) files up to 1 MiB: standing words $(count standing), handover $(count handover), state $(count state), memory $(count memory), journal $(count journal), progress $(count progress), asks $(count asks), turns $(count turns), other words $(count words))"
+
+# ---- the memory folder only from the page (fixture only): first the move given a folder its page does not name, beside
+# the one it names: refused by name before anything is made
+: > "$T/mem.lines"
+if [ -n "$MEM_OFF" ]; then
+  MEMORY_DIRS=("$MEM" "$MEM_OFF"); WHY=""
+  HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.refused" 2>&1; rc=$?
+  printf '%s\n' "$WHY" > "$T/move.refused.why"
+  if [ $rc != 0 ] && [[ "$WHY" == "resident.memory_not_on_page: "* ]] && [[ "$WHY" == *"\"memory folder: $MEM_OFF\""*"(BRIEF.md) would allow it"* ]] \
+     && [[ "$WHY" != *"\"memory folder: $MEM\""* ]] && [ ! -e "$FA/lead-$NAME.made" ] && ! grep -q '^carried now: ' "$T/move.refused"; then
+    echo "memory not on the page: green (a move given a memory folder its page does not name is refused by name, resident.memory_not_on_page, before anything is made: no person, no note; the refusal names the line on the page, BRIEF.md, that would allow it)" >> "$T/mem.lines"
+  else
+    echo "memory not on the page: LACKS: the move given a memory folder its page does not name answered exit $rc: $(first "$T/move.refused.why" "$T/move.refused")" >> "$T/mem.lines"
+  fi
+fi
 
 # ---- seat 1: the move with the Claude Code kit, three turns through the door
 MEMORY_DIRS=(); [ -z "$MEM" ] || MEMORY_DIRS=("$MEM")
@@ -252,6 +276,31 @@ S2=seat2-$W
   || red "swap: the codex wrapper around the stand-in exited non-zero: $(first "$T/run.codex.err" "$T/run.codex")"
 [ -s "$T/handed.codex" ] && [ -s "$T/s2.mcp" ] || red "swap: the stand-in was handed no brief or made no calls: $(first "$T/run.codex.err" "$T/s2.mcp.err")"
 room_of a "$T/room.after" || red "swap: the Owner's read of the room: $WHY"
+# ---- the memory folder only from the page (fixture only): the folder the page names was taken by the main move; a second
+# resident, a Claude Code seat whose page names none, is shown the folder the move proposes and nothing of it is carried
+if [ -n "$MEM_OFF" ]; then
+  nm=$(find "$MEM" -maxdepth 1 -type f -name '*.md' ! -name MEMORY.md | wc -l); mc=$(grep -c "^memory [^ ]* $MEM/" "$T/carried")
+  if grep -qxF "the memory folder $MEM: named on the resident's page (BRIEF.md), taken READ ONLY, at most 1 MiB a file" "$T/move" && [ "$nm" -gt 0 ] && [ "$mc" = "$nm" ] \
+     && ! grep -q "$MEM_OFF" "$T/carried" "$T/res.titles"; then
+    echo "memory on the page: green (the folder the page names by its line on BRIEF.md is taken: $mc of its $nm memory files carried, and nothing of the folder refused before)" >> "$T/mem.lines"
+  else
+    echo "memory on the page: LACKS: of the $nm memory files of the folder the page names, $mc carried, or the folder refused before was carried: $(grep -m1 '^the memory folder ' "$T/move" | head -c 200)" >> "$T/mem.lines"
+  fi
+  NAME2=resident2; C2=$T/folder-$NAME2; mkdir -p "$C2"
+  printf '# Brief\nThe %sfern pages: the second resident of the rehearsal, its page naming no memory folder.\n' "$W" > "$C2/BRIEF.md"
+  printf 'Handover of the second resident: the %sfern pages are drawn.\n' "$W" > "$C2/HANDOVER.md"
+  C2=$(cd "$C2" && pwd); CFG=$T/claude-config; PROP=$CFG/projects/$(printf '%s' "$C2" | sed 's/[^A-Za-z0-9]/-/g')/memory
+  mkdir -p "$PROP" && printf 'never read\n' > "$PROP/project_one.md" && printf 'never read\n' > "$PROP/project_two.md" && chmod 000 "$PROP"/*.md \
+    || red "the second resident's proposed memory folder could not be made"
+  MEMORY_DIRS=()
+  CLAUDE_CONFIG_DIR=$CFG HARNESS=claude-code move_resident_in "$NAME2" "$C2" > "$T/move.proposed" 2>&1; rc=$?
+  if [ $rc = 0 ] && grep -qxF "the memory folder proposed (Claude Code; the page names none): $PROP: it is there and holds 2 files at its top; no file in it opened, nothing of it copied; the line \"memory folder: $PROP\" on the page (BRIEF.md) and --memory $PROP would take it" "$T/move.proposed" \
+     && ! grep -q "^carried now: memory " "$T/move.proposed" && ! grep -q "$PROP" <(grep '^carried now: ' "$T/move.proposed") && grep -q '^carried now: plan ' "$T/move.proposed" && [ -s "$FA/lead-$NAME2.made" ]; then
+    echo "memory proposed: green (a Claude Code seat whose page names no memory folder: the move prints the folder it proposes, <config>/projects/<the seat's folder>/memory, says it is there and holds 2 files, carries nothing of it, and goes on: the resident moved in with its handover)" >> "$T/mem.lines"
+  else
+    echo "memory proposed: LACKS: the move of a seat whose page names no memory folder (exit $rc): $(grep -m1 '^the memory folder' "$T/move.proposed" | head -c 200) $WHY" >> "$T/mem.lines"
+  fi
+fi
 echo "swap: green (seat 1 ended; the same person by the Codex kit in the same folder, $MODEL_B named in .codex/config.toml, its key folder a copy of the first seat's; the wrapper ran the stand-in, which made its calls through the codex MCP entry)"
 
 # ---- cases
@@ -408,6 +457,7 @@ kept = [t for t in room_after if t["row"]["author"] == P and t["end"] == "Comple
 case("turn kept", len(kept) == 1, "the codex wrapper's hook end kept the new seat's turn Complete in the same room, by the same person",
      f"{len(kept)} turns of the new seat kept Complete in the room by the person, not one")
 if s2.get("red"): lines.append(f"calls: LACKS: the new seat's calls stopped: {s2['red'][:200]}")
+lines += [l for l in text("mem.lines").splitlines() if l]   # the memory folder only from the page (fixture only)
 for l in lines: print(l)
 g = sum(1 for l in lines if ": green (" in l); o = sum(1 for l in lines if ": REAL RUN OWED (" in l)
 print(f"TALLY: the rehearsal ran through the swap (claude-code to codex, another model named): {len(lines)} cases, {g} green, {len(lines) - g - o} LACKS" + (f", {o} REAL RUN OWED" if o else ""))

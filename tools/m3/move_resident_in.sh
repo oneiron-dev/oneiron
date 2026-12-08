@@ -32,6 +32,16 @@
 # the file's time), then the text whole (a file over 48 KiB in pieces cut at a line's end), oldest first; a carried ask
 # is a record: it starts nothing and notifies nobody. Each is kept in the record (carried=<turn> <file>:<its sha256, 16
 # digits>[#<piece> of <pieces>]); a run again posts only a file not carried yet or changed since.
+# A MEMORY FOLDER ONLY FROM THE PAGE (row m3-resident-move-memory-only-from-page; the Orchestrator's ruling of 8 Dec 15:54:
+# naming a harness's memory folder is an act of access). The resident's page is its standing words above (CHARTER.md,
+# CLAUDE.md, AGENTS.md, GEMINI.md, BRIEF.md at the folder's top), and a memory folder stands on it by ONE line form:
+#   memory folder: <the folder's whole path>
+# A --memory folder no such line names is refused by name (resident.memory_not_on_page) before anything is made: nothing
+# of it is copied, and the refusal names the line that would allow it and the page's file. A folder the page names is
+# taken by --memory as before: READ ONLY, at most 1 MiB a file. For a Claude Code seat whose page names no memory folder
+# the move PROPOSES one and prints it: <config>/projects/<the seat's folder, each character not a letter or digit (so
+# each /) as ->/memory, <config> being CLAUDE_CONFIG_DIR, else ~/.claude; it says whether that folder is there and how
+# many files it holds at its top, opens no file in it, copies nothing and goes on with the move.
 # It writes the resident's kit, as tools/m2/attach.sh prints it for the harness (<kind>: claude-code, antigravity, codex
 # or grok; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key) and
 # prints the resident's start line: the hooks' variables and hook line 1. It starts no resident, switches none, reads no
@@ -70,6 +80,68 @@ carried_files() {
       d=$(cd "$d" && pwd)
       for f in "$d"/*.md; do [ -f "$f" ] && [ "$(basename "$f")" != MEMORY.md ] && echo "memory $f"; done
     done )
+}
+
+# page_memory <folder> <out>: the resident's page, read: "page <file>" a line for each of its files (the standing words'
+# order), then "<file>\t<path>" a line for each memory folder a line of it names ("memory folder: <whole path>")
+page_memory() {
+  python3 -I - "$1" > "$2" 2> "$2.err" <<'PY'
+import os, re, sys
+folder = sys.argv[1]
+ORDER = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
+page = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and os.path.isfile(os.path.join(folder, f))), key=lambda f: (ORDER.index(f.upper()), f))
+for f in page: print("page", f)
+for f in page:
+    for l in open(os.path.join(folder, f), encoding="utf-8", errors="replace"):
+        m = re.fullmatch(r"\s*memory folder: (/.*?)\s*", l.rstrip("\n"))
+        if m: print(f"{f}\t{m[1]}")
+PY
+}
+# memory_from_page <folder>: each folder of MEMORY_DIRS must stand on the resident's page, else the move is refused
+# (WHY: resident.memory_not_on_page ...); MEMORY_SAID: one line a folder taken, named on the page and not given, or
+# proposed (a Claude Code seat whose page names none)
+MEMORY_SAID=""
+memory_from_page() {
+  local folder=$1 pf d rd p named off="" taken="" cfg prop n
+  page_memory "$folder" "$T/page.memory" || { WHY="the resident's page could not be read: $(first "$T/page.memory.err")"; return 1; }
+  # the page's file a line is proposed for: the one that names a memory folder already, else BRIEF.md, else the first
+  pf=$(grep -v '^page ' "$T/page.memory" | cut -f1 | head -1)
+  [ -n "$pf" ] || pf=$(sed -n 's/^page //p' "$T/page.memory" | grep -ix brief.md | head -1)
+  [ -n "$pf" ] || pf=$(sed -n 's/^page //p' "$T/page.memory" | head -1); pf=${pf:-BRIEF.md}
+  MEMORY_SAID=""
+  for d in "${MEMORY_DIRS[@]}"; do
+    [ -n "$d" ] || continue
+    rd=$(cd "$d" 2> /dev/null && pwd -P) || rd=$d
+    named=""
+    while IFS=$'\t' read -r f p; do
+      [ "$f" != "${f#page }" ] && continue
+      { [ "$p" = "$d" ] || [ "$(cd "$p" 2> /dev/null && pwd -P)" = "$rd" ]; } && { named=$f; break; }
+    done < "$T/page.memory"
+    if [ -n "$named" ]; then
+      taken="$taken$rd"$'\n'; MEMORY_SAID="${MEMORY_SAID}the memory folder $d: named on the resident's page ($named), taken READ ONLY, at most 1 MiB a file"$'\n'
+    else off="$off \"memory folder: $d\""; fi
+  done
+  if [ -n "$off" ]; then
+    p=$(sed -n 's/^page //p' "$T/page.memory" | paste -sd, - | sed 's/,/, /g'); p=${p:-the folder holds none of its files}
+    WHY="resident.memory_not_on_page: the memory folder given by --memory is not named on the resident's page ($p); nothing of it was copied and nothing was made. The line$off on the page ($pf) would allow it"
+    return 1
+  fi
+  while IFS=$'\t' read -r f p; do
+    [ "$f" != "${f#page }" ] && continue
+    rd=$(cd "$p" 2> /dev/null && pwd -P) || rd=$p
+    grep -qxF -- "$rd" <<< "$taken" || MEMORY_SAID="${MEMORY_SAID}the memory folder $p: named on the resident's page ($f) and not given by --memory, so not carried"$'\n'
+  done < "$T/page.memory"
+  if [ -z "$(grep -v '^page ' "$T/page.memory")" ] && [ "${HARNESS:-claude-code}" = claude-code ]; then
+    cfg=${CLAUDE_CONFIG_DIR:-${HOME:+$HOME/.claude}}
+    if [ -z "$cfg" ]; then MEMORY_SAID="${MEMORY_SAID}the memory folder proposed: none (no CLAUDE_CONFIG_DIR and no HOME to find Claude Code's config folder by)"$'\n'
+    else
+      prop=$cfg/projects/$(printf '%s' "$folder" | sed 's/[^A-Za-z0-9]/-/g')/memory
+      if [ -d "$prop" ]; then n=$(find "$prop" -mindepth 1 -maxdepth 1 -type f 2> /dev/null | wc -l); n="it is there and holds $n files at its top"
+      else n="it is not there"; fi
+      MEMORY_SAID="${MEMORY_SAID}the memory folder proposed (Claude Code; the page names none): $prop: $n; no file in it opened, nothing of it copied; the line \"memory folder: $prop\" on the page ($pf) and --memory $prop would take it"$'\n'
+    fi
+  fi
+  return 0
 }
 
 # carry_charter <folder>: the folder's standing words as ONE note of the resident tagged charter, once (a title its notes
@@ -200,6 +272,8 @@ move_resident_in() {
   CARRIED=""; BEFORE=0
   [ -d "$folder" ] || { WHY="no folder $folder"; return 1; }
   folder=$(cd "$folder" && pwd)
+  # a memory folder only from the resident's page: refused before anything is made
+  memory_from_page "$folder" || return 1
   attach "$name" && attached "$name" || return 1
   ask "notes.kind.register of the kind memory at the resident's place on A" "$T/kind.memory" oa call notes.kind.register --place "$COMPANY" "$M3_MEMORY_KIND" || return 1
   [ "$(jget "$T/kind.memory" answer)" = done ] || { WHY="notes.kind.register of the kind memory at the resident's place did not answer done: $(first "$T/kind.memory")"; return 1; }
@@ -235,6 +309,7 @@ print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about"
   echo "carried before: $BEFORE"
   echo "the charter: $CHARTER_SAID"
   echo "the room: $WORDS_SAID"
+  printf '%s' "$MEMORY_SAID"
   echo "left out over 1 MiB: $OVER"
   echo "the resident's start line (its kit: $folder/.oneiron/kit.txt):"
   echo "$START"
