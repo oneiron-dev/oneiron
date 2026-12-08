@@ -34,6 +34,15 @@ const OLDEST: u8 = b'a';
 const NEWEST: u8 = b'd';
 const SESSION: u8 = b's';
 const MESSAGE: u8 = b'm';
+/// Each thread turn under its thread's anchor, and each turn under the turn it follows (row
+/// m3-talk-other-verbs-flat-in-old-vault), both oldest first: a thread's, a turn's replies' and a thread's turn models'
+/// reads cost what they return. Complete under the marker [`links_marker_key`].
+const THREAD: u8 = b't';
+const PARENT: u8 = b'f';
+/// Each answer posted with `once_for` under the turn it answers once (q117 of row m3-talk-other-verbs-flat-in-old-vault):
+/// one row per answering turn, keyed by the asked turn and the answering turn, so two machines' answers never write over
+/// each other and a post's first answer reads the answers to its turn alone. Complete under the same marker.
+const ONCE: u8 = b'o';
 
 fn base(room: Id) -> Vec<u8> {
     [conversation_row_key(room).key.as_slice(), b"/index"].concat()
@@ -42,6 +51,40 @@ fn base(room: Id) -> Vec<u8> {
 /// The marker of a complete index: written once, by a new room's first post or by the post that completes it.
 pub(super) fn marker_key(room: Id) -> RowKey {
     RowKey::new(kinds::ROOM_INDEX, base(room))
+}
+
+/// The marker of complete families by thread and by parent: written once, by a new room's first post or by the post that
+/// completes them ([`complete_links`]).
+pub(super) fn links_marker_key(room: Id) -> RowKey {
+    RowKey::new(kinds::ROOM_INDEX, [base(room).as_slice(), b"/links"].concat())
+}
+
+fn link_prefix(room: Id, f: u8, of: Id) -> Vec<u8> {
+    [family(room, f).as_slice(), &of.to_stored()].concat()
+}
+
+/// The rows of one turn in the families by thread and by parent, at the turn's place.
+pub(super) fn link_rows(room: Id, place: Place, turn: &Turn, id: Id) -> Result<Vec<Draft>, Refusal> {
+    [turn.thread.map(|anchor| (THREAD, anchor)), turn.follows.map(|parent| (PARENT, parent)), turn.once_for.map(|once| (ONCE, once.turn))]
+        .into_iter()
+        .flatten()
+        .map(|(f, of)| naming([link_prefix(room, f, of).as_slice(), &time_suffix(OLDEST, turn.at, id)].concat(), place, id))
+        .collect()
+}
+
+/// The families by thread and by parent of a room this act is shown no marker of, completed in the batch of a post by
+/// ADDING rows only (each turn this act read, at its own row's place), and the marker at the post's place.
+pub(super) fn complete_links(call: &Call<'_>, read: &Read, room: Id, place: Place, mut batch: Batch) -> Result<Batch, Refusal> {
+    let standing: BTreeSet<Vec<u8>> = [THREAD, PARENT, ONCE].into_iter().flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family(room, f))).map(|(key, _)| key).collect();
+    for turn in read.standing.turns.iter().filter(|t| !read.standing.unseen.contains(&t.id)) {
+        let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else { continue };
+        for draft in link_rows(room, row.place, &turn.row, turn.id)? {
+            if !standing.contains(&draft.key.key) {
+                batch = batch.put(draft);
+            }
+        }
+    }
+    Ok(batch.expect(links_marker_key(room), core_pack_api::rows::store::Expected::Absent).put(Draft::new(links_marker_key(room), kinds::ROOM_INDEX, place, Vec::from(*b"indexed by link"))))
 }
 
 fn family(room: Id, family: u8) -> Vec<u8> {
@@ -314,6 +357,32 @@ impl Points<'_, '_> {
         out
     }
 
+    /// The turns this act is shown of the family by thread (`f` THREAD) or by parent (PARENT) of `of`, by (moment, id).
+    fn linked(&self, f: u8, of: Id) -> Vec<(Id, Turn)> {
+        let mut out: Vec<(Id, Turn)> = self.call.view.scan(&kinds::ROOM_INDEX, &link_prefix(self.room, f, of)).into_iter()
+            .filter_map(|(_, row)| postcard::from_bytes::<Id>(&row.body).ok())
+            .filter_map(|id| self.turn(id).map(|turn| (id, turn)))
+            .filter(|(_, turn)| if f == THREAD { turn.thread == Some(of) } else { turn.follows == Some(of) })
+            .collect();
+        out.sort_by_key(|(id, turn)| (turn.at, *id));
+        out.dedup_by_key(|(id, _)| *id);
+        out
+    }
+
+    /// A reply's quote strip as the whole room's read makes it (`kept::strip`): the quoted message's words when this
+    /// act is shown its row.
+    fn strip(&self, by_message: Id, quote: crate::forms::QuoteArgs) -> crate::forms::QuoteStrip {
+        let key = RowKey::new(kinds::ROOM_INDEX, [family(self.room, MESSAGE).as_slice(), &quote.message.to_stored()].concat());
+        let text = self.call.view.get(&key).and_then(|row| postcard::from_bytes::<Id>(&row.body).ok()).and_then(|turn| self.kept(&message_row_key(self.room, turn, quote.message))).and_then(|row| message_of(&row).map(|(_, text, _)| text));
+        match text {
+            Some(text) => {
+                let words = text.chars().skip(quote.start as usize).take(quote.end.saturating_sub(quote.start) as usize).collect();
+                crate::forms::QuoteStrip { by_message, quote: Some(quote), state: crate::forms::StripState::Fresh, text: Some(words) }
+            }
+            None => crate::forms::QuoteStrip { by_message, quote: None, state: crate::forms::StripState::Withheld, text: None },
+        }
+    }
+
     /// A turn as the whole room's read holds it: its messages in order and its newest end.
     fn standing(&self, id: Id, turn: Turn, texts: &mut BTreeMap<Id, (Message, String)>) -> StandingTurn {
         let prefix = turn_row_key(self.room, id).key;
@@ -377,9 +446,16 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
     let room = match ask {
         ReadAsk::Room(args) => args.room,
         ReadAsk::Turn(args) => args.room,
+        ReadAsk::Span(args) => args.room,
+        ReadAsk::Thread(args) => args.room,
+        ReadAsk::Replies(args) => args.room,
+        ReadAsk::TurnModels(args) if args.thread.is_some() => args.room,
         _ => return None,
     };
     call.view.get(&marker_key(room))?;
+    if matches!(ask, ReadAsk::Thread(_) | ReadAsk::Replies(_) | ReadAsk::TurnModels(_)) {
+        call.view.get(&links_marker_key(room))?;
+    }
     let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
     let mut texts = BTreeMap::new();
     let answer = match ask {
@@ -416,24 +492,203 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
             };
             done(&RoomPage { turns, next_after, head, read_on, turn_headers }, Batch::new())
         }
-        _ => return None,
+        ReadAsk::Span(args) => {
+            // A span of the trunk by the index (row m3-talk-other-verbs-flat-in-old-vault): the main line read up from
+            // `through` by its parents until `after`, each a turn this act is shown on the trunk. Any other span (a
+            // thread's, one whose `after` is not met before a turn not shown or the root) is read whole, as before:
+            // its answer or refusal is the whole read's.
+            let trunk = |id: Id| points.turn(id).filter(|turn| turn.thread.is_none());
+            if trunk(args.after).is_none() || trunk(args.through).is_none() {
+                return None;
+            }
+            if args.include_forks {
+                return Some(Err(crate::body::refuse(crate::words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::SpanHasForks.reason().into())));
+            }
+            let (mut line, mut cursor, mut met) = (Vec::new(), args.through, BTreeSet::new());
+            while cursor != args.after {
+                if !met.insert(cursor) {
+                    return None;
+                }
+                let turn = trunk(cursor)?;
+                let parent = turn.follows?;
+                line.push((cursor, turn));
+                cursor = parent;
+            }
+            line.reverse();
+            if args.session.is_some_and(|session| line.iter().any(|(_, turn)| turn.session != session)) {
+                return Some(Err(crate::body::refuse(crate::words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::SpanOtherSession.reason().into())));
+            }
+            let turns: Vec<StandingTurn> = line.into_iter().map(|(id, turn)| points.standing(id, turn, &mut texts)).collect();
+            done(&crate::forms::SpanRead { turns: turns.iter().map(|t| seen_by(&points, &texts, t)).collect() }, Batch::new())
+        }
+        // The thread's, a turn's replies' and a thread's turn models' reads by the families by thread and by parent
+        // (row m3-talk-other-verbs-flat-in-old-vault): what the whole read lists, from the rows that name it.
+        ReadAsk::Thread(args) => {
+            let list = if points.turn(args.thread).is_some() { points.linked(THREAD, args.thread) } else { Vec::new() };
+            let cut = match crate::room_pages::cut_page_after(&list, |t| t.0, args.after, rows) {
+                Ok(cut) => cut,
+                Err(refused) => return Some(Err(page_refused(refused))),
+            };
+            let fresh_for_ms = match call.body.int(call.cx, &crate::keys::THREAD_FRESH_FOR) {
+                Ok(secs) => u64::try_from(secs).unwrap_or(0).saturating_mul(1_000),
+                Err(refusal) => return Some(Err(refusal)),
+            };
+            let page: Vec<StandingTurn> = list[cut.start..cut.end].iter().map(|(id, turn)| points.standing(*id, turn.clone(), &mut texts)).collect();
+            let turns = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
+            let live = list.last().is_some_and(|(_, t)| call.cx.at.0.saturating_sub(t.at.0) <= fresh_for_ms);
+            done(&crate::forms::ThreadPage { turns, next_after: cut.next_after, count: list.len() as u64, last_at: list.last().map(|(_, t)| t.at), live }, Batch::new())
+        }
+        ReadAsk::Replies(args) => {
+            let list = if points.turn(args.turn).is_some() { points.linked(PARENT, args.turn) } else { Vec::new() };
+            let cut = match crate::room_pages::cut_page_after(&list, |t| t.0, args.after, rows) {
+                Ok(cut) => cut,
+                Err(refused) => return Some(Err(page_refused(refused))),
+            };
+            let page: Vec<StandingTurn> = list[cut.start..cut.end].iter().map(|(id, turn)| points.standing(*id, turn.clone(), &mut texts)).collect();
+            let replies: Vec<crate::forms::TurnSeen> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
+            let strips = replies.iter().flat_map(|reply| reply.messages.iter()).filter_map(|message| texts.get(&message.message).and_then(|(row, _)| row.quote).map(|quote| points.strip(message.message, quote))).collect();
+            done(&crate::forms::RepliesPage { replies, strips, next_after: cut.next_after }, Batch::new())
+        }
+        ReadAsk::TurnModels(args) => {
+            let thread = args.thread?;
+            let list = if points.turn(thread).is_some() { points.linked(THREAD, thread) } else { Vec::new() };
+            let cut = match crate::room_pages::cut_page_after(&list, |t| t.0, args.after, rows) {
+                Ok(cut) => cut,
+                Err(refused) => return Some(Err(page_refused(refused))),
+            };
+            done(&crate::forms::TurnModels { turns: list[cut.start..cut.end].iter().map(|(id, _)| crate::forms::TurnModel { turn: *id, model: None }).collect(), next_after: cut.next_after }, Batch::new())
+        }
     };
     Some(Ok(answer))
 }
 
 /// What a post reads of the room by the index (row m3-talk-turn-plan-flat-in-old-vault), when this act is shown both
-/// markers and the post is a plain one (no thread, quote, answer, once-for, retry, ask again or stream) whose head,
-/// this machine's head, is none or a turn this act is shown: by point reads, this machine's head as the whole read
-/// finds it, the newest turn shown (the open session), the turn the input names as its head and the turn it goes
-/// on with, each with its messages and tail, and the close of each one's session. So the post costs what it names,
-/// not the room's length. The plan answers over these as over the whole room: every other turn it would read is
-/// asked of by none of its checks for such a post, and the chain above them is cut (`Standing::chain_cut`).
-/// `None`: the room is read whole, as before.
+/// markers and the post is not a stream's, an ask again's or a once-for answer's (row m3-talk-other-verbs-flat-in-old-vault
+/// widened it from a plain post to one with a thread, a quote, an answer or a retry), and its head, this machine's
+/// head, is none or a turn this act is shown: by point reads, this machine's head as the whole read finds it, the
+/// newest turn shown (the open session), each turn the input names (its head, the turn it goes on with, its thread,
+/// the turn it makes again, the turn of the message it answers and of each message it quotes), each with its
+/// messages and tail, and the close of each one's session. So the post costs what it names, not the room's length.
+/// The plan answers over these as over the whole room: every other turn it would read is asked of by none of its
+/// checks for such a post, and the chain above them is cut (`Standing::chain_cut`). `None`: the room is read whole.
 pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) -> Option<Read> {
     let placing = &ask.placing;
-    let plain = ask.from_stream.is_none() && ask.asks_again.is_none() && placing.thread.is_none() && placing.answers.is_none() && placing.once_for.is_none() && placing.regenerates.is_none() && ask.parts.iter().all(|part| part.quote.is_none());
-    let room = placing.room;
-    if !plain || !crate::room_index_written() || call.view.get(&marker_key(room)).is_none() || call.view.get(&place_marker_key(room)).is_none() {
+    if ask.from_stream.is_some() || ask.asks_again.is_some() {
+        return None;
+    }
+    let messages: Vec<Id> = placing.answers.into_iter().chain(ask.parts.iter().filter_map(|part| part.quote.map(|quote| quote.message))).collect();
+    let quotes = ask.parts.iter().any(|part| part.quote.is_some());
+    // A once-for answer reads the turn it answers and every answer posted once for it (the family by once-for): the
+    // first answer (`turn_plan::first_answer`) is the least of those, as of the whole room.
+    let once: Vec<Option<Id>> = placing.once_for.map(|once| once_answers(call, placing.room, once.turn)).unwrap_or_default();
+    let named: Vec<Option<Id>> = [placing.head, placing.continues, placing.thread, placing.regenerates, placing.once_for.map(|once| once.turn)].into_iter().chain(once).collect();
+    read_named(call, placing.room, &named, &messages, placing.head.filter(|_| quotes))
+}
+
+/// The turns the family by once-for names under `asked` (each confirmed by `read_named`'s point read).
+fn once_answers(call: &Call<'_>, room: Id, asked: Id) -> Vec<Option<Id>> {
+    call.view.scan(&kinds::ROOM_INDEX, &link_prefix(room, ONCE, asked)).into_iter().map(|(_, row)| postcard::from_bytes::<Id>(&row.body).ok()).collect()
+}
+
+/// The newest turn this act is shown of the thread `anchor` (by moment, then id), by the family by thread: the turn a
+/// request of `talk.turn.ask_again` on a thread turn follows. `None`: no complete families this act is shown.
+pub(super) fn thread_tip(call: &Call<'_>, room: Id, anchor: Id) -> Option<Option<Id>> {
+    if !crate::room_index_written() || call.view.get(&links_marker_key(room)).is_none() {
+        return None;
+    }
+    let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
+    Some(points.linked(THREAD, anchor).last().map(|(id, _)| *id))
+}
+
+/// This machine's word on its line rows (`talk.line`, one machine's): `whole` when the last head move wrote the main
+/// line to its head whole (every mark under a parent it was shown), `owed` when it left a mark unwritten under a parent
+/// its mover was not shown. Of the kind of this machine's head, so it travels nowhere, as the line rows do not.
+pub(super) fn line_state_key(room: Id) -> RowKey {
+    RowKey::new(kinds::HEAD, [conversation_row_key(room).key.as_slice(), b"/head/line"].concat())
+}
+pub(super) const LINE_WHOLE: &[u8] = b"whole";
+pub(super) const LINE_OWED: &[u8] = b"owed";
+
+/// `talk.head.move` by the index (q117 of row m3-talk-other-verbs-flat-in-old-vault): from the head that stands up and
+/// from `to` up, one step each in turn, to their first common turn, and the marks from there down to `to` that differ
+/// from the line rows held. The line above that turn is the head's, whole: this machine's last whole move said so, its
+/// head row names `from` and no turn of another machine carried the head on since (each post on the head marks its
+/// own step). So the move costs its distance, not the room's age, and leaves the line rows the whole write leaves.
+/// `None` (the move reads the room and writes the line whole, as before): no index, `from` none, no word of a whole
+/// line, the head not `from` as written, a turn on the way not shown or in a thread, or a loop.
+pub(super) fn head_move_marks(call: &Call<'_>, room: Id, from: Option<Id>, to: Id) -> Option<(Option<Id>, Vec<(Id, Id)>)> {
+    let from = from?;
+    if !crate::room_index_written() || call.view.get(&marker_key(room)).is_none() || call.view.get(&place_marker_key(room)).is_none() || call.view.get(&links_marker_key(room)).is_none() {
+        return None;
+    }
+    if call.view.get(&line_state_key(room))?.body.as_slice() != LINE_WHOLE {
+        return None;
+    }
+    let head_row = call.view.get(&crate::turn_plan::head_key(room))?;
+    if postcard::from_bytes::<Id>(&head_row.body).ok()? != from {
+        return None;
+    }
+    let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
+    if points.head()? != from {
+        return None;
+    }
+    // One step up the trunk: `Some(None)` at a root, `None` when the parent is not a shown trunk turn.
+    let step = |id: Id| -> Option<Option<Id>> {
+        let turn = points.turn(id).filter(|turn| turn.thread.is_none())?;
+        match turn.follows {
+            None => Some(None),
+            Some(parent) => points.turn(parent).filter(|turn| turn.thread.is_none()).map(|_| Some(parent)),
+        }
+    };
+    step(to)?;
+    step(from)?;
+    let (mut to_path, mut from_path) = (vec![to], vec![from]);
+    let (mut to_seen, mut from_seen) = (BTreeSet::from([to]), BTreeSet::from([from]));
+    let (mut to_root, mut from_root) = (false, false);
+    let common = loop {
+        let (to_last, from_last) = (*to_path.last()?, *from_path.last()?);
+        if from_seen.contains(&to_last) {
+            break Some(to_last);
+        }
+        if to_seen.contains(&from_last) {
+            break Some(from_last);
+        }
+        if to_root && from_root {
+            break None;
+        }
+        if !to_root {
+            match step(to_last)? {
+                Some(parent) if to_seen.insert(parent) => to_path.push(parent),
+                Some(_) => return None,
+                None => to_root = true,
+            }
+        }
+        if !from_root {
+            match step(from_last)? {
+                Some(parent) if from_seen.insert(parent) => from_path.push(parent),
+                Some(_) => return None,
+                None => from_root = true,
+            }
+        }
+    };
+    if let Some(common) = common {
+        let at = to_path.iter().position(|id| *id == common)?;
+        to_path.truncate(at + 1);
+    }
+    let held = |parent: Id| call.view.get(&crate::turn_plan::line_key(room, parent)).and_then(|row| postcard::from_bytes::<Id>(&row.body).ok());
+    let marks = to_path.windows(2).rev().map(|pair| (pair[1], pair[0])).filter(|(parent, child)| held(*parent) != Some(*child)).collect();
+    Some((Some(head_row.version()), marks))
+}
+
+/// The room's standing by the index (rows m3-talk-turn-plan-flat-in-old-vault and m3-talk-other-verbs-flat-in-old-vault):
+/// this machine's head, the newest turn shown, each turn of `named`, the turn of each message of `messages` (when
+/// this act is shown it), and, from `chain_from` up, the chain of thread turns to the trunk turn they hang off (a
+/// quote of a thread turn reads on the branch it lies on), each with its messages (each one quotable as the whole
+/// read makes it), its tail and the close of its session. A turn whose parent is not read is cut there
+/// (`Standing::chain_cut`). `None`: no index this act is shown, or this machine's head is a turn it is not shown.
+pub(super) fn read_named(call: &Call<'_>, room: Id, named: &[Option<Id>], messages: &[Id], chain_from: Option<Id>) -> Option<Read> {
+    // A post completes the families by thread and by parent of a room that has none from a whole read: so read whole.
+    if !crate::room_index_written() || call.view.get(&marker_key(room)).is_none() || call.view.get(&place_marker_key(room)).is_none() || call.view.get(&links_marker_key(room)).is_none() {
         return None;
     }
     let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
@@ -444,16 +699,35 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
     let newest = points.walk(NEWEST, None, 1).into_iter().next().map(|(id, _)| id);
     let mut texts = BTreeMap::new();
     let mut standing = crate::turn_plan::Standing { head, head_version: call.view.get(&crate::turn_plan::head_key(room)).map(|row| row.version()), ..Default::default() };
-    let wanted: BTreeSet<Id> = [head, newest, placing.head, placing.continues].into_iter().flatten().collect();
-    for id in wanted {
-        let Some(turn) = points.turn(id) else { continue };
-        let mut standing_turn = points.standing(id, turn, &mut texts);
-        standing_turn.tail = call.view.get(&crate::turn_plan::tail_key(room, id)).and_then(|row| Some(crate::turn_plan::TailRead { last_order: postcard::from_bytes(&row.body).ok()?, version: row.version() }));
+    let mut wanted: BTreeSet<Id> = [head, newest].into_iter().chain(named.iter().copied()).flatten().collect();
+    for message in messages {
+        let key = RowKey::new(kinds::ROOM_INDEX, [family(room, MESSAGE).as_slice(), &message.to_stored()].concat());
+        if let Some(turn) = call.view.get(&key).and_then(|row| postcard::from_bytes::<Id>(&row.body).ok()) {
+            wanted.insert(turn);
+        }
+    }
+    // The branch a quote reads from: its thread turns up to the trunk turn they hang off, at most as many as it holds.
+    let mut cursor = chain_from;
+    while let Some(id) = cursor {
+        let Some(turn) = points.turn(id) else { break };
+        wanted.insert(id);
+        cursor = turn.follows.filter(|_| turn.thread.is_some());
+    }
+    for id in &wanted {
+        let Some(turn) = points.turn(*id) else { continue };
+        let private_thread = turn.thread.filter(|_| points.kept(&turn_row_key(room, *id)).is_some_and(|row| row.place != call.cx.place));
+        let mut standing_turn = points.standing(*id, turn, &mut texts);
+        for message in &standing_turn.messages {
+            let scalars = texts.get(message).map_or(0, |(_, text): &(Message, String)| text.chars().count());
+            standing.quotable.insert(*message, crate::turn_plan::Quotable { turn: *id, scalars: u32::try_from(scalars).unwrap_or(u32::MAX), private_thread });
+        }
+        standing_turn.tail = call.view.get(&crate::turn_plan::tail_key(room, *id)).and_then(|row| Some(crate::turn_plan::TailRead { last_order: postcard::from_bytes(&row.body).ok()?, version: row.version() }));
         if call.view.get(&crate::turn_plan::closed_key(room, standing_turn.row.session)).is_some() {
             standing.closed_sessions.insert(standing_turn.row.session);
         }
-        standing.chain_cut.insert(id);
         standing.turns.push(standing_turn);
     }
+    let read: BTreeSet<Id> = standing.turns.iter().map(|turn| turn.id).collect();
+    standing.chain_cut = standing.turns.iter().filter(|turn| turn.row.follows.is_some_and(|parent| !read.contains(&parent))).map(|turn| turn.id).collect();
     Some(Read { standing, messages: texts })
 }

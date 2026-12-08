@@ -249,25 +249,65 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             write_post(call, &read, &ask, None, None)
         }
         Ask::AskAgain(args) => {
-            let read = read_room(call, args.room, Roster::People)?;
+            // By the index when the turn asked about is on the trunk (row m3-talk-other-verbs-flat-in-old-vault): the
+            // request follows the head and answers the turn's last message; a thread turn's request follows the
+            // thread's newest turn, which only the whole room's read finds.
+            // A thread turn's request follows its thread's newest turn: read by the family by thread.
+            let tip = |read: &Read| -> Option<Option<Id>> {
+                let anchor = read.standing.turns.iter().find(|turn| turn.id == args.ask.turn)?.row.thread;
+                match anchor {
+                    None => Some(None),
+                    Some(anchor) => room_index::thread_tip(call, args.room, anchor),
+                }
+            };
+            let indexed = room_index::read_named(call, args.room, &[Some(args.ask.turn)], &[], None).and_then(|read| match tip(&read)? {
+                None => Some(read),
+                Some(tip) => room_index::read_named(call, args.room, &[Some(args.ask.turn), Some(tip)], &[], None),
+            });
+            let read = match indexed {
+                Some(mut read) => {
+                    read.standing.roster = roster_now(call, args.room, false)?;
+                    read
+                }
+                None => read_room(call, args.room, Roster::People)?,
+            };
             let cx = call.cx;
             let ask = turn_plan::ask_again(&read.standing, cx.actor.id, cx.at, cx.act, args.room, args.ask).map_err(refused)?;
             write_post(call, &read, &ask, None, None)
         }
         Ask::HeadMove(args) => {
-            let read = read_room(call, args.room, Roster::Unread)?;
-            let plan = turn_plan::plan_head_move(&read.standing, args.from, args.to).map_err(|(word, why)| refuse(word, why.into()))?;
-            let mut batch = Batch::new().expect(turn_plan::head_key(args.room), plan.head_version_read.map_or(Expected::Absent, Expected::Version));
-            batch = batch.put(head_row(call.cx.place, args.room, plan.head)?);
-            for (parent, child) in &plan.main_children {
+            // By the index when this machine's line stands whole (q117 of row m3-talk-other-verbs-flat-in-old-vault):
+            // only the marks from the first turn the head and `to` share down to `to` that differ. Else the room is
+            // read and the line written whole, as before, and the move says whether it left a mark unwritten.
+            let (head, head_version_read, main_children, line_state) = match room_index::head_move_marks(call, args.room, args.from, args.to) {
+                Some((version, marks)) => (args.to, version, marks, None),
+                None => {
+                    let read = read_room(call, args.room, Roster::Unread)?;
+                    let plan = turn_plan::plan_head_move(&read.standing, args.from, args.to).map_err(|(word, why)| refuse(word, why.into()))?;
+                    let state = if plan.line_whole { room_index::LINE_WHOLE } else { room_index::LINE_OWED };
+                    let held = call.view.get(&room_index::line_state_key(args.room)).is_some_and(|row| row.body.as_slice() == state);
+                    (plan.head, plan.head_version_read, plan.main_children, Some(state).filter(|_| !held && crate::room_index_written()))
+                }
+            };
+            let mut batch = Batch::new().expect(turn_plan::head_key(args.room), head_version_read.map_or(Expected::Absent, Expected::Version));
+            batch = batch.put(head_row(call.cx.place, args.room, head)?);
+            for (parent, child) in &main_children {
                 batch = batch.put(line_row(call.cx.place, args.room, *parent, *child)?);
             }
-            Ok(done(&HeadMoved { head: plan.head }, batch).ending_in(receipts::HEAD_MOVED))
+            if let Some(state) = line_state {
+                batch = batch.put(Draft::new(room_index::line_state_key(args.room), kinds::HEAD, call.cx.place, state.to_vec()));
+            }
+            Ok(done(&HeadMoved { head }, batch).ending_in(receipts::HEAD_MOVED))
         }
         Ask::SessionClose(args) => {
             // The room's open session (`turn_plan::open_session`) ends: one row under its key, born once. The next turn
             // opens a new session; nothing brings the closed one back.
-            let read = read_room(call, args.room, Roster::Unread)?;
+            // The open session is the newest turn's: read by the index when the room has one (row
+            // m3-talk-other-verbs-flat-in-old-vault).
+            let read = match room_index::read_named(call, args.room, &[], &[], None) {
+                Some(read) => read,
+                None => read_room(call, args.room, Roster::Unread)?,
+            };
             let session = turn_plan::open_session(&read.standing, call.cx.at, limits(call)?.session_idle_after_ms);
             let batch = match session {
                 Some(session) => {
@@ -348,6 +388,10 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
     } else if indexing && plan.new_turn.is_some() && call.view.get(&room_index::place_key(room, &place)?).is_none() {
         batch = batch.put(room_index::place_row(room, place)?);
     }
+    // The families by thread and by parent (row m3-talk-other-verbs-flat-in-old-vault): completed once, the same way.
+    if indexing && call.view.get(&room_index::links_marker_key(room)).is_none() {
+        batch = room_index::complete_links(call, read, room, place, batch)?;
+    }
     if let Some(turn) = &plan.new_turn {
         let body = turn_body(turn, String::new(), band).map_err(|e| form_refused("the turn", e))?;
         batch = born(batch, Draft::in_form(turn_row_key(room, plan.turn), TABLE_TURN, place, &body).map_err(|e| form_refused("the turn", e))?);
@@ -355,6 +399,9 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
             batch = born(batch, draft);
         }
         for draft in room_index::place_turn_rows(room, place, turn.at, plan.turn)?.into_iter().filter(|_| indexing) {
+            batch = born(batch, draft);
+        }
+        for draft in room_index::link_rows(room, place, turn, plan.turn)?.into_iter().filter(|_| indexing) {
             batch = born(batch, draft);
         }
     }

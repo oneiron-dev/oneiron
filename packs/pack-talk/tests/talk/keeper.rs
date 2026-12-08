@@ -759,6 +759,38 @@ fn a_head_move_from_none_writes_no_line_row_under_a_turn_the_mover_is_not_shown_
     assert_eq!(room.room_page(Some(&member)).head, Some(shown.turn), "the move off an erased turn lands as off a hidden one");
 }
 
+fn line_under(room: &mut Room, parent: Id) -> Option<Id> {
+    let key = pack_talk::turn_plan::line_key(room.room, parent);
+    room.rows_of(&kinds::LINE).into_iter().find(|(k, _)| *k == key).map(|(_, row)| postcard::from_bytes(&row.body).expect("the line names a turn"))
+}
+
+// q117 (a) of row m3-talk-other-verbs-flat-in-old-vault: a move writes only the marks that differ, from the first turn the
+// head and `to` share down, and leaves the line rows the whole write leaves. The head went down R to A to A1, then to
+// B, a sibling of A: R names B and A still names A1. A move from B to a new turn A2 under A1 meets the head's line at R,
+// so R names A again (the stop at "A names A1" would have left R naming B).
+#[test]
+fn a_head_move_writes_the_marks_from_the_turn_it_shares_with_the_head_down_and_the_line_is_the_whole_writes() {
+    let mut room = a_room();
+    let r = room.posted(None, room.placing(None), "r");
+    let a = room.posted(None, room.placing(Some(r.turn)), "a");
+    let a1 = room.posted(None, room.placing(Some(a.turn)), "a1");
+    let b = room.posted(None, room.placing(Some(r.turn)), "b, a sibling of a");
+    assert!(a1.head_moved && !b.head_moved);
+    let moves = |room: &mut Room, from: Id, to: Id| {
+        let frame = room.frame(&HeadMoveArgs { room: room.room, from: Some(from), to });
+        done(room.vault.call(None, verbs::HEAD_MOVE, frame, room.place), &verbs::HEAD_MOVE);
+    };
+    moves(&mut room, a1.turn, b.turn);
+    assert_eq!((line_under(&mut room, r.turn), line_under(&mut room, a.turn)), (Some(b.turn), Some(a1.turn)), "R names B, A still names A1");
+    let a2 = room.posted(None, room.placing(Some(a1.turn)), "a2, under a1");
+    assert!(!a2.head_moved);
+    moves(&mut room, b.turn, a2.turn);
+    assert_eq!([r.turn, a.turn, a1.turn].map(|parent| line_under(&mut room, parent)), [Some(a.turn), Some(a1.turn), Some(a2.turn)], "the main line to a2, as the whole write leaves it");
+    moves(&mut room, a2.turn, b.turn);
+    assert_eq!([r.turn, a.turn, a1.turn].map(|parent| line_under(&mut room, parent)), [Some(b.turn), Some(a1.turn), Some(a2.turn)], "and back: R names B, the marks below A stay");
+    assert_eq!(room.room_page(None).head, Some(b.turn));
+}
+
 // A cancel whose text meets a head its writer is not shown refuses and KEEPS the text, as a finish does: the writer
 // moves the head off with talk.head.move and the finish then posts the text whole.
 #[test]
@@ -939,8 +971,10 @@ fn a_room_written_before_the_index_reads_the_same_pages_in_both_orders_and_its_n
     let head = turns.last().copied();
     turns.push(room.posted(None, room.placing(head), "turn 5").turn);
     let index = room.rows_of(&kinds::ROOM_INDEX);
-    // The marker, three rows for each of the six turns and one for each of their six messages.
-    assert_eq!(index.len(), 1 + 6 * 3 + 6, "one post completes the index");
+    // The marker, three rows for each of the six turns and one for each of their six messages; and the marker of the
+    // families by thread and by parent with one row for each of the five turns that follow one (row
+    // m3-talk-other-verbs-flat-in-old-vault).
+    assert_eq!(index.len(), 1 + 6 * 3 + 6 + 1 + 5, "one post completes the index");
     let rows_after: Vec<RowKey> = room.vault.stored_rows().into_iter().map(|(key, _)| key).collect();
     room.vault.reopen();
     assert!(rows_before.iter().all(|key| rows_after.contains(key)), "no row of the vault is deleted");

@@ -706,6 +706,9 @@ pub struct HeadMovePlan {
     /// The version of this machine's head row the plan read (`None`: none stood): the batch expects the row at
     /// `head_key` exactly so, and of two moves planned from one reading the Store lets one land.
     pub head_version_read: Option<Id>,
+    /// Every mark of the main line to `head` is in `main_children`: none was left unwritten under a parent the act is
+    /// not shown (q117 of row m3-talk-other-verbs-flat-in-old-vault: the next move may then write only what differs).
+    pub line_whole: bool,
 }
 
 /// Why a head move is refused: the head is not the one the writer read (`talk.stale_head`), or the shape refuses.
@@ -722,8 +725,10 @@ pub fn plan_head_move(standing: &Standing, from: Option<Id>, to: Id) -> Result<H
     let line = shape.main_line_to(to).map_err(|refused| (words::SHAPE_REFUSED, refused.reason()))?;
     // The line is this act's own view: no mark under a parent it is not shown (it stands unseen or was erased
     // alike), so the move lands the same for both and writes nothing under a turn its mover cannot read.
-    let main_children = line.marks.into_iter().filter(|(parent, _)| !standing.unseen.contains(parent)).collect();
-    Ok(HeadMovePlan { head: to, main_children, head_version_read: standing.head_version })
+    let marks = line.marks.len();
+    let main_children: Vec<(Id, Id)> = line.marks.into_iter().filter(|(parent, _)| !standing.unseen.contains(parent)).collect();
+    let line_whole = main_children.len() == marks;
+    Ok(HeadMovePlan { head: to, main_children, head_version_read: standing.head_version, line_whole })
 }
 
 /// The request turn of `talk.turn.ask_again`: no text; it follows the head the caller's machine reads, sits in
