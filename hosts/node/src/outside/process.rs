@@ -30,6 +30,7 @@ use core_secret::PublicKey;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -108,6 +109,50 @@ impl ProcessPort {
         }
         std::iter::once("git".to_string()).chain(doors.filter(|d| !d.contains(char::is_whitespace))).chain(keys).collect::<Vec<_>>().join(" ")
     }
+}
+
+/// THE TOOLCHAIN A RUN IS GIVEN (row fence-runs-toolchain-and-seat-scratch, TEAM4-07): the pairs of a seat's run that
+/// name an installed toolchain, and the parts of each the fence admits to read and run, never to write: rustup's
+/// toolchains and its settings, cargo's programs and the sources it fetched. Never the rest of such a folder (a
+/// credentials file, a configuration that may hold a token). `update-hashes` is read so that rustup finds it made.
+const TOOLCHAINS: [(&str, &[&str]); 2] = [("RUSTUP_HOME", &["toolchains", "settings.toml", "update-hashes"]), ("CARGO_HOME", &["bin", "registry", "git"])];
+
+/// Whether `path` (real) may be carried into a seat's run: it is not, nor holds, a folder hidden from a seat (the
+/// vault's data and keys), the vaults' folder of the host's home, or the home folder as a whole, and it lies in no git
+/// tree (another seat's worktree) beneath the home folder or elsewhere.
+fn carriable(path: &Path, home: Option<&Path>, hidden: &[std::path::PathBuf]) -> bool {
+    let vaults = home.map(|h| h.join(".local/share/oneiron"));
+    let theirs = hidden.iter().chain(&vaults).any(|h| path.starts_with(h) || h.starts_with(path));
+    let holds_home = home.is_some_and(|h| h.starts_with(path));
+    let in_a_tree = path.ancestors().take_while(|a| Some(*a) != home).any(|a| a.join(".git").exists());
+    !theirs && !holds_home && !in_a_tree && !path.to_string_lossy().contains(char::is_whitespace)
+}
+
+/// The parts of the installed toolchain a seat's run is given in its pairs ([`TOOLCHAINS`]), each real and carriable.
+fn toolchain(env: &[(String, String)], hidden: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok());
+    let mut parts = Vec::new();
+    for (name, value) in env {
+        let Some((_, wanted)) = TOOLCHAINS.iter().find(|(n, _)| n == name) else { continue };
+        let Ok(folder) = std::fs::canonicalize(value) else { continue };
+        if !folder.is_dir() || !carriable(&folder, home.as_deref(), hidden) {
+            continue;
+        }
+        for part in wanted.iter() {
+            let Ok(real) = std::fs::canonicalize(folder.join(part)) else { continue };
+            if real.starts_with(&folder) && carriable(&real, home.as_deref(), hidden) && !parts.contains(&real) {
+                parts.push(real);
+            }
+        }
+    }
+    parts
+}
+
+/// The seat's own scratch its pairs name (`TMPDIR`, the last one): a folder beneath its worktree; none else.
+fn scratch_given(env: &[(String, String)], worktree: &Path) -> Option<std::path::PathBuf> {
+    let worktree = std::fs::canonicalize(worktree).ok()?;
+    let (_, value) = env.iter().rev().find(|(name, _)| name == "TMPDIR")?;
+    std::fs::canonicalize(value).ok().filter(|s| s.is_dir() && s.starts_with(&worktree) && !s.to_string_lossy().contains(char::is_whitespace))
 }
 
 /// The watcher's line: it waits for the end of its input, then ends the process group `$1` (TERM, and KILL after).
@@ -207,6 +252,33 @@ impl OutsidePort for ProcessPort {
         // a seat's run of a command: the sandbox runner behind the fence, in its worktree (row program-run-fenced); a
         // seat's landing program: bwrap, confined as `Confine` says; the Owner's own: `sh -c` as the host's user
         let fenced = asked.fenced && !asked.owners;
+        // a seat's run is carried the toolchain it is given and its own scratch as its /tmp (row
+        // fence-runs-toolchain-and-seat-scratch): the folder its pairs name beneath its worktree, else a fresh one of
+        // this port's, removed when the run ends
+        let mut fresh = None;
+        let carried = if fenced {
+            let mut words = self.carriage(&asked.env, &asked.actor);
+            for tool in toolchain(&asked.env, &self.confine.hidden_now()) {
+                words.push_str(&format!(" tool:{}", tool.display()));
+            }
+            let scratch = scratch_given(&asked.env, Path::new(&asked.worktree)).or_else(|| {
+                let made = std::env::temp_dir().join(format!("host-node-scratch-{stamp}"));
+                std::fs::DirBuilder::new().mode(0o700).create(&made).ok()?;
+                fresh = Some(made.clone());
+                std::fs::canonicalize(made).ok().filter(|s| !s.to_string_lossy().contains(char::is_whitespace))
+            });
+            if let Some(scratch) = scratch {
+                words.push_str(&format!(" tmp:{}", scratch.display()));
+            }
+            words
+        } else {
+            String::new()
+        };
+        let removed = |fresh: &Option<std::path::PathBuf>| {
+            if let Some(made) = fresh {
+                let _ = std::fs::remove_dir_all(made);
+            }
+        };
         let mut command = match (&this, asked.owners, fenced) {
             (_, true, _) => {
                 let mut command = Command::new("sh");
@@ -216,7 +288,7 @@ impl OutsidePort for ProcessPort {
             (Some(this), false, true) => {
                 let mut command = Command::new(this);
                 let pairs: Vec<String> = asked.env.iter().map(|(name, value)| format!("{name}={value}")).collect();
-                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), "--carry", &self.carriage(&asked.env, &asked.actor)]);
+                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), "--carry", &carried]);
                 if !asked.admit.trim().is_empty() {
                     command.args(["--admit", asked.admit.trim()]);
                 }
@@ -226,6 +298,7 @@ impl OutsidePort for ProcessPort {
             (None, false, true) => {
                 let _ = std::fs::remove_file(&out_path);
                 let _ = std::fs::remove_file(&err_path);
+                removed(&fresh);
                 return SendOutcome::Failed { why: "this program's own path was not read: a seat's run goes through its sandbox runner".to_string() };
             }
             (_, false, false) => {
@@ -251,6 +324,7 @@ impl OutsidePort for ProcessPort {
             Err(e) => {
                 let _ = std::fs::remove_file(&out_path);
                 let _ = std::fs::remove_file(&err_path);
+                removed(&fresh);
                 let how = if asked.owners { String::new() } else { format!(" (a seat's program is started confined by {}; is it on this machine?)", BWRAP) };
                 return SendOutcome::Failed { why: format!("the program was not started: {e}{how}") };
             }
@@ -268,6 +342,7 @@ impl OutsidePort for ProcessPort {
             .process_group(0)
             .spawn();
         let status = child.wait();
+        removed(&fresh);
         let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Ok(mut watcher) = watcher {
             let _ = watcher.kill();
@@ -379,6 +454,34 @@ mod tests {
         assert!(theirs.split(' ').any(|w| w == word(&other)) && !theirs.contains(&word(&own)), "each person is carried their own: {theirs}");
         assert_eq!(port.carriage(&env, ""), "git", "a run that names no actor is carried no key folder");
         assert_eq!(ProcessPort::default().carriage(&env, &me.id().to_hex()), "git", "a key that speaks for nobody is not carried");
+    }
+
+    /// Row fence-runs-toolchain-and-seat-scratch: a seat's run is carried the parts of the toolchain its pairs name, read
+    /// alone, never a credentials file, a folder hidden from a seat or one in a git tree; its scratch is a folder
+    /// beneath its worktree alone; and a failed command's first refused access is found in its error output.
+    #[test]
+    fn a_seat_run_is_carried_its_toolchain_parts_and_its_own_scratch_alone() {
+        let dir = tempfile::tempdir().expect("a folder for a toolchain");
+        let real = std::fs::canonicalize(dir.path()).expect("the folder is there");
+        let (rustup, cargo, wt) = (real.join("rustup"), real.join("cargo"), real.join("wt"));
+        for folder in [rustup.join("toolchains/stable/bin"), cargo.join("bin"), cargo.join("registry"), wt.join(".scratch/tmp")] {
+            std::fs::create_dir_all(folder).expect("a folder");
+        }
+        std::fs::write(rustup.join("settings.toml"), "").expect("a file");
+        std::fs::write(cargo.join("credentials.toml"), "token").expect("a file");
+        let pair = |name: &str, at: &Path| (name.to_string(), at.to_string_lossy().into_owned());
+        let env = vec![pair("RUSTUP_HOME", &rustup), pair("CARGO_HOME", &cargo), pair("TMPDIR", &wt.join(".scratch/tmp"))];
+        let given = toolchain(&env, &[]);
+        assert_eq!(given, vec![rustup.join("toolchains"), rustup.join("settings.toml"), cargo.join("bin"), cargo.join("registry")]);
+        assert!(!given.iter().any(|p| p.ends_with("credentials.toml")), "no credentials file is carried");
+        assert_eq!(toolchain(&env, &[cargo.clone()]), vec![rustup.join("toolchains"), rustup.join("settings.toml")], "a hidden folder is not carried");
+        assert_eq!(scratch_given(&env, &wt), Some(wt.join(".scratch/tmp")), "the scratch beneath the worktree is the run's");
+        assert_eq!(scratch_given(&[pair("TMPDIR", &cargo)], &wt), None, "a scratch outside the worktree is not");
+        std::fs::create_dir(real.join(".git")).expect("a git folder");
+        assert!(toolchain(&env, &[]).is_empty(), "a toolchain in a git tree (another seat's worktree) is not carried");
+        let err = b"bash: /a.make: Permission denied\nrm: cannot remove '': Function not implemented\n";
+        assert_eq!(crate::sandbox_run::first_refused(err).as_deref(), Some("bash: /a.make: Permission denied"));
+        assert_eq!(crate::sandbox_run::first_refused(b"error: no such file\n"), None);
     }
 
     #[test]

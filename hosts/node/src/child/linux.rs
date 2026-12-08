@@ -458,7 +458,7 @@ impl Confinement {
         }
         let binds = roots.iter().map(|root| Ok((under("/old", root)?, under("/new", root)?))).collect::<io::Result<_>>()?;
         let devices: Vec<&Path> = if wide { DEVICES.iter().map(Path::new).filter(|d| d.exists()).collect() } else { Vec::new() };
-        if !devices.is_empty() {
+        if !devices.is_empty() || wide {
             folders.push(c_text(b"/new/dev")?);
         }
         if wide {
@@ -490,6 +490,14 @@ impl Confinement {
             let leads_in = std::fs::canonicalize(&path).is_ok_and(|to| roots.iter().any(|root| to.starts_with(root)));
             if let (Ok(target), true) = (std::fs::read_link(&path), leads_in) {
                 links.push((c_text(target.as_os_str().as_bytes())?, under("/new", &path)?));
+            }
+        }
+        // A widened run's links of /dev into its own /proc (row fence-runs-toolchain-and-seat-scratch): a shell's
+        // process substitution reads /dev/fd/<n>, and a program writes /dev/stdout; each names only the run's own
+        // descriptors, and a file opened through one is still the fence's to allow.
+        if wide {
+            for (target, link) in [("/proc/self/fd", "/new/dev/fd"), ("/proc/self/fd/0", "/new/dev/stdin"), ("/proc/self/fd/1", "/new/dev/stdout"), ("/proc/self/fd/2", "/new/dev/stderr")] {
+                links.push((c_text(target.as_bytes())?, c_text(link.as_bytes())?));
             }
         }
         let (uid, gid) = std::fs::metadata("/proc/self").map(|m| (std::os::unix::fs::MetadataExt::uid(&m), std::os::unix::fs::MetadataExt::gid(&m)))?;

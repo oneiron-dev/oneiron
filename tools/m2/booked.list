@@ -113,3 +113,4 @@ TEAM4-05 bash tools/m2/team4_disconnect_after_poll.sh
 TEAM4-03 bash tools/m2/team4_export_neighbor_inflight.sh
 TEAM4-02.1 bash tools/m2/team4_day_eight_seats.sh
 TEAM4-02.2 bash tools/m2/team4_prelanding_restore.sh
+TEAM4-07 bash tools/m2/team4_fence_tools.sh

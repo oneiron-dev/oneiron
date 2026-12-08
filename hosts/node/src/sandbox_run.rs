@@ -38,6 +38,11 @@
 //! door, that one socket alone, and this program to speak through it) and `key:<folder>` (the seat's own key folder,
 //! read). The fence is the wide one with sockets of the local family alone (the run's network namespace stays its own,
 //! with a loopback that is down), beside any admitted set; its budget a build's. The JSON names it as `"carried"`.
+//! Row fence-runs-toolchain-and-seat-scratch (TEAM4-07): `tool:<path>` (a part of the installed toolchain the run is
+//! given, a folder or a file: read and run, never written) and `tmp:<folder>` (the seat's own scratch: written, and the
+//! run's own `/tmp`, so a command that makes its temp folder there finds it). A command that ends with an exit other
+//! than 0 after an access was refused gets one more last line of output, `host.fence.refused: <the first such line of
+//! its error output>`: the receipt names the first path and access refused, not the cleanup error after it.
 
 use crate::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_RUN_FENCE, PROCESS_FENCE, PinnedBuild, Supervisor};
 use core_base::fingerprint::{Id, Purpose};
@@ -111,11 +116,15 @@ pub struct Carriage {
     pub git: bool,
     pub doors: Vec<PathBuf>,
     pub keys: Vec<PathBuf>,
+    /// The parts of the installed toolchain the run is given (row fence-runs-toolchain-and-seat-scratch): read and run.
+    pub tools: Vec<PathBuf>,
+    /// The seat's own scratch: written, and the run's own /tmp.
+    pub scratch: Option<PathBuf>,
 }
 
 impl Carriage {
-    /// The carriage from its words: `git`, `door:<socket>`, `key:<folder>` (absolute), apart by blanks; none for any
-    /// other word.
+    /// The carriage from its words: `git`, `door:<socket>`, `key:<folder>`, `tool:<path>`, `tmp:<folder>` (absolute,
+    /// one `tmp:` at most), apart by blanks; none for any other word.
     pub fn parse(text: &str) -> Option<Carriage> {
         let mut carry = Carriage::default();
         for word in text.split_whitespace() {
@@ -123,6 +132,8 @@ impl Carriage {
                 None if word == "git" => carry.git = true,
                 Some(("door", at)) if at.starts_with('/') => carry.doors.push(PathBuf::from(at)),
                 Some(("key", at)) if at.starts_with('/') => carry.keys.push(PathBuf::from(at)),
+                Some(("tool", at)) if at.starts_with('/') => carry.tools.push(PathBuf::from(at)),
+                Some(("tmp", at)) if at.starts_with('/') && carry.scratch.is_none() => carry.scratch = Some(PathBuf::from(at)),
                 _ => return None,
             }
         }
@@ -130,7 +141,7 @@ impl Carriage {
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.git && self.doors.is_empty() && self.keys.is_empty()
+        !self.git && self.doors.is_empty() && self.keys.is_empty() && self.tools.is_empty() && self.scratch.is_none()
     }
 }
 
@@ -277,7 +288,7 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
         }
     }
     let mut writes = folders.split_off(admit.reads.len());
-    let tmp = admit.tmp.as_ref().and_then(|_| writes.pop());
+    let mut tmp = admit.tmp.as_ref().and_then(|_| writes.pop());
     let mut reads: Vec<PathBuf> = readable().into_iter().chain(folders).collect();
     // a seat's carriage (row seat-sandbox-green-behind-fence), beside what the Owner admitted
     let (mut files, mut named) = (Vec::new(), Vec::new());
@@ -297,6 +308,22 @@ pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize
     for key in carry.keys.iter().filter(|k| k.is_dir()) {
         reads.push(key.clone());
         named.push(format!("key:{}", key.display()));
+    }
+    // the toolchain the run is given (row fence-runs-toolchain-and-seat-scratch): each part read and run, a folder
+    // beneath it, a file alone; and the seat's own scratch, written and its /tmp (the Owner's admitted one goes first)
+    for tool in carry.tools.iter().filter_map(|t| std::fs::canonicalize(t).ok()) {
+        if tool.is_dir() {
+            reads.push(tool.clone());
+        } else if tool.is_file() {
+            files.push(tool.clone());
+        } else {
+            continue;
+        }
+        named.push(format!("tool:{}", tool.display()));
+    }
+    if let (None, Some(scratch)) = (&tmp, carry.scratch.as_ref().and_then(|s| std::fs::canonicalize(s).ok()).filter(|s| s.is_dir())) {
+        named.push(format!("tmp:{}", scratch.display()));
+        tmp = Some(scratch);
     }
     let (fence, budget) = if !carry.is_empty() {
         (Fence::landlock_run_carrying(&runner, reads, run.to_path_buf(), writes, files, tmp), admitted_budget())
@@ -484,12 +511,32 @@ fn run_shell(run: &Path, words: &[String]) -> serde_json::Value {
     match output {
         Ok(output) => {
             let last = |bytes: &[u8]| String::from_utf8_lossy(bytes).lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.chars().take(LINE_CHARS).collect::<String>());
-            let line = last(&output.stdout).or_else(|| last(&output.stderr)).unwrap_or_default();
+            let mut line = last(&output.stdout).or_else(|| last(&output.stderr)).unwrap_or_default();
             let exit = output.status.code().map_or_else(|| json!(format!("signal: {}", output.status)), |c| json!(c));
-            json!({"exit": exit, "last": line, "out": kept(&output.stdout), "err": kept(&output.stderr)})
+            let mut out = kept(&output.stdout);
+            // a command that failed after the fence refused an access: its receipt names the first one, last
+            if let Some(refused) = first_refused(&output.stderr).filter(|_| output.status.code() != Some(0)) {
+                line = format!("{FENCE_REFUSED}: {refused}");
+                out.push(line.clone());
+            }
+            json!({"exit": exit, "last": line, "out": out, "err": kept(&output.stderr)})
         }
         Err(e) => json!({"exit": null, "last": format!("sh was not started: {e}"), "out": [], "err": [format!("sh was not started: {e}")]}),
     }
+}
+
+/// The word of the line a failed command's receipt adds when an access was refused (row
+/// fence-runs-toolchain-and-seat-scratch).
+pub const FENCE_REFUSED: &str = "host.fence.refused";
+
+/// What a refused access reads as in an error output: Landlock's refusal, the system-call filter's, and a write to a
+/// folder that is only read.
+const REFUSALS: [&str; 4] = ["Permission denied", "Operation not permitted", "Function not implemented", "Read-only file system"];
+
+/// The first line of an error output that tells of a refused access (the path and the access, as the program said
+/// it); none when no line does.
+pub(crate) fn first_refused(err: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(err).lines().find(|l| REFUSALS.iter().any(|r| l.contains(r))).map(|l| l.chars().take(LINE_CHARS).collect())
 }
 
 fn run_one(run: &Path, words: &[String]) -> serde_json::Value {
