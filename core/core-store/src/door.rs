@@ -281,6 +281,34 @@ pub fn rows_read() -> u64 {
     ROWS_READ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The bytes of the records this process appended to its journal, by what each step of a commit holds (row
+/// m3-an-act-is-small-in-the-vault): a put by the kind of its row, a delete by its table, the Store's own steps by
+/// their name. Each step is counted at the length of its own stored form, the form the record holds it in.
+static JOURNAL_BYTES: std::sync::Mutex<BTreeMap<String, (u64, u64)>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// What [`JOURNAL_BYTES`] counted since this process started: each kind with its steps and their bytes.
+pub fn journal_bytes_by_kind() -> Vec<(String, u64, u64)> {
+    hold(&JOURNAL_BYTES).iter().map(|(k, (n, b))| (k.clone(), *n, *b)).collect()
+}
+
+fn count_journal(ops: &[Op]) {
+    let mut tally = hold(&JOURNAL_BYTES);
+    for op in ops {
+        let kind = match op {
+            Op::Put { row, .. } => row.kind.as_str().to_string(),
+            Op::Delete { key } => format!("delete {}", key.table.as_str()),
+            Op::Owe { .. } => "store.owe".into(),
+            Op::Clear { .. } => "store.clear".into(),
+            Op::Acknowledge { .. } | Op::Resync { .. } => "store.cursor".into(),
+            Op::UseBlob { .. } | Op::DropBlob { .. } | Op::UseBlobFor { .. } | Op::DropBlobFor { .. } => "store.blob_use".into(),
+        };
+        let bytes = core_rows::form::encode(op).map(|b| b.len() as u64).unwrap_or(0);
+        let entry = tally.entry(kind).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += bytes;
+    }
+}
+
 fn counted<T>(rows: Vec<T>) -> Vec<T> {
     ROWS_READ.fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
     rows
@@ -957,6 +985,9 @@ impl WriteHandle {
     fn commit(&mut self, record: &Record, next: State) -> Result<(), Refusal> {
         let plain = core_rows::form::encode(record).map_err(|e| Refusal::new(words::IO, format!("a record could not be encoded: {e}")))?;
         self.inner.engine.append(self.next_record, &plain)?;
+        if let Record::Commit { ops, .. } = record {
+            count_journal(ops);
+        }
         self.next_record += 1;
         *hold(&self.inner.state) = next;
         self.inner.engine.seam().reached(CommitStep::Published)

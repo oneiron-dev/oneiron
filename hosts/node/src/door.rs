@@ -277,6 +277,8 @@ impl Host {
             "vault": report.as_ref().and_then(|r| r.vault.as_ref()).map(|v| v.0.to_hex()),
             "machine": self.gate.machine().to_hex(),
             "commit": self.gate.seq(),
+            // The journal's bytes this process appended, by kind (row m3-an-act-is-small-in-the-vault): [kind, steps, bytes].
+            "journal_by_kind": core_store::journal_bytes_by_kind().into_iter().map(|(k, n, b)| json!([k, n, b])).collect::<Vec<Value>>(),
             "first_person": self.gate.first_person().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
             "joined": report.as_ref().is_some_and(|r| r.joined),
             "rooted": report.as_ref().is_some_and(|r| r.rooted),
