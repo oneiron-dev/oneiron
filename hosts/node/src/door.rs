@@ -301,10 +301,12 @@ impl Host {
     /// `talk.read.turn` at `place` as the caller, by the same call a reader makes ([`Host::door_call`]), and kept only
     /// when that read gives the turn, so the room's roster and a row's holders judge it as they judge the read. The
     /// caller is proved by `calls`, its proofs for calls of its own names (`[{"call": <name>, "as": <proof>}]`, as
-    /// `challenge` with `calls` gives them to sign), one for each turn read in turn. None given: on the Owner's side
+    /// `challenge` with `calls` gives them to sign): the first for its read of the room (row
+    /// m3-arrived-count-held-to-the-roster), then one for each turn read in turn. None given: on the Owner's side
     /// the key this machine signs with reads; on the seats' side nobody is proved and no id is told. A caller told
-    /// no id is answered as for a room where nothing came in; its cursor moves past the ids all the same. More turns
-    /// than proofs: no id, `kept` false, and the reader reads the room back once.
+    /// no id is answered as for a room where nothing came in; its cursor moves past the ids all the same. A caller who
+    /// reads the room, with more turns than proofs left: no id, `kept` false, and the reader reads the room back once.
+    /// A caller who does not read the room is never told how many turns came in.
     fn door_arrived(&mut self, params: &Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
         let asked = params
             .room
@@ -323,29 +325,37 @@ impl Host {
         let came_in = self.gate.turns_came_in(&room, after);
         let answer = match came_in {
             None => json!({"commit": self.gate.seq(), "kept": false, "turns": []}),
-            Some((_, keys)) if !told.is_empty() && told.len() < keys.len() => json!({"commit": self.gate.seq(), "kept": false, "turns": []}),
             Some((last, keys)) => {
-                let ids: Vec<Id> = keys.iter().filter_map(|key| Id::from_stored(key.key.get(room.len()..)?)).collect();
-                let mut turns = Vec::new();
-                for (i, turn) in ids.iter().enumerate() {
-                    let proof = told.get(i);
-                    if proof.is_none() && side == Side::Seats {
-                        break;
+                // Whether the caller reads the room at all is decided first (row m3-arrived-count-held-to-the-roster):
+                // by its own read of the room's newest turn, with its first proof. A caller that read does not give the
+                // room is answered as for a room where nothing came in, however many turns came in, and spends no
+                // further proof; a caller who reads the room is told the ids as before, by the proofs left.
+                let mut proofs = told.iter();
+                let reads_room = keys.is_empty() || told.is_empty() || {
+                    let args = json!({"room": asked.to_hex(), "after": null, "rows": 1, "order": "NewestFirst"});
+                    self.read_as(params, side, proofs.next(), READ_ROOM, &args)
+                        .is_some_and(|read| read.pointer("/output/head").is_some_and(|h| !h.is_null()) || read.pointer("/output/turns").and_then(Value::as_array).is_some_and(|t| !t.is_empty()))
+                };
+                let proofs: Vec<&Told> = proofs.collect();
+                if !reads_room {
+                    json!({"commit": last, "kept": true, "turns": []})
+                } else if !told.is_empty() && proofs.len() < keys.len() {
+                    json!({"commit": last, "kept": false, "turns": []})
+                } else {
+                    let ids: Vec<Id> = keys.iter().filter_map(|key| Id::from_stored(key.key.get(room.len()..)?)).collect();
+                    let mut turns = Vec::new();
+                    for (i, turn) in ids.iter().enumerate() {
+                        let proof = proofs.get(i).copied();
+                        if proof.is_none() && side == Side::Seats {
+                            break;
+                        }
+                        let args = json!({"room": asked.to_hex(), "turn": turn.to_hex()});
+                        if self.read_as(params, side, proof, READ_TURN, &args).is_some_and(|read| read.pointer("/output/turn").is_some_and(|t| !t.is_null())) {
+                            turns.push(turn.to_hex());
+                        }
                     }
-                    let args = json!({"room": asked.to_hex(), "turn": turn.to_hex()}).to_string();
-                    let one = Params {
-                        verb: Some(READ_TURN.to_string()),
-                        args: RawValue::from_string(args).ok(),
-                        place: params.place.clone(),
-                        call: proof.and_then(|p| p.call.clone()),
-                        as_: proof.and_then(|p| p.as_.clone()),
-                        ..Params::default()
-                    };
-                    if self.door_call(one, side).is_ok_and(|read| read.pointer("/output/turn").is_some_and(|t| !t.is_null())) {
-                        turns.push(turn.to_hex());
-                    }
+                    json!({"commit": last, "kept": true, "turns": turns})
                 }
-                json!({"commit": last, "kept": true, "turns": turns})
             }
         };
         // The challenges asked for proofs no read used are let go.
@@ -355,6 +365,21 @@ impl Host {
             }
         }
         Ok(answer)
+    }
+
+    /// One read `arrived` makes as the caller: `verb` on `args` at the place `arrived` names, proved by `proof` (none:
+    /// this machine's key on the Owner's side), by the same call a reader makes ([`Host::door_call`]). `None` when
+    /// it is refused.
+    fn read_as(&mut self, params: &Params, side: Side, proof: Option<&Told>, verb: &str, args: &Value) -> Option<Value> {
+        let one = Params {
+            verb: Some(verb.to_string()),
+            args: RawValue::from_string(args.to_string()).ok(),
+            place: params.place.clone(),
+            call: proof.and_then(|p| p.call.clone()),
+            as_: proof.and_then(|p| p.as_.clone()),
+            ..Params::default()
+        };
+        self.door_call(one, side).ok()
     }
 
     fn door_linked(&self) -> Value {
@@ -730,6 +755,9 @@ const TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
 
 /// `arrived` reads each turn it may name by this verb, as the caller.
 const READ_TURN: &str = "talk.read.turn";
+
+/// `arrived` reads the room's newest turn by this verb, as the caller, to learn whether it reads the room at all.
+const READ_ROOM: &str = "talk.read.room";
 
 static DOOR_ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
