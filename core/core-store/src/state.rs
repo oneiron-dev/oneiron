@@ -7,7 +7,7 @@
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace};
 use crate::constraints::{self, Relaxed};
-use crate::shared::{SharedList, SharedMap};
+use crate::shared::{SharedList, SharedMap, TableMap};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -48,7 +48,7 @@ pub struct Cursor {
 #[derive(Clone, Default)]
 pub(crate) struct State {
     pub seq: u64,
-    pub rows: SharedMap<RowKey, Row>,
+    pub rows: TableMap<Row>,
     pub markers: SharedMap<MarkerKey, Marker>,
     /// The feed that is kept, in commit order.
     pub feed: SharedList<FeedItem>,
@@ -65,7 +65,7 @@ pub(crate) struct State {
     /// replica-28, fourth pass).
     pub blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
     /// The commit that last put each row (for [`core_rows::store::WholeView::written_at`]).
-    pub commit_of_row: SharedMap<RowKey, u64>,
+    pub commit_of_row: TableMap<u64>,
     /// For each table, the mark of the last change that put or deleted a row of it since this state was opened
     /// or read from an image ([`crate::kept::change_mark`]). In memory only.
     pub changed: SharedMap<Name, u64>,
@@ -99,7 +99,7 @@ pub(crate) enum Record {
 #[derive(Serialize)]
 struct ImageOut<'a> {
     seq: u64,
-    rows: &'a SharedMap<RowKey, Row>,
+    rows: &'a TableMap<Row>,
     markers: &'a SharedMap<MarkerKey, Marker>,
     feed: &'a SharedList<FeedItem>,
     pruned_through: u64,
@@ -107,7 +107,7 @@ struct ImageOut<'a> {
     kinds: Option<&'a BTreeMap<Name, KindDecl>>,
     blob_uses: &'a SharedMap<BlobHash, u64>,
     blob_rows: &'a SharedMap<RowKey, BTreeSet<BlobHash>>,
-    commit_of_row: &'a SharedMap<RowKey, u64>,
+    commit_of_row: &'a TableMap<u64>,
 }
 
 /// The same layout, read back.

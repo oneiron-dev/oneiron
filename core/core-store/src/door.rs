@@ -5,7 +5,7 @@ use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
-use crate::shared::SharedMap;
+use crate::shared::{SharedMap, TableMap};
 use crate::state::{Cursor, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
 use crate::constraints::Relaxed;
@@ -104,13 +104,13 @@ pub enum SnapshotMode {
 #[derive(Clone)]
 pub struct Snapshot {
     seq: u64,
-    rows: SharedMap<RowKey, Row>,
+    rows: TableMap<Row>,
     markers: SharedMap<MarkerKey, Marker>,
     kinds: Option<Arc<BTreeMap<Name, KindDecl>>>,
     mode: SnapshotMode,
     blob_uses: SharedMap<BlobHash, u64>,
     blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
-    commit_of_row: SharedMap<RowKey, u64>,
+    commit_of_row: TableMap<u64>,
     changed: SharedMap<Name, u64>,
     kept: Arc<crate::kept::Kept>,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.

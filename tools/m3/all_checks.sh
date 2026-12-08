@@ -38,6 +38,7 @@ HELPERS=(
   move_resident_to_machine.sh
   fill_history.py fill_lane_acts.py seat_kits_client.py stand_in_reader.py
   notes_find_flat.py notes_reads_flat.py talk_other_verbs_flat.py talk_turn_plan_flat.py
+  paired_pass.py
 )
 # FASTEST: the two fastest checks of the whole run on the head (code_mode_start.sh 5 s, code_workspace.sh 7 s, the program built).
 FASTEST=(code_mode_start.sh code_workspace.sh)

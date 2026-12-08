@@ -8,6 +8,7 @@
 
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
+use crate::RowKey;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -185,6 +186,118 @@ impl<K: Serialize, V: Serialize> Serialize for SharedMap<K, V> {
     }
 }
 
+/// A map by row key kept as one [`SharedMap`] a table, in table order (row m3-old-vault-call-beside-a-new-one): a
+/// keyed read or put in one table costs what that table holds, not what the whole vault holds, so a call that reads a
+/// room's settings costs the same in a vault of 6000 turns as in a new one; a commit copies the chunk list of the
+/// tables it changes only. It reads, iterates and is written as the one map of the same entries is. No table is empty.
+pub(crate) struct TableMap<V> {
+    tables: Arc<Vec<(Arc<str>, SharedMap<RowKey, V>)>>,
+    len: usize,
+}
+
+impl<V> Clone for TableMap<V> {
+    fn clone(&self) -> Self {
+        TableMap { tables: self.tables.clone(), len: self.len }
+    }
+}
+
+impl<V> Default for TableMap<V> {
+    fn default() -> Self {
+        TableMap { tables: Arc::new(Vec::new()), len: 0 }
+    }
+}
+
+impl<V: Clone> TableMap<V> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The place of `table` in the list, or where it would go.
+    fn table_at(&self, table: &str) -> Result<usize, usize> {
+        self.tables.binary_search_by(|(name, _)| (**name).cmp(table))
+    }
+
+    fn table(&self, table: &str) -> Option<&SharedMap<RowKey, V>> {
+        self.table_at(table).ok().map(|at| &self.tables[at].1)
+    }
+
+    pub fn get(&self, key: &RowKey) -> Option<&V> {
+        self.table(key.table.as_str())?.get(key)
+    }
+
+    pub fn contains_key(&self, key: &RowKey) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub fn insert(&mut self, key: RowKey, value: V) -> Option<V> {
+        let tables = Arc::make_mut(&mut self.tables);
+        let at = match tables.binary_search_by(|(name, _)| (**name).cmp(key.table.as_str())) {
+            Ok(at) => at,
+            Err(at) => {
+                tables.insert(at, (Arc::from(key.table.as_str()), SharedMap::default()));
+                at
+            }
+        };
+        let old = tables[at].1.insert(key, value);
+        if old.is_none() {
+            self.len += 1;
+        }
+        old
+    }
+
+    pub fn remove(&mut self, key: &RowKey) -> Option<V> {
+        let at = self.table_at(key.table.as_str()).ok()?;
+        self.tables[at].1.contains_key(key).then_some(())?;
+        let tables = Arc::make_mut(&mut self.tables);
+        let value = tables[at].1.remove(key);
+        if tables[at].1.len() == 0 {
+            tables.remove(at);
+        }
+        self.len -= 1;
+        value
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&RowKey, &V)> {
+        self.tables.iter().flat_map(|(_, map)| map.iter())
+    }
+
+    /// The entries from the first key not below `start`, in key order (`BTreeMap::range(start..)`).
+    pub fn range_from<'a>(&'a self, start: &'a RowKey) -> impl Iterator<Item = (&'a RowKey, &'a V)> {
+        let (first, rest) = match self.table_at(start.table.as_str()) {
+            Ok(at) => (Some(self.tables[at].1.range_from(start)), at + 1),
+            Err(at) => (None, at),
+        };
+        first.into_iter().flatten().chain(self.tables[rest..].iter().flat_map(|(_, map)| map.iter()))
+    }
+}
+
+impl<V: Clone> From<BTreeMap<RowKey, V>> for TableMap<V> {
+    fn from(map: BTreeMap<RowKey, V>) -> Self {
+        let len = map.len();
+        let mut tables: Vec<(Arc<str>, BTreeMap<RowKey, V>)> = Vec::new();
+        for (key, value) in map {
+            match tables.last_mut() {
+                Some((name, rows)) if **name == *key.table.as_str() => {
+                    rows.insert(key, value);
+                }
+                _ => tables.push((Arc::from(key.table.as_str()), BTreeMap::from([(key, value)]))),
+            }
+        }
+        TableMap { tables: Arc::new(tables.into_iter().map(|(name, rows)| (name, SharedMap::from(rows))).collect()), len }
+    }
+}
+
+/// Written as the `BTreeMap` of the same entries is: an image keeps its bytes.
+impl<V: Serialize + Clone> Serialize for TableMap<V> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(self.len))?;
+        for (k, v) in self.iter() {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
 /// A list kept in chunks, that grows at its end and is cut at its front (the feed). No chunk is empty.
 pub(crate) struct SharedList<T> {
     chunks: Arc<Vec<Arc<Vec<T>>>>,
@@ -314,6 +427,47 @@ mod tests {
             assert!(!map.contains_key(&99_999));
             let read = SharedMap::from(model.clone());
             assert!(read.iter().eq(map.iter()));
+            assert_eq!(core_rows::form::encode(map).unwrap(), core_rows::form::encode(model).unwrap());
+        }
+    }
+
+    /// A map by table reads as the one `BTreeMap` given the same puts and deletes over many tables, a moment kept
+    /// before a step reads as it did, and it is written with the same bytes.
+    #[test]
+    fn a_table_map_reads_as_a_btreemap_and_keeps_every_moment() {
+        use core_base::register::Name;
+        let names = [Name::new("a"), Name::new("a.b"), Name::new("ab"), Name::new("b"), Name::new("talk.turn")];
+        let mut map: TableMap<u32> = TableMap::default();
+        let mut model: BTreeMap<RowKey, u32> = BTreeMap::new();
+        let mut kept = Vec::new();
+        let mut x: u64 = 11;
+        for step in 0..20_000u32 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let table = names[((x >> 40) % names.len() as u64) as usize].clone();
+            let key = RowKey::new(table.clone(), ((x >> 33) % 700).to_be_bytes()[5..].to_vec());
+            if (x >> 20) % 3 == 0 {
+                assert_eq!(map.remove(&key), model.remove(&key));
+            } else {
+                assert_eq!(map.insert(key.clone(), step), model.insert(key.clone(), step));
+            }
+            assert_eq!(map.get(&key), model.get(&key));
+            if step % 997 == 0 {
+                kept.push((map.clone(), model.clone()));
+            }
+            if step % 101 == 0 {
+                assert_eq!(map.len(), model.len());
+                let from = RowKey::new(table, key.key[..1].to_vec());
+                assert!(map.range_from(&from).eq(model.range(from.clone()..)));
+                let between = RowKey::new(Name::new("aa"), vec![]);
+                assert!(map.range_from(&between).eq(model.range(between.clone()..)));
+            }
+        }
+        kept.push((map.clone(), model.clone()));
+        for (map, model) in &kept {
+            assert_eq!(map.len(), model.len());
+            assert!(map.iter().eq(model.iter()));
+            assert!(model.keys().all(|k| map.get(k) == model.get(k) && map.contains_key(k)));
+            assert!(TableMap::from(model.clone()).iter().eq(map.iter()));
             assert_eq!(core_rows::form::encode(map).unwrap(), core_rows::form::encode(model).unwrap());
         }
     }
