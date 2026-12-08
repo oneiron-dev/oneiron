@@ -29,10 +29,22 @@
 //! Nothing is dropped, summarized or reordered: the parts joined, each without its first line, are the reply's text
 //! byte for byte (a part ends on a character's edge), and the line of each part is within the budget. The cursors are this process's own and name the eight newest
 //! long replies; an older cursor is refused with the word to call the tool again. A reply within the budget is unchanged.
+//!
+//! THE START AT THE DOOR (row m3-start-at-the-door-with-no-hook): a harness with no start hook (prime-agent has none)
+//! gives its seat no start: no charter, no carried words, no asks. So the server started from the command line gives
+//! the start itself when no hook gave it in this session ([`host_node::hook::start_given`]: the key folder's mark of a
+//! hook start of this harness session): it runs `hook start` as the seat, under a session of its own
+//! ([`host_node::hook::DOOR_SESSION`]: the turn opened in the seat's room, what was carried shown as at a session's
+//! first start), and gives the start's first [`START_SHOWN`] characters, after one line ([`DOOR_START`]) that says how
+//! many of how many: a long start's first characters are its head, the whole's length and its parts in order with the
+//! ONE call that reads each (row m3-start-cut-by-a-harness-still-whole). It gives them in `initialize`'s instructions and
+//! once more in the first tool reply of the session, as a second text after the reply's own (whose first text and
+//! structured copy are as before; the budget counts both); no later reply carries it. A hook that gave the start
+//! before the instructions, or before the first reply, gives the seat the only one. Nothing is cut silently.
 
 use host_node::door::{self, OwnKey};
 use host_node::forms::{Forms, WalkForms};
-use host_node::hook::{AS_VAR, PLACE_VAR};
+use host_node::hook::{AS_VAR, DOOR_SESSION, PLACE_VAR, SESSION_VAR};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -40,7 +52,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 /// The MCP revisions this server speaks, newest first; `initialize` answers the one the client asks for when it is
 /// here, else the newest. Every one is served alike: tools alone, no batch, no stream.
@@ -118,7 +130,10 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     };
     let server = Server { door: at, key, folder: folder.map(PathBuf::from), place, forms: Forms::walked(&walks()) };
     let stdin = io::stdin();
-    match server.serve_within(&Replies::new(budget), stdin.lock(), io::stdout().lock()) {
+    let replies = Replies::new(budget).giving_start();
+    let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
+    server.end_door_start(&replies);
+    match served {
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(e) => {
             eprintln!("host.mcp: {e}");
@@ -141,45 +156,95 @@ pub struct Server {
     pub forms: Forms,
 }
 
-/// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`.
+/// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`; and the start at
+/// the door, which this session gives once.
 pub struct Replies {
     pub budget: usize,
     stamp: String,
     held: RefCell<(u64, VecDeque<(String, String)>)>,
+    start: RefCell<DoorStart>,
 }
+
+/// The start at the door in a session: not given by this server (`Off`, as a server made in code is), not yet asked,
+/// given in the instructions and owed to the first tool reply (its text, as shown), or done with (given twice, or a hook
+/// gave it). `session` is the one its `hook start` named.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DoorStart {
+    Off,
+    Unasked,
+    Owed(String),
+    Done,
+}
+
+/// How many characters of the start the door gives (the first ones; a longer start's head is in them): every harness
+/// measured shows a start whole this far (HOOK-START-LENGTH.md of the lane: Claude Code's preview of a long one).
+pub const START_SHOWN: usize = 2000;
+
+/// The first words of the line before the start the door gives.
+pub const DOOR_START: &str = "THE START AT THE DOOR";
 
 impl Replies {
     pub fn new(budget: usize) -> Replies {
         // this process's own mark in every cursor, so a cursor of another run of the server names nothing here
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(0);
         let stamp = format!("{:06x}", (nanos ^ u64::from(std::process::id()).rotate_left(20)) & 0xff_ffff);
-        Replies { budget, stamp, held: RefCell::new((0, VecDeque::new())) }
+        Replies { budget, stamp, held: RefCell::new((0, VecDeque::new())), start: RefCell::new(DoorStart::Off) }
+    }
+
+    /// The same session, giving the start at the door once (the server of the command line).
+    pub fn giving_start(self) -> Replies {
+        *self.start.borrow_mut() = DoorStart::Unasked;
+        self
+    }
+
+    /// The session the door's own start names: this process's.
+    pub fn door_session(&self) -> String {
+        format!("{DOOR_SESSION}{}-{}", std::process::id(), self.stamp)
+    }
+
+    /// Where the start at the door stands in this session.
+    pub fn door_start(&self) -> DoorStart {
+        self.start.borrow().clone()
     }
 
     /// A tool's result as the harness gets it in the answer to the request `asked`: unchanged when its whole line is
     /// within the budget; else its first part (one text, no structured copy, its line within the budget), the whole
     /// text held for `reply_more`.
     pub fn budgeted(&self, asked: &Value, result: Value) -> Value {
+        self.budgeted_with(asked, result, None)
+    }
+
+    /// The same, with `extra` (the start at the door) as one text more after the reply's own; the budget counts it, so
+    /// a long reply's first part is that much shorter.
+    pub fn budgeted_with(&self, asked: &Value, result: Value, extra: Option<&str>) -> Value {
+        let with_extra = |mut result: Value| {
+            if let (Some(extra), Some(content)) = (extra, result.get_mut("content").and_then(Value::as_array_mut)) {
+                content.push(json!({"type": "text", "text": extra}));
+            }
+            result
+        };
         let long = match result.get("content").and_then(Value::as_array).map(Vec::as_slice) {
-            Some([only]) if self.budget > 0 && line_of(asked, &result).len() > self.budget => only.get("text").and_then(Value::as_str).map(str::to_string),
+            Some([only]) if self.budget > 0 && line_of(asked, &with_extra(result.clone())).len() > self.budget => only.get("text").and_then(Value::as_str).map(str::to_string),
             _ => None,
         };
-        let Some(text) = long else { return result };
+        let Some(text) = long else { return with_extra(result) };
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let mut held = self.held.borrow_mut();
         held.0 += 1;
         let id = format!("r{}-{}", held.0, self.stamp);
-        let first = part(&id, &text, 0, self.room(asked, &failed));
+        let first = part(&id, &text, 0, self.room(asked, &failed, extra));
         held.1.push_back((id, text));
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        json!({"content": [{"type": "text", "text": first}], "isError": failed})
+        with_extra(json!({"content": [{"type": "text", "text": first}], "isError": failed}))
     }
 
-    /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked`.
-    fn room(&self, asked: &Value, failed: &Value) -> usize {
-        self.budget.saturating_sub(line_of(asked, &json!({"content": [{"type": "text", "text": ""}], "isError": failed})).len())
+    /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked` (with `extra` after it).
+    fn room(&self, asked: &Value, failed: &Value, extra: Option<&str>) -> usize {
+        let mut content = vec![json!({"type": "text", "text": ""})];
+        content.extend(extra.map(|extra| json!({"type": "text", "text": extra})));
+        self.budget.saturating_sub(line_of(asked, &json!({"content": content, "isError": failed})).len())
     }
 
     /// What `reply_more` answers for a cursor in the request `asked`: the next part, or a refusal that says why and
@@ -195,7 +260,7 @@ impl Replies {
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
             )),
             Some((_, text)) if at > text.len() || !text.is_char_boundary(at) => refused(format!("reply_more.refused: the cursor {cursor} names no part of its reply")),
-            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false)))}], "isError": false}),
+            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false), None))}], "isError": false}),
         }
     }
 }
@@ -354,7 +419,10 @@ impl Server {
         let id = message.id?;
         let params = message.params.as_deref().map(RawValue::get).unwrap_or("{}");
         let answered = match message.method.as_deref() {
-            Some("initialize") => Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref(), replies.budget)),
+            Some("initialize") => {
+                let start = self.start_for_instructions(replies);
+                Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref(), replies.budget, start.as_deref()))
+            }
             Some("ping") => Ok(json!({})),
             Some("tools/list") => self.verbs().map(|verbs| {
                 let mut tools = tools_of(&granted(&verbs), &self.forms);
@@ -363,7 +431,7 @@ impl Server {
             }),
             Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
                 Ok(call) if call.name == MORE_TOOL => Ok(replies.more(&id, &cursor_of(call.arguments.as_deref()))),
-                Ok(call) => self.call_tool(&call).map(|result| replies.budgeted(&id, result)),
+                Ok(call) => self.call_tool(&call).map(|result| replies.budgeted_with(&id, result, self.start_for_reply(replies).as_deref())),
                 Err(why) => Err((-32602, why)),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
@@ -375,6 +443,78 @@ impl Server {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             Err(failed) => error(id, failed),
         })
+    }
+
+    /// THE START AT THE DOOR for `initialize`'s instructions: the start as the door gives it when this session gives one
+    /// and no hook gave it; it is then owed to the first tool reply.
+    fn start_for_instructions(&self, replies: &Replies) -> Option<String> {
+        if replies.door_start() != DoorStart::Unasked {
+            return None;
+        }
+        if self.hook_gave_start() {
+            *replies.start.borrow_mut() = DoorStart::Done;
+            return None;
+        }
+        let shown = self.start_shown(&replies.door_session());
+        *replies.start.borrow_mut() = DoorStart::Owed(shown.clone());
+        Some(shown)
+    }
+
+    /// THE START AT THE DOOR for a tool reply: the same once, in the session's first, unless a hook gave the start
+    /// since (or before: a session with no `initialize` asks here first); never again.
+    fn start_for_reply(&self, replies: &Replies) -> Option<String> {
+        let owed = match replies.door_start() {
+            DoorStart::Off | DoorStart::Done => return None,
+            DoorStart::Unasked => (!self.hook_gave_start()).then(|| self.start_shown(&replies.door_session())),
+            DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some(shown),
+        };
+        *replies.start.borrow_mut() = DoorStart::Done;
+        owed
+    }
+
+    /// Whether a hook start gave this harness session its start (the key folder's marks; none without a folder).
+    fn hook_gave_start(&self) -> bool {
+        let session = std::env::var(SESSION_VAR).ok();
+        self.folder.as_deref().is_some_and(|folder| host_node::hook::start_given(folder, session.as_deref()))
+    }
+
+    /// The start as the door gives it: `hook start` run by this program as this server's seat (its key folder, door,
+    /// place; the room and the table as the harness set them), under `session`, no words; its first [`START_SHOWN`]
+    /// characters after one line that says how many of how many. A start that could not run says so in that line.
+    fn start_shown(&self, session: &str) -> String {
+        let mut run = match std::env::current_exe() {
+            Ok(program) => Command::new(program),
+            Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: this program is not found ({e})"),
+        };
+        run.args(["hook", "start", "--query", "", "--session", session]).env(door::DOOR_VAR, &self.door).env_remove(SESSION_VAR);
+        match &self.folder {
+            Some(folder) => run.env(AS_VAR, folder),
+            None => run.env_remove(AS_VAR),
+        };
+        match &self.place {
+            Some(place) => run.env(PLACE_VAR, place),
+            None => run.env_remove(PLACE_VAR),
+        };
+        let said = match run.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output() {
+            Ok(said) => said,
+            Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: hook start did not run ({e})"),
+        };
+        let start = String::from_utf8_lossy(&said.stdout).into_owned();
+        if start.trim().is_empty() {
+            let why = String::from_utf8_lossy(&said.stderr).lines().find(|l| !l.trim().is_empty()).map(str::to_string);
+            return match why {
+                Some(why) => format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: {why}"),
+                None => format!("{DOOR_START} (no hook gave this session its start): the vault recalls nothing for this seat here."),
+            };
+        }
+        door_start_text(&start)
+    }
+
+    /// The door's own start, done with when the server ends: its mark of an open turn goes.
+    pub fn end_door_start(&self, replies: &Replies) {
+        if let (Some(folder), DoorStart::Owed(_) | DoorStart::Done) = (&self.folder, replies.door_start()) {
+            host_node::hook::close_open(folder, &replies.door_session());
+        }
     }
 
     /// One call through the door, proved by this server's key; the door's answer as it came (`result` or `error`).
@@ -576,14 +716,28 @@ fn cursor_of(arguments: Option<&RawValue>) -> String {
 const ASK_TOOL: &str = "talk_turn_post";
 const REQUEST_TOOL: &str = "notes_create";
 
-/// What `initialize` answers.
-fn initialized(asked: Option<&str>, budget: usize) -> Value {
+/// The start as the door gives it (`start`, what `hook start` printed): one line that says how many of its characters
+/// follow, of how many, then they: the first [`START_SHOWN`], or all of a start no longer.
+pub fn door_start_text(start: &str) -> String {
+    let whole = start.chars().count();
+    let shown: String = start.chars().take(START_SHOWN).collect();
+    let said = if whole <= START_SHOWN {
+        format!("its {whole} characters, whole")
+    } else {
+        format!("its first {START_SHOWN} of {whole} characters, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call")
+    };
+    format!("{DOOR_START} (no hook gave this session its start; the door gives it once in the instructions and once in the first tool reply): {said}:\n{shown}")
+}
+
+/// What `initialize` answers; `start`, the start at the door, after the server's words.
+fn initialized(asked: Option<&str>, budget: usize, start: Option<&str>) -> Value {
     let version = PROTOCOL_VERSIONS.iter().copied().find(|v| Some(*v) == asked).unwrap_or(PROTOCOL_VERSIONS[0]);
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "oneiron", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words. A company's lead ASKS the Owner with {ASK_TOOL} in its room, a turn addressed to him (\"addressed\": [{{\"Person\": <the Owner>}}]), and makes a REQUEST with {REQUEST_TOOL}: a note of kind observation tagged request and request-<kind>, the kind one of fetch, job, queue-order, publish, picture (the same as tools/m3/company_asks.sh ask and request). The Owner's answer to either is a turn of his in the lead's room addressed to the lead, its first line \"answer to ask <id> (<kind>): ...\" or \"answer to request <id> (<kind>): ...\"; hook start shows each, whole, in a block of its own until a turn of the lead begun after it has ended.{}", if budget > 0 { format!(" A reply longer than {budget} bytes as it is sent (its structured copy counted) comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
+        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words. A company's lead ASKS the Owner with {ASK_TOOL} in its room, a turn addressed to him (\"addressed\": [{{\"Person\": <the Owner>}}]), and makes a REQUEST with {REQUEST_TOOL}: a note of kind observation tagged request and request-<kind>, the kind one of fetch, job, queue-order, publish, picture (the same as tools/m3/company_asks.sh ask and request). The Owner's answer to either is a turn of his in the lead's room addressed to the lead, its first line \"answer to ask <id> (<kind>): ...\" or \"answer to request <id> (<kind>): ...\"; hook start shows each, whole, in a block of its own until a turn of the lead begun after it has ended.{}", if budget > 0 { format!(" A reply longer than {budget} bytes as it is sent (its structured copy counted) comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() })
+            + &start.map(|start| format!("\n\n{start}")).unwrap_or_default(),
     })
 }
 

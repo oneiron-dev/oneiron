@@ -506,6 +506,33 @@ fn open_session(folder: &std::path::Path) -> Option<String> {
     best.and_then(|(_, _, session)| session_named(Some(session)))
 }
 
+/// The first words of the session the MCP server names for a start it gives itself (row m3-start-at-the-door-with-no-hook):
+/// a turn marked open under such a session is the door's, never a hook's.
+pub const DOOR_SESSION: &str = "door-start-";
+
+/// THE START AT THE DOOR (row m3-start-at-the-door-with-no-hook): whether a hook start already gave this harness session
+/// its start, as the key folder's marks of open turns tell it to the kit's MCP server: the mark of `session` (the
+/// harness's `ONEIRON_SESSION`, which the wrapper kits hand their harness), or a mark whose start shares this process's
+/// parent or grandparent (the harness that started the hook and the server, or the wrapper that started the hook and
+/// the harness). A mark of the door's own ([`DOOR_SESSION`]) is none.
+pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
+    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return false };
+    let mine = lineage();
+    let near: Vec<&str> = mine.iter().skip(1).take(2).map(String::as_str).collect();
+    let session = session.map(str::trim).filter(|s| !s.is_empty());
+    files.flatten().filter(|f| f.path().extension().is_none()).any(|file| {
+        let Ok(text) = std::fs::read_to_string(file.path()) else { return false };
+        let mut lines = text.lines().map(str::trim);
+        let Some(theirs) = lines.next().filter(|s| !s.starts_with(DOOR_SESSION)) else { return false };
+        session == Some(theirs) || lines.skip(1).any(|p| near.contains(&p))
+    })
+}
+
+/// The door's own start of `session` ended with its server: its mark goes, as an end takes a hook's away.
+pub fn close_open(folder: &std::path::Path, session: &str) {
+    mark_closed(folder, session);
+}
+
 /// This process and its ancestors up to the first, nearest first, each `<pid>/<its start time>` (Linux's /proc; none
 /// elsewhere): a pid is given again once its process ended, with its start time it names one process.
 fn lineage() -> Vec<String> {
