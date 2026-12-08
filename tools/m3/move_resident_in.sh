@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # move_resident_in.sh: A RESIDENT MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-resident-moves-in-by-one-command; the
 # owner's line 4: the continuity of the house's people is the Engine itself).
-#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... <resident> <folder>
+#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... [--into <folder>] <resident> <folder>
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it makes, as tools/m2/attach.sh does: the resident's person (an agent, a member at its own place
 # and no further), its OWN place, its ONE room there and its key folder lead-<resident> beside the vault on A and on B;
@@ -48,8 +48,20 @@
 # other folder, and neither records nor decides which model the person is.
 # Run again it makes nothing: the same person, place and room, the same kit, and no note twice (a file whose title the
 # resident's notes already hold is not carried again; a file changed since is not carried again either).
-# The last line is "resident move-in green: <resident>: person <p>, place <pl>, room <r>, <n> notes carried now, <k>
-# carried before" or "resident move-in red: <the first answer not expected>". Exit 0, 1, 2.
+# THE OLD SEAT STAYS WHOLE, THE ONE COMMAND AND THE WAY BACK (row m3-resident-move-command-and-way-back; the Orchestrator's
+# ruling of 8 Dec 16:54: the real move happens only while the old seat stays whole as the way back, its folder and its
+# memory folder untouched). With --into <folder> (INTO when sourced) the new seat gets a folder of its own: the move reads
+# the old seat's folder and the memory folders only and writes nothing into them; at the first move into it, it copies
+# the old folder into the new one (bytes, modes and times; a file that stands there already is never written over) and
+# marks it (.oneiron/copied-from); the kit goes into <the new folder>/.oneiron/kit.txt and the start line works there.
+# A run again copies nothing (the new seat's own changes stay). A new folder that is the old one, lies inside it or
+# holds it, or lies inside a memory folder, is refused by name (resident.into_the_old_seat) before anything is made.
+# Without --into the kit goes into the folder, as before. After every green move it prints, last, the ONE command of
+# the real move as a hand types it (each value a place-holder <...>, but --memory with each path that stands on the
+# page; no --memory when the page names none) and under it the way back in three lines: what stays where, what is left
+# in the vault (nothing is closed or deleted) and the one act that returns the resident to the old seat.
+# The last line but those is "resident move-in green: <resident>: person <p>, place <pl>, room <r>, <n> notes carried
+# now, <k> carried before"; a refusal's last line is "resident move-in red: <the first answer not expected>". Exit 0, 1, 2.
 # Sourced (tools/m3/resident_moves_in.sh), it defines move_resident_in and does nothing else.
 set -uo pipefail
 M3_RES_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -263,6 +275,79 @@ PY
   WORDS_SAID="$posts turns carried in now (of $(cat "$list.files" 2> /dev/null || echo 0) files of asks, requests and letters; a file carried before is not carried again)"
 }
 
+# THE NEW SEAT'S FOLDER (--into; INTO when sourced). into_seat <old folder>: NEW_SEAT, the folder the new seat works in (the
+# old folder when INTO is empty); refused (WHY: resident.into_the_old_seat ...) when it is the old folder, lies inside it
+# or holds it, or lies inside a memory folder given or named on the page. It makes nothing.
+declare -p INTO > /dev/null 2>&1 || INTO=""
+NEW_SEAT=""; NEW_SEAT_SAID=""
+into_seat() {
+  local folder=$1 why
+  NEW_SEAT=$folder; NEW_SEAT_SAID=""
+  [ -n "${INTO:-}" ] || return 0
+  NEW_SEAT=$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$INTO") && [ -n "$NEW_SEAT" ] || { WHY="the new seat's folder $INTO could not be read"; return 1; }
+  why=$(python3 -I - "$NEW_SEAT" "$folder" "$T/page.memory" "${MEMORY_DIRS[@]}" <<'PY'
+import os, sys
+seat, old, page, mems = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3], sys.argv[4:]
+mems += [l.rstrip("\n").split("\t", 1)[1] for l in open(page, encoding="utf-8") if "\t" in l and not l.startswith("page ")]
+def inside(a, b): return a == b or a.startswith(b.rstrip("/") + "/")
+if inside(seat, old) or inside(old, seat): print("the old seat's folder"); sys.exit()
+for m in mems:
+    if m and inside(seat, os.path.realpath(m)): print("a memory folder of the old seat"); sys.exit()
+PY
+) || { WHY="the new seat's folder could not be held against the old seat's"; return 1; }
+  [ -z "$why" ] || { WHY="resident.into_the_old_seat: the new seat's folder $NEW_SEAT is, lies inside or holds $why; the move writes nothing into the old seat, so nothing was made"; return 1; }
+}
+# seat_copy <old folder>: at the first move into NEW_SEAT, the old folder copied into it (bytes, modes and times; a file
+# that stands there already is never written over), then NEW_SEAT/.oneiron/copied-from; a run again copies nothing
+seat_copy() {
+  local folder=$1
+  [ "$NEW_SEAT" != "$folder" ] || return 0
+  if [ -f "$NEW_SEAT/.oneiron/copied-from" ]; then NEW_SEAT_SAID="the new seat's folder $NEW_SEAT: copied at the first move, nothing copied again"; return 0; fi
+  mkdir -p "$NEW_SEAT" || { WHY="the new seat's folder $NEW_SEAT could not be made"; return 1; }
+  NEW_SEAT_SAID=$(python3 -I - "$folder" "$NEW_SEAT" 2> "$T/seat.copy.err" <<'PY'
+import os, shutil, sys
+old, new = sys.argv[1:]
+made = kept = 0; stats = []
+for d, dirs, files in os.walk(old):
+    rel = os.path.relpath(d, old); to = os.path.join(new, rel) if rel != "." else new
+    for n in sorted(dirs):
+        s, t = os.path.join(d, n), os.path.join(to, n)
+        if os.path.islink(s):
+            if not os.path.lexists(t): os.symlink(os.readlink(s), t); made += 1
+            else: kept += 1
+        elif not os.path.lexists(t): os.mkdir(t); stats.append((s, t))
+    for n in sorted(files):
+        s, t = os.path.join(d, n), os.path.join(to, n)
+        if os.path.lexists(t): kept += 1; continue
+        if os.path.islink(s): os.symlink(os.readlink(s), t)
+        else: shutil.copy2(s, t)
+        made += 1
+for s, t in reversed(stats): shutil.copystat(s, t)   # a folder's mode and time once its files are in
+print(f"the new seat's folder {new}: the old seat's folder copied into it, {made} files" + (f", {kept} there already kept as they were" if kept else "") + "; nothing written into the old one")
+PY
+) || { WHY="the old seat's folder did not copy into the new seat's folder $NEW_SEAT: $(first "$T/seat.copy.err")"; return 1; }
+  mkdir -p "$NEW_SEAT/.oneiron" && chmod 700 "$NEW_SEAT/.oneiron" && printf '%s\n' "$folder" > "$NEW_SEAT/.oneiron/copied-from" \
+    || { WHY="the new seat's folder $NEW_SEAT/.oneiron could not be marked"; return 1; }
+}
+# one_command_said: ONE_COMMAND, the lines a green move prints last: the one command of the real move as a hand types
+# it (the page's memory folders from $T/page.memory) and the way back in three lines
+ONE_COMMAND=""
+one_command_said() {
+  local mems="" flags="" m p
+  while IFS=$'\t' read -r p m; do
+    [ "$p" != "${p#page }" ] && continue
+    m=$(printf %q "$m")
+    case " $mems " in *" $m "*) ;; *) mems="$mems $m"; flags="$flags --memory $m" ;; esac
+  done < "$T/page.memory"
+  mems=${mems# }
+  ONE_COMMAND="the one command of the real move, as a hand types it (each <...> a place-holder; $([ -n "$mems" ] && echo "--memory with the memory folder the page names" || echo "the page names no memory folder, so no --memory")):"$'\n'
+  ONE_COMMAND+="M2_VAULT=<the standing vault> bash tools/m3/move_resident_in.sh --harness <claude-code|antigravity|codex|grok>$flags --into <the new seat's folder, outside the old one> <the resident's name> <the old seat's folder>"$'\n'
+  ONE_COMMAND+="the way back, the old seat whole:"$'\n'
+  ONE_COMMAND+="- what stays where: the old seat's folder$([ -n "$mems" ] && echo " and its memory folder $mems are only read, never written: they stay as they were" || echo " is only read, never written: it stays as it was"); the new seat works in a folder of its own, a copy, its kit in .oneiron/kit.txt there"$'\n'
+  ONE_COMMAND+="- in the vault nothing is closed or deleted: the resident's person, its own place and room and what was carried in stay, a record held to it"$'\n'
+  ONE_COMMAND+="- the one act back: start the old seat in its own folder as before and start the new seat no more; what the new seat wrote stays in the vault"
+}
+
 # move_resident_in <resident> <folder>: attach (made once; a second run reads the record), the kind memory at its place,
 # the folder's notes carried in by the resident's key (each once), the kit into the folder, and START: the resident's
 # start line, printed. CARRIED: the notes carried now ("<kind> <note> <path>" a line); BEFORE: how many were carried before
@@ -272,8 +357,10 @@ move_resident_in() {
   CARRIED=""; BEFORE=0
   [ -d "$folder" ] || { WHY="no folder $folder"; return 1; }
   folder=$(cd "$folder" && pwd)
-  # a memory folder only from the resident's page: refused before anything is made
+  # a memory folder only from the resident's page, and a new seat's folder outside the old seat: refused before anything
+  # is made
   memory_from_page "$folder" || return 1
+  into_seat "$folder" || return 1
   attach "$name" && attached "$name" || return 1
   ask "notes.kind.register of the kind memory at the resident's place on A" "$T/kind.memory" oa call notes.kind.register --place "$COMPANY" "$M3_MEMORY_KIND" || return 1
   [ "$(jget "$T/kind.memory" answer)" = done ] || { WHY="notes.kind.register of the kind memory at the resident's place did not answer done: $(first "$T/kind.memory")"; return 1; }
@@ -301,18 +388,23 @@ print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about"
     CARRIED="$CARRIED$kind $n $rel"$'\n'
   done < <(carried_files "$folder")
   carry_words "$name" "$folder" || return 1
-  mkdir -p "$folder/.oneiron" && chmod 700 "$folder/.oneiron" || { WHY="the folder $folder/.oneiron could not be made"; return 1; }
-  ( umask 077; kit "$name" > "$folder/.oneiron/kit.txt.new" && mv "$folder/.oneiron/kit.txt.new" "$folder/.oneiron/kit.txt" ) \
-    || { WHY="the kit of $name was not written into $folder/.oneiron/kit.txt"; return 1; }
-  START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
+  seat_copy "$folder" || return 1
+  mkdir -p "$NEW_SEAT/.oneiron" && chmod 700 "$NEW_SEAT/.oneiron" || { WHY="the folder $NEW_SEAT/.oneiron could not be made"; return 1; }
+  ( umask 077; kit "$name" > "$NEW_SEAT/.oneiron/kit.txt.new" && mv "$NEW_SEAT/.oneiron/kit.txt.new" "$NEW_SEAT/.oneiron/kit.txt" ) \
+    || { WHY="the kit of $name was not written into $NEW_SEAT/.oneiron/kit.txt"; return 1; }
+  START="cd $(printf %q "$NEW_SEAT") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
+  one_command_said
   printf '%s' "$CARRIED" | sed 's/^/carried now: /'
   echo "carried before: $BEFORE"
   echo "the charter: $CHARTER_SAID"
   echo "the room: $WORDS_SAID"
   printf '%s' "$MEMORY_SAID"
   echo "left out over 1 MiB: $OVER"
-  echo "the resident's start line (its kit: $folder/.oneiron/kit.txt):"
+  [ -z "$NEW_SEAT_SAID" ] || echo "$NEW_SEAT_SAID"
+  echo "the resident's start line (its kit: $NEW_SEAT/.oneiron/kit.txt):"
   echo "$START"
+  # last, the one command of the real move and the way back (the command line prints them after its green line)
+  [ -n "${M3_RES_CLI:-}" ] || printf '%s\n' "$ONE_COMMAND"
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
@@ -322,6 +414,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || usage; HARNESS=$2; shift 2 ;;
     --memory) [ $# -ge 2 ] && [ -d "$2" ] || usage; MEMORY_DIRS+=("$(cd "$2" && pwd)"); shift 2 ;;
+    --into) [ $# -ge 2 ] && [ -n "$2" ] || usage; INTO=$2; shift 2 ;;
     -*) usage ;;
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
   esac
@@ -332,9 +425,10 @@ exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m3-resident-in.XXXXXX)
 trap 'rm -rf "$T"' EXIT
-WHY=""
+WHY=""; M3_RES_CLI=1
 if trial_vault && move_resident_in "$NAME" "$FOLDER"; then
   echo "resident move-in green: $NAME: person $LEAD, place $COMPANY, room $ROOM, $(printf '%s' "$CARRIED" | grep -c .) notes carried now, $BEFORE carried before"
+  printf '%s\n' "$ONE_COMMAND"
   exit 0
 fi
 echo "resident move-in red: ${WHY:-no answer}"; exit 1

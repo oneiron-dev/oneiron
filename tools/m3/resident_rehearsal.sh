@@ -49,6 +49,14 @@
 # in its --copied form (outside_copied), held against the copy's own ask, request and letter files and the cap, not a
 # fixture's known names: on the main resident in every run (with --copied, the copy given), and on the fixture also on
 # the third resident, whose folder is a copy made from its fixture by the same copy step.
+# THE OLD SEAT STAYS WHOLE; THE ONE COMMAND AND THE WAY BACK (row m3-resident-move-command-and-way-back): the scratch copy
+# stands for the old seat's folder; the main resident moves --into a new seat's folder, and both seats work there. Case
+# "the old seat is unchanged": the sha256, mode and name of every entry of the old seat's folder and of the memory
+# folder given, listed before the move and after it, after the move run again and after the new seats' turns, the lists
+# compared (a difference is a red: the rehearsal exits 1). Case "one command and the way back": the last lines of the
+# green move and of its run again (and, on the fixture, of the second resident's, whose page names none) are the one
+# command of the real move (every flag the move's usage names, each value a place-holder but --memory with the page's
+# folders) and the way back in at most three lines.
 # Exit 0, 1, 2 (usage).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
@@ -139,16 +147,42 @@ PY
 count() { grep -c "^$1 " "$T/kinds"; }
 echo "copy: green ($WHAT to scratch, $(find "$C" -type f | wc -l) files up to 1 MiB: standing words $(count standing), handover $(count handover), state $(count state), memory $(count memory), journal $(count journal), progress $(count progress), asks $(count asks), turns $(count turns), other words $(count words))"
 
+# ---- THE OLD SEAT STAYS WHOLE (row m3-resident-move-command-and-way-back): the scratch copy $C stands for the old seat's
+# folder and $MEM for its memory folder; the move is given --into $N, the new seat's folder, and every act of the new
+# seats (their harness's files, their turns) is in $N. seat_sums <out>: one line an entry of the two folders (the folder
+# itself too): its kind and mode and the sha256 of its bytes, by its path (kept in the scratch, never in a line); the
+# case "the old seat is unchanged" compares the lists taken before the move with those after it, after the move run
+# again and after the new seats' turns: red when one byte, name or mode differs
+N=$T/seat-$NAME
+cat > "$T/seat_sums.py" <<'PY'
+import hashlib, os, stat, sys
+sys.stdout.reconfigure(errors="surrogateescape")
+for i, top in enumerate(sys.argv[1:]):
+    if not top or not os.path.isdir(top): continue
+    def line(p, rel):
+        st = os.lstat(p)
+        h = ("link " + os.readlink(p)) if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) \
+            else hashlib.sha256(open(p, "rb").read()).hexdigest() if stat.S_ISREG(st.st_mode) else "other"
+        print(f"{i}\t{oct(stat.S_IMODE(st.st_mode))}\t{stat.S_IFMT(st.st_mode)}\t{h}\t{rel}")
+    line(top, ".")
+    for d, dirs, files in os.walk(top):
+        dirs.sort()
+        for n in sorted(dirs + files): line(os.path.join(d, n), os.path.relpath(os.path.join(d, n), top))
+PY
+seat_sums() { python3 -I "$T/seat_sums.py" "$C" "$MEM" > "$1" 2> "$1.err" || red "the old seat's folder could not be summed: $(first "$1.err")"; }
+seat_sums "$T/old.before"
+: > "$T/seat.lines"
+
 # ---- the memory folder only from the page (fixture only): first the move given a folder its page does not name, beside
 # the one it names: refused by name before anything is made
 : > "$T/mem.lines"
 if [ -n "$MEM_OFF" ]; then
   MEMORY_DIRS=("$MEM" "$MEM_OFF"); WHY=""
-  HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.refused" 2>&1; rc=$?
+  INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.refused" 2>&1; rc=$?
   printf '%s\n' "$WHY" > "$T/move.refused.why"
   if [ $rc != 0 ] && [[ "$WHY" == "resident.memory_not_on_page: "* ]] && [[ "$WHY" == *"\"memory folder: $MEM_OFF\""*"(BRIEF.md) would allow it"* ]] \
-     && [[ "$WHY" != *"\"memory folder: $MEM\""* ]] && [ ! -e "$FA/lead-$NAME.made" ] && ! grep -q '^carried now: ' "$T/move.refused"; then
-    echo "memory not on the page: green (a move given a memory folder its page does not name is refused by name, resident.memory_not_on_page, before anything is made: no person, no note; the refusal names the line on the page, BRIEF.md, that would allow it)" >> "$T/mem.lines"
+     && [[ "$WHY" != *"\"memory folder: $MEM\""* ]] && [ ! -e "$FA/lead-$NAME.made" ] && [ ! -e "$N" ] && ! grep -q '^carried now: ' "$T/move.refused"; then
+    echo "memory not on the page: green (a move given a memory folder its page does not name is refused by name, resident.memory_not_on_page, before anything is made: no person, no note, no new seat's folder; the refusal names the line on the page, BRIEF.md, that would allow it)" >> "$T/mem.lines"
   else
     echo "memory not on the page: LACKS: the move given a memory folder its page does not name answered exit $rc: $(first "$T/move.refused.why" "$T/move.refused")" >> "$T/mem.lines"
   fi
@@ -156,18 +190,20 @@ fi
 
 # ---- seat 1: the move with the Claude Code kit, three turns through the door
 MEMORY_DIRS=(); [ -z "$MEM" ] || MEMORY_DIRS=("$MEM")
-HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move" 2>&1 || red "the resident did not move in: $WHY $(first "$T/move")"
+INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move" 2>&1 || red "the resident did not move in: $WHY $(first "$T/move")"
+seat_sums "$T/old.after"
 P=$(rec "$NAME" person); PLACE_R=$(rec "$NAME" place); ROOM_R=$(rec "$NAME" room); K1=$FA/lead-$NAME
 START=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move")
 [[ "$START" == *"hook start --query"* ]] || red "the move printed no start line: $(first "$T/move")"
-grep -m1 '^{"mcpServers"' "$C/.oneiron/kit.txt" > "$C/.mcp.json" && [ -s "$C/.mcp.json" ] || red "the Claude Code kit prints no MCP config"
-VARS=$(grep -m1 '^export ONEIRON_DOOR=' "$C/.oneiron/kit.txt") || red "the Claude Code kit names no hooks' variables"
-mkdir -p "$C/.claude" && printf '{"model": "%s"}\n' "$MODEL_A" > "$C/.claude/settings.json"
+grep -m1 '^{"mcpServers"' "$N/.oneiron/kit.txt" > "$N/.mcp.json" && [ -s "$N/.mcp.json" ] || red "the Claude Code kit prints no MCP config in the new seat's folder"
+VARS=$(grep -m1 '^export ONEIRON_DOOR=' "$N/.oneiron/kit.txt") || red "the Claude Code kit names no hooks' variables"
+mkdir -p "$N/.claude" && printf '{"model": "%s"}\n' "$MODEL_A" > "$N/.claude/settings.json"
 sed -n 's/^carried now: //p' "$T/move" > "$T/carried"
-echo "move: green (by the one command with the Claude Code kit: the person ${P:0:12}, its own place and room ${ROOM_R:0:12}; $(grep -c . "$T/carried") notes carried; its kit and start line; .mcp.json from the kit, $MODEL_A named in the harness's settings)"
+echo "move: green (by the one command with the Claude Code kit: the person ${P:0:12}, its own place and room ${ROOM_R:0:12}; $(grep -c . "$T/carried") notes carried; the old seat's folder copied into a new seat's folder of its own, its kit and start line there; .mcp.json from the kit, $MODEL_A named in the harness's settings, both in the new seat's folder)"
 # the one command run again (row m3-resident-move-takes-words-and-asks): it carries nothing twice, no note, no charter and
 # no turn of the asks and letters; the case "again" reads what it said
-HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.again" 2>&1 || red "the resident's move run again: $WHY $(first "$T/move.again")"
+INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.again" 2>&1 || red "the resident's move run again: $WHY $(first "$T/move.again")"
+seat_sums "$T/old.again"
 printf '%s %s %s %s\n' "$(grep -c '^carried now: ' "$T/move.again")" "$(sed -n 's/^carried before: //p' "$T/move.again")" \
   "$(grep -c '^the charter: carried now' "$T/move.again")" "$(sed -n 's/^the room: \([0-9]*\) turns carried in now.*/\1/p' "$T/move.again")" > "$T/again"
 
@@ -242,10 +278,10 @@ while i < len(a):
 json.dump(steps, open(out, "w"))
 PY
 }
-drive1() { ( cd "$C" && env -i PATH=/usr/bin:/bin ONEIRON_SESSION="$2" python3 -I "$T/drive.py" "$m2" json "$C/.mcp.json" "$PLACE_R" "$1" ); }
+drive1() { ( cd "$N" && env -i PATH=/usr/bin:/bin ONEIRON_SESSION="$2" python3 -I "$T/drive.py" "$m2" json "$N/.mcp.json" "$PLACE_R" "$1" ); }
 hook1() {  # hook1 <session> start <task> | end <asked> <said>
   if [ "$2" = start ]; then ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="$3" bash -c "$START --session $1" )
-  else printf 'asked: %s\ndone and said: %s\n' "$3" "$4" | ( cd "$C" && env -i PATH=/usr/bin:/bin bash -c "$VARS && $(printf %q "$PA") hook end --session $1" ); fi
+  else printf 'asked: %s\ndone and said: %s\n' "$3" "$4" | ( cd "$N" && env -i PATH=/usr/bin:/bin bash -c "$VARS && $(printf %q "$PA") hook end --session $1" ); fi
 }
 # outside_plan <start> <room> <out>: the calls a seat makes on its first start's block of the carried outside turns: the
 # ONE call the block names, as written (none: no call), then its room's newest turns, its opening among them
@@ -382,18 +418,18 @@ cp -a "$K1" "$K2" && chmod 700 "$K2" && cp -a "$K2" "$TB/lead-$NAME.codex" || re
 KA=$K2; KB=$TB/lead-$NAME.codex; COMPANY=$PLACE_R; ROOM=$ROOM_R; LEAD=$P
 HARNESS=codex kit "$NAME" > "$T/kit.codex" 2> "$T/kit.codex.err" || red "swap: the codex kit did not print: $(first "$T/kit.codex.err")"
 entry=$(awk 'f{print;exit} /^[A-Z][a-z]*: two files in the seat.s workspace/{f=1}' "$T/kit.codex")
-mkdir -p "$C/.codex" && printf 'model = "%s"\n%s\n' "$MODEL_B" "$entry" > "$C/.codex/config.toml"
-sed -n '/^#!\/usr\/bin\/env python3$/,/^# end of oneiron-seat$/p' "$T/kit.codex" > "$C/.codex/oneiron-seat"; chmod 700 "$C/.codex/oneiron-seat"
-[ -n "$entry" ] && [ -s "$C/.codex/oneiron-seat" ] || red "swap: the codex kit prints no MCP entry or no wrapper: $(first "$T/kit.codex")"
+mkdir -p "$N/.codex" && printf 'model = "%s"\n%s\n' "$MODEL_B" "$entry" > "$N/.codex/config.toml"
+sed -n '/^#!\/usr\/bin\/env python3$/,/^# end of oneiron-seat$/p' "$T/kit.codex" > "$N/.codex/oneiron-seat"; chmod 700 "$N/.codex/oneiron-seat"
+[ -n "$entry" ] && [ -s "$N/.codex/oneiron-seat" ] || red "swap: the codex kit prints no MCP entry or no wrapper: $(first "$T/kit.codex")"
 N1=$(python3 -I -c 'import json, sys; print(" ".join(r["output"]["note"] for f in sys.argv[1:] for r in json.load(open(f))["results"] if r["as"].startswith("note ")))' "$T/s1.mcp.1" "$T/s1.mcp.2" "$T/s1.mcp.3")
 read -r ND NR NH <<< "$N1"
 [ -n "$NH" ] || red "swap: the first seat's three notes are not named in its answers"
 plan "$T/plan2" reads opening find "${W}wren" view "$NH" note result "seat two's result $W" "The second seat read the ${W}wren shelf's handover." post "seat two carries on with the ${W}wren shelf." || red "swap: no plan of the new seat"
 TASK2="carry on where the last session stopped"
 S2=seat2-$W
-( cd "$C" && printf '%s' "$TASK2" | env -i PATH=/usr/bin:/bin HOME="$T/home-codex" ONEIRON_SESSION="$S2" "$C/.codex/oneiron-seat" \
+( cd "$N" && printf '%s' "$TASK2" | env -i PATH=/usr/bin:/bin HOME="$T/home-codex" ONEIRON_SESSION="$S2" "$N/.codex/oneiron-seat" \
     bash -c 'cat > "$1"; python3 -I "$2" "$3" toml "$4" "$5" "$6" > "$7" 2> "$7.err"; echo "stand-in codex ($8) read its brief of $(grep -c . "$1") lines and made its calls"' _ \
-    "$T/handed.codex" "$T/drive.py" "$m2" "$C/.codex/config.toml" "$PLACE_R" "$T/plan2" "$T/s2.mcp" "$MODEL_B" ) > "$T/run.codex" 2> "$T/run.codex.err" \
+    "$T/handed.codex" "$T/drive.py" "$m2" "$N/.codex/config.toml" "$PLACE_R" "$T/plan2" "$T/s2.mcp" "$MODEL_B" ) > "$T/run.codex" 2> "$T/run.codex.err" \
   || red "swap: the codex wrapper around the stand-in exited non-zero: $(first "$T/run.codex.err" "$T/run.codex")"
 [ -s "$T/handed.codex" ] && [ -s "$T/s2.mcp" ] || red "swap: the stand-in was handed no brief or made no calls: $(first "$T/run.codex.err" "$T/s2.mcp.err")"
 room_of a "$T/room.after" || red "swap: the Owner's read of the room: $WHY"
@@ -500,6 +536,89 @@ PY
   outside_copied "carried outside turns, copied, the cap binds" "a copy made from the fixture of seven asks, one letter and one ask out" "$C3" "$T/o3.start" "$T/o3.mcp" "$FA/lead-$NAME3.made" "$S3"
 fi
 echo "swap: green (seat 1 ended; the same person by the Codex kit in the same folder, $MODEL_B named in .codex/config.toml, its key folder a copy of the first seat's; the wrapper ran the stand-in, which made its calls through the codex MCP entry)"
+
+# ---- the old seat is unchanged; the one command and the way back (row m3-resident-move-command-and-way-back)
+seat_sums "$T/old.end"
+python3 -I - "$T" "$MEM" >> "$T/seat.lines" <<'PY' || red "the case of the old seat could not be read"
+import os, sys
+T, MEM = sys.argv[1:]
+def load(f):
+    out = {}
+    for l in open(os.path.join(T, f), encoding="utf-8", errors="surrogateescape"):
+        i, mode, fmt, h, rel = l.rstrip("\n").split("\t", 4)
+        out[(i, rel)] = (mode, fmt, h)
+    return out
+before = load("old.before")
+n = {i: sum(1 for k in before if k[0] == i) for i in ("0", "1")}
+bad = []
+for f, when in (("old.after", "after the move"), ("old.again", "after the move run again"), ("old.end", "after the new seats' turns")):
+    now = load(f)
+    added, gone = len(now.keys() - before.keys()), len(before.keys() - now.keys())
+    both = now.keys() & before.keys()
+    other_bytes = sum(1 for k in both if now[k][2] != before[k][2])
+    other_mode = sum(1 for k in both if now[k][:2] != before[k][:2])
+    if added or gone or other_bytes or other_mode:
+        where = sorted({"the old seat's folder" if k[0] == "0" else "the memory folder" for k in (now.keys() ^ before.keys()) | {k for k in both if now[k] != before[k]}})
+        bad.append(f"{when}: {added} names added, {gone} gone, {other_bytes} entries with other bytes, {other_mode} with another mode or kind (in {' and '.join(where)})")
+mem = f" and the memory folder given, its {n['1']} entries," if MEM else ""
+print(f"the old seat is unchanged: green (the old seat's folder, its {n['0']} entries,{mem} hold the same names, bytes and modes after the move, after the move run again and after the new seats' turns as before the move: a sha256, a mode and a name an entry, the lists compared; the move copied the folder into the new seat's own and wrote its kit there, and the new seats worked there)"
+      if not bad else "the old seat is unchanged: LACKS: " + "; ".join(bad))
+PY
+python3 -I - "$here/move_resident_in.sh" "$C" "$T/move" "$T/move.again" "$([ -n "$MEM_OFF" ] && echo "$T/move.proposed")" >> "$T/seat.lines" <<'PY' || red "the case of the one command could not be read"
+import os, re, shlex, sys
+script, C, moves, proposed = sys.argv[1], sys.argv[2], sys.argv[3:5], sys.argv[5]
+usage = next(l for l in open(script, encoding="utf-8") if "bash tools/m3/move_resident_in.sh" in l and l.startswith("#"))
+flags = set(re.findall(r"--[a-z]+", usage))
+ORDER = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
+def page(folder):
+    files = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and os.path.isfile(os.path.join(folder, f))), key=lambda f: (ORDER.index(f.upper()), f))
+    out = []
+    for f in files:
+        for l in open(os.path.join(folder, f), encoding="utf-8", errors="replace"):
+            m = re.fullmatch(r"\s*memory folder: (/.*?)\s*", l.rstrip("\n"))
+            if m and m[1] not in out: out.append(m[1])
+    return out
+def held(f, mems):
+    """what is wrong with the last lines a move printed (none: an empty list)"""
+    ls = open(f, encoding="utf-8").read().rstrip("\n").split("\n")
+    at = [i for i, l in enumerate(ls) if l.startswith("the one command of the real move, as a hand types it (")]
+    if not at: return ["no line of the one command"]
+    tail, wrong = ls[at[-1]:], []
+    back = tail[3:]
+    if len(tail) < 4 or tail[2] != "the way back, the old seat whole:" or not (1 <= len(back) <= 3) or not all(l.startswith("- ") for l in back):
+        return [f"the one command and the way back are not the last lines, the way back in one to three lines ({len(tail)} lines from the command's)"]
+    toks = re.findall(r"(?:<[^>]*>|\\.|[^\s\\<])+", tail[1])
+    ph = lambda t: re.fullmatch(r"<[^<>]+>", t) is not None
+    if not (toks[:3] and re.fullmatch(r"M2_VAULT=<[^<>]+>", toks[0]) and toks[1:3] == ["bash", "tools/m3/move_resident_in.sh"]): wrong.append("the command is not the move's as a hand types it")
+    named, given, pos, i = set(), [], [], 3
+    while i < len(toks):
+        t = toks[i]
+        if t.startswith("--"):
+            v = toks[i + 1] if i + 1 < len(toks) else ""
+            named.add(t)
+            if t == "--memory": given.append(shlex.split(v)[0] if v else "")
+            elif not ph(v): wrong.append(f"the flag {t} has no place-holder")
+            i += 2
+        else: pos.append(t); i += 1
+    want = flags - ({"--memory"} if not mems else set())
+    if named != want: wrong.append(f"it names the flags {sorted(named)}, the move takes {sorted(want)}")
+    if given != mems: wrong.append(f"its --memory gives {len(given)} folders, the page names {len(mems)}" + ("" if len(given) != len(mems) else ", not the same"))
+    if len(pos) != 2 or not all(ph(t) for t in pos): wrong.append("the resident and its folder are not two place-holders")
+    if ("the page names no memory folder" in tail[0]) == bool(mems): wrong.append("its first line says otherwise of the page's memory folder")
+    stays = next((l for l in back if l.startswith("- what stays where: ")), "")
+    if not ("the old seat's folder" in stays and ("stay as they were" if mems else "stays as it was") in stays and "a folder of its own" in stays and all(shlex.quote(m) in stays or m in stays for m in mems)):
+        wrong.append("the way back does not say that the old seat's folder and its memory folder stay as they were and where the new seat works")
+    if not any(l.startswith("- in the vault ") and "nothing is closed or deleted" in l for l in back): wrong.append("the way back does not say what is left in the vault")
+    if not any(l.startswith("- the one act back: ") for l in back): wrong.append("the way back names no one act back")
+    return wrong
+mems = page(C)
+bad = [f"{w} ({os.path.basename(f)})" for f in moves for w in held(f, mems)]
+if proposed: bad += [f"{w} (the second resident, its page naming none)" for w in held(proposed, [])]
+print(f"one command and the way back: green (after the green move and after it ran again, the move prints last the one command of the real move as a hand types it: M2_VAULT, then every flag the move takes ({', '.join(sorted(flags))}) and the resident and its folder each with a place-holder, but --memory with the {len(mems)} memory folder{'s' if len(mems) != 1 else ''} the page names; under it the way back in at most three lines: what stays where, nothing closed or deleted in the vault, the one act back"
+      + ("; the second resident, whose page names none, gets it with no --memory" if proposed else "") + ")" if not bad
+      else "one command and the way back: LACKS: " + "; ".join(bad))
+PY
+grep -q '^the old seat is unchanged: green' "$T/seat.lines" || OLD_SEAT_RED=$(grep -m1 '^the old seat is unchanged' "$T/seat.lines")
 
 # ---- cases
 python3 -I - "$T" "$C" "$P" "$ROOM_R" "$MODEL_A" "$MODEL_B" "$TASK2" "$([ -n "$MEM" ] || [ "$WHAT" = "a fixture folder" ] || echo owed)" "$S2" <<'PY'
@@ -677,10 +796,13 @@ case("turn kept", len(kept) == 1, "the codex wrapper's hook end kept the new sea
      f"{len(kept)} turns of the new seat kept Complete in the room by the person, not one")
 if s2.get("red"): lines.append(f"calls: LACKS: the new seat's calls stopped: {s2['red'][:200]}")
 lines += [l for l in text("mem.lines").splitlines() if l]   # the memory folder only from the page (fixture only)
+lines += [l for l in text("seat.lines").splitlines() if l]  # the old seat unchanged; the one command and the way back
 for l in lines: print(l)
 g = sum(1 for l in lines if ": green (" in l); o = sum(1 for l in lines if ": REAL RUN OWED (" in l)
 print(f"TALLY: the rehearsal ran through the swap (claude-code to codex, another model named): {len(lines)} cases, {g} green, {len(lines) - g - o} LACKS" + (f", {o} REAL RUN OWED" if o else ""))
 PY
 rc=$?
 [ $rc = 0 ] || red "the cases could not be read (exit $rc)"
+# the old seat changed by the move is no lack but a fault: the way back rests on it
+[ -z "${OLD_SEAT_RED:-}" ] || red "the move changed the old seat: ${OLD_SEAT_RED#*LACKS: }"
 exit 0
