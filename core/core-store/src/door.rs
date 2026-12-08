@@ -219,6 +219,12 @@ impl Snapshot {
         self.kinds.as_ref()?.get(kind)
     }
 
+    /// The kinds of this moment whose rows stay on one machine, in name order: a sender's mark of what it judges a
+    /// peer by carries them, so that a kind that starts to travel (a pack's accepted upgrade) is sent in full once.
+    pub fn kinds_that_stay(&self) -> Vec<&Name> {
+        self.kinds.as_ref().map(|kinds| kinds.iter().filter(|(_, k)| !k.travels()).map(|(name, _)| name).collect()).unwrap_or_default()
+    }
+
     /// Every row of this moment whatever its kind and whatever the mode, in key order, bytes
     /// untouched: what Replica sends and export writes (ST-7).
     pub fn raw_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {

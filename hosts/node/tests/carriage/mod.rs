@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 mod large_bytes;
+mod owes_left_out;
 mod sends_changes;
 
 /// The path between the machines: the driver in memory, which can be taken down as a link that drops, and which
@@ -35,6 +36,11 @@ struct Wire {
     down: bool,
     tried: BTreeMap<MachineId, usize>,
     carried: BTreeMap<MachineId, usize>,
+    /// Bytes whose units are spoiled on the way in the next send that carries one (cut short, as a damaged line
+    /// would): the receiver refuses them beside the units it takes. Cleared by that send.
+    spoil: Option<Vec<u8>>,
+    /// The units spoiled so far.
+    spoiled: usize,
 }
 
 #[derive(Clone, Default)]
@@ -60,6 +66,23 @@ impl Port for Line {
             return Err(Refusal::new(core_replica::words::PEER_UNREACHABLE, "the line between the machines is down"));
         }
         *wire.carried.entry(to).or_default() += units.len();
+        let units = match wire.spoil.clone() {
+            Some(marker) if units.iter().any(|u| u.windows(marker.len()).any(|w| w == marker)) => {
+                wire.spoil = None;
+                units
+                    .into_iter()
+                    .map(|u| {
+                        if u.first() == Some(&0) && u.windows(marker.len()).any(|w| w == marker) {
+                            wire.spoiled += 1;
+                            u[..u.len() / 2].to_vec()
+                        } else {
+                            u
+                        }
+                    })
+                    .collect()
+            }
+            _ => units,
+        };
         wire.port.send(from, to, units)
     }
     fn take(&mut self, at: MachineId) -> Vec<(MachineId, Vec<u8>)> {

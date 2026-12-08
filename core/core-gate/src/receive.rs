@@ -214,10 +214,19 @@ impl Gate {
     /// ([`Gate::units_for`]) only for a peer with no base (new to this open), when its wants changed, when the feed
     /// no longer keeps what follows the base, and for a peer behind an erase; [`Pass`] says which.
     pub fn units_since(&self, peer: MachineId, times: Times, base: Option<(u64, Id)>) -> Handing {
+        self.units_owed(peer, times, base, None)
+    }
+
+    /// [`Gate::units_since`] for a peer owed more than what changed since `base`: `owes` names why (a hand-over
+    /// left rows out because their large bytes could not be read here, or the peer said it refused units of one),
+    /// and then the whole vault is passed over. The mark of the peer's wants carries the kinds whose rows stay on
+    /// this machine: a kind that starts to travel (a pack's accepted upgrade) is a change of the mark, and the whole
+    /// vault is passed over once. [`Handing::left_out`] says what this hand-over leaves owed.
+    pub fn units_owed(&self, peer: MachineId, times: Times, base: Option<(u64, Id)>, owes: Option<&'static str>) -> Handing {
         if self.serves().is_err() {
-            return Handing { units: Vec::new(), wants: Id::of(core_replica::PURPOSE_WANTS_MARK, &[]), pass: Pass::Full { why: "the vault serves nothing", looked: 0 } };
+            return Handing { units: Vec::new(), wants: Id::of(core_replica::PURPOSE_WANTS_MARK, &[]), pass: Pass::Full { why: "the vault serves nothing", looked: 0 }, left_out: 0 };
         }
-        send::units_since(self, peer, times, base)
+        send::units_since(self, peer, times, base, owes)
     }
 
     /// The commit up to which the Store's feed is no longer kept.

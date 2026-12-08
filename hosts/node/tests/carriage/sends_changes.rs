@@ -25,12 +25,12 @@ use proofs_host::owner_call;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-fn times(two: &Two) -> Times {
+pub(super) fn times(two: &Two) -> Times {
     Times { recording: Moment(two.a.now()), authority: Moment(two.a.now()) }
 }
 
 /// The hand-overs of the first machine to `b` in these turns.
-fn passes_to(turns: &[Turn], b: MachineId) -> Vec<Pass> {
+pub(super) fn passes_to(turns: &[Turn], b: MachineId) -> Vec<Pass> {
     turns.iter().flat_map(|turn| &turn.passes).filter(|(to, _)| *to == b).map(|(_, pass)| pass.clone()).collect()
 }
 
@@ -49,7 +49,7 @@ fn settle(two: &mut Two, rounds: usize) -> Vec<Pass> {
     passes
 }
 
-fn said(passes: &[Pass]) -> String {
+pub(super) fn said(passes: &[Pass]) -> String {
     let full: Vec<String> = passes.iter().filter_map(|p| if let Pass::Full { why, looked } = p { Some(format!("whole vault ({looked} rows): {why}")) } else { None }).collect();
     let changes: Vec<usize> = passes.iter().filter_map(|p| if let Pass::Changes { looked, .. } = p { Some(*looked) } else { None }).collect();
     format!("{} hand-overs of changes only (rows passed over {:?}); {}", changes.len(), changes, if full.is_empty() { "no whole-vault pass".to_string() } else { full.join("; ") })
@@ -102,7 +102,7 @@ fn stage(two: &mut Two, records: usize, written: &mut usize) -> (usize, usize) {
 
 /// The second machine holds every row, catalogue row, mark and act the first machine's whole pass would send it now,
 /// each as sent, and every record of the first machine. Gives the number of units compared.
-fn b_equals_the_full_pass(two: Two) -> usize {
+pub(super) fn b_equals_the_full_pass(two: Two) -> usize {
     let b = two.b_id();
     let units: Vec<Unit> = two.owners.gate().units_for(b, times(&two)).iter().map(|bytes| core_replica::decode(bytes).expect("a unit decodes")).collect();
     let (owners, joining) = (two.owners, two.joining);

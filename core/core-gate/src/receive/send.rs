@@ -28,6 +28,9 @@ pub struct Handing {
     pub units: Vec<Vec<u8>>,
     pub wants: core_base::fingerprint::Id,
     pub pass: Pass,
+    /// The row units the hand-over left out because the large bytes they use cannot be read here now: owed to the
+    /// peer, so the sender passes over the whole vault at a following commit until none is left out.
+    pub left_out: usize,
 }
 
 /// How a hand-over was found, with the rows passed over.
@@ -47,18 +50,22 @@ impl Pass {
     }
 }
 
-/// [`Gate::units_since`](crate::Gate::units_since).
-pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Option<(u64, core_base::fingerprint::Id)>) -> Handing {
+/// [`Gate::units_owed`](crate::Gate::units_owed): `owes` names why the peer is owed more than the feed since
+/// `base` (a hand-over left rows out, or the peer refused units of one), and then the whole vault is passed over.
+pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Option<(u64, core_base::fingerprint::Id)>, owes: Option<&'static str>) -> Handing {
     let snapshot = gate.store.snapshot();
     let wants = peer_wants(gate, &snapshot, peer, times);
-    let mark = core_replica::wants_mark(&snapshot, &gate.folded.machine, &wants);
+    let mark = mark_with_kinds(&snapshot, core_replica::wants_mark(&snapshot, &gate.folded.machine, &wants));
     let full = |why: &'static str| {
-        let (units, looked) = sent_counted(gate, &snapshot, peer, times, None);
-        Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Full { why, looked } }
+        let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, None);
+        Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Full { why, looked }, left_out }
     };
     let Some((after, was)) = base else { return full("a peer new to this open") };
+    if let Some(why) = owes {
+        return full(why);
+    }
     if was != mark {
-        return full("the peer's wants changed");
+        return full("the peer's wants changed, or a kind started to travel");
     }
     if gate.store.feed_pruned_through() > after || after > core_rows::store::View::seq(&snapshot) {
         return full("the feed no longer keeps what follows the commit the peer applied");
@@ -67,14 +74,23 @@ pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Opti
         return full("the peer is behind an erase, or this copy has not joined");
     }
     let changed: BTreeSet<RowKey> = gate.store.feed_since(after).into_iter().map(|entry| entry.key).collect();
-    let (units, looked) = sent_counted(gate, &snapshot, peer, times, Some(&changed));
-    Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Changes { after, looked } }
+    let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, Some(&changed));
+    Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Changes { after, looked }, left_out }
 }
 
-/// [`sent_to`] for the whole list (`changed`: none) or for the rows changed, with the rows passed over.
-fn sent_counted(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, changed: Option<&BTreeSet<RowKey>>) -> (Vec<Unit>, usize) {
+/// The mark of a peer's wants with the kinds whose rows stay on this machine: a kind that starts to travel (a pack's
+/// accepted upgrade) moves it, and the old rows of that kind go with the whole pass that follows.
+fn mark_with_kinds(snapshot: &Snapshot, wants: core_base::fingerprint::Id) -> core_base::fingerprint::Id {
+    let stay = snapshot.kinds_that_stay();
+    let parts: Vec<&[u8]> = std::iter::once(&wants.as_bytes()[..]).chain(stay.iter().map(|name| name.as_str().as_bytes())).collect();
+    core_base::fingerprint::Id::of(core_replica::PURPOSE_WANTS_MARK, &parts)
+}
+
+/// [`sent_to`] for the whole list (`changed`: none) or for the rows changed, with the rows passed over and the row
+/// units left out because the large bytes they use cannot be read here now.
+fn sent_counted(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, changed: Option<&BTreeSet<RowKey>>) -> (Vec<Unit>, usize, usize) {
     if !gate.copy.joined {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, 0);
     }
     let wants = peer_wants(gate, snapshot, peer, times);
     let this = MachineId(gate.machine);
@@ -86,7 +102,8 @@ fn sent_counted(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times,
         (_, Some(changed)) => core_replica::units_for_rows(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE), changed),
         (_, None) => core_replica::units_for_peer_counted(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
     };
-    (filtered(gate, snapshot, units, None), looked)
+    let (units, left_out) = filtered_counted(gate, snapshot, units, None);
+    (units, looked, left_out)
 }
 
 /// What this machine's sender gives `peer` now: the one judgement the sender and the server of an ask for large
@@ -116,12 +133,25 @@ fn sent_to(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, only
 /// The filters of the sender after Replica's judgement: the one row an ask names, no view of the fold in a rooted
 /// vault, no roster row, and the large bytes each row uses named with their lengths.
 fn filtered(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> Vec<Unit> {
+    filtered_counted(gate, snapshot, units, only).0
+}
+
+/// [`filtered`], with the number of units left out because the large bytes they use cannot be read here now.
+fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> (Vec<Unit>, usize) {
     let asked = |u: &Unit| only.is_none_or(|key| matches!(u, Unit::Row(c) if c.key == *key));
     let rooted = gate.folded.rooted;
     let mut uses = BTreeMap::new();
-    let sent = |u: &Unit| asked(u) && !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u) && uses_read(gate, snapshot, u, &mut uses);
-    let units: Vec<Unit> = units.into_iter().filter(sent).collect();
-    core_replica::name_uses(units, &uses)
+    let mut left_out = 0;
+    let mut sent = |u: &Unit| {
+        if !(asked(u) && !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u)) {
+            return false;
+        }
+        let read = uses_read(gate, snapshot, u, &mut uses);
+        left_out += usize::from(!read);
+        read
+    };
+    let units: Vec<Unit> = units.into_iter().filter(|u| sent(u)).collect();
+    (core_replica::name_uses(units, &uses), left_out)
 }
 
 /// Reads what the row of a row unit uses here into `uses`, each with its length. False when the length of one

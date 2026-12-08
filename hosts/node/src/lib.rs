@@ -184,6 +184,10 @@ mod frame {
     /// The receiver's word for one hand-over: its Gate applied the units handed at that commit number of the sender
     /// (8 bytes, little-endian). The sender's progress moves on this word alone.
     pub const APPLIED: u8 = 4;
+    /// The receiver's word that its Gate refused units of one hand-over (beside the ones it took): the sender's
+    /// commit number (8 bytes, little-endian) and the number refused (4 bytes, little-endian). It goes before the
+    /// [`APPLIED`] of the same hand-over, and the sender owes the receiver the whole vault at a following commit.
+    pub const REFUSED: u8 = 5;
 
     pub fn of(kind: u8, bytes: &[u8]) -> Vec<u8> {
         [&[kind][..], bytes].concat()
@@ -194,6 +198,15 @@ mod frame {
     /// The commit number of an [`AT`] or [`APPLIED`] frame (after its kind byte); `None` when it is not 8 bytes.
     pub fn commit_of(rest: &[u8]) -> Option<u64> {
         rest.try_into().ok().map(u64::from_le_bytes)
+    }
+    pub fn refused(commit: u64, count: usize) -> Vec<u8> {
+        let count = u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes();
+        [&[REFUSED][..], &commit.to_le_bytes(), &count].concat()
+    }
+    /// The commit number and the count of a [`REFUSED`] frame (after its kind byte).
+    pub fn refused_of(rest: &[u8]) -> Option<(u64, u32)> {
+        let (commit, count) = rest.split_first_chunk::<8>()?;
+        Some((u64::from_le_bytes(*commit), u32::from_le_bytes(count.try_into().ok()?)))
     }
     pub fn piece(ask: &[u8], piece: &[u8]) -> Vec<u8> {
         let len = u32::try_from(ask.len()).unwrap_or(u32::MAX).to_le_bytes();
@@ -210,6 +223,11 @@ mod frame {
 /// The loop's answer to an ask of the Gate that no piece kept here answers yet: the ask goes to the machine that sent
 /// the row, and the row waits for its answer.
 const PIECE_ASKED: &str = "asked the machine that sent the row for its large bytes: the piece comes back in a later turn";
+
+/// Why a machine is owed the whole vault: the hand-over it applied left rows out.
+const LEFT_OUT_OWES: &str = "a hand-over left rows out: their large bytes could not be read here";
+/// Why a machine is owed the whole vault: it said it refused units of a hand-over.
+const REFUSED_OWES: &str = "the other machine refused units of a hand-over";
 
 /// The path as the Gate holds it: what the Gate sends itself (Replica's retry of an exchange, an erase's marks) leaves
 /// framed as units. The Gate takes nothing from the path; the host takes and hands in.
@@ -322,6 +340,12 @@ struct Handed {
     applied_wants: Option<core_base::fingerprint::Id>,
     /// The mark of its wants the units handed at `sent` were judged by.
     sent_wants: Option<core_base::fingerprint::Id>,
+    /// What the other machine is owed beyond the rows changed since `applied`, and why: the hand-over it applied left
+    /// rows out (their large bytes could not be read here) or it said it refused units of it ([`frame::REFUSED`]).
+    /// While it stands, the next hand-over passes over the whole vault, until one is applied that owes nothing.
+    applied_owes: Option<&'static str>,
+    /// What the hand-over at `sent` leaves owed, and why: it moves to `applied_owes` with the other machine's word.
+    sent_owes: Option<&'static str>,
     /// The commit number this machine's units were last handed at and the path took them; none since the path last
     /// refused.
     sent: Option<u64>,
@@ -545,8 +569,19 @@ impl Host {
                         && handed.sent == frame::commit_of(at)
                         && handed.applied < handed.sent
                     {
-                        (handed.applied, handed.applied_wants) = (handed.sent, handed.sent_wants);
+                        (handed.applied, handed.applied_wants, handed.applied_owes) = (handed.sent, handed.sent_wants, handed.sent_owes);
                         self.gate.hold_feed_for(from, handed.applied, now.recording);
+                    }
+                }
+                Some((&frame::REFUSED, rest)) => {
+                    if let Some(handed) = self.handed.get_mut(&from)
+                        && let Some((at, _count)) = frame::refused_of(rest)
+                    {
+                        if handed.sent == Some(at) {
+                            handed.sent_owes = Some(REFUSED_OWES);
+                        } else if handed.applied == Some(at) {
+                            handed.applied_owes = Some(REFUSED_OWES);
+                        }
                     }
                 }
                 Some((&frame::ASK, ask)) => {
@@ -621,6 +656,17 @@ impl Host {
                 self.waiting.insert(from, (at, units));
             } else {
                 self.pieces.remove(&from);
+                // The units refused beside the ones taken are named to the sender before its word that the run is
+                // applied: the sender owes them again (its hand-overs are only what changed since).
+                if let Some(at) = at
+                    && !report.refused.is_empty()
+                {
+                    let refused = frame::refused(at, report.refused.len());
+                    let owed = self.owed.entry(from).or_default();
+                    if !owed.contains(&refused) {
+                        owed.push(refused);
+                    }
+                }
                 if let Some(at) = at
                     && report.taken + report.known > 0
                 {
@@ -677,22 +723,25 @@ impl Host {
             let due = handed.applied != Some(commit) && (!again || now.authority.0 >= handed.again_at);
             // Only what changed since the commit that machine applied; the whole vault for a machine new to this open,
             // when its wants changed or the feed no longer keeps what follows (the Gate says which).
-            let (units, wants) = if due {
-                let handing = self.gate.units_since(*peer, now, handed.applied.zip(handed.applied_wants));
+            // What a hand-over left out, what that machine refused, and a kind that started to travel are owed again:
+            // the whole vault at the next hand-over, until one is applied that owes nothing.
+            let (units, wants, owes) = if due {
+                let handing = self.gate.units_owed(*peer, now, handed.applied.zip(handed.applied_wants), handed.applied_owes);
                 if let Pass::Full { why, looked } = &handing.pass
                     && handed.applied.is_some()
                 {
                     eprintln!("host.send: the whole vault passed over for the machine {} ({looked} rows): {why}", peer.0.to_hex());
                 }
                 passes.push((*peer, handing.pass));
-                (handing.units, Some(handing.wants))
+                let owes = (handing.left_out > 0).then_some(LEFT_OUT_OWES);
+                (handing.units, Some(handing.wants), owes)
             } else {
-                (Vec::new(), None)
+                (Vec::new(), None, None)
             };
             let owed = self.owed.remove(peer).unwrap_or_default();
             if due && units.is_empty() {
                 // The Gate hands that machine nothing at this commit: there is nothing for it to apply.
-                (handed.applied, handed.applied_wants) = (Some(commit), wants);
+                (handed.applied, handed.applied_wants, handed.applied_owes) = (Some(commit), wants, owes);
                 self.gate.hold_feed_for(*peer, Some(commit), now.recording);
             }
             if units.is_empty() && owed.is_empty() {
@@ -706,7 +755,7 @@ impl Host {
                     if !units.is_empty() {
                         handed.again_ms = if again { doubled(handed.again_ms) } else { carriage.first_pause_ms };
                         (handed.sent, handed.again_at) = (Some(commit), now.authority.0.saturating_add(handed.again_ms));
-                        handed.sent_wants = wants;
+                        (handed.sent_wants, handed.sent_owes) = (wants, owes);
                     }
                     sent.push((*peer, Ok(units.len())));
                 }
