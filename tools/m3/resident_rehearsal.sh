@@ -45,6 +45,10 @@
 # is made, and names the line that would allow it), memory on the page (the named folder's files are carried), memory
 # proposed (a second fixture resident, a Claude Code seat whose page names none: the move prints the folder it proposes
 # under a scratch config folder, says it is there and its count of files, carries nothing of it and goes on).
+# THE CARRIED OUTSIDE TURNS ON A COPY (row m3-resident-rehearsal-on-the-real-copy): the case of the carried outside turns
+# in its --copied form (outside_copied), held against the copy's own ask, request and letter files and the cap, not a
+# fixture's known names: on the main resident in every run (with --copied, the copy given), and on the fixture also on
+# the third resident, whose folder is a copy made from its fixture by the same copy step.
 # Exit 0, 1, 2 (usage).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
@@ -98,11 +102,15 @@ if [ -z "$SRC" ]; then
 else
   WHAT="a copy of the folder given"
 fi
-mkdir -p "$C" || red "no scratch folder for the copy"
-( cd "$SRC" && { find . -mindepth 1 -maxdepth 1 -type f -size -1025k -print0
-    for d in memory journal .claude; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 -type f -size -1025k -print0; done; } \
-  | xargs -0 -r cp -p --parents -t "$C" ) 2> "$T/copy.err" || red "the folder did not copy: $(first "$T/copy.err")"
-chmod -R u+w "$C" || red "the scratch copy could not be made writable"
+# copy_in <folder> <scratch>: what the run takes of a folder, its top files and those of memory/, journal/ and .claude/,
+# each up to 1 MiB, with their times, into the scratch; nothing is written into the folder
+copy_in() {
+  mkdir -p "$2" || return 1
+  ( cd "$1" && { find . -mindepth 1 -maxdepth 1 -type f -size -1025k -print0
+      for d in memory journal .claude; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 -type f -size -1025k -print0; done; } \
+    | xargs -0 -r cp -p --parents -t "$2" ) 2> "$T/copy.err" && chmod -R u+w "$2"
+}
+copy_in "$SRC" "$C" || red "the folder did not copy: $(first "$T/copy.err")"
 # the kinds of what the copy holds, one line a file: "<kind> <path>" (the names stay in the scratch, never in a line)
 python3 -I - "$C" "$MEM" > "$T/kinds" <<'PY' || red "the copy's files could not be sorted into kinds"
 import os, re, sys
@@ -239,6 +247,112 @@ hook1() {  # hook1 <session> start <task> | end <asked> <said>
   if [ "$2" = start ]; then ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="$3" bash -c "$START --session $1" )
   else printf 'asked: %s\ndone and said: %s\n' "$3" "$4" | ( cd "$C" && env -i PATH=/usr/bin:/bin bash -c "$VARS && $(printf %q "$PA") hook end --session $1" ); fi
 }
+# outside_plan <start> <room> <out>: the calls a seat makes on its first start's block of the carried outside turns: the
+# ONE call the block names, as written (none: no call), then its room's newest turns, its opening among them
+outside_plan() {
+  python3 -I - "$@" <<'PY'
+import json, re, sys
+start, room, out = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3]
+m = re.search(r"by ONE call(?: \([^)]*\))?: talk\.read\.room (\{.*\})$", start, re.M)
+plan = [{"tool": "talk_read_room", "as": "outside", "args": json.loads(m[1])}] if m else []
+plan.append({"tool": "talk_read_room", "as": "opening", "args": {"room": room, "after": None, "rows": 8, "order": "NewestFirst"}})
+json.dump(plan, open(out, "w"))
+PY
+}
+# THE CARRIED OUTSIDE TURNS, THE --copied FORM (row m3-resident-rehearsal-on-the-real-copy): the case held against the
+# files of a copy, not against a fixture's known names. The copy's top *.md files the move reads (not hidden, at most
+# 1 MiB) are sorted by their names: an ask to the seat (ASK(S)-FROM-*, REQUEST(S)-FROM-*, <who>-ASKS.md,
+# <who>-REQUESTS.md), a letter of the seat's (ANSWER-*) and an ask of the seat's (ASK-<who>*, REQUEST(S)-<who>*); the
+# Owner's asks (ASK-THE-OWNER.md and the like) are none of them. Green when the seat's first hook start shows, whole
+# within its first 2,000 characters and in at most 600, the three counts the copy's files give, the ONE call, and the
+# asks to it newest first by the date of their names (else their files' time), as many as the cap holds, then how many
+# more that call reads; when that call run as written gives every turn the move carried of those files and no other but
+# the ones the block says lie between them; and when the opening the start posted names the same counts. A copy that
+# holds none: green when the start and the opening show no line of them. One line, counts only, never a name.
+#   outside_copied <case> <where> <folder> <start> <mcp> <made> <session>
+cat > "$T/outside_copied.py" <<'PY'
+import json, os, re, sys, time
+case, where, folder, start_f, mcp_f, made, S = sys.argv[1:]
+start, mcp = open(start_f, encoding="utf-8").read(), json.load(open(mcp_f))
+HEAD = "- carried from outside the vault at your move"
+OWNER = re.compile(r"(ASKS?-(TO-)?(THE-)?OWNER.*|(THE-)?OWNER-ASKS)\.MD")
+def kind(f):
+    u = f.upper()
+    if OWNER.fullmatch(u): return None
+    if re.match(r"(ASKS?|REQUESTS?)-FROM-", u) or u.endswith("-ASKS.MD") or u.endswith("-REQUESTS.MD"): return 0
+    if re.match(r"(ASKS?|REQUESTS?)(-|\.MD)", u): return 2
+    if u.startswith("FROM-") or u.startswith("ORDER-"): return None
+    if u.startswith("ANSWER-"): return 1
+    return None
+def date(f):
+    m = re.search(r"(?<!\d)(\d{4})-?(\d{2})-?(\d{2})(?!\d)", f[:-3])
+    return f"{m[1]}-{m[2]}-{m[3]}" if m else time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(os.path.join(folder, f))))
+files = {0: [], 1: [], 2: []}
+for f in sorted(os.listdir(folder)):
+    p = os.path.join(folder, f)
+    if f.startswith(".") or not f.upper().endswith(".MD") or not os.path.isfile(p) or os.path.getsize(p) > 1 << 20: continue
+    k = kind(f)
+    if k is not None: files[k].append(f)
+want = tuple(len(files[k]) for k in (0, 1, 2))
+def plural(n, one, many): return f"{n} {one if n == 1 else many}"
+want_s = f"{plural(want[0], 'ask to you', 'asks to you')}, {plural(want[1], 'letter of yours', 'letters of yours')}, {plural(want[2], 'ask of yours', 'asks of yours')}"
+res = {r["as"]: r for r in mcp.get("results", [])}
+opening = None
+for t in ((res.get("opening") or {}).get("output") or {}).get("turns") or []:
+    w = "".join(m.get("text") or "" for m in t.get("messages") or [])
+    if w.startswith("turn started with the vault's recall") and f"\nsession: {S}\n" in w: opening = w; break
+named = next((l for l in (opening or "").splitlines() if l.startswith("carried and shown at this first start of the session: ")), "")
+if want == (0, 0, 0):
+    quiet = HEAD not in start and "carried from outside the vault" not in start and "carried from outside the vault" not in named
+    print(f"{case}: green (on {where}: the copy holds no file of the three kinds, and its first hook start and opening show no line of them)" if quiet
+          else f"{case}: LACKS: on {where}: the copy holds no file of the three kinds, yet its first hook start or opening shows a line of them")
+    sys.exit(0)
+kept = start[:2000]
+ls = kept.split("\n")
+at = next((i for i, l in enumerate(ls) if l.startswith(HEAD)), None)
+block = []
+if at is not None:
+    block = [ls[at]]
+    for l in ls[at + 1:]:
+        if not (l.startswith("  - ask to you: ") or l.startswith("  - and ")): break
+        block.append(l)
+whole_in = at is not None and kept.count("\n") >= at + len(block)
+size = sum(len(l) + 1 for l in block)
+c = re.search(r"(\d+) asks? to you, (\d+) letters? of yours, (\d+) asks? of yours", block[0]) if block else None
+counts = tuple(int(x) for x in c.groups()) if c else None
+call = re.search(r"by ONE call(?: \([^)]*\))?: (talk\.read\.room \{.*\})$", block[0]) if block else None
+btw = re.search(r"\(it gives (\d+) other turns between them too\)", block[0]) if block else None
+between = int(btw[1]) if btw else 0
+shown = [re.match(r"  - ask to you: (.+), from (.+), dated (.+)$", l) for l in block[1:] if l.startswith("  - ask to you: ")]
+more = next((int(m[1]) for l in block[1:] for m in [re.match(r"  - and (\d+) more asks? to you, which that call reads$", l)] if m), 0)
+asks = files[0]
+names = [m[1] for m in shown if m]
+dates = [date(f) for f in names if f in asks]
+rest = [date(f) for f in asks if f not in names]
+order_ok = dates == sorted(dates, reverse=True) and (not dates or all(d <= dates[-1] for d in rest))
+shown_ok = (all(shown) and len(set(names)) == len(names) and all(f in asks for f in names) and all(m[3][:10] == date(m[1]) for m in shown)
+            and order_ok and len(names) + more == want[0] and (more > 0) == (len(names) < want[0]))
+outside = set()
+for l in open(made, encoding="utf-8"):
+    m = re.match(r"carried=(\S+) (.*):[0-9a-f]{16}(#\d+ of \d+)?$", l.rstrip("\n"))
+    if m and kind(m[2]) is not None and os.path.basename(m[2]) == m[2]: outside.add(m[1])
+got = [t["turn"] for t in ((res.get("outside") or {}).get("output") or {}).get("turns") or []]
+exact = (res.get("outside") or {}).get("answer") == "done" and len(set(got)) == len(got) and outside <= set(got) and len(got) == len(outside) + between and bool(outside)
+named_ok = f"carried from outside the vault: {want_s}" in named
+good = whole_in and size <= 600 and counts == want and bool(call) and shown_ok and exact and named_ok
+if good:
+    print(f"{case}: green (on {where}: its first hook start shows within its first 2,000 characters, in {size} characters of at most 600, the three counts its files give ({want[0]} asks to it, {want[1]} letters, {want[2]} asks out), the ONE call and the {len(names)} newest asks to it by file, party and date, then {more} more that call reads; the call run as written gives the {len(outside)} turns carried of those files" + (f" and the {between} the block says lie between them" if between else "") + "; the posted opening names the same counts)")
+else:
+    print(f"{case}: LACKS: on {where}: " + "; ".join(w for w, bad in (
+        ("no block of them in the first 2,000 characters of the first start" if at is None else "the block is not whole within the first 2,000 characters", not whole_in),
+        (f"the block takes {size} characters, over 600", size > 600),
+        (f"its counts read {counts}, the copy's files give {want}", counts != want),
+        ("it names no ONE call", not call),
+        (f"its asks shown are not the newest first by file and date with how many more ({len(names)} shown, {more} more, of {want[0]})", not shown_ok),
+        (f"the call gives {len(got)} turns, not the {len(outside)} carried of those files and {between} between", not exact),
+        ("the posted opening does not name the same counts" + ("" if opening else " (no opening of the session read)"), not named_ok)) if bad))
+PY
+outside_copied() { python3 -I "$T/outside_copied.py" "$@" >> "$T/mem.lines" 2> "$T/outside_copied.err" || red "the case $1 could not be read: $(first "$T/outside_copied.err")"; }
 S1=seat1-$W
 TASKS=("the ${W}loom library shelf, first look" "the ${W}loom library shelf, the covers" "the ${W}loom library shelf, the handover")
 plan "$T/plan1.1" note decision "seat one's decision $W" "The ${W}wren shelf keeps twelve covers a row until the owner answers." find "${W}wren" || red "seat 1: no plan of turn 1"
@@ -248,6 +362,11 @@ for i in 1 2 3; do
   hook1 "$S1" start "${TASKS[$((i - 1))]}" > "$T/s1.start.$i" 2> "$T/s1.start.$i.err" || red "seat 1: hook start of turn $i exited non-zero: $(first "$T/s1.start.$i.err")"
   # an empty recall (nothing carried, nothing written yet) is no fault; a recall that is there is the person's
   [ ! -s "$T/s1.start.$i" ] || grep -q "^the vault recalls for $P " "$T/s1.start.$i" || red "seat 1: the recall of turn $i is not for ${P:0:12}: $(first "$T/s1.start.$i")"
+  if [ $i = 1 ]; then   # the first start's block of the carried outside turns: its ONE call and the opening, read at once
+    outside_plan "$T/s1.start.1" "$ROOM_R" "$T/plan1.outside" || red "seat 1: no plan of the call its first start names"
+    drive1 "$T/plan1.outside" "$S1" > "$T/s1.outside.mcp" 2> "$T/s1.outside.mcp.err" || red "seat 1: the call its first start names: $(first "$T/s1.outside.mcp.err" "$T/s1.outside.mcp")"
+    outside_copied "carried outside turns, copied" "the resident's copy ($WHAT, copied to scratch)" "$C" "$T/s1.start.1" "$T/s1.outside.mcp" "$FA/lead-$NAME.made" "$S1"
+  fi
   drive1 "$T/plan1.$i" "$S1" > "$T/s1.mcp.$i" 2> "$T/s1.mcp.$i.err" || red "seat 1: the kit's MCP server in turn $i: $(first "$T/s1.mcp.$i.err" "$T/s1.mcp.$i")"
   python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); bad = [r["as"] for r in d["results"] if r.get("answer") != "done" or r.get("actor") != sys.argv[2]]
 sys.exit(d.get("red") or ("not done as the resident: " + ", ".join(bad) if bad else 0))' "$T/s1.mcp.$i" "$P" 2> "$T/s1.mcp.$i.why" \
@@ -309,13 +428,15 @@ fi
 # at 2,000 characters keeps it; the ONE call it names is made through its kit's MCP server; its opening is read back;
 # and the second resident, which holds none, is started too and must show no such line
 if [ -n "$MEM_OFF" ]; then
-  NAME3=resident3; C3=$T/folder-$NAME3; mkdir -p "$C3"
+  # its fixture, then a copy made from it by the copy step of --copied: the case's --copied form is held on that copy too
+  NAME3=resident3; F3=$T/fixture-outside; C3=$T/folder-$NAME3; mkdir -p "$F3"
   for d in 1 2 3 4 5 6 7; do
-    printf '# Ask from the bindery %s\nSend the %sfern proofs of shelf %s, both widths.\n' "$d" "$W" "$d" > "$C3/ASK-FROM-THE-BINDERY-2026120$d.md"
-    touch -d "2026-12-0$d 09:00" "$C3/ASK-FROM-THE-BINDERY-2026120$d.md"
+    printf '# Ask from the bindery %s\nSend the %sfern proofs of shelf %s, both widths.\n' "$d" "$W" "$d" > "$F3/ASK-FROM-THE-BINDERY-2026120$d.md"
+    touch -d "2026-12-0$d 09:00" "$F3/ASK-FROM-THE-BINDERY-2026120$d.md"
   done
-  printf '# Answer to the bindery\nThe %sfern proofs come Thursday.\n' "$W" > "$C3/ANSWER-TO-THE-BINDERY-20261203.md"; touch -d "2026-12-03 10:00" "$C3/ANSWER-TO-THE-BINDERY-20261203.md"
-  printf '# Ask to the printer\nMay the %sfern covers run on the matte stock?\n' "$W" > "$C3/ASK-THE-PRINTER-20261204.md"; touch -d "2026-12-04 10:00" "$C3/ASK-THE-PRINTER-20261204.md"
+  printf '# Answer to the bindery\nThe %sfern proofs come Thursday.\n' "$W" > "$F3/ANSWER-TO-THE-BINDERY-20261203.md"; touch -d "2026-12-03 10:00" "$F3/ANSWER-TO-THE-BINDERY-20261203.md"
+  printf '# Ask to the printer\nMay the %sfern covers run on the matte stock?\n' "$W" > "$F3/ASK-THE-PRINTER-20261204.md"; touch -d "2026-12-04 10:00" "$F3/ASK-THE-PRINTER-20261204.md"
+  copy_in "$F3" "$C3" || red "the third resident's fixture did not copy: $(first "$T/copy.err")"
   C3=$(cd "$C3" && pwd); MEMORY_DIRS=()
   CLAUDE_CONFIG_DIR=$T/claude-config HARNESS=claude-code move_resident_in "$NAME3" "$C3" > "$T/move.outside" 2>&1 || red "the third resident (asks from outside) did not move in: $WHY $(first "$T/move.outside")"
   START3=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move.outside"); START2=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move.proposed")
@@ -325,14 +446,7 @@ if [ -n "$MEM_OFF" ]; then
   ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="the ${W}fern proofs" bash -c "$START3 --session $S3" ) > "$T/o3.start" 2> "$T/o3.start.err" || red "the third resident's first hook start: $(first "$T/o3.start.err")"
   ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="the ${W}fern pages" bash -c "$START2 --session seat2none-$W" ) > "$T/o2.start" 2> "$T/o2.start.err" || red "the second resident's first hook start: $(first "$T/o2.start.err")"
   ROOM3=$(rec "$NAME3" room); PLACE3=$(rec "$NAME3" place)
-  python3 -I - "$T/o3.start" "$ROOM3" "$T/plan3" <<'PY' || red "no plan of the third resident's call"
-import json, re, sys
-start, room, out = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3]
-m = re.search(r"by ONE call(?: \([^)]*\))?: talk\.read\.room (\{.*\})$", start, re.M)
-plan = [{"tool": "talk_read_room", "as": "outside", "args": json.loads(m[1])}] if m else []
-plan.append({"tool": "talk_read_room", "as": "opening", "args": {"room": room, "after": None, "rows": 8, "order": "NewestFirst"}})
-json.dump(plan, open(out, "w"))
-PY
+  outside_plan "$T/o3.start" "$ROOM3" "$T/plan3" || red "no plan of the third resident's call"
   ( cd "$C3" && env -i PATH=/usr/bin:/bin ONEIRON_SESSION="$S3" python3 -I "$T/drive.py" "$m2" json "$C3/.mcp.json" "$PLACE3" "$T/plan3" ) > "$T/o3.mcp" 2> "$T/o3.mcp.err" \
     || red "the third resident's kit MCP server: $(first "$T/o3.mcp.err" "$T/o3.mcp")"
   python3 -I - "$T/o3.start" "$T/o2.start" "$T/o3.mcp" "$FA/lead-$NAME3.made" "$S3" >> "$T/mem.lines" <<'PY' || red "the case of the carried outside turns could not be read"
@@ -383,6 +497,7 @@ quiet = HEAD not in none and "carried from outside the vault" not in none
 print("carried outside turns, a seat with none: green (the first hook start of a resident that holds no ask or letter from outside shows no line of them)" if quiet
       else "carried outside turns, a seat with none: LACKS: the first hook start of a resident that holds none shows a line of them")
 PY
+  outside_copied "carried outside turns, copied, the cap binds" "a copy made from the fixture of seven asks, one letter and one ask out" "$C3" "$T/o3.start" "$T/o3.mcp" "$FA/lead-$NAME3.made" "$S3"
 fi
 echo "swap: green (seat 1 ended; the same person by the Codex kit in the same folder, $MODEL_B named in .codex/config.toml, its key folder a copy of the first seat's; the wrapper ran the stand-in, which made its calls through the codex MCP entry)"
 
