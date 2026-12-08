@@ -281,7 +281,18 @@ call_on() { local side=$1; shift; if [ "$side" = a ]; then oa call "$@"; else ob
 holds_soon() {
   local i; for i in $(seq 1 30); do holds "$1" "$2" && return 0; sleep 2; done; return 1
 }
+# THE READBACK IN A FEW REQUESTS (row m3-readback-and-census-in-a-minute): the same reads, and the same lines, asked
+# through the door's `calls` by tools/m2/door_reads.py: every place's notes.list in one request, every room's next page of
+# talk.read.room in one request a round; on B the script goes by ONE ssh and proves each round's calls with the Owner's
+# key there in one `prove`. One `oneiron call` a read waited a turn of the host's loop each (3.5 to 6.5 s on the lane's
+# vault, two on B: its challenge and the call): 38m49s for the lane's four readbacks at 05:52. holds reads by holds_calls;
+# where that fails (a door that does not take `calls`), and with M2_READBACK=one, it reads one call at a time as before:
+# the unmended path, which tools/m3/readback_in_a_minute.sh compares holds_calls with, byte for byte.
 holds() {
+  if [ "${M2_READBACK:-calls}" != one ] && declare -F holds_calls > /dev/null; then
+    holds_calls "$@" && return 0
+    echo "trial.sh: the readback of ${1^^} through the door's calls failed ($WHY); it is read one call at a time" >&2; WHY=""
+  fi
   local side=$1 out=$2 place room after
   : > "$out.all"
   while IFS= read -r place; do
@@ -318,6 +329,22 @@ print(json.dumps(page["next_after"]) if page["next_after"] else "")' 2>> "$out.a
         || { WHY="talk.read.room on ${side^^} does not give the turns of the room ${room:0:12}: $(first "$T/h.err" "$T/h")"; return 1; }
     done
   done < <(cat "$DA/rooms" 2>/dev/null)
+  sort -u "$out.all" > "$out"
+}
+holds_calls() {
+  local side=$1 out=$2 spec
+  spec=$(python3 -I -c '
+import base64, json, sys
+places = [l.rstrip("\n") for l in open(sys.argv[1])] if sys.argv[1] else []
+rooms = [l.rstrip("\n").split(" ", 1) for l in open(sys.argv[2])] if sys.argv[2] else []
+spec = {"places": [p for p in places if p], "rooms": [[r[0], r[1] if len(r) > 1 else ""] for r in rooms if r and r[0]]}
+print(base64.b64encode(json.dumps(spec).encode()).decode())' "$([ -f "$DA/places" ] && echo "$DA/places")" "$([ -f "$DA/rooms" ] && echo "$DA/rooms")") \
+    || { WHY="the places and rooms beside the vault on A do not read"; return 1; }
+  if [ "$side" = a ]; then
+    ( cd "$T" && ONEIRON_DOOR=$DA/keys/door python3 -I "$HERE/door_reads.py" "$DA/keys/door" "$spec" ) > "$out.all" 2> "$T/h.err"
+  else
+    on_b "cd $DB && ONEIRON_DOOR=$DB/keys/door M2_READBACK_BATCH=${M2_READBACK_BATCH:-64} python3 -I - $DB/keys/door $spec $DB/bin/oneiron $DB/ann" < "$HERE/door_reads.py" > "$out.all" 2> "$T/h.err"
+  fi || { WHY="the readback on ${side^^} (tools/m2/door_reads.py) did not read everything: $(first "$T/h.err")"; return 1; }
   sort -u "$out.all" > "$out"
 }
 count() { echo "$(grep -c '^note [^ ]*$' "$1") notes and $(grep -c '^turn [^ ]*$' "$1") turns, their texts read: $(grep -cE '^note [^ ]+ (title|version) ' "$1") titles and versions, $(grep -c '^turn [^ ]* message ' "$1") messages"; }
