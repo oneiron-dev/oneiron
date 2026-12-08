@@ -29,16 +29,21 @@
 # green, <l> LACKS" (exit 0); a rehearsal that could not run: "resident rehearsal: red, <why>" (exit 1). No design of
 # continuity is built here: no new verb, pack or pin. The scratch copy and the vault go at the end (--keep keeps them).
 # With no M1_PROGRAM it builds this tree's program first (cargo).
-#   [M1_PROGRAM=<oneiron>] bash tools/m3/resident_rehearsal.sh [--keep] [--copied <folder>]
+#   [M1_PROGRAM=<oneiron>] bash tools/m3/resident_rehearsal.sh [--keep] [--copied <folder> [--memory <folder>]]
+# THE STATE, THE PROGRESS AND THE MEMORY OUTSIDE (row m3-resident-move-takes-state-and-memory): the fixture's resident has
+# STATE.md and no HANDOVER.md, a PROGRESS.md, and its memory in a folder outside its own, named to the move by --memory;
+# the cases state, progress and memory carried read them. With --copied, --memory names the real resident's memory
+# folder (a copy); without it the case memory carried prints REAL RUN OWED (counted apart, neither green nor LACKS).
 # Exit 0, 1, 2 (usage).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
-SRC="" KEEP=""
+SRC="" KEEP="" MEM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP=--keep; shift ;;
     --copied) [ $# -ge 2 ] || usage; SRC=$2; shift 2 ;;
+    --memory) [ $# -ge 2 ] && [ -d "$2" ] || usage; MEM=$(cd "$2" && pwd); shift 2 ;;
     *) usage ;;
   esac
 done
@@ -62,12 +67,13 @@ if [ -z "$SRC" ]; then
   SRC=$T/fixture; mkdir -p "$SRC/memory"
   printf '# Standing words\nYou are the %sloom seat of the house. Answer the owner in short lines; never ship a screen unchecked.\n' "$W" > "$SRC/CLAUDE.md"
   printf '# Brief\nThe %sloom screens: the home, the library and the decisions page, drawn by hand and checked on a phone.\n' "$W" > "$SRC/BRIEF.md"
-  printf '# Handover\n- done: the %sloom home screen, pass 4\n- next: the library shelf, then the decisions page\n' "$W" > "$SRC/HANDOVER.md"
-  mem() { printf -- '---\nname: %s\ntype: %s\n---\n%s\n' "$2" "$3" "$4" > "$SRC/memory/$1.md"; }
+  printf '# State\n- done: the %sloom home screen, pass 4\n- next: the library shelf, then the decisions page\n' "$W" > "$SRC/STATE.md"
+  MEM=$T/fixture-memory-outside; mkdir -p "$MEM"   # the harness's own memory folder, outside the resident's
+  mem() { printf -- '---\nname: %s\ntype: %s\n---\n%s\n' "$2" "$3" "$4" > "$MEM/$1.md"; }
   mem user_owner "who the owner is" user "The owner reads the ${W}loom screens on a phone first."
   mem feedback_checked "checked screens" feedback "Every ${W}loom screen is checked at two widths before it is shown."
   mem project_library "the library shelf" project "The ${W}loom library shelf holds twelve covers a row."
-  printf -- '- [who the owner is](user_owner.md)\n- [checked screens](feedback_checked.md)\n' > "$SRC/memory/MEMORY.md"
+  printf -- '- [who the owner is](user_owner.md)\n- [checked screens](feedback_checked.md)\n' > "$MEM/MEMORY.md"
   printf '# Journal\n2026-12-01: drew the %sloom home, pass 3.\n2026-12-02: pass 4 checked.\n' "$W" > "$SRC/JOURNAL.md"
   printf '# Progress\n- the %sloom home: pass 4 done, checked at two widths\n- library: open\n' "$W" > "$SRC/PROGRESS.md"
   printf '# Asks to the owner\n- may the %sloom library shelf hold fourteen covers a row\n' "$W" > "$SRC/ASK-THE-OWNER.md"
@@ -85,7 +91,7 @@ mkdir -p "$C" || red "no scratch folder for the copy"
   | xargs -0 -r cp -p --parents -t "$C" ) 2> "$T/copy.err" || red "the folder did not copy: $(first "$T/copy.err")"
 chmod -R u+w "$C" || red "the scratch copy could not be made writable"
 # the kinds of what the copy holds, one line a file: "<kind> <path>" (the names stay in the scratch, never in a line)
-python3 -I - "$C" > "$T/kinds" <<'PY' || red "the copy's files could not be sorted into kinds"
+python3 -I - "$C" "$MEM" > "$T/kinds" <<'PY' || red "the copy's files could not be sorted into kinds"
 import os, re, sys
 c = sys.argv[1]
 top = sorted(f for f in os.listdir(c) if os.path.isfile(os.path.join(c, f)))
@@ -105,11 +111,15 @@ for f in top:
 for f in sub("memory"):
     if os.path.basename(f) != "MEMORY.md": print("memory", f)
 for f in sub("journal"): print("journal", f)
+if len(sys.argv) > 2 and sys.argv[2]:
+    for f in sorted(os.listdir(sys.argv[2])):
+        if f.endswith(".md") and f != "MEMORY.md" and os.path.isfile(os.path.join(sys.argv[2], f)): print("memory", os.path.join(sys.argv[2], f))
 PY
 count() { grep -c "^$1 " "$T/kinds"; }
 echo "copy: green ($WHAT to scratch, $(find "$C" -type f | wc -l) files up to 1 MiB: standing words $(count standing), handover $(count handover), state $(count state), memory $(count memory), journal $(count journal), progress $(count progress), asks $(count asks), turns $(count turns), other words $(count words))"
 
 # ---- seat 1: the move with the Claude Code kit, three turns through the door
+MEMORY_DIRS=(); [ -z "$MEM" ] || MEMORY_DIRS=("$MEM")
 HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move" 2>&1 || red "the resident did not move in: $WHY $(first "$T/move")"
 P=$(rec "$NAME" person); PLACE_R=$(rec "$NAME" place); ROOM_R=$(rec "$NAME" room); K1=$FA/lead-$NAME
 START=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move")
@@ -236,9 +246,9 @@ room_of a "$T/room.after" || red "swap: the Owner's read of the room: $WHY"
 echo "swap: green (seat 1 ended; the same person by the Codex kit in the same folder, $MODEL_B named in .codex/config.toml, its key folder a copy of the first seat's; the wrapper ran the stand-in, which made its calls through the codex MCP entry)"
 
 # ---- cases
-python3 -I - "$T" "$C" "$P" "$ROOM_R" "$MODEL_A" "$MODEL_B" "$TASK2" <<'PY'
+python3 -I - "$T" "$C" "$P" "$ROOM_R" "$MODEL_A" "$MODEL_B" "$TASK2" "$([ -n "$MEM" ] || [ "$WHAT" = "a fixture folder" ] || echo owed)" <<'PY'
 import json, os, re, sys
-T, C, P, ROOM, MA, MB, TASK2 = sys.argv[1:]
+T, C, P, ROOM, MA, MB, TASK2, OWED = sys.argv[1:]
 def load(f): return json.load(open(os.path.join(T, f)))
 def text(f): return open(os.path.join(T, f), encoding="utf-8", errors="replace").read()
 kinds = {}
@@ -269,8 +279,8 @@ case("newest plan", any(l.startswith(f"- note {w1.get('plan')}") and "your newes
      "the first seat's own handover, its last plan, is the new seat's newest plan at its first hook start",
      "the new seat's first hook start does not show the first seat's last plan as its newest plan")
 h = [n for k, n, f in carried if k == "plan"]
-if kinds.get("handover"):
-    case("handover", bool(h) and shown(h[0]), "the folder's handover, carried as a plan, is shown at the new seat's first hook start",
+if kinds.get("handover") or (kinds.get("state") and h):
+    case("handover", bool(h) and shown(h[0]), "the folder's handover (or its STATE.md when it holds none), carried as a plan, is shown at the new seat's first hook start",
          "the folder's handover, carried as a plan, is " + ("not carried" if not h else "shown at the first seat's first hook start (its task held the words) and not at the new seat's (a plain task)" if shown1(h[0])
          else "shown at neither seat's first hook start") + ": beside the newest plan, an older note is recalled by the task's words alone")
 elif kinds.get("state"):
@@ -278,7 +288,9 @@ elif kinds.get("state"):
 else:
     case("handover", False, "", "the folder holds no handover file: neither seat is shown where the last session outside stopped")
 mem = [n for k, n, f in carried if k == "memory"]
-if kinds.get("memory"):
+if OWED == "owed" and not kinds.get("memory"):
+    pass
+elif kinds.get("memory"):
     case("memory", len(mem) == len(kinds["memory"]) and all(shown(n) for n in mem), f"{len(mem)} of {len(kinds['memory'])} memory files carried, each shown at the new seat's first hook start",
          f"{sum(shown(n) for n in mem)} of {len(kinds['memory'])} memory files shown at the new seat's first hook start (a plain task), {sum(shown1(n) for n in mem)} at the first seat's (its task held their words): a carried memory is recalled by the task's words alone")
 else:
@@ -295,6 +307,18 @@ case("notes of seat 1", all(shown(w1.get(k)) for k in ("decision", "result")),
 case("notes read", bool(listed1) and listed1 <= listed2, f"the new seat's notes_list holds all {len(listed1)} notes the first seat listed at its end",
      f"the new seat's notes_list misses {len(listed1 - listed2)} of the {len(listed1)} notes the first seat listed")
 whole_ok = sum(1 for k, n, f in carried if ((res(s2, "whole " + n) or {}).get("output") or {}).get("text") == open(os.path.join(C, f), encoding="utf-8", errors="replace").read())
+def whole(n, f): return ((res(s2, "whole " + n) or {}).get("output") or {}).get("text") == open(os.path.join(C, f), encoding="utf-8", errors="replace").read()
+if kinds.get("state"):
+    st = [n for k, n, f in carried if f == "STATE.md"]
+    case("state", len(st) == 1 and whole(st[0], "STATE.md"), "the folder's STATE.md is carried as the seat's " + ("plan (no HANDOVER.md)" if not kinds.get("handover") else "note beside the handover") + " and the new seat reads it whole",
+         "the folder's STATE.md is not carried or not read whole by the new seat")
+mc = [(n, f) for k, n, f in carried if k == "memory"]
+if OWED == "owed":
+    lines.append("memory carried: REAL RUN OWED (the resident's memory folder outside its own is pulled only when the Orchestrator's page names its path; the fixture proves --memory)")
+elif kinds.get("memory"):
+    out = sum(1 for f in kinds["memory"] if f.startswith("/"))
+    case("memory carried", len(mc) == len(kinds["memory"]) and all(whole(n, f) for n, f in mc), f"{len(mc)} of {len(kinds['memory'])} memory files carried ({out} from a folder outside the resident's), each read whole by the new seat",
+         f"{len(mc)} of {len(kinds['memory'])} memory files carried and read whole by the new seat")
 if carried: case("carried whole", whole_ok == len(carried), f"the new seat reads each of the {len(carried)} carried notes whole (memory_read_document_at), its file's text",
      f"the new seat reads {whole_ok} of the {len(carried)} carried notes whole")
 f2 = json.dumps((res(s2, "find") or {}).get("output"))
@@ -343,8 +367,8 @@ case("turn kept", len(kept) == 1, "the codex wrapper's hook end kept the new sea
      f"{len(kept)} turns of the new seat kept Complete in the room by the person, not one")
 if s2.get("red"): lines.append(f"calls: LACKS: the new seat's calls stopped: {s2['red'][:200]}")
 for l in lines: print(l)
-g = sum(1 for l in lines if ": green (" in l)
-print(f"TALLY: the rehearsal ran through the swap (claude-code to codex, another model named): {len(lines)} cases, {g} green, {len(lines) - g} LACKS")
+g = sum(1 for l in lines if ": green (" in l); o = sum(1 for l in lines if ": REAL RUN OWED (" in l)
+print(f"TALLY: the rehearsal ran through the swap (claude-code to codex, another model named): {len(lines)} cases, {g} green, {len(lines) - g - o} LACKS" + (f", {o} REAL RUN OWED" if o else ""))
 PY
 rc=$?
 [ $rc = 0 ] || red "the cases could not be read (exit $rc)"

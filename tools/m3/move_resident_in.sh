@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # move_resident_in.sh: A RESIDENT MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-resident-moves-in-by-one-command; the
 # owner's line 4: the continuity of the house's people is the Engine itself).
-#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] <resident> <folder>
+#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... <resident> <folder>
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it makes, as tools/m2/attach.sh does: the resident's person (an agent, a member at its own place
 # and no further), its OWN place, its ONE room there and its key folder lead-<resident> beside the vault on A and on B;
@@ -9,7 +9,10 @@
 # A's door, it carries the folder's memory in as the resident's own notes, each held to it (level writer_only: only the
 # resident and the Owner read it; its source Imported), titled "carried <path in the folder>" and its text the file's whole:
 #   HANDOVER.md (or handover.md)       one note of kind plan: the first line of every hook start's recall;
-#   memory/*.md (not MEMORY.md, the index of the others)   one note of kind memory each;
+#   STATE.md                           the plan when there is no HANDOVER.md, else a note of kind observation;
+#   PROGRESS.md                        one note of kind observation;
+#   memory/*.md (not MEMORY.md, the index of the others)   one note of kind memory each, and so the *.md of every
+#                                      folder named by --memory (outside the folder);
 #   JOURNAL.md, journal/*.md           one note of kind diary each (the shipped kind: no Dreamer extraction).
 # It writes the resident's kit, as tools/m2/attach.sh prints it for the harness (<kind>: claude-code, antigravity, codex
 # or grok; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key) and
@@ -26,13 +29,29 @@ M3_RES_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$M3_RES_HERE/../m2/attach.sh"
 
 M3_MEMORY_KIND='{"kind":"memory","name":"Memory","extraction":"allowed","level":"writer_only","retention":"durable","archive_after_days":null}'
-# carried_files <folder>: "<kind> <path in the folder>", one a line, in the order they are carried
+# THE STATE, THE PROGRESS AND THE MEMORY WHEREVER THEY LIE (row m3-resident-move-takes-state-and-memory; q108's lacks 4 to
+# 6): STATE.md is taken as the company's move takes it, the plan when there is no HANDOVER.md (with both, HANDOVER.md is
+# the plan and STATE.md a note of kind observation the seat finds); PROGRESS.md a note of kind observation; and memory
+# from every folder named by --memory <folder> (repeatable; MEMORY_DIRS when sourced: a harness keeps a seat's memory
+# outside its folder) besides memory/ in the folder, its *.md but the index MEMORY.md, titled "carried memory of
+# <folder's name>/<file>". A file over 1 MiB stays out and is counted ("left out over 1 MiB: <n>").
+declare -p MEMORY_DIRS > /dev/null 2>&1 || MEMORY_DIRS=()
+# carried_files <folder>: "<kind> <path in the folder, or a whole path for memory outside it>", one a line, in the order
+# they are carried
 carried_files() {
   ( cd "$1" && LC_ALL=C && {
-      for f in HANDOVER.md handover.md; do [ -f "$f" ] && { echo "plan $f"; break; }; done
+      h=""
+      for f in HANDOVER.md handover.md; do [ -f "$f" ] && { echo "plan $f"; h=1; break; }; done
+      [ ! -f STATE.md ] || { if [ -n "$h" ]; then echo "observation STATE.md"; else echo "plan STATE.md"; fi; }
+      [ ! -f PROGRESS.md ] || echo "observation PROGRESS.md"
       for f in memory/*.md; do [ -f "$f" ] && [ "$(basename "$f")" != MEMORY.md ] && echo "memory $f"; done
       for f in JOURNAL.md journal/*.md; do [ -f "$f" ] && echo "diary $f"; done
-    } )
+    }
+    for d in "${MEMORY_DIRS[@]}"; do
+      [ -n "$d" ] && [ -d "$d" ] || continue
+      d=$(cd "$d" && pwd)
+      for f in "$d"/*.md; do [ -f "$f" ] && [ "$(basename "$f")" != MEMORY.md ] && echo "memory $f"; done
+    done )
 }
 
 # move_resident_in <resident> <folder>: attach (made once; a second run reads the record), the kind memory at its place,
@@ -51,16 +70,19 @@ move_resident_in() {
   lead_a call notes.list --place "$COMPANY" "$M2_NOTES" > "$T/res.listed" 2> "$T/res.listed.err" \
     && unwrap < "$T/res.listed" | python3 -I -c 'import json, sys; [print(n["title"]) for n in json.load(sys.stdin) if n["writer"] == sys.argv[1]]' "$LEAD" > "$T/res.titles" \
     || { WHY="notes.list at the resident's place with its own key: $(first "$T/res.listed.err" "$T/res.listed")"; return 1; }
+  OVER=0
   while read -r kind rel; do
     [ -n "$rel" ] || continue
-    title="carried $rel"
+    src=$folder/$rel; title="carried $rel"
+    case "$rel" in /*) src=$rel; title="carried memory of $(basename "$(dirname "$rel")")/$(basename "$rel")" ;; esac
+    [ "$(stat -c %s "$src")" -le 1048576 ] || { OVER=$((OVER + 1)); continue; }
     if grep -qxF -- "$title" "$T/res.titles"; then BEFORE=$((BEFORE + 1)); continue; fi
     python3 -I -c '
 import json, sys
 print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about": [],
   "overrides": {"extraction": None, "level": "writer_only", "retention": None, "archive_after_days": None},
   "source": "Imported", "written_from": [], "origin": None}))' "$kind" "$title" > "$T/carry.args"
-    lead_a call notes.create --place "$COMPANY" "$(cat "$T/carry.args")" --stdin text < "$folder/$rel" > "$T/carry.out" 2> "$T/carry.err" \
+    lead_a call notes.create --place "$COMPANY" "$(cat "$T/carry.args")" --stdin text < "$src" > "$T/carry.out" 2> "$T/carry.err" \
       && [ "$(jget "$T/carry.out" answer)" = done ] && n=$(unwrap < "$T/carry.out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null) && [ -n "$n" ] \
       || { WHY="notes.create of $rel ($kind) with the resident's key: $(first "$T/carry.err" "$T/carry.out")"; return 1; }
     printf '%s\n' "$title" >> "$T/res.titles"
@@ -72,6 +94,7 @@ print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about"
   START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
   printf '%s' "$CARRIED" | sed 's/^/carried now: /'
   echo "carried before: $BEFORE"
+  echo "left out over 1 MiB: $OVER"
   echo "the resident's start line (its kit: $folder/.oneiron/kit.txt):"
   echo "$START"
 }
@@ -82,6 +105,7 @@ usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || usage; HARNESS=$2; shift 2 ;;
+    --memory) [ $# -ge 2 ] && [ -d "$2" ] || usage; MEMORY_DIRS+=("$(cd "$2" && pwd)"); shift 2 ;;
     -*) usage ;;
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
   esac
