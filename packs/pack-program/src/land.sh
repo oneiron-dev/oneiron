@@ -33,8 +33,8 @@
 # landing is handed back with the compiler's or the guard's own last lines, and nothing is pushed. Both green: the record
 # says what was built ("build: cargo build --workspace --all-targets of <manifests>, passed"; no workspace: "build: no
 # cargo workspace") and the guard's last line ("guard: <line>"; none set: "guard: not set").
-# THE STEPS AFTER THE PUBLISH (row m3-landing-after-and-grade): once the commit is pushed and the target moved, the
-# landing lets go of its turn and runs the after command and then the grade command the Owner set as the Settings
+# THE STEPS AFTER THE PUBLISH (row m3-landing-after-and-grade): once the commit is pushed the landing lets go of its
+# turn; once the target moved it runs the after command and then the grade command the Owner set as the Settings
 # program.land.after and program.land.grade (LAND_AFTER_CMD, LAND_GRADE_CMD; empty: none set), each with `sh -c` in the
 # repository's folder, its argument the published commit ($1; also LAND_COMMIT). The last line each printed goes into
 # the landed record ("after: <line>", "grade: <line>"; none set: "after: not set", "grade: not set"). An exit other
@@ -42,8 +42,10 @@
 # THE STEP AFTER THE LANDING (TEAM2-13): what the caller of program.land does once its landing has landed (the row's
 # finish, the table's copy outside) is not lost when that caller is gone. A caller may leave it, while this landing
 # runs, as a bash program in the repository's git folder: oneiron-land/after/<the work id in hex>. It is run once the
-# target has moved, BEFORE this program says landed (whoever reads the landing landed reads what that step did), with
-# LAND_COMMIT (the landed commit) and LAND_SCAN (the scan's line said below) beside the inputs; its output is its own
+# commit is pushed and the turn let go, BEFORE the repository's own target moves and before this program says landed
+# (row landing-exports-while-a-caller-waits: whoever sees the target moved or reads the landing landed reads what that
+# step did, its copy of the table among it), with LAND_COMMIT (the landed commit) and LAND_SCAN (the scan's line said
+# below, but for what the repository's own target did) beside the inputs; its output is its own
 # (nothing of it is said here) and its exit does not change the landing, which stands pushed. Every end of the landing
 # takes the file away (and the lock <file>.caller beside it, its caller's: tools/m2/lane.sh), run or not.
 # THE CUT AND THE START (row m3-landing-survives-restart): a landing whose host stops is ended with the host's whole
@@ -365,21 +367,34 @@ while [ -z "$pre" ]; do
   base=$now
 done
 
-# The target branch of the repository moves to the commit: a fast-forward in the worktree that has it out, else the
-# ref itself. A target of the repository's own that is not under the commit is left as it stands, and said.
 cleanup
+tried=""; [ "$tries" -le 1 ] || tried="; pushed at try $tries (the remote moved from outside)"
+# THE TURN IS LET GO AT THE PUBLISH: the next landing merges onto what the remote holds now
+[ -n "$mine" ] && rm -f "$mine"; mine=""; exec 9>&-
+# THE COPY IS OWED FROM THE PUBLISH ON (row landing-exports-while-a-caller-waits; TEAM4-05): the step its caller left
+# (the row's close and the table's copy outside, tools/m2/lane.sh) runs now, BEFORE the repository's own target moves
+# and before this program says landed, whether its caller still waits or is gone: whoever sees the target moved or
+# reads the landing landed finds the copy of this publication already outside
+if [ -f "$after" ]; then
+  LAND_COMMIT=$tip LAND_SCAN="$pre$tried$resumed" bash "$after" < /dev/null > /dev/null 2>&1 9>&- 8>&- || :
+fi
+# The target branch of the repository moves to the commit: a fast-forward in the worktree that has it out, else the
+# ref itself, under a lock of its own (the turn is let go). A target a later landing moved past the commit already
+# stands; a target of the repository's own that is not under the commit is left as it stands, and said.
+exec 7>> "$q/local"; flock -w 120 7 || :
 local_now=$(git rev-parse -q --verify "refs/heads/$LAND_TARGET^{commit}")
 moved=""
-if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /dev/null; then
+if [ -n "$local_now" ] && git merge-base --is-ancestor "$tip" "$local_now" 2> /dev/null; then :
+elif [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /dev/null; then
   out=$(git worktree list --porcelain | awk -v b="refs/heads/$LAND_TARGET" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}')
   if [ -n "$out" ]; then git -C "$out" merge -q --ff-only "$tip" > /dev/null 2>&1 || git update-ref "refs/heads/$LAND_TARGET" "$tip" "$local_now"
-  else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
+  else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi \
+    || moved="; the repository's own $LAND_TARGET moved during the landing and was left as it stands; the remote holds $tip"
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
-[ "$tries" -le 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
-scan="$pre$moved$resumed"
-# THE STEPS AFTER THE PUBLISH: the turn is let go (the next landing merges onto what is published), then the after and
-# the grade, each with the published commit; neither changes what was published
-[ -n "$mine" ] && rm -f "$mine"; mine=""; exec 9>&-
+exec 7>&-
+scan="$pre$moved$tried$resumed"
+# THE STEPS AFTER THE PUBLISH: the after and the grade, each with the published commit; neither changes what was
+# published
 named=""
 after_publish() {  # <what> <command> <name of a failure>: sets said ("<what>: <its last line>"), adds to named
   if [ -z "$2" ]; then said="$1: not set"; return 0; fi
@@ -391,8 +406,4 @@ after_publish() {  # <what> <command> <name of a failure>: sets said ("<what>: <
 }
 after_publish after "${LAND_AFTER_CMD:-}" land.after_failed; asaid=$said
 after_publish grade "${LAND_GRADE_CMD:-}" land.grade_red; gsaid=$said
-# the step after the landing, left by its caller: run before the landing is said landed
-if [ -f "$after" ]; then
-  LAND_COMMIT=$tip LAND_SCAN=$scan bash "$after" < /dev/null > /dev/null 2>&1 9>&- 8>&- || :
-fi
 say "landed $tip | $scan | $asaid | $gsaid${named:+ | $named}"

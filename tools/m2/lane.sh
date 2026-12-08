@@ -1072,9 +1072,9 @@ lane_land() {
     reads=$(jget "$T/landing" reads 2> /dev/null); [ -n "$reads" ] && [ "$reads" != landing ] && break; sleep 1
   done
   # this caller waits no longer: its hold ends (a landing still landing runs the close it left); a landing that ended
-  # and did not run that close (it did not land, or never started) has it taken away
-  # this caller waits no longer; a landing still landing runs the close it left (the hold ends); one that landed left
-  # its duty to this caller, which pays it in its own shell, holding its wait until that is done (TEAM4-05)
+  # and did not run that close (it did not land, or never started) has it taken away. One that landed had its duty paid
+  # by this caller's side already (its waiter, at the publish); one still standing this caller pays now, in its own
+  # shell, holding its wait until that is done (TEAM4-05)
   [ "$reads" = landed ] || lane_land_hold_off
   [ -z "$LAND_LEFT" ] || [ -z "$reads" ] || [ "$reads" = landing ] || rm -f "$LAND_LEFT" "$LAND_LEFT.caller"
   [ "$reads" = landed ] || { WHY="the landing of $work reads ${reads:-nothing}: $(first "$T/landing.err" "$T/landing")"; return 1; }
@@ -1083,6 +1083,10 @@ lane_land() {
   commit=$(jget "$T/landing" commit 2> /dev/null); owed=""
   [ -z "$LAND_LEFT" ] || owed=$(lane_land_owed_of "$LAND_LEFT")
   if [ -n "$owed" ] && lane_land_record "$owed" "$commit"; then i=$LAND_RC
+  elif [ -n "$owed" ] && [ -f "$owed" ] && lane_land_record "$owed" "$commit" tried; then
+    # tried by this caller's side at the publish (its waiter) and left open: its answer is this caller's, and the duty
+    # stands for whoever comes next; this caller does not try it twice
+    i=$LAND_RC; WHY="$WHY; THE DUTY STANDS: $owed, open: $(sed -n 's/^# open: //p' "$owed" 2> /dev/null | head -1)"
   elif [ -n "$owed" ] && [ -f "$owed" ]; then
     lane_land_finish "$owed" "$name" "$work" "$commit" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)" \
       "$(jget "$T/landing" attempt 2> /dev/null)" "$(jget "$T/landing" head 2> /dev/null)" "$(jget "$T/landing" repo 2> /dev/null)" \
@@ -1224,22 +1228,44 @@ lane_land_leave() {
   ( umask 077; mkdir -p "${LAND_LEFT%/*}" && : >> "$LAND_LEFT.caller" ) 2> /dev/null && exec {LAND_HOLD}>> "$LAND_LEFT.caller" \
     && flock -n "$LAND_HOLD" && ( umask 077; lane_land_step "$name" "$work" > "$LAND_LEFT.part" && mv -f "$LAND_LEFT.part" "$LAND_LEFT" ) 2> /dev/null \
     || { rm -f "$LAND_LEFT.part" 2> /dev/null; lane_land_hold_off; LAND_LEFT=""; return 0; }
-  lane_land_waiter "$LAND_LEFT" &
+  lane_land_waiter "$LAND_LEFT" "$name" "$work" &
   return 0
 }
-# lane_land_waiter <the after file>: THE CALLER'S WAITER (TEAM4-05), in the background beside the caller, its output
-# nowhere: it waits until the caller lets go of its lock (it paid the duty and ended its wait, or it was lost), then
-# pays the duty of that landing when it still stands (its own program, its own values). It holds no lock of the caller.
+# lane_land_waiter <the after file> <builder> <work>: THE CALLER'S WAITER (TEAM4-05), in the background beside the
+# caller, its output nowhere. WHILE THE CALLER STILL WAITS (row landing-exports-while-a-caller-waits): the duty the
+# landing writes at its publish is paid at once, here, in the caller's own shell (its program, its values, the
+# published hand-in's values from the duty), while the landing waits for it before its target moves and before it
+# reads landed; so a caller parked in its wait leaves no publication without its copy. Once the caller lets go of its
+# lock (it ended its wait, or it was lost) before that: the duty of that landing, when it stands, paid as its own
+# program (its own values). It holds no lock of the caller while the caller holds it.
 lane_land_waiter() {
-  local left=$1 owed fd
+  local left=$1 name=${2:-} work=${3:-} owed fd ino tried=""
   exec < /dev/null > /dev/null 2>&1
   [ -z "$LAND_HOLD" ] || exec {LAND_HOLD}>&-
   LAND_HOLD=""; trap - EXIT
   owed=$(lane_land_owed_of "$left")
   exec {fd}< "$left.caller" || exit 0
-  flock "$fd"; exec {fd}>&-
+  # every duty of this work that stands unpaid while the caller waits is paid once (one an earlier landing of the same
+  # work left is owed too); a duty tried and left open waits for the caller's last reply or whoever comes next
+  until flock -n "$fd"; do
+    if [ -n "$work" ] && [ -f "$owed" ] && ! grep -q '^# open: ' "$owed" 2> /dev/null; then
+      ino=$(stat -c %i "$owed" 2> /dev/null) || ino=""
+      if [ -n "$ino" ] && [ "$ino" != "$tried" ]; then tried=$ino; lane_land_pay_here "$owed" "$name" "$work"; continue; fi
+    fi
+    sleep 0.2
+  done
+  exec {fd}>&-
   [ -f "$owed" ] && LAND_IN_DUTY=1 bash "$owed"
   exit 0
+}
+# lane_land_pay_here <owed> <builder> <work>: the duty paid in this shell, with the published hand-in's values its
+# landing wrote in it (LAND_COMMIT, LAND_BRANCH, LAND_SCAN, LAND_ATTEMPT, LAND_HEAD, LAND_REPO), under its lock
+lane_land_pay_here() {
+  local owed=$1 LAND_COMMIT="" LAND_BRANCH="" LAND_SCAN="" LAND_ATTEMPT="" LAND_HEAD="" LAND_REPO="" LAND_IN_DUTY=1
+  eval "$(grep -E '^LAND_(COMMIT|BRANCH|SCAN|ATTEMPT|HEAD|REPO)=' "$owed" 2> /dev/null)"
+  [ -n "$LAND_COMMIT" ] || return 1
+  [ -d "${T:-}" ] || T=$(mktemp -d) || return 1
+  lane_land_finish "$owed" "$2" "$3" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "$LAND_ATTEMPT" "$LAND_HEAD" "$LAND_REPO"
 }
 lane_land_hold_off() { [ -z "$LAND_HOLD" ] || exec {LAND_HOLD}>&-; LAND_HOLD=""; }
 # lane_land_left_for <folder> <work>: the file the landing of <work> runs as its close, in the git folder of the
@@ -1271,9 +1297,11 @@ lane_land_step() {
 # own step (lane_land_after) BEFORE anything of the close runs; its first lines name the published hand-in (commit,
 # branch, head, try, repository, holder), the rest is the close left by the caller with those values. When the table's
 # export goes to a folder of this machine, a link to it stands there too (<that folder>/.owed/<hex>).
-# FINISHED BY: the caller that still waits, in its own shell, once it reads landed; the landing itself, at once, when
-# no caller holds its wait; the caller's WAITER when the caller is lost after the landed reply (TEAM4-05): lane_land_leave
-# starts it beside the caller, it waits on the caller's lock and pays a duty that still stands once that lock is let go.
+# FINISHED BY, from the publish on (row landing-exports-while-a-caller-waits): while the caller still waits, its side at
+# once, in the caller's own shell: its WAITER (lane_land_leave starts it beside the caller) pays the duty as soon as the
+# landing writes it, and the landing waits for that before its target moves and before it reads landed; the landing
+# itself, at once, when no caller holds its wait (or nothing paid it in M2_LAND_OWED_SECS); the caller at its last reply
+# (it reads landed) when the duty still stands; the waiter once the caller's lock is let go (the caller was lost).
 # A close that did not settle (a refused read or finish, a copy not written) leaves the duty standing for whoever comes
 # next, first: the next landing in that repository, the next export to that folder, the next import (lane.sh import),
 # the same landing sent again after a restart. Each takes the duty's lock and finishes it only while it stands: a
@@ -1292,7 +1320,7 @@ lane_land_owe() {
   ( umask 077; mkdir -p "${owed%/*}" ) 2> /dev/null || return 1
   # the same landing sent again after a restart: a duty it settled already is not written, nor paid, twice
   if lane_land_record "$owed" "${LAND_COMMIT:-}"; then printf '%s' "$owed"; return 0; fi
-  rm -f "$owed.done"
+  rm -f "$owed.done" "$owed.tried"
   {
     printf '# OWED: the close and the copy of the landing of %s as %s (row finish-and-export-every-published-landing)\n' "$work" "$name"
     printf '# published: commit %s, branch %s, head %s, try %s, repository %s, holder %s\n' "${LAND_COMMIT:-}" "${LAND_BRANCH:-}" "${LAND_HEAD:-}" "${LAND_ATTEMPT:--}" "$PWD" "${LEAD:-}"
@@ -1324,20 +1352,23 @@ lane_land_finish() {
   fi
   WHY=""; lane_land_close "$name" "$work" "$@"; rc=$?
   if [ -z "$CLOSE_OPEN" ]; then
-    { printf 'commit %s rc %s\n' "$commit" "$rc"; printf '%s\n' "$WHY"; } > "$owed.done.part" && mv -f "$owed.done.part" "$owed.done" && rm -f "$owed"
+    { printf 'commit %s rc %s\n' "$commit" "$rc"; printf '%s\n' "$WHY"; } > "$owed.done.part" && mv -f "$owed.done.part" "$owed.done" && rm -f "$owed" "$owed.tried"
     dest=$(lane_export_to); [ -z "$dest" ] || [[ "$dest" =~ ^[^/]+: ]] || rm -f "$dest/.owed/${owed##*/}"
   else
+    # the answer of this try kept beside it (commit, answer, line), for the caller whose side tried it
+    { printf 'commit %s rc %s\n' "$commit" "$rc"; printf '%s\n' "$WHY"; } > "$owed.tried.part" 2> /dev/null && mv -f "$owed.tried.part" "$owed.tried" 2> /dev/null
     sed -i -e '/^# open: /d' -e "2a # open: $CLOSE_OPEN (finished by whoever comes next)" "$owed" 2> /dev/null || :
   fi
   exec {fd}>&-
   return "$rc"
 }
-# lane_land_record <owed> <commit>: the duty of the landing at <commit> was settled: WHY its line, LAND_RC its answer
+# lane_land_record <owed> <commit> [tried]: the duty of the landing at <commit> was settled: WHY its line, LAND_RC its
+# answer; with `tried`: it was tried at <commit> and left open (<owed>.tried, the answer of that try)
 lane_land_record() {
-  local first
-  [ -f "$1.done" ] && first=$(head -1 "$1.done") || return 1
+  local first kept="$1.${3:-done}"
+  [ -f "$kept" ] && first=$(head -1 "$kept") || return 1
   [ -n "$2" ] && [ "$first" = "commit $2 rc ${first##* rc }" ] || return 1
-  LAND_RC=${first##* rc }; WHY=$(sed -n '2,$p' "$1.done")
+  LAND_RC=${first##* rc }; WHY=$(sed -n '2,$p' "$kept")
 }
 # lane_land_owed <builder> <work>: the duty's own entry (the last line of its file), run by whoever finishes it
 lane_land_owed() {
@@ -1364,7 +1395,7 @@ lane_land_owed_all() {
   OWED_PAID=0; OWED_LEFT=0
   [ -z "${LAND_IN_DUTY:-}" ] && [ -d "$1" ] || return 0
   for f in "$1"/*; do
-    case "$f" in *.done|*.lock|*.part|*/\*) continue ;; esac
+    case "$f" in *.done|*.tried|*.lock|*.part|*/\*) continue ;; esac
     owed=$(readlink -f "$f" 2> /dev/null) || owed=""
     if [ -z "$owed" ] || [ ! -f "$owed" ]; then [ ! -L "$f" ] || rm -f "$f"; continue; fi
     if ( lane_land_pay "$owed" ); then OWED_PAID=$((OWED_PAID + 1)); fi
@@ -1374,16 +1405,29 @@ lane_land_owed_all() {
   return 0
 }
 
-# lane_land_after <builder> <work>: in the landing, once it landed (LAND_COMMIT, LAND_BRANCH, LAND_SCAN): the duty
-# written FIRST (lane_land_owe; TEAM4-05), then, only when the caller holds its wait no more, paid at once
-# (lane_land_finish); a caller that still waits pays it itself, and its waiter does when it is lost first. With no
-# duty written, as before: lane_land_close when the caller is gone. In a scratch of its own. A landing a seat asked for
-# runs confined (hosts/node/src/outside/process.rs): it reaches the seats' side of the door and no Owner's door, so
-# every call of this close is the builder's own, with its key, at the table's place (SEAT_ONLY).
+# lane_land_after <builder> <work>: in the landing, once it published (LAND_COMMIT, LAND_BRANCH, LAND_SCAN), before its
+# target moves: the duty written FIRST (lane_land_owe; TEAM4-05). A CALLER THAT STILL WAITS (row landing-exports-while-a-
+# caller-waits): its side pays it at once, in its own shell (its waiter, lane_land_waiter), and the landing waits here
+# until it is paid, or tried and left open (then the caller's last reply, or whoever comes next, finishes it); the caller
+# let go meanwhile, or nothing paid it in M2_LAND_OWED_SECS (300 s): paid here. A caller that holds its wait no more:
+# paid here at once (lane_land_finish). With no duty written, as before: lane_land_close when the caller is gone. In a
+# scratch of its own. A landing a seat asked for runs confined (hosts/node/src/outside/process.rs): it reaches the seats'
+# side of the door and no Owner's door, so every call of this close is the builder's own, with its key, at the table's
+# place (SEAT_ONLY).
 lane_land_after() {
-  local rc owed
+  local rc owed i n
   owed=$(lane_land_owe "$1" "$2" "$0") || owed=""
-  flock -n "$LAND_LEFT.caller" true 2> /dev/null || return 0
+  if ! flock -n "$LAND_LEFT.caller" true 2> /dev/null; then
+    [ -n "$owed" ] || return 0
+    n=$(( ${M2_LAND_OWED_SECS:-300} * 5 ))
+    for ((i = 0; i < n; i++)); do
+      [ -f "$owed" ] || return 0
+      grep -q '^# open: ' "$owed" 2> /dev/null && return 0
+      flock -n "$LAND_LEFT.caller" true 2> /dev/null && break
+      sleep 0.2
+    done
+    [ -f "$owed" ] || return 0
+  fi
   T=$(mktemp -d) || return 1
   SEAT_ONLY=1; [ -n "${SEAT_WHO:-}" ] || SEAT_WHO="$LEAD=$1"; LAND_IN_DUTY=1
   if [ -n "$owed" ]; then lane_land_finish "$owed" "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}" "${LAND_HEAD:-}" "$PWD"; rc=$?
