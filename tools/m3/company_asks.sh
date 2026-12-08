@@ -8,7 +8,8 @@
 #                                           the move-in carries ASK-THE-OWNER.md in the same way
 #   request <place> <kind> <text>          the lead: a request of a kind (fetch, job, queue-order, publish, picture) at its
 #                                           place: a note of kind observation tagged request and request-<kind>
-#   read <place> <room>                    READ ONLY (the carrier, with the Owner's key): the place's open asks to the reader
+#   read <place> <room>                    READ ONLY (the carrier, with its own key of tools/m3/carrier.sh, or the Owner
+#                                           with his): the place's open asks to the reader
 #                                           (talk.read.asks) and its open requests, oldest first, one line each:
 #                                           "<id><TAB><kind><TAB><at, ms><TAB><its first line>"; the kind of an ask is ask.
 #                                           Nothing open: no line

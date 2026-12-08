@@ -9,7 +9,7 @@
 #   read <place> <room> <lead>             READ ONLY, one line: "paused", "due now: <reason>", "not before <unix seconds>:
 #                                          <reason>" or "nothing due". Due now: a wake whose time has come, or a turn in the
 #                                          room by anyone but the lead (an answer, a job's end) that no take has taken
-#   take <place> <room> <lead>             the carrier: when due (and not paused), "taken: <reason>" once (a note tagged
+#   take <place> <room> <lead>             the carrier (its own key, tools/m3/carrier.sh make; or the Owner's): when due (and not paused), "taken: <reason>" once (a note tagged
 #                                          wake-taken names what it took); else the read's line and exit 1
 # Exit 0, 1 (take: nothing to take; a call refused), 2 usage.
 set -uo pipefail
@@ -29,7 +29,7 @@ def call(name, args):
     if p.returncode or out.get("answer") != "done":
         said = (p.stdout or p.stderr).strip()
         why = out.get("refusal") or out.get("error") or (out.get("data") or {}).get("refusal") or (out.get("data") or {}).get("reason") or out.get("message")
-        print(f"company wake: {name} refused: {json.dumps(why)[:300] if why else said[-300:]}", file=sys.stderr); sys.exit(1)
+        print(f"company wake: {name} {'held' if out.get('answer') == 'held' else 'refused'}: {json.dumps(why)[:300] if why else said[-300:]}", file=sys.stderr); sys.exit(1)
     return out["output"]
 def note(tag, title, text, kind="plan"):
     return call("notes.create", {"kind": kind, "title": title, "text": text, "tags": [tag], "about": [],
