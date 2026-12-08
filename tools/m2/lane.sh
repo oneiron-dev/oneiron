@@ -34,6 +34,9 @@
 #                                             ends green; what is done is recorded in `imported` beside the vault. A row
 #                                             moved before is repaired by a later import that says more of it (TEAM3-04):
 #                                             its brief revised (attempts, a branch), a landing finished, a head handed in.
+#                                             A copy's tries (TEAM4-02) are made again by their own seats when attached
+#                                             here: the tries given back before the claimer's take, each with its words,
+#                                             and a done row's last try finished by its seat; the brief names them.
 #   bash tools/m2/lane.sh views next|claims|stuck|changed [<ms>]
 #                                             THE TABLE'S FOUR VIEWS (row m3-table-views-inside; tools/m2/table_views.sh):
 #                                             a read through the door, one line a row, printed before the verb's line;
@@ -41,7 +44,8 @@
 #                                             seat's own read, which writes nothing (no roster note), else the Owner's.
 #   bash tools/m2/lane.sh export [<destination>]  THE TABLE'S EXPORT (row lane-table-export): the door's read of the table
 #                                             at its place (every row: id, state, order, piece, steps, done and expect,
-#                                             depends, attempts, claim, branch, commit, questions and answers) written as one
+#                                             depends, attempts, claim, branch, commit, questions and answers, and the
+#                                             tries of its builders: seat, end and words, TEAM4-02) written as one
 #                                             file table-<time>.json, whole and then renamed, in the destination: a local
 #                                             folder or an ssh target <host>:<folder>; with none named, the setting
 #                                             M2_TABLE_EXPORT, else the record `table-export` beside the vault. table.json
@@ -303,6 +307,27 @@ if how_now == "done" and not (r.get("attempts") if isinstance(r.get("attempts"),
 # the take of the switch (or it is held for that claimer) and nothing is handed in at the door
 if kind == "build" and state == "handed_in" and r.get("branch") and not r.get("head") and claimer:
     limits = limits + ["handed in outside the vault by %s on the branch %s: no head or run receipt came with it" % (claimer, r["branch"])]
+# THE TRIES MADE AGAIN (row restore-keeps-try-owners-and-handover; TEAM4-02): a copy that names a row's tries (the export's
+# "tries": seat, how it ended, its words) has them made again here by their own seats, so the next seat reads who held the
+# row before, how that try ended and the state it left: of a row taken (its last try the claimer's open one) or done (its
+# last try Done), each earlier try, when every one of them was given back by a seat attached here, is taken and given back
+# with its words by that seat, before the claimer's take; a done row's last try is taken and finished by its own seat when
+# it is attached here (else by the Owner, as before). The brief names the tries made so: recovered history, apart from
+# the acts made since. A row whose tries no seat here can make keeps its count only (the attempts carried, as before)
+seat_tries = [x for x in (r.get("tries") or []) if isinstance(x, dict)] if kind == "build" else []
+def attached(s): return bool(s) and os.path.isfile(os.path.join(fa, "lead-" + s + ".made"))
+last, earlier, final = (seat_tries[-1] if seat_tries else {}), None, ""
+if how_now == "done" and last.get("how") == "Done":
+    earlier, final = seat_tries[:-1], last.get("seat") if attached(last.get("seat")) else ""
+elif how_now == "take" and last.get("how") == "open" and last.get("seat") == claimer:
+    earlier = seat_tries[:-1]
+again = earlier if earlier and all(x.get("how") == "GivenBack" and attached(x.get("seat")) for x in earlier) else []
+if again or final:
+    limits = limits + ["made again at a restore by their own seats, from the table's copy: " + ", ".join(
+        "try %d by %s (%s)" % (n, x["seat"], x["how"]) for n, x in enumerate(again + ([last] if final else []), 1))]
+if how == "tries":
+    print(json.dumps({"again": [{"seat": x["seat"], "text": x.get("text") or ""} for x in again], "final": final}))
+    sys.exit(0)
 if how == "create":
     objective = r.get("question") or r.get("piece") or rid if kind == "question" else r.get("piece") or rid
     done_means = [r.get("default") or "", r.get("answer") or ""] if kind == "question" else [r.get("done") or "", r.get("expect") or ""]
@@ -411,6 +436,28 @@ PY
   }
   # claimers_wait <claimer> <args>: tasks.wait with the claimer's own key (TEAM2-02: a held row keeps why it waits)
   claimers_wait() { local KA=$FA/lead-$1; lead_a call tasks.wait --place "$at" "$2"; }
+  # tries_again <id> <task>: THE TRIES MADE AGAIN (row restore-keeps-try-owners-and-handover; TEAM4-02), on a task made
+  # now: each earlier try the copy names (args tries) taken and given back with its words by its own seat, in order;
+  # AGAIN_FINAL is the seat that takes a done row's last try and finishes it (none: the Owner, as before). Status as made's
+  claimers_give_back() { local KA=$FA/lead-$1; lead_a call tasks.give_back --place "$at" "$2"; }
+  AGAIN_FINAL=""
+  tries_again() {
+    local n i seat back
+    args tries "$1" 0 > "$T/again" 2> "$T/again.err" || { WHY="the tries of the row $1 are not read from $rows: $(first "$T/again.err")"; return 1; }
+    AGAIN_FINAL=$(jget "$T/again" final 2> /dev/null || :)
+    n=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["again"]))' "$T/again") || { WHY="the tries of the row $1 are not read"; return 1; }
+    for ((i = 0; i < n; i++)); do
+      seat=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["again"][int(sys.argv[2])]["seat"])' "$T/again" "$i")
+      ask "tasks.take of the row $1's try $((i + 1)) again by its seat $seat on A" "$T/retake" claimers_move take "$seat" "$2" || return 1
+      made "the take of the row $1's try $((i + 1)) again by its seat $seat" "$T/retake" || return $?
+      back=$(unwrap < "$T/retake" | python3 -I -c 'import json, sys; t = json.load(sys.stdin); a = json.load(open(sys.argv[1]))["again"][int(sys.argv[2])]
+print(json.dumps({"task": sys.argv[3], "text": a["text"], "attempt": t.get("attempt")}))' "$T/again" "$i" "$2") \
+        || { WHY="the take of the row $1's try $((i + 1)) again answered no try: $(first "$T/retake")"; return 1; }
+      ask "tasks.give_back of the row $1's try $((i + 1)) again by its seat $seat on A" "$T/reback" claimers_give_back "$seat" "$back" || return 1
+      made "the give-back of the row $1's try $((i + 1)) again by its seat $seat" "$T/reback" || return $?
+    done
+    [ "$n" = 0 ] || printf 'tries-again %s %s\n' "$1" "$n" >> "$rec"
+  }
   # A ROW ALREADY MOVED IS REPAIRED BY A LATER IMPORT (row t3-04-import-repairs-moved-row; TEAM3-04): a row moved here
   # before is kept as it is, unless the list now says more of it: taken here and landed or closed since, it is finished
   # now; taken here and handed in since on a branch at a head (from a repository) that the door does not hold, the three
@@ -465,12 +512,26 @@ PY
     fi
     [ "$move" != - ] || continue
     local rc=0
+    # THE TRIES MADE AGAIN (TEAM4-02): on a task made now, before the claimer's take or the finish
+    AGAIN_FINAL=""
+    if [ "$stood" != true ] && [ "$state" = Open ] && { [ "$move" = take ] || [ "$move" = done ]; }; then
+      tries_again "$id" "$task"; rc=$?
+      [ "$rc" != 1 ] || return 1
+      [ "$rc" = 0 ] || continue
+    fi
     if [ "$move" = done ] && [ "$state" != Done ]; then
       held_to "$id" "$task" -; rc=$?
       [ "$rc" != 1 ] || return 1
       # A LANDED ROW A SEAT HOLDS (row landed-row-done-in-vault): finished by its holder seat, with the landing's commit
       # as its result: its claimer's try ends Done. One held by no seat here is taken over by the Owner first
       BY=owner
+      # (TEAM4-02: a done row whose last try the copy names as its seat's, that seat attached here, is taken by that seat
+      # and finished by it below, as its holder)
+      if [ "$rc" = 0 ] && [ -n "$AGAIN_FINAL" ] && [ "$state" = Open ]; then
+        ask "tasks.take of the done row $id's last try again by its seat $AGAIN_FINAL on A" "$T/take" claimers_move take "$AGAIN_FINAL" "$task" || return 1
+        made "the take of the done row $id's last try again by its seat $AGAIN_FINAL" "$T/take"; rc=$?
+        [ "$rc" = 0 ] && state=Taken
+      fi
       if [ "$rc" = 0 ] && { [ "$state" = Taken ] || [ "$state" = Blocked ]; }; then
         holder_of "$id" "$task" || return 1
         if [ "$BY" = - ]; then
@@ -805,6 +866,12 @@ for t in tasks:
     result = (t.get("result") or {}).get("text") or ""
     landing = output(d + "/landing." + t["task"]) or {}
     tries = output(d + "/tries." + t["task"]) or {}
+    # THE TRIES THEMSELVES (row restore-keeps-try-owners-and-handover; TEAM4-02): the count is not the record. Every try of
+    # a builder named here, in its order: its seat's name, how it ended ("open" for the try that stands) and the words it
+    # left (a give-back's state, a finish's result), so that a restore makes them again by their seats. The Owner's own
+    # tries (an import's take of a done row) and a person named nowhere here are left out: no seat makes those again
+    seat_tries = [{"seat": who[x["by"]], "how": (x.get("ended") or {}).get("how") or "open", "text": (x.get("ended") or {}).get("text") or ""}
+                  for x in sorted(tries.get("tries") or [], key=lambda x: x.get("number") or 0) if x.get("by") in who and x.get("by") != t.get("owner")]
     # a Blocked row is held by its builder as a Taken one is (TEAM-10)
     done, taken = t["state"] == "Done", t["state"] in ("Taken", "Blocked")
     m = re.match(r"^landed at (\S+)(?: from (\S+))?$", result)
@@ -885,7 +952,8 @@ for t in tasks:
         "landed_commit": commit if kind == "build" else "",
         "question": b.get("objective", "") if kind == "question" else "", "about": about or "",
         "default": means[0] if kind == "question" else "", "answer": means[1] if kind == "question" else "",
-        "waits_outside": outside, "blocked_on": blocked_on, "why": result if state in ("failed", "closed") else ""})
+        "waits_outside": outside, "blocked_on": blocked_on, "why": result if state in ("failed", "closed") else "",
+        "tries": seat_tries if kind == "build" else []})
 rows.sort(key=lambda r: (r["order"] is None, r["order"] or 0, r["id"]))
 json.dump(rows, open(out, "w"), indent=1, sort_keys=True)
 open(out, "a").write("\n")
