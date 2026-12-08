@@ -14,8 +14,8 @@
 #   refused   each other act with carrier A's key, one by one, and its refusal printed by its name: a room's page
 #             (talk.read.room), a note's text (notes.brief.view), a note of its own (notes.create), and the 7 others: a held
 #             note, people, another company's place, a post, a note act, a grant act, a pack act;
-#   joint     the joints left named: how the Owner's answer enters the vault through a carrier (q84, the Orchestrator's),
-#             and the held ask while TALK-N10 stands (q102, the Orchestrator's);
+#   joint     the joint left named: the held ask while TALK-N10 stands (q102, the Orchestrator's); the Owner's answer's
+#             way in through a carrier is closed by talk.turn.carry_answer (q84; row m3-carried-answer-on-one-ask);
 #   removed   the Owner removes carrier A (tools/m3/carrier.sh remove): its read-out is refused at once, by its name;
 #             carrier B still reads.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
@@ -174,8 +174,7 @@ as_carrier co-a read "$PA_" "$RA" "$LA" > "$T/after" 2>&1 && red "after its remo
 W=$(word "$T/after"); [ -n "$W" ] || red "after its removal carrier A was refused with no name: $(first "$T/after")"
 GOT=$(as_carrier co-b read "$PB_" "$RB" "$LB" 2>&1); [ "$GOT" = "nothing due" ] || red "carrier B after A's removal reads '$GOT'"
 echo "removed: green (after the Owner's removal carrier A's read-out is refused $W at once; carrier B still reads)"
-JOINT="the Owner's answer's way in: an answer to an ask or a request enters the vault by company_asks.sh answer with the Owner's key; a carrier's own verb that carries it (q84, the second half of joint 4) is asked of the Orchestrator, and this row builds no answer verb"
-echo "JOINT: $JOINT"
-if [ -z "$HELD_JOINT" ]; then HELD_END="a held ask not shown; refused at the other company and after its removal; ONE joint left named: the Owner's answer's way in"
-else HELD_END="refused at the other company and after its removal; TWO joints left named: the Owner's answer's way in (q84) and the held ask ${HELD_ASK:0:12} shown to the carrier while TALK-N10 stands (q102)"; fi
+echo "closed: the Owner's answer's way in: a carrier's own verb carries it, talk.turn.carry_answer (q84, row m3-carried-answer-on-one-ask): a turn of the carrier's marked Carried, carried, not signed by the Owner; tools/m3/carried_answer.sh proves it"
+if [ -z "$HELD_JOINT" ]; then HELD_END="a held ask not shown; refused at the other company and after its removal; no joint left: the Owner's answer is carried by talk.turn.carry_answer"
+else HELD_END="refused at the other company and after its removal; ONE joint left named: the held ask ${HELD_ASK:0:12} shown to the carrier while TALK-N10 stands (q102); the Owner's answer is carried by talk.turn.carry_answer"; fi
 echo "carrier seat: green: a carrier reads what is due, takes a wake and reads its place's open asks and requests with three verbs alone (talk.wake.read, talk.wake.take, talk.read.place_asks; its Grant: $CPOWERS); talk.read.room, notes.brief.view, notes.create and the 7 other acts refused by name; $HELD_END"

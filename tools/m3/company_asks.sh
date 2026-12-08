@@ -18,7 +18,10 @@
 #                                           <what it answers>"; an ask's answer names the ask's message (talk's answers), so
 #                                           the ask is open no more; a request is open no more once such a turn names it.
 #                                           Refused by name: "refused: asks.unknown_id: ..." (no ask or request of that id at
-#                                           the place) and "refused: asks.answered_already: ..." (it was answered)
+#                                           the place) and "refused: asks.answered_already: ..." (it was answered).
+#                                           With ONEIRON_AS (a carrier's key of tools/m3/carrier.sh): its own verb
+#                                           talk.turn.carry_answer, the answer CARRIED, "carried, not signed by the Owner"
+#                                           (q84); a second answer is a new carried turn; no ask of that id: talk.not_an_ask
 # Exit 0, 1 (refused, or a call refused), 2 usage.
 set -uo pipefail
 [ $# -ge 2 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
@@ -65,6 +68,12 @@ if verb == "read":
     for i in call("talk.read.place_asks", {"room": room})["output"]["items"]:
         print(f"{i['id']}\t{i['kind']}\t{i['at']}\t{one_line(i['text'])}")
     sys.exit(0)
+if verb == "answer" and os.environ.get("ONEIRON_AS"):
+    # a carrier's key (row m3-carried-answer-on-one-ask; q84): the Owner's answer CARRIED by its own verb, a turn of the
+    # carrier's marked Carried, shown as carried, not signed by the Owner; it confers no standing
+    id_, text = rest[1], rest[2]
+    out = call("talk.turn.carry_answer", {"room": room, "ask": id_, "text": text})["output"]
+    print(f"answered: carried {id_} by turn {out.get('turn')} (carried, not signed by the Owner)"); sys.exit(0)
 room = rest[0]
 # the room's turns as headers, oldest first, page by page: who said what first (an answer's first line names its id)
 answered, turns_here, after = {}, set(), None

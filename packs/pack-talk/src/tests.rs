@@ -95,8 +95,9 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     // Every write that names a room is judged at the place its frame names, the room's; the idle firing is fired
     // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.
     let at_the_room: Vec<_> = d.verbs.iter().filter(|verb| verb.place == core_pack_api::PlaceFrom::Input).map(|verb| verb.name.clone()).collect();
-    // A carrier's take is judged at the frame's place, the company's ONE place (row m3-carrier-reads-are-verbs-of-their-own).
-    assert_eq!(at_the_room, d.verbs.iter().filter(|verb| verb.is_write() && verb.name != verbs::STREAM_END_IDLE && verb.name != verbs::WAKE_TAKE).map(|verb| verb.name.clone()).collect::<Vec<_>>());
+    // A carrier's take and its carried answer are judged at the frame's place, the company's ONE place (rows
+    // m3-carrier-reads-are-verbs-of-their-own, m3-carried-answer-on-one-ask).
+    assert_eq!(at_the_room, d.verbs.iter().filter(|verb| verb.is_write() && verb.name != verbs::STREAM_END_IDLE && verb.name != verbs::WAKE_TAKE && verb.name != verbs::TURN_CARRY_ANSWER).map(|verb| verb.name.clone()).collect::<Vec<_>>());
     // The one job is the deadline of one stream; only `talk.head.move` names an undo, itself.
     assert!(d.jobs.len() == 1 && d.jobs[0].name == verbs::STREAM_END_IDLE);
     for verb in d.verbs.iter().filter(|verb| verb.is_write()) {
@@ -561,7 +562,7 @@ fn a_job_end_is_a_named_mark_on_its_turn_and_words_alone_are_none() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.6.0 83701eae25fefecf946f5d3ef0c229a07def7003f658dc1db967e9465bf5023b");
+    declaration_pin::holds(&[crate::declaration()], "0.7.0 ec24760734ead31175832c94a00676622e24b0b1a122dd925d210cc3b5ebef43");
 }
 
 /// One kind more under the same VERSION is another digest, the one the Gate pins: the pin refuses it and says to raise

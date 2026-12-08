@@ -43,6 +43,7 @@ pub mod names {
     pub const WAKE_LINE: Name = Name::new("talk.form.wake_line");
     pub const PLACE_ASKS_ARGS: Name = Name::new("talk.form.place_asks_args");
     pub const PLACE_ASKS: Name = Name::new("talk.form.place_asks");
+    pub const CARRY_ARGS: Name = Name::new("talk.form.carry_args");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -59,6 +60,10 @@ pub enum End {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnMark {
     JobEnd,
+    /// The Owner's answer CARRIED by a carrier (`talk.turn.carry_answer`, q84): the words of an answer on one ask,
+    /// written and signed by the carrier's own key as carrier, never by the Owner's. Every read shows it as carried,
+    /// not signed by the Owner; it confers no standing.
+    Carried,
 }
 
 /// The scope of `once_for`: one answer of this author, or one answer in all.
@@ -763,6 +768,15 @@ pub struct PlaceAsk {
     pub messages: Vec<Id>,
 }
 
+/// `talk.turn.carry_answer`: the words of the Owner's answer on ONE ask or request (`ask`: its id as
+/// `talk.read.place_asks` gives it) in `room` at the frame's ONE place. Words alone: the form holds nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarryArgs {
+    pub room: Id,
+    pub ask: Id,
+    pub text: String,
+}
+
 /// `talk.read.place_asks`'s answer, oldest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaceAsks {
@@ -807,6 +821,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<WakeLine>(names::WAKE_LINE);
     w.form::<PlaceAsksArgs>(names::PLACE_ASKS_ARGS);
     w.form::<PlaceAsks>(names::PLACE_ASKS);
+    w.form::<CarryArgs>(names::CARRY_ARGS);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }

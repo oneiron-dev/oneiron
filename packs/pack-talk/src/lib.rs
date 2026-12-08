@@ -134,6 +134,9 @@ pub mod verbs {
     pub const WAKE_TAKE: Name = Name::new("talk.wake.take");
     /// Read: the open asks and requests at the frame's ONE place (`forms::PlaceAsksArgs` to `forms::PlaceAsks`).
     pub const READ_PLACE_ASKS: Name = Name::new("talk.read.place_asks");
+    /// Write: the Owner's answer on ONE ask or request, carried (`forms::CarryArgs` to `forms::Posted`): a turn of
+    /// the carrier's marked `forms::TurnMark::Carried`, addressed to who asked (q84; row m3-carried-answer-on-one-ask).
+    pub const TURN_CARRY_ANSWER: Name = Name::new("talk.turn.carry_answer");
 }
 
 /// The three powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
@@ -147,6 +150,8 @@ pub mod powers {
     pub const WAKE_READ: Name = super::verbs::WAKE_READ;
     pub const WAKE_TAKE: Name = super::verbs::WAKE_TAKE;
     pub const PLACE_ASKS: Name = super::verbs::READ_PLACE_ASKS;
+    /// The carried answer, under its own power that no role preset holds (row m3-carried-answer-on-one-ask).
+    pub const CARRY_ANSWER: Name = super::verbs::TURN_CARRY_ANSWER;
 }
 
 /// Its Setting keys. Every one is NORMAL.
@@ -232,6 +237,10 @@ pub mod words {
     /// The verb's write is not built in this build (`talk.session.close`, `talk.room.link_origin`): nothing was
     /// written. It names the verb.
     pub const NOT_BUILT: Name = Name::new("talk.not_built");
+    /// `talk.turn.carry_answer` names no ask or request at the frame's place (an id that is no talk ask, such as a
+    /// grant, a role, a permission, a consent or a Setting, or an ask at another place): nothing was written. A
+    /// carried answer carries words on an ask, never standing (q84).
+    pub const NOT_AN_ASK: Name = Name::new("talk.not_an_ask");
     pub const ALL: &[Name] = &[
         STALE_HEAD,
         ALREADY_ANSWERED,
@@ -246,6 +255,7 @@ pub mod words {
         INPUT_UNREADABLE,
         NO_SUCH_ENTRY,
         NOT_BUILT,
+        NOT_AN_ASK,
     ];
 }
 

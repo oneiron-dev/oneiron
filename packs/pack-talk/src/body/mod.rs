@@ -207,6 +207,9 @@ impl CompiledBody for TalkBody {
             carrier::wake(&call, self.args(name, cx, input)?, true)
         } else if is(&verbs::READ_PLACE_ASKS) {
             carrier::place_asks(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::TURN_CARRY_ANSWER) {
+            let ceilings = self.ceilings(cx)?;
+            kept::keep(&call, carrier::carry(&call, self.args(name, cx, input)?, ceilings)?)
         } else if is(&verbs::BOARD_SECTION) {
             // The reader's room, its recent turns as references. The request is read as the board's form; the rows
             // are turns, which no pack can read before the keeper.

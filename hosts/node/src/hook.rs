@@ -874,8 +874,10 @@ fn answer_block(answers: &[Value], room: &str) -> Vec<String> {
         let rest = first.strip_prefix(ANSWER_TO).unwrap_or(first);
         let (what, rest) = rest.split_once(' ').unwrap_or((rest, ""));
         let id = rest.split(' ').next().unwrap_or_default();
+        // A carried answer (talk.turn.carry_answer, q84): its turn is marked Carried, the carrier's own.
+        let carried = if t["row"]["mark"].as_str() == Some("Carried") { " (carried, not signed by the Owner)" } else { "" };
         lines.push(format!(
-            "- the answer to your {what} {id}: turn {} in room {room}, by {} at {} ({} lines):",
+            "- the answer to your {what} {id}: turn {} in room {room}, by {}{carried} at {} ({} lines):",
             text_of(&t["turn"]),
             text_of(&t["row"]["author"]),
             text_of(&t["row"]["at"]),

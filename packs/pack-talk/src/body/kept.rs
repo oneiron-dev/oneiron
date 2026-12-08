@@ -24,6 +24,10 @@ mod room_index;
 pub(crate) enum Ask {
     /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text.
     Post { ask: Box<PostAsk>, stream: Option<StreamRows>, stated: Option<u8> },
+    /// A carried answer (`talk.turn.carry_answer`, q84): a post addressed to `asker` alone, the author of the ask the
+    /// act's view showed in this room. The room's roster is NOT read by the core's `scope.read_roster`: that read is
+    /// under `memory.read`, which a carrier's Grant never holds; the one person addressed is the ask's own writer.
+    Carry { ask: Box<PostAsk>, asker: Id },
     AskAgain(AskAgainArgs),
     HeadMove(HeadMoveArgs),
     SessionClose(SessionCloseArgs),
@@ -228,6 +232,11 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             let handles = ask.placing.addressed.iter().any(|one| matches!(one, crate::forms::Addressed::Handle(_)));
             let read = read_room(call, ask.placing.room, Roster::of(!ask.placing.addressed.is_empty() || ask.from_stream.is_some(), handles))?;
             write_post(call, &read, &ask, stream, stated)
+        }
+        Ask::Carry { ask, asker } => {
+            let mut read = read_room(call, ask.placing.room, Roster::Unread)?;
+            read.standing.roster = vec![RosterMember { person: asker, handles: Vec::new() }];
+            write_post(call, &read, &ask, None, None)
         }
         Ask::AskAgain(args) => {
             let read = read_room(call, args.room, Roster::People)?;

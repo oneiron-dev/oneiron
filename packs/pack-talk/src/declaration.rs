@@ -19,7 +19,9 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Sh
 // 0.5.0: the verb talk.turn.job_end under a power of its own (a job's end is a named mark on its turn's row).
 // 0.6.0: a carrier's three verbs, each under a power of its own: talk.wake.read, talk.wake.take (its mark the kind
 // talk.wake.mark) and talk.read.place_asks.
-pub const VERSION: Version = Version::new(0, 6, 0);
+// 0.7.0: the verb talk.turn.carry_answer under a power of its own (the Owner's answer on one ask, carried: a turn
+// marked `Carried`, the carrier's own, confers no standing).
+pub const VERSION: Version = Version::new(0, 7, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
@@ -106,6 +108,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // own power (no role preset holds it: a Grant names it, or the Owner writes it). It records an end, no more.
         // NEED[TALK-N2]: as `talk.turn.post`.
         shown_to_the_room(at_the_room(write(verbs::TURN_JOB_END, form::POST_ARGS, form::POSTED, Undo::Unstated, powers::JOB_END))),
+        // The Owner's answer CARRIED on one ask (q84, ARCH-0097): the words alone, a turn of the carrier's own marked
+        // `Carried`, under a power of its own that no role preset holds. It names no grant, role, permission, consent
+        // or Setting: its form holds an ask's id and words, and the ask must be a turn or request at the frame's place.
+        // Judged at the frame's place, the company's ONE place its carrier's Grant names, as the carrier's take.
+        write(verbs::TURN_CARRY_ANSWER, form::CARRY_ARGS, form::POSTED, Undo::Unstated, powers::CARRY_ANSWER),
         // NEED[TALK-N2]: as `talk.turn.post`.
         shown_to_the_room(at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
         // NEED[TALK-N2]: as `talk.turn.post`, for each of the four below: an append that flushes and the three

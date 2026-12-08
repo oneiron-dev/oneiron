@@ -5,7 +5,7 @@
 
 use super::kept::{self, Ask, ReadAsk};
 use super::{Call, done, refuse};
-use crate::forms::{End, PlaceAsk, PlaceAsks, PlaceAsksArgs, ReadRoomArgs, RoomFrom, RoomPage, TurnMark, WakeArgs, WakeLine, WakeMark};
+use crate::forms::{Addressed, CarryArgs, End, PartArgs, PlaceAsk, PostArgs, TurnPlacing, PlaceAsks, PlaceAsksArgs, ReadRoomArgs, RoomFrom, RoomPage, TurnMark, WakeArgs, WakeLine, WakeMark};
 use crate::kept_forms::{conversation_prefix, conversation_row_key, message_of, own_id, turn_of};
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
@@ -222,3 +222,59 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
     Ok(done(&PlaceAsks { items }, Batch::new()))
 }
 
+
+/// `talk.turn.carry_answer` (q84; row m3-carried-answer-on-one-ask): the Owner's answer on ONE ask or request at the
+/// act's ONE place, CARRIED: a turn of the carrier's own (its key signs it), marked `TurnMark::Carried`, addressed to
+/// who asked, its first line "answer to <ask|request> <id> (<kind>, carried, not signed by the Owner): ..." as
+/// tools/m3/company_asks.sh answer writes it. An ask's answer names the ask's last message. The ask is looked up
+/// through the act's view, so a held ask the carrier is not shown is no ask to it (q39). It is a new turn each time:
+/// a second answer on the same ask is a new carried row, never an edit.
+pub(crate) fn carry(call: &Call<'_>, args: CarryArgs, ceilings: crate::turn_plan::Ceilings) -> Result<Ask, Refusal> {
+    let place = call.cx.place;
+    let mut found: Option<(String, Id, Option<Id>)> = None; // kind, asker, the message an answer names
+    for (key, row) in call.view.scan(&TABLE_TURN, &[]) {
+        if !row.place.is_inside(&place) {
+            continue;
+        }
+        let (Some(id), Some((turn, _, _))) = (own_id(&key), turn_of(&row)) else { continue };
+        if id != args.ask || turn.room != args.room {
+            continue;
+        }
+        if turn.addressed_to.is_empty() || turn.answers.is_some() || turn.asks_again.is_some() {
+            break;
+        }
+        let mut last: Option<(u32, Id)> = None;
+        for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(args.room)) {
+            let (Some(mid), Some((message, _, _))) = (own_id(&mkey), message_of(&mrow)) else { continue };
+            if message.turn == id && last.is_none_or(|(order, _)| message.order >= order) {
+                last = Some((message.order, mid));
+            }
+        }
+        found = Some(("ask".into(), turn.author, last.map(|(_, m)| m)));
+        break;
+    }
+    if found.is_none() {
+        if let Some(n) = notes(call).into_iter().find(|n| n.id == args.ask && n.tags.iter().any(|t| t == "request")) {
+            if let Some(kind) = n.tags.iter().filter_map(|t| t.strip_prefix("request-")).find(|k| REQUEST_KINDS.contains(k)) {
+                found = Some((kind.to_string(), n.writer, None));
+            }
+        }
+    }
+    let Some((kind, asker, answers)) = found else {
+        return Err(refuse(words::NOT_AN_ASK, format!("{} is no ask and no request in this room at this place: a carried answer carries words on an ask, never a grant, a role, a permission, a consent or a Setting", args.ask.to_hex())));
+    };
+    let what = if kind == "ask" { "ask" } else { "request" };
+    let first = format!("answer to {what} {} ({kind}, carried, not signed by the Owner): {}", args.ask.to_hex(), one_line(&args.text, 120));
+    let page = call.body.page_rows(call.cx, Some(1), &keys::READ_ROOM_PAGE_MAX)?;
+    let read = ReadRoomArgs { room: args.room, after: None, rows: Some(1), order: None, limit: None };
+    let answer = kept::keep(call, Ask::Read(ReadAsk::Room(read), page))?;
+    let got: RoomPage = postcard::from_bytes(&answer.output).map_err(|_| refuse(words::INPUT_UNREADABLE, "a page of the room does not read back".into()))?;
+    let placing = TurnPlacing { room: args.room, thread: None, head: got.head, answers, addressed: vec![Addressed::Person(asker)], once_for: None, continues: None, regenerates: None, started_session: None };
+    let post = PostArgs { placing, parts: vec![PartArgs { text: format!("{first}\n\n{}", args.text), quote: None }], end: End::Complete, level: None };
+    // Addressed to the ask's writer alone, with no read of the room's roster by the core (a carrier's Grant holds no
+    // `memory.read`): see `Ask::Carry`.
+    match Ask::post(call.cx, &post, ceilings, Some(TurnMark::Carried))? {
+        Ask::Post { ask, .. } => Ok(Ask::Carry { ask, asker }),
+        other => Ok(other),
+    }
+}
