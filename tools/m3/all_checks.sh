@@ -12,6 +12,7 @@
 # by name before anything runs: "m3 all checks: stopped: <file> is neither a check nor a helper ..." (exit 1); so does a
 # helper with a piece or whole header line.
 # THE RUN: the checks run ONE at a time, in pieces.sh's order then seams.sh's, with bash from the root of this tree and no
+# seat's variables (each starts with a clean environment of named variables, CLEAN below), and no
 # input, each making its OWN scratch vault as it already does, each under a time limit of its own: ALL_CHECKS_LIMIT seconds
 # (1800 when unset), and 3600 for a seam whose header says "# M3 seam: over ten minutes"; past it the check's process group
 # is stopped and the check is red (exit 124). Each one's output is kept in a folder named on standard error. One line a
@@ -94,12 +95,24 @@ make_list() {
   return 0
 }
 
+# CLEAN: EACH CHECK STARTS WITH A CLEAN ENVIRONMENT OF NAMED VARIABLES (row seat-sandbox-green-on-the-head): a runner
+# started from a builder's seat hands nothing of that seat (ONEIRON_AS, ONEIRON_DOOR, the kit's P and TABLE, or anything
+# else it set) to a check, which makes its OWN vault; only the names below and the prefixes LC_, CARGO_, M1_, M2_, M3_ and
+# ALL_CHECKS_ pass, with the values they have here
+CLEAN_NAMES=(PATH HOME USER LOGNAME SHELL LANG TERM TZ TMPDIR XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK
+  GIT_ALLOW_PROTOCOL PYTHONDONTWRITEBYTECODE RUST_TEST_THREADS RUSTUP_HOME RUSTUP_TOOLCHAIN)
+CLEAN=()
+while IFS= read -r name; do
+  case "$name" in LC_*|CARGO_*|M1_*|M2_*|M3_*|ALL_CHECKS_*) CLEAN+=("$name=${!name}") ;; esac
+done < <(compgen -e)
+for name in "${CLEAN_NAMES[@]}"; do [ -z "${!name+x}" ] || CLEAN+=("$name=${!name}"); done
+
 # run_one <name> <limit> <out folder>: one line; sets SAID to green, red or unmeasured
 SAID=""
 run_one() {
   local s=$1 lim=$2 o; o="$3/$(basename "$1").out"
   local t0 rc sec last; t0=$(date +%s)
-  ( cd "$ROOT" && exec timeout -k 30 "$lim" bash "$DIR/$s" ) > "$o" 2>&1; rc=$?
+  ( cd "$ROOT" && exec env -i "${CLEAN[@]}" timeout -k 30 "$lim" bash "$DIR/$s" ) > "$o" 2>&1; rc=$?
   sec=$(( $(date +%s) - t0 )); last=$(lastline "$o")
   if [ "$rc" = 0 ]; then echo "check $s: green, $sec s"; SAID=green
   elif [ "$rc" = 124 ] || [ "$rc" = 137 ]; then echo "check $s: red (exit $rc: over its limit of $lim s; its last line: $last), $sec s"; SAID=red
