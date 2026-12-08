@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 mod large_bytes;
+mod sends_changes;
 
 /// The path between the machines: the driver in memory, which can be taken down as a link that drops, and which
 /// counts every send tried to each machine and every message that reached it. Down, it refuses as the real path
@@ -142,7 +143,7 @@ pub(super) fn home() -> Place {
 }
 
 /// The Owner writes a record of `text` in [`home`] on `host`.
-fn write_record(host: &mut Host, text: &str) {
+pub(super) fn write_record(host: &mut Host, text: &str) {
     let record = PutRecordInput {
         kind: Name::new("memory.record"),
         text: text.into(),

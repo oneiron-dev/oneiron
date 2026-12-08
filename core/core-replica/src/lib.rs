@@ -115,11 +115,13 @@ mod opened_one_row_tests;
 mod lineage_of_two_writes_tests;
 #[cfg(test)]
 mod lineage_follows_its_row_tests;
+#[cfg(test)]
+mod sends_changes_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
 pub use behind::{
-    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, row_unit_for_peer, take_replacement, take_replacement_with, units_for_peer,
+    Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, row_unit_for_peer, take_replacement, take_replacement_with, units_for_peer, units_for_peer_counted, units_for_rows, wants_mark,
 };
 #[allow(deprecated)]
 pub use holding::erase_progress;
@@ -224,10 +226,12 @@ pub fn protected_tables() -> Vec<Name> {
 pub const PURPOSE_UNIT_DIGEST: Purpose = Purpose::new("replica.unit_digest");
 /// The purpose of the digest of what a machine holds of a part, compared before "caught up".
 pub const PURPOSE_HOLDING_DIGEST: Purpose = Purpose::new("replica.holding_digest");
+/// The purpose of the mark of what a sender judges one peer by (`behind::wants_mark`).
+pub const PURPOSE_WANTS_MARK: Purpose = Purpose::new("replica.wants_mark");
 
 /// Every purpose Replica's live part declares (the whole crate's: [`notion::purposes`]).
 pub fn purposes() -> Vec<Purpose> {
-    vec![PURPOSE_UNIT_DIGEST, PURPOSE_HOLDING_DIGEST, path::PURPOSE_PEER_PROOF]
+    vec![PURPOSE_UNIT_DIGEST, PURPOSE_HOLDING_DIGEST, PURPOSE_WANTS_MARK, path::PURPOSE_PEER_PROOF]
 }
 
 /// The live part's kinds of row (the whole crate's: [`notion::kinds`]). Most stay on one machine:

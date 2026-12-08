@@ -192,8 +192,83 @@ pub fn units_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &P
     if !sends_to(snapshot, machines, peer) {
         return Vec::new();
     }
+    units_for_peer_counted(snapshot, machines, peer, catalogue_table).0
+}
+
+/// [`units_for_peer`], the full pass, with the number of rows it passed over (every row of the vault).
+pub fn units_for_peer_counted(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>) -> (Vec<Unit>, usize) {
+    if !sends_to(snapshot, machines, peer) {
+        return (Vec::new(), 0);
+    }
     let want = wants_of(snapshot, peer);
-    snapshot.raw_rows().filter_map(|(key, row)| unit_for_peer(snapshot, peer, &want, catalogue_table, key, row)).collect()
+    let mut looked = 0;
+    let units = snapshot
+        .raw_rows()
+        .filter_map(|(key, row)| {
+            looked += 1;
+            unit_for_peer(snapshot, peer, &want, catalogue_table, key, row)
+        })
+        .collect();
+    (units, looked)
+}
+
+/// What [`units_for_peer`] gives `peer` of the rows at `changed` (the keys the Store's feed names since the commit the
+/// peer applied) and of the rows whose units carry one of them beside them: a row whose lineage or holders list
+/// changed, the parts of an entity whose list changed and, when the row a list is about is not sent to this peer
+/// itself, every row written from it (its list rides in their units). The same judgement as the full pass, row by
+/// row ([`wants_of_one_row`]); a key with no row now (a delete, an eviction) gives nothing, as the full pass does.
+/// The caller sends this only while the peer's wants are the same as when it applied ([`wants_mark`]). Gives the
+/// units and the number of rows passed over.
+pub fn units_for_rows(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, changed: &BTreeSet<RowKey>) -> (Vec<Unit>, usize) {
+    if !sends_to(snapshot, machines, peer) {
+        return (Vec::new(), 0);
+    }
+    let looked = std::cell::Cell::new(0usize);
+    let judge = |key: &RowKey| {
+        looked.set(looked.get() + 1);
+        let row = snapshot.get(key)?;
+        unit_for_peer(snapshot, peer, &wants_of_one_row(snapshot, peer, key), catalogue_table, key, &row)
+    };
+    let mut keys: BTreeSet<RowKey> = BTreeSet::new();
+    let mut lists_of_unsent: BTreeSet<RowKey> = BTreeSet::new();
+    for key in changed {
+        if key.table == TABLE_LINEAGE {
+            keys.extend(core_memory::row_of_lineage_key(key));
+        } else if key.table == TABLE_HOLDERS {
+            if let Some(about) = core_memory::row_of_holders_key(key) {
+                keys.extend(parts_of(snapshot, &about));
+                if judge(&about).is_none() {
+                    lists_of_unsent.insert(about.clone());
+                }
+                keys.insert(about);
+            }
+        } else {
+            keys.insert(key.clone());
+        }
+    }
+    if !lists_of_unsent.is_empty() {
+        // A list of a row this peer is not sent rides only in the units of the rows written from it.
+        for (bytes, row) in snapshot.scan(&TABLE_LINEAGE, &[]) {
+            looked.set(looked.get() + 1);
+            let from = row.read::<core_memory::lineage::Lineage>().is_some_and(|l| l.sources.keys().any(|s| lists_of_unsent.contains(s)));
+            if from {
+                keys.extend(core_memory::row_of_lineage_key(&RowKey::new(TABLE_LINEAGE, bytes)));
+            }
+        }
+    }
+    let units = keys.iter().filter_map(judge).collect();
+    (units, looked.get())
+}
+
+/// The mark of everything the sender judges `peer` by beside each row: the Gate's [`PeerWants`] (its Grant, level,
+/// worlds, window, predictions), the peer's own word of what it follows, whether it is sent anything at all, and
+/// this copy's state against it. A hand-over of [`units_for_rows`] since a commit is what the full pass would add
+/// only while this mark is the one of that commit; when it moved, the sender passes over the whole vault again.
+pub fn wants_mark(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> Id {
+    let said = follows_of(snapshot, peer.machine);
+    let state = peer_copy(snapshot, peer.machine).state;
+    let text = format!("{peer:?}|{said:?}|{}|{state:?}", sends_to(snapshot, machines, peer));
+    Id::of(crate::PURPOSE_WANTS_MARK, &[text.as_bytes()])
 }
 
 /// False for a peer that is sent nothing at all: this copy has not joined, the machine is out, its

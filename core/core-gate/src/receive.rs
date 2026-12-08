@@ -39,6 +39,7 @@
 //! that reaches the line's issuer moves the act's hold (`effect::hold_move_for_act`).
 
 pub(crate) mod handed;
+pub use send::{Handing, Pass};
 mod pending;
 mod send;
 #[cfg(test)]
@@ -205,6 +206,32 @@ impl Gate {
             return Vec::new();
         }
         send::units_for(self, peer, times)
+    }
+
+    /// The encoded units this machine sends `peer` now when it holds what this machine handed it up to `base` (the
+    /// commit it applied, and the mark of its wants then): only the rows the Store's feed names since that commit
+    /// (Replica's `units_for_rows`), with the same judgement as [`Gate::units_for`]. The whole vault is passed over
+    /// ([`Gate::units_for`]) only for a peer with no base (new to this open), when its wants changed, when the feed
+    /// no longer keeps what follows the base, and for a peer behind an erase; [`Pass`] says which.
+    pub fn units_since(&self, peer: MachineId, times: Times, base: Option<(u64, Id)>) -> Handing {
+        if self.serves().is_err() {
+            return Handing { units: Vec::new(), wants: Id::of(core_replica::PURPOSE_WANTS_MARK, &[]), pass: Pass::Full { why: "the vault serves nothing", looked: 0 } };
+        }
+        send::units_since(self, peer, times, base)
+    }
+
+    /// The commit up to which the Store's feed is no longer kept.
+    pub fn feed_pruned_through(&self) -> u64 {
+        self.store.feed_pruned_through()
+    }
+
+    /// Keeps the Store's feed after `commit` for `peer` (the commit it applied last), from the tick's next prune on,
+    /// while this word is newer than the feed's retention; `None` lets it go.
+    pub fn hold_feed_for(&mut self, peer: MachineId, commit: Option<u64>, now: core_rows::scope::Moment) {
+        match commit {
+            Some(commit) => self.feed_held.insert(peer, (commit, now)),
+            None => self.feed_held.remove(&peer),
+        };
     }
 
     /// This machine says what it follows (`replica.say_follows`, Replica's row `replica.follows`):

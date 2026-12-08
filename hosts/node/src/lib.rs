@@ -35,7 +35,7 @@ use core_gate::Gate;
 use core_gate::core_body::part_b::effects::OUTSIDE_USE;
 use core_gate::effect::OutsidePort;
 use core_gate::open::{FreshSource, OpenArgs, RecoveryRoot, Start, StoreAt};
-use core_gate::receive::ReceiveReport;
+use core_gate::receive::{Pass, ReceiveReport};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Ports, Times};
 use core_gate::core_body::part_b::machine::REDEEM;
@@ -317,6 +317,11 @@ struct Handed {
     /// The commit number of this machine up to which the other machine holds what it is handed: the hand-over it
     /// said its Gate applied ([`frame::APPLIED`]), or a commit at which the Gate handed it nothing.
     applied: Option<u64>,
+    /// The mark of the other machine's wants at `applied` (`core_replica::wants_mark`): while it holds, the next
+    /// hand-over is only what changed since `applied` (`Gate::units_since`).
+    applied_wants: Option<core_base::fingerprint::Id>,
+    /// The mark of its wants the units handed at `sent` were judged by.
+    sent_wants: Option<core_base::fingerprint::Id>,
     /// The commit number this machine's units were last handed at and the path took them; none since the path last
     /// refused.
     sent: Option<u64>,
@@ -352,6 +357,9 @@ pub struct Turn {
     /// What the turn handed each machine: the number of units, or the path's refusal. A machine that was owed
     /// nothing, or whose pause after a refusal lasts, is not named.
     pub sent: Vec<(MachineId, Result<usize, Refusal>)>,
+    /// How each hand-over of the turn was found: only the rows changed since the commit that machine applied, or a
+    /// pass over the whole vault and why, with the rows passed over (`core_gate::receive::Pass`).
+    pub passes: Vec<(MachineId, Pass)>,
 }
 
 impl Host {
@@ -537,7 +545,8 @@ impl Host {
                         && handed.sent == frame::commit_of(at)
                         && handed.applied < handed.sent
                     {
-                        handed.applied = handed.sent;
+                        (handed.applied, handed.applied_wants) = (handed.sent, handed.sent_wants);
+                        self.gate.hold_feed_for(from, handed.applied, now.recording);
                     }
                 }
                 Some((&frame::ASK, ask)) => {
@@ -651,7 +660,7 @@ impl Host {
     /// until that machine said it applied the units handed at it: the path's taking them moves nothing, and while
     /// its word is not in the same units are handed again after a wait that doubles as the pause does. A refusal of
     /// the path keeps everything owed and starts or doubles that machine's pause.
-    fn carry_out(&mut self) -> Vec<(MachineId, Result<usize, Refusal>)> {
+    fn carry_out(&mut self, passes: &mut Vec<(MachineId, Pass)>) -> Vec<(MachineId, Result<usize, Refusal>)> {
         let (me, now, commit, carriage) = (self.machine(), self.clock.now(), self.gate.seq(), self.carriage);
         let doubled = |ms: u64| ms.saturating_mul(2).clamp(carriage.first_pause_ms, carriage.longest_pause_ms);
         let machines: Vec<MachineId> = self.met.iter().copied().filter(|machine| *machine != me).collect();
@@ -666,11 +675,25 @@ impl Host {
             }
             let again = handed.sent == Some(commit);
             let due = handed.applied != Some(commit) && (!again || now.authority.0 >= handed.again_at);
-            let units = if due { self.gate.units_for(*peer, now) } else { Vec::new() };
+            // Only what changed since the commit that machine applied; the whole vault for a machine new to this open,
+            // when its wants changed or the feed no longer keeps what follows (the Gate says which).
+            let (units, wants) = if due {
+                let handing = self.gate.units_since(*peer, now, handed.applied.zip(handed.applied_wants));
+                if let Pass::Full { why, looked } = &handing.pass
+                    && handed.applied.is_some()
+                {
+                    eprintln!("host.send: the whole vault passed over for the machine {} ({looked} rows): {why}", peer.0.to_hex());
+                }
+                passes.push((*peer, handing.pass));
+                (handing.units, Some(handing.wants))
+            } else {
+                (Vec::new(), None)
+            };
             let owed = self.owed.remove(peer).unwrap_or_default();
             if due && units.is_empty() {
                 // The Gate hands that machine nothing at this commit: there is nothing for it to apply.
-                handed.applied = Some(commit);
+                (handed.applied, handed.applied_wants) = (Some(commit), wants);
+                self.gate.hold_feed_for(*peer, Some(commit), now.recording);
             }
             if units.is_empty() && owed.is_empty() {
                 continue;
@@ -683,6 +706,7 @@ impl Host {
                     if !units.is_empty() {
                         handed.again_ms = if again { doubled(handed.again_ms) } else { carriage.first_pause_ms };
                         (handed.sent, handed.again_at) = (Some(commit), now.authority.0.saturating_add(handed.again_ms));
+                        handed.sent_wants = wants;
                     }
                     sent.push((*peer, Ok(units.len())));
                 }
@@ -719,7 +743,9 @@ impl Host {
     pub fn turn(&mut self, budget: TickBudget) -> Turn {
         let received = self.carry_in();
         let tick = self.tick(budget);
-        Turn { received, tick, sent: self.carry_out() }
+        let mut passes = Vec::new();
+        let sent = self.carry_out(&mut passes);
+        Turn { received, tick, sent, passes }
     }
 
     /// This machine states its keys to the vault (`Gate::state_this_machines_keys`: the key it receives sealed things

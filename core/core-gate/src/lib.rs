@@ -196,6 +196,10 @@ pub struct Gate {
     /// The host's source of bytes no one can foresee, kept from `open`: an act's random bytes are drawn from it
     /// (`call::nested::GateCalls::act_random`; needs HEALTH-RANDOM, ESIGN-LINK).
     pub(crate) fresh: Arc<dyn open::FreshSource>,
+    /// For each peer the host hands only what changed: the commit that peer applied last and the moment the host
+    /// said so ([`Gate::hold_feed_for`]). The tick's prune keeps the Store's feed after the lowest of them that moved
+    /// within the feed's retention. Memory of this open Gate only: after an open each peer is passed over in full once.
+    pub(crate) feed_held: std::collections::BTreeMap<core_machine::MachineId, (u64, core_rows::scope::Moment)>,
 }
 
 impl Gate {
@@ -239,6 +243,7 @@ impl Gate {
             told_held: Default::default(),
             parked_seals_owed: true,
             fresh: Arc::new(open::SecretFresh),
+            feed_held: Default::default(),
         }
     }
 

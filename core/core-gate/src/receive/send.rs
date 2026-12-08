@@ -21,6 +21,74 @@ pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u
     in_sending_order(sent_to(gate, &gate.store.snapshot(), peer, times, None)).iter().map(core_replica::encode).collect()
 }
 
+/// One hand-over to a peer: the encoded units, in the order of sending, the mark of the peer's wants they were judged
+/// by (`core_replica::wants_mark`), and how they were found.
+#[derive(Clone, Debug)]
+pub struct Handing {
+    pub units: Vec<Vec<u8>>,
+    pub wants: core_base::fingerprint::Id,
+    pub pass: Pass,
+}
+
+/// How a hand-over was found, with the rows passed over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// Only the rows the feed names after commit `after` (and the rows whose units carry one of them).
+    Changes { after: u64, looked: usize },
+    /// The whole vault, and why.
+    Full { why: &'static str, looked: usize },
+}
+
+impl Pass {
+    pub fn looked(&self) -> usize {
+        match self {
+            Pass::Changes { looked, .. } | Pass::Full { looked, .. } => *looked,
+        }
+    }
+}
+
+/// [`Gate::units_since`](crate::Gate::units_since).
+pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Option<(u64, core_base::fingerprint::Id)>) -> Handing {
+    let snapshot = gate.store.snapshot();
+    let wants = peer_wants(gate, &snapshot, peer, times);
+    let mark = core_replica::wants_mark(&snapshot, &gate.folded.machine, &wants);
+    let full = |why: &'static str| {
+        let (units, looked) = sent_counted(gate, &snapshot, peer, times, None);
+        Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Full { why, looked } }
+    };
+    let Some((after, was)) = base else { return full("a peer new to this open") };
+    if was != mark {
+        return full("the peer's wants changed");
+    }
+    if gate.store.feed_pruned_through() > after || after > core_rows::store::View::seq(&snapshot) {
+        return full("the feed no longer keeps what follows the commit the peer applied");
+    }
+    if !gate.copy.joined || peer_copy(&snapshot, peer).state == StoredBehind::BehindErase {
+        return full("the peer is behind an erase, or this copy has not joined");
+    }
+    let changed: BTreeSet<RowKey> = gate.store.feed_since(after).into_iter().map(|entry| entry.key).collect();
+    let (units, looked) = sent_counted(gate, &snapshot, peer, times, Some(&changed));
+    Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Changes { after, looked } }
+}
+
+/// [`sent_to`] for the whole list (`changed`: none) or for the rows changed, with the rows passed over.
+fn sent_counted(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, changed: Option<&BTreeSet<RowKey>>) -> (Vec<Unit>, usize) {
+    if !gate.copy.joined {
+        return (Vec::new(), 0);
+    }
+    let wants = peer_wants(gate, snapshot, peer, times);
+    let this = MachineId(gate.machine);
+    let (units, looked) = match (peer_copy(snapshot, peer).state, changed) {
+        (StoredBehind::BehindErase, _) => {
+            let units = core_replica::fresh_state_for(snapshot, this, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)).unwrap_or_default();
+            (units, core_rows::store::WholeView::raw_rows(snapshot).count())
+        }
+        (_, Some(changed)) => core_replica::units_for_rows(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE), changed),
+        (_, None) => core_replica::units_for_peer_counted(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
+    };
+    (filtered(gate, snapshot, units, None), looked)
+}
+
 /// What this machine's sender gives `peer` now: the one judgement the sender and the server of an ask for large
 /// bytes share, so that the server gives a machine no byte of a row the sender does not give it. `only`: the one
 /// row an ask names (the cost of that row), or none for the whole list. Every row unit names the large bytes its
@@ -35,7 +103,6 @@ fn sent_to(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, only
     }
     let wants = peer_wants(gate, snapshot, peer, times);
     let this = MachineId(gate.machine);
-    let asked = |u: &Unit| only.is_none_or(|key| matches!(u, Unit::Row(c) if c.key == *key));
     let units = match (peer_copy(snapshot, peer).state, only) {
         // RP-4: a machine behind an erase is given a fresh state of the part, by the home machine
         // only; any other machine sends it nothing.
@@ -43,6 +110,13 @@ fn sent_to(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, only
         (_, Some(key)) => core_replica::row_unit_for_peer(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE), key).into_iter().collect(),
         (_, None) => core_replica::units_for_peer(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
     };
+    filtered(gate, snapshot, units, only)
+}
+
+/// The filters of the sender after Replica's judgement: the one row an ask names, no view of the fold in a rooted
+/// vault, no roster row, and the large bytes each row uses named with their lengths.
+fn filtered(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> Vec<Unit> {
+    let asked = |u: &Unit| only.is_none_or(|key| matches!(u, Unit::Row(c) if c.key == *key));
     let rooted = gate.folded.rooted;
     let mut uses = BTreeMap::new();
     let sent = |u: &Unit| asked(u) && !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u) && uses_read(gate, snapshot, u, &mut uses);

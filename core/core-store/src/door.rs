@@ -819,10 +819,17 @@ impl WriteHandle {
     /// gap. Called by the Gate at `tick`, with `now` read there. Gives the commit up to which the
     /// feed is no longer kept.
     pub fn prune_feed(&mut self, now: Moment, retention: u64) -> Result<u64, Refusal> {
+        self.prune_feed_held(now, retention, None)
+    }
+
+    /// [`Self::prune_feed`], keeping besides the entries after `held`: the commit a sender's peer applied last, from
+    /// which the sender hands it only what changed (Replica's `units_for_rows`). A hold kept in memory, not a cursor:
+    /// a sender that opens again passes over the whole vault once for each peer.
+    pub fn prune_feed_held(&mut self, now: Moment, retention: u64, held: Option<u64>) -> Result<u64, Refusal> {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
         let current = hold(&self.inner.state).clone();
-        let through = current.prune_floor(now, retention);
+        let through = held.map_or(current.prune_floor(now, retention), |held| current.prune_floor(now, retention).min(held).max(current.pruned_through));
         if through == current.pruned_through {
             return Ok(through);
         }

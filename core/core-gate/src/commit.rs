@@ -604,8 +604,11 @@ pub(crate) fn set_kinds(gate: &mut Gate, kinds: &Register<KindDecl>) -> Result<C
 }
 
 /// Drops the feed no reader needs any more (ST-8), at `tick`; `retention` is `feeds.retention`.
+/// The feed after the commit a peer applied last is kept while the host's word of it moved within `retention`
+/// ([`Gate::hold_feed_for`]).
 pub(crate) fn prune_feed(gate: &mut Gate, now: core_rows::scope::Moment, retention: u64) -> Result<u64, Refusal> {
-    gate.writer.handle.prune_feed(now, retention)
+    let held = gate.feed_held.values().filter(|(_, at)| now.0.saturating_sub(at.0) <= retention).map(|(commit, _)| *commit).min();
+    gate.writer.handle.prune_feed_held(now, retention, held)
 }
 
 /// Compacts the log when it holds more than `limit` bytes (store's notes, second pass), at `tick`.
