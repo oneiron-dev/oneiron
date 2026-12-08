@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
 #[path = "room_index.rs"]
 mod room_index;
+pub(crate) use self::room_index::{IndexedAsk, asks_by_index};
 
 /// What a verb asks of the kept rows.
 pub(crate) enum Ask {
@@ -397,6 +398,10 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
     if indexing && call.view.get(&room_index::links_marker_key(room)).is_none() {
         batch = room_index::complete_links(call, read, room, place, batch)?;
     }
+    // The families by ask and by answered message (row m3-place-asks-read-by-its-ask-index): completed once, the same way.
+    if indexing && call.view.get(&room_index::asks_marker_key(room)).is_none() {
+        batch = room_index::complete_asks(call, read, room, place, batch)?;
+    }
     if let Some(turn) = &plan.new_turn {
         let body = turn_body(turn, String::new(), band).map_err(|e| form_refused("the turn", e))?;
         batch = born(batch, Draft::in_form(turn_row_key(room, plan.turn), TABLE_TURN, place, &body).map_err(|e| form_refused("the turn", e))?);
@@ -409,12 +414,18 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
         for draft in room_index::link_rows(room, place, turn, plan.turn)?.into_iter().filter(|_| indexing) {
             batch = born(batch, draft);
         }
+        for draft in room_index::ask_rows(room, place, turn, plan.turn)?.into_iter().filter(|_| indexing) {
+            batch = born(batch, draft);
+        }
     }
     for message in &plan.messages {
         let body = message_body(room, &message.row, message.text.clone(), band).map_err(|e| form_refused("a message", e))?;
         batch = born(batch, Draft::in_form(message_row_key(room, plan.turn, message.id), TABLE_MESSAGE, place, &body).map_err(|e| form_refused("a message", e))?);
         if indexing {
             batch = born(batch, room_index::message_row(room, place, message.id, plan.turn)?);
+            if let Some(draft) = room_index::answering_message_row(room, place, &message.row, message.id)? {
+                batch = born(batch, draft);
+            }
         }
     }
     // The head after the act is named only when this act is shown its turn (or it is the turn just written).

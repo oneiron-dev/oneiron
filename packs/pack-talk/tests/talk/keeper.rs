@@ -973,8 +973,9 @@ fn a_room_written_before_the_index_reads_the_same_pages_in_both_orders_and_its_n
     let index = room.rows_of(&kinds::ROOM_INDEX);
     // The marker, three rows for each of the six turns and one for each of their six messages; and the marker of the
     // families by thread and by parent with one row for each of the five turns that follow one (row
-    // m3-talk-other-verbs-flat-in-old-vault).
-    assert_eq!(index.len(), 1 + 6 * 3 + 6 + 1 + 5, "one post completes the index");
+    // m3-talk-other-verbs-flat-in-old-vault); and the marker of the families by ask and by answered message, which hold
+    // no row here: no turn is addressed and no message answers one (row m3-place-asks-read-by-its-ask-index).
+    assert_eq!(index.len(), 1 + 6 * 3 + 6 + 1 + 5 + 1, "one post completes the index");
     let rows_after: Vec<RowKey> = room.vault.stored_rows().into_iter().map(|(key, _)| key).collect();
     room.vault.reopen();
     assert!(rows_before.iter().all(|key| rows_after.contains(key)), "no row of the vault is deleted");

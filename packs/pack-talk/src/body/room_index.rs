@@ -687,8 +687,9 @@ pub(super) fn head_move_marks(call: &Call<'_>, room: Id, from: Option<Id>, to: I
 /// read makes it), its tail and the close of its session. A turn whose parent is not read is cut there
 /// (`Standing::chain_cut`). `None`: no index this act is shown, or this machine's head is a turn it is not shown.
 pub(super) fn read_named(call: &Call<'_>, room: Id, named: &[Option<Id>], messages: &[Id], chain_from: Option<Id>) -> Option<Read> {
-    // A post completes the families by thread and by parent of a room that has none from a whole read: so read whole.
-    if !crate::room_index_written() || call.view.get(&marker_key(room)).is_none() || call.view.get(&place_marker_key(room)).is_none() || call.view.get(&links_marker_key(room)).is_none() {
+    // A post completes the families by thread and by parent, and by ask (row m3-place-asks-read-by-its-ask-index), of
+    // a room that has none from a whole read: so read whole.
+    if !crate::room_index_written() || call.view.get(&marker_key(room)).is_none() || call.view.get(&place_marker_key(room)).is_none() || call.view.get(&links_marker_key(room)).is_none() || call.view.get(&asks_marker_key(room)).is_none() {
         return None;
     }
     let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
@@ -730,4 +731,116 @@ pub(super) fn read_named(call: &Call<'_>, room: Id, named: &[Option<Id>], messag
     let read: BTreeSet<Id> = standing.turns.iter().map(|turn| turn.id).collect();
     standing.chain_cut = standing.turns.iter().filter(|turn| turn.row.follows.is_some_and(|parent| !read.contains(&parent))).map(|turn| turn.id).collect();
     Some(Read { standing, messages: texts })
+}
+
+/// Each addressed turn that answers no message (an ask, and a carried answer to a request), oldest first; and each
+/// turn or message that answers a message, under the message it answers (q164, row m3-place-asks-read-by-its-ask-index):
+/// a room's open asks are read by them, not by decoding the room whole. Ids alone, each row at its own turn's (or
+/// message's) place, so a row is shown where its turn is; a read confirms each id by a point read of its row. Complete
+/// under the marker [`asks_marker_key`].
+const ASK: u8 = b'k';
+const ANSWERED: u8 = b'n';
+
+/// The marker of complete families by ask and by answered message: written once, by a new room's first post or by the
+/// post that completes them ([`complete_asks`]).
+pub(super) fn asks_marker_key(room: Id) -> RowKey {
+    RowKey::new(kinds::ROOM_INDEX, [base(room).as_slice(), b"/asks"].concat())
+}
+
+/// A turn that place_asks counts as an ask when it is shown: addressed to people, answering no message, asking nothing again.
+fn is_ask(turn: &Turn) -> bool {
+    !turn.addressed_to.is_empty() && turn.answers.is_none() && turn.asks_again.is_none()
+}
+
+/// The rows of one turn in the families by ask and by answered message, at the turn's place.
+pub(super) fn ask_rows(room: Id, place: Place, turn: &Turn, id: Id) -> Result<Vec<Draft>, Refusal> {
+    let mut rows = Vec::new();
+    if is_ask(turn) {
+        rows.push(naming(by_time(room, ASK, turn.at, id), place, id)?);
+    }
+    if let Some(answered) = turn.answers {
+        rows.push(naming([family(room, ANSWERED).as_slice(), &answered.to_stored(), &id.to_stored()].concat(), place, id)?);
+    }
+    Ok(rows)
+}
+
+/// The row of one message that answers a message, under the message it answers, naming its turn, at its place.
+pub(super) fn answering_message_row(room: Id, place: Place, message: &Message, id: Id) -> Result<Option<Draft>, Refusal> {
+    message.answers.map(|answered| naming([family(room, ANSWERED).as_slice(), &answered.to_stored(), &id.to_stored()].concat(), place, message.turn)).transpose()
+}
+
+/// The families by ask and by answered message of a room this act is shown no marker of, completed in the batch of a
+/// post by ADDING rows only (each turn and message this act read, at its own row's place), and the marker at the
+/// post's place.
+pub(super) fn complete_asks(call: &Call<'_>, read: &Read, room: Id, place: Place, mut batch: Batch) -> Result<Batch, Refusal> {
+    let standing: BTreeSet<Vec<u8>> = [ASK, ANSWERED].into_iter().flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family(room, f))).map(|(key, _)| key).collect();
+    let add = |batch: Batch, draft: Draft| if standing.contains(&draft.key.key) { batch } else { batch.put(draft) };
+    for turn in read.standing.turns.iter().filter(|t| !read.standing.unseen.contains(&t.id)) {
+        let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else { continue };
+        for draft in ask_rows(room, row.place, &turn.row, turn.id)? {
+            batch = add(batch, draft);
+        }
+    }
+    for (id, (message, _)) in &read.messages {
+        let Some(row) = call.view.get(&message_row_key(room, message.turn, *id)) else { continue };
+        if let Some(draft) = answering_message_row(room, row.place, message, *id)? {
+            batch = add(batch, draft);
+        }
+    }
+    Ok(batch.expect(asks_marker_key(room), core_pack_api::rows::store::Expected::Absent).put(Draft::new(asks_marker_key(room), kinds::ROOM_INDEX, place, Vec::from(*b"indexed by ask"))))
+}
+
+/// One ask a room's family by ask names, as the act's view shows it: its turn, its messages (order, id, text) in
+/// order, and whether a turn or message this act is shown answers one of them.
+pub(crate) struct IndexedAsk {
+    pub id: Id,
+    pub turn: Turn,
+    pub messages: Vec<(u32, Id, String)>,
+    pub answered: bool,
+}
+
+/// The asks of `room` by its families by ask and by answered message, oldest first, each confirmed by a point read of
+/// its turn at a place that holds the act's place (as the whole read takes a turn) and of each message the view gives,
+/// so an id of the index reaches no reader the whole read would not show it to. `None`: no marker this act is shown;
+/// the room is read whole, as before.
+pub(crate) fn asks_by_index(call: &Call<'_>, room: Id) -> Option<Vec<IndexedAsk>> {
+    call.view.get(&asks_marker_key(room))?;
+    let place = call.cx.place;
+    let mut out = Vec::new();
+    for (_, row) in call.view.scan(&kinds::ROOM_INDEX, &family(room, ASK)) {
+        let Ok(id) = postcard::from_bytes::<Id>(&row.body) else { continue };
+        let Some(turn_row) = call.view.get(&turn_row_key(room, id)).filter(|row| row.place.is_inside(&place)) else { continue };
+        let Some((turn, _, _)) = turn_of(&turn_row) else { continue };
+        if turn.room != room || !is_ask(&turn) {
+            continue;
+        }
+        let mut prefix = crate::kept_forms::conversation_prefix(room);
+        prefix.extend_from_slice(&id.to_stored());
+        let mut messages: Vec<(u32, Id, String)> = call.view.scan(&TABLE_MESSAGE, &prefix).into_iter()
+            .filter_map(|(key, row)| {
+                let mid = crate::kept_forms::own_id(&key)?;
+                let (message, text, _) = message_of(&row)?;
+                (message.turn == id).then_some((message.order, mid, text))
+            })
+            .collect();
+        messages.sort_by_key(|(order, id, _)| (*order, *id));
+        let answered = messages.iter().any(|(_, message, _)| answered_shown(call, room, *message));
+        out.push(IndexedAsk { id, turn, messages, answered });
+    }
+    Some(out)
+}
+
+/// Whether a turn (at a place that holds the act's place) or a message the act's view gives answers `message`, by the
+/// family by answered message, each id confirmed by a point read of its row.
+fn answered_shown(call: &Call<'_>, room: Id, message: Id) -> bool {
+    let prefix = [family(room, ANSWERED).as_slice(), &message.to_stored()].concat();
+    call.view.scan(&kinds::ROOM_INDEX, &prefix).into_iter().any(|(key, row)| {
+        let (Some(by), Ok(turn)) = (key.get(prefix.len()..).and_then(Id::from_stored), postcard::from_bytes::<Id>(&row.body)) else { return false };
+        if by == turn {
+            let shown = call.view.get(&turn_row_key(room, turn)).filter(|row| row.place.is_inside(&call.cx.place));
+            shown.and_then(|row| turn_of(&row)).is_some_and(|(t, _, _)| t.answers == Some(message))
+        } else {
+            call.view.get(&message_row_key(room, turn, by)).and_then(|row| message_of(&row)).is_some_and(|(m, _, _)| m.answers == Some(message))
+        }
+    })
 }

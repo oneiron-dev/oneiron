@@ -201,6 +201,54 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
 /// every open request (a note tagged `request` and `request-<kind>` that no turn names as answered) at the act's ONE
 /// place, oldest first; of one room when the input names it.
 pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer, Refusal> {
+    // A room named whose families by ask this act is shown: read by them (row m3-place-asks-read-by-its-ask-index).
+    let mut items = match args.room.and_then(|room| kept::asks_by_index(call, room)) {
+        Some(indexed) => asks_indexed(indexed),
+        None => asks_whole(call, &args),
+    };
+    for item in requests(call, &items.1) {
+        items.0.push(item);
+    }
+    let mut items = items.0;
+    items.sort_by_key(|item| (item.at, item.id));
+    Ok(done(&PlaceAsks { items }, Batch::new()))
+}
+
+/// The open asks of a room by its families by ask: each ask's own messages; an ask some shown turn or message answers,
+/// and a turn whose first line names what it answers, is none. Also, for each request an answer names, who answered.
+fn asks_indexed(indexed: Vec<kept::IndexedAsk>) -> (Vec<PlaceAsk>, BTreeMap<String, Id>) {
+    let mut request_answered: BTreeMap<String, Id> = BTreeMap::new();
+    let mut items = Vec::new();
+    for ask in indexed {
+        let first = ask.messages.iter().find(|(order, _, _)| *order == 0).and_then(|(_, _, text)| text.lines().next());
+        if let Some(rest) = first.and_then(|first| first.strip_prefix("answer to request ")) {
+            request_answered.entry(rest.split(' ').next().unwrap_or_default().to_string()).or_insert(ask.turn.author);
+        }
+        if first.is_some_and(|first| first.starts_with("answer to request ") || first.starts_with("answer to ask ")) || ask.answered {
+            continue;
+        }
+        items.push(PlaceAsk { id: ask.id, kind: "ask".into(), at: ask.turn.at, asker: ask.turn.author, messages: ask.messages.iter().map(|(_, id, _)| *id).collect(), text: ask.messages.into_iter().map(|(_, _, text)| text).collect() });
+    }
+    (items, request_answered)
+}
+
+/// The open requests at the act's place: the notes tagged request through Memory's order by tag (as the wake's,
+/// 8b49812166), not every note at the place, less those an answer of another writer names.
+fn requests(call: &Call<'_>, request_answered: &BTreeMap<String, Id>) -> Vec<PlaceAsk> {
+    let mut items = Vec::new();
+    for n in tagged(call, "request", true, &mut 0) {
+        let Some(kind) = n.tags.iter().filter_map(|t| t.strip_prefix("request-")).find(|k| REQUEST_KINDS.contains(k)) else { continue };
+        if request_answered.get(&n.id.to_hex()).is_some_and(|by| *by != n.writer) {
+            continue;
+        }
+        let text = n.title.split_once(": ").map_or(n.title.as_str(), |(_, rest)| rest).to_string();
+        items.push(PlaceAsk { id: n.id, kind: kind.to_string(), at: n.written, asker: n.writer, text, messages: Vec::new() });
+    }
+    items
+}
+
+/// The open asks read whole: every turn of the named room (or at the place) and every message of their rooms.
+fn asks_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> (Vec<PlaceAsk>, BTreeMap<String, Id>) {
     let place = call.cx.place;
     let mut asks: Vec<(Id, crate::forms::Turn)> = Vec::new();
     let mut answered: BTreeSet<Id> = BTreeSet::new();
@@ -248,7 +296,7 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
             messages.entry(message.turn).or_default().push((message.order, id, text));
         }
     }
-    let mut items: Vec<PlaceAsk> = asks
+    let items: Vec<PlaceAsk> = asks
         .into_iter()
         .filter_map(|(id, turn)| {
             if answer_turns.contains(&id) {
@@ -262,17 +310,7 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
             Some(PlaceAsk { id, kind: "ask".into(), at: turn.at, asker: turn.author, messages: held.iter().map(|(_, id, _)| *id).collect(), text: held.into_iter().map(|(_, _, text)| text).collect() })
         })
         .collect();
-    // The notes tagged request through Memory's order by tag (as the wake's, 8b49812166): not every note at the place.
-    for n in tagged(call, "request", true, &mut 0) {
-        let Some(kind) = n.tags.iter().filter_map(|t| t.strip_prefix("request-")).find(|k| REQUEST_KINDS.contains(k)) else { continue };
-        if request_answered.get(&n.id.to_hex()).is_some_and(|by| *by != n.writer) {
-            continue;
-        }
-        let text = n.title.split_once(": ").map_or(n.title.as_str(), |(_, rest)| rest).to_string();
-        items.push(PlaceAsk { id: n.id, kind: kind.to_string(), at: n.written, asker: n.writer, text, messages: Vec::new() });
-    }
-    items.sort_by_key(|item| (item.at, item.id));
-    Ok(done(&PlaceAsks { items }, Batch::new()))
+    (items, request_answered)
 }
 
 

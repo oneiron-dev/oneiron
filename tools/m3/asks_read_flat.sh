@@ -14,6 +14,7 @@
 #           talk.turn.carry_answer on the stage's own ask is clocked (one warm-up, then 5 runs, the median counted; each
 #           a new carried turn of the same size).
 # GREEN: each call's median at M3_ACTS acts within 1.5 times its median at 0 acts (BOUND 1.5), the same asks at both.
+# At each stage the asks of the room read by its index equal the asks read whole (no room named), in the same order.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] [M3_ACTS=20000] [M3_SETTLE=5] bash tools/m3/asks_read_flat.sh [--keep]
 # One line a stage and a call, then the last line: "asks read flat: green: ... place_asks <ratio> times, carry_answer
@@ -129,6 +130,11 @@ for acts in (0, ACTS):
     if own not in [i["id"] for i in outs[0]["items"]] or len(items) != 3:
         red(f"at {acts} acts the read-out holds {len(items)} open asks, not the first ask, the request and the stage's own ({own[:12]}): {items}")
     size_r = len(json.dumps(outs[0]))
+    # The same asks in the same order read whole (the place's every turn: no room named) as by the room's index (row
+    # m3-place-asks-read-by-its-ask-index, q164 condition 2): one run, not clocked.
+    whole, _ = as_key(CARRIER, "talk.read.place_asks", {"room": None})
+    if whole["items"] != outs[0]["items"]:
+        red(f"at {acts} acts the asks read by the index differ from the asks read whole: {json.dumps(outs[0]['items'])[:300]} against {json.dumps(whole['items'])[:300]}")
     med_c, times_c, couts = clock(CARRIER, "talk.turn.carry_answer", {"room": ROOM, "ask": own, "text": "yes, publish the page"})
     size_c = len(json.dumps(couts[0]))
     seen[acts] = (med_r, items, size_r, med_c, size_c)
@@ -147,5 +153,5 @@ if grows:
     red("GROWS: " + "; ".join(grows))
 print(f"asks read flat: green: the asks read-out and the carried answer take the same time in a year-old company as in a new one "
       f"(talk.read.place_asks {r0:.3f} s at 0 acts and {r1:.3f} s at {ACTS} acts, {rr:.2f} times; talk.turn.carry_answer {c0:.3f} s and {c1:.3f} s, "
-      f"{rc:.2f} times; bound {BOUND}; the same {len(i0)} open asks at both)")
+      f"{rc:.2f} times; bound {BOUND}; the same {len(i0)} open asks at both, by the index as read whole)")
 PY
