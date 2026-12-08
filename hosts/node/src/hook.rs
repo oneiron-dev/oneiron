@@ -181,6 +181,121 @@ const CHARTER_READ: &str = "charter.read";
 /// one last line that says so and names the read that gives the rest. A start never fails for a charter's length.
 const CHARTER_SHOWN: u64 = 64_000;
 
+/// A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole; HOOK-START-LENGTH.md of the lane): every harness
+/// measured shows a start whole to this many characters (Claude Code shows a longer one than 10,000 as a preview of its
+/// first 2,000). A start this long or shorter prints as before, byte for byte; a longer one gets a head after its partial
+/// line (else first) that names its whole length and its parts in order, each with its length and the ONE call that
+/// reads it again, and an end mark as its last line that repeats the length: a lead that does not see the end mark
+/// knows its start was cut and reads by the head what it lacks.
+const START_WHOLE: usize = 2000;
+/// The head's first words, and the end mark's.
+pub const START_HEAD: &str = "the start in parts: ";
+pub const START_PART: &str = "start part ";
+pub const START_END: &str = "the end of the start: ";
+/// How a part's line names the ONE call that reads it again (and, for a part read at the table, where).
+pub const READ_AGAIN: &str = "; read it again: ";
+const READ_AGAIN_AT_TABLE: &str = "; read it again at the table's place: ";
+
+/// A part of a start that one call at the door reads again: the first line of its block as the start prints it, how many
+/// lines the block has, what it is and its call (with where, when not at the seat's place).
+struct Part {
+    first: String,
+    lines: usize,
+    name: String,
+    call: String,
+}
+
+impl Part {
+    fn document(first: &str, lines: usize, name: String, note: &Value, at_table: bool) -> Part {
+        let call = format!("memory.read_document_at {}", json!({ "document": { "entity": note, "fork": null }, "at": null }));
+        let said = if at_table { READ_AGAIN_AT_TABLE } else { READ_AGAIN };
+        Part { first: first.to_owned(), lines, name, call: format!("{said}{call}") }
+    }
+}
+
+fn chars_of(lines: &[String]) -> usize {
+    lines.iter().map(|l| l.chars().count() + 1).sum()
+}
+
+/// The lines a start prints (`out`): as they are, to [`START_WHOLE`] characters; else with the head after the partial
+/// line (when `partial`) or first, and the end mark last. The parts tile the start in order, the head and the end mark
+/// among them, so a lead that sees the first k characters adds the lengths up to know which parts it lacks. A block of
+/// `parts` is found by its first line; the lines between them are the recall's, which the next start shows again.
+fn with_head(out: Vec<String>, parts: &[Part], partial: bool) -> Vec<String> {
+    if chars_of(&out) <= START_WHOLE {
+        return out;
+    }
+    // The body's segments in order: (lines, what it is with its call).
+    let mut segments: Vec<(Vec<String>, String)> = Vec::new();
+    let mut used = vec![false; parts.len()];
+    let mut other: Vec<String> = Vec::new();
+    let mut i = 0;
+    let at = usize::from(partial);
+    if partial {
+        segments.push((out[..1].to_vec(), "what the vault could not read (the next start says it again)".into()));
+        i = 1;
+    }
+    let head_at = segments.len();
+    while i < out.len() {
+        let found = parts.iter().enumerate().find(|(k, p)| !used[*k] && p.first == out[i] && i + p.lines <= out.len());
+        match found {
+            Some((k, p)) => {
+                used[k] = true;
+                if !other.is_empty() {
+                    segments.push((std::mem::take(&mut other), "lines of the recall (the next start shows them again)".into()));
+                }
+                segments.push((out[i..i + p.lines].to_vec(), format!("{}{}", p.name, p.call)));
+                i += p.lines;
+            }
+            None => {
+                other.push(out[i].clone());
+                i += 1;
+            }
+        }
+    }
+    if !other.is_empty() {
+        segments.push((other, "lines of the recall (the next start shows them again)".into()));
+    }
+    let body: Vec<usize> = segments.iter().map(|(lines, _)| chars_of(lines)).collect();
+    // The head and the end mark name the whole's length, theirs among it: rendered again until the numbers hold.
+    let (mut head_len, mut end_len, mut head, mut end) = (0, 0, Vec::new(), String::new());
+    for _ in 0..8 {
+        let total: usize = body.iter().sum::<usize>() + head_len + end_len;
+        let n = segments.len() + 2;
+        let mut lines = vec![format!(
+            "{START_HEAD}{total} characters in all, {n} parts in order; a harness that shows less cut it, and its last line, the end mark, repeats the {total}: read a part it cut by its call"
+        )];
+        let mut k = 0;
+        let mut name = |len: usize, what: &str| {
+            k += 1;
+            format!("{START_PART}{k}, {len} characters: {what}")
+        };
+        for (s, (_, what)) in segments.iter().enumerate() {
+            if s == head_at {
+                lines.push(name(head_len, "this head"));
+            }
+            lines.push(name(body[s], what));
+        }
+        if head_at == segments.len() {
+            lines.push(name(head_len, "this head"));
+        }
+        lines.push(name(end_len, "the end mark"));
+        let mark = format!("{START_END}{total} characters in all");
+        let (h, e) = (chars_of(&lines), mark.chars().count() + 1);
+        let settled = h == head_len && e == end_len;
+        (head_len, end_len, head, end) = (h, e, lines, mark);
+        if settled {
+            break;
+        }
+    }
+    let mut shown = Vec::with_capacity(out.len() + head.len() + 1);
+    shown.extend(out[..at].iter().cloned());
+    shown.extend(head);
+    shown.extend(out[at..].iter().cloned());
+    shown.push(end);
+    shown
+}
+
 /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the first words of the title a move-in
 /// gives each note it carries in for a seat ("carried <its path in the folder>": tools/m3/move_resident_in.sh).
 pub const CARRIED: &str = "carried ";
@@ -1258,6 +1373,8 @@ impl Hook {
             return said(first);
         }
         let mut unread: Vec<Unread> = Vec::new();
+        // The parts a door call reads again, for the head of a start a harness may cut.
+        let mut parts: Vec<Part> = Vec::new();
         let (read_told, post_told) = (&told[calls.len()], &told[calls.len() + 1]);
         let mut person = Value::Null;
         // The room's newest page, read in the same request: its head (for the post) and the person's turns in it.
@@ -1582,14 +1699,16 @@ impl Hook {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     let text = text_of(&read["text"]);
                     let more = read["next_offset"].as_u64().map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
-                    lines.push(format!(
+                    let first = format!(
                         "- the direction at the table, note {} at its version {}, written by {}, rewritten last by {} ({} lines{more}):",
                         text_of(&note["note"]),
                         text_of(&read["pin"]),
                         text_of(&note["writer"]),
                         text_of(&note["editor"]),
                         text.lines().count()
-                    ));
+                    );
+                    parts.push(Part::document(&first, 1 + text.lines().count(), format!("the direction at the table, note {}", text_of(&note["note"])), &note["note"], true));
+                    lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                 }
                 Some(Err(e)) => unread.push(Unread::of("the direction's text", &e)),
@@ -1605,13 +1724,16 @@ impl Hook {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     let (text, stopped) = self.charter_whole(&note["note"], &read, &mut unread);
                     let more = stopped.filter(|at| *at < CHARTER_SHOWN).map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
-                    lines.push(format!(
+                    let first = format!(
                         "- the charter at this place, note {} at its version {}, written by {} ({} lines{more}):",
                         text_of(&note["note"]),
                         text_of(&read["pin"]),
                         text_of(&note["writer"]),
                         text.lines().count()
-                    ));
+                    );
+                    let capped = usize::from(stopped.is_some_and(|at| at >= CHARTER_SHOWN));
+                    parts.push(Part::document(&first, 1 + text.lines().count() + capped, format!("the charter, note {}", text_of(&note["note"])), &note["note"], false));
+                    lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                     if let Some(at) = stopped.filter(|at| *at >= CHARTER_SHOWN) {
                         let rest = json!({ "document": { "entity": note["note"], "fork": null }, "at": read["version"], "offset": at });
@@ -1671,24 +1793,25 @@ impl Hook {
         lines.splice(0..0, unkept_lines);
         if let (true, Some(session)) = (first, session) {
             let handover = plans.iter().find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)));
-            let carried = self.carried_lines(room, session, &whom, handover, &last_turns, &recalled, &mut unread);
+            let carried = self.carried_lines(room, session, &whom, handover, &last_turns, &recalled, &mut unread, &mut parts);
             lines.splice(carried_at..carried_at, carried);
         }
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
+        let mut out: Vec<String> = Vec::new();
         if !unread.is_empty() {
-            println!("{}", partial_line(&unread));
+            out.push(partial_line(&unread));
         }
         // THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): a block of its own,
         // before the recall; none, no line.
-        for line in &answer_lines_shown {
-            println!("{line}");
-        }
+        out.extend(answer_lines_shown);
         if !lines.is_empty() {
             let who = if person.is_null() { String::new() } else { format!(" for {}", text_of(&person)) };
-            println!("the vault recalls{who} ({} lines):", lines.len());
-            for line in &lines {
-                println!("{line}");
-            }
+            out.push(format!("the vault recalls{who} ({} lines):", lines.len()));
+            out.extend(lines);
+        }
+        // A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole): a long one names its length and its parts.
+        for line in with_head(out, &parts, !unread.is_empty()) {
+            println!("{line}");
         }
         // Another session of the key may have opened its turn in the room since the head was read (a builder and its
         // helper start together): the post is told again after the head as it stands then.
@@ -1746,7 +1869,7 @@ impl Hook {
     /// (`recalled`) is not shown twice. A memory list refused says nothing (a place with no kind `memory`); the
     /// handover's text or a turn refused is named among what was not read. Nothing carried: no line.
     #[allow(clippy::too_many_arguments)]
-    fn carried_lines(&self, room: Option<&str>, session: &str, person: &Value, handover: Option<&Value>, turns: &[Value], recalled: &[String], unread: &mut Vec<Unread>) -> Vec<String> {
+    fn carried_lines(&self, room: Option<&str>, session: &str, person: &Value, handover: Option<&Value>, turns: &[Value], recalled: &[String], unread: &mut Vec<Unread>, parts: &mut Vec<Part>) -> Vec<String> {
         if person.is_null() {
             return Vec::new();
         }
@@ -1786,7 +1909,7 @@ impl Hook {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     let (text, stopped) = self.charter_whole(&note["note"], &read, unread);
-                    lines.push(format!(
+                    let first = format!(
                         "- note {}: \"{}\" (the handover carried for you, at its version {}, {} lines; a note of kind {}, written by {}):",
                         text_of(&note["note"]),
                         one_line(&text_of(&note["title"]), 200),
@@ -1794,7 +1917,9 @@ impl Hook {
                         text.lines().count(),
                         text_of(&note["kind"]),
                         text_of(&note["writer"])
-                    ));
+                    );
+                    parts.push(Part::document(&first, 1 + text.lines().count() + usize::from(stopped.is_some()), format!("the handover carried for you, note {}", text_of(&note["note"])), &note["note"], false));
+                    lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                     if let Some(at) = stopped {
                         let rest = json!({ "document": { "entity": note["note"], "fork": null }, "at": read["version"], "offset": at });
@@ -1805,6 +1930,7 @@ impl Hook {
                 None => {}
             }
         }
+        let memory_at = lines.len();
         for note in &memory {
             lines.push(format!(
                 "- note {}: \"{}\" (a memory carried for you, written by {}; notes.brief.view {} reads it whole)",
@@ -1830,6 +1956,16 @@ impl Hook {
                 }
                 Err(e) => unread.push(Unread::of("your last turns", &e)),
             }
+        }
+        // The carried memory notes are one part, read again by the one list of them (each line names its own read too);
+        // the last turns one part, read again by the room's newest page of them.
+        if let Some(first) = lines.get(memory_at) {
+            let call = format!("{READ_AGAIN}notes.list {{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{MEMORY_LISTED}}}", json!(MEMORY_KIND));
+            parts.push(Part { first: first.clone(), lines: memory.len(), name: format!("the {} memory notes carried for you", memory.len()), call });
+        }
+        if let Some(first) = kept.last() {
+            let call = format!("{READ_AGAIN}talk.read.room {}", newest_room_args(room_id, &Value::Null, Some(FIRST_TURNS)));
+            parts.push(Part { first: first.clone(), lines: kept.len(), name: format!("your last {} turns before this session", kept.len()), call });
         }
         lines.extend(kept.into_iter().rev());
         if lines.is_empty() {
@@ -2482,5 +2618,34 @@ mod tests {
         if std::env::var(SESSION_VAR).is_err() && mine.len() >= 3 {
             assert!(bookable(Some(folder), Some("near")).books("n-kit") && !bookable(Some(folder), Some("far")).books("n-kit"));
         }
+    }
+
+    /// A start a harness may cut (row m3-start-cut-by-a-harness-still-whole): a short one prints as before; a long one
+    /// names its whole length and its parts in its first 1,000 characters, the parts tile it in order and its last
+    /// line repeats the length; the partial line stays first.
+    #[test]
+    fn a_long_start_names_its_length_and_parts_and_ends_with_the_mark() {
+        let short = vec!["the vault recalls for p (1 lines):".to_string(), "- note n: a plan".to_string()];
+        assert_eq!(with_head(short.clone(), &[], false), short);
+        let note = json!("n-charter");
+        let mut out = vec!["partial: not read: x".to_string(), "the vault recalls for p (2 lines):".to_string(), "- a line".to_string()];
+        let first = "- the charter at this place, note n-charter at its version v, written by p (300 lines):".to_string();
+        out.push(first.clone());
+        out.extend((0..300).map(|i| format!("  | clause {i} of the charter")));
+        out.push("- a line after".to_string());
+        let parts = [Part::document(&first, 301, "the charter, note n-charter".into(), &note, false)];
+        let shown = with_head(out.clone(), &parts, true);
+        let text: String = shown.iter().map(|l| format!("{l}\n")).collect();
+        let total = text.chars().count();
+        assert_eq!(shown[0], out[0]);
+        assert!(shown[1].starts_with(&format!("{START_HEAD}{total} characters in all")), "{}", shown[1]);
+        assert_eq!(shown.last().unwrap(), &format!("{START_END}{total} characters in all"));
+        let heads: Vec<&String> = shown.iter().filter(|l| l.starts_with(START_PART)).collect();
+        let lens: Vec<usize> = heads.iter().map(|l| l[START_PART.len()..].split(", ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()).collect();
+        assert_eq!(lens.iter().sum::<usize>(), total);
+        assert!(heads.iter().any(|l| l.contains("the charter, note n-charter; read it again: memory.read_document_at {")));
+        let head_end: usize = shown[..2 + heads.len()].iter().map(|l| l.chars().count() + 1).sum();
+        assert!(head_end <= 1000, "the head ends at character {head_end}");
+        assert_eq!(&shown[2 + heads.len()..shown.len() - 1], &out[1..]);
     }
 }
