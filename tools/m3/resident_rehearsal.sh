@@ -303,6 +303,87 @@ if [ -n "$MEM_OFF" ]; then
     echo "memory proposed: LACKS: the move of a seat whose page names no memory folder (exit $rc): $(grep -m1 '^the memory folder' "$T/move.proposed" | head -c 200) $WHY" >> "$T/mem.lines"
   fi
 fi
+# ---- the carried asks from outside the vault (fixture only; row m3-opening-names-carried-outside-asks): a third resident
+# holds seven asks to it from one not in the vault (so the cap of the start's block binds), one letter of its own and one
+# ask of its own to one not in the vault; its first hook start (a plain task, a session) is read as a harness that cuts
+# at 2,000 characters keeps it; the ONE call it names is made through its kit's MCP server; its opening is read back;
+# and the second resident, which holds none, is started too and must show no such line
+if [ -n "$MEM_OFF" ]; then
+  NAME3=resident3; C3=$T/folder-$NAME3; mkdir -p "$C3"
+  for d in 1 2 3 4 5 6 7; do
+    printf '# Ask from the bindery %s\nSend the %sfern proofs of shelf %s, both widths.\n' "$d" "$W" "$d" > "$C3/ASK-FROM-THE-BINDERY-2026120$d.md"
+    touch -d "2026-12-0$d 09:00" "$C3/ASK-FROM-THE-BINDERY-2026120$d.md"
+  done
+  printf '# Answer to the bindery\nThe %sfern proofs come Thursday.\n' "$W" > "$C3/ANSWER-TO-THE-BINDERY-20261203.md"; touch -d "2026-12-03 10:00" "$C3/ANSWER-TO-THE-BINDERY-20261203.md"
+  printf '# Ask to the printer\nMay the %sfern covers run on the matte stock?\n' "$W" > "$C3/ASK-THE-PRINTER-20261204.md"; touch -d "2026-12-04 10:00" "$C3/ASK-THE-PRINTER-20261204.md"
+  C3=$(cd "$C3" && pwd); MEMORY_DIRS=()
+  CLAUDE_CONFIG_DIR=$T/claude-config HARNESS=claude-code move_resident_in "$NAME3" "$C3" > "$T/move.outside" 2>&1 || red "the third resident (asks from outside) did not move in: $WHY $(first "$T/move.outside")"
+  START3=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move.outside"); START2=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move.proposed")
+  [[ "$START3" == *"hook start --query"* ]] && [[ "$START2" == *"hook start --query"* ]] || red "the second or third resident's move printed no start line"
+  grep -m1 '^{"mcpServers"' "$C3/.oneiron/kit.txt" > "$C3/.mcp.json" && [ -s "$C3/.mcp.json" ] || red "the third resident's Claude Code kit prints no MCP config"
+  S3=seat3-$W
+  ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="the ${W}fern proofs" bash -c "$START3 --session $S3" ) > "$T/o3.start" 2> "$T/o3.start.err" || red "the third resident's first hook start: $(first "$T/o3.start.err")"
+  ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="the ${W}fern pages" bash -c "$START2 --session seat2none-$W" ) > "$T/o2.start" 2> "$T/o2.start.err" || red "the second resident's first hook start: $(first "$T/o2.start.err")"
+  ROOM3=$(rec "$NAME3" room); PLACE3=$(rec "$NAME3" place)
+  python3 -I - "$T/o3.start" "$ROOM3" "$T/plan3" <<'PY' || red "no plan of the third resident's call"
+import json, re, sys
+start, room, out = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2], sys.argv[3]
+m = re.search(r"by ONE call(?: \([^)]*\))?: talk\.read\.room (\{.*\})$", start, re.M)
+plan = [{"tool": "talk_read_room", "as": "outside", "args": json.loads(m[1])}] if m else []
+plan.append({"tool": "talk_read_room", "as": "opening", "args": {"room": room, "after": None, "rows": 8, "order": "NewestFirst"}})
+json.dump(plan, open(out, "w"))
+PY
+  ( cd "$C3" && env -i PATH=/usr/bin:/bin ONEIRON_SESSION="$S3" python3 -I "$T/drive.py" "$m2" json "$C3/.mcp.json" "$PLACE3" "$T/plan3" ) > "$T/o3.mcp" 2> "$T/o3.mcp.err" \
+    || red "the third resident's kit MCP server: $(first "$T/o3.mcp.err" "$T/o3.mcp")"
+  python3 -I - "$T/o3.start" "$T/o2.start" "$T/o3.mcp" "$FA/lead-$NAME3.made" "$S3" >> "$T/mem.lines" <<'PY' || red "the case of the carried outside turns could not be read"
+import json, re, sys
+start, none, mcp, made, S3 = open(sys.argv[1], encoding="utf-8").read(), open(sys.argv[2], encoding="utf-8").read(), json.load(open(sys.argv[3])), sys.argv[4], sys.argv[5]
+HEAD = "- carried from outside the vault at your move"
+kept = start[:2000]                      # what a harness that cuts at 2,000 characters shows
+ls = kept.split("\n")
+at = next((i for i, l in enumerate(ls) if l.startswith(HEAD)), None)
+block = []
+if at is not None:
+    block = [ls[at]]
+    for l in ls[at + 1:]:
+        if not (l.startswith("  - ask to you: ") or l.startswith("  - and ")): break
+        block.append(l)
+whole_in = at is not None and kept.count("\n") >= at + len(block)   # each line of the block ends within the 2,000
+size = sum(len(l) + 1 for l in block)
+c = re.search(r"(\d+) asks? to you, (\d+) letters? of yours, (\d+) asks? of yours", block[0]) if block else None
+counts = tuple(int(x) for x in c.groups()) if c else None
+call = re.search(r"by ONE call(?: \([^)]*\))?: (talk\.read\.room \{.*\})$", block[0]) if block else None
+shown = [re.match(r"  - ask to you: (\S+), from (.+), dated (\S+)$", l) for l in block[1:] if l.startswith("  - ask to you: ")]
+more = next((int(m[1]) for l in block[1:] for m in [re.match(r"  - and (\d+) more asks? to you, which that call reads$", l)] if m), 0)
+asks = [f"ASK-FROM-THE-BINDERY-2026120{d}.md" for d in range(7, 0, -1)]   # newest first
+shown_ok = bool(shown) and all(shown) and [m[1] for m in shown] == asks[:len(shown)] and all(m[2] == "the bindery" and m[3] == f"2026-12-0{m[1][-4]}" for m in shown) and len(shown) + more == 7 and more > 0
+res = {r["as"]: r for r in mcp["results"]}
+carried = {l.split(" ", 1)[0][len("carried="):] for l in open(made, encoding="utf-8") if l.startswith("carried=")}
+got = [t["turn"] for t in ((res.get("outside") or {}).get("output") or {}).get("turns") or []]
+exact = bool(got) and (res.get("outside") or {}).get("answer") == "done" and sorted(got) == sorted(carried) and len(carried) == 9
+opening = None
+for t in ((res.get("opening") or {}).get("output") or {}).get("turns") or []:
+    w = "".join(m.get("text") or "" for m in t.get("messages") or [])
+    if w.startswith("turn started with the vault's recall") and f"\nsession: {S3}\n" in w: opening = w; break
+named = next((l for l in (opening or "").splitlines() if l.startswith("carried and shown at this first start of the session: ")), "")
+named_ok = "carried from outside the vault: 7 asks to you, 1 letter of yours, 1 ask of yours" in named
+good = whole_in and size <= 600 and counts == (7, 1, 1) and bool(call) and shown_ok and exact and named_ok
+if good:
+    print(f"carried outside turns: green (a first hook start shows within its first 2,000 characters, in {size} characters of at most 600, the three counts (7 asks to it, 1 letter, 1 ask out), the ONE call and the {len(shown)} newest asks to it by file, party and date, then {more} more that call reads; the call run as written through the kit's MCP server gives exactly the 9 carried turns; the posted opening names the same counts)")
+else:
+    print("carried outside turns: LACKS: " + "; ".join(w for w, bad in (
+        ("no block of them in the first 2,000 characters of the first start" if at is None else "the block is not whole within the first 2,000 characters", not whole_in),
+        (f"the block takes {size} characters, over 600", size > 600),
+        (f"its counts read {counts}, not (7, 1, 1)", counts != (7, 1, 1)),
+        ("it names no ONE call", not call),
+        (f"its asks shown are not the newest first by file, party and date with how many more ({len(shown)} shown, {more} more)", not shown_ok),
+        (f"the call gives {len(got)} turns, not exactly the {len(carried)} carried", not exact),
+        ("the posted opening does not name the same counts" + ("" if opening else " (no opening of the session read)"), not named_ok)) if bad))
+quiet = HEAD not in none and "carried from outside the vault" not in none
+print("carried outside turns, a seat with none: green (the first hook start of a resident that holds no ask or letter from outside shows no line of them)" if quiet
+      else "carried outside turns, a seat with none: LACKS: the first hook start of a resident that holds none shows a line of them")
+PY
+fi
 echo "swap: green (seat 1 ended; the same person by the Codex kit in the same folder, $MODEL_B named in .codex/config.toml, its key folder a copy of the first seat's; the wrapper ran the stand-in, which made its calls through the codex MCP entry)"
 
 # ---- cases

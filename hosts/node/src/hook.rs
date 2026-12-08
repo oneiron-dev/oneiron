@@ -329,6 +329,105 @@ const FIRST_SIGN: &str = "first.sign";
 const CARRIED_READ: &str = "carried.read";
 pub const CARRIED_SHOWN: &str = "carried and shown at this first start of the session: ";
 
+/// THE CARRIED ASKS FROM OUTSIDE THE VAULT (row m3-opening-names-carried-outside-asks; q119): the label of the read, in
+/// a first start's last request, of the room's oldest turns, each message cut to [`OUTSIDE_CUT`] bytes: the move of a
+/// resident carries an ask to it from one not in the vault, its own letters and its asks to one not in the vault as
+/// turns of its room addressed to no one, each turn's first line naming the file, the party and the date
+/// (tools/m3/move_resident_in.sh). A first start names their counts, the ONE call that reads them all and the asks to
+/// the seat, newest first, in at most [`OUTSIDE_SHOWN`] characters before the recall; nothing is judged open or
+/// answered. A room with none: no line.
+const OUTSIDE_READ: &str = "outside.read";
+/// The first words of the block's first line, and of the part the opening names.
+pub const OUTSIDE_HEAD: &str = "- carried from outside the vault at your move (turns of this room addressed to no one; none judged open or answered): ";
+const OUTSIDE_NAMED: &str = "carried from outside the vault: ";
+/// How many bytes of each message a first start reads of the room's oldest turns: a carried turn's first line whole.
+const OUTSIDE_CUT: usize = 400;
+/// How many of the room's oldest turns that read gives: one page, the most a room's page holds (the move carries them
+/// right after the room is made, so they stand among its first).
+const READ_ROOM_ROWS: usize = 256;
+/// How many characters the block takes at most (each line and its end counted): what a harness that cuts a start at
+/// its first 2,000 still shows, after its head.
+const OUTSIDE_SHOWN: usize = 600;
+/// The three kinds, by the words the move writes after the file's name: (the phrase, which kind).
+const OUTSIDE_KINDS: [(&str, usize); 4] = [(", an ask to you from ", 0), (", the open asks between you and ", 0), (", your letter to ", 1), (", your ask to ", 2)];
+
+/// A turn the move carried from outside the vault: its place in the page, its id, its kind (0: an ask to the seat,
+/// 1: a letter of the seat's, 2: an ask of the seat's), its file, its party and its date.
+struct Outside {
+    at: usize,
+    turn: Value,
+    kind: usize,
+    file: String,
+    who: String,
+    date: String,
+}
+
+/// The turns of a page (oldest first, as [`headed`] gives them) that the move carried from outside the vault.
+fn outside_turns(page: &Value) -> Vec<Outside> {
+    let mut found = Vec::new();
+    for (at, t) in page["turns"].as_array().into_iter().flatten().enumerate() {
+        let first = t["messages"][0]["text"].as_str().unwrap_or_default().lines().next().unwrap_or_default();
+        if !first.contains(", carried in at the move") {
+            continue;
+        }
+        let Some((phrase, kind)) = OUTSIDE_KINDS.iter().find(|(p, _)| first.contains(p)) else { continue };
+        let Some((file, rest)) = first.split_once(phrase) else { continue };
+        if file.contains(", ") || !file.to_uppercase().ends_with(".MD") {
+            continue;
+        }
+        let Some((who, rest)) = rest.split_once(", dated ") else { continue };
+        let date = rest.split_once(", carried in at the move").map_or(rest, |(d, _)| d);
+        found.push(Outside { at, turn: t["turn"].clone(), kind: *kind, file: file.to_string(), who: who.to_string(), date: date.to_string() });
+    }
+    found
+}
+
+/// The block a first start shows of the turns carried from outside the vault (none: no line), the part the opening
+/// names, and the ONE call that reads them all: the room's turns from the first of them through the last, oldest first.
+fn outside_block(room: &str, page: &Value) -> Option<(Vec<String>, String, String)> {
+    let found = outside_turns(page);
+    let (first, last) = (found.first()?.at, found.last()?.at);
+    let turns = page["turns"].as_array()?;
+    let after = if first == 0 { Value::Null } else { turns[first - 1]["turn"].clone() };
+    let rows = last - first + 1;
+    let call = format!("talk.read.room {{\"room\":{},\"after\":{after},\"rows\":{rows},\"order\":\"OldestFirst\"}}", json!(room));
+    // A file carried in pieces is one ask, one letter: counted by its file.
+    let mut files: Vec<(&str, usize)> = Vec::new();
+    for o in &found {
+        if !files.iter().any(|(f, k)| *f == o.file && *k == o.kind) {
+            files.push((&o.file, o.kind));
+        }
+    }
+    let n = |k: usize| files.iter().filter(|(_, kind)| *kind == k).count();
+    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let counts = format!("{}, {}, {}", plural(n(0), "ask to you", "asks to you"), plural(n(1), "letter of yours", "letters of yours"), plural(n(2), "ask of yours", "asks of yours"));
+    let between = rows - found.len();
+    let others = if between == 0 { String::new() } else { format!(" (it gives {between} other turns between them too)") };
+    let mut lines = vec![format!("{OUTSIDE_HEAD}{counts}; all {} turns by ONE call{others}: {call}", found.len())];
+    // The asks to the seat, newest first by their date (of one date, the later carried first), each by file, party
+    // and date, while the block holds; the last line then says how many more the call reads.
+    let mut asks: Vec<&Outside> = Vec::new();
+    for o in found.iter().rev() {
+        if o.kind == 0 && !asks.iter().any(|a| a.file == o.file) {
+            asks.push(o);
+        }
+    }
+    asks.sort_by(|a, b| b.date.get(..10).unwrap_or(&b.date).cmp(a.date.get(..10).unwrap_or(&a.date)).then(b.at.cmp(&a.at)));
+    let ask_line = |o: &Outside| format!("  - ask to you: {}, from {}, dated {}", one_line(&o.file, 120), one_line(&o.who, 60), one_line(&o.date, 40));
+    let more_line = |more: usize| format!("  - and {more} more {} to you, which that call reads", if more == 1 { "ask" } else { "asks" });
+    for (i, o) in asks.iter().enumerate() {
+        let line = ask_line(o);
+        let left = asks.len() - i - 1;
+        let room_for_more = if left > 0 { more_line(left).chars().count() + 1 } else { 0 };
+        if chars_of(&lines) + line.chars().count() + 1 + room_for_more > OUTSIDE_SHOWN {
+            lines.push(more_line(asks.len() - i));
+            break;
+        }
+        lines.push(line);
+    }
+    Some((lines, format!("{OUTSIDE_NAMED}{counts}"), call))
+}
+
 /// The person's last Complete turns of the page (`turns`, newest first) a first start reads whole and shows: those the
 /// recall does not show already, in a room.
 fn carried_turns(room: Option<&str>, turns: &[Value], recalled: &[String]) -> Vec<Value> {
@@ -1505,7 +1604,10 @@ impl Hook {
         };
         let maybe_first = opened == Some(false);
         let carried_slot = sign_slot + 1;
-        let told = match self.told(sign_slot + usize::from(room.is_some() && session.is_some()) + if maybe_first { 2 + FIRST_TURNS } else { 0 }) {
+        // THE CARRIED ASKS FROM OUTSIDE THE VAULT (row m3-opening-names-carried-outside-asks): one name more, for the read
+        // of the room's oldest turns in the same last request, after the reads of what was carried.
+        let outside_slot = carried_slot + 2 + FIRST_TURNS;
+        let told = match self.told(sign_slot + usize::from(room.is_some() && session.is_some()) + if maybe_first { 3 + FIRST_TURNS } else { 0 }) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
@@ -1819,14 +1921,29 @@ impl Hook {
             .collect();
         let carried_from = last.len();
         last.extend(carry_calls.iter().zip(told.get(carried_slot..).unwrap_or_default()).map(|((verb, args), t)| (CARRIED_READ, *verb, args, t, self.place.as_deref())));
+        // THE CARRIED ASKS FROM OUTSIDE THE VAULT: the room's oldest turns, cut, last in the same request (no request more).
+        let outside_args = match (room, maybe_first && !matches!(sign, Sign::Later)) {
+            (Some(room), true) => Some(format!("{{\"room\":{},\"after\":null,\"rows\":{READ_ROOM_ROWS},\"order\":\"OldestFirst\",\"limit\":{OUTSIDE_CUT}}}", json!(room))),
+            _ => None,
+        };
+        let outside_read = outside_args.as_ref().zip(told.get(outside_slot)).map(|(args, t)| ("talk.read.room", args, t));
+        if let Some((verb, args, t)) = outside_read {
+            last.push((OUTSIDE_READ, verb, args, t, self.place.as_deref()));
+        }
         let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
         let mut carried_answers: Vec<Result<Value, String>> = Vec::new();
+        let mut outside_answer: Option<Result<Value, String>> = None;
         if !last.is_empty() {
             let params: Vec<String> = last.iter().map(|(_, verb, args, told, at)| self.params_at(*at, verb, args, Some(told))).collect();
             let mut all: Vec<(&str, &str, Result<Value, String>)> = match door::ask_calls(&self.door, &params) {
                 Ok(answers) => last.iter().zip(answers).map(|((label, verb, args, told, _), answer)| (*label, *verb, self.answered_raw(verb, args, told, answer))).collect(),
                 Err(e) => last.iter().map(|(label, verb, ..)| (*label, *verb, Err(format!("{verb}: {e}")))).collect(),
             };
+            if outside_read.is_some()
+                && let Some((_, verb, answer)) = all.pop()
+            {
+                outside_answer = Some(answer.and_then(|answer| result_of(verb, &answer)));
+            }
             carried_answers = all.split_off(carried_from.min(all.len())).into_iter().map(|(_, verb, answer)| answer.and_then(|answer| result_of(verb, &answer))).collect();
             last_answers = all.into_iter().map(|(label, _, answer)| (label, answer)).collect();
         }
@@ -1972,13 +2089,29 @@ impl Hook {
         // THE FIRST START OF A SESSION: what was carried for the person, after its newest plan, whatever the words.
         let carried_at = unkept_lines.len() + usize::from(plan.is_some());
         lines.splice(0..0, unkept_lines);
+        let mut outside_lines: Vec<String> = Vec::new();
         if let (true, Some(session)) = (first, session) {
-            let (carried, named) = if maybe_first {
+            let (carried, mut named) = if maybe_first {
                 self.carried_shown(room, session, &whom, handover.as_ref(), &recalled, carried_answers, &mut unread, &mut parts)
             } else {
                 self.carried_lines(room, session, &whom, handover.as_ref(), &last_turns, &recalled, &mut unread, &mut parts)
             };
             lines.splice(carried_at..carried_at, carried);
+            // THE CARRIED ASKS FROM OUTSIDE THE VAULT: their block, before the recall, and one part more the opening names.
+            match (outside_answer, room) {
+                (Some(Ok(read)), Some(room)) => {
+                    if let Some((block, part, call)) = outside_block(room, &headed(read.get("output").cloned().unwrap_or(Value::Null))) {
+                        parts.push(Part { first: block[0].clone(), lines: block.len(), name: "the asks and letters carried from outside the vault".into(), call: format!("{READ_AGAIN}{call}") });
+                        named = Some(match named {
+                            Some(named) => format!("{named}; {part}"),
+                            None => format!("{CARRIED_SHOWN}{part}"),
+                        });
+                        outside_lines = block;
+                    }
+                }
+                (Some(Err(e)), _) => unread.push(Unread::of("the asks and letters carried from outside the vault", &e)),
+                _ => {}
+            }
             // THE OPENING NAMES WHAT WAS CARRIED: the opening, not posted yet, names each carried part the start shows.
             if let (Some(named), Some((_, _, text))) = (named.filter(|_| maybe_first), opening.as_mut()) {
                 *text = opening_text(&format!("{named}\n"));
@@ -1989,6 +2122,9 @@ impl Hook {
         if !unread.is_empty() {
             out.push(partial_line(&unread));
         }
+        // THE CARRIED ASKS FROM OUTSIDE THE VAULT: first after that line (and the head of a long start): what a harness
+        // that cuts the start at its first 2,000 characters still shows.
+        out.extend(outside_lines);
         // THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): a block of its own,
         // before the recall; none, no line.
         out.extend(answer_lines_shown);
@@ -2470,6 +2606,30 @@ fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row m3-opening-names-carried-outside-asks: the turns the move carried from outside the vault are counted by kind,
+    /// the asks to the seat named newest first within the block's 600 characters with how many more the ONE call reads,
+    /// the call spans exactly them; a page with none gives no block.
+    #[test]
+    fn carried_outside_turns_are_counted_and_capped() {
+        let turn = |id: String, first: String| json!({"turn": id, "row": {"author": "owner", "at": 1}, "end": "Complete", "messages": [{"text": format!("{first}\n\nthe text")}]});
+        let mut turns = vec![turn("t0".into(), format!("{OPENED}: 0 lines"))];
+        for d in 1..=7 {
+            turns.push(turn(format!("a{d}"), format!("ASK-FROM-THE-BINDERY-2026120{d}.md, an ask to you from the bindery, dated 2026-12-0{d}, carried in at the move (a record: open until you answer it; it notifies nobody):")));
+        }
+        turns.push(turn("l1".into(), "ANSWER-TO-THE-BINDERY-20261203.md, your letter to the bindery, dated 2026-12-03, carried in at the move:".into()));
+        turns.push(turn("o1".into(), "ASK-THE-PRINTER-20261204.md, your ask to the printer, dated 2026-12-04, carried in at the move (a record: it notifies nobody):".into()));
+        turns.push(turn("t9".into(), "and the talk goes on".into()));
+        let (block, named, call) = outside_block("r1", &json!({ "turns": turns })).expect("a block");
+        assert!(block[0].starts_with(OUTSIDE_HEAD) && block[0].contains("7 asks to you, 1 letter of yours, 1 ask of yours; all 9 turns by ONE call: "));
+        assert_eq!(call, r#"talk.read.room {"room":"r1","after":"t0","rows":9,"order":"OldestFirst"}"#);
+        assert_eq!(named, format!("{OUTSIDE_NAMED}7 asks to you, 1 letter of yours, 1 ask of yours"));
+        assert!(chars_of(&block) <= OUTSIDE_SHOWN, "{}", chars_of(&block));
+        assert_eq!(block[1], "  - ask to you: ASK-FROM-THE-BINDERY-20261207.md, from the bindery, dated 2026-12-07");
+        let shown = block.iter().filter(|l| l.starts_with("  - ask to you: ")).count();
+        assert!(shown < 7 && block.last().is_some_and(|l| *l == format!("  - and {} more asks to you, which that call reads", 7 - shown)));
+        assert!(outside_block("r1", &json!({ "turns": [turns[0].clone(), turns[10].clone()] })).is_none());
+    }
 
     /// Row m3-lead-sees-answers-and-knows-requests: the answers since the person's newest turn its hooks kept and that
     /// ended, newest first; its own ask, an open turn and another's talk end nothing and are no answer; the block shows
