@@ -213,7 +213,7 @@ bash "$here/move_in_all.sh" --copy-to "$T/copies" "$F" > "$T/all.copy" 2>&1 < /d
 grep -qx 'harness sol' "$T/copies/1.harness" || red "move_in_all.sh does not read the harness sol in the fixture's loop: $(tr '\n' ' ' < "$T/copies/1.harness")"
 M1_PROGRAM=$M1_PROGRAM bash "$here/move_in_all.sh" --copied "$T/copies" > "$T/all" 2>&1 < /dev/null
 tail -n 1 "$T/all" | grep -q '^move-in all: every rehearsal ran' || red "move_in_all.sh on the fixture: $(tail -n 1 "$T/all" | cut -c1-240)"
-grep -q '^company 1: \(green\|[0-9]* LACKS\)' "$T/all" || red "move_in_all.sh did not rehearse the fixture company: $(grep -m1 '^company 1:' "$T/all" | cut -c1-200)"
+grep -q '^company 1: \(green\|CARRIER only\|[0-9]* LACKS\)' "$T/all" || red "move_in_all.sh did not rehearse the fixture company: $(grep -m1 '^company 1:' "$T/all" | cut -c1-200)"
 # its LACKS lines stand in the TALLY ("TALLY <n> of <m>: LACKS: ..."); the old kit list printed "LACKS: the harness sol: ..."
 grep -q 'LACKS: the harness' "$T/all" && red "the rehearsal of a company whose loop starts sol prints a LACKS line for its harness: $(grep -m1 'LACKS: the harness' "$T/all" | cut -c1-200)"
 echo "rehearsal (sol): green (move_in_all.sh reads the harness sol in the fixture company's loop and prints no LACKS line for it: $(grep -m1 '^company 1:' "$T/all" | cut -c1-60))"

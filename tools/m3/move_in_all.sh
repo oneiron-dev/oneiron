@@ -15,18 +15,28 @@
 #             the house loop's turn script for it (tools/companies/ beside the companies folder: run_company_loop.py's table,
 #             else run_<name>_turn.sh); the commands those scripts run are read, never run;
 #   rehearse  the rehearsal on the copy (M1_PROGRAM built once from this tree when not given).
-# One line a company, "company <n>: green, <c> CARRIER" or "company <n>: <k> LACKS, <c> CARRIER" (with the files over 1 MiB
-# skipped); a CARRIER line (row m3-rehearsal-uses-the-landed-pieces) is no lack: the vault holds it and a command reads it out,
-# the carrier outside not pointed at it yet, tallied apart from the LACKS lines. Its LACKS lines are
-# the rehearsal's, one when the rehearsal stopped after its copy (its first words), one a harness the kit has no hook and MCP
-# pair for (the kit's: claude-code, antigravity, codex, grok, sol), one when no loop or turn script names a harness and
-# the rehearsal's case harness (--no-harness) is not green, and one for subfolders holding their own handover when its
-# case projects is not green. Then the TALLY: each distinct LACKS line with the number of companies it hits, the
-# most hit first. The last line: "move-in all: every rehearsal ran: ..." (exit 0), or "move-in all: red, ..." when a
-# rehearsal did not reach its company's copy or nothing was rehearsed (exit 1); 2 usage. No line names a company, its path
-# or a word of its files but the LACKS lines, which name kinds of files; the scratch copies go at the end (--keep keeps them).
-# With no folder it makes three fixture companies of different shapes in scratch (one with no handover, one with nested
-# project folders, one whose loop starts another harness) beside a folder that is no company, so it runs anywhere.
+# One line a company: "company <n>: green, 0 CARRIER", "company <n>: CARRIER only, <c> CARRIER" or "company <n>: <k> LACKS,
+# <c> CARRIER" (and the holes file's LACKS line when it has one, with the files over 1 MiB skipped); a CARRIER line (row
+# m3-rehearsal-uses-the-landed-pieces) is no lack: the vault holds it and a command reads it out, the carrier outside not
+# pointed at it yet, tallied apart from the LACKS lines. The holes file's LACKS line (HOLES-ONEIRON.md) is ruled to stay
+# until stage 2 (q74 (6)) and is counted apart: a company whose only LACKS line it is, is green or CARRIER only. Its LACKS
+# lines are the rehearsal's, one when the rehearsal stopped after its copy (its first words), one a harness the kit has no
+# hook and MCP pair for (the kit's: claude-code, antigravity, codex, grok, sol), one when no loop or turn script names a
+# harness and the rehearsal's case harness (--no-harness) is not green, and one for subfolders holding their own handover
+# when its case projects is not green. Then the TALLY: each distinct LACKS line with the number of companies it hits, the
+# most hit first, and the CARRIER lines apart. The last line: "move-in all: every rehearsal ran: <n> companies, <g> green,
+# <c> CARRIER only, <l> with LACKS; none has a LACKS line other than the holes file's ..." (or how many have one) (exit 0),
+# or "move-in all: red, ..." when a rehearsal did not reach its company's copy, nothing was rehearsed, or a fixture's
+# company prints a LACKS line other than the holes file's or does not show its shape covered (exit 1); 2 usage. No line
+# names a company, its path or a word of its files but the LACKS lines, which name kinds of files; the scratch copies go
+# at the end (--keep keeps them).
+# With no folder it makes TEN fixture companies in scratch (row m3-every-company-rehearsed-with-no-lack), one for each
+# LACKS line of the real run of 08:48 (q77 (1) to (10)) in the shape of the fixture of the row that mended it: the loop's
+# wake (LOOP-STATE.json), the owner's phone (ASK-THE-OWNER.md, with a holes file), the pause file, a turn's request files
+# open and answered, the charter, a loop that starts sol, nested project folders, a loop that names no harness, no
+# handover, and the answers kept in turns/ alone; beside a folder that is no company and the house loop's table and turn
+# scripts. Each fixture company's line names what it stands for; it is red when it prints a LACKS line other than the
+# holes file's or when the line that shows its shape covered (a CARRIER line, a case green, the harness read) is missing.
 # --copy-to <dir> only copies (and reads the harness) into <dir>, for a machine that cannot see the companies folder;
 # --copied <dir> rehearses the copies such a run made. No company's folder is written, no lead started, no live company
 # switched.
@@ -54,38 +64,85 @@ S=$(mktemp -d /tmp/m3-move-in-all.XXXXXX) || red "no scratch folder"
 cleanup() { if [ -n "$KEEP" ]; then echo "kept: $S" >&2; else rm -rf "$S"; fi; }
 trap cleanup EXIT
 
-# fixture: three companies of different shapes and a folder that is no company, with the house loop beside them
+# fixture: one company for each of the ten LACKS lines of the real run of 08:48 (q77 (1) to (10)), each in the shape of
+# the fixture of the row that mended it, beside a folder that is no company and the house loop that names some of them.
+# <fixture>/shapes: one line a company, "<name>|<what it stands for>|<out or harness>|<the line that shows it covered>"
 fixture() {
   local f=$S/fixture c t
   c=$f/companies; t=$f/tools/companies
-  mkdir -p "$c/alder/turns/20261208-0600" "$c/alder/code/probe" "$c/birch/projects/ledger" "$c/birch/projects/margins" \
-    "$c/birch/code/fold" "$c/birch/data" "$c/cedar/turns" "$c/STYLE" "$t" || return 1
-  # alder: no handover (a charter, a loop log, a turn's folder with its answer, a package), and one file over 1 MiB
-  printf '# Charter of alder\nWe probe runtimes and publish what we measure.\n' > "$c/alder/CHARTER.md"
-  printf '2026-12-08 06:00 turn 20261208-0600 started\n' > "$c/alder/loop.log"
-  printf '[]\n' > "$c/alder/turns/20261208-0600/JOBS.json"
-  printf '# Jobs answer\nJOBS: none queued.\n' > "$c/alder/turns/20261208-0600/JOBS-ANSWER.md"
-  printf 'print("probe")\n' > "$c/alder/code/probe/job.py"
-  head -c 1200000 /dev/zero > "$c/alder/weights.bin"
-  # birch: a handover at its top and nested project folders, each with its own handover or plan; data that is not read
-  printf '# Charter of birch\nWe fold ledgers.\n' > "$c/birch/CHARTER.md"
+  mkdir -p "$c/STYLE" "$t" || return 1
+  : > "$f/shapes"
+  shape() { echo "$1|$2|$3|$4" >> "$f/shapes"; mkdir -p "$c/$1"; }
+  # (1) alder: the loop's wake, LOOP-STATE.json (row m3-wake-and-pause-held-in-the-vault)
+  shape alder "the loop's wake (LOOP-STATE.json)" out '^CARRIER: LOOP-STATE.json: '
+  printf '# State\nNEXT: when the osprey probe job ends, read its numbers.\n' > "$c/alder/STATE.md"
+  python3 -I -c 'import json, time; print(json.dumps({"last_turn": "20261208-0600", "waiting_for": "the end of the osprey probe job", "card_ids": ["OS-007-probe"],
+    "until": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + 5400)), "since": time.time(), "updated": time.strftime("%Y-%m-%d %H:%M:%S")}))' > "$c/alder/LOOP-STATE.json"
+  # (2) birch: the owner's phone, ASK-THE-OWNER.md (row m3-asks-and-requests-read-out); its holes file stays (q74 (6))
+  shape birch "the owner's phone (ASK-THE-OWNER.md)" out "^CARRIER: the owner's phone "
   printf '# Handover\nNEXT: fold the kestrel ledger, page 14.\n' > "$c/birch/HANDOVER.md"
-  printf '# State of the ledger project\nPage 12 folded.\n' > "$c/birch/projects/ledger/STATE.md"
-  printf '# Handover of the margins project\nNEXT: measure the margin notes.\n' > "$c/birch/projects/margins/HANDOVER.md"
-  printf '# Plan of the fold package\n1. fold\n' > "$c/birch/code/fold/PLAN.md"
-  head -c 2000000 /dev/zero > "$c/birch/data/pages.bin"
-  printf '{"next": "fold"}\n' > "$c/birch/LOOP-STATE.json"
-  # cedar: a handover and its own loop in its folder, which starts its lead with a harness the kit has no pair for
-  printf '# Handover\nNEXT: read the third scroll.\n' > "$c/cedar/HANDOVER.md"
-  printf '# Plan\nRead the scrolls in order.\n' > "$c/cedar/PLAN.md"
-  printf '# Ask the owner\n- may we publish the scroll index\n' > "$c/cedar/ASK-THE-OWNER.md"
-  printf '#!/usr/bin/env bash\n# the loop of cedar: one turn every hour\nwhile :; do\n  timeout 3600 env HOME=/tmp nice -n 5 /opt/tools/bin/aider --yes --message-file TURN.md > turns/last.log 2>&1\n  sleep 3600\ndone\n' > "$c/cedar/loop.sh"
+  printf '# Asks to the owner\n- may we publish the kestrel margin notes\n- may we keep the second scale\n' > "$c/birch/ASK-THE-OWNER.md"
+  printf '# Holes we met in the vault\n- 2026-12-08 08:00 the recall misses a two-letter word\n' > "$c/birch/HOLES-ONEIRON.md"
+  # (3) cedar: the pause file, standing, with an older one lifted (row m3-wake-and-pause-held-in-the-vault)
+  shape cedar "the pause file (*-LEAD-PAUSED)" out '^CARRIER: the pause file '
+  printf '# State\nNEXT: read the third scroll.\n' > "$c/cedar/STATE.md"
+  : > "$c/cedar/CEDAR-LEAD-PAUSED"; : > "$c/cedar/CEDAR-LEAD-PAUSED.lifted-20261207-1543"
+  # (4) dogwood: a turn's request files carried out, open and answered (row m3-asks-and-requests-read-out)
+  shape dogwood "the request files of a turn carried out (FETCH, JOBS, QUEUE-ORDER, PUBLISH, PICTURES)" out '^CARRIER: the request files of a turn '
+  mkdir -p "$c/dogwood/turns/20261208-0607" "$c/dogwood/turns/.20261208-0607-FETCH-1"
+  printf '# State\nNEXT: fold the heron scroll.\n' > "$c/dogwood/STATE.md"
+  printf '{"fetch": [{"url": "the heron scans", "why": "page 3"}]}\n' > "$c/dogwood/turns/20261208-0607/FETCH.json"
+  printf '[2026-12-08 06:20] FETCHED the heron scans\n' > "$c/dogwood/turns/20261208-0607/FETCH-ANSWER.md"
+  printf '{"jobs": [{"id": "HE-003-fold", "what": "fold the heron scroll"}]}\n' > "$c/dogwood/turns/20261208-0607/JOBS.json"
+  printf '{"order": ["HE-003-fold"]}\n' > "$c/dogwood/turns/20261208-0607/QUEUE-ORDER.json"
+  printf '{"publish": [{"what": "the heron index"}]}\n' > "$c/dogwood/turns/20261208-0607/PUBLISH.json"
+  printf '{"pictures": [{"what": "the heron cover"}]}\n' > "$c/dogwood/turns/20261208-0607/PICTURES.json"
+  printf '# Turn context\nREQUEST-ANSWERS: one fetch answered.\n' > "$c/dogwood/TURN-CONTEXT.md"
+  printf '# Answers to the requests of the last turn\nFETCH: the heron scans.\n' > "$c/dogwood/REQUEST-ANSWERS.md"
+  # (5) elm: the charter shown each turn (row m3-charter-shown-each-turn)
+  shape elm "the charter shown each turn (CHARTER.md)" out '^charter: green '
+  printf '# Charter of elm\nWe read old maps.\nEvery turn: measure before you publish.\n' > "$c/elm/CHARTER.md"
+  printf '# Handover\nNEXT: the second map sheet.\n' > "$c/elm/HANDOVER.md"
+  # (6) fir: its own loop starts its lead with sol (row m3-kit-for-the-fifth-harness, its fixture)
+  shape fir "the harness sol" harness '^harness sol$'
+  printf '# Handover\nNEXT: read the fourth dune survey.\n' > "$c/fir/HANDOVER.md"
+  printf '#!/usr/bin/env bash\n# the loop of fir: one turn an hour, its lead in sol\nC=$(cd "$(dirname "$0")" && pwd)\nSOL=${FIR_SOL:-/usr/local/bin/sol}\nwhile :; do\n  SOL_EXTRA_RULE="lead" $SOL --tools -t max -C "$C" --done-file "$C/turns/DECISION.md" "Read TURN.md and do what it says." < /dev/null\n  sleep 3600\ndone\n' > "$c/fir/loop.sh"
+  # (7) gorse: nested project folders, each its own handover or plan, data not entered (row m3-move-in-takes-every-folder-shape)
+  shape gorse "nested project folders" out '^projects: green '
+  mkdir -p "$c/gorse/projects/ledger" "$c/gorse/projects/margins" "$c/gorse/code/fold" "$c/gorse/data"
+  printf '# Handover\nNEXT: fold the kestrel ledger, page 14.\n' > "$c/gorse/HANDOVER.md"
+  printf '# State of the ledger project\nPage 12 folded.\n' > "$c/gorse/projects/ledger/STATE.md"
+  printf '# Handover of the margins project\nNEXT: measure the margin notes.\n' > "$c/gorse/projects/margins/HANDOVER.md"
+  printf '# Plan of the fold package\n1. fold\n' > "$c/gorse/code/fold/PLAN.md"
+  head -c 2000000 /dev/zero > "$c/gorse/data/pages.bin"
+  # (8) hazel: no loop or turn script names its lead's harness (row m3-move-in-takes-every-folder-shape)
+  shape hazel "the harness not named by any loop or turn script" out '^harness: green '
+  printf '# Handover\nNEXT: index the wren letters, box 3.\n' > "$c/hazel/HANDOVER.md"
+  printf '#!/usr/bin/env bash\n# the loop of hazel: one turn every hour\nwhile :; do ./take_turn TURN.md > turns.log 2>&1; sleep 3600; done\n' > "$c/hazel/loop.sh"
+  # (9) ivy: no handover (a charter, a loop log, a package), and one file over 1 MiB (row m3-move-in-takes-every-folder-shape)
+  shape ivy "no handover (no HANDOVER.md, no STATE.md)" out '^move: green .*no handover found'
+  mkdir -p "$c/ivy/code/probe"
+  printf '# Charter of ivy\nWe probe runtimes and publish what we measure.\n' > "$c/ivy/CHARTER.md"
+  printf '2026-12-08 06:00 turn 20261208-0600 started\n' > "$c/ivy/loop.log"
+  printf 'print("probe")\n' > "$c/ivy/code/probe/job.py"
+  head -c 1200000 /dev/zero > "$c/ivy/weights.bin"
+  # (10) juniper: the answers kept in turns/<turn>/ alone (row m3-move-in-takes-every-folder-shape)
+  shape juniper "the answers of a turn's requests kept in turns/ alone" out '^copy: green .* [1-9][0-9]* answers kept in turns/'
+  mkdir -p "$c/juniper/turns/R-20261207-010000-aa01" "$c/juniper/turns/R-20261208-050000-bb02" "$c/juniper/turns/.20261208-0510-PUBLISH-1"
+  printf '# Handover\nNEXT: read the plover archive index.\n' > "$c/juniper/HANDOVER.md"
+  printf '{"fetch": ["the plover archive index"]}\n' > "$c/juniper/turns/R-20261207-010000-aa01/FETCH.json"
+  printf '# Fetch answer\nFETCH: the plover archive index, 41 pages.\n' > "$c/juniper/turns/R-20261207-010000-aa01/FETCH-ANSWER.md"
+  printf '{"door": "answered", "jobs": ["the gannet census"]}\n' > "$c/juniper/turns/R-20261208-050000-bb02/DOOR-ANSWER.json"
+  printf '# Jobs answer\nJOBS: the gannet census queued as job 7.\n' > "$c/juniper/turns/R-20261208-050000-bb02/JOBS-ANSWER.md"
+  printf '# Publish answer\nPUBLISH: held.\n' > "$c/juniper/turns/.20261208-0510-PUBLISH-1/PUBLISH-ANSWER.md"
   # STYLE: pictures and a style page, no company
   printf '# House style\n' > "$c/STYLE/STYLE.md"; printf 'png' > "$c/STYLE/logo.png"
-  # the house loop beside the companies folder: its table names alder and birch, and their turn scripts
-  printf 'COMPANIES = {\n    "alder": ("run_alder_turn.sh", "ALDER-LEAD-PAUSED"),\n    "birch": ("run_birch_turn.sh", "BIRCH-LEAD-PAUSED"),\n}\n' > "$t/run_company_loop.py"
+  # the house loop beside the companies folder: its table names four of them, and their turn scripts
+  printf 'COMPANIES = {\n    "alder": ("run_alder_turn.sh", "ALDER-LEAD-PAUSED"),\n    "birch": ("run_birch_turn.sh", "BIRCH-LEAD-PAUSED"),\n    "cedar": ("run_cedar_turn.sh", "CEDAR-LEAD-PAUSED"),\n    "dogwood": ("run_dogwood_turn.sh", "DOGWOOD-LEAD-PAUSED"),\n}\n' > "$t/run_company_loop.py"
   printf '#!/usr/bin/env bash\n# alder turn: the lead in claude print mode\ncd "$1" || exit 1\ntimeout -k 60 110m env HOME=/tmp \\\n  /usr/local/bin/claude -p --model some-model < /dev/null > turn.json\n' > "$t/run_alder_turn.sh"
   printf '#!/usr/bin/env bash\n# birch turn\nAGY=${BIRCH_AGY:-/usr/local/bin/agy-alt2}\n[[ -x "$AGY" ]] || { echo "no agy wrapper"; exit 75; }\n"$AGY" -p "Take your turn" --model gemini-4-xhigh --sandbox > agy-result.json\n' > "$t/run_birch_turn.sh"
+  printf '#!/usr/bin/env bash\n# cedar turn: the lead in codex\ncd "$1" || exit 1\ntimeout 3600 codex exec --full-auto "Take your turn" < /dev/null > turn.log 2>&1\n' > "$t/run_cedar_turn.sh"
+  printf '#!/usr/bin/env bash\n# dogwood turn: the lead in claude, a leg in grok\ncd "$1" || exit 1\nclaude -p "Take your turn" < /dev/null > turn.json && grok -p "check the fold" > leg.log\n' > "$t/run_dogwood_turn.sh"
   echo "$c"
 }
 
@@ -203,6 +260,8 @@ copy_all() {
     i=$((i + 1))
     copy_company "$d" "$out/$i" > "$out/$i.big" 2> "$out/$i.err" || red "company $i did not copy: $(head -c 160 "$out/$i.err" | tr '\n' ' ' | sed 's|/[^ ]*|<path>|g')"
     harness_of "$d" "$name" > "$out/$i.harness" 2> "$out/$i.err" || red "company $i: its loop could not be read: $(tail -n 1 "$out/$i.err" | cut -c1-160 | sed 's|/[^ ]*|<path>|g')"
+    # the fixture's company: its name, to read what it stands for (a real company's name is written nowhere)
+    [ "${WHAT:-}" != fixture ] || echo "$name" > "$out/$i.name"
   done
   echo "$i" > "$out/count"; echo "$SKIPPED" > "$out/skipped"
 }
@@ -235,7 +294,8 @@ case "$M1_PROGRAM" in /*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
 export M1_PROGRAM
 
 mask() { sed -E -e 's/[0-9a-f]{12,}/<id>/g' -e 's|/[^ ]*|<path>|g'; }
-ran=0 green=0 big_all=0 failed=""
+HOLES="LACKS: HOLES-ONEIRON.md: "   # the holes file's LACKS line: ruled to stay until stage 2 (q74 (6)), counted apart
+ran=0 green=0 carrier_only=0 lacking=0 holes=0 big_all=0 failed="" fixture_red=""
 : > "$S/all.lacks"; : > "$S/all.carrier"
 for i in $(seq 1 "$N"); do
   out=$S/rehearsal.$i
@@ -244,6 +304,12 @@ for i in $(seq 1 "$N"); do
   bash "$here/move_in_rehearsal.sh" $nh "$W/$i" > "$out" 2>&1 < /dev/null; rc=$?
   last=$(grep -v '^[[:space:]]*$' "$out" | tail -n 1)
   : > "$S/lacks.$i"; : > "$S/carrier.$i"
+  # the fixture's company: what it stands for, and the line that shows it covered
+  label="" shown=""
+  if [ "${WHAT:-}" = fixture ] && [ -f "$W/$i.name" ]; then
+    IFS='|' read -r fname what where pat < <(grep "^$(cat "$W/$i.name")|" "$SRC/../shapes")
+    label=" (fixture $fname: $what)"
+  fi
   if [ "$rc" = 0 ] && [[ "$last" == "move-in rehearsal: green"* ]]; then
     grep '^LACKS: ' "$out" | grep -vx 'LACKS: nothing' >> "$S/lacks.$i"
     grep '^CARRIER: ' "$out" >> "$S/carrier.$i"
@@ -253,8 +319,8 @@ for i in $(seq 1 "$N"); do
     echo "LACKS: the rehearsal stopped on the company's copy: $(mask <<< "$why")" >> "$S/lacks.$i"
   else
     why=${last#move-in rehearsal: red, }; why=${why%%:*}
-    failed="${failed:+$failed; }company $i: exit $rc, $(mask <<< "$why" | cut -c1-160)"
-    echo "company $i: the rehearsal did not run (exit $rc)"
+    failed="${failed:+$failed; }company $i$label: exit $rc, $(mask <<< "$why" | cut -c1-160)"
+    echo "company $i$label: the rehearsal did not run (exit $rc)"
     continue
   fi
   ran=$((ran + 1))
@@ -270,9 +336,18 @@ for i in $(seq 1 "$N"); do
     || echo "LACKS: nested project folders: a subfolder holds its own handover or plan (HANDOVER.md, STATE.md, PLAN.md); the move carries the top's alone and gives a project no note, place or room" >> "$S/lacks.$i"
   sort -u -o "$S/lacks.$i" "$S/lacks.$i"; cat "$S/lacks.$i" >> "$S/all.lacks"
   sort -u -o "$S/carrier.$i" "$S/carrier.$i"; cat "$S/carrier.$i" >> "$S/all.carrier"
-  k=$(grep -c . "$S/lacks.$i"); cr=$(grep -c . "$S/carrier.$i"); b=$(cat "$W/$i.big" 2> /dev/null || echo 0); big_all=$((big_all + b))
-  if [ "$k" = 0 ]; then echo "company $i: green, $cr CARRIER ($b files over 1 MiB not copied)"; green=$((green + 1))
-  else echo "company $i: $k LACKS, $cr CARRIER ($b files over 1 MiB not copied)"; fi
+  k=$(grep -vc "^$HOLES" "$S/lacks.$i"); h=$(grep -c "^$HOLES" "$S/lacks.$i"); cr=$(grep -c . "$S/carrier.$i")
+  b=$(cat "$W/$i.big" 2> /dev/null || echo 0); big_all=$((big_all + b))
+  hl=""; [ "$h" = 0 ] || { hl=", and the holes file's LACKS line (q74 (6): it stays until stage 2)"; holes=$((holes + 1)); }
+  if [ "$k" -gt 0 ]; then echo "company $i$label: $k LACKS, $cr CARRIER$hl ($b files over 1 MiB not copied)"; lacking=$((lacking + 1))
+  elif [ "$cr" -gt 0 ]; then echo "company $i$label: CARRIER only, $cr CARRIER$hl ($b files over 1 MiB not copied)"; carrier_only=$((carrier_only + 1))
+  else echo "company $i$label: green, 0 CARRIER$hl ($b files over 1 MiB not copied)"; green=$((green + 1)); fi
+  # a fixture's company: no LACKS line but the holes file's, and the line that shows its shape covered
+  if [ -n "$label" ]; then
+    [ "$k" = 0 ] || fixture_red="${fixture_red:+$fixture_red; }company $i$label still prints $(grep -v "^$HOLES" "$S/lacks.$i" | head -n 1 | cut -c1-160)"
+    if [ "$where" = harness ]; then grep -q -- "$pat" "$W/$i.harness"; else grep -q -- "$pat" "$out"; fi \
+      || fixture_red="${fixture_red:+$fixture_red; }company $i$label does not show its shape covered (no line $pat)"
+  fi
 done
 
 echo "TALLY: $(sort -u "$S/all.lacks" | grep -c .) distinct LACKS lines over the $ran companies rehearsed, the most hit first"
@@ -281,4 +356,7 @@ sort "$S/all.lacks" | uniq -c | sort -k1,1nr -k2 | while read -r count line; do 
 echo "TALLY CARRIER: $(sort -u "$S/all.carrier" | grep -c .) distinct CARRIER lines over the $ran companies rehearsed, apart from the LACKS lines"
 sort "$S/all.carrier" | uniq -c | sort -k1,1nr -k2 | while read -r count line; do echo "TALLY CARRIER $count of $ran: $line"; done
 [ -z "$failed" ] || red "$((N - ran)) of $N rehearsals did not run: $failed"
-echo "move-in all: every rehearsal ran: $N companies$([ -n "${WHAT:-}" ] && echo " of the fixture"), $green green, $((N - green)) with LACKS; $big_all files over 1 MiB not copied; $SKIPPED skipped by name"
+[ -z "$fixture_red" ] || red "every rehearsal ran, but on the fixture: $fixture_red"
+if [ "$lacking" = 0 ]; then none="none has a LACKS line other than the holes file's ($holes with the holes file's, q74 (6): it stays until stage 2)"
+else none="$lacking with a LACKS line other than the holes file's ($holes with the holes file's)"; fi
+echo "move-in all: every rehearsal ran: $N companies$([ -n "${WHAT:-}" ] && echo " of the fixture"), $green green, $carrier_only CARRIER only, $lacking with LACKS; $none; $big_all files over 1 MiB not copied; $SKIPPED skipped by name"
