@@ -342,6 +342,37 @@ impl Points<'_, '_> {
         crate::turn_plan::head_on_this_machine(&turns, set, &written)
     }
 
+    /// This machine's head as [`Points::head`] finds it, for a post (row m3-post-read-stops-at-the-room-head): with a
+    /// head row whose turn this act is shown, from the turns that FOLLOW the head (the family by parent), stepped on
+    /// from each turn that carries it on, not from every turn newer than the head. `head_on_this_machine` takes the
+    /// head on only to a turn that follows it, so the turns it is given here are all it would take of the walk by time
+    /// (each no older than the head row's turn, as there). So a post reads the few turns under its head, however long
+    /// the room and however old the head row's turn. Needs the families by parent complete (the links marker); with no
+    /// head row, or an unreadable one, it is [`Points::head`].
+    fn head_by_parent(&self) -> Option<Id> {
+        let row = self.call.view.get(&crate::turn_plan::head_key(self.room));
+        let named = row.as_ref().and_then(|row| postcard::from_bytes::<Id>(&row.body).ok());
+        let (Some(row), Some(named)) = (row, named) else { return self.head() };
+        let set = Some((named, WrittenOn { machine: row.stamp.machine, when: row.stamp.when }));
+        let (mut turns, mut written) = (Vec::new(), BTreeMap::new());
+        // With a head row whose turn this act is not shown, no shown turn is taken: the head is named as the row has it.
+        if let Some(floor) = self.turn(named).map(|turn| turn.at) {
+            let (mut at, mut passed) = (named, BTreeSet::from([named]));
+            loop {
+                for (id, turn) in self.linked(PARENT, at).into_iter().filter(|(_, turn)| turn.at >= floor) {
+                    let Some((_, on)) = self.turn_written(id) else { continue };
+                    written.insert(id, on);
+                    turns.push(StandingTurn { id, end: turn.end, row: turn, live: true, messages: Vec::new(), tail: None });
+                }
+                match crate::turn_plan::head_on_this_machine(&turns, set, &written) {
+                    Some(next) if passed.insert(next) => at = next,
+                    _ => break,
+                }
+            }
+        }
+        crate::turn_plan::head_on_this_machine(&turns, set, &written)
+    }
+
     /// The turns of a family from `from`, in its order, each confirmed by a point read: at most `want` of them.
     /// The range is read in windows of `want` rows and then twice the last, so a page costs about its own rows.
     /// The families are those of the places that hold the act's place ([`Families`]), merged by time.
@@ -693,7 +724,9 @@ pub(super) fn read_named(call: &Call<'_>, room: Id, named: &[Option<Id>], messag
         return None;
     }
     let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
-    let head = points.head();
+    // The head by the turns that follow it (row m3-post-read-stops-at-the-room-head): the families by parent are
+    // complete here (the links marker above), so the read stops at the head, however old its turn.
+    let head = points.head_by_parent();
     if head.is_some_and(|head| points.turn(head).is_none()) {
         return None;
     }
