@@ -181,6 +181,13 @@ const QUESTIONS_VERB: &str = "tasks.questions";
 /// The folder, in a key folder, where a start marks each answer to the person's questions it has shown, one file an
 /// ask (its id): an answer is shown once.
 pub const ANSWERS_SHOWN: &str = "answers-shown";
+/// The folder, in a key folder, where a start that read a room's older pages back for the answers to the person's asks
+/// and requests keeps what that read back found, one file a room (its id) (row m3-first-start-reads-no-whole-room-back;
+/// q153 (1)): the person, the room's newest turn when it read, the answers it found at or before that turn (newest
+/// first) and whether it reached the person's newest ended turn. A later start of the person reads back only to that
+/// turn, so a first start with no ended turn of the person on the room's newest page reads the pages written since,
+/// not the whole room again. The seat's own index, beside its other marks: never a row of the vault.
+pub const ROOMS_READ_BACK: &str = "rooms-read-back";
 /// The verb that revises a document in place; its input names the document at its top level (`entity`).
 const DOCUMENT_EDIT: &str = "memory.edit_document";
 /// The tag of the lane's direction note (row m3-look-cycle-inside): ONE note at the table's place, at most ten lines,
@@ -1864,21 +1871,67 @@ fn begins_as_answer(t: &Value) -> bool {
 /// first; and whether that turn of the person was among them (else older turns may hold more). An answer is a Complete
 /// turn of another. A turn the person posts itself in the room (an ask of its own, by `talk.turn.post`) ends no turn.
 fn answers_since_ended(turns: &[Value], me: &Value) -> (Vec<Value>, bool) {
+    let (ids, reach) = answers_until(turns, me, None);
+    (ids, reach == Reach::Ended)
+}
+
+/// Where a walk of a room's turns, newest first, for the answers to the person stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// At the person's newest ended turn: no older answer is shown.
+    Ended,
+    /// At the turn a former read back began at ([`ROOMS_READ_BACK`]): what lies at or before it, that read found.
+    Through,
+    /// At neither: older turns may hold more.
+    Neither,
+}
+
+/// [`answers_since_ended`], stopping also at the turn `through` (before it, which a former read back took).
+fn answers_until(turns: &[Value], me: &Value, through: Option<&Value>) -> (Vec<Value>, Reach) {
     let mut ids = Vec::new();
     if me.is_null() {
-        return (ids, true);
+        return (ids, Reach::Ended);
     }
     let kept = |t: &Value| t["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED) || m.starts_with(ASKED));
     for t in turns {
+        if through.is_some_and(|th| t["turn"] == *th) {
+            return (ids, Reach::Through);
+        }
         if t["row"]["author"] == *me {
             if t["end"] == "Complete" && kept(t) {
-                return (ids, true);
+                return (ids, Reach::Ended);
             }
         } else if t["end"] == "Complete" && begins_as_answer(t) {
             ids.push(t["turn"].clone());
         }
     }
-    (ids, false)
+    (ids, Reach::Neither)
+}
+
+/// The file of a key folder that keeps a room's read back; none for a room id that is not plain hex.
+fn read_back_file(folder: &std::path::Path, room: &str) -> Option<PathBuf> {
+    (!room.is_empty() && room.chars().all(|c| c.is_ascii_hexdigit())).then(|| folder.join(ROOMS_READ_BACK).join(room))
+}
+
+/// What a former read back of `room` for the person `me` found: the turn it began at, the answers at or before it
+/// (newest first) and whether it reached the person's newest ended turn. None when there is none of this person.
+fn read_back_of(folder: &std::path::Path, room: &str, me: &Value) -> Option<(Value, Vec<Value>, bool)> {
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(read_back_file(folder, room)?).ok()?).ok()?;
+    if kept["person"] != *me || kept["through"].is_null() {
+        return None;
+    }
+    Some((kept["through"].clone(), kept["answers"].as_array()?.clone(), kept["ended"].as_bool()?))
+}
+
+/// Keeps what a read back of `room` found (written whole, then moved in place: two starts at once never leave half).
+fn keep_read_back(folder: &std::path::Path, room: &str, me: &Value, through: &Value, answers: &[Value], ended: bool) {
+    let Some(file) = read_back_file(folder, room) else { return };
+    let _ = std::fs::create_dir_all(folder.join(ROOMS_READ_BACK));
+    let new = file.with_extension(format!("{}.new", std::process::id()));
+    let text = json!({"person": me, "through": through, "answers": answers, "ended": ended}).to_string();
+    if std::fs::write(&new, text).is_ok() && std::fs::rename(&new, &file).is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
 }
 
 /// Whether a turn read whole is addressed to the person: an answer to another seat's ask or request never is.
@@ -2071,22 +2124,43 @@ impl Hook {
         }
     }
 
-    /// The answers to the person's asks and requests on the room's older pages (as headers, newest first, from
-    /// `after`), read on only until a page holds the person's newest Complete turn: a room whose newest page holds it
-    /// reads none of them.
-    fn older_answers(&self, room: &str, mut after: Value, me: &Value) -> Result<Vec<Value>, String> {
-        let mut ids = Vec::new();
-        loop {
+    /// The answers to the person's asks and requests since its newest ended turn, of the room's newest page `newest`
+    /// (headers, newest first) and of its older pages (from `after`), read on only until a page holds the person's
+    /// newest Complete turn, or the turn a former read back of this seat began at (row
+    /// m3-first-start-reads-no-whole-room-back): what that read back found at or before it is taken from the key
+    /// folder ([`ROOMS_READ_BACK`]), so a first start reads only the pages written since, however long the room. What
+    /// it found is kept there again, from the newest turn now. A room whose newest page holds that turn of the person
+    /// reads none of them (and is not called here).
+    fn answers_read_back(&self, room: &str, newest: &[Value], mut after: Value, me: &Value) -> Result<Vec<Value>, String> {
+        let folder = self.folder.as_deref();
+        let former = folder.and_then(|f| read_back_of(f, room, me));
+        let through = former.as_ref().map(|(through, _, _)| through);
+        let (mut ids, mut reach) = answers_until(newest, me, through);
+        while reach == Reach::Neither && !after.is_null() {
             let args = format!("{{\"room\":{},\"after\":{after},\"rows\":{ROOM_TURNS},\"order\":\"NewestFirst\",\"limit\":0}}", json!(room));
             let page = headed(self.call("talk.read.room", &args)?.get("output").cloned().unwrap_or(Value::Null));
-            let (more, found) = answers_since_ended(page["turns"].as_array().map(Vec::as_slice).unwrap_or_default(), me);
+            let (more, r) = answers_until(page["turns"].as_array().map(Vec::as_slice).unwrap_or_default(), me, through);
             ids.extend(more);
+            reach = r;
             match &page["next_after"] {
-                next if found || next.is_null() => return Ok(ids),
-                next if *next == after => return Err(format!("talk.read.room gave the page before {after} again: the turns before it are not read")),
+                _ if reach != Reach::Neither => {}
+                next if !next.is_null() && *next == after => {
+                    return Err(format!("talk.read.room gave the page before {after} again: the turns before it are not read"));
+                }
                 next => after = next.clone(),
             }
         }
+        let ended = match (reach, former) {
+            (Reach::Through, Some((_, answers, ended))) => {
+                ids.extend(answers);
+                ended
+            }
+            (reach, _) => reach == Reach::Ended,
+        };
+        if let (Some(folder), Some(top)) = (folder, newest.first().map(|t| t["turn"].clone()).filter(|t| !t.is_null())) {
+            keep_read_back(folder, room, me, &top, &ids, ended);
+        }
+        Ok(ids)
     }
 
     /// The turns of `room` that `turns` name (their ids), each whole as `talk.read.turn` gives it, in their order: ONE
@@ -2444,8 +2518,8 @@ impl Hook {
                     // a page that does not hold that turn of the person reads on toward older turns.
                     let (mut answer_ids, ended) = answers_since_ended(&headers, &me);
                     if !ended && !page["next_after"].is_null() {
-                        match self.older_answers(room, page["next_after"].clone(), &me) {
-                            Ok(more) => answer_ids.extend(more),
+                        match self.answers_read_back(room, &headers, page["next_after"].clone(), &me) {
+                            Ok(all) => answer_ids = all,
                             Err(e) => unread.push(Unread::of("the answers to your asks and requests", &e)),
                         }
                     }
@@ -3395,6 +3469,18 @@ mod tests {
         assert_eq!(answers_since_ended(&page, &me), (vec![json!("t5"), json!("t4")], true));
         assert_eq!(answers_since_ended(&page[..4], &me), (vec![json!("t5"), json!("t4")], false));
         assert_eq!(answers_since_ended(&page, &Value::Null), (vec![], true));
+        // Row m3-first-start-reads-no-whole-room-back: a walk stops before the turn a former read back began at, and
+        // what that read back found is kept in the key folder, of one person.
+        assert_eq!(answers_until(&page[2..], &me, Some(&json!("t4"))), (vec![json!("t5")], Reach::Through));
+        assert_eq!(answers_until(&page[2..], &me, Some(&json!("t9"))), (vec![json!("t5"), json!("t4")], Reach::Ended));
+        assert_eq!(answers_until(&page[2..4], &me, None), (vec![json!("t5"), json!("t4")], Reach::Neither));
+        let folder = std::env::temp_dir().join(format!("hook-read-back-{}", std::process::id()));
+        assert!(read_back_of(&folder, "01ab", &me).is_none());
+        keep_read_back(&folder, "01ab", &me, &json!("t4"), &[json!("t4"), json!("t1")], false);
+        assert_eq!(read_back_of(&folder, "01ab", &me), Some((json!("t4"), vec![json!("t4"), json!("t1")], false)));
+        assert!(read_back_of(&folder, "01ab", &json!("other")).is_none());
+        assert!(read_back_file(&folder, "../x").is_none());
+        let _ = std::fs::remove_dir_all(&folder);
         let mut whole = turn("t4", "owner", "Complete", "answer to ask 01bb (ask): which scale");
         whole["messages"] = json!([{"text": "answer to ask 01bb (ask): which scale\n\nthe old one"}]);
         whole["row"]["addressed_to"] = json!(["me"]);
