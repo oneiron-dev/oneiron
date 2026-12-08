@@ -19,13 +19,72 @@
 #            tasks.not_in_that_state, naming the close, and a hand-in (by the holder of c-taken, by the builder who
 #            handed c-handed in) is refused program.not_the_holder, the task closed; the hand-in that stood is not replaced;
 #   kept     nothing is deleted: the six tasks stand at the table, c-base still open.
+# THE CALLABLE MODE (row m3-table-close-helper-is-callable): the same close, of ONE row of a real table, at the vault's
+# Owner door, with nothing made, built or scratched:
+#   M1_PROGRAM=<oneiron> bash tools/m3/table_close_in_vault.sh --close <row> --reason <text> --table-state closed|landed --door <the Owner's door> --place <the table's place>
+# <row> is the id the table knows the row by (the task's line, as a seat's take and finish find it), or the task's id.
+# The table's state is given, never guessed (a closed and a landed row can both read Open in the vault). closed: the
+# Owner's tasks.steer Close at the table's place with the reason, from any state: exit 0 and ONE line "closed: task <id>
+# (row <row>) from <state>, why: <reason>"; a task already closed (Done, Failed, Cancelled): exit 0, "already closed:
+# task <id> (row <row>) reads <state>; nothing written". landed: refused by name, table.row_landed, nothing changed (take
+# and finish close a landed row): exit 3. No task for the row: tasks.not_found on stderr, exit 4. A refusal of the
+# vault: its answer printed WHOLE on stderr, exit 1; nothing is half done (the close is one act).
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/table_close_in_vault.sh [--keep]
 # One line a case, then the last line: "table close in vault: green (...)" or "table close in vault: red, <first unexpected
-# answer>"; exit 0, 1, 2 (an argument other than --keep: this usage).
+# answer>"; exit 0, 1, 2 (an argument other than --keep or the callable mode's: this usage).
 # M3 piece: 7
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
+usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
+if [ "${1:-}" = --close ]; then
+  ROW="" REASON="" STATE="" DOOR="" PLACE=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --close) [ $# -ge 2 ] || usage; ROW=$2; shift 2 ;;
+      --reason) [ $# -ge 2 ] || usage; REASON=$2; shift 2 ;;
+      --table-state) [ $# -ge 2 ] || usage; STATE=$2; shift 2 ;;
+      --door) [ $# -ge 2 ] || usage; DOOR=$2; shift 2 ;;
+      --place) [ $# -ge 2 ] || usage; PLACE=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$ROW" ] && [ -n "$REASON" ] && [ -n "$DOOR" ] && [ -n "$PLACE" ] && [ -n "${M1_PROGRAM:-}" ] || usage
+  case "$STATE" in
+    landed) echo "table close in vault: refused, table.row_landed: the row $ROW is landed on the table; take and finish close a landed row in the vault; nothing changed" >&2; exit 3 ;;
+    closed) ;;
+    *) usage ;;
+  esac
+  W=$(mktemp -d "${TMPDIR:-/tmp}/table-close.XXXXXX") || exit 1
+  trap 'rm -rf "$W"' EXIT
+  call() { ( cd "$W" && ONEIRON_DOOR=$DOOR timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" call "$1" --place "$PLACE" "$2" ); }
+  call tasks.list '{"asked":null,"origin":null,"role":null,"live_only":false,"count":0,"after":null,"ready_only":false}' > "$W/list" 2> "$W/list.err"
+  found=$(python3 -I - "$W/list" "$ROW" <<'PY'
+import json, sys
+try: d = json.load(open(sys.argv[1]))
+except Exception: sys.exit(2)
+if d.get("answer") != "done": sys.exit(2)
+out = d.get("output", d)
+for item in out.get("tasks") or []:
+    t = item[-1] if isinstance(item, list) else item
+    if sys.argv[2] in (t.get("line"), t.get("task")): print(t["task"], t.get("state")); sys.exit(0)
+sys.exit(4)
+PY
+)
+  rc=$?
+  if [ $rc = 2 ]; then { echo "table close in vault: refused, the vault's tasks.list at the table's place:"; cat "$W/list" "$W/list.err"; } >&2; exit 1; fi
+  if [ $rc != 0 ] || [ -z "$found" ]; then echo "table close in vault: refused, tasks.not_found: no task at the table's place $PLACE is the row $ROW; nothing changed" >&2; exit 4; fi
+  TASK=${found%% *}; WAS=${found#* }
+  case "$WAS" in Done|Failed|Cancelled) echo "already closed: task $TASK (row $ROW) reads $WAS; nothing written"; exit 0 ;; esac
+  call tasks.steer "$(python3 -I -c 'import json, sys; print(json.dumps({"Close": {"task": sys.argv[1], "reason": sys.argv[2]}}))' "$TASK" "$REASON")" > "$W/close" 2> "$W/close.err"
+  rc=$?
+  if [ $rc != 0 ] || [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("answer"))' "$W/close" 2> /dev/null)" != done ]; then
+    { echo "table close in vault: refused, the vault's tasks.steer Close of task $TASK (row $ROW, from $WAS):"; cat "$W/close" "$W/close.err"; } >&2; exit 1
+  fi
+  echo "closed: task $TASK (row $ROW) from $WAS, why: $REASON"
+  exit 0
+fi
+case "${1:-}" in ""|--keep) ;; *) usage ;; esac
 eval "$(sed -e '/^team_claim_dep() {/,$d' -e "s|^HERE=.*|HERE=$m2|" "$m2/team_claim_dep.sh")"
 red() { echo "table close in vault: red, $1"; exit 1; }
 build || red "$WHY"
@@ -93,13 +152,26 @@ declare -A WHYC
 for r in c-open c-taken c-back c-wait c-handed; do
   WHYC[$r]="closed on the table: $r is folded into another row"
   printf '%s\t%s\n' "${TK[$r]}" "${WHYC[$r]}" >> "$T/rows.want"
-  o "close.$r" tasks.steer "$(python3 -I -c 'import json, sys; print(json.dumps({"Close": {"task": sys.argv[1], "reason": sys.argv[2]}}))' "${TK[$r]}" "${WHYC[$r]}")"
-  isdone "close.$r" || red "the Owner's close of $r ($(echo "$before" | tr ' ' '\n' | grep "^$r=")): $(first "$T/close.$r.err" "$T/close.$r")"
-  [ "$(jget "$T/close.$r" verb)" = tasks.steer ] || red "the close of $r is not one act tasks.steer: $(first "$T/close.$r")"
+  was=$(echo "$before" | tr ' ' '\n' | sed -n "s/^$r=//p")
+  M1_PROGRAM=$PA bash "$0" --close "$r" --reason "${WHYC[$r]}" --table-state closed --door "$DOOR_A" --place "$TABLE" > "$T/close.$r" 2> "$T/close.$r.err" \
+    || red "the callable mode's close of $r ($was): $(first "$T/close.$r.err" "$T/close.$r")"
+  [ "$(cat "$T/close.$r")" = "closed: task ${TK[$r]} (row $r) from $was, why: ${WHYC[$r]}" ] || red "the callable mode's line of $r does not name the task and the state it closed from: $(first "$T/close.$r")"
 done
-OWN=$(actor "$T/close.c-open")
+OWN=$(actor "$T/get.c-open")
 [ -n "$OWN" ] && [ "$OWN" != "$P1" ] && [ "$OWN" != "$P2" ] || red "the close is signed by no Owner of its own: ${OWN:-none}"
-echo "close: green (the Owner ${OWN:0:12} closed each of the five in one act, tasks.steer Close with its reason, from Open, Taken, Open after a give-back, Open not ready, Taken and handed in)"
+echo "close: green (the Owner ${OWN:0:12} closed each of the five through the callable mode, one act, tasks.steer Close with its reason, from Open, Taken, Open after a give-back, Open not ready, Taken and handed in; e.g. $(cut -c1-120 "$T/close.c-taken"))"
+# the callable mode's three other answers: a landed row refused, a row already closed, a row not found
+M1_PROGRAM=$PA bash "$0" --close c-base --reason "landed" --table-state landed --door "$DOOR_A" --place "$TABLE" > "$T/cm.landed" 2> "$T/cm.landed.err"; rc=$?
+[ $rc = 3 ] && grep -qF "table.row_landed" "$T/cm.landed.err" && [ ! -s "$T/cm.landed" ] && [ "$(state_of c-base)" = Open ] \
+  || red "the callable mode's close of a landed row was not refused by name with nothing changed (exit $rc): $(first "$T/cm.landed.err" "$T/cm.landed")"
+echo "landed refused: green (exit 3, $(cut -c1-110 "$T/cm.landed.err"); c-base still Open)"
+M1_PROGRAM=$PA bash "$0" --close c-taken --reason "closed twice" --table-state closed --door "$DOOR_A" --place "$TABLE" > "$T/cm.again" 2> "$T/cm.again.err"; rc=$?
+[ $rc = 0 ] && [ "$(cat "$T/cm.again")" = "already closed: task ${TK[c-taken]} (row c-taken) reads Done; nothing written" ] \
+  || red "the callable mode's close of a row already closed (exit $rc): $(first "$T/cm.again" "$T/cm.again.err")"
+echo "already closed: green (exit 0, $(cut -c1-120 "$T/cm.again"))"
+M1_PROGRAM=$PA bash "$0" --close c-nowhere --reason "no such row" --table-state closed --door "$DOOR_A" --place "$TABLE" > "$T/cm.none" 2> "$T/cm.none.err"; rc=$?
+[ $rc = 4 ] && grep -qF "tasks.not_found" "$T/cm.none.err" && [ ! -s "$T/cm.none" ] || red "the callable mode's close of a row not found (exit $rc): $(first "$T/cm.none.err" "$T/cm.none")"
+echo "task not found: green (exit 4, $(cut -c1-110 "$T/cm.none.err"))"
 
 # list: closed, by whom, why
 o list tasks.list '{"asked":null,"origin":null,"role":null,"live_only":false,"count":0,"after":null,"ready_only":false}' || red "the Owner's tasks.list: $(first "$T/list.err")"
