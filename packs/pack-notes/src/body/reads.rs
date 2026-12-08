@@ -379,9 +379,12 @@ fn found_first(act: &Act, args: &FindArgs, count: usize, held: &[NoteFound]) -> 
 }
 
 /// The writer-only notes inside the call's place that the view gives: from Memory's order of them by time where it
-/// keeps one (row hole-list-index: the notes of that kind alone are read), else by a read of every note.
+/// keeps one (row hole-list-index: the notes of that kind alone are read; row m3-notes-find-flat-in-old-vault: of
+/// that kind, the ones this act's caller wrote, `core_memory::index::facet_of_writer`, the only ones a find keeps of
+/// a note for its writer alone), else by a read of every note. Each row is still read back through the act's view,
+/// so the holders term judges it as before.
 fn held_notes(act: &Act) -> Vec<core_pack_api::rows::memory::Seen> {
-    let at = Newest { place: act.cx.place, facet: format!("\u{1}{}", kinds::PRIVATE_NOTE), edited: false };
+    let at = Newest { place: act.cx.place, facet: format!("\u{3}{}\u{3}{}", kinds::PRIVATE_NOTE, act.cx.actor.id.to_hex()), edited: false };
     let mut rows = Vec::new();
     let mut after: Option<Vec<u8>> = None;
     loop {

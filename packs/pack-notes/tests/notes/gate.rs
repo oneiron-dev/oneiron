@@ -761,3 +761,45 @@ fn a_list_of_one_tag_cut_at_a_count_gives_what_the_read_of_every_note_gives_and_
     let ledger: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs { tag: Some("ledger".into()), count: Some(3), ..ListArgs::default() }, home());
     assert_eq!(ids(&ledger), vec![charters[5], charters[4], charters[3]], "a second tag has its own list");
 }
+
+/// Row m3-notes-find-flat-in-old-vault: a find reads a writer's own held notes from Memory's order by that writer
+/// alone, and answers as the read of every held note did: each writer is given its own held note that has the words,
+/// with the shared notes that have them, best first; never another writer's held note, at any count.
+#[test]
+fn a_find_gives_each_writer_its_own_held_notes_and_never_another_writers() {
+    use pack_notes::forms::{CreateArgs, Created, Overrides};
+    use pack_notes::note_kinds::Level;
+    let mut vault = vault();
+    let bea = vault.let_in("Bea", Some(home()));
+    let held = |title: &str, text: &str| CreateArgs { overrides: Overrides { level: Some(Level::WriterOnly), ..Overrides::default() }, ..a_note("research", title, text) };
+    let mut shared = Vec::new();
+    for i in 0..5 {
+        let made: Created = vault.owner(verbs::CREATE, &a_note("research", &format!("Shared {i}"), "the alder ledger stands"), home());
+        shared.push(made.note);
+        vault.machine.later(1_000);
+    }
+    let mut owners = Vec::new();
+    for i in 0..3 {
+        let made: Created = vault.owner(verbs::CREATE, &held(&format!("Owner held {i}"), "the alder ledger, quillon of the Owner"), home());
+        owners.push(made.note);
+        vault.machine.later(1_000);
+    }
+    let beas: Created = done_as(&mut vault, &bea, verbs::CREATE, &held("Bea held", "the alder ledger, quillon of Bea"), home());
+    vault.machine.later(1_000);
+    let ids = |found: &[NoteFound]| found.iter().map(|f| f.note.note).collect::<Vec<_>>();
+    let by_owner = |vault: &mut proofs_host::Vault, words: &str, count: Option<u32>| -> Vec<NoteFound> { vault.owner(verbs::FIND, &FindArgs { words: words.into(), kind: None, count }, home()) };
+    let by_bea = |vault: &mut proofs_host::Vault, words: &str, count: Option<u32>| -> Vec<NoteFound> { done_as(vault, &bea, verbs::FIND, &FindArgs { words: words.into(), kind: None, count }, home()) };
+    let own = by_owner(&mut vault, "quillon", None);
+    assert_eq!(ids(&own), owners.iter().rev().copied().collect::<Vec<_>>(), "the Owner's own held notes, newest first, never Bea's");
+    let hers = by_bea(&mut vault, "quillon", None);
+    assert_eq!(ids(&hers), vec![beas.note], "Bea's own held note alone");
+    for count in [None, Some(1), Some(4), Some(20)] {
+        let hers = by_bea(&mut vault, "alder ledger", count);
+        assert!(ids(&hers).iter().all(|id| !owners.contains(id)), "never the Owner's held notes to Bea at {count:?}: {hers:?}");
+        let every = by_bea(&mut vault, "alder ledger", None);
+        assert_eq!(ids(&hers), ids(&every)[..count.map_or(every.len(), |c| (c as usize).min(every.len()))].to_vec(), "cut at {count:?}");
+        assert!(ids(&every).contains(&beas.note) && shared.iter().all(|id| ids(&every).contains(id)), "hers and the shared ones: {every:?}");
+        let his = by_owner(&mut vault, "alder ledger", count);
+        assert!(!ids(&his).contains(&beas.note), "never Bea's held note to the Owner's find at {count:?}");
+    }
+}

@@ -217,6 +217,7 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
         doc.level = b.level;
         doc.edited = crate::moves::document_edited(view, id).map(|(at, _)| at);
         doc.facets = crate::index::facets_of(&b);
+        crate::index::file_held_by_writer(&mut doc, &row.kind, crate::holders::is_held(view, key), &row.stamp.who);
         doc.text = Some(entity_text(view, id, &b, None));
         doc.sources = entity_sources(view, id, b.level, &lineage, None);
     } else if *t == TABLE_EDGE {

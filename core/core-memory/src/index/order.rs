@@ -28,8 +28,9 @@ pub const ORDER_FACET_FIELD: &str = "kind";
 pub const ORDER_TAGS_FIELD: &str = "tags";
 /// What the row at [`order_built_key`] holds: the issue of the order this machine built at an open. `true` (read as
 /// 1) was the order of the kind facets alone; 2 files each tag too (row m3-notes-reads-flat-in-old-vault), so a vault
-/// built at 1 is filed again once, at its next open, and a list of one tag reads every note that has it.
-pub const ORDER_BUILT: u8 = 2;
+/// built at 1 is filed again once, at its next open, and a list of one tag reads every note that has it; 3 files each
+/// held row by its writer too (row m3-notes-find-flat-in-old-vault, [`facet_of_writer`]).
+pub const ORDER_BUILT: u8 = 3;
 
 /// Whether this program keeps the order (row hole-list-edited-index): always, but in a program made to stand for one
 /// from before the order ([`keep_no_order`]).
@@ -69,6 +70,25 @@ pub fn facet_of_row_kind(kind: &Name) -> String {
 /// The facet of every entity row with one tag (a line of its field `tags`).
 pub fn facet_of_tag(tag: &str) -> String {
     format!("\u{2}{tag}")
+}
+
+/// The facet of every row of one held kind (read only by its holders, `ReaderRule::Holders`) that one writer wrote:
+/// the proved writer of the act that wrote the row as it stands (its stamp's `who`). Row
+/// m3-notes-find-flat-in-old-vault: a find of a writer's own held notes reads that writer's rows alone, not every held
+/// row of the place with a judgement of each.
+pub fn facet_of_writer(kind: &Name, writer: &core_base::fingerprint::Id) -> String {
+    format!("\u{3}{kind}\u{3}{}", writer.to_hex())
+}
+
+/// [`facet_of_writer`] added to `doc`'s facets where its row is `held` (its kind is read by its holders alone,
+/// `ReaderRule::Holders`, or a holders list stands for it).
+pub fn file_held_by_writer(doc: &mut IndexDoc, kind: &Name, held: bool, writer: &core_base::fingerprint::Id) {
+    if held {
+        let facet = facet_of_writer(kind, writer);
+        if !doc.facets.contains(&facet) {
+            doc.facets.push(facet);
+        }
+    }
 }
 
 /// What [`TABLE_ORDER_ROW`] holds of one row.
