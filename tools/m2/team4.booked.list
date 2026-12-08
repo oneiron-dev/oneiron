@@ -1,0 +1,12 @@
+# every booked command of the fourth team read (TEAM4), in the order of its FINDINGS.md (TEAM4-02.1 is the read's day of eight seats)
+TEAM4-01 bash tools/m2/team4_cross_disconnect_replace.sh
+TEAM4-02.1 bash tools/m2/team4_day_eight_seats.sh
+TEAM4-02.2 bash tools/m2/team4_prelanding_restore.sh
+TEAM4-03 bash tools/m2/team4_export_neighbor_inflight.sh
+TEAM4-04 bash tools/m2/team3x_import_repairs_branch_rename.sh
+TEAM4-05.1 bash tools/m2/team4_disconnect_after_poll.sh
+TEAM4-05.2 bash tools/m2/team4_cross_inflight_try.sh
+TEAM4-05.3 bash tools/m2/team4_cross_disconnect_try.sh
+TEAM4-06 sed -n '233,249p;344,387p;488,520p' packs/pack-program/src/body.rs
+TEAM4-07.1 bash tools/m2/team4_fence_tools.sh
+TEAM4-07.2 bash tools/m2/sessions_mcp_kit.sh
