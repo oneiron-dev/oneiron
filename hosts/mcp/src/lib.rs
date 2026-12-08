@@ -44,8 +44,11 @@
 //! later reply carries it. A first reply that is over the budget with it comes in parts, and its first part is still
 //! ONE text alone within the budget (row hole-reply-budget-with-the-door-start: a seat that reads its replies inline
 //! reads that one text): the start stands inside it on its first line, after the part's words, as one JSON string
-//! ([`start_on_one_line`]), counted in the budget; the parts joined, each without its first line, are the reply. A
-//! hook that gave the start before the instructions, or before the first reply, gives the seat the only one. Nothing is cut silently.
+//! ([`start_on_one_line`]), counted in the budget; the parts joined, each without its first line, are the reply. That
+//! holds for a start given at the first reply alone; a session whose instructions held the start (the word
+//! [`START_WORD`]) gets it in its first reply as the second text after the reply's own, a long reply's first part
+//! too, the budget counting both, so that the seat reads the instructions' start word for word once more
+//! ([`Replies::budgeted_beside`], row m3-door-start-no-hook-starts-once). A hook that gave the start before the instructions, or before the first reply, gives the seat the only one. Nothing is cut silently.
 //!
 //! ONE START FOR A HOOKED SEAT (row m3-hooked-seat-gets-one-start): a harness may connect its MCP servers before its
 //! start hook runs (Claude Code may), and the SSH form's server and hooks share no process. So the instructions hold
@@ -254,6 +257,21 @@ impl Replies {
     /// ([`start_on_one_line`]), and the budget counts it, so that part's slice of the reply is that much shorter. The
     /// parts joined, each without its first line, are still the reply byte for byte.
     pub fn budgeted_with(&self, asked: &Value, result: Value, extra: Option<&str>) -> Value {
+        self.budgeted_shaped(asked, result, extra, false)
+    }
+
+    /// THE START BESIDE THE FIRST PART (row m3-door-start-no-hook-starts-once): the same, for a session whose
+    /// instructions gave the start (the entry's word [`START_WORD`]): its first tool reply carries that start once more
+    /// as one text after the reply's own, a long reply's first part too, the budget counting both (that part's slice
+    /// of the reply is that much shorter; the line stays within the budget). Such a seat read the start in the
+    /// instructions already, and reads the same start word for word after the reply's own text
+    /// (tools/m3/start_at_the_door_with_no_hook.sh). A budget too small for the start beside a part's line and a
+    /// slice of the reply gives the shape of [`Replies::budgeted_with`] (the start inside the one text, cut to stand).
+    pub fn budgeted_beside(&self, asked: &Value, result: Value, start: &str) -> Value {
+        self.budgeted_shaped(asked, result, Some(start), true)
+    }
+
+    fn budgeted_shaped(&self, asked: &Value, result: Value, extra: Option<&str>, beside: bool) -> Value {
         let with_extra = |mut result: Value| {
             if let (Some(extra), Some(content)) = (extra, result.get_mut("content").and_then(Value::as_array_mut)) {
                 content.push(json!({"type": "text", "text": extra}));
@@ -275,13 +293,23 @@ impl Replies {
         held.0 += 1;
         let id = format!("r{}-{}", held.0, self.stamp);
         let room = self.room(asked, &failed);
-        let said = extra.map(|start| start_on_one_line(start, room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE)));
-        let first = part_said(&id, &text, 0, room, said.as_deref());
+        // the start beside the part: the room left with it as a second text, when a part's line and a slice still stand
+        let beside = extra.filter(|_| beside).and_then(|start| {
+            let room = self.budget.saturating_sub(line_of(asked, &json!({"content": [{"type": "text", "text": ""}, {"type": "text", "text": start}], "isError": failed})).len());
+            (room >= part_line_width(&id, &text) + MIN_SLICE).then_some((start, room))
+        });
+        let content = match beside {
+            Some((start, room)) => json!([{"type": "text", "text": part(&id, &text, 0, room)}, {"type": "text", "text": start}]),
+            None => {
+                let said = extra.map(|start| start_on_one_line(start, room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE)));
+                json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
+            }
+        };
         held.1.push_back((id, text));
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        json!({"content": [{"type": "text", "text": first}], "isError": failed})
+        json!({"content": content, "isError": failed})
     }
 
     /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked`.
@@ -537,7 +565,11 @@ impl Server {
             Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
                 Ok(call) if call.name == MORE_TOOL => Ok(replies.more(&id, &cursor_of(call.arguments.as_deref()))),
                 Ok(call) if call.name == MAP_TOOL => Ok(replies.budgeted_with(&id, self.start_map(), None)),
-                Ok(call) => self.call_tool(&call).map(|result| replies.budgeted_with(&id, result, self.start_for_reply(replies).as_deref())),
+                // the start the instructions gave rides beside the first reply's own text, a start given here alone inside it
+                Ok(call) => self.call_tool(&call).map(|result| match self.start_for_reply(replies) {
+                    Some((start, true)) => replies.budgeted_beside(&id, result, &start),
+                    start => replies.budgeted_with(&id, result, start.as_ref().map(|(start, _)| start.as_str())),
+                }),
                 Err(why) => Err((-32602, why)),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
@@ -567,12 +599,13 @@ impl Server {
     }
 
     /// THE START AT THE DOOR for a tool reply: the same once, in the session's first, unless a hook gave the start
-    /// since (or before: a session with no `initialize` asks here first); never again.
-    fn start_for_reply(&self, replies: &Replies) -> Option<String> {
+    /// since (or before: a session with no `initialize` asks here first); never again. With it, whether the
+    /// instructions gave it too.
+    fn start_for_reply(&self, replies: &Replies) -> Option<(String, bool)> {
         let owed = match replies.door_start() {
             DoorStart::Off | DoorStart::Done => return None,
-            DoorStart::Unasked => (!self.hook_gave_start()).then(|| self.start_shown(&replies.door_session(), false)),
-            DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some(shown),
+            DoorStart::Unasked => (!self.hook_gave_start()).then(|| (self.start_shown(&replies.door_session(), false), false)),
+            DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some((shown, true)),
         };
         *replies.start.borrow_mut() = DoorStart::Done;
         owed
@@ -1378,6 +1411,36 @@ mod tests {
         let line = first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().0.to_string();
         assert!(line.contains("cut here to stand within the reply budget"), "{line}");
         assert_eq!(read_all(&replies, &first).0, text, "a small budget: the start cut on its line, the reply whole");
+    }
+
+    /// Row m3-door-start-no-hook-starts-once: a session whose instructions gave the start gets it in a long first
+    /// reply as the second text after the first part's own, word for word, the line within the budget; the parts joined
+    /// are the reply byte for byte; a budget too small for it beside a part takes the start inside the one text.
+    #[test]
+    fn a_long_first_reply_after_the_instructions_holds_the_start_beside_its_own() {
+        let text: String = (0..4000).map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7))).collect();
+        let long: String = (0..400).map(|i| format!("- note {i}: 設計の行 \"quoted\"\n")).collect();
+        let start = door_start_text(&long, true);
+        for budget in [4000, 8000] {
+            let replies = Replies::new(budget);
+            let first = replies.budgeted_beside(&json!(3), reply(&text), &start);
+            let texts = first["content"].as_array().unwrap();
+            assert_eq!(texts.len(), 2, "the part's own text, then the start: {first}");
+            assert_eq!(texts[1]["text"], start.as_str(), "the start word for word, budget {budget}");
+            assert!(!texts[0]["text"].as_str().unwrap().contains(DOOR_START));
+            assert!(first.get("structuredContent").is_none());
+            let (joined, parts) = read_all(&replies, &first);
+            assert_eq!(joined, text, "budget {budget}");
+            assert!(parts.len() > 1 && parts.iter().all(|p| !p.contains(DOOR_START)), "no part's line carries the start");
+        }
+        let short = reply("a short answer");
+        let first = Replies::new(DEFAULT_BUDGET).budgeted_beside(&json!(3), short, &start);
+        assert_eq!(first["content"][1]["text"], start.as_str(), "a reply within the budget: the start after its own, as before");
+        let replies = Replies::new(1200);
+        let first = replies.budgeted_beside(&json!(3), reply(&text), &start);
+        assert_eq!(first["content"].as_array().unwrap().len(), 1, "a budget too small for the start beside a part: one text");
+        assert!(first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().0.contains(DOOR_START));
+        assert_eq!(read_all(&replies, &first).0, text, "a small budget: the reply whole");
     }
 
     fn content_text(result: &Value) -> String {
