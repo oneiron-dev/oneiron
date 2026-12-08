@@ -19,7 +19,16 @@
 #             the same bytes as the host A form's (the receipt aside: it names the call), and its server ran through ssh;
 #   start     the wrapper of each form around a stand-in harness (no model: it prints what it was handed) hands it hook
 #             start's recall, with the row given to the seat by name; the ssh form's recall is the same bytes as the host
-#             A form's, and its hook start ran through ssh;
+#             A form's, and its hook start ran through ssh. THE SAME CALL AT THE SAME STAGE (row
+#             m3-kits-ssh-form-green-on-the-head): each form's start is the first start of a session of its own, and a
+#             first start also shows the seat's last turns kept in its room before that session (row
+#             m3-first-start-shows-what-was-carried); so the two starts are compared at the same stage, none of the
+#             seat's turns kept in its room by either form: the host A form's stand-in holds its turn open (it was
+#             handed its words) until the ssh form's whole turn has run, and only then answers, so both hook ends follow
+#             both starts. Both replies are compared whole, byte for byte, but the session each wrapper was handed
+#             (ONEIRON_SESSION, named by the check, one a form): a first start that shows what was carried names its own
+#             session in that line (the turns the mcp case's door starts kept, for a kit whose entry names the room), so
+#             the ssh form's recall is the host A form's with the ssh form's session in place of the host A form's;
 #   end       each form's hook end keeps its turn Complete in the seat's room, with what the stand-in said ("kept turn
 #             <its own turn> in room <the seat's room>", the same line but the turn); the ssh form's ran through ssh;
 #   gone      the kit printed for a host that is not reached (192.0.2.1, a documentation address): each hook ends with
@@ -104,10 +113,10 @@ calls() { grep -c -P "^\Q$1\E\t.*$2\$" "$T/ssh.log"; }
 # the MCP client: the entry as the harness reads it (TOML for codex and grok, prime-agent's settings for sol), started with
 # that entry's variables and PATH (and HOME) alone; initialize, tools/list, people_read at the seat's place
 cat > "$T/client.py" <<PY
-import hashlib, json, os, sys, tomllib
+import hashlib, json, os, sys, time, tomllib
 sys.path.insert(0, "$m2")
 from mcp_client import Red, Session, whole
-path, person, place, home = sys.argv[1:5]
+path, person, place, home, hold, kept = sys.argv[1:7]
 s = None
 try:
     if path.endswith(".toml"):
@@ -132,7 +141,14 @@ try:
     if actor != person: raise Red(f"people_read was answered as {actor}, not the seat's person {person}")
     body = json.dumps({k: v for k, v in o.items() if k != "receipt"}, sort_keys=True)
     h = lambda b: hashlib.sha256(b.encode()).hexdigest()[:16]
-    print(json.dumps({"ok": True, "tools": len(names), "list": h(json.dumps(tl["result"], sort_keys=True)), "call": h(body), "bytes": len(body), "actor": actor, "answer": o.get("answer")}))
+    open(kept, "w").write(body)
+    print(json.dumps({"ok": True, "tools": len(names), "list": h(json.dumps(tl["result"], sort_keys=True)), "call": h(body), "bytes": len(body), "actor": actor, "answer": o.get("answer")}), flush=True)
+    if hold:
+        # its session held open (its door's start, when it gave one, not yet ended) until <hold>.go is there
+        open(hold + ".held", "w").close()
+        t = time.time()
+        while not os.path.exists(hold + ".go") and time.time() - t < 600:
+            time.sleep(0.1)
 except (Red, OSError, KeyError, ValueError, tomllib.TOMLDecodeError) as x:
     print(json.dumps({"ok": False, "why": f"{type(x).__name__}: {x}"})); sys.exit(1)
 finally:
@@ -149,12 +165,23 @@ files() { # <kind> <kit> <workspace>: prints the entry's path
   [ -s "$entry" ] && [ -s "$at/oneiron-seat" ] && python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$at/oneiron-seat" || return 1
   echo "$entry"
 }
-# run a form's wrapper around a stand-in that prints what it was handed: <wrapper> <task> <out> [HOME for ssh]
+# run a form's wrapper around a stand-in that prints what it was handed: <wrapper> <task> <out> [HOME for ssh] [hold]
+# [session]; with <hold> (a path), the stand-in writes <hold>.held once it was handed its words and answers only when
+# <hold>.go is there (at most 600 s): its turn stays open, its hook end not run, until then; with <session>, the wrapper
+# is handed it as ONEIRON_SESSION (else it makes its own)
 standin() {
-  local w=$1 ask=$2 out=$3 h=${4:-$T/home}
+  local w=$1 ask=$2 out=$3 h=${4:-$T/home} hold=${5:-} sess=${6:-}
   mkdir -p "$T/home"
-  ( cd "$(dirname "$(dirname "$w")")" && printf '%s' "$ask" | env -i PATH="$SPATH" HOME="$h" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} "$w" \
-      python3 -I -c 'import sys; d = sys.stdin.read(); sys.stdout.write("stand-in was handed:\n" + d + "\n[end of what it was handed]\n")' ) > "$out" 2> "$out.err"
+  ( cd "$(dirname "$(dirname "$w")")" && printf '%s' "$ask" | env -i PATH="$SPATH" HOME="$h" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} ${sess:+ONEIRON_SESSION="$sess"} "$w" \
+      python3 -I -c '
+import os, sys, time
+d, hold = sys.stdin.read(), sys.argv[1]
+if hold:
+    open(hold + ".held", "w").close()
+    t = time.time()
+    while not os.path.exists(hold + ".go") and time.time() - t < 600:
+        time.sleep(0.1)
+sys.stdout.write("stand-in was handed:\n" + d + "\n[end of what it was handed]\n")' "$hold" ) > "$out" 2> "$out.err"
 }
 recall_of() { python3 -I -c '
 import sys
@@ -189,9 +216,15 @@ assert e["command"] == "ssh" and host in e["args"], "the entry runs " + json.dum
   echo "kit ($k): green (host A form and ssh form by the one parameter: the entry runs ssh to the vault's host and the wrapper names it; no Owner's door)"
 
   # mcp: both forms, the same bytes
-  before=$(calls "$VH" mcp)
-  PATH=$SPATH python3 -I "$T/client.py" "$E_a" "$P" "$place" "" > "$T/mcp.$k.a" 2> "$T/mcp.$k.a.err" || red "$k: the host A form's MCP entry: $(jget "$T/mcp.$k.a" why 2>/dev/null || first "$T/mcp.$k.a" "$T/mcp.$k.a.err")"
-  PATH=$SPATH python3 -I "$T/client.py" "$E_s" "$P" "$place" "$SSH_HOME" > "$T/mcp.$k.s" 2> "$T/mcp.$k.s.err" || red "$k: the ssh form's MCP entry: $(jget "$T/mcp.$k.s" why 2>/dev/null || first "$T/mcp.$k.s" "$T/mcp.$k.s.err")"
+  # the same stage: the host A form's session held open after its call (a door's start it gave still open, its turn
+  # not kept) until the ssh form's session has made its own and ended; then the host A form's ends
+  before=$(calls "$VH" mcp); mhold=$T/mhold.$k; rm -f "$mhold.held" "$mhold.go"
+  PATH=$SPATH python3 -I "$T/client.py" "$E_a" "$P" "$place" "" "$mhold" "$T/mcp.$k.a.body" > "$T/mcp.$k.a" 2> "$T/mcp.$k.a.err" & pid_m=$!
+  for _ in $(seq 1 1500); do [ -e "$mhold.held" ] || ! kill -0 "$pid_m" 2> /dev/null && break; sleep 0.1; done
+  [ -e "$mhold.held" ] || { touch "$mhold.go"; wait "$pid_m"; red "$k: the host A form's MCP entry: $(jget "$T/mcp.$k.a" why 2>/dev/null || first "$T/mcp.$k.a" "$T/mcp.$k.a.err")"; }
+  PATH=$SPATH python3 -I "$T/client.py" "$E_s" "$P" "$place" "$SSH_HOME" "" "$T/mcp.$k.s.body" > "$T/mcp.$k.s" 2> "$T/mcp.$k.s.err"; rc_s=$?
+  touch "$mhold.go"; wait "$pid_m" || red "$k: the host A form's MCP entry: $(jget "$T/mcp.$k.a" why 2>/dev/null || first "$T/mcp.$k.a" "$T/mcp.$k.a.err")"
+  [ "$rc_s" = 0 ] || red "$k: the ssh form's MCP entry: $(jget "$T/mcp.$k.s" why 2>/dev/null || first "$T/mcp.$k.s" "$T/mcp.$k.s.err")"
   [ "$(calls "$VH" mcp)" -gt "$before" ] || red "$k: the ssh form's MCP server did not run through ssh to the vault's host"
   for x in list call; do
     [ "$(jget "$T/mcp.$k.s" $x)" = "$(jget "$T/mcp.$k.a" $x)" ] || red "$k: the ssh form's $x answered other bytes than the host A form's ($(jget "$T/mcp.$k.s" $x) against $(jget "$T/mcp.$k.a" $x))"
@@ -199,18 +232,29 @@ assert e["command"] == "ssh" and host in e["args"], "the entry runs " + json.dum
   echo "mcp ($k): green (through ssh: initialize, tools/list $(jget "$T/mcp.$k.s" tools) tools and people_read answered $(jget "$T/mcp.$k.s" answer) as $n ${P:0:12}; the list and the call the same bytes as the host A form's: $(jget "$T/mcp.$k.s" list), $(jget "$T/mcp.$k.s" bytes) bytes $(jget "$T/mcp.$k.s" call))"
 
   # start and end: both forms around the stand-in; the recall the same bytes; each end keeps its turn
-  ask_a="kilo$RANDOM$RANDOM"; ask_s="lima$RANDOM$RANDOM"
-  standin "$ws_a/$sub/oneiron-seat" "$ask_a" "$T/run.$k.a" || red "$k: the host A form's wrapper exited non-zero: $(first "$T/run.$k.a.err" "$T/run.$k.a")"
+  # the same stage: the host A form's start, its turn held open by its stand-in; then the ssh form's whole turn; then
+  # the host A form's stand-in answers and its hook end runs
+  ask_a="kilo$RANDOM$RANDOM"; ask_s="lima$RANDOM$RANDOM"; hold=$T/hold.$k; rm -f "$hold.held" "$hold.go"
+  sess_a="seat-kits-ssh-form-$k-a-$(printf %05d%05d $RANDOM $RANDOM)"; sess_s="seat-kits-ssh-form-$k-s-$(printf %05d%05d $RANDOM $RANDOM)"
+  standin "$ws_a/$sub/oneiron-seat" "$ask_a" "$T/run.$k.a" "$T/home" "$hold" "$sess_a" & pid_a=$!
+  for _ in $(seq 1 1500); do [ -e "$hold.held" ] || ! kill -0 "$pid_a" 2> /dev/null && break; sleep 0.1; done
+  [ -e "$hold.held" ] || { touch "$hold.go"; wait "$pid_a"; red "$k: the host A form's stand-in was not handed its words: $(first "$T/run.$k.a.err" "$T/run.$k.a")"; }
   bs=$(calls "$VH" "hook start"); be=$(calls "$VH" "hook end")
-  standin "$ws_s/$sub/oneiron-seat" "$ask_s" "$T/run.$k.s" "${SSH_HOME:-$T/home}" || red "$k: the ssh form's wrapper exited non-zero: $(first "$T/run.$k.s.err" "$T/run.$k.s")"
+  standin "$ws_s/$sub/oneiron-seat" "$ask_s" "$T/run.$k.s" "${SSH_HOME:-$T/home}" "" "$sess_s"; rc_s=$?
+  touch "$hold.go"; wait "$pid_a"; rc_a=$?
+  [ "$rc_a" = 0 ] || red "$k: the host A form's wrapper exited $rc_a: $(first "$T/run.$k.a.err" "$T/run.$k.a")"
+  [ "$rc_s" = 0 ] || red "$k: the ssh form's wrapper exited $rc_s: $(first "$T/run.$k.s.err" "$T/run.$k.s")"
   [ "$(calls "$VH" "hook start")" -gt "$bs" ] || red "$k: the ssh form's hook start did not run through ssh to the vault's host: $(first "$T/run.$k.s.err")"
   [ "$(calls "$VH" "hook end")" -gt "$be" ] || red "$k: the ssh form's hook end did not run through ssh to the vault's host: $(first "$T/run.$k.s.err")"
   recall_of "$T/run.$k.a" "$ask_a" > "$T/recall.$k.a" 2> "$T/recall.$k.a.err" || red "$k: the host A form's stand-in: $(first "$T/recall.$k.a.err")"
   recall_of "$T/run.$k.s" "$ask_s" > "$T/recall.$k.s" 2> "$T/recall.$k.s.err" || red "$k: the ssh form's stand-in: $(first "$T/recall.$k.s.err")"
   grep -qF -- "- task ${TASK[$k]} given to you by name at the table, assigned: s-$k" "$T/recall.$k.s" \
     || red "$k: the ssh form's hook start did not hand the harness the row given to $n by name: $(first "$T/run.$k.s" "$T/run.$k.s.err")"
-  cmp -s "$T/recall.$k.a" "$T/recall.$k.s" || red "$k: the ssh form's recall is not the same bytes as the host A form's: $(diff "$T/recall.$k.a" "$T/recall.$k.s" | head -4 | tr '\n' ' ' | cut -c1-240)"
-  echo "start ($k): green (through ssh, the recall the same $(wc -c < "$T/recall.$k.s") bytes as the host A form's, with $(grep -F -- "- task ${TASK[$k]}" "$T/recall.$k.s" | cut -c1-80))"
+  # the host A form's recall with the ssh form's session in place of its own: what the ssh form's must be, byte for byte
+  python3 -I -c 'import sys; open(sys.argv[2], "w").write(open(sys.argv[1]).read().replace(sys.argv[3], sys.argv[4]))' "$T/recall.$k.a" "$T/recall.$k.a.as-s" "$sess_a" "$sess_s"
+  cmp -s "$T/recall.$k.a.as-s" "$T/recall.$k.s" || red "$k: the ssh form's recall is not the same bytes as the host A form's (each with its own session): $(diff "$T/recall.$k.a.as-s" "$T/recall.$k.s" | head -4 | tr '\n' ' ' | cut -c1-240)"
+  named=$(grep -c -F -- "$sess_s" "$T/recall.$k.s")
+  echo "start ($k): green (through ssh, the recall the same $(wc -c < "$T/recall.$k.s") bytes as the host A form's$([ "$named" -gt 0 ] && echo ", each naming its own session in $named line (what was carried, the same turns)"), with $(grep -F -- "- task ${TASK[$k]}" "$T/recall.$k.s" | cut -c1-80))"
   room_of a "$T/room.$k" || red "$k: $WHY"
   for f in a s; do
     eval "ask=\$ask_$f"
@@ -243,6 +287,7 @@ for t in reversed(json.load(open(sys.argv[1]))):
   echo "gone ($k): green (host $GONE: $(grep -m1 "^oneiron-seat: hook start" "$T/run.$k.u.err" | cut -c1-240); both hooks ended in $secs s together, inside the hook's own limit of $limit s; the stand-in was handed its task and the wrapper exited 0)"
   SAID[$k]="$k (hook start, hook end and people_read through ssh, the same bytes; host not reached: two named lines in $secs s)"
 done
+echo "real starts: codex UNRUN, grok UNRUN (q139: no sign-in, no install; the stand-in harness took each one's place around its wrapper)"
 SSH_AFTER=$(ssh_state)
 [ "$SSH_AFTER" = "$SSH_BEFORE" ] || red "the account's ~/.ssh does not read the same after the check ($SSH_BEFORE, then $SSH_AFTER): a key or a setting changed"
 echo "no key added: the account's ~/.ssh reads the same before and after ($SSH_AFTER); the seats' keys stay in their folders on the vault's host"
