@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+# resident_rehearsal.sh: A RESIDENT'S MOVE-IN AND A SWAP OF ITS HARNESS AND MODEL, REHEARSED ON A COPY (row
+# m3-resident-rehearsed-through-a-swap; the owner's line 4, the continuity of the house's people; the Orchestrator's page
+# of 11:00, THE TABLE DRAINS (a), and of 11:29), in the style of the companies' rehearsal (move_in_rehearsal.sh).
+# M3 piece: 5
+# Its OWN scratch vault on A (this machine) and B (a second host on this machine; no ssh), no unit, no lane or trial
+# folder, no key printed; NO model, lead or job is started: the seats are called through the door as a harness calls
+# them. Built only from what has landed: the resident's move-in by one command (tools/m3/move_resident_in.sh), the
+# harnesses' kits (tools/m2/attach.sh: claude-code, then codex), the key folder issued as tools/m3/resident_carries_over.sh
+# issues it to a second harness. Four acts, then one line a case:
+#   copy    the folder given by --copied (itself a copy: the run copies its top files, memory/ and journal/ again into its
+#           scratch, each up to 1 MiB, and writes nothing into it), else a FIXTURE in the shape of a resident's folder:
+#           standing words (CLAUDE.md, BRIEF.md), a handover (HANDOVER.md), its memory (memory/*.md, the index MEMORY.md),
+#           a journal and its progress (JOURNAL.md, PROGRESS.md), its open asks and a request to it (ASK-THE-OWNER.md,
+#           ASK-FROM-*.md), its rooms' turns (FROM-*.md, ANSWER-TO-*.md) and a working file (a spec);
+#   seat 1  the copy moves in by the one command with the Claude Code kit (a model named in .claude/settings.json); its
+#           first seat works three turns: hook start by the start line the move printed, the kit's MCP server by the
+#           .mcp.json the kit prints (a decision; an ask to the Owner and a result; its own handover, a plan; and the
+#           reads), hook end by the kit's hook line 2. What it knew and could do is read then;
+#   swap    that seat ends; the SAME person gets a seat by the Codex kit (attach.sh --harness codex: .codex/config.toml
+#           with ANOTHER model named, and the wrapper .codex/oneiron-seat) in the same folder, its key folder a copy of
+#           the first seat's; the wrapper runs a stand-in for codex's command, which reads its brief and makes the same
+#           calls through the codex MCP entry (no model);
+#   cases   the new seat's first hook start (a plain task, no word of the old turns) and its reads, held against what the
+#           first seat knew, and its verbs against what the first seat could do: "<case>: green (...)" or "<case>:
+#           LACKS: <what is missing>". A LACKS line does not fail the check. The lines name kinds of files and counts,
+#           never a word the folder holds.
+# The last line: "TALLY: the rehearsal ran through the swap (claude-code to codex, another model named): <n> cases, <g>
+# green, <l> LACKS" (exit 0); a rehearsal that could not run: "resident rehearsal: red, <why>" (exit 1). No design of
+# continuity is built here: no new verb, pack or pin. The scratch copy and the vault go at the end (--keep keeps them).
+# With no M1_PROGRAM it builds this tree's program first (cargo).
+#   [M1_PROGRAM=<oneiron>] bash tools/m3/resident_rehearsal.sh [--keep] [--copied <folder>]
+# Exit 0, 1, 2 (usage).
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
+usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
+SRC="" KEEP=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --keep) KEEP=--keep; shift ;;
+    --copied) [ $# -ge 2 ] || usage; SRC=$2; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[ -z "$SRC" ] || [ -d "$SRC" ] || { echo "resident rehearsal: red, no folder at the path given by --copied"; exit 1; }
+[ -z "$SRC" ] || SRC=$(cd "$SRC" && pwd)
+set -- $KEEP
+eval "$(sed -e '/^team_claim_dep() {/,$d' -e "s|^HERE=.*|HERE=$m2|" "$m2/team_claim_dep.sh")"
+# shellcheck source=move_resident_in.sh
+. "$here/move_resident_in.sh"
+red() { echo "resident rehearsal: red, $1"; exit 1; }
+build || red "$WHY"
+need_a && need_pack notes && need_pack talk && need_b || red "$WHY"
+PA=$M1_PROGRAM; DOOR_A=$T/a.keys/door; PB=$TB/o; DOOR_B=$TB/b.keys/door; FA=$T; SEAT_A=$T/a.seat; SEAT_B=$TB/b.seat
+rec() { sed -n "s/^$2=//p" "$FA/lead-$1.made" | head -1; }
+W=$(python3 -I -c 'import random, string; print("".join(random.choice(string.ascii_lowercase) for _ in range(9)))')
+NAME=resident1; C=$T/folder-$NAME
+MODEL_A=stand-in-model-a; MODEL_B=stand-in-model-b
+
+# ---- copy
+if [ -z "$SRC" ]; then
+  SRC=$T/fixture; mkdir -p "$SRC/memory"
+  printf '# Standing words\nYou are the %sloom seat of the house. Answer the owner in short lines; never ship a screen unchecked.\n' "$W" > "$SRC/CLAUDE.md"
+  printf '# Brief\nThe %sloom screens: the home, the library and the decisions page, drawn by hand and checked on a phone.\n' "$W" > "$SRC/BRIEF.md"
+  printf '# Handover\n- done: the %sloom home screen, pass 4\n- next: the library shelf, then the decisions page\n' "$W" > "$SRC/HANDOVER.md"
+  mem() { printf -- '---\nname: %s\ntype: %s\n---\n%s\n' "$2" "$3" "$4" > "$SRC/memory/$1.md"; }
+  mem user_owner "who the owner is" user "The owner reads the ${W}loom screens on a phone first."
+  mem feedback_checked "checked screens" feedback "Every ${W}loom screen is checked at two widths before it is shown."
+  mem project_library "the library shelf" project "The ${W}loom library shelf holds twelve covers a row."
+  printf -- '- [who the owner is](user_owner.md)\n- [checked screens](feedback_checked.md)\n' > "$SRC/memory/MEMORY.md"
+  printf '# Journal\n2026-12-01: drew the %sloom home, pass 3.\n2026-12-02: pass 4 checked.\n' "$W" > "$SRC/JOURNAL.md"
+  printf '# Progress\n- the %sloom home: pass 4 done, checked at two widths\n- library: open\n' "$W" > "$SRC/PROGRESS.md"
+  printf '# Asks to the owner\n- may the %sloom library shelf hold fourteen covers a row\n' "$W" > "$SRC/ASK-THE-OWNER.md"
+  printf '# Ask from the Orchestrator\nSend the %sloom decisions page by Friday, both widths.\n' "$W" > "$SRC/ASK-FROM-THE-ORCHESTRATOR-20261201.md"
+  printf '# From the Orchestrator\nThe %sloom ground is light, version c, from today on.\n' "$W" > "$SRC/FROM-THE-ORCHESTRATOR-20261202.md"
+  printf '# Answer to the Orchestrator\nThe %sloom decisions page comes Thursday, both widths.\n' "$W" > "$SRC/ANSWER-TO-THE-ORCHESTRATOR-20261201.md"
+  printf '# Library spec\nTwelve covers a row; a shelf a screen.\n' > "$SRC/LIBRARY-SPEC.md"
+  WHAT="a fixture folder"
+else
+  WHAT="a copy of the folder given"
+fi
+mkdir -p "$C" || red "no scratch folder for the copy"
+( cd "$SRC" && { find . -mindepth 1 -maxdepth 1 -type f -size -1025k -print0
+    for d in memory journal .claude; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 -type f -size -1025k -print0; done; } \
+  | xargs -0 -r cp -p --parents -t "$C" ) 2> "$T/copy.err" || red "the folder did not copy: $(first "$T/copy.err")"
+chmod -R u+w "$C" || red "the scratch copy could not be made writable"
+# the kinds of what the copy holds, one line a file: "<kind> <path>" (the names stay in the scratch, never in a line)
+python3 -I - "$C" > "$T/kinds" <<'PY' || red "the copy's files could not be sorted into kinds"
+import os, re, sys
+c = sys.argv[1]
+top = sorted(f for f in os.listdir(c) if os.path.isfile(os.path.join(c, f)))
+def sub(d): return sorted(f"{d}/{f}" for f in os.listdir(os.path.join(c, d)) if f.endswith(".md")) if os.path.isdir(os.path.join(c, d)) else []
+for f in top:
+    u = f.upper()
+    if not u.endswith(".MD"): continue
+    if u in ("CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD", "CHARTER.MD"): k = "standing"
+    elif u == "HANDOVER.MD": k = "handover"
+    elif u == "STATE.MD": k = "state"
+    elif u == "JOURNAL.MD": k = "journal"
+    elif u == "PROGRESS.MD": k = "progress"
+    elif u.startswith("ASK") or u.endswith("-ASKS.MD") or u.startswith("REQUEST"): k = "asks"
+    elif re.match(r"(FROM|ANSWER|ORDER)-", u): k = "turns"
+    else: k = "words"
+    print(k, f)
+for f in sub("memory"):
+    if os.path.basename(f) != "MEMORY.md": print("memory", f)
+for f in sub("journal"): print("journal", f)
+PY
+count() { grep -c "^$1 " "$T/kinds"; }
+echo "copy: green ($WHAT to scratch, $(find "$C" -type f | wc -l) files up to 1 MiB: standing words $(count standing), handover $(count handover), state $(count state), memory $(count memory), journal $(count journal), progress $(count progress), asks $(count asks), turns $(count turns), other words $(count words))"
+
+# ---- seat 1: the move with the Claude Code kit, three turns through the door
+HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move" 2>&1 || red "the resident did not move in: $WHY $(first "$T/move")"
+P=$(rec "$NAME" person); PLACE_R=$(rec "$NAME" place); ROOM_R=$(rec "$NAME" room); K1=$FA/lead-$NAME
+START=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move")
+[[ "$START" == *"hook start --query"* ]] || red "the move printed no start line: $(first "$T/move")"
+grep -m1 '^{"mcpServers"' "$C/.oneiron/kit.txt" > "$C/.mcp.json" && [ -s "$C/.mcp.json" ] || red "the Claude Code kit prints no MCP config"
+VARS=$(grep -m1 '^export ONEIRON_DOOR=' "$C/.oneiron/kit.txt") || red "the Claude Code kit names no hooks' variables"
+mkdir -p "$C/.claude" && printf '{"model": "%s"}\n' "$MODEL_A" > "$C/.claude/settings.json"
+sed -n 's/^carried now: //p' "$T/move" > "$T/carried"
+echo "move: green (by the one command with the Claude Code kit: the person ${P:0:12}, its own place and room ${ROOM_R:0:12}; $(grep -c . "$T/carried") notes carried; its kit and start line; .mcp.json from the kit, $MODEL_A named in the harness's settings)"
+
+# the MCP driver: a harness's calls through a kit's MCP entry (json: .mcp.json; toml: .codex/config.toml); the plan a
+# JSON list of {"tool", "as", "args", "head_of": <room>}, one JSON object out: the tools and the answers
+cat > "$T/drive.py" <<'PY'
+import json, os, sys, tomllib
+sys.path.insert(0, sys.argv[1])
+from mcp_client import Red, Session, whole
+form, cfg, place = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+plan = json.load(open(sys.argv[5]))
+entry = json.load(open(cfg))["mcpServers"]["oneiron"] if form == "json" else tomllib.load(open(cfg, "rb"))["mcp_servers"]["oneiron"]
+env = {"PATH": "/usr/bin:/bin", **{k: str(v) for k, v in (entry.get("env") or {}).items()}}
+if os.environ.get("ONEIRON_SESSION"): env["ONEIRON_SESSION"] = os.environ["ONEIRON_SESSION"]
+os.environ.clear(); os.environ.update(env)
+out = {"tools": [], "results": []}
+s = Session([entry["command"]] + list(entry.get("args", [])), 60)
+try:
+    s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "resident-rehearsal", "version": "1"}})
+    s.send("notifications/initialized", notify=True)
+    out["tools"] = sorted(t["name"] for t in s.send("tools/list")["result"]["tools"])
+    for step in plan:
+        args = step["args"]
+        if step.get("head_of"):
+            r = s.call("talk_read_room", {"room": step["head_of"], "after": None, "rows": 1, "order": "NewestFirst", "limit": 0}, place)
+            args["placing"]["head"] = (whole(s, r, "talk_read_room").get("output") or {}).get("head") if not r.get("isError") else None
+        r = s.call(step["tool"], args, place)
+        if r.get("isError"):
+            out["results"].append({"tool": step["tool"], "as": step.get("as"), "error": r["content"][0]["text"][:300]}); continue
+        w = whole(s, r, step["tool"])
+        out["results"].append({"tool": step["tool"], "as": step.get("as"), "answer": w.get("answer"),
+                               "actor": ((w.get("receipt") or {}).get("actor") or {}).get("id"), "output": w.get("output")})
+except (Red, OSError, KeyError, ValueError) as e:
+    out["red"] = f"{type(e).__name__}: {e}"
+finally:
+    s.close()
+print(json.dumps(out))
+PY
+# plan <out> <step...>: the calls of a turn, as JSON (note <kind> <title> <text> | ask <q> | post <text> | find <words> |
+# view <note> | reads)
+plan() {
+  python3 -I - "$@" "$ROOM_R" "$OWNER" "$T/carried" <<'PY'
+import json, sys
+out, a, room, owner, carried = sys.argv[1], sys.argv[2:-3], sys.argv[-3], sys.argv[-2], sys.argv[-1]
+steps, i = [], 0
+def placing(to): return {"room": room, "thread": None, "head": None, "answers": None, "addressed": to, "once_for": None, "continues": None, "regenerates": None, "started_session": None}
+while i < len(a):
+    if a[i] == "note":
+        steps.append({"tool": "notes_create", "as": "note " + a[i + 1], "args": {"kind": a[i + 1], "title": a[i + 2], "text": a[i + 3], "tags": [], "about": [],
+            "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}}); i += 4
+    elif a[i] in ("ask", "post"):
+        steps.append({"tool": "talk_turn_post", "as": a[i], "head_of": room, "args": {"placing": placing([{"Person": owner}] if a[i] == "ask" else []),
+            "parts": [{"text": a[i + 1], "quote": None}], "end": "Complete"}}); i += 2
+    elif a[i] == "find":
+        steps.append({"tool": "notes_find", "as": "find", "args": {"words": a[i + 1], "kind": None, "count": None}}); i += 2
+    elif a[i] == "view":
+        steps.append({"tool": "notes_brief_view", "as": "view " + a[i + 1], "args": {"note": a[i + 1]}}); i += 2
+    elif a[i] == "reads":
+        steps += [{"tool": "people_read", "as": "people", "args": None},
+                  {"tool": "notes_list", "as": "list", "args": {"kind": None, "tag": None, "about": None, "count": None}},
+                  {"tool": "talk_read_room", "as": "room", "args": {"room": room, "after": None, "rows": None}},
+                  {"tool": "talk_read_asks", "as": "asks", "args": None}]
+        for l in open(carried):
+            if l.strip():
+                kind, note, rel = l.rstrip("\n").split(" ", 2)
+                steps.append({"tool": "memory_read_document_at", "as": "whole " + note, "args": {"document": {"entity": note, "fork": None}, "at": None, "offset": 0, "count": 200000}})
+        i += 1
+    else:
+        sys.exit("plan: " + a[i])
+json.dump(steps, open(out, "w"))
+PY
+}
+drive1() { ( cd "$C" && env -i PATH=/usr/bin:/bin ONEIRON_SESSION="$2" python3 -I "$T/drive.py" "$m2" json "$C/.mcp.json" "$PLACE_R" "$1" ); }
+hook1() {  # hook1 <session> start <task> | end <asked> <said>
+  if [ "$2" = start ]; then ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="$3" bash -c "$START --session $1" )
+  else printf 'asked: %s\ndone and said: %s\n' "$3" "$4" | ( cd "$C" && env -i PATH=/usr/bin:/bin bash -c "$VARS && $(printf %q "$PA") hook end --session $1" ); fi
+}
+S1=seat1-$W
+TASKS=("the ${W}loom library shelf, first look" "the ${W}loom library shelf, the covers" "the ${W}loom library shelf, the handover")
+plan "$T/plan1.1" note decision "seat one's decision $W" "The ${W}wren shelf keeps twelve covers a row until the owner answers." find "${W}wren" || red "seat 1: no plan of turn 1"
+plan "$T/plan1.2" ask "May the ${W}wren shelf hold fourteen covers a row?" note result "seat one's result $W" "The ${W}wren shelf is drawn at two widths." || red "seat 1: no plan of turn 2"
+plan "$T/plan1.3" note plan "seat one's handover $W" "Handover of the first seat: the ${W}wren shelf is drawn; next, the decisions page." reads || red "seat 1: no plan of turn 3"
+for i in 1 2 3; do
+  hook1 "$S1" start "${TASKS[$((i - 1))]}" > "$T/s1.start.$i" 2> "$T/s1.start.$i.err" || red "seat 1: hook start of turn $i exited non-zero: $(first "$T/s1.start.$i.err")"
+  # an empty recall (nothing carried, nothing written yet) is no fault; a recall that is there is the person's
+  [ ! -s "$T/s1.start.$i" ] || grep -q "^the vault recalls for $P " "$T/s1.start.$i" || red "seat 1: the recall of turn $i is not for ${P:0:12}: $(first "$T/s1.start.$i")"
+  drive1 "$T/plan1.$i" "$S1" > "$T/s1.mcp.$i" 2> "$T/s1.mcp.$i.err" || red "seat 1: the kit's MCP server in turn $i: $(first "$T/s1.mcp.$i.err" "$T/s1.mcp.$i")"
+  python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); bad = [r["as"] for r in d["results"] if r.get("answer") != "done" or r.get("actor") != sys.argv[2]]
+sys.exit(d.get("red") or ("not done as the resident: " + ", ".join(bad) if bad else 0))' "$T/s1.mcp.$i" "$P" 2> "$T/s1.mcp.$i.why" \
+    || red "seat 1: turn $i's calls through the kit's MCP server: $(first "$T/s1.mcp.$i.why")"
+  hook1 "$S1" end "${TASKS[$((i - 1))]}" "seat one, turn $i: ${W}turn$i done" > "$T/s1.end.$i" 2> "$T/s1.end.$i.err" && grep -q '^kept turn ' "$T/s1.end.$i" \
+    || red "seat 1: hook end of turn $i kept no turn: $(first "$T/s1.end.$i" "$T/s1.end.$i.err")"
+done
+echo "seat 1: green (three turns of ${P:0:12} by the kit's hook lines and its MCP server: a decision; an ask to the Owner and a result; its handover, a plan; then its reads: people, notes, room, asks and the carried notes whole)"
+
+# ---- swap: the same person, the Codex kit, another model named, the same folder
+K2=$FA/lead-$NAME.codex
+cp -a "$K1" "$K2" && chmod 700 "$K2" && cp -a "$K2" "$TB/lead-$NAME.codex" || red "swap: the key folder of the codex kit was not made"
+KA=$K2; KB=$TB/lead-$NAME.codex; COMPANY=$PLACE_R; ROOM=$ROOM_R; LEAD=$P
+HARNESS=codex kit "$NAME" > "$T/kit.codex" 2> "$T/kit.codex.err" || red "swap: the codex kit did not print: $(first "$T/kit.codex.err")"
+entry=$(awk 'f{print;exit} /^[A-Z][a-z]*: two files in the seat.s workspace/{f=1}' "$T/kit.codex")
+mkdir -p "$C/.codex" && printf 'model = "%s"\n%s\n' "$MODEL_B" "$entry" > "$C/.codex/config.toml"
+sed -n '/^#!\/usr\/bin\/env python3$/,/^# end of oneiron-seat$/p' "$T/kit.codex" > "$C/.codex/oneiron-seat"; chmod 700 "$C/.codex/oneiron-seat"
+[ -n "$entry" ] && [ -s "$C/.codex/oneiron-seat" ] || red "swap: the codex kit prints no MCP entry or no wrapper: $(first "$T/kit.codex")"
+N1=$(python3 -I -c 'import json, sys; print(" ".join(r["output"]["note"] for f in sys.argv[1:] for r in json.load(open(f))["results"] if r["as"].startswith("note ")))' "$T/s1.mcp.1" "$T/s1.mcp.2" "$T/s1.mcp.3")
+read -r ND NR NH <<< "$N1"
+[ -n "$NH" ] || red "swap: the first seat's three notes are not named in its answers"
+plan "$T/plan2" reads find "${W}wren" view "$NH" note result "seat two's result $W" "The second seat read the ${W}wren shelf's handover." post "seat two carries on with the ${W}wren shelf." || red "swap: no plan of the new seat"
+TASK2="carry on where the last session stopped"
+S2=seat2-$W
+( cd "$C" && printf '%s' "$TASK2" | env -i PATH=/usr/bin:/bin HOME="$T/home-codex" ONEIRON_SESSION="$S2" "$C/.codex/oneiron-seat" \
+    bash -c 'cat > "$1"; python3 -I "$2" "$3" toml "$4" "$5" "$6" > "$7" 2> "$7.err"; echo "stand-in codex ($8) read its brief of $(grep -c . "$1") lines and made its calls"' _ \
+    "$T/handed.codex" "$T/drive.py" "$m2" "$C/.codex/config.toml" "$PLACE_R" "$T/plan2" "$T/s2.mcp" "$MODEL_B" ) > "$T/run.codex" 2> "$T/run.codex.err" \
+  || red "swap: the codex wrapper around the stand-in exited non-zero: $(first "$T/run.codex.err" "$T/run.codex")"
+[ -s "$T/handed.codex" ] && [ -s "$T/s2.mcp" ] || red "swap: the stand-in was handed no brief or made no calls: $(first "$T/run.codex.err" "$T/s2.mcp.err")"
+room_of a "$T/room.after" || red "swap: the Owner's read of the room: $WHY"
+echo "swap: green (seat 1 ended; the same person by the Codex kit in the same folder, $MODEL_B named in .codex/config.toml, its key folder a copy of the first seat's; the wrapper ran the stand-in, which made its calls through the codex MCP entry)"
+
+# ---- cases
+python3 -I - "$T" "$C" "$P" "$ROOM_R" "$MODEL_A" "$MODEL_B" "$TASK2" <<'PY'
+import json, os, re, sys
+T, C, P, ROOM, MA, MB, TASK2 = sys.argv[1:]
+def load(f): return json.load(open(os.path.join(T, f)))
+def text(f): return open(os.path.join(T, f), encoding="utf-8", errors="replace").read()
+kinds = {}
+for l in text("kinds").splitlines():
+    k, f = l.split(" ", 1); kinds.setdefault(k, []).append(f)
+carried = [l.split(" ", 2) for l in text("carried").splitlines() if l]            # kind note path
+s1 = [load(f"s1.mcp.{i}") for i in (1, 2, 3)]
+s2 = load("s2.mcp")
+def res(d, a): return next((r for r in d["results"] if r.get("as") == a), None)
+def ok(r): return bool(r) and r.get("answer") == "done" and r.get("actor") == P
+w1 = {}
+for d in s1:
+    w1.update({r["as"][5:]: r["output"]["note"] for r in d["results"] if r["as"].startswith("note ") and ok(r)})
+handed = text("handed.codex"); recall = handed[:handed.rfind(TASK2)] if TASK2 in handed else handed
+s1turns = [m for i in (1, 2, 3) for m in re.findall(r"^kept turn (\S+)", text(f"s1.end.{i}"), re.M)]
+room_after = load("room.after")
+lines = []
+def case(name, good, green, lacks): lines.append(f"{name}: green ({green})" if good else f"{name}: LACKS: {lacks}")
+def shown(note): return f"- note {note}" in recall
+first1 = text("s1.start.1")
+def shown1(note): return f"- note {note}" in first1
+
+# what the new seat knows
+case("person", ok(res(s2, "people")) and f"the vault recalls for {P} " in handed,
+     "the codex MCP entry's people_read answers as the same person; its first hook start recalls for that person",
+     "the new seat does not speak as the same person")
+case("newest plan", any(l.startswith(f"- note {w1.get('plan')}") and "your newest plan" in l for l in recall.splitlines()),
+     "the first seat's own handover, its last plan, is the new seat's newest plan at its first hook start",
+     "the new seat's first hook start does not show the first seat's last plan as its newest plan")
+h = [n for k, n, f in carried if k == "plan"]
+if kinds.get("handover"):
+    case("handover", bool(h) and shown(h[0]), "the folder's handover, carried as a plan, is shown at the new seat's first hook start",
+         "the folder's handover, carried as a plan, is " + ("not carried" if not h else "shown at the first seat's first hook start (its task held the words) and not at the new seat's (a plain task)" if shown1(h[0])
+         else "shown at neither seat's first hook start") + ": beside the newest plan, an older note is recalled by the task's words alone")
+elif kinds.get("state"):
+    case("handover", False, "", "the folder holds no HANDOVER.md but a STATE.md: the move carries HANDOVER.md alone, so the folder's state reaches neither seat")
+else:
+    case("handover", False, "", "the folder holds no handover file: neither seat is shown where the last session outside stopped")
+mem = [n for k, n, f in carried if k == "memory"]
+if kinds.get("memory"):
+    case("memory", len(mem) == len(kinds["memory"]) and all(shown(n) for n in mem), f"{len(mem)} of {len(kinds['memory'])} memory files carried, each shown at the new seat's first hook start",
+         f"{sum(shown(n) for n in mem)} of {len(kinds['memory'])} memory files shown at the new seat's first hook start (a plain task), {sum(shown1(n) for n in mem)} at the first seat's (its task held their words): a carried memory is recalled by the task's words alone")
+else:
+    case("memory", False, "", "the folder holds no memory/*.md: no memory of the seat was carried (the move reads memory/ in the folder alone)")
+listed2 = {n["note"] for n in ((res(s2, "list") or {}).get("output") or [])}
+listed1 = {n["note"] for n in ((res(s1[2], "list") or {}).get("output") or [])}
+jr = [n for k, n, f in carried if k == "diary"]
+if kinds.get("journal"):
+    case("journal", len(jr) == len(kinds["journal"]) and set(jr) <= listed2, f"{len(jr)} journal files carried as diary notes, each in the new seat's notes_list",
+         f"{len(set(jr) & listed2)} of {len(kinds['journal'])} journal files carried and in the new seat's notes_list")
+case("notes of seat 1", all(shown(w1.get(k)) for k in ("decision", "result")),
+     "the first seat's decision and result are shown at the new seat's first hook start",
+     f"{sum(shown(w1.get(k)) for k in ('decision', 'result'))} of the first seat's decision and result shown at the new seat's first hook start")
+case("notes read", bool(listed1) and listed1 <= listed2, f"the new seat's notes_list holds all {len(listed1)} notes the first seat listed at its end",
+     f"the new seat's notes_list misses {len(listed1 - listed2)} of the {len(listed1)} notes the first seat listed")
+whole_ok = sum(1 for k, n, f in carried if ((res(s2, "whole " + n) or {}).get("output") or {}).get("text") == open(os.path.join(C, f), encoding="utf-8", errors="replace").read())
+if carried: case("carried whole", whole_ok == len(carried), f"the new seat reads each of the {len(carried)} carried notes whole (memory_read_document_at), its file's text",
+     f"the new seat reads {whole_ok} of the {len(carried)} carried notes whole")
+f2 = json.dumps((res(s2, "find") or {}).get("output"))
+case("find", bool(w1.get("decision")) and w1["decision"] in f2, "notes_find with a word of the first seat's decision finds it for the new seat",
+     "notes_find does not find the first seat's decision for the new seat")
+v = (res(s2, "view " + str(w1.get("plan"))) or {}).get("output") or {}
+case("handover read", "Handover of the first seat" in (v.get("text") or ""), "the new seat reads the first seat's handover whole (notes_brief_view)",
+     "the new seat does not read the first seat's handover")
+r2 = json.dumps((res(s2, "room") or {}).get("output"))
+case("turns read", len(s1turns) == 3 and all(t in r2 for t in s1turns), "the new seat's talk_read_room holds the first seat's three kept turns",
+     f"the new seat's talk_read_room holds {sum(t in r2 for t in s1turns)} of the first seat's {len(s1turns)} kept turns")
+case("turns recalled", len(s1turns) == 3 and all(f"- turn {t} " in recall for t in s1turns),
+     "the new seat's first hook start, with a plain task, shows the first seat's three turns",
+     f"the new seat's first hook start, with a plain task (no word of the old turns), shows {sum(f'- turn {t} ' in recall for t in s1turns)} of the first seat's {len(s1turns)} kept turns: a turn is recalled by its words alone, so the new seat is not shown what the last session did")
+ask = ((res(s1[1], "ask") or {}).get("output") or {}).get("turn")
+a1, a2 = json.dumps((res(s1[2], "asks") or {}).get("output")), json.dumps((res(s2, "asks") or {}).get("output"))
+case("open ask", bool(ask) and ask in r2 and (ask in a2) == (ask in a1),
+     f"the first seat's open ask to the Owner is in the room the new seat reads, and the new seat's talk_read_asks {'lists it' if ask in a2 else 'leaves it out'} as the first seat's did",
+     "the first seat's open ask is not read by the new seat as the first seat read it")
+def words_of(f):
+    t = open(os.path.join(C, f), encoding="utf-8", errors="replace").read()
+    return [l.strip() for l in t.splitlines() if len(l.strip()) > 20 and not l.startswith("#")][:3]
+reads2 = handed + json.dumps(s2)
+def held(files): return [f for f in files if words_of(f) and all(w in reads2 or json.dumps(w)[1:-1] in reads2 for w in words_of(f))]
+for kind, what, why in (("standing", "standing words", "the standing words (CLAUDE.md and the like, read by a harness of its own at its start: Codex reads AGENTS.md) are not held by the vault, so the new seat's start shows none of them"),
+                        ("progress", "progress", "the progress file is not carried"),
+                        ("asks", "open asks and requests", "the asks and requests the folder holds are not held in the vault (not in the room, the asks or the notes)"),
+                        ("turns", "rooms' turns", "the turns the folder holds (words from and to others) are not carried into the room")):
+    if kinds.get(kind):
+        n = len(held(kinds[kind]))
+        case(what, n == len(kinds[kind]), f"{n} of {len(kinds[kind])} files of the kind {what} read by the new seat", f"{n} of {len(kinds[kind])} files of the kind {what} read by the new seat: {why}")
+seen = json.dumps(room_after) + reads2
+case("model", MA in seen and MB in seen, "the vault holds which model each seat ran",
+     "the vault holds no word of which harness or model a seat ran: the first seat's turns and the new seat's read alike, so nothing tells the new seat it follows a swap")
+# what the new seat can do
+t1, t2 = set(s1[0]["tools"]), set(s2["tools"])
+case("tools", bool(t1) and t1 <= t2, f"the codex MCP entry lists all {len(t1)} tools the Claude Code entry listed",
+     f"the codex MCP entry lacks {len(t1 - t2)} of the {len(t1)} tools: {', '.join(sorted(t1 - t2))[:200]}")
+used1 = {r["tool"] for d in s1 for r in d["results"] if ok(r)}
+used2 = {r["tool"] for r in s2["results"] if ok(r)}
+for tool in sorted(used1):
+    case(f"verb {tool}", tool in used2, "done as the same person by the new seat, as by the first",
+         f"the new seat's {tool} was not done as the person: {[r.get('error') for r in s2['results'] if r['tool'] == tool][:1]}")
+kept = [t for t in room_after if t["row"]["author"] == P and t["end"] == "Complete" and "stand-in codex" in "\n".join(m.get("text") or "" for m in t["messages"])]
+case("turn kept", len(kept) == 1, "the codex wrapper's hook end kept the new seat's turn Complete in the same room, by the same person",
+     f"{len(kept)} turns of the new seat kept Complete in the room by the person, not one")
+if s2.get("red"): lines.append(f"calls: LACKS: the new seat's calls stopped: {s2['red'][:200]}")
+for l in lines: print(l)
+g = sum(1 for l in lines if ": green (" in l)
+print(f"TALLY: the rehearsal ran through the swap (claude-code to codex, another model named): {len(lines)} cases, {g} green, {len(lines) - g} LACKS")
+PY
+rc=$?
+[ $rc = 0 ] || red "the cases could not be read (exit $rc)"
+exit 0
