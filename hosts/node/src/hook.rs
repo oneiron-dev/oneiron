@@ -770,17 +770,25 @@ pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
     })
 }
 
+/// How far above a server the wrapper that ran the hook may stand (row m3-wrapper-start-reaches-the-model): from the
+/// server's grandparent (the harness the wrapper ran started the server) to this ancestor, for a harness that starts
+/// its servers from a process below its own command: a launcher and its agent (codex's), a script and the agent it
+/// runs under a time limit (sol's and prime-agent's).
+const WRAPPER_UP: usize = 6;
+
 /// Whether a server (its lineage, itself first) and a hook start (its lineage, itself first) were started by the same
 /// harness: the server's parent is the hook's parent or grandparent (a harness that runs its hooks directly or through
-/// a shell), or the server's grandparent is the hook's parent (a wrapper that ran the hook and then the harness). Two
+/// a shell), or the hook's parent is the server's grandparent or an ancestor above it to [`WRAPPER_UP`] (a wrapper that
+/// ran the hook and then the harness, whose launcher or script may start the agent that starts the server). Two
 /// harnesses under one shell share only their grandparents, which is no match.
 fn same_harness(server: &[impl AsRef<str>], hook: &[impl AsRef<str>]) -> bool {
     fn at(l: &[impl AsRef<str>], i: usize) -> Option<&str> {
         l.get(i).map(AsRef::as_ref)
     }
-    let (parent, grand) = (at(server, 1), at(server, 2));
+    let parent = at(server, 1);
     let (their_parent, their_grand) = (at(hook, 1), at(hook, 2));
-    parent.is_some() && (parent == their_parent || parent == their_grand) || grand.is_some() && grand == their_parent
+    let wrapper = their_parent.is_some() && server.iter().take(WRAPPER_UP + 1).skip(2).any(|p| Some(p.as_ref()) == their_parent);
+    parent.is_some() && (parent == their_parent || parent == their_grand) || wrapper
 }
 
 /// Whether this process runs at the far end of an ssh connection (the SSH form of a kit: its server and its hooks run
@@ -3128,6 +3136,27 @@ mod tests {
         if std::env::var(SESSION_VAR).is_err() && mine.len() >= 3 {
             assert!(bookable(Some(folder), Some("near")).books("n-kit") && !bookable(Some(folder), Some("far")).books("n-kit"));
         }
+    }
+
+    /// The wrapper's start is a hook's for the server its harness starts (row m3-wrapper-start-reaches-the-model): the
+    /// wrapper ran the hook (its parent) and the harness, which starts the server from below its own command (a
+    /// launcher and its agent); a hook of another harness under the same shell, and a wrapper too far above, are not.
+    #[test]
+    fn a_wrapper_that_ran_the_hook_shares_the_harness_of_a_server_below_its_launcher() {
+        let hook = ["hook/1", "wrapper/1", "shell/1"];
+        // the harness started the server itself, or through its launcher and agent, or a script and a time limit
+        assert!(same_harness(&["server/1", "harness/1", "wrapper/1", "shell/1"], &hook));
+        assert!(same_harness(&["server/1", "agent/1", "launcher/1", "wrapper/1", "shell/1"], &hook));
+        assert!(same_harness(&["server/1", "agent-rs/1", "agent/1", "limit/1", "script/1", "wrapper/1"], &hook));
+        // another harness under the same shell: its hook's parent is that harness, the shell is only both grandparents
+        assert!(!same_harness(&["server/2", "harness/2", "shell/1"], &["hook/3", "harness/3", "shell/1"]));
+        assert!(!same_harness(&["server/2", "agent/2", "launcher/2", "shell/1"], &hook));
+        // a harness that runs its hooks directly or through a shell, as before
+        assert!(same_harness(&["server/4", "harness/4", "shell/1"], &["hook/5", "harness/4", "shell/1"]));
+        assert!(same_harness(&["server/4", "harness/4", "shell/1"], &["hook/5", "sh/5", "harness/4"]));
+        // a wrapper further up than WRAPPER_UP generations is no match
+        let deep: Vec<String> = std::iter::once("server/6".to_string()).chain((1..=WRAPPER_UP).map(|i| format!("p{i}/6"))).chain(["wrapper/1".to_string()]).collect();
+        assert!(!same_harness(&deep[..], &hook));
     }
 
     /// A start a harness may cut (row m3-start-cut-by-a-harness-still-whole): a short one prints as before; a long one
