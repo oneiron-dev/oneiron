@@ -29,6 +29,20 @@ each line, the readings it was judged by. (Row m3-paired-clocks-shown-in-the-pap
   room between the two calls, and an open hook start in the seat's key folder is the ssh form's own harness's start
   (m3-hooked-seat-gets-one-start) but not the host A form's: the check read red on the head with both forms answering
   as designed. KEPT: the same bytes from both forms for every kit it names. Nothing changed in core/ or hosts/.
+- 2026-12-09, row m3-hook-start-flat-clock-is-paired: tools/m3/hook_start_flat.sh takes every clock from the paired pass
+  instead of the stage clock, as talk_turn_plan_flat.sh does. Two vaults stand at once. The old side is filled through
+  the stages (400 turns and 64 notes of each kind, then 3000 and 3000) and the new side stays at the smallest. At each stage
+  both sides make the stage clock's runs; their medians are printed, named and not judged. Then every clocked call is
+  made in both, pair after pair. A first hook start and a page of the room are paired as the stage clock's run (paired_steps,
+  60 pairs): the session's own start, then the page as the first call of an MCP session of its own while the start's turn
+  is open. The session's opening and the turn's end stay outside the clock, as before (paired_steps takes that prep now,
+  as paired_pass did). Each part of the start and the common word's find are paired 100 times in one session a side. WHY:
+  the stage clock read red by the host's load alone (a3: 1.79x and 1.84x at load 19 to 22). KEPT: the same calls, the same
+  stage sizes, BOUND 1.5 on the first start and the page, the parts printed and not judged, answers of one size (counts of
+  lines, turns and items, as before; a pair whose sizes differ is red). One page (64) of fresh turns of the Owner's goes to
+  the new side at the later stage: a first start's recall grows one line a run of the lead's (9 to 13 lines, then 13), and
+  the old side's fill set it back to 9 in the stage clock. The new side's room then holds 464 turns of the Owner's, not 400. Nothing changed in core/ or
+  hosts/.
 
 ## Both readings, side by side, at one commit: ae7fe8fb55 (rebuild's head where the clocks landed)
 
@@ -49,3 +63,24 @@ though. They lie between 1.15 and 1.32 for reads and writes alike, session.close
 quarter slower on every call, whatever the call reads. That is a cost of the vault's size, not of the room's length, and
 the bound does not judge it. The old stage clock read talk_other_verbs_flat red at a load of 11, the lowest of the four
 runs.
+
+## hook_start_flat, both readings side by side at one commit: ced4d15e3 (rebuild's head, the program both read)
+
+Both were read on the build host on 2026-12-09, one after the other: the old one from 01:47 to 02:00 JST, the paired
+one from 02:01 to 02:08 JST. The OLD stage clock is the check as it stood at ced4d15e3 (git show
+ced4d15e3:tools/m3/hook_start_flat.sh and .py), run from an uncommitted copy, kept out of the tree. The PAIRED clock is
+the check of row m3-hook-start-flat-clock-is-paired. Both ran against the same program, built from ced4d15e3; the row
+changes only tools/m3.
+
+| clock | reading | load (1 min) |
+|---|---|---|
+| old stage clock (400 to 3000 turns, 5 runs a stage) | GREEN: a first hook start 0.267 to 0.305 s (1.14 times), a page of the room 0.051 to 0.067 s (1.30 times); parts 1.16 to 1.46 times, headers 64 1.56 and oldest 256 cut 400 1.82 ("part grows", not judged); the common word's find 5.63 times (not bounded) | 58.9 at 400, 59.5 at 3000 |
+| paired (3000 beside 400, answers of one size on both sides) | GREEN: a first hook start 1.20 (60 pairs; 0.219 s old, 0.177 s new; 13/13 lines), a page of the room 1.20 (60 pairs; 0.038 s, 0.032 s; 64/64 turns); parts 1.04 to 1.22 (100 pairs each; headers 64 1.13, oldest 256 cut 400 1.22); the common word's find 3.80 (not bounded); the control at 400 beside 400: 1.00 and 1.07, parts 0.96 to 1.04 | 58.3 to 50.7 at 400, 26.9 to 15.1 at 3000 |
+
+What a reader of the move should see: both clocks read green this time, at a load near 59, the highest of these readings.
+The stage clock is still the load's clock, though. In the same paired run, the old side's own stage medians (named, not
+judged) read the first start at 0.253 s at 400 turns and 0.192 s at 3000 (0.76 times) while the load fell from 57 to 28.
+That is the stage clock reading the load, not the vault. The pair at 400 beside 400 reads 1.00 and 1.07, so the pass
+itself is even. At 3000 the old vault is about a fifth slower on the start, the page and every part alike (1.04 to 1.22),
+as on the talk checks above. Only the common word's find grows with the notes (3.80). The check prints it and leaves it to
+m3-find-common-word-flat-after-a-write.

@@ -44,19 +44,30 @@ def paired_pass(name, old, new, pairs=100, warm=3, prep_old=None, prep_new=None)
             "sizes_old": so, "sizes_new": sn, "load": (load0, load1)}
 
 
-def paired_steps(names, old, new, pairs=60, warm=2):
+def paired_steps(names, old, new, pairs=60, warm=2, prep_old=None, prep_new=None):
     """Calls that are made in order, each on what the one before gave (a verb's writes), paired call by call (row
     m3-piece-5-clocks-are-paired): `old` and `new` are callables of (i, name) that make the named call once in run i (the
     i-th time through `names`, in their order) and return its answer's size in bytes. In run i each call is made on both
     sides back to back, old then new when i is even, new then old when i is odd, the clock around each: each call's two
     times are a pair as in paired_pass, and both sides' state goes on alike. `warm` runs first, not counted. It returns a
-    list, one result a name in the order of `names`, each the dict paired_pass returns (line(r) prints it)."""
+    list, one result a name in the order of `names`, each the dict paired_pass returns (line(r) prints it). prep_old and
+    prep_new (row m3-hook-start-flat-clock-is-paired): callables of (i, name) made on that side just before its call,
+    OUTSIDE the clock, as paired_pass's; none: nothing before."""
+    prep = {id(old): prep_old, id(new): prep_new}
+
+    def made(f, i, k):
+        if prep.get(id(f)):
+            prep[id(f)](i, k)
+        return f(i, k)
+
     for i in range(warm):
         for k in names:
             f, g = (old, new) if i % 2 == 0 else (new, old)
-            f(-1 - i, k), g(-1 - i, k)
+            made(f, -1 - i, k), made(g, -1 - i, k)
 
     def clocked(f, i, k):
+        if prep.get(id(f)):
+            prep[id(f)](i, k)
         t0 = time.monotonic()
         n = f(i, k)
         return time.monotonic() - t0, n
