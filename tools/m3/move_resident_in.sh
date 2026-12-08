@@ -59,7 +59,10 @@
 # Without --into the kit goes into the folder, as before. After every green move it prints, last, the ONE command of
 # the real move as a hand types it (each value a place-holder <...>, but --memory with each path that stands on the
 # page; no --memory when the page names none) and under it the way back in three lines: what stays where, what is left
-# in the vault (nothing is closed or deleted) and the one act that returns the resident to the old seat.
+# in the vault (nothing is closed or deleted) and the one act that returns the resident to the old seat: the way back,
+# tools/m3/move_resident_back.sh (row m3-resident-way-back-runs-as-typed), which writes out what the new seat wrote. The
+# move keeps for it in the record lead-<resident>.made: old_seat=, new_seat=, memory_folder= (each line once) and
+# moved_at=<milliseconds> of the first green move.
 # The last line but those is "resident move-in green: <resident>: person <p>, place <pl>, room <r>, <n> notes carried
 # now, <k> carried before"; a refusal's last line is "resident move-in red: <the first answer not expected>". Exit 0, 1, 2.
 # Sourced (tools/m3/resident_moves_in.sh), it defines move_resident_in and does nothing else.
@@ -345,7 +348,7 @@ one_command_said() {
   ONE_COMMAND+="the way back, the old seat whole:"$'\n'
   ONE_COMMAND+="- what stays where: the old seat's folder$([ -n "$mems" ] && echo " and its memory folder $mems are only read, never written: they stay as they were" || echo " is only read, never written: it stays as it was"); the new seat works in a folder of its own, a copy, its kit in .oneiron/kit.txt there"$'\n'
   ONE_COMMAND+="- in the vault nothing is closed or deleted: the resident's person, its own place and room and what was carried in stay, a record held to it"$'\n'
-  ONE_COMMAND+="- the one act back: start the old seat in its own folder as before and start the new seat no more; what the new seat wrote stays in the vault"
+  ONE_COMMAND+="- the one act back: M2_VAULT=<the standing vault> bash tools/m3/move_resident_back.sh <the resident's name> --out <a new folder, outside the old seat> writes out what the new seat wrote in the vault (its notes, its turns, its open tasks) and prints the old seat's start line; start the old seat in its own folder by it and start the new seat no more"
 }
 
 # move_resident_in <resident> <folder>: attach (made once; a second run reads the record), the kind memory at its place,
@@ -392,6 +395,17 @@ print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about"
   mkdir -p "$NEW_SEAT/.oneiron" && chmod 700 "$NEW_SEAT/.oneiron" || { WHY="the folder $NEW_SEAT/.oneiron could not be made"; return 1; }
   ( umask 077; kit "$name" > "$NEW_SEAT/.oneiron/kit.txt.new" && mv "$NEW_SEAT/.oneiron/kit.txt.new" "$NEW_SEAT/.oneiron/kit.txt" ) \
     || { WHY="the kit of $name was not written into $NEW_SEAT/.oneiron/kit.txt"; return 1; }
+  # THE WAY BACK'S RECORD (row m3-resident-way-back-runs-as-typed): the old seat's folder, the new seat's, every memory
+  # folder given or named on the page and the moment of the first green move (milliseconds, the vault's clock's unit),
+  # kept in the record so that tools/m3/move_resident_back.sh holds its --out against them and carries out only what
+  # was written since; a line that stands in the record already is not written again
+  local made=$FA/lead-$name.made line
+  { printf 'old_seat=%s\nnew_seat=%s\n' "$folder" "$NEW_SEAT"
+    for line in "${MEMORY_DIRS[@]}"; do [ -z "$line" ] || printf 'memory_folder=%s\n' "$line"; done
+    grep -v '^page ' "$T/page.memory" | cut -f2- | sed 's/^/memory_folder=/'
+  } > "$T/rec.lines"
+  while IFS= read -r line; do grep -qxF -- "$line" "$made" || printf '%s\n' "$line" >> "$made"; done < "$T/rec.lines"
+  grep -q '^moved_at=' "$made" || printf 'moved_at=%s\n' "$(date +%s%3N)" >> "$made"
   START="cd $(printf %q "$NEW_SEAT") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
   one_command_said
   printf '%s' "$CARRIED" | sed 's/^/carried now: /'
