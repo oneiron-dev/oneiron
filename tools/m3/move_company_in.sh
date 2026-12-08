@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # move_company_in.sh: A COMPANY MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-company-moves-in-by-one-command).
-#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_company_in.sh [--harness <kind>] <company> <folder>
+#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_company_in.sh [--harness <kind>] [--vault-host <ssh name>] <company> <folder>
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it does what tools/m2/attach.sh does for a company, in one go: the company's own place, its ONE
 # room there, the lead's person (an agent, a member at that place and no further) with its key folder lead-<company>
@@ -8,6 +8,11 @@
 # claude-code, antigravity, codex, grok or sol), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key)
 # and prints the lead's start line: the hooks' variables and hook line 1. With no --harness it guesses none: the folder
 # is carried in and ONE line says the kit waits for the harness's name. It starts no lead.
+# THE SSH FORM (row m3-move-in-prints-the-ssh-form; q90): --vault-host <ssh name> (codex, grok and sol alone), the name
+# of the vault's host as the lead's own machine reaches it by ssh (a parameter, never a name in the tree), is handed to
+# the kit as tools/m2/attach.sh --vault-host takes it (VAULT_HOST): the kit written is the ssh form, whose MCP entry and
+# wrapper reach the vault's host through ssh, and the start line runs hook start there through ssh. A caller that
+# sources this file sets VAULT_HOST. Without it the output and the kit are as before, byte for byte.
 # THE HANDOVER (row m3-move-in-rehearsed-on-a-company-copy): when the folder holds the lead's handover, HANDOVER.md, else
 # STATE.md (what the company's loop carries from one turn to the next), the move writes it with the lead's own key as the
 # lead's first note at its place, of the kind plan (so hook start shows it as the newest plan), titled "handover: <file>,
@@ -67,6 +72,8 @@ move_company_in() {
   ( umask 077; kit "$name" > "$folder/.oneiron/kit.txt.new" && mv "$folder/.oneiron/kit.txt.new" "$folder/.oneiron/kit.txt" ) \
     || { WHY="the kit of $name was not written into $folder/.oneiron/kit.txt"; return 1; }
   START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
+  # the ssh form: on the lead's own machine, hook start on the vault's host through ssh, as the kit's wrapper runs it
+  [ -z "${VAULT_HOST:-}" ] || START="ssh -o BatchMode=yes -o ConnectTimeout=10 $(printf %q "$VAULT_HOST") $(printf %q "ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM $(printf %q "$PA") hook start --query ")\"\$(printf %q \"\$TASK\")\""
   echo "the lead's start line (its kit: $folder/.oneiron/kit.txt):"
   echo "$START"
 }
@@ -285,16 +292,19 @@ print(json.dumps({"kind": "plan", "title": "handover: %s, carried in at the move
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
-NAME=""; FOLDER=""; HARNESS=""
+NAME=""; FOLDER=""; HARNESS=""; VAULT_HOST=""
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || usage; HARNESS=$2; shift 2 ;;
+    --vault-host) [ $# -ge 2 ] && [ -n "$2" ] || usage; VAULT_HOST=$2; shift 2 ;;
     -*) usage ;;
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
   esac
 done
 case "$HARNESS" in ""|claude-code|antigravity|codex|grok|sol) ;; *) usage ;; esac
+# the ssh form is the wrapper harnesses' (attach.sh --vault-host): the other two kits print both forms already
+case "$HARNESS:$VAULT_HOST" in *:|codex:*|grok:*|sol:*) ;; *) usage ;; esac
 [ -n "$NAME" ] && [ -n "$FOLDER" ] || usage
 exec < /dev/null
 m1_config

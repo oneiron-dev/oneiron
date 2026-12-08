@@ -207,6 +207,13 @@ far machine needs ssh to the host in BatchMode and holds no key of the seat. Eac
 own time limit of 60 s: a host not reached, or a hook not answered in time, ends that hook with one line on the standard
 error that names it (`oneiron-seat: hook start: the vault's host <host> was not reached through ssh (...)`), and the turn
 goes on without it. `bash tools/m3/kits_ssh_form.sh` checks the three, with ssh to the build host itself or a stub ssh.
+Codex hands an MCP server only a short list of its own variables (HOME, LOGNAME, PATH, SHELL, USER, LANG, LC_ALL, TERM,
+TMPDIR, TZ) and those its entry names in `env_vars`: the codex entry of the ssh form names `env_vars = ["SSH_AUTH_SOCK"]`,
+so a seat machine whose ssh key is held only in an agent reaches the host. A company's move-in prints the same form:
+`tools/m3/move_company_in.sh --harness codex|grok|sol --vault-host <ssh name> <company> <folder>` writes the ssh form into
+`<folder>/.oneiron/kit.txt`, and its start line runs `hook start` on the vault's host through ssh; without the parameter
+its output is as before. `bash tools/m3/move_in_ssh_form.sh` checks it (and, when the second machine of M1 reaches the
+build host by ssh with what it has, runs one kit's three calls from there).
 
 Step 7 of M2 (`tools/m2/step7.sh`) reads the trial vault through the company's seat door alone, with the lead's key, and
 is green when the company's room holds a real turn of the lead: opened by `hook start` and completed by `hook end` with the lead's key, naming at least one plan, decision or result

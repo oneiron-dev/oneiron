@@ -378,10 +378,14 @@ elif harness in ("codex", "grok"):
     hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
     if table:
         hook_env["ONEIRON_TABLE"] = table
-    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": env} if not ssh else {"command": "ssh", "args": ssh[1:] + ["env " + far]})
+    # CODEX'S SHORT LIST (row m3-move-in-prints-the-ssh-form; q90 (3)): codex starts an MCP server with a short list of the
+    # caller's variables (HOME, LOGNAME, PATH, SHELL, USER, LANG, LC_ALL, TERM, TMPDIR, TZ) and those its entry names in
+    # env_vars; its ssh form names SSH_AUTH_SOCK, so a seat machine whose ssh key is held only in an agent reaches the host
+    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": env} if not ssh else
+                                            {"command": "ssh", "args": ssh[1:] + ["env " + far], **({"env_vars": ["SSH_AUTH_SOCK"]} if harness == "codex" else {})})
     script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", seat_of(own, hook_env))
     company = company[:3] + [
-        f"{harness.capitalize()}: two files in the seat's workspace, each after its path line, {on}. The MCP entry, {at}/config.toml ({harness}'s own TOML; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; " + ("Codex reads a project's file in a trusted project" if harness == "codex" else "Grok reads a project's file once the folder is trusted: /hooks-trust, or ~/.grok/trusted_folders.toml") + "), one line:",
+        f"{harness.capitalize()}: two files in the seat's workspace, each after its path line, {on}. The MCP entry, {at}/config.toml ({harness}'s own TOML; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; " + ("Codex reads a project's file in a trusted project" + ("; codex hands the server only a short list of the caller's variables and those named in env_vars: SSH_AUTH_SOCK, for an ssh key held in an agent" if ssh else "") if harness == "codex" else "Grok reads a project's file once the folder is trusted: /hooks-trust, or ~/.grok/trusted_folders.toml") + "), one line:",
         entry,
         f"the wrapper around {harness}'s command, {at}/oneiron-seat (mode 700): hook start before the command (the vault's recall, with the rows given to the seat by name at the table, in front of the task; the turn opened in the seat's room), hook end after it (the turn kept in the room); its lines up to the line '# end of oneiron-seat':",
     ] + script.splitlines() + [
