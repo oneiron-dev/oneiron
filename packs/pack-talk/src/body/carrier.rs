@@ -6,7 +6,7 @@
 use super::kept::{self, Ask, ReadAsk};
 use super::{Call, done, refuse};
 use crate::forms::{Addressed, CarryArgs, End, PartArgs, PlaceAsk, PostArgs, TurnPlacing, PlaceAsks, PlaceAsksArgs, ReadRoomArgs, RoomFrom, RoomPage, TurnMark, WakeArgs, WakeLine, WakeMark};
-use crate::kept_forms::{conversation_prefix, conversation_row_key, message_of, own_id, turn_of};
+use crate::kept_forms::{conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key};
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -206,7 +206,10 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
     let mut answered: BTreeSet<Id> = BTreeSet::new();
     let mut authors: BTreeMap<Id, Id> = BTreeMap::new();
     let mut rooms: BTreeSet<Id> = BTreeSet::new();
-    for (key, row) in call.view.scan(&TABLE_TURN, &[]) {
+    // A room named: its turns alone, by its conversation's prefix (row m3-asks-read-flat-in-old-vault), not the whole
+    // table of every place's turns; none named: every turn at the place, as before.
+    let prefix = args.room.map(conversation_prefix).unwrap_or_default();
+    for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
         if !row.place.is_inside(&place) {
             continue;
         }
@@ -259,10 +262,8 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
             Some(PlaceAsk { id, kind: "ask".into(), at: turn.at, asker: turn.author, messages: held.iter().map(|(_, id, _)| *id).collect(), text: held.into_iter().map(|(_, _, text)| text).collect() })
         })
         .collect();
-    for n in notes(call) {
-        if !n.tags.iter().any(|t| t == "request") {
-            continue;
-        }
+    // The notes tagged request through Memory's order by tag (as the wake's, 8b49812166): not every note at the place.
+    for n in tagged(call, "request", true, &mut 0) {
         let Some(kind) = n.tags.iter().filter_map(|t| t.strip_prefix("request-")).find(|k| REQUEST_KINDS.contains(k)) else { continue };
         if request_answered.get(&n.id.to_hex()).is_some_and(|by| *by != n.writer) {
             continue;
@@ -294,29 +295,25 @@ pub(crate) fn room_head(call: &Call<'_>, room: Id) -> Result<Option<Id>, Refusal
 pub(crate) fn carry(call: &Call<'_>, args: CarryArgs, ceilings: crate::turn_plan::Ceilings) -> Result<Ask, Refusal> {
     let place = call.cx.place;
     let mut found: Option<(String, Id, Option<Id>)> = None; // kind, asker, the message an answer names
-    for (key, row) in call.view.scan(&TABLE_TURN, &[]) {
-        if !row.place.is_inside(&place) {
-            continue;
-        }
-        let (Some(id), Some((turn, _, _))) = (own_id(&key), turn_of(&row)) else { continue };
-        if id != args.ask || turn.room != args.room {
-            continue;
-        }
-        if turn.addressed_to.is_empty() || turn.answers.is_some() || turn.asks_again.is_some() {
-            break;
-        }
-        let mut last: Option<(u32, Id)> = None;
-        for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(args.room)) {
-            let (Some(mid), Some((message, _, _))) = (own_id(&mkey), message_of(&mrow)) else { continue };
-            if message.turn == id && last.is_none_or(|(order, _)| message.order >= order) {
-                last = Some((message.order, mid));
+    // The ask by its key in the room (row m3-asks-read-flat-in-old-vault: one read, not a scan of every turn), and its
+    // messages by the turn's own prefix, not every message of the room.
+    let asked = call.view.get(&turn_row_key(args.room, args.ask)).filter(|row| row.place.is_inside(&place));
+    if let Some((turn, _, _)) = asked.as_ref().and_then(turn_of) {
+        if turn.room == args.room && !turn.addressed_to.is_empty() && turn.answers.is_none() && turn.asks_again.is_none() {
+            let mut last: Option<(u32, Id)> = None;
+            let mut prefix = conversation_prefix(args.room);
+            prefix.extend_from_slice(&args.ask.to_stored());
+            for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+                let (Some(mid), Some((message, _, _))) = (own_id(&mkey), message_of(&mrow)) else { continue };
+                if message.turn == args.ask && last.is_none_or(|(order, _)| message.order >= order) {
+                    last = Some((message.order, mid));
+                }
             }
+            found = Some(("ask".into(), turn.author, last.map(|(_, m)| m)));
         }
-        found = Some(("ask".into(), turn.author, last.map(|(_, m)| m)));
-        break;
     }
     if found.is_none() {
-        if let Some(n) = notes(call).into_iter().find(|n| n.id == args.ask && n.tags.iter().any(|t| t == "request")) {
+        if let Some(n) = tagged(call, "request", true, &mut 0).into_iter().find(|n| n.id == args.ask) {
             if let Some(kind) = n.tags.iter().filter_map(|t| t.strip_prefix("request-")).find(|k| REQUEST_KINDS.contains(k)) {
                 found = Some((kind.to_string(), n.writer, None));
             }

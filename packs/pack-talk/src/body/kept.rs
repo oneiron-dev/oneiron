@@ -244,7 +244,12 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             write_post(call, &read, &ask, stream, stated)
         }
         Ask::Carry { ask, asker } => {
-            let mut read = read_room(call, ask.placing.room, Roster::Unread)?;
+            // In an indexed room a carried answer reads what it names, as a plain post does (row
+            // m3-asks-read-flat-in-old-vault): its head, the newest turn and the ask's message, not the whole room.
+            let mut read = match room_index::read_for_post(call, &ask) {
+                Some(read) => read,
+                None => read_room(call, ask.placing.room, Roster::Unread)?,
+            };
             read.standing.roster = vec![RosterMember { person: asker, handles: Vec::new() }];
             write_post(call, &read, &ask, None, None)
         }
