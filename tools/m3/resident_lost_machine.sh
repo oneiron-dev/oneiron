@@ -7,7 +7,7 @@
 # ~/.config/oneiron/m1.env, as the M1 steps make theirs: tools/m1/lib.sh), both started with the seats' side of the door
 # (tools/m2/seat.sh), removed at the end; no unit, no lane or trial folder, no standing vault, no key printed, no model
 # call, no pin: the check neither records nor decides which model a person is. Without M1_HOST_B it says UNRUN and exits
-# 1: it never passes unmeasured. Seven acts, one line each:
+# 1: it never passes unmeasured. Eight acts, one line each:
 #   1 attach   the resident is attached by the attach tool (tools/m2/attach.sh attach) on A: a person, a place and a room
 #              of its own, its key folder copied to B as the tool copies it; another seat is attached the same way, a
 #              member at the resident's place too;
@@ -25,16 +25,21 @@
 #   6 fresh A  a FRESH host A joins from B by the product's own way for a new machine: the Owner on B shows the link
 #              (machine.show_link), A is made joining (`make --joining`), answers the pairing (`pair answer`), B redeems
 #              it and gives it the full copy (machine.redeem, machine.set_residence), the Owner's key on A is made and
-#              enrolled from B, and the resident and the other seat are named for the new machine by the move act
-#              (machine.name_agent, moved_from the lost machine); their key folders come back from B as attach copies
-#              them; the Owner's roster on the fresh A is the one of B;
+#              enrolled from B; the resident and the other seat move to it by ONE command each,
+#              tools/m3/move_resident_to_machine.sh (named for the new machine by the move act, machine.name_agent
+#              moved_from the lost machine, and their key folders back from B as attach copies them), and the
+#              resident's move told again changes nothing; the Owner's roster on the fresh A is the one of B;
 #   7 on A     the resident's next session on the fresh A is the same person: its hook start recalls the plan, the
 #              decision, the note written on B and the four turns (B's among them), and asked with the held note's own
-#              words, the held note too; it ends by hook end in the same room.
+#              words, the held note too; it ends by hook end in the same room;
+#   8 retired  the lost machine is retired: its removal (machine.remove by the Owner on B) is refused
+#              machine.last_full_copy while it is the home; the Owner moves the home to B (machine.pick_home); then the
+#              removal passes and a second one finds no such machine; the resident is the same person on both machines
+#              left, each holds every note of it, and a note it writes on the fresh A is read on B too.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] [M1_HOST_B=<ssh name>] bash tools/m3/resident_lost_machine.sh [--keep]
 # One line an act, then the last line: "resident lost machine: green: the resident is the same person <id> after a
-# machine is lost; ..." or "resident lost machine: red, <first unexpected answer>" or "resident lost machine: UNRUN, ...".
+# machine is lost, the home moved and the lost machine retired; ..." or "resident lost machine: red, <first unexpected answer>" or "resident lost machine: UNRUN, ...".
 # Exit 0 green; 1 red or unrun; 2 an argument other than --keep (this usage).
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -50,6 +55,8 @@ done
 . "$M2/attach.sh"
 # shellcheck source=../m2/seat.sh
 . "$M2/seat.sh"
+# shellcheck source=move_resident_to_machine.sh
+. "$HERE/move_resident_to_machine.sh"
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
@@ -260,7 +267,6 @@ echo "5 on B: green (session $S2 on B alone with the kit's hook lines and the ke
 ACTS="$ACTS; 5 on B alone session $S2 as ${P:0:12}, recall 3 notes 3 turns, held kept, wrote ${NB:0:12}"
 
 # ---- 6 fresh A: a new machine joins from B by the product's own way
-M1_NAME_MOVE='{"agent":"@PERSON@","machine":"@MACHINE@","moved_from":"@FROM@"}'
 ask "machine.show_link on B (the Owner's key there)" "$T/b.offer" ob --as "$TB/ann" call machine.show_link "$(fill "$M1_SHOW_LINK" OWNER "$OWNER")" || red "6 fresh A: $WHY"
 ask "\`make <data> <keys> --joining\` on the fresh A" "$T/a2.make" oa make "$T/a.data" "$T/a.keys" --joining || red "6 fresh A: $WHY"
 # the new path of the two doors: the listening socket the cut path left on B is removed first (B's sshd does not unlink it)
@@ -295,14 +301,11 @@ case "$(jget "$T/a.enrol" answer)" in
     eval "$(declare -f m1_oa | sed '1s/m1_oa/oa/')" ;;
   *) red "6 fresh A: people.enrol_key of the Owner's key of the fresh A on B answered neither done nor held: $(first "$T/a.enrol")" ;;
 esac
-# the resident and the other seat move to the new machine (GR-8: an agent's Grant counts on a machine by its naming)
-for who_ in "$P" "$O"; do
-  ask "machine.name_agent of ${who_:0:12} for the fresh A, moved from the lost machine, on B" "$T/b.named.$who_" ob --as "$TB/ann" call machine.name_agent "$(fill "$M1_NAME_MOVE" PERSON "$who_" MACHINE "$A2" FROM "$LOST_MACHINE")" || red "6 fresh A: $WHY"
-  [ "$(jget "$T/b.named.$who_" answer)" = done ] || red "6 fresh A: machine.name_agent of ${who_:0:12} for the fresh A on B did not answer done: $(first "$T/b.named.$who_")"
-done
-# their key folders come back from B, as attach copies them there
-scp -q -r -p -o BatchMode=yes "$M1_HOST_B:$K1B" "$K1" 2> "$T/k1.err" && scp -q -r -p -o BatchMode=yes "$M1_HOST_B:$KOB" "$KO" 2>> "$T/k1.err" \
-  || red "6 fresh A: the key folders do not copy back from B: $(first "$T/k1.err")"
+# the other seat and the resident move to the new machine by one command each; the resident's move told again changes nothing
+move_resident_to_machine "$OTHER" "$A2" "$LOST_MACHINE" || red "6 fresh A: the move of $OTHER to the fresh A: $WHY"
+move_resident_to_machine "$NAME" "$A2" "$LOST_MACHINE" && [ "$MOVED" = moved ] || red "6 fresh A: the move of $NAME to the fresh A: ${WHY:-it says $MOVED}"
+move_resident_to_machine "$NAME" "$A2" "$LOST_MACHINE" && [ "$MOVED" = "already there" ] || red "6 fresh A: the move of $NAME told again: ${WHY:-it says $MOVED, not already there}"
+KA=$K1; KB=$K1B; LEAD=$P; COMPANY=$PLACE_R; ROOM=$ROOM_R
 t0=$(date +%s)
 while :; do
   M1_CALL_SECS=20 roster a "$T/people.a2" "$T/ann" 2> /dev/null && break
@@ -312,7 +315,7 @@ done
 roster b "$T/people.b.joined" || red "6 fresh A: $WHY"
 cmp -s "$T/people.a2" "$T/people.b.joined" && cmp -s "$T/people.b.joined" "$T/people.b.before" \
   || red "6 fresh A: the Owner reads other people on the fresh A ($(wc -l < "$T/people.a2")) than on B ($(wc -l < "$T/people.b.joined"), before the loss $(wc -l < "$T/people.b.before"))"
-echo "6 fresh A: green (the fresh A is the machine ${A2:0:12}, joined from B in $joined_in s: machine.show_link and machine.redeem by the Owner on B, \`make --joining\` and \`pair answer\` on A, the full copy given; the Owner's key made on A and enrolled from B reads the same $(wc -l < "$T/people.a2") people as B and as before the loss; the resident and the other seat named for it, moved from the lost ${LOST_MACHINE:0:12}; their key folders back from B)"
+echo "6 fresh A: green (the fresh A is the machine ${A2:0:12}, joined from B in $joined_in s: machine.show_link and machine.redeem by the Owner on B, \`make --joining\` and \`pair answer\` on A, the full copy given; the Owner's key made on A and enrolled from B reads the same $(wc -l < "$T/people.a2") people as B and as before the loss; the resident and the other seat moved to it from the lost ${LOST_MACHINE:0:12} by tools/m3/move_resident_to_machine.sh, named for it and their key folders back from B; told again, the resident's move changed nothing)"
 ACTS="$ACTS; 6 fresh A ${A2:0:12} joined from B"
 
 # ---- 7 on A: the resident's next session on the fresh A recalls all of it, B's writes too
@@ -343,4 +346,32 @@ not_read_by_other a "7 on A" || red "$WHY"
 cmp -s "$FA/lead-$NAME.made" "$T/made.1" && cmp -s "$FA/places" "$T/places.1" && cmp -s "$FA/rooms" "$T/rooms.1" || red "7 on A: the records beside the vault changed"
 echo "7 on A: green (the fresh A held B's note and turn in $waited s; session $S3 on the fresh A spoke as ${P:0:12}; its hook start recalled the plan, the decision, the result ${NB:0:12} written on B alone as its newest result, the three turns of A and B's turn ${BT:0:12}; asked with the held note's words it recalled the held result ${HELD:0:12}, which the other seat reads not on the fresh A either; hook end kept its turn ${AT:0:12} in the same room)"
 ACTS="$ACTS; 7 on fresh A session $S3 recalled 4 notes and 4 turns"
-echo "resident lost machine: green: the resident is the same person $P after a machine is lost (host A lost, host B alone, a fresh host A joined from B; one vault, no second person, place or room): $ACTS"
+
+# ---- 8 retired: the home moves to B and the lost machine is removed
+M3_MACHINE='{"machine":"@MACHINE@"}'
+owner_b call machine.remove "$(fill "$M3_MACHINE" MACHINE "$LOST_MACHINE")" > "$T/rm.1" 2>&1 && red "8 retired: the removal of the lost machine ${LOST_MACHINE:0:12}, the home, passed before the home moved: $(first "$T/rm.1")"
+grep -q 'machine.last_full_copy' "$T/rm.1" || red "8 retired: the removal of the lost machine while it is the home was refused, and not machine.last_full_copy: $(first "$T/rm.1")"
+ask "machine.pick_home of B by the Owner on B" "$T/home" owner_b call machine.pick_home "$(fill "$M3_MACHINE" MACHINE "$B_MACHINE")" || red "8 retired: $WHY"
+[ "$(jget "$T/home" answer)" = done ] || red "8 retired: machine.pick_home of B did not answer done: $(first "$T/home")"
+ask "machine.remove of the lost machine by the Owner on B, the home moved" "$T/rm.2" owner_b call machine.remove "$(fill "$M3_MACHINE" MACHINE "$LOST_MACHINE")" || red "8 retired: $WHY"
+[ "$(jget "$T/rm.2" answer)" = done ] || red "8 retired: machine.remove of the lost machine did not answer done after the home moved: $(first "$T/rm.2")"
+owner_b call machine.remove "$(fill "$M3_MACHINE" MACHINE "$LOST_MACHINE")" > "$T/rm.3" 2>&1 && red "8 retired: a second removal of the lost machine passed: $(first "$T/rm.3")"
+grep -q 'machine_not_in' "$T/rm.3" || red "8 retired: a second removal of the lost machine was not refused as no machine of the vault: $(first "$T/rm.3")"
+S4=resident-after-retire-$W
+res a "$S4" call notes.create --place "$PLACE_R" "$(note_json result "the resident's result after the retirement $W" "Written on the fresh first machine once the lost one was retired: the ledger is whole.")" > "$T/s4.note" 2> "$T/s4.note.err" \
+  && NR=$(note_of "$T/s4.note") && [ -n "$NR" ] || red "8 retired: notes.create on the fresh A as the resident after the retirement: $(first "$T/s4.note.err" "$T/s4.note")"
+t0=$(date +%s); both=no
+while [ $(( $(date +%s) - t0 )) -lt "${M3_MEET_SECS:-120}" ]; do
+  if notes_of a "$T/notes.8a" 2> /dev/null && holds "$T/notes.8a" "${NOTES[@]}" "$NB" "$NR" \
+     && notes_of b "$T/notes.8b" 2> /dev/null && holds "$T/notes.8b" "${NOTES[@]}" "$NB" "$NR"; then both=yes; break; fi
+  sleep 2
+done
+[ "$both" = yes ] || red "8 retired: the fresh A and B do not both hold, read as the resident, its five notes and the note ${NR:0:12} written after the retirement ${M3_MEET_SECS:-120} s after: ${WHY:-$(first "$T/notes.8b")}"
+for side in a b; do
+  res $side "$S4" call people.read --place "$PLACE_R" null > "$T/s4.people.$side" 2> "$T/s4.people.$side.err" && [ "$(actor "$T/s4.people.$side")" = "$P" ] \
+    || red "8 retired: the resident's key on ${side^^} does not speak as ${P:0:12} after the retirement: $(first "$T/s4.people.$side.err" "$T/s4.people.$side")"
+done
+roster b "$T/people.b.retired" && cmp -s "$T/people.b.retired" "$T/people.b.before" || red "8 retired: the Owner on B reads other people after the retirement: ${WHY:-$(wc -l < "$T/people.b.retired") against $(wc -l < "$T/people.b.before")}"
+echo "8 retired: green (the removal of the lost ${LOST_MACHINE:0:12} while it was the home was refused machine.last_full_copy; the Owner moved the home to B ${B_MACHINE:0:12}; then the removal passed and a second one found no such machine; the resident speaks as ${P:0:12} on the fresh A and on B, both hold its five notes, and its note ${NR:0:12} written on the fresh A after the retirement in $(( $(date +%s) - t0 )) s on B; the Owner reads the same $(wc -l < "$T/people.b.retired") people)"
+ACTS="$ACTS; 8 home moved to B, the lost ${LOST_MACHINE:0:12} retired, note ${NR:0:12} read on both"
+echo "resident lost machine: green: the resident is the same person $P after a machine is lost, the home moved and the lost machine retired (host A lost, host B alone, a fresh host A joined from B and the resident moved to it by one command; one vault, no second person, place or room): $ACTS"
