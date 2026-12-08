@@ -405,9 +405,15 @@ elif harness == "sol":
     hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
     if table:
         hook_env["ONEIRON_TABLE"] = table
+    # THE DOOR'S START KEEPS ITS TURN (row m3-sol-door-start-keeps-its-turn; checked by
+    # tools/m3/sol_door_start_keeps_its_turn.sh): a sol seat started bare (no wrapper) gets its start from the kit's MCP
+    # server, whose `hook start` opens the turn in the room the server is told and shows the rows given at the table it
+    # is told; so the entry names the seat's room (and the lane's table, as the wrapper's hooks do), in both forms. A kit
+    # written before this row is mended by attaching again (the record stands; the kit is printed anew)
+    told = {"ONEIRON_ROOM": room, **({"ONEIRON_TABLE": table} if table else {})}
     entry = {"mcpServers": {"oneiron": {"type": "stdio", "command": "/usr/bin/env",
-                                        "args": [f"{k}={v}" for k, v in env.items()] + [program, "--as", key, "mcp"]} if not ssh else
-                            {"type": "stdio", "command": "ssh", "args": ssh[1:] + ["env " + far]}}}
+                                        "args": [f"{k}={v}" for k, v in dict(env, **told).items()] + [program, "--as", key, "mcp"]} if not ssh else
+                            {"type": "stdio", "command": "ssh", "args": ssh[1:] + ["env " + " ".join(f"{k}={q(v)}" for k, v in told.items()) + " " + far]}}}
     script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", seat_of(own, hook_env))
     company = company[:3] + [
         "Sol has no hooks of its own (sol runs prime-agent, which has none), so the pair wraps sol's command: hook start before it, hook end after it exits.",

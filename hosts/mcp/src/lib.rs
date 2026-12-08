@@ -38,8 +38,10 @@
 //! first start), and gives the start's first [`START_SHOWN`] characters, after one line ([`DOOR_START`]) that says how
 //! many of how many: a long start's first characters are its head, the whole's length and its parts in order with the
 //! ONE call that reads each (row m3-start-cut-by-a-harness-still-whole). It gives them in `initialize`'s instructions and
-//! once more in the first tool reply of the session, as a second text after the reply's own (whose first text and
-//! structured copy are as before; the budget counts both); no later reply carries it. A hook that gave the start
+//! once more in the first tool reply of the session, as a second text after the reply's own (whose first text is as
+//! before; the budget counts both), and in that reply's structured copy under [`START_FIELD`] beside the answer's own
+//! fields (row m3-sol-door-start-keeps-its-turn: prime-agent's REPL hands its agent the structured copy alone); no
+//! later reply carries it. A hook that gave the start
 //! before the instructions, or before the first reply, gives the seat the only one. Nothing is cut silently.
 //!
 //! ONE START FOR A HOOKED SEAT (row m3-hooked-seat-gets-one-start): a harness may connect its MCP servers before its
@@ -204,6 +206,10 @@ pub const START_SHOWN: usize = 2000;
 /// The first words of the line before the start the door gives.
 pub const DOOR_START: &str = "THE START AT THE DOOR";
 
+/// The field of the first reply's structured copy that holds the start the door gives (beside its text after the
+/// reply's own), for a harness that hands its agent the structured copy alone (row m3-sol-door-start-keeps-its-turn).
+pub const START_FIELD: &str = "start_at_the_door";
+
 impl Replies {
     pub fn new(budget: usize) -> Replies {
         // this process's own mark in every cursor, so a cursor of another run of the server names nothing here
@@ -244,6 +250,11 @@ impl Replies {
         let with_extra = |mut result: Value| {
             if let (Some(extra), Some(content)) = (extra, result.get_mut("content").and_then(Value::as_array_mut)) {
                 content.push(json!({"type": "text", "text": extra}));
+            }
+            // THE START IN THE STRUCTURED COPY (row m3-sol-door-start-keeps-its-turn): a harness that hands its agent
+            // the structured copy alone (prime-agent's REPL prefers it to the texts) gets the start there too
+            if let (Some(extra), Some(copy)) = (extra, result.get_mut("structuredContent").and_then(Value::as_object_mut)) {
+                copy.insert(START_FIELD.into(), json!(extra));
             }
             result
         };
@@ -1258,6 +1269,20 @@ mod tests {
         assert!(!parts.is_empty() && parts.last().unwrap().contains("cursor none"), "{parts:?}");
         let short = tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
         assert_eq!(replies.budgeted(&json!(8), short.clone()), short, "a short reply keeps its structured copy");
+    }
+
+    /// Row m3-sol-door-start-keeps-its-turn: the start the door gives in a first reply stands after the reply's own text
+    /// and in its structured copy, beside the answer's own fields, which stay as they were.
+    #[test]
+    fn the_start_at_the_door_stands_in_the_text_and_the_structured_copy() {
+        let short = tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
+        let start = format!("{DOOR_START} (no hook gave this session its start): the recall");
+        let first = Replies::new(DEFAULT_BUDGET).budgeted_with(&json!(9), short.clone(), Some(&start));
+        assert_eq!(first["content"][0], short["content"][0], "the reply's own text is as before");
+        assert_eq!(first["content"][1]["text"], start.as_str());
+        assert_eq!(first["structuredContent"][START_FIELD], start.as_str());
+        assert_eq!(first["structuredContent"]["output"], short["structuredContent"]["output"]);
+        assert_eq!(first["structuredContent"]["answer"], "done");
     }
 
     fn content_text(result: &Value) -> String {
