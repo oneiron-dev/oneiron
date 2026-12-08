@@ -836,6 +836,9 @@ fn beats(folder: Option<PathBuf>) {
             if let Some(DoorEnd { session, .. }) = open.as_ref() {
                 host_node::hook::beat(&folder, session);
             }
+            drop(open);
+            // and the marks of the hook starts it took as its harness's (row m3-killed-hook-start-is-closed-at-next)
+            host_node::hook::beat_kept(&folder);
         }
     });
 }

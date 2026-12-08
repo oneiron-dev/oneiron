@@ -738,7 +738,11 @@ fn mark_open(folder: &std::path::Path, session: &str) {
     let staged = file.with_extension(format!("{}.part", std::process::id()));
     // the machine line last (row m3-killed-start-is-closed-at-the-next): a later start of the seat tells by it whether
     // the start's processes can be looked at from where it runs
-    let made = format!("{session}\n{at}\n{}\n{MACHINE}{}\n", lineage().join("\n"), this_machine());
+    // and a hook's start names its harness after it (row m3-killed-hook-start-is-closed-at-next): a later start of the
+    // seat tells by it whether the harness still lives
+    let processes = lineage();
+    let harness = if session.starts_with(DOOR_SESSION) { String::new() } else { format!("{HARNESS}{}\n", harness_of(&processes)) };
+    let made = format!("{session}\n{at}\n{}\n{MACHINE}{}\n{harness}", processes.join("\n"), this_machine());
     if std::fs::write(&staged, made).is_ok() && std::fs::rename(&staged, &file).is_err() {
         let _ = std::fs::remove_file(&staged);
     }
@@ -833,7 +837,7 @@ fn close_sessionless(folder: &std::path::Path, asked: Option<&str>) {
         let Ok(text) = std::fs::read_to_string(file.path()) else { continue };
         let mut lines = text.lines().map(str::trim);
         let (Some(theirs), Some(at)) = (lines.next().filter(|s| s.starts_with(HOOK_SESSION)), lines.next().and_then(|a| a.parse::<u128>().ok())) else { continue };
-        marks.push((theirs.to_string(), at, lines.filter(|l| !l.is_empty() && !l.starts_with(MACHINE)).map(str::to_string).collect()));
+        marks.push((theirs.to_string(), at, lines.filter(|l| !l.is_empty() && !l.starts_with(MACHINE) && !l.starts_with(HARNESS) && !l.starts_with(KEPT_BY)).map(str::to_string).collect()));
     }
     let of_asks: Vec<&(String, u128, Vec<String>)> = marks.iter().filter(|(s, _, _)| digest.as_deref().is_some_and(|d| s.starts_with(d))).collect();
     let closing: Vec<&String> = if of_asks.is_empty() {
@@ -858,18 +862,143 @@ pub const GIVEN_AT_DOOR: &str = "the start of this session was given at the door
 /// the hook and the harness). A mark of the door's own ([`DOOR_SESSION`]) is none. THE SSH FORM (row m3-hooked-seat-gets-one-start):
 /// a server started through ssh shares no process with a hook started through ssh, so there any open mark of a hook's
 /// start in the seat's key folder on the vault's host is the seat's own start mark, and counts.
+///
+/// A KILLED HOOK START IS NO START (row m3-killed-hook-start-is-closed-at-next): a mark of a hook start that named no
+/// session ([`HOOK_SESSION`]) whose harness is gone ([`harness_gone`]) counts for no session: the start this server
+/// gives then closes it. A mark that counts is taken by this server as its harness's start: its process is written
+/// under the mark ([`KEPT_BY`]) and it beats the mark while it runs, so that in the SSH form (where the hook's own
+/// processes are gone once it printed) a later start tells by this server whether the harness still lives.
 pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
     let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return false };
     let mine = lineage();
     let session = session.map(str::trim).filter(|s| !s.is_empty());
     let far = over_ssh();
-    files.flatten().filter(|f| f.path().extension().is_none()).any(|file| {
-        let Ok(text) = std::fs::read_to_string(file.path()) else { return false };
+    let now = std::time::SystemTime::now();
+    let found = files.flatten().filter(|f| f.path().extension().is_none()).find_map(|file| {
+        let text = std::fs::read_to_string(file.path()).ok()?;
         let mut lines = text.lines().map(str::trim);
-        let Some(theirs) = lines.next().filter(|s| !s.starts_with(DOOR_SESSION)) else { return false };
+        let theirs = lines.next().filter(|s| !s.starts_with(DOOR_SESSION))?;
+        if theirs.starts_with(HOOK_SESSION) {
+            let beat_age = file.metadata().and_then(|m| m.modified()).ok().and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
+            if harness_gone(&text, beat_age).is_some() {
+                return None;
+            }
+        }
         // the mark's processes: the hook start, its parent, its grandparent
         let hook: Vec<&str> = lines.skip(1).collect();
-        far || session == Some(theirs) || same_harness(&mine, &hook)
+        (far || session == Some(theirs) || same_harness(&mine, &hook)).then(|| theirs.to_string())
+    });
+    let Some(theirs) = found else { return false };
+    if theirs.starts_with(HOOK_SESSION) {
+        keep_mark(folder, &theirs, &mine);
+    }
+    true
+}
+
+/// The first words of a hook start's mark's line that names its harness (row m3-killed-hook-start-is-closed-at-next):
+/// `<pid>/<its start time>` of a process of the mark's machine, or `far <the ssh client>` in the SSH form.
+const HARNESS: &str = "harness ";
+
+/// The first words of a mark's line that names a kit's MCP server which took the hook's start as its harness's: its
+/// process `<pid>/<its start time>`, then its machine and boot.
+const KEPT_BY: &str = "kept by ";
+
+/// The marks of hook starts this process (a kit's MCP server) took as its harness's start: it beats them.
+static KEPT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// This server (`mine`, its lineage) takes the hook start `session` as its harness's: its line under the mark, once.
+fn keep_mark(folder: &std::path::Path, session: &str, mine: &[String]) {
+    use std::io::Write;
+    let Some(me) = mine.first() else { return };
+    let line = format!("{KEPT_BY}{me} {}", this_machine());
+    let file = open_file(folder, session);
+    if std::fs::read_to_string(&file).is_ok_and(|t| t.lines().any(|l| l.trim() == line)) {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&file) {
+        let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !kept.iter().any(|s| s == session) {
+        kept.push(session.to_string());
+    }
+}
+
+/// THE SERVER'S BEAT of the hook starts it took as its harness's (row m3-killed-hook-start-is-closed-at-next).
+pub fn beat_kept(folder: &std::path::Path) {
+    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for session in kept {
+        beat(folder, &session);
+    }
+}
+
+/// The harness a hook start runs under, as its mark names it: `far <the ssh client's address and port>` at the far end
+/// of an ssh (the SSH form: the harness runs on another machine), else the nearest of the start's ancestors
+/// (`processes`, itself first) that is no mere runner of the hook line ([`runner`]); `-` when none is read.
+fn harness_of(processes: &[String]) -> String {
+    if over_ssh() {
+        let client = std::env::var("SSH_CONNECTION").unwrap_or_default();
+        return format!("far {}", client.split_whitespace().take(2).collect::<Vec<_>>().join(" "));
+    }
+    processes.iter().skip(1).take(4).find(|p| !runner(p)).cloned().unwrap_or_else(|| "-".into())
+}
+
+/// Whether the process `<pid>/<its start time>` only runs a hook line for its harness and ends with it: a shell given
+/// `-c`, or `timeout`, `env`, `nice`, `nohup`, `stdbuf`, `setsid`.
+fn runner(process: &str) -> bool {
+    let Some((pid, _)) = process.split_once('/') else { return false };
+    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+    let args: Vec<String> = cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    let Some(first) = args.first() else { return false };
+    let name = first.rsplit('/').next().unwrap_or(first).trim_start_matches('-');
+    match name {
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" => {
+            args.iter().skip(1).take_while(|a| a.starts_with('-')).any(|a| !a.starts_with("--") && a.contains('c'))
+        }
+        "timeout" | "env" | "nice" | "nohup" | "stdbuf" | "setsid" => true,
+        _ => false,
+    }
+}
+
+/// Why the harness of a hook start that named no session, whose mark is `text` (last changed `beat_age` seconds ago),
+/// is gone, by a fact this start can check; `None` while it may live (row m3-killed-hook-start-is-closed-at-next). The
+/// harness the mark names, when it is a process of this machine; else (the SSH form) the kit's MCP servers that took
+/// the start as their harness's ([`KEPT_BY`]), when they ran on this machine: all of them gone; else, as for a server
+/// that cannot be looked at (row m3-killed-start-is-closed-at-the-next), the mark's beat older than
+/// [`BEAT_BOUND_SECONDS`]. An older mark that names no harness falls to the beat.
+fn harness_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let here = this_machine();
+    let (ours, our_boot) = here.split_once(' ').unwrap_or((here.as_str(), "-"));
+    // a process of the machine `<machine> <boot>`: Some(why) gone, Some(None) lives, None when not looked at from here
+    let look = |process: &str, machine: &str, whose: &str| -> Option<Option<String>> {
+        let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
+        if m != ours || m == "-" {
+            return None;
+        }
+        if boot != our_boot && boot != "-" {
+            return Some(Some(format!("its machine has started again since (its {whose} was process {process})")));
+        }
+        Some((!lives(process)).then(|| format!("its {whose}, process {process} on this machine, is gone")))
+    };
+    let machine = lines.iter().find_map(|l| l.strip_prefix(MACHINE));
+    if let (Some(harness), Some(machine)) = (lines.iter().find_map(|l| l.strip_prefix(HARNESS)).filter(|h| !h.starts_with("far") && *h != "-"), machine)
+        && let Some(found) = look(harness, machine, "harness")
+    {
+        return found;
+    }
+    let kept: Vec<Option<String>> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix(KEPT_BY))
+        .filter_map(|k| k.split_once(' '))
+        .filter_map(|(process, at)| look(process, at, "harness's MCP server (which took this start as its harness's)"))
+        .collect();
+    if !kept.is_empty() {
+        return if kept.iter().all(Option::is_some) { kept.into_iter().flatten().next() } else { None };
+    }
+    let age = beat_age?;
+    (age > BEAT_BOUND_SECONDS).then(|| {
+        format!("its harness cannot be looked at from here (another machine, or a mark that names none), and the mark's beat is {age} s old, over the bound of {BEAT_BOUND_SECONDS} s")
     })
 }
 
@@ -1033,21 +1162,29 @@ fn close_killed_starts(folder: &std::path::Path, session: Option<&str>, place: O
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let Some(theirs) = text.lines().next().map(str::trim).filter(|s| s.starts_with(DOOR_SESSION)) else { continue };
+        // the door's starts, and the starts of hooks that named no session (row m3-killed-hook-start-is-closed-at-next)
+        let Some(theirs) = text.lines().next().map(str::trim).filter(|s| s.starts_with(DOOR_SESSION) || s.starts_with(HOOK_SESSION)) else { continue };
         if Some(theirs) == session {
             continue;
         }
+        let hook = theirs.starts_with(HOOK_SESSION);
         let beat_age = file.metadata().and_then(|m| m.modified()).ok().and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
-        let Some(why) = server_gone(&text, beat_age) else { continue };
+        let Some(why) = (if hook { harness_gone(&text, beat_age) } else { server_gone(&text, beat_age) }) else { continue };
         // the mark is taken by this start alone; a start that lost the race leaves it to the one that won
         let taken = path.with_extension(format!("{}.closing", std::process::id()));
         if std::fs::rename(&path, &taken).is_err() {
             continue;
         }
         let by = session.map(|s| format!("the start of session {s}")).unwrap_or_else(|| "a start of this seat".into());
-        let said = format!(
-            "asked: the start at the door\ndone and said: {ENDED_WITHOUT_END_MARK}the door's MCP server of session {theirs} ended without an end (killed, cut, or its machine lost): {why}. Found at {found_at} by {by} of this seat, which closed this turn then; when the server ended is not known, and this end is kept at the finding.\n"
-        );
+        let said = if hook {
+            format!(
+                "asked: the start of a hook that named no session\ndone and said: {ENDED_WITHOUT_END_MARK}the harness of the hook start marked {theirs} (it named no session) ended without an end (killed, cut, or its machine lost): {why}. Found at {found_at} by {by} of this seat, which closed this turn then; when the harness ended is not known, and this end is kept at the finding.\n"
+            )
+        } else {
+            format!(
+                "asked: the start at the door\ndone and said: {ENDED_WITHOUT_END_MARK}the door's MCP server of session {theirs} ended without an end (killed, cut, or its machine lost): {why}. Found at {found_at} by {by} of this seat, which closed this turn then; when the server ended is not known, and this end is kept at the finding.\n"
+            )
+        };
         match end_session(folder, theirs, place, room, &said) {
             Ok(turn) => {
                 let _ = std::fs::remove_file(&taken);
@@ -1218,6 +1355,9 @@ fn own_turn(session: Option<&str>, asked: Option<&str>, opened: &str) -> bool {
     }
     match (session, opened_of(opened)) {
         (Some(mine), (Some(theirs), _)) => mine == theirs,
+        // the session of a hook start's mark that named none ([`HOOK_SESSION`]): the turn opened with no session whose
+        // asks have its digest (row m3-killed-hook-start-is-closed-at-next: its killed harness's turn is closed so)
+        (Some(mine), (None, Some(theirs))) => mine.strip_prefix(HOOK_SESSION).is_some_and(|rest| rest.split('-').next() == Some(asks_digest(&theirs).as_str())),
         (None, (None, Some(theirs))) => asked == Some(theirs.as_str()),
         _ => false,
     }
@@ -3505,6 +3645,31 @@ mod tests {
         assert!(open_file(folder, &other).exists(), "a mark of other asks stays");
         close_sessionless(folder, None);
         assert!(!open_file(folder, &other).exists(), "an end handed no asks takes the marks of its own harness");
+    }
+
+    /// Row m3-killed-hook-start-is-closed-at-next: the end named by a session-less start's mark goes on with the turn of
+    /// its asks; the mark's harness, or else the servers that took it, tell whether it is gone; with neither, the beat.
+    #[test]
+    fn a_killed_hook_start_is_told_by_its_harness() {
+        let opened = format!("{OPENED}: 0 lines\n{ASKED}fold the heron ledger");
+        let mark = sessionless_mark("fold  the heron\nledger");
+        assert!(own_turn(Some(&mark), None, &opened), "the mark's session names the turn of its asks");
+        assert!(!own_turn(Some(&sessionless_mark("another task")), None, &opened));
+        let here = this_machine();
+        let me = lineage().remove(0);
+        let live = format!("{mark}\n1\n{me}\n{MACHINE}{here}\n{HARNESS}{me}\n");
+        assert_eq!(harness_gone(&live, Some(0)), None, "a live harness is not gone");
+        let far = format!("{mark}\n1\n{me}\n{MACHINE}{here}\n{HARNESS}far 192.0.2.1 50000\n");
+        assert_eq!(harness_gone(&far, Some(0)), None, "nothing to look at and a fresh beat");
+        assert!(harness_gone(&far, Some(BEAT_BOUND_SECONDS + 1)).is_some(), "nothing to look at and an old beat");
+        if !here.starts_with('-') {
+            let dead = format!("{mark}\n1\n{me}\n{MACHINE}{here}\n{HARNESS}999999999/1\n");
+            assert!(harness_gone(&dead, Some(0)).is_some(), "a harness gone from this machine");
+            let kept_dead = format!("{far}{KEPT_BY}999999999/1 {here}\n");
+            assert!(harness_gone(&kept_dead, Some(0)).is_some(), "the server that took it is gone");
+            let kept_live = format!("{kept_dead}{KEPT_BY}{me} {here}\n");
+            assert_eq!(harness_gone(&kept_live, Some(0)), None, "one server that took it lives");
+        }
     }
 
     /// Row t06-kit-names-session: a write with no session of its own goes to the open turn whose start shares the
