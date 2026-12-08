@@ -1,6 +1,7 @@
 //! The body: it judges no permission and writes nothing itself; it answers output bytes and a batch, inside the
 //! place the Gate judged for its act.
 
+mod carrier;
 mod kept;
 mod stream;
 
@@ -200,6 +201,12 @@ impl CompiledBody for TalkBody {
         } else if is(&verbs::READ_ASKS) {
             self.args::<()>(name, cx, input)?;
             kept::open_asks(&call)
+        } else if is(&verbs::WAKE_READ) {
+            carrier::wake(&call, self.args(name, cx, input)?, false)
+        } else if is(&verbs::WAKE_TAKE) {
+            carrier::wake(&call, self.args(name, cx, input)?, true)
+        } else if is(&verbs::READ_PLACE_ASKS) {
+            carrier::place_asks(&call, self.args(name, cx, input)?)
         } else if is(&verbs::BOARD_SECTION) {
             // The reader's room, its recent turns as references. The request is read as the board's form; the rows
             // are turns, which no pack can read before the keeper.

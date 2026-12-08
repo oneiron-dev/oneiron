@@ -78,6 +78,8 @@ pub mod kinds {
     pub const STREAM: Name = Name::new("talk.stream");
     /// One saved part of a stream's text, keyed under its stream; dropped with it.
     pub const STREAM_PART: Name = Name::new("talk.stream.part");
+    /// The newest take of a room's wake (`forms::WakeMark`), keyed under the room's conversation.
+    pub const WAKE_MARK: Name = Name::new("talk.wake.mark");
 }
 
 /// Its verbs.
@@ -125,6 +127,13 @@ pub mod verbs {
     /// The entry that fills the context board's port `board.section`: the reader's room, its recent turns as
     /// references. Only the core calls it.
     pub const BOARD_SECTION: Name = Name::new("talk.board_section");
+    /// Read: what is due at the frame's ONE place for a room's lead (`forms::WakeArgs` to `forms::WakeLine`), the
+    /// carrier's read of the wake, under a power of its own.
+    pub const WAKE_READ: Name = Name::new("talk.wake.read");
+    /// Write: takes what is due (`forms::WakeArgs` to `forms::WakeLine`); its mark is a row of `kinds::WAKE_MARK`.
+    pub const WAKE_TAKE: Name = Name::new("talk.wake.take");
+    /// Read: the open asks and requests at the frame's ONE place (`forms::PlaceAsksArgs` to `forms::PlaceAsks`).
+    pub const READ_PLACE_ASKS: Name = Name::new("talk.read.place_asks");
 }
 
 /// The three powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
@@ -134,6 +143,10 @@ pub mod powers {
     pub const POST: Name = super::verbs::TURN_POST;
     pub const READ: Name = super::verbs::READ_ROOM;
     pub const JOB_END: Name = super::verbs::TURN_JOB_END;
+    /// A carrier's three, each under its own power that no role preset holds (row m3-carrier-reads-are-verbs-of-their-own).
+    pub const WAKE_READ: Name = super::verbs::WAKE_READ;
+    pub const WAKE_TAKE: Name = super::verbs::WAKE_TAKE;
+    pub const PLACE_ASKS: Name = super::verbs::READ_PLACE_ASKS;
 }
 
 /// Its Setting keys. Every one is NORMAL.

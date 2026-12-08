@@ -6,10 +6,10 @@
 # The vault is the standing vault of tools/m3/move_company_in.sh (M2_VAULT; ja-ocr-trial when unset), and the company is
 # one that moved in there (its record lead-<company>.made beside the vault). With the Owner's key at A's door:
 #   make     the carrier: a person of the kind agent named carrier-<company>; ONE Grant with no role that reaches the
-#            company's place alone, with the powers of the verbs the read-outs of tools/m3/company_wake.sh and
-#            tools/m3/company_asks.sh read call (notes.list, notes.brief.view, talk.read.room, talk.read.asks, and
-#            notes.create for the take's mark), and talk.turn.job_end for the end of a job it ran (company_wake.sh
-#            end), and no other; the
+#            company's place alone, with the powers of the carrier's three verbs that the read-outs of
+#            tools/m3/company_wake.sh read|take and tools/m3/company_asks.sh read call (talk.wake.read, talk.wake.take,
+#            talk.read.place_asks: row m3-carrier-reads-are-verbs-of-their-own), and talk.turn.job_end for the end of
+#            a job it ran (company_wake.sh end), and no other; the
 #            Owner's mode row that lets its reversible work go with no ask (a loosening row stands at the vault; the
 #            Grant still reaches the one place); both machines named for it; a key
 #            of its own in the folder carrier-<company> beside the vault (mode 700), enrolled, copied to B; a member of
@@ -25,7 +25,7 @@ M3_CARRIER_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 declare -F move_company_in > /dev/null || . "$M3_CARRIER_HERE/move_company_in.sh"
 
 # the verbs the read-out calls, and the job's end it writes: the carrier's Grant holds their powers and no other
-M3_CARRIER_VERBS='["notes.list", "notes.brief.view", "talk.read.room", "talk.read.asks", "notes.create", "talk.turn.job_end"]'
+M3_CARRIER_VERBS='["talk.wake.read", "talk.wake.take", "talk.read.place_asks", "talk.turn.job_end"]'
 M3_CARRIER_GIVE='{"holder":{"kind":"Person","id":"@PERSON@"},"role":null,"powers":@POWERS@,"reach":{"At":@PLACE@},"kind":"Ordinary","line_maxima":{},"widens":null}'
 M3_CARRIER_MODE='{"Put":{"id":"@ID@","about":{"Class":"checkin.class.reversible_work"},"at":"Vault","whom":{"Person":"@PERSON@"},"mode":"NeverAsk","author":{"PolicyHolder":"@OWNER@"}}}'
 CARRIER=""; CK=""; CKB=""; CGRANT=""; CPOWERS=""; CREAD=""

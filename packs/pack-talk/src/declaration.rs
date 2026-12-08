@@ -17,7 +17,9 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Sh
 // 0.4.0: the kinds talk.room.index and talk.room.by_place (a room's and a thread's read cost what they return), so that a
 // standing vault takes them by the Owner's accept of the changed declaration.
 // 0.5.0: the verb talk.turn.job_end under a power of its own (a job's end is a named mark on its turn's row).
-pub const VERSION: Version = Version::new(0, 5, 0);
+// 0.6.0: a carrier's three verbs, each under a power of its own: talk.wake.read, talk.wake.take (its mark the kind
+// talk.wake.mark) and talk.read.place_asks.
+pub const VERSION: Version = Version::new(0, 6, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
@@ -73,7 +75,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // The head is keyed under the conversation's kept key: it goes with the conversation's erase, as a line goes
     // with its turn's.
     let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
-    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART), mine(kinds::HEAD).goes_with(&conversation), KindDecl { travel: one_machine("made again from this machine's head"), ..under_turn(kinds::LINE) }, under_turn(kinds::TURN_TAIL), under_turn(kinds::TURN_ONCE), KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table).goes_with(&session), KindDecl::new(kinds::ROOM_INDEX, kinds::ROOM_INDEX, Shape::Table).goes_with(&conversation), KindDecl::new(kinds::ROOM_BY_PLACE, kinds::ROOM_BY_PLACE, Shape::Table).goes_with(&conversation)]
+    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART), mine(kinds::HEAD).goes_with(&conversation), KindDecl { travel: one_machine("made again from this machine's head"), ..under_turn(kinds::LINE) }, under_turn(kinds::TURN_TAIL), under_turn(kinds::TURN_ONCE), KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table).goes_with(&session), KindDecl::new(kinds::ROOM_INDEX, kinds::ROOM_INDEX, Shape::Table).goes_with(&conversation), KindDecl::new(kinds::ROOM_BY_PLACE, kinds::ROOM_BY_PLACE, Shape::Table).goes_with(&conversation), KindDecl::new(kinds::WAKE_MARK, kinds::WAKE_MARK, Shape::Table).goes_with(&conversation)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -128,6 +130,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
         read(verbs::READ_TURN_MODELS, form::READ_TURN_MODELS_ARGS, form::TURN_MODELS),
         // Read at the frame's place across every room the reader is shown there: the view gives only those turns.
         read(verbs::READ_ASKS, form::NOTHING, form::OPEN_ASKS),
+        // A carrier's three (row m3-carrier-reads-are-verbs-of-their-own): what is due and the open asks and requests
+        // at the frame's ONE place, read inside the vault, so a carrier's Grant holds these powers and no read of a
+        // room's page or a note's text. Each under a power of its own that no role preset holds. A take writes its
+        // mark, a row of its own kind, and nothing else.
+        VerbDecl { power: powers::WAKE_READ, ..VerbDecl::read(verbs::WAKE_READ, form::WAKE_ARGS, form::WAKE_LINE) },
+        write(verbs::WAKE_TAKE, form::WAKE_ARGS, form::WAKE_LINE, Undo::Unstated, powers::WAKE_TAKE),
+        VerbDecl { power: powers::PLACE_ASKS, ..VerbDecl::read(verbs::READ_PLACE_ASKS, form::PLACE_ASKS_ARGS, form::PLACE_ASKS) },
         VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(board_section::PORT, board_section::FILL),
     ]
 }

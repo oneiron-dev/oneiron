@@ -39,6 +39,10 @@ pub mod names {
     pub const TURN_MODELS: Name = Name::new("talk.form.turn_models");
     pub const NOTHING: Name = Name::new("talk.form.nothing");
     pub const OPEN_ASKS: Name = Name::new("talk.form.open_asks");
+    pub const WAKE_ARGS: Name = Name::new("talk.form.wake_args");
+    pub const WAKE_LINE: Name = Name::new("talk.form.wake_line");
+    pub const PLACE_ASKS_ARGS: Name = Name::new("talk.form.place_asks_args");
+    pub const PLACE_ASKS: Name = Name::new("talk.form.place_asks");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -705,6 +709,66 @@ pub struct OpenAsks {
     pub asks: Vec<OpenAsk>,
 }
 
+/// `talk.wake.read` and `talk.wake.take`: what is due at the frame's ONE place for the lead of `room`. `page`: the
+/// turns one page of the room's read takes (`None`: 64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeArgs {
+    pub room: Id,
+    pub lead: Id,
+    #[serde(default)]
+    pub page: Option<u32>,
+}
+
+/// What a wake read says, in ONE line: "paused", "due now: <reason>", "not before <unix seconds>: <reason>", "on a
+/// turn in the room: <reason>" or "nothing due"; a take that took: "taken: <reason>" and `taken` true. `rows`: the
+/// rows this call read (notes and turns).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeLine {
+    pub line: String,
+    pub taken: bool,
+    pub rows: u64,
+    /// How many takes the room's mark has counted (each take moves the point once).
+    pub takes: u64,
+}
+
+/// The row of the kind `talk.wake.mark`: the newest take of a room's wake, the take's own record (no note). Where the
+/// room was read to, the wake note it took, the ids it took, who took it and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeMark {
+    pub read_on: Option<RoomAfter>,
+    pub wake: Option<Id>,
+    pub took: Vec<Id>,
+    pub by: Id,
+    pub at: Moment,
+    /// How many takes moved the point, this one too.
+    pub takes: u64,
+}
+
+/// `talk.read.place_asks`: the open asks and requests at the frame's ONE place; `room`: of that room alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceAsksArgs {
+    pub room: Option<Id>,
+}
+
+/// One open ask (a turn addressed to people that no answer names) or open request (a note tagged `request` and
+/// `request-<kind>` that no turn of the room answers): `kind` "ask" or the request's kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceAsk {
+    pub id: Id,
+    pub kind: String,
+    pub at: Moment,
+    pub asker: Id,
+    pub text: String,
+    /// An ask's messages, in order (an answer names one); a request: none.
+    pub messages: Vec<Id>,
+}
+
+/// `talk.read.place_asks`'s answer, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceAsks {
+    pub items: Vec<PlaceAsk>,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The idle
 /// end's input is the core's frame of the armed row: its `args` are that row's key.
@@ -739,6 +803,10 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<TurnModels>(names::TURN_MODELS);
     w.form::<()>(names::NOTHING);
     w.form::<OpenAsks>(names::OPEN_ASKS);
+    w.form::<WakeArgs>(names::WAKE_ARGS);
+    w.form::<WakeLine>(names::WAKE_LINE);
+    w.form::<PlaceAsksArgs>(names::PLACE_ASKS_ARGS);
+    w.form::<PlaceAsks>(names::PLACE_ASKS);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }

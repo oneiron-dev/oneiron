@@ -9,8 +9,8 @@
 #   request <place> <kind> <text>          the lead: a request of a kind (fetch, job, queue-order, publish, picture) at its
 #                                           place: a note of kind observation tagged request and request-<kind>
 #   read <place> <room>                    READ ONLY (the carrier, with its own key of tools/m3/carrier.sh, or the Owner
-#                                           with his): the place's open asks to the reader
-#                                           (talk.read.asks) and its open requests, oldest first, one line each:
+#                                           with his): the room's open asks (turns addressed to the Owner that no answer
+#                                           names) and the place's open requests (talk.read.place_asks), oldest first, one line each:
 #                                           "<id><TAB><kind><TAB><at, ms><TAB><its first line>"; the kind of an ask is ask.
 #                                           Nothing open: no line
 #   answer <place> <room> <id> <text>      the carrier (the Owner's key): the answer as ONE turn of his in the lead's room,
@@ -58,6 +58,13 @@ if verb == "request":
     args = {"kind": "observation", "title": f"request {kind}: {one_line(text, 120)}", "text": text, "tags": ["request", f"request-{kind}"], "about": [],
             "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
     print("requested:", call("notes.create", args)["output"]["note"]); sys.exit(0)
+room = rest[0]
+if verb == "read":
+    # the carrier's own verb (row m3-carrier-reads-are-verbs-of-their-own): every open ask and open request at this ONE
+    # place, read inside the vault; a row the reader is not shown (a held ask) is in no line
+    for i in call("talk.read.place_asks", {"room": room})["output"]["items"]:
+        print(f"{i['id']}\t{i['kind']}\t{i['at']}\t{one_line(i['text'])}")
+    sys.exit(0)
 room = rest[0]
 # the room's turns as headers, oldest first, page by page: who said what first (an answer's first line names its id)
 answered, turns_here, after = {}, set(), None

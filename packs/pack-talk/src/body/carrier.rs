@@ -1,0 +1,224 @@
+//! A carrier's three verbs (row m3-carrier-reads-are-verbs-of-their-own): what is due at ONE company's place, its take,
+//! and the place's open asks and requests, read INSIDE the vault, so a carrier's Grant holds these three powers and
+//! no read of a room's page or a note's text. Every row is read through the act's view: a held row (a note for its
+//! writer alone, a turn the caller is not shown) is given to no carrier, as to any other reader (q39).
+
+use super::kept::{self, Ask, ReadAsk};
+use super::{Call, done, refuse};
+use crate::forms::{End, PlaceAsk, PlaceAsks, PlaceAsksArgs, ReadRoomArgs, RoomFrom, RoomPage, TurnMark, WakeArgs, WakeLine, WakeMark};
+use crate::kept_forms::{conversation_prefix, conversation_row_key, message_of, own_id, turn_of};
+use crate::{keys, kinds, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, TABLE_ENTITY};
+use core_pack_api::rows::scope::{Moment, Window};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The kinds a note's row is stored as (the pack `notes`): a note, and a note for its writer alone (held).
+const NOTE_KINDS: [Name; 2] = [Name::new("notes.note"), Name::new("notes.private_note")];
+/// The kinds of a request, as `tools/m3/company_asks.sh request` writes them.
+const REQUEST_KINDS: [&str; 5] = ["fetch", "job", "queue-order", "publish", "picture"];
+const REASON: &str = "the next wake's reason: ";
+
+/// The key of a room's wake mark: under the room's conversation, so it goes with the conversation's erase.
+pub fn mark_key(room: Id) -> RowKey {
+    RowKey::new(kinds::WAKE_MARK, [conversation_row_key(room).key.as_slice(), b"/wake"].concat())
+}
+
+/// A note at the act's place as the view gives it.
+struct Noted {
+    id: Id,
+    title: String,
+    tags: Vec<String>,
+    written: Moment,
+    writer: Id,
+}
+
+/// Every note at the act's ONE place the view gives, newest first.
+fn notes(call: &Call<'_>) -> Vec<Noted> {
+    let filter = Filter { kinds: NOTE_KINDS.to_vec(), inside: Some(call.cx.place), written: Window::ALWAYS };
+    let mut got: Vec<Noted> = call
+        .core
+        .memory()
+        .read_rows(call.view, &TABLE_ENTITY, &filter, 0)
+        .into_iter()
+        .filter(|seen| seen.row.place.is_inside(&call.cx.place))
+        .filter_map(|seen| {
+            let id = Id::from_stored(&seen.key.key)?;
+            let body = seen.row.read::<EntityBody>()?;
+            let tags = body.fields.get("tags").map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
+            Some(Noted { id, title: body.label, tags, written: seen.row.stamp.when, writer: seen.row.stamp.who })
+        })
+        .collect();
+    got.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.id.cmp(&b.id)));
+    got
+}
+
+fn text_of(call: &Call<'_>, note: Id) -> String {
+    let text = call.core.memory().read_document(call.view, EntityId(note)).unwrap_or_default();
+    text.strip_prefix(REASON).map(str::to_owned).unwrap_or(text)
+}
+
+/// The words on one line, at most `n` characters.
+fn one_line(text: &str, n: usize) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect()
+}
+
+/// A wake's time in unix seconds, `None` for a wake on the next turn in the room.
+fn at_of(title: &str) -> Option<u64> {
+    title.rsplit(' ').next().and_then(|last| last.parse().ok())
+}
+
+/// `talk.wake.read` and `talk.wake.take`: the line the read-out printed (tools/m3/company_wake.sh read), read from
+/// the point the room's mark holds; a take that finds something due writes the mark and nothing else.
+pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
+    let notes = notes(call);
+    let newest = |tag: &str| notes.iter().find(|n| n.tags.iter().any(|t| t == tag));
+    let mut rows: u64 = 0;
+    let paused = newest("wake-pause").inspect(|_| rows += 1).is_some_and(|n| n.title == "paused");
+    let mark_row = call.view.get(&mark_key(args.room));
+    // A take expects the mark it read: two takes at once, and the second is stale and reads again.
+    let expected = mark_row.as_ref().map_or(Expected::Absent, |row| Expected::Version(row.version()));
+    let mark: Option<WakeMark> = mark_row.and_then(|row| postcard::from_bytes(&row.body).ok());
+    let page = call.body.page_rows(call.cx, Some(args.page.unwrap_or(64).max(1)), &keys::READ_ROOM_PAGE_MAX)?;
+    // The room from the point the mark holds, page by page: what came after, not the whole room.
+    let mut read_on = mark.as_ref().and_then(|m| m.read_on);
+    let mut turns = Vec::new();
+    loop {
+        let ask = ReadRoomArgs { room: args.room, after: read_on.map(RoomFrom::Read), rows: Some(page as u32), order: None, limit: None };
+        let answer = kept::keep(call, Ask::Read(ReadAsk::Room(ask), page))?;
+        let got: RoomPage = postcard::from_bytes(&answer.output).map_err(|_| refuse(words::INPUT_UNREADABLE, "a page of the room does not read back".into()))?;
+        rows += got.turns.len() as u64;
+        read_on = got.read_on.or(read_on);
+        let more = got.next_after.is_some();
+        turns.extend(got.turns);
+        if !more {
+            break;
+        }
+        read_on = got.next_after;
+    }
+    let took_wake = mark.as_ref().and_then(|m| m.wake);
+    // Before the room's first mark: what a note tagged wake-taken names is taken (the move-in marks the history it
+    // carried into the room so, and a take before the mark was such a note): its ids, every one of them.
+    let mut noted_taken: BTreeSet<String> = BTreeSet::new();
+    if mark.is_none() {
+        for n in notes.iter().filter(|n| n.tags.iter().any(|t| t == "wake-taken")) {
+            rows += 1;
+            noted_taken.extend(text_of(call, n.id).split_whitespace().map(str::to_owned));
+        }
+    }
+    let taken = |id: Id| took_wake == Some(id) || (!noted_taken.is_empty() && noted_taken.contains(&id.to_hex()));
+    let answers: Vec<&crate::forms::TurnSeen> = turns.iter().filter(|t| t.row.author != args.lead && t.end == End::Complete && !taken(t.turn)).collect();
+    let mut due: Option<String> = answers.last().map(|t| if t.row.mark == Some(TurnMark::JobEnd) { "a job's end in the room" } else { "an answer in the room" }.to_string());
+    let now_s = call.cx.at.0 / 1_000;
+    let mut later: Option<(Option<u64>, String)> = None;
+    let mut wake_due = None;
+    if let Some(w) = newest("wake") {
+        rows += 1;
+        if !taken(w.id) {
+            let at = at_of(&w.title);
+            let reason = one_line(&text_of(call, w.id), 160);
+            match at {
+                Some(at) if at <= now_s => {
+                    wake_due = Some(w.id);
+                    due = due.or(Some(format!("the wake the lead set: {reason}")));
+                }
+                _ => later = Some((at, reason)),
+            }
+        }
+    }
+    let line = if paused {
+        "paused".to_string()
+    } else if let Some(due) = &due {
+        format!("due now: {due}")
+    } else if let Some((at, reason)) = later {
+        match at {
+            Some(at) => format!("not before {at}: {reason}"),
+            None => format!("on a turn in the room: {reason}"),
+        }
+    } else {
+        "nothing due".to_string()
+    };
+    let takes = mark.as_ref().map_or(0, |m| m.takes);
+    if !take || paused || due.is_none() {
+        return Ok(done(&WakeLine { line, taken: false, rows, takes }, Batch::new()));
+    }
+    let mut took: Vec<Id> = answers.iter().map(|t| t.turn).collect();
+    took.extend(wake_due);
+    let mark = WakeMark { read_on, wake: wake_due.or(took_wake), took: took.into_iter().take(64).collect(), by: call.cx.actor.id, at: call.cx.at, takes: takes + 1 };
+    let body = postcard::to_allocvec(&mark).map_err(|_| refuse(words::INPUT_UNREADABLE, "the wake's mark does not encode".into()))?;
+    let batch = Batch::new().expect(mark_key(args.room), expected).put(Draft::new(mark_key(args.room), kinds::WAKE_MARK, call.cx.place, body));
+    Ok(done(&WakeLine { line: format!("taken: {}", due.unwrap_or_default()), taken: true, rows, takes: takes + 1 }, batch))
+}
+
+/// `talk.read.place_asks`: every open ask (a turn addressed to people that is no answer and that no answer names) and
+/// every open request (a note tagged `request` and `request-<kind>` that no turn names as answered) at the act's ONE
+/// place, oldest first; of one room when the input names it.
+pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer, Refusal> {
+    let place = call.cx.place;
+    let mut asks: Vec<(Id, crate::forms::Turn)> = Vec::new();
+    let mut answered: BTreeSet<Id> = BTreeSet::new();
+    let mut authors: BTreeMap<Id, Id> = BTreeMap::new();
+    let mut rooms: BTreeSet<Id> = BTreeSet::new();
+    for (key, row) in call.view.scan(&TABLE_TURN, &[]) {
+        if !row.place.is_inside(&place) {
+            continue;
+        }
+        let (Some(id), Some((turn, _, _))) = (own_id(&key), turn_of(&row)) else { continue };
+        if args.room.is_some_and(|room| room != turn.room) {
+            continue;
+        }
+        rooms.insert(turn.room);
+        authors.insert(id, turn.author);
+        answered.extend(turn.answers);
+        if !turn.addressed_to.is_empty() && turn.answers.is_none() && turn.asks_again.is_none() {
+            asks.push((id, turn));
+        }
+    }
+    let mut messages: BTreeMap<Id, Vec<(u32, Id, String)>> = BTreeMap::new();
+    // Each turn's first line, for the answers that name a request by its id.
+    let mut request_answered: BTreeMap<String, Id> = BTreeMap::new();
+    for room in &rooms {
+        for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(*room)) {
+            let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else { continue };
+            answered.extend(message.answers);
+            if message.order == 0 {
+                if let Some(rest) = text.lines().next().and_then(|first| first.strip_prefix("answer to request ")) {
+                    let named = rest.split(' ').next().unwrap_or_default().to_string();
+                    if let Some(author) = authors.get(&message.turn) {
+                        request_answered.entry(named).or_insert(*author);
+                    }
+                }
+            }
+            messages.entry(message.turn).or_default().push((message.order, id, text));
+        }
+    }
+    let mut items: Vec<PlaceAsk> = asks
+        .into_iter()
+        .filter_map(|(id, turn)| {
+            let mut held = messages.remove(&id).unwrap_or_default();
+            held.sort_by_key(|(order, id, _)| (*order, *id));
+            if held.iter().any(|(_, message, _)| answered.contains(message)) {
+                return None;
+            }
+            Some(PlaceAsk { id, kind: "ask".into(), at: turn.at, asker: turn.author, messages: held.iter().map(|(_, id, _)| *id).collect(), text: held.into_iter().map(|(_, _, text)| text).collect() })
+        })
+        .collect();
+    for n in notes(call) {
+        if !n.tags.iter().any(|t| t == "request") {
+            continue;
+        }
+        let Some(kind) = n.tags.iter().filter_map(|t| t.strip_prefix("request-")).find(|k| REQUEST_KINDS.contains(k)) else { continue };
+        if request_answered.get(&n.id.to_hex()).is_some_and(|by| *by != n.writer) {
+            continue;
+        }
+        let text = n.title.split_once(": ").map_or(n.title.as_str(), |(_, rest)| rest).to_string();
+        items.push(PlaceAsk { id: n.id, kind: kind.to_string(), at: n.written, asker: n.writer, text, messages: Vec::new() });
+    }
+    items.sort_by_key(|item| (item.at, item.id));
+    Ok(done(&PlaceAsks { items }, Batch::new()))
+}
+

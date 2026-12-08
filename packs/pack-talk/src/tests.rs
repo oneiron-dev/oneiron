@@ -73,7 +73,7 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_value() {
     let d = declaration();
     let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART, kinds::HEAD, kinds::LINE, kinds::TURN_TAIL, kinds::TURN_ONCE, kinds::SESSION_CLOSED, kinds::ROOM_INDEX, kinds::ROOM_BY_PLACE], "a kind is declared with the code that writes it");
+    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART, kinds::HEAD, kinds::LINE, kinds::TURN_TAIL, kinds::TURN_ONCE, kinds::SESSION_CLOSED, kinds::ROOM_INDEX, kinds::ROOM_BY_PLACE, kinds::WAKE_MARK], "a kind is declared with the code that writes it");
     assert!(declared.iter().all(|kind| !core_pack_api::rows::conversation::KEPT_TABLES.contains(kind)), "none of the core's four");
     assert!(d.ports_filled.contains(&core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER), "it fills the keeper's port");
     assert!(d.hears.is_empty() && d.hooks.is_empty() && d.ports_offered.is_empty());
@@ -95,7 +95,8 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     // Every write that names a room is judged at the place its frame names, the room's; the idle firing is fired
     // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.
     let at_the_room: Vec<_> = d.verbs.iter().filter(|verb| verb.place == core_pack_api::PlaceFrom::Input).map(|verb| verb.name.clone()).collect();
-    assert_eq!(at_the_room, d.verbs.iter().filter(|verb| verb.is_write() && verb.name != verbs::STREAM_END_IDLE).map(|verb| verb.name.clone()).collect::<Vec<_>>());
+    // A carrier's take is judged at the frame's place, the company's ONE place (row m3-carrier-reads-are-verbs-of-their-own).
+    assert_eq!(at_the_room, d.verbs.iter().filter(|verb| verb.is_write() && verb.name != verbs::STREAM_END_IDLE && verb.name != verbs::WAKE_TAKE).map(|verb| verb.name.clone()).collect::<Vec<_>>());
     // The one job is the deadline of one stream; only `talk.head.move` names an undo, itself.
     assert!(d.jobs.len() == 1 && d.jobs[0].name == verbs::STREAM_END_IDLE);
     for verb in d.verbs.iter().filter(|verb| verb.is_write()) {
@@ -560,7 +561,7 @@ fn a_job_end_is_a_named_mark_on_its_turn_and_words_alone_are_none() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.5.0 4269a852f2cd885ccb8e6e5463b9e06cea42d22898314ac42519d82c2685f53e");
+    declaration_pin::holds(&[crate::declaration()], "0.6.0 83701eae25fefecf946f5d3ef0c229a07def7003f658dc1db967e9465bf5023b");
 }
 
 /// One kind more under the same VERSION is another digest, the one the Gate pins: the pin refuses it and says to raise

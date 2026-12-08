@@ -11,7 +11,7 @@
 #           carrier takes once, the Owner adds one answer, and the rows the read reads per call are printed for each size;
 #           they do not grow with the room;
 #   taken   a wake taken is not due again: a second take has nothing and the read says nothing due;
-#   kept    nothing written before the point is lost when it moves: every take's note stands, and the room holds every
+#   kept    nothing written before the point is lost when it moves: the room's mark counts every take, and the room holds every
 #           turn written, read whole by the Owner.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/wake_since.sh [--keep]
@@ -145,10 +145,12 @@ echo "since: green (rows read per call by room size: $SIZES; they do not grow wi
 echo "taken: green (each wake taken once: a second take had nothing and the read said nothing due)"
 
 # kept
-oa call notes.list --place "$P" '{"kind":null,"tag":"wake-taken","about":null,"count":null}' > "$T/takes" 2> "$T/takes.err" || red "the Owner's list of the takes: $(first "$T/takes.err")"
-GOT=$(unwrap < "$T/takes" | python3 -I -c 'import json, sys; print(len(json.load(sys.stdin)))') || red "the list of the takes does not read: $(first "$T/takes")"
-[ "$GOT" = "$TAKES" ] || red "the vault holds $GOT notes of a take, $TAKES takes were made"
+# the take's record is the room's mark (row m3-carrier-reads-are-verbs-of-their-own: talk.wake.take writes it, no note),
+# which counts every take that moved the point
+oa call talk.wake.read --place "$P" "{\"room\":\"$ROOM\",\"lead\":\"$LEAD\",\"page\":null}" > "$T/takes" 2> "$T/takes.err" || red "the Owner's read of the room's mark: $(first "$T/takes.err")"
+GOT=$(unwrap < "$T/takes" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["takes"])') || red "the room's mark does not read: $(first "$T/takes")"
+[ "$GOT" = "$TAKES" ] || red "the room's mark counts $GOT takes, $TAKES takes were made"
 HAS=$(room_count 2> "$T/count.err") || red "the Owner's read of the room: $(first "$T/count.err")"
 [ "$HAS" = "$COUNT" ] || red "the room holds $HAS turns, $COUNT were written"
-echo "kept: green (the point moved $TAKES times: every take's note stands and the room holds all $COUNT turns written)"
+echo "kept: green (the point moved $TAKES times: the room's mark counts every take and the room holds all $COUNT turns written)"
 echo "wake since: green: a job's end is a named mark and the read-out reads only what is new (talk.turn.job_end writes the mark, the read-out finds a job's end by it alone; the read goes on from the point the newest take holds: rows read per call $SIZES by room size)"
