@@ -38,7 +38,10 @@
 //!   THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): at a place, the person's own newest note there tagged
 //!   [`CHARTER_TAG`] (a company's standing order: the move-in carries its charter in as that note), listed in the recall
 //!   request, its text read in the last one, whole, line by line, with its id, version and writer; a newer such note
-//!   shows in its stead. A place with none shows what it showed before, byte for byte.
+//!   shows in its stead. A place with none shows what it showed before, byte for byte. A charter longer than the one
+//!   slice read there (row m3-long-charter-shown-whole) is read on by further slices at the same version, in ONE more
+//!   request, to its end, and shown whole, in order and once; past [`CHARTER_SHOWN`] characters it is shown to them
+//!   with one last line that says so and names the read that gives the rest.
 //!   THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): in the start's room,
 //!   every Complete turn of another whose first line begins [`ANSWER_TO`] `ask ` or `request ` (the Owner's answer, as
 //!   `tools/m3/company_asks.sh answer` posts it) that stands after the person's newest Complete turn and is addressed
@@ -162,6 +165,10 @@ const DIRECTION_SHOWN: usize = 8000;
 pub const CHARTER_TAG: &str = "charter";
 /// The label the charter's text is read under, in a start's last request.
 const CHARTER_READ: &str = "charter.read";
+/// How many characters of a charter a start shows (row m3-long-charter-shown-whole, q94 (1)): the charter is read by
+/// slices of [`DIRECTION_SHOWN`] until its end and shown whole, in order and once; one over this is shown to it, with
+/// one last line that says so and names the read that gives the rest. A start never fails for a charter's length.
+const CHARTER_SHOWN: u64 = 64_000;
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
@@ -587,6 +594,12 @@ fn flat_chars(text: &str) -> usize {
 /// the character `offset`, one more character than a start shows, at the version `at` (null: the head).
 fn plan_slice(id: &Value, at: &Value, offset: u64) -> String {
     format!("{{\"document\":{{\"entity\":{id},\"fork\":null}},\"at\":{at},\"offset\":{offset},\"count\":{}}}", PLAN_SHOWN + 1)
+}
+
+/// The arguments of `memory.read_document_at` for a slice of a document's text: `count` characters from the character
+/// `offset`, at the version `at` (row m3-long-charter-shown-whole: the charter's slices after its first).
+fn document_slice(id: &Value, at: &Value, offset: u64, count: u64) -> String {
+    format!("{{\"document\":{{\"entity\":{id},\"fork\":null}},\"at\":{at},\"offset\":{offset},\"count\":{count}}}")
 }
 
 fn text_of(v: &Value) -> String {
@@ -1074,6 +1087,57 @@ impl Hook {
         one_line(&text, PLAN_SHOWN)
     }
 
+    /// The charter's text as a start shows it, from `read`, its first slice (row m3-long-charter-shown-whole): the
+    /// slices after it, of [`DIRECTION_SHOWN`] characters each, at the version the first was read at, to its end or to
+    /// [`CHARTER_SHOWN`] characters, all in ONE request at the door after the one that gives the key's proofs for them;
+    /// joined in their order, so the text is shown in order and once. With it, the character it stops at while text is
+    /// left after it (`None`: the whole charter). A slice refused stops the text where it stood, and it is named among
+    /// what was not read. An answer with no `next_offset` (a door that gives the whole text) is the whole text.
+    fn charter_whole(&self, id: &Value, read: &Value, unread: &mut Vec<Unread>) -> (String, Option<u64>) {
+        let first = read["text"].as_str().unwrap_or_default();
+        let Some(mut next) = read["next_offset"].as_u64() else {
+            let cut = first.char_indices().nth(CHARTER_SHOWN as usize).map(|(at, _)| at);
+            return (first[..cut.unwrap_or(first.len())].to_owned(), cut.map(|_| CHARTER_SHOWN));
+        };
+        let mut text = first.to_owned();
+        let end = read["chars"].as_u64().unwrap_or(CHARTER_SHOWN).min(CHARTER_SHOWN);
+        let step = DIRECTION_SHOWN as u64;
+        let args: Vec<String> = (next..end).step_by(DIRECTION_SHOWN).map(|at| document_slice(id, &read["version"], at, step.min(end - at))).collect();
+        if args.is_empty() {
+            return (text, Some(next));
+        }
+        let verb = "memory.read_document_at";
+        let answers = self.told(args.len()).and_then(|told| {
+            let params: Vec<String> = args.iter().zip(&told).map(|(a, t)| self.params_at(self.place.as_deref(), verb, a, Some(t))).collect();
+            let answers = door::ask_calls(&self.door, &params).map_err(|e| format!("{verb}: {e}"))?;
+            Ok(args.iter().zip(&told).zip(answers).map(|((a, t), answer)| self.answered_raw(verb, a, t, answer).and_then(|answer| result_of(verb, &answer))).collect::<Vec<_>>())
+        });
+        match answers {
+            Ok(answers) => {
+                for answer in answers {
+                    match answer {
+                        Ok(more) => {
+                            text.push_str(more["output"]["text"].as_str().unwrap_or_default());
+                            match more["output"]["next_offset"].as_u64() {
+                                Some(at) => next = at,
+                                None => return (text, None),
+                            }
+                        }
+                        Err(e) => {
+                            unread.push(Unread::of("the rest of the charter's text", &e));
+                            return (text, Some(next));
+                        }
+                    }
+                }
+                (text, Some(next))
+            }
+            Err(e) => {
+                unread.push(Unread::of("the rest of the charter's text", &e));
+                (text, Some(next))
+            }
+        }
+    }
+
     fn start(&self, asked: &str, count: usize, session: Option<&str>) -> ExitCode {
         let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
         if !words.is_empty() && self.place.is_none() {
@@ -1443,13 +1507,14 @@ impl Hook {
             }
         }
         // THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): one line that names the note and who wrote it, then
-        // its text whole, line by line.
+        // its text whole, line by line: a charter longer than one slice is read on to its end (row
+        // m3-long-charter-shown-whole), to [`CHARTER_SHOWN`] characters and one last line past them.
         if let Some(note) = &charter {
             match last_answers.remove(CHARTER_READ).map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
-                    let text = text_of(&read["text"]);
-                    let more = read["next_offset"].as_u64().map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
+                    let (text, stopped) = self.charter_whole(&note["note"], &read, &mut unread);
+                    let more = stopped.filter(|at| *at < CHARTER_SHOWN).map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
                     lines.push(format!(
                         "- the charter at this place, note {} at its version {}, written by {} ({} lines{more}):",
                         text_of(&note["note"]),
@@ -1458,6 +1523,13 @@ impl Hook {
                         text.lines().count()
                     ));
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
+                    if let Some(at) = stopped.filter(|at| *at >= CHARTER_SHOWN) {
+                        let rest = json!({ "document": { "entity": note["note"], "fork": null }, "at": read["version"], "offset": at });
+                        lines.push(format!(
+                            "- the charter is shown to its first {at} of {} characters, the cap a start shows; the rest, from character {at}: memory.read_document_at {rest}",
+                            text_of(&read["chars"])
+                        ));
+                    }
                 }
                 Some(Err(e)) => unread.push(Unread::of("the charter's text", &e)),
                 None => {}
