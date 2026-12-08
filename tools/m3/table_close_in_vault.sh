@@ -23,6 +23,9 @@
 # Owner door, with nothing made, built or scratched:
 #   M1_PROGRAM=<oneiron> bash tools/m3/table_close_in_vault.sh --close <row> --reason <text> --table-state closed|landed --door <the Owner's door> --place <the table's place>
 # <row> is the id the table knows the row by (the task's line, as a seat's take and finish find it), or the task's id.
+# EVERY PAGE (row m3-table-close-helper-reads-every-page): a task's exact id (66 lowercase hex) is read whole with
+# tasks.get at the table's place, no list; a row id, or an id tasks.get does not find there, is looked for in every page
+# of tasks.list, its next cursor followed until there is none, and only after the last page is it tasks.not_found.
 # The table's state is given, never guessed (a closed and a landed row can both read Open in the vault). closed: the
 # Owner's tasks.steer Close at the table's place with the reason, from any state: exit 0 and ONE line "closed: task <id>
 # (row <row>) from <state>, why: <reason>"; a task already closed (Done, Failed, Cancelled): exit 0, "already closed:
@@ -58,22 +61,49 @@ if [ "${1:-}" = --close ]; then
   W=$(mktemp -d "${TMPDIR:-/tmp}/table-close.XXXXXX") || exit 1
   trap 'rm -rf "$W"' EXIT
   call() { ( cd "$W" && ONEIRON_DOOR=$DOOR timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" call "$1" --place "$PLACE" "$2" ); }
-  call tasks.list '{"asked":null,"origin":null,"role":null,"live_only":false,"count":0,"after":null,"ready_only":false}' > "$W/list" 2> "$W/list.err"
-  found=$(python3 -I - "$W/list" "$ROW" <<'PY'
+  found="" PAGES=0 SEEN=0 GOT=""
+  # an exact task id: tasks.get at the table's place reads it whole (tasks.no_such_task when no task there has that id)
+  if [[ "$ROW" =~ ^[0-9a-f]{66}$ ]]; then
+    call tasks.get "{\"task\":\"$ROW\"}" > "$W/get" 2> "$W/get.err"
+    found=$(python3 -I - "$W/get" <<'PY'
+import json, sys
+try: d = json.load(open(sys.argv[1]))
+except Exception: sys.exit(1)
+if d.get("answer") != "done": sys.exit(1)
+t = d.get("output", d)
+print(t["task"], t.get("state"))
+PY
+) || { found=""; GOT="tasks.get of the id answered: $(cat "$W/get" "$W/get.err" 2> /dev/null | head -c 300 | tr '\n\t' '  ')"; }
+  fi
+  # a row id, or an id tasks.get did not find: every page of tasks.list, its next cursor followed until there is none
+  if [ -z "$found" ]; then
+    AFTER=null
+    while :; do
+      PAGES=$((PAGES + 1))
+      call tasks.list "{\"asked\":null,\"origin\":null,\"role\":null,\"live_only\":false,\"count\":0,\"after\":$AFTER,\"ready_only\":false}" > "$W/list" 2> "$W/list.err"
+      page=$(python3 -I - "$W/list" "$ROW" <<'PY'
 import json, sys
 try: d = json.load(open(sys.argv[1]))
 except Exception: sys.exit(2)
 if d.get("answer") != "done": sys.exit(2)
 out = d.get("output", d)
-for item in out.get("tasks") or []:
+tasks, hit = out.get("tasks") or [], ""
+for item in tasks:
     t = item[-1] if isinstance(item, list) else item
-    if sys.argv[2] in (t.get("line"), t.get("task")): print(t["task"], t.get("state")); sys.exit(0)
-sys.exit(4)
+    if sys.argv[2] in (t.get("line"), t.get("task")): hit = "%s %s" % (t["task"], t.get("state")); break
+print(len(tasks), json.dumps(out.get("next")) if out.get("next") else "null", hit)
 PY
 )
-  rc=$?
-  if [ $rc = 2 ]; then { echo "table close in vault: refused, the vault's tasks.list at the table's place:"; cat "$W/list" "$W/list.err"; } >&2; exit 1; fi
-  if [ $rc != 0 ] || [ -z "$found" ]; then echo "table close in vault: refused, tasks.not_found: no task at the table's place $PLACE is the row $ROW; nothing changed" >&2; exit 4; fi
+      if [ $? != 0 ]; then { echo "table close in vault: refused, the vault's tasks.list at the table's place (page $PAGES, after $AFTER):"; cat "$W/list" "$W/list.err"; } >&2; exit 1; fi
+      read -r n next hit <<< "$page"
+      SEEN=$((SEEN + n))
+      if [ -n "$hit" ]; then found=$hit; break; fi
+      [ "$next" = null ] && break
+      if [ "$next" = "$AFTER" ]; then { echo "table close in vault: refused, the vault's tasks.list at the table's place gave the same next cursor again after page $PAGES: $next"; } >&2; exit 1; fi
+      AFTER=$next
+    done
+  fi
+  if [ -z "$found" ]; then echo "table close in vault: refused, tasks.not_found: no task at the table's place $PLACE is the row $ROW (every list page read: $PAGES page(s), $SEEN task(s)${GOT:+; $GOT}); nothing changed" >&2; exit 4; fi
   TASK=${found%% *}; WAS=${found#* }
   case "$WAS" in Done|Failed|Cancelled) echo "already closed: task $TASK (row $ROW) reads $WAS; nothing written"; exit 0 ;; esac
   call tasks.steer "$(python3 -I -c 'import json, sys; print(json.dumps({"Close": {"task": sys.argv[1], "reason": sys.argv[2]}}))' "$TASK" "$REASON")" > "$W/close" 2> "$W/close.err"
