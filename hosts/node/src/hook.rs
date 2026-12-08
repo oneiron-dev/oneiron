@@ -232,6 +232,20 @@ pub const START_HEAD_WITHIN: usize = 1_000;
 pub const START_MAP: &str = "start-map";
 /// The kit's own tool (no verb of the vault; `oneiron mcp`) that prints the whole map of the key's newest long start.
 pub const MAP_TOOL: &str = "start_map";
+/// THE MAP IS READ AT THE VAULT'S DOOR (row m3-short-start-map-read-at-the-door; q134 (4)): a start whose head is
+/// shortened keeps its whole map in the vault as ONE note of the person at its place, tagged so, made once and
+/// rewritten in place at each shortened start; the shortened head names the ONE call that reads it at the door
+/// (`memory.read_document_at` of that note), which answers for a seat with a key folder and for one without. The key
+/// folder's copy ([`START_MAP`], the kit's [`MAP_TOOL`]) stays as the quick way, and is what the head names when the
+/// vault does not take the note.
+pub const START_MAP_TAG: &str = "start-map";
+/// The map note's kind: a shipped kind that the Dreamer does not extract from until it is sealed.
+const START_MAP_KIND: &str = "research";
+/// The map note's level: read only when asked for by name, so no search, no list that does not name its kind and no
+/// recall of a later start shows it.
+const START_MAP_LEVEL: &str = "explicit_only";
+/// The map note's title.
+pub const START_MAP_TITLE: &str = "the whole map of your newest long start";
 
 /// A part of a start that one call at the door reads again: the first line of its block as the start prints it, how many
 /// lines the block has, what it is and its call, as it is run.
@@ -264,7 +278,7 @@ fn chars_of(lines: &[String]) -> usize {
 /// `parts` is found by its first line; a line of no part is one the start writes itself (the recall's first line).
 #[cfg(test)]
 fn with_head(out: Vec<String>, parts: &[Part], partial: bool) -> Vec<String> {
-    with_map(out, parts, partial).0
+    with_map(out, parts, partial, &format!("{MAP_TOOL} {{}}")).0
 }
 
 /// The name of a part cut to `most` characters (row m3-cut-start-every-part-has-a-read): a shortened head still names
@@ -280,7 +294,9 @@ fn cut_name(what: &str, most: usize) -> String {
 /// m3-cut-start-every-part-has-a-read): the head's lines with each part's call, the lengths those the start shows.
 /// Empty when the head shows every call. The head comes after a partial line no longer than half of what a harness
 /// shows; before a longer one, so the map stays inside it whatever that line's length.
-fn with_map(out: Vec<String>, parts: &[Part], partial: bool) -> (Vec<String>, Vec<String>) {
+/// A shortened head's first line names `map_call`, printed as it is run, after [`READ_AGAIN`] (row
+/// m3-short-start-map-read-at-the-door: the read of the map note at the vault's door, else the kit's [`MAP_TOOL`]).
+fn with_map(out: Vec<String>, parts: &[Part], partial: bool, map_call: &str) -> (Vec<String>, Vec<String>) {
     if chars_of(&out) <= START_WHOLE {
         return (out, Vec::new());
     }
@@ -328,7 +344,7 @@ fn with_map(out: Vec<String>, parts: &[Part], partial: bool) -> (Vec<String>, Ve
                 "{START_HEAD}{total} characters in all, {n} parts in order; a harness that shows less cut it, and its last line, the end mark, repeats the {total}: read a part it cut by its call"
             ),
             Some(_) => format!(
-                "{START_HEAD}{total} characters in all, {n} parts in order; a harness that shows less cut it, and its last line, the end mark, repeats the {total}; the parts' lines are cut here: the whole map, each part with the ONE call that reads it, is the call {MAP_TOOL} {{}}"
+                "{START_HEAD}{total} characters in all, {n} parts in order; its last line, the end mark, repeats the {total}; the whole map, each part with its call, is one read at the vault's door{READ_AGAIN}{map_call}"
             ),
         }];
         let mut k = 0;
@@ -1702,6 +1718,51 @@ impl Hook {
 
     /// The names of `n` calls to come and the key's proof for each: ONE request at the door for all of them (none
     /// for a hook with no key of its own).
+    /// THE MAP IS READ AT THE VAULT'S DOOR (row m3-short-start-map-read-at-the-door): keeps the whole map of a start
+    /// whose head is shortened in the person's ONE map note at this place ([`START_MAP_TAG`]) and gives the start as
+    /// `render` shows it with the read of that note named, and its map. The note is found by a list that names its
+    /// kind; none of the person's: it is made with the map (rendered first with an id of the same length, which gives
+    /// the same map), else rewritten in place. One write at the door; a second only when the made note's id is of
+    /// another length.
+    fn keep_map(&self, whom: &Value, render: impl Fn(&str) -> (Vec<String>, Vec<String>)) -> Result<(Vec<String>, Vec<String>), String> {
+        let read_of = |note: &Value| {
+            let call = Part::document("", 0, String::new(), note, None).call;
+            call.strip_prefix(READ_AGAIN).unwrap_or(&call).to_string()
+        };
+        let text_of_map = |map: &[String]| map.iter().map(|l| format!("{l}\n")).collect::<String>();
+        let listed = self.call("notes.list", &json!({ "kind": START_MAP_KIND, "tag": START_MAP_TAG, "about": null, "count": 4 }).to_string())?;
+        let own = listed["output"].as_array().into_iter().flatten().find(|n| {
+            !whom.is_null() && n["writer"] == *whom && n["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == START_MAP_TAG))
+        });
+        let edit = |note: &Value, map: &[String]| {
+            let args = json!({ "entity": note, "replace": text_of_map(map), "at": null, "source": "Observed", "written_from": [] });
+            self.call(DOCUMENT_EDIT, &args.to_string()).map(|_| ())
+        };
+        match own {
+            Some(own) => {
+                let note = own["note"].clone();
+                let (shown, map) = render(&read_of(&note));
+                edit(&note, &map)?;
+                Ok((shown, map))
+            }
+            None => {
+                let (_, first) = render(&read_of(&json!("0".repeat(66))));
+                let args = json!({
+                    "kind": START_MAP_KIND, "title": START_MAP_TITLE, "text": text_of_map(&first), "tags": [START_MAP_TAG], "about": [],
+                    "overrides": { "extraction": null, "level": START_MAP_LEVEL, "retention": null, "archive_after_days": null },
+                    "source": "Observed", "written_from": [], "origin": null
+                });
+                let made = self.call(NOTE_WRITE, &args.to_string())?;
+                let note = made.pointer("/output/note").cloned().filter(|n| !n.is_null()).ok_or_else(|| format!("{NOTE_WRITE}: no note in its answer"))?;
+                let (shown, map) = render(&read_of(&note));
+                if map != first {
+                    edit(&note, &map)?;
+                }
+                Ok((shown, map))
+            }
+        }
+    }
+
     fn told(&self, n: usize) -> Result<Vec<Told>, String> {
         let names: Vec<String> = (0..n).map(|_| door::fresh_name()).collect();
         let proofs: Vec<Option<Value>> = match &self.key {
@@ -2540,7 +2601,18 @@ impl Hook {
         // A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole): a long one names its length and its parts.
         // EVERY PART HAS ITS READ (row m3-cut-start-every-part-has-a-read): a head shortened to stand inside what a
         // harness shows leaves the whole map in the key folder, where the kit's own tool prints it.
-        let (shown_lines, map) = with_map(out, &parts, !unread.is_empty());
+        // THE MAP IS READ AT THE VAULT'S DOOR (row m3-short-start-map-read-at-the-door): the whole map is kept in the
+        // vault, in the person's ONE map note at its place, and the shortened head names its read; the key folder's
+        // copy stays as the quick way.
+        let partial = !unread.is_empty();
+        let quick = format!("{MAP_TOOL} {{}}");
+        let (mut shown_lines, mut map) = with_map(out.clone(), &parts, partial, &quick);
+        if !map.is_empty() && self.place.is_some() {
+            match self.keep_map(&whom, |call| with_map(out.clone(), &parts, partial, call)) {
+                Ok((shown, kept)) => (shown_lines, map) = (shown, kept),
+                Err(e) => eprintln!("oneiron hook: the whole map of this start is not kept in the vault, the head names the key folder's copy: {e}"),
+            }
+        }
         if let Some(folder) = self.folder.as_deref().filter(|_| !map.is_empty()) {
             let text: String = map.iter().map(|l| format!("{l}\n")).collect();
             if let Err(e) = std::fs::write(folder.join(START_MAP), text) {
@@ -3531,12 +3603,13 @@ mod tests {
             let at = if k % 2 == 0 { Some(table) } else { None };
             parts.push(Part::of(&first, 41, format!("the block {k} of the recall, with a long name that a short head cuts"), "tasks.list", &format!("{{\"asked\":\"{}\",\"count\":16}}", "0".repeat(66)), at));
         }
-        let (shown, map) = with_map(out.clone(), &parts, true);
+        let door_read = format!("memory.read_document_at {{\"document\":{{\"entity\":\"{}\",\"fork\":null}},\"at\":null}}", "0".repeat(66));
+        let (shown, map) = with_map(out.clone(), &parts, true, &door_read);
         assert_eq!(shown[0], partial);
         let heads: Vec<&String> = shown.iter().skip(1).take_while(|l| l.starts_with(START_HEAD) || l.starts_with(START_PART)).collect();
         let head_end: usize = shown[..1 + heads.len()].iter().map(|l| l.chars().count() + 1).sum();
         assert!(head_end <= START_SHOWN, "the head ends at character {head_end}");
-        assert!(heads[0].contains(&format!("{MAP_TOOL} {{}}")), "{}", heads[0]);
+        assert!(heads[0].ends_with(&format!("{READ_AGAIN}{door_read}")), "{}", heads[0]);
         assert_eq!(heads.len(), 1 + 30 + 4, "{heads:?}");
         assert_eq!(map.len(), heads.len());
         assert!(map[1..].iter().zip(&heads[1..]).all(|(m, h)| m.split(": ").next() == h.split(": ").next()));
@@ -3558,7 +3631,7 @@ mod tests {
             out.extend((0..400).map(|i| format!("  | line {i} of block {k}")));
             parts.push(Part::document(&first, 401, format!("the block {k}, note {id}"), &json!(id), None));
         }
-        let (shown, map) = with_map(out, &parts, false);
+        let (shown, map) = with_map(out, &parts, false, &format!("{MAP_TOOL} {{}}"));
         let heads: Vec<&String> = shown.iter().take_while(|l| l.starts_with(START_HEAD) || l.starts_with(START_PART)).collect();
         let head_end: usize = heads.iter().map(|l| l.chars().count() + 1).sum();
         assert!(head_end <= START_HEAD_WITHIN, "the head ends at character {head_end}");

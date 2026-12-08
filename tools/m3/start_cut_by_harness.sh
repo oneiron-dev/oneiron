@@ -97,6 +97,7 @@ def head_of(text, where, limit=1000):
     return head, parts, end
 
 MAP_CALL = "start_map {}"
+DOOR_READ = "memory.read_document_at "
 OWN = "lines the start writes itself"
 PARTIAL = "what the vault could not read"
 
@@ -122,33 +123,46 @@ def run_call(s, call, where):
     if r.get("isError"): red(f"{where}: the call {call[:160]!r} came back as an error: {r['content'][0]['text'][:200]}")
     if verb == "start_map": return r["content"][0]["text"]
     out = whole(s, r, where)
+    if out.get("answer") == "done" and call == MAP_CALL_AT[0]: return (out.get("output") or {}).get("text") or ""
     if out.get("answer") != "done": red(f"{where}: the call {call[:120]!r} answered {out.get('answer')}: {json.dumps(out)[:200]}")
     return out
 
-def many():
+MAP_CALL_AT = [None]
+
+def many(keyed=True):
     """MANY PARTS (row m3-cut-start-every-part-has-a-read): the start as Claude Code shows it, its first 2,000 characters:
     the map whole inside them; every call they name run as printed (the whole map's, then each part's), and their answers
-    together hold every line of the uncut start's parts, compared by text."""
-    where = "many parts, cut to 2000"
+    together hold every line of the uncut start's parts, compared by text. Row m3-short-start-map-read-at-the-door: the
+    head is shortened, and the ONE call its first line names reads the whole map at the vault's door (no kit's tool);
+    `keyed` False: the same through a kit with no key folder (the door's own holder), the lead's key folder away."""
+    where = "many parts, cut to 2000" + ("" if keyed else ", no key folder")
     total = len(start)
     if total <= 10000: red(f"{where}: the start is {total} characters, not a long one")
     kept = start[:2000]
     whole_len, kparts, head_end = head_of(kept, where, 2000)
     if whole_len != total: red(f"{where}: the kept part says {whole_len} characters, the start is {total}")
     first = next(l for l in kept.split("\n") if l.startswith(HEAD))
-    s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", program, "--as", key, "mcp"], 120)
+    map_call = first.partition(AGAIN)[2] or None
+    if not map_call: red(f"{where}: the head is not shortened (it ends at character {head_end}), so the many parts did not pass 2,000 characters: {first[:200]!r}")
+    if not map_call.startswith(DOOR_READ): red(f"{where}: the shortened head names {map_call[:120]!r}, not ONE read at the vault's door")
+    MAP_CALL_AT[0] = map_call
+    as_key = ["--as", key] if keyed else []
+    s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", program, *as_key, "mcp"], 120)
     try:
         r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-harness", "version": "1"}})
         s.send("notifications/initialized", notify=True)
         parts, calls_run = kparts, 0
-        if first.endswith(MAP_CALL):
+        if map_call:
             if any(p[3] for p in kparts): red(f"{where}: a shortened head names a part's call beside the map's")
-            mapped = run_call(s, MAP_CALL, where); calls_run += 1
+            mapped = run_call(s, map_call, where); calls_run += 1
             mlen, parts, _ = head_of(mapped, f"{where}, the whole map", len(mapped))
             if mlen != total or [(p[0], p[1]) for p in parts] != [(p[0], p[1]) for p in kparts]:
                 red(f"{where}: the whole map's parts are not the kept head's: {[(p[0], p[1]) for p in parts][:6]} against {[(p[0], p[1]) for p in kparts][:6]}")
             for p, k in zip(parts, kparts):
                 if not p[2].startswith(k[2].rstrip(".")): red(f"{where}: the kept head's part {k[0]} {k[2]!r} is not the map's {p[2]!r}")
+            if not keyed:
+                print(f"{where}: green (the lead's key folder away, a kit with no key folder ran the ONE call the shortened head names, {map_call[:40]}...: the whole map at the vault's door, its {len(parts)} parts in order with their lengths and the call of each the same as the kept head's)")
+                return
         answers = []
         for n, length, what, call in parts:
             if call:
@@ -170,7 +184,8 @@ def many():
                         red(f"{where}: part {n} ({what[:60]}): the line {line[:160]!r} holds {b[:80]!r}, which no answer of the calls holds")
                 lines_held += 1
         if at != total: red(f"{where}: the parts tile {at} characters, not {total}")
-        print(f"{where}: green (the start of {total} characters in {len(kparts)} parts; the map whole inside the first 2,000, its head ending at character {head_end}{', shortened, the whole map by ' + MAP_CALL if first.endswith(MAP_CALL) else ''}; {calls_run} calls run as printed through the kit; their answers hold every one of the {lines_held} lines of the vault's parts: {'; '.join(named)})")
+        partial = next((p[1] - 1 for p in kparts if p[2].startswith(PARTIAL)), 0)
+        print(f"{where}: green (the start of {total} characters in {len(kparts)} parts{f', after a partial line of {partial} characters' if partial else ''}; the map whole inside the first 2,000, its head ending at character {head_end}, shortened, the whole map read at the vault's door by {map_call[:40]}...; {calls_run} calls run as printed through the kit{'' if keyed else ' with no key folder'}; their answers hold every one of the {lines_held} lines of the vault's parts: {'; '.join(named)})")
     finally:
         s.close()
 
@@ -181,7 +196,7 @@ def charter_part(parts, where):
     return named[0]
 
 if cuts == [0]:
-    many()
+    many(key != "-")
     sys.exit(0)
 
 # uncut: the head, every part where the head puts it, the charter whole in its part, the end mark last
@@ -285,12 +300,47 @@ print(json.dumps({"line": sys.argv[1], "role": "Task", "brief": {"objective": "t
   "parent": None, "waits_on": [], "due": None, "type_ref": None, "assignee": sys.argv[2], "open_to_take": False, "watch": False, "origin": None, "written_from": []}))' "fold the ledger of row $i" "$LP")" > "$T/t.$i" 2> "$T/t.$i.err" \
     && [ "$(jget "$T/t.$i" answer)" = done ] || red "the Owner's task $i given to the lead: $(first "$T/t.$i.err" "$T/t.$i")"
 done
-as_lead "$CO" hook start --query "the turn under many parts" --session cut-many-parts --table "$P" > "$T/start.many" 2> "$T/start.many.err" || red "the many parts' hook start: $(first "$T/start.many.err")"
+# row m3-short-start-map-read-at-the-door: a
+# task with one earlier try (the lead takes it and gives it back with its state: tasks.tries), the first of the page of
+# 16 the start shows; and ONE refused read: the start asks the notes' search for more notes than its count can say
+# (--count past 32 bits), which the vault refuses, so the start opens with its partial line
+as_lead "$CO" call tasks.list --place "$P" "{\"asked\":\"$LP\",\"origin\":null,\"role\":null,\"live_only\":false,\"count\":16,\"after\":null}" > "$T/given" 2> "$T/given.err" \
+  && [ "$(jget "$T/given" answer)" = done ] || red "the lead's tasks.list of the tasks given to it: $(first "$T/given.err" "$T/given")"
+TK=$(unwrap < "$T/given" | python3 -I -c '
+import json, sys
+seen = json.load(sys.stdin)["tasks"][0]
+print((seen[-1] if isinstance(seen, list) else seen)["task"])') || red "the lead's tasks.list names no task: $(first "$T/given")"
+for i in 01; do
+  as_lead "$CO" call tasks.take --place "$P" "{\"task\":\"$TK\"}" > "$T/take.$i" 2> "$T/take.$i.err" && [ "$(jget "$T/take.$i" answer)" = done ] \
+    || red "the lead's take of task $i: $(first "$T/take.$i.err" "$T/take.$i")"
+  AT=$(jget "$T/take.$i" attempt)
+  args=$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "text": "done: the first half of row " + sys.argv[3] + "\nrunning: nothing\nnext: fold the second half of row " + sys.argv[3], "attempt": sys.argv[2]}))' "$TK" "$AT" "$i")
+  as_lead "$CO" call tasks.give_back --place "$P" "$args" > "$T/back.$i" 2> "$T/back.$i.err" && [ "$(jget "$T/back.$i" answer)" = done ] \
+    || red "the lead's give-back of task $i with its state: $(first "$T/back.$i.err" "$T/back.$i")"
+done
+as_lead "$CO" hook start --query "the turn under many parts" --session cut-many-parts --table "$P" --count 4294967296 > "$T/start.many" 2> "$T/start.many.err" || red "the many parts' hook start: $(first "$T/start.many.err")"
 ! grep -q 'oneiron hook:' "$T/start.many.err" || red "the many parts' hook start said: $(first "$T/start.many.err")"
 [ "$(grep -c -F ' given to you by name at the table, ' "$T/start.many")" = 16 ] && grep -q -F "a memory carried for you" "$T/start.many" && [ "$(grep -c -F '  | the old scale rules column' "$T/start.many")" = 6 ] \
   || red "the many parts' start does not show 16 of the 40 tasks (as many as a start shows), the 64 memory notes and the 6 answers: $(grep -c -F ' given to you by name at the table, ' "$T/start.many") task lines; $(head -c 600 "$T/start.many" | tr '\n' ' ')"
+grep -q -F 'done: the first half of row ' "$T/start.many" && grep -q -F 'not read: the notes the words find' "$T/start.many" \
+  || red "the many parts' start does not show the state an earlier try left and the refused read: $(head -c 600 "$T/start.many" | tr '\n' ' ')"
 python3 -I "$T/cut_reader.py" "$m2" "$T/start.many" "$T/charter.60000" "$C" "$PA" "$LEAD" "$SEAT_A" "$P" 0 > "$T/cut.many" 2> "$T/cut.many.err"
 rc=$?
 sed -e '/^RED /d' "$T/cut.many"
 [ "$rc" = 0 ] || red "$(sed -n 's/^RED //p' "$T/cut.many" | head -1)$(first "$T/cut.many.err" | cut -c1-300)"
-echo "start cut by a harness: green: a start with a charter of 13,300 and of 60,000 characters names, within its first 1,000 characters, its whole length and its parts with the call for each; cut to 2,000, 10,000 and 30,000 characters the kept part tells the lead it was cut, the length and the calls, and the charter's call through the kit gives the charter whole, in order, once; uncut, the end mark is its last line; with 40 open tasks, 64 memory notes and 6 answers beside, the map stands whole inside the first 2,000 characters and every call it names, run as printed, gives every line of the vault's parts"
+# the same with the key folder's map removed (row m3-short-start-map-read-at-the-door): the start left its map in the
+# vault, so the lead reads it at the door by the one call the head names, and each part whole, with no copy in its folder
+[ -f "$LEAD/start-map" ] || red "the many parts' start left no copy of its map in the key folder (the quick way)"
+rm -f "$LEAD/start-map"
+python3 -I "$T/cut_reader.py" "$m2" "$T/start.many" "$T/charter.60000" "$C" "$PA" "$LEAD" "$SEAT_A" "$P" 0 > "$T/cut.nomap" 2> "$T/cut.nomap.err"
+rc=$?
+sed -e '/^RED /d' -e 's/^many parts, cut to 2000: /many parts, cut to 2000, the key folder holding no map: /' "$T/cut.nomap"
+[ "$rc" = 0 ] || red "with the key folder's map removed: $(sed -n 's/^RED //p' "$T/cut.nomap" | head -1)$(first "$T/cut.nomap.err" | cut -c1-300)"
+# and with no key folder at all: the lead's key folder away, the same call through a kit with none (the door's own holder)
+mv "$LEAD" "$LEAD.away" || red "the lead's key folder could not be moved away"
+python3 -I "$T/cut_reader.py" "$m2" "$T/start.many" "$T/charter.60000" "$C" "$PA" - "$DOOR_A" "$P" 0 > "$T/cut.nokey" 2> "$T/cut.nokey.err"
+rc=$?
+mv "$LEAD.away" "$LEAD"
+sed -e '/^RED /d' "$T/cut.nokey"
+[ "$rc" = 0 ] || red "$(sed -n 's/^RED //p' "$T/cut.nokey" | head -1)$(first "$T/cut.nokey.err" | cut -c1-300)"
+echo "start cut by a harness: green: a start with a charter of 13,300 and of 60,000 characters names, within its first 1,000 characters, its whole length and its parts with the call for each; cut to 2,000, 10,000 and 30,000 characters the kept part tells the lead it was cut, the length and the calls, and the charter's call through the kit gives the charter whole, in order, once; uncut, the end mark is its last line; with 40 open tasks, 64 memory notes and 6 answers beside, the map stands whole inside the first 2,000 characters and every call it names, run as printed, gives every line of the vault's parts; with a task's earlier try and a refused read more, the head is shortened inside 2,000 characters and names ONE read at the vault's door that gives the whole map, with the key folder and without it"
