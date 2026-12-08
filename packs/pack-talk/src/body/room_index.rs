@@ -43,6 +43,10 @@ const PARENT: u8 = b'f';
 /// one row per answering turn, keyed by the asked turn and the answering turn, so two machines' answers never write over
 /// each other and a post's first answer reads the answers to its turn alone. Complete under the same marker.
 const ONCE: u8 = b'o';
+/// With no head row, how many of the newest turns are walked for one that moves a head before the trunk is walked by
+/// parent ([`Points::head_unset`]), and the most trunk turns walked so before the walk newest first takes over.
+const HEAD_WALK: usize = 8;
+const HEAD_TRUNK: usize = 256;
 
 fn base(room: Id) -> Vec<u8> {
     [conversation_row_key(room).key.as_slice(), b"/index"].concat()
@@ -347,12 +351,15 @@ impl Points<'_, '_> {
     /// from each turn that carries it on, not from every turn newer than the head. `head_on_this_machine` takes the
     /// head on only to a turn that follows it, so the turns it is given here are all it would take of the walk by time
     /// (each no older than the head row's turn, as there). So a post reads the few turns under its head, however long
-    /// the room and however old the head row's turn. Needs the families by parent complete (the links marker); with no
-    /// head row, or an unreadable one, it is [`Points::head`].
+    /// the room and however old the head row's turn. Needs the families by parent complete (the links marker); with an
+    /// unreadable head row it is [`Points::head`] (none), with no head row [`Points::head_unset`]. The room page and the
+    /// head move find the head so too (row m3-room-page-stops-at-the-room-head).
     fn head_by_parent(&self) -> Option<Id> {
         let row = self.call.view.get(&crate::turn_plan::head_key(self.room));
         let named = row.as_ref().and_then(|row| postcard::from_bytes::<Id>(&row.body).ok());
-        let (Some(row), Some(named)) = (row, named) else { return self.head() };
+        let (Some(row), Some(named)) = (row.as_ref(), named) else {
+            return if row.is_some() { self.head() } else { self.head_unset() };
+        };
         let set = Some((named, WrittenOn { machine: row.stamp.machine, when: row.stamp.when }));
         let (mut turns, mut written) = (Vec::new(), BTreeMap::new());
         // With a head row whose turn this act is not shown, no shown turn is taken: the head is named as the row has it.
@@ -371,6 +378,53 @@ impl Points<'_, '_> {
             }
         }
         crate::turn_plan::head_on_this_machine(&turns, set, &written)
+    }
+
+    /// This machine's head with no head row (a machine that holds the room's turns and never moved its head there), as
+    /// [`Points::head`] finds it, the newest shown turn that moves a head, without walking a long thread at the room's
+    /// end (row m3-room-page-stops-at-the-room-head): the newest [`HEAD_WALK`] turns, newest first, and the first of
+    /// them that moves a head is the head, as there. Else the trunk from the room's first turn, by the family by parent
+    /// (a thread turn is not gone into: no trunk turn follows a thread turn), and its newest turn that moves a head: at
+    /// most [`HEAD_TRUNK`] trunk turns. A first turn that is not shown or follows a turn, a child the family names that
+    /// this act is not shown, or a longer trunk: the walk is [`Points::head`]'s, as before.
+    fn head_unset(&self) -> Option<Id> {
+        let moves = |turn: &Turn| turn.thread.is_none() && turn.asks_again.is_none() && turn.regenerates.is_none();
+        let mut rows = Merged::new(self.call, &self.families, NEWEST, None, HEAD_WALK);
+        for _ in 0..HEAD_WALK {
+            let Some((_, id)) = rows.next() else { return None };
+            if self.turn(id).is_some_and(|turn| moves(&turn)) {
+                return Some(id);
+            }
+        }
+        let first = Merged::new(self.call, &self.families, OLDEST, None, 1).next().map(|(_, id)| id);
+        let Some((root, turn)) = first.and_then(|id| self.turn(id).map(|turn| (id, turn))) else { return self.head() };
+        if turn.follows.is_some() || turn.thread.is_some() {
+            return self.head();
+        }
+        let (mut best, mut open, mut passed) = (None::<(Moment, Id)>, vec![(root, turn)], BTreeSet::from([root]));
+        while let Some((id, turn)) = open.pop() {
+            if moves(&turn) && best.is_none_or(|best| (turn.at, id) > best) {
+                best = Some((turn.at, id));
+            }
+            for (_, row) in self.call.view.scan(&kinds::ROOM_INDEX, &link_prefix(self.room, PARENT, id)) {
+                let Ok(child) = postcard::from_bytes::<Id>(&row.body) else { continue };
+                let Some(turn) = self.turn(child) else { return self.head() };
+                if turn.follows != Some(id) || turn.thread.is_some() || !passed.insert(child) {
+                    continue;
+                }
+                if passed.len() > HEAD_TRUNK {
+                    return self.head();
+                }
+                open.push((child, turn));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// This machine's head for a read: by the turns that follow it ([`Points::head_by_parent`]) when the families by
+    /// parent are complete (the links marker), else by the walk newest first ([`Points::head`]), as before.
+    fn head_for_read(&self) -> Option<Id> {
+        if self.call.view.get(&links_marker_key(self.room)).is_some() { self.head_by_parent() } else { self.head() }
     }
 
     /// The turns of a family from `from`, in its order, each confirmed by a point read: at most `want` of them.
@@ -516,7 +570,9 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
             let read_on = found.last().map(|(id, _)| *id).or(after).and_then(at_of);
             let page: Vec<StandingTurn> = found.into_iter().map(|(id, turn)| points.standing(id, turn, &mut texts)).collect();
             let turns: Vec<_> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
-            let head = points.head().filter(|head| points.turn_shown(head));
+            // The head by the turns that follow it (row m3-room-page-stops-at-the-room-head), so the page a hook start
+            // reads costs its own turns however old the head row's turn is or however long a thread at the room's end.
+            let head = points.head_for_read().filter(|head| points.turn_shown(head));
             let (turns, turn_headers) = match args.limit {
                 Some(limit) => (Vec::new(), turns.iter().map(|t| TurnHeader::of(t, limit)).collect()),
                 None => (turns, Vec::new()),
@@ -660,7 +716,9 @@ pub(super) fn head_move_marks(call: &Call<'_>, room: Id, from: Option<Id>, to: I
         return None;
     }
     let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
-    if points.head()? != from {
+    // The head by the turns that follow it (row m3-room-page-stops-at-the-room-head): the families by parent are
+    // complete here (the links marker above).
+    if points.head_by_parent()? != from {
         return None;
     }
     // One step up the trunk: `Some(None)` at a root, `None` when the parent is not a shown trunk turn.
