@@ -4,10 +4,11 @@
 # and nothing here starts or stops a lead. Everything is notes at the company's place and the turns of its room, through
 # the door of ONEIRON_DOOR with the program of ONEIRON_PROGRAM (else M1_PROGRAM), the key the door or ONEIRON_AS gives:
 #   set <place> <unix seconds> <reason>   the lead (its own key): its next wake, not before that time; the newest set counts
-#                                          (a note of kind plan tagged wake)
+#                                          (a note of kind plan tagged wake). "-" for the time: a wake on the next turn in the
+#                                          room, with no time of its own (the move-in carries a LOOP-STATE.json with no until so)
 #   pause <place> | resume <place>         the Owner: the lead is paused, or not (a note tagged wake-pause; the newest counts)
 #   read <place> <room> <lead>             READ ONLY, one line: "paused", "due now: <reason>", "not before <unix seconds>:
-#                                          <reason>" or "nothing due". Due now: a wake whose time has come, or a turn in the
+#                                          <reason>", "on a turn in the room: <reason>" or "nothing due". Due now: a wake whose time has come, or a turn in the
 #                                          room by anyone but the lead (an answer, a job's end) that no take has taken
 #   take <place> <room> <lead>             the carrier (its own key, tools/m3/carrier.sh make; or the Owner's): when due (and not paused), "taken: <reason>" once (a note tagged
 #                                          wake-taken names what it took); else the read's line and exit 1
@@ -39,10 +40,13 @@ def tagged(tag):   # the newest first
 def text_of(n):
     t = call("notes.brief.view", {"note": n}).get("text") or ""
     return t[len("the next wake's reason: "):] if t.startswith("the next wake's reason: ") else t
+def at_of(w):   # a wake's time, None for a wake on the next turn in the room
+    last = w["title"].rsplit(" ", 1)[-1]
+    return int(last) if last.isdigit() else None
 if verb == "set":
     at, why = rest
-    int(at)
-    print("wake set:", note("wake", f"wake not before {int(at)}", "the next wake's reason: " + why)); sys.exit(0)
+    if at != "-": int(at)
+    print("wake set:", note("wake", f"wake not before {int(at)}" if at != "-" else "wake on a turn in the room", "the next wake's reason: " + why)); sys.exit(0)
 if verb in ("pause", "resume"):
     print(f"{verb}d:", note("wake-pause", "paused" if verb == "pause" else "resumed", f"the Owner {verb}d the lead")); sys.exit(0)
 room, lead = rest
@@ -60,9 +64,9 @@ wakes = tagged("wake")
 later = None
 if wakes:
     w = wakes[0]
-    at = int(w["title"].rsplit(" ", 1)[-1])
+    at = at_of(w)
     if w["note"] not in taken:
-        if at <= time.time():
+        if at is not None and at <= time.time():
             due = due or (w["note"], "the wake the lead set: " + " ".join(text_of(w["note"]).split())[:160])
         else:
             later = (at, " ".join(text_of(w["note"]).split())[:160])
@@ -71,14 +75,14 @@ if paused and paused[0]["title"] == "paused":
 elif due:
     line = "due now: " + due[1]
 elif later:
-    line = f"not before {later[0]}: {later[1]}"
+    line = f"not before {later[0]}: {later[1]}" if later[0] is not None else f"on a turn in the room: {later[1]}"
 else:
     line = "nothing due"
 if verb == "read" or not line.startswith("due now"):
     print(line); sys.exit(0 if verb == "read" else 1)
 # take: every due thing at once, so a second read is not due for it
 took = [t["turn"] for t in turns if t["row"]["author"] != lead and t["end"] == "Complete" and t["turn"] not in taken]
-if wakes and wakes[0]["note"] not in taken and int(wakes[0]["title"].rsplit(" ", 1)[-1]) <= time.time():
+if wakes and wakes[0]["note"] not in taken and at_of(wakes[0]) is not None and at_of(wakes[0]) <= time.time():
     took.append(wakes[0]["note"])
 note("wake-taken", "wake taken", " ".join(took))
 print("taken: " + due[1])

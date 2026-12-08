@@ -7,13 +7,17 @@
 # case), for each company in the order of its name:
 #   copy      what the move reads, read only, into scratch under the company's ordinal: the files at its top and the
 #             handover-kind files (HANDOVER.md, STATE.md, PLAN.md) of its subfolders two deep (copied at their paths), the
-#             answers kept in turns/<turn>/*-ANSWER.md|json, and the names of its top subfolders; no data, models or runs (data/, models/, runs/, results*/, turns/, checkpoints/ and hidden folders
-#             are not entered) and no file over 1 MiB: those are skipped and counted;
+#             answers kept in turns/<turn>/*-ANSWER.md|json, the request files of turns/<turn>/ (FETCH, JOBS, QUEUE-ORDER,
+#             PUBLISH, PICTURES .json), and the names of its top subfolders; no data, models or runs (data/, models/, runs/,
+#             results*/, turns/, checkpoints/ and hidden folders are not entered otherwise) and no file over 1 MiB: those are
+#             skipped and counted;
 #   harness   which loop starts its lead today and with which harness, read only: a loop or turn script in its folder, else
 #             the house loop's turn script for it (tools/companies/ beside the companies folder: run_company_loop.py's table,
 #             else run_<name>_turn.sh); the commands those scripts run are read, never run;
 #   rehearse  the rehearsal on the copy (M1_PROGRAM built once from this tree when not given).
-# One line a company, "company <n>: green" or "company <n>: <k> LACKS" (with the files over 1 MiB skipped); its LACKS lines are
+# One line a company, "company <n>: green, <c> CARRIER" or "company <n>: <k> LACKS, <c> CARRIER" (with the files over 1 MiB
+# skipped); a CARRIER line (row m3-rehearsal-uses-the-landed-pieces) is no lack: the vault holds it and a command reads it out,
+# the carrier outside not pointed at it yet, tallied apart from the LACKS lines. Its LACKS lines are
 # the rehearsal's, one when the rehearsal stopped after its copy (its first words), one a harness the kit has no hook and MCP
 # pair for (the kit's: claude-code, antigravity, codex, grok, sol), one when no loop or turn script names a harness and
 # the rehearsal's case harness (--no-harness) is not green, and one for subfolders holding their own handover when its
@@ -163,6 +167,12 @@ copy_company() {
       b) big=$((big + 1)) ;;
     esac
   done < <(cd "$src" && find . -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'd %P\n' -o -type f -size -1025k -printf 'f %P\n' -o -type f -printf 'b %P\n' \))
+  # the request files of its turns' folders (turns/<stamp>/<KIND>.json; their answers are copied above): the move holds the
+  # ones still open
+  while read -r name; do
+    mkdir -p "$out/${name%/*}" && cp -p "$src/$name" "$out/$name" || return 1
+  done < <(cd "$src" && [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f -size -1025k \( -name FETCH.json -o -name JOBS.json \
+     -o -name QUEUE-ORDER.json -o -name PUBLISH.json -o -name PICTURES.json \) -print)
   (cd "$src" && find . -mindepth 2 -maxdepth 3 \( -type d \( -name '.*' -o -iname data -o -iname models -o -iname runs -o -iname 'results*' -o -iname turns \
      -o -iname checkpoints -o -iname node_modules \) -prune \) -o -type f \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -printf '%s %P\n') > "$out.sizes" || return 1
   awk '$1 <= 1048576' "$out.sizes" | grep -c . > "$out.nested"
@@ -226,16 +236,17 @@ export M1_PROGRAM
 
 mask() { sed -E -e 's/[0-9a-f]{12,}/<id>/g' -e 's|/[^ ]*|<path>|g'; }
 ran=0 green=0 big_all=0 failed=""
-: > "$S/all.lacks"
+: > "$S/all.lacks"; : > "$S/all.carrier"
 for i in $(seq 1 "$N"); do
   out=$S/rehearsal.$i
   # no loop or turn script names the lead's harness: the rehearsal moves the copy first with none named (its case harness)
   nh=""; grep -q '^harness ' "$W/$i.harness" || nh=--no-harness
   bash "$here/move_in_rehearsal.sh" $nh "$W/$i" > "$out" 2>&1 < /dev/null; rc=$?
   last=$(grep -v '^[[:space:]]*$' "$out" | tail -n 1)
-  : > "$S/lacks.$i"
+  : > "$S/lacks.$i"; : > "$S/carrier.$i"
   if [ "$rc" = 0 ] && [[ "$last" == "move-in rehearsal: green"* ]]; then
     grep '^LACKS: ' "$out" | grep -vx 'LACKS: nothing' >> "$S/lacks.$i"
+    grep '^CARRIER: ' "$out" >> "$S/carrier.$i"
   elif grep -q '^copy: green' "$out"; then
     # the rehearsal reached the company's copy and stopped on it: what it stopped on is what the company lacks (its first words)
     why=${last#move-in rehearsal: red, }; why=${why%%:*}
@@ -258,12 +269,16 @@ for i in $(seq 1 "$N"); do
   [ "$(cat "$W/$i.nested" 2> /dev/null || echo 0)" = 0 ] || grep -q '^projects: green' "$out" \
     || echo "LACKS: nested project folders: a subfolder holds its own handover or plan (HANDOVER.md, STATE.md, PLAN.md); the move carries the top's alone and gives a project no note, place or room" >> "$S/lacks.$i"
   sort -u -o "$S/lacks.$i" "$S/lacks.$i"; cat "$S/lacks.$i" >> "$S/all.lacks"
-  k=$(grep -c . "$S/lacks.$i"); b=$(cat "$W/$i.big" 2> /dev/null || echo 0); big_all=$((big_all + b))
-  if [ "$k" = 0 ]; then echo "company $i: green ($b files over 1 MiB not copied)"; green=$((green + 1))
-  else echo "company $i: $k LACKS ($b files over 1 MiB not copied)"; fi
+  sort -u -o "$S/carrier.$i" "$S/carrier.$i"; cat "$S/carrier.$i" >> "$S/all.carrier"
+  k=$(grep -c . "$S/lacks.$i"); cr=$(grep -c . "$S/carrier.$i"); b=$(cat "$W/$i.big" 2> /dev/null || echo 0); big_all=$((big_all + b))
+  if [ "$k" = 0 ]; then echo "company $i: green, $cr CARRIER ($b files over 1 MiB not copied)"; green=$((green + 1))
+  else echo "company $i: $k LACKS, $cr CARRIER ($b files over 1 MiB not copied)"; fi
 done
 
 echo "TALLY: $(sort -u "$S/all.lacks" | grep -c .) distinct LACKS lines over the $ran companies rehearsed, the most hit first"
 sort "$S/all.lacks" | uniq -c | sort -k1,1nr -k2 | while read -r count line; do echo "TALLY $count of $ran: $line"; done
+# the CARRIER lines apart: held in the vault and read out by a command, the carrier outside not pointed at it yet
+echo "TALLY CARRIER: $(sort -u "$S/all.carrier" | grep -c .) distinct CARRIER lines over the $ran companies rehearsed, apart from the LACKS lines"
+sort "$S/all.carrier" | uniq -c | sort -k1,1nr -k2 | while read -r count line; do echo "TALLY CARRIER $count of $ran: $line"; done
 [ -z "$failed" ] || red "$((N - ran)) of $N rehearsals did not run: $failed"
 echo "move-in all: every rehearsal ran: $N companies$([ -n "${WHAT:-}" ] && echo " of the fixture"), $green green, $((N - green)) with LACKS; $big_all files over 1 MiB not copied; $SKIPPED skipped by name"

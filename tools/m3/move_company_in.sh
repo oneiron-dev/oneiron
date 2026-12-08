@@ -27,6 +27,18 @@
 # hook start names, a line a project (row m3-move-in-takes-every-folder-shape). Each is kept in the record (carried=<note or turn>
 # <file>[:<its sha256, 16 digits>][#<piece> of <pieces>] or <log>@<its end byte>); a run again carries only what is new:
 # an order, a letter or an ask file not carried yet or changed, and the bytes a log grew by.
+# WHAT THE LOOP HOLDS OUTSIDE THE ROOM (row m3-rehearsal-uses-the-landed-pieces), as the records of tools/m3/company_wake.sh
+# and tools/m3/company_asks.sh: LOOP-STATE.json's wake (its until, in this machine's local time, and its waiting_for) the
+# lead's note tagged wake, as `company_wake.sh set` writes it (no until: a wake on the next turn in the room); the pause
+# file's state (<NAME>-LEAD-PAUSED: paused; only <NAME>-LEAD-PAUSED.lifted-*: resumed) the Owner's note tagged wake-pause;
+# each request file still open (turns/<stamp>/<KIND>.json of FETCH, JOBS, QUEUE-ORDER, PUBLISH, PICTURES with no
+# <KIND>-ANSWER.md beside it) the lead's request note, as `company_asks.sh request` writes it, its text the file's after a
+# line that names it (the answers come in as before, REQUEST-ANSWERS.md and TURN-CONTEXT.md). When the folder holds
+# LOOP-STATE.json, the turns the
+# move carried into the room are marked taken (a note tagged wake-taken), so the read-out shows the loop's wake and not the
+# history. Each is kept in the record (held=<note> wake LOOP-STATE.json:<16 digits>, held=<note> pause <paused|resumed>,
+# held=<note> request turns/<stamp>/<KIND>.json:<16 digits>, held=<note> taken <n>); a run again carries a wake or a pause
+# only when it differs from the last carried, and a request file once.
 # Run again it makes nothing: the same person, place and room, and the same kit. The last line is "company move-in green:
 # <company>: place <p>, room <r>, lead <l>" or "company move-in red: <the first answer not expected>". Exit 0, 1, 2.
 # Sourced (tools/m3/company_moves_in.sh), it defines move_company_in and does nothing else.
@@ -63,19 +75,22 @@ move_company_in() {
 # in the company's room, what is not carried yet (the record's carried= lines). CARRIED_SAID: what was done
 CARRIED_SAID=""
 carry_in() {
-  local name=$1 folder=$2 made=$FA/lead-$1.made list=$T/carry.$1 i who verb key args head="" got notes=0 posts=0
+  local name=$1 folder=$2 made=$FA/lead-$1.made list=$T/carry.$1 i who verb rk key args head="" got notes=0 posts=0
   CARRIED_SAID=""
   python3 -I - "$folder" "$made" "$ROOM" "$OWNER" "$list" > "$list.items" 2> "$list.err" <<'PY' || { WHY="what the folder of $name holds could not be read for the move: $(first "$list.err")"; return 1; }
-import fnmatch, hashlib, json, os, re, sys
+import fnmatch, hashlib, json, os, re, sys, time
 folder, made, room, owner, out = sys.argv[1:]
 PIECE = 48 * 1024   # the bytes of a log's piece: a post's arguments travel as one argument of the program
-have, ends = set(), {}
+have, ends, held, last = set(), {}, set(), {}
 for line in open(made, encoding="utf-8"):
     if line.startswith("carried="):
         key = line.rstrip("\n").split(" ", 1)[1]
         have.add(key)
         m = re.fullmatch(r"(.+)@(\d+)", key)
         if m: ends[m[1]] = max(ends.get(m[1], 0), int(m[2]))
+    elif line.startswith("held="):
+        key = line.rstrip("\n").split(" ", 1)[1]
+        held.add(key); last[key.split(" ", 1)[0]] = key
 top = sorted(f for f in os.listdir(folder) if not f.startswith(".") and os.path.isfile(os.path.join(folder, f))) if os.path.isdir(folder) else []
 raw = lambda f: open(os.path.join(folder, f), "rb").read()
 text = lambda b: b.decode("utf-8", errors="replace")
@@ -85,7 +100,11 @@ def note(f, tag, what):
     if f in have: return
     args = {"kind": "plan", "title": f"{what}: {f}, carried in at the move", "tags": [tag], "about": [],
             "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
-    items.append(("lead_a", "notes.create", f, json.dumps(args, ensure_ascii=False), text(raw(f))))
+    items.append(("lead_a", "notes.create", "carried", f, json.dumps(args, ensure_ascii=False), text(raw(f))))
+def held_note(who, key, kind, title, tags, body):
+    args = {"kind": kind, "title": title, "tags": tags, "about": [],
+            "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
+    items.append((who, "notes.create", "held", key, json.dumps(args, ensure_ascii=False), body))
 def cut(b):
     """pieces of at most PIECE bytes, each cut after a line's end when the piece holds one, else between characters"""
     pieces = []
@@ -101,7 +120,7 @@ def post(who, key, title, body, to_owner):
     args = {"placing": {"room": room, "thread": None, "head": "@HEAD@", "answers": None, "addressed": [{"Person": owner}] if to_owner else [],
             "once_for": None, "continues": None, "regenerates": None, "started_session": None},
             "parts": [{"text": f"{title}:\n\n{body}", "quote": None}], "end": "Complete"}
-    items.append((who, "talk.turn.post", key, json.dumps(args, ensure_ascii=False), None))
+    items.append((who, "talk.turn.post", "carried", key, json.dumps(args, ensure_ascii=False), None))
 def whole(who, f, title, to_owner):
     b = raw(f); pieces = cut(b); n = len(pieces)
     for i, p in enumerate(pieces, 1):
@@ -122,7 +141,7 @@ def projects(at, depth):
             if os.path.isfile(os.path.join(folder, p, f)) and os.path.getsize(os.path.join(folder, p, f)) <= 1 << 20 and f"{p}/{f}" not in have:
                 args = {"kind": "plan", "title": f"project {d}: {p}/{f}, carried in at the move", "tags": ["project", d], "about": [],
                         "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
-                items.append(("lead_a", "notes.create", f"{p}/{f}", json.dumps(args, ensure_ascii=False), text(raw(f"{p}/{f}"))))
+                items.append(("lead_a", "notes.create", "carried", f"{p}/{f}", json.dumps(args, ensure_ascii=False), text(raw(f"{p}/{f}"))))
         if depth < 2: projects(p, depth + 1)
 if os.path.isdir(folder): projects("", 1)
 orders = [f for f in top if fnmatch.fnmatch(f, "ORDER-*.md") or fnmatch.fnmatch(f, "FROM-*.md")]
@@ -148,18 +167,51 @@ if not {"REQUEST-ANSWERS.md", "TURN-CONTEXT.md"} & set(top) and os.path.isdir(tu
                 whole("oa", f, f"{f}, the answer of the loop's scripts to the turn's request, carried in at the move", False)
 if "ASK-THE-OWNER.md" in top:
     whole("lead_a", "ASK-THE-OWNER.md", "ASK-THE-OWNER.md, the company's asks to the Owner, carried in at the move", True)
-for i, (who, verb, key, args, body) in enumerate(items):
+# the wake: LOOP-STATE.json's until and waiting_for, the lead's note tagged wake (company_wake.sh set)
+if "LOOP-STATE.json" in top:
+    try:
+        st = json.loads(raw("LOOP-STATE.json"))
+    except ValueError:
+        st = None
+    if isinstance(st, dict) and (st.get("until") or st.get("waiting_for")):
+        why = " ".join(str(st.get("waiting_for") or "the loop's wake").split())
+        at = "-"
+        try:
+            if st.get("until"): at = str(int(time.mktime(time.strptime(str(st["until"])[:19], "%Y-%m-%d %H:%M:%S"))))
+        except ValueError:
+            at = "-"
+        key = "wake LOOP-STATE.json:" + sha(f"{at} {why}".encode())
+        if last.get("wake") != key:
+            held_note("lead_a", key, "plan", f"wake not before {at}" if at != "-" else "wake on a turn in the room", ["wake"], "the next wake's reason: " + why)
+# the pause: the pause file's state, the Owner's note tagged wake-pause (company_wake.sh pause and resume)
+state = "paused" if any(re.fullmatch(r".+-LEAD-PAUSED", f) for f in top) else "resumed" if any(re.fullmatch(r".+-LEAD-PAUSED\.lifted-.+", f) for f in top) else None
+if state and last.get("pause") != f"pause {state}":
+    held_note("oa", f"pause {state}", "plan", state, ["wake-pause"], f"the Owner {state} the lead (the pause file's state, carried in at the move)")
+# the requests still open: turns/<stamp>/<KIND>.json with no answer beside it, the lead's request note (company_asks.sh request)
+td = os.path.join(folder, "turns")
+for stamp in sorted(d for d in os.listdir(td) if not d.startswith(".") and os.path.isdir(os.path.join(td, d))) if os.path.isdir(td) else []:
+    for K, k in (("FETCH", "fetch"), ("JOBS", "job"), ("QUEUE-ORDER", "queue-order"), ("PUBLISH", "publish"), ("PICTURES", "picture")):
+        p = os.path.join(td, stamp, K + ".json")
+        if not os.path.isfile(p) or os.path.exists(os.path.join(td, stamp, K + "-ANSWER.md")): continue
+        b = open(p, "rb").read()
+        key = f"request turns/{stamp}/{K}.json:{sha(b)}"
+        if key not in held:
+            held_note("lead_a", key, "observation", f"request {k}: turns/{stamp}/{K}.json, still open, carried in at the move", ["request", f"request-{k}"],
+                      f"the request file turns/{stamp}/{K}.json, still open at the move:\n\n" + text(b))   # a note of an agent holds 16 characters at least
+for i, (who, verb, rec, key, args, body) in enumerate(items):
     open(f"{out}.{i}.args", "w", encoding="utf-8").write(args)
     if body is not None: open(f"{out}.{i}.text", "w", encoding="utf-8").write(body)
-    print(f"{i}\t{who}\t{verb}\t{key}")
+    print(f"{i}\t{who}\t{verb}\t{rec}\t{key}")
+print("LOOP" if "LOOP-STATE.json" in top else "", file=open(f"{out}.loop", "w"))
 PY
-  while IFS=$'\t' read -r -u 3 i who verb key; do
+  local took="" held=0
+  while IFS=$'\t' read -r -u 3 i who verb rk key; do
     args=$(cat "$list.$i.args")
     if [ "$verb" = notes.create ]; then
       "$who" call notes.create --place "$COMPANY" "$args" --stdin text < "$list.$i.text" > "$list.$i.out" 2> "$list.$i.err" && [ "$(jget "$list.$i.out" answer)" = done ] \
         && got=$(unwrap < "$list.$i.out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null) && [ -n "$got" ] \
-        || { WHY="$key of $name was not carried in as the lead's note: $(first "$list.$i.err" "$list.$i.out")"; return 1; }
-      notes=$((notes + 1))
+        || { WHY="$key of $name was not carried in as a note: $(first "$list.$i.err" "$list.$i.out")"; return 1; }
+      if [ "$rk" = held ]; then held=$((held + 1)); else notes=$((notes + 1)); fi
     else
       if [ -z "$head" ]; then
         oa call talk.read.room --place "$COMPANY" "{\"room\":\"$ROOM\",\"after\":null,\"rows\":1}" > "$list.room" 2> "$list.room.err" < /dev/null \
@@ -169,11 +221,20 @@ PY
       "$who" call talk.turn.post --place "$COMPANY" "${args/\"@HEAD@\"/$head}" > "$list.$i.out" 2> "$list.$i.err" < /dev/null && [ "$(jget "$list.$i.out" answer)" = done ] \
         && got=$(unwrap < "$list.$i.out" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["turn"], json.dumps(d["head"]))' 2> /dev/null) && [ -n "$got" ] \
         || { WHY="$key of $name was not carried into its room: $(first "$list.$i.err" "$list.$i.out")"; return 1; }
-      head=${got#* }; got=${got%% *}; posts=$((posts + 1))
+      head=${got#* }; got=${got%% *}; posts=$((posts + 1)); took="$took $got"
     fi
-    printf 'carried=%s %s\n' "$got" "$key" >> "$made"
+    printf '%s=%s %s\n' "$rk" "$got" "$key" >> "$made"
   done 3< "$list.items"
-  CARRIED_SAID="$notes notes of the lead (the charter, the plan, the projects' handovers and plans) and $posts turns in the room (orders, letters, the loop's logs, the asks to the Owner)$( [ $((notes + posts)) -gt 0 ] || echo ": nothing new")"
+  # the turns carried into the room are history the loop outside woke the lead for: with the loop's wake carried, taken
+  if [ -n "$took" ] && [ -n "$(cat "$list.loop" 2> /dev/null)" ]; then
+    args=$(python3 -I -c 'import json, sys; print(json.dumps({"kind": "plan", "title": "wake taken", "text": " ".join(sys.argv[1].split()), "tags": ["wake-taken"], "about": [],
+  "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}))' "$took")
+    oa call notes.create --place "$COMPANY" "$args" > "$list.taken" 2> "$list.taken.err" < /dev/null && [ "$(jget "$list.taken" answer)" = done ] \
+      && got=$(unwrap < "$list.taken" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null) && [ -n "$got" ] \
+      || { WHY="the turns carried into the room of $name were not marked taken: $(first "$list.taken.err" "$list.taken")"; return 1; }
+    printf 'held=%s taken %s\n' "$got" "$posts" >> "$made"; held=$((held + 1))
+  fi
+  CARRIED_SAID="$notes notes of the lead (the charter, the plan, the projects' handovers and plans), $posts turns in the room (orders, letters, the loop's logs, the asks to the Owner) and $held records of the wake, the pause and the open requests$( [ $((notes + posts + held)) -gt 0 ] || echo ": nothing new")"
 }
 
 # carry_handover <company> <folder>: the folder's handover (HANDOVER.md, else STATE.md) as the lead's first note, once.
