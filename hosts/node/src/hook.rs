@@ -950,11 +950,23 @@ pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
 /// too, whatever the processes' kinship (the hook and the server are separate processes of one seat). A killed start
 /// is no start here either: its mark counts for no session once its harness is gone. A server told no room keeps the
 /// kinship's test alone.
+///
+/// A START MARK IS KNOWN BY ITS SESSION'S NAME (row hole-start-mark-known-by-session-name): a server handed its session's
+/// name (`ONEIRON_SESSION`, which the kit's ssh lines carry across when the loop exports it) takes the mark under that
+/// name first, at any age, whenever it asks (at `initialize`, or at its first call when its hook had not started yet);
+/// in the SSH form it never takes another session's mark, named or nameless (a dead session's, a stray start's): those
+/// are told apart by name there, where no process is shared. A server handed no name is as before.
 pub fn start_given_in(folder: &std::path::Path, session: Option<&str>, room: Option<&str>) -> bool {
     let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return false };
     let mine = lineage();
     let session = session.map(str::trim).filter(|s| !s.is_empty());
     let far = over_ssh();
+    if let Some(own) = session
+        && std::fs::read_to_string(open_file(folder, own)).is_ok_and(|text| text.lines().next().map(str::trim) == Some(own))
+    {
+        keep_mark(folder, own, &mine);
+        return true;
+    }
     let now = std::time::SystemTime::now();
     let found = files.flatten().filter(|f| f.path().extension().is_none()).find_map(|file| {
         let text = std::fs::read_to_string(file.path()).ok()?;
@@ -971,6 +983,8 @@ pub fn start_given_in(folder: &std::path::Path, session: Option<&str>, room: Opt
         // the room joins a turn no other door of the seat holds now: a server that took it and still runs is another
         // session's (a second harness of the seat in its room gets its own start, as the m3-killed-* checks hold)
         let joined = session.is_none() && room.is_some_and(|room| open_in_room(&text, room)) && !kept_by_live(&text);
+        // the SSH form shares no process: a server handed a name takes there no mark but its own (found above)
+        let far = far && session.is_none();
         (far || session == Some(theirs) || joined || same_harness(&mine, &hook)).then(|| theirs.to_string())
     });
     let Some(theirs) = found else { return false };

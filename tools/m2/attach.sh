@@ -312,6 +312,16 @@ far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={bu
 # tools/m3/door_start_joins_the_seats_open_turn.sh). A kit written before this row is mended by attaching again
 roomed = dict(env, ONEIRON_ROOM=room)
 far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} ONEIRON_ROOM={q(room)} {q(program)} --as {q(key)} mcp"
+# A START MARK IS KNOWN BY ITS SESSION'S NAME (row hole-start-mark-known-by-session-name; checked by
+# tools/m2/start_mark_known_by_session_name.sh): the ssh form's MCP entry (the company's and Antigravity's) and its two hook
+# lines carry the session's name the loop exports (ONEIRON_SESSION, a new one a turn, exported before hook line 1 and the
+# harness) across ssh, so the server and the hook start of one session name ONE mark, which that server takes at any
+# age. With none exported, the far command is as before, byte for byte. The entry runs ssh through bash, which puts the
+# name after the host; ssh joins the words after the host into the far command, as it did the one word before.
+named = '"${ONEIRON_SESSION:+ONEIRON_SESSION=$(printf %q "$ONEIRON_SESSION") }"'
+far_entry = {"command": "bash", "args": ["-c", 'exec "$0" "${@:1:3}" ${ONEIRON_SESSION:+"ONEIRON_SESSION=$(printf %q "$ONEIRON_SESSION")"} "${@:4}"', "ssh", "-o", "BatchMode=yes", host,
+                                         f"ONEIRON_DOOR={q(seat)}", f"ONEIRON_PLACE={q(place)}", f"ONEIRON_REPLY_BUDGET={budget}", f"ONEIRON_ROOM={q(room)}", q(program), "--as", q(key), "mcp"]}
+assert " ".join(far_entry["args"][6:]) == far_roomed
 answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
 ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answers": None, "addressed": [{"Person": owner}], "once_for": None,
                             "continues": None, "regenerates": None, "started_session": None},
@@ -323,7 +333,7 @@ company = [
     "MCP config (Claude Code: .mcp.json; for Antigravity's files run the kit with --harness antigravity), for a harness on A (ONEIRON_REPLY_BUDGET: a tool reply longer than that many bytes comes in parts, the tool reply_more reads on; 0 turns it off):",
     json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": roomed}}}),
     "MCP config for a harness on another machine (the server runs on A, through ssh):",
-    json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far_roomed]}}}),
+    json.dumps({"mcpServers": {"oneiron": far_entry}}),
     variables,
     f"export {four}",
     "hook line 1, before a turn (recall.txt goes to the lead with the task; the turn is opened in the room):",
@@ -331,8 +341,8 @@ company = [
     "hook line 2, after it (the turn is kept in the room, with the notes the lead wrote in it):",
     f"printf 'asked: %s\\ndone and said: %s\\n' \"$TASK\" \"$RESULT\" | {q(program)} hook end",
     "the two hook lines from another machine:",
-    f'ssh -o BatchMode=yes {host} {q(four + " " + q(program) + " hook start --query ")}"$(printf %q "$TASK")" > recall.txt',
-    f"printf 'asked: %s\\ndone and said: %s\\n' \"$TASK\" \"$RESULT\" | ssh -o BatchMode=yes {host} {q(four + ' ' + q(program) + ' hook end')}",
+    f'ssh -o BatchMode=yes {host} {named}{q(four + " " + q(program) + " hook start --query ")}"$(printf %q "$TASK")" > recall.txt',
+    f"printf 'asked: %s\\ndone and said: %s\\n' \"$TASK\" \"$RESULT\" | ssh -o BatchMode=yes {host} {named}{q(four + ' ' + q(program) + ' hook end')}",
     "the lead asks the Owner in the room through MCP, tool talk_turn_post (HEAD: the head talk_read_room gives, null in an empty room), and reads the answer in the ask's thread (talk_read_thread):",
     json.dumps(ask),
 ]
@@ -370,7 +380,7 @@ if harness == "antigravity":
         f"{at}/hooks.json, for a harness on A (SessionStart: the vault's recall reaches the lead as a system message and the turn is opened in the room; Stop: the turn is kept in the room, with the notes the lead wrote in it):",
         hooks(here),
         f"{at}/plugins/{plugin}/mcp_config.json, for a harness on another machine (the server runs on A, through ssh):",
-        json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far_roomed]}}}),
+        json.dumps({"mcpServers": {"oneiron": far_entry}}),
         f"{at}/hooks.json, for a harness on another machine (the two hook lines run on A, through ssh):",
         hooks(there),
     ] + company[-2 - len(table_export):]
