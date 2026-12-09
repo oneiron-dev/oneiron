@@ -103,7 +103,7 @@ fn hold_naming(gate: &mut Gate, settler: Id, ms: u64, remove: Vec<core_secret::P
     let act = settle::signed_by(gate, core_secret::KeyHandle(root.id()), start.act.kind, start.act.payload, Moment(ms)).expect("the recovery root signs the hold");
     let hold = act.id();
     let mut report = TickReport::default();
-    let pass = Pass { times: at(ms), budget: usize::MAX, used: 0, core_jobs: CORE_JOBS, report: &mut report, stop_after: None, stopped: false };
+    let pass = Pass { times: at(ms), budget: usize::MAX, used: 0, core_jobs: CORE_JOBS, report: &mut report, stop_after: None, stopped: false, door: None };
     let armed = due::arm_once(gate, &pass, &people_jobs::JOB_WAY_BACK_LANDING, hold.0, start.due).expect("the landing arms").expect("no landing was armed before");
     let mut c = CoreCommit::new(gate, people_jobs::JOB_WAY_BACK_LANDING, b"the hold").batch(armed);
     c.acts.push(act);
@@ -287,7 +287,7 @@ fn t13_with_no_home_picked_the_machine_that_made_the_vault_claims_a_job_wanted_o
     g.machine = me;
 
     let mut report = TickReport::default();
-    let pass = Pass { times: at(2_000), budget: usize::MAX, used: 0, core_jobs: WANTED_ONCE_JOBS, report: &mut report, stop_after: None, stopped: false };
+    let pass = Pass { times: at(2_000), budget: usize::MAX, used: 0, core_jobs: WANTED_ONCE_JOBS, report: &mut report, stop_after: None, stopped: false, door: None };
     let subject = Id::of(PURPOSE_TICK, &[b"work wanted once"]);
     let armed = due::arm_once(&g, &pass, &WANTED_ONCE, subject, Moment(2_100)).expect("the job arms").expect("it was not armed before");
     let c = CoreCommit::new(&g, VERB_TICK, b"a job wanted once").batch(armed);

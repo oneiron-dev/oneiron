@@ -98,6 +98,13 @@ pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 /// The longest the host sleeps between two looks at its door when no work is due.
 const LONGEST_SLEEP: Duration = Duration::from_millis(50);
 
+/// The longest the door's loop lets its ticks yield to lines that wait before one tick runs whole again.
+const WHOLE_TICK_AT_LEAST: Duration = Duration::from_millis(500);
+
+/// How long the door must have been quiet before the loop's ticks go on with their background work: while lines keep
+/// coming, a tick does its markers only and the next line is never answered behind a heard job or a firing.
+const DOOR_QUIET: Duration = Duration::from_millis(50);
+
 /// The word of a call the seats' side does not carry: it asks for this machine's key, or for a method of the
 /// Owner's side.
 pub const NOT_THE_OWNERS_SIDE: &str = "host.door_not_the_owners_side";
@@ -158,6 +165,19 @@ impl Host {
     }
 }
 
+/// The store's write parts since `before` ([`core_store::write_times`]), for the loop's clock: microseconds and counts of
+/// the changes built, the records appended with their sync, the moments published and the images written.
+fn write_parts(before: [u64; 8]) -> String {
+    let now = core_store::write_times();
+    let d: Vec<u64> = now.iter().zip(before).map(|(n, b)| n.saturating_sub(b)).collect();
+    format!("build={}us/{} append={}us/{} publish={}us/{} image={}us/{}", d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7])
+}
+
+/// The tick's steps that took a millisecond or more since `before` ([`core_gate::tick::step_times`]), for the loop's clock.
+fn step_parts(before: &[(&'static str, u64)]) -> String {
+    core_gate::tick::step_times().iter().zip(before).map(|((name, now), (_, was))| (name, now.saturating_sub(*was))).filter(|(_, us)| *us >= 1000).map(|(name, us)| format!(" {name}={us}us")).collect()
+}
+
 /// An answer for the conversation to write, and a token it drops once the line is written (or cannot be).
 struct Answer {
     line: String,
@@ -183,31 +203,56 @@ impl Host {
         self.serving.store(true, Ordering::SeqCst);
         let listeners = [Some((door, Side::Owners)), seats.map(|at| (at, Side::Seats))].into_iter().flatten().map(|(at, side)| bind(at).map(|l| (at.to_path_buf(), l, side))).collect::<io::Result<Vec<_>>>()?;
         let stopped = Arc::new(AtomicBool::new(false));
+        // Raised by a conversation when it hands the loop a line, lowered by the loop before it looks for lines: a turn's
+        // tick that sees it raised leaves its background work for the next turn (row m3-write-cost-flat-in-a-big-store).
+        let waiting = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();
         let mut accepting = Vec::new();
         for (at, listener, side) in listeners {
-            let (send, stopped, given) = (send.clone(), stopped.clone(), (side == Side::Owners).then(|| self.given.clone()).flatten());
-            accepting.push((at, std::thread::spawn(move || accept(listener, side, send, stopped, given))));
+            let (send, stopped, given, waiting) = (send.clone(), stopped.clone(), (side == Side::Owners).then(|| self.given.clone()).flatten(), waiting.clone());
+            accepting.push((at, std::thread::spawn(move || accept(listener, side, send, stopped, given, waiting))));
         }
         drop(send);
         let budget = TickBudget::default();
         let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
         let mut stop = false;
+        // The last turn whose tick no line cut short: a tick yields to the door only while one ran whole within
+        // WHOLE_TICK_AT_LEAST, so that a door that is never quiet still leaves the background work its turns.
+        let mut whole_at = Instant::now();
+        // When the last line was answered: within DOOR_QUIET of it a tick runs as if a line waited.
+        let mut line_at: Option<Instant> = None;
         while !stop {
             let began = Instant::now();
+            let parts_before = core_store::write_times();
+            let steps_before = core_gate::tick::step_times();
+            let yields = whole_at.elapsed() < WHOLE_TICK_AT_LEAST;
+            let quiet_in = line_at.map(|at| DOOR_QUIET.saturating_sub(at.elapsed())).filter(|left| yields && !left.is_zero());
+            if quiet_in.is_some() {
+                waiting.store(true, Ordering::SeqCst);
+            }
+            self.gate.yield_to_door(yields.then(|| waiting.clone()));
             let turn = self.turn(budget);
+            if !yields || !waiting.load(Ordering::SeqCst) {
+                whole_at = Instant::now();
+            }
             let kept = Instant::now();
             self.state_keys_once();
             self.lend_peer_proof();
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
-                eprintln!("host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={}", unix_ms(), began.elapsed().as_millis(), kept.elapsed().as_millis());
+                eprintln!("host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={} {} took={}us{}", unix_ms(), began.elapsed().as_millis(), kept.elapsed().as_millis(), write_parts(parts_before), began.elapsed().as_micros(), step_parts(&steps_before));
             }
             // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
             for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
                 eprintln!("host.path: the machine {} was not reached: {}: {}", machine.0.to_hex(), refusal.word.as_str(), refusal.why);
             }
-            let wait = if turn.tick.more || self.gate.owes_work() { Duration::ZERO } else { self.until(turn.tick.next_wake).min(LONGEST_SLEEP) };
+            let wait = match quiet_in {
+                // The background work waits for the door to be quiet (a line that comes in is answered at once).
+                Some(_) => line_at.map_or(Duration::ZERO, |at| DOOR_QUIET.saturating_sub(at.elapsed())),
+                None if turn.tick.more || self.gate.owes_work() => Duration::ZERO,
+                None => self.until(turn.tick.next_wake).min(LONGEST_SLEEP),
+            };
+            waiting.store(false, Ordering::SeqCst);
             let mut next = match asked.recv_timeout(wait) {
                 Ok(one) => Some(one),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -216,11 +261,12 @@ impl Host {
             while let Some(one) = next {
                 let before = core_store::rows_read();
                 let answering = Instant::now();
+                let parts_before = core_store::write_times();
                 let (answer, stops) = self.answer_line(&one.line, one.side);
                 DOOR_ROWS_READ.fetch_add(core_store::rows_read().saturating_sub(before), Ordering::Relaxed);
                 if trace {
                     let (method, verb) = method_and_verb(&one.line);
-                    eprintln!("host.line: {} {} {} {method} {verb}", unix_ms(), answering.elapsed().as_millis(), answering.duration_since(one.came).as_millis());
+                    eprintln!("host.line: {} {} {} {method} {verb} {} took={}us waited={}us", unix_ms(), answering.elapsed().as_millis(), answering.duration_since(one.came).as_millis(), write_parts(parts_before), answering.elapsed().as_micros(), answering.duration_since(one.came).as_micros());
                 }
                 let (written, wait_written) = mpsc::channel::<()>();
                 let _ = one.reply.send(Answer { line: answer, _written: written });
@@ -230,9 +276,12 @@ impl Host {
                     stop = true;
                     break;
                 }
+                line_at = Some(Instant::now());
+                waiting.store(false, Ordering::SeqCst);
                 next = asked.try_recv().ok();
             }
         }
+        self.gate.yield_to_door(None);
         stopped.store(true, Ordering::SeqCst);
         for (at, thread) in accepting {
             // The acceptor waits in `accept`: one knock lets it see the stop.
@@ -784,14 +833,14 @@ const READ_ROOM: &str = "talk.read.room";
 static DOOR_ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
-fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>, given: Option<Given>) {
+fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>, given: Option<Given>, waiting: Arc<AtomicBool>) {
     for stream in listener.incoming() {
         if stopped.load(Ordering::SeqCst) {
             return;
         }
         let Ok(stream) = stream else { continue };
-        let (send, given) = (send.clone(), given.clone());
-        std::thread::spawn(move || converse(stream, side, send, given));
+        let (send, given, waiting) = (send.clone(), given.clone(), waiting.clone());
+        std::thread::spawn(move || converse(stream, side, send, given, waiting));
     }
 }
 
@@ -819,7 +868,7 @@ fn beat_here(line: &str) -> Option<String> {
     (request.method.as_deref() == Some(BEAT)).then(|| result(request.id.unwrap_or(Value::Null), json!({ "beat": true })))
 }
 
-fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>) {
+fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>, waiting: Arc<AtomicBool>) {
     let Ok(mut out) = stream.try_clone() else { return };
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
@@ -836,6 +885,8 @@ fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Op
         if send.send(Asked { line, side, reply, came: Instant::now() }).is_err() {
             return;
         }
+        // The loop's tick yields to a line that waits (`Gate::yield_to_door`).
+        waiting.store(true, Ordering::SeqCst);
         let Ok(answer) = answer.recv() else { return };
         if writeln!(out, "{}", answer.line).and_then(|()| out.flush()).is_err() {
             return;

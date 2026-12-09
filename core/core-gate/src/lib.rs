@@ -194,6 +194,10 @@ pub struct Gate {
     /// is not acknowledged): a later tick looks at the entries after it only, since an entry wakes only a wait
     /// whose own row was written before it, and such a wait was looked for then. Memory of this open Gate only.
     pub(crate) waits_looked_through: u64,
+    /// Row m3-write-cost-flat-in-a-big-store: raised by the host's door while a line waits to be answered. A tick
+    /// that is handed it stops its background work at the next piece (after the markers, which a read may depend on)
+    /// and says `more`: the door answers first, and the work goes on in the next turn. Memory of this open Gate only.
+    pub(crate) door_waiting: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The parts the open acts of this run staged into the Store (need G3), each under the first act that staged it,
     /// in the order they were staged: an act's end removes the ones it holds that no row uses (`call::go_on`).
     /// Memory of this open Gate only; a part a stop left is removed by the Store's next open.
@@ -261,6 +265,7 @@ impl Gate {
             waits_looked_through: 0,
             fresh: Arc::new(open::SecretFresh),
             feed_held: Default::default(),
+            door_waiting: None,
             came_in: Default::default(),
             came_in_from,
         }

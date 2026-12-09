@@ -281,6 +281,24 @@ pub fn rows_read() -> u64 {
     ROWS_READ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Where this process spent its time in the store's writes, in microseconds and counts (row
+/// m3-write-cost-flat-in-a-big-store): a change built on the moment, a record appended to the journal with its sync,
+/// the moment published (the old one let go), an image written by a compaction. A host shows them on its loop's clock.
+static WRITE_TIMES: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// The parts of a write, as `[built_us, built, appended_us, appended, published_us, published, imaged_us, imaged]`.
+pub fn write_times() -> [u64; 8] {
+    std::array::from_fn(|i| WRITE_TIMES[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn timed_part<T>(part: usize, f: impl FnOnce() -> T) -> T {
+    let began = std::time::Instant::now();
+    let out = f();
+    WRITE_TIMES[2 * part].fetch_add(began.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    WRITE_TIMES[2 * part + 1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+
 /// The bytes of the records this process appended to its journal, by what each step of a commit holds (row
 /// m3-an-act-is-small-in-the-vault): a put by the kind of its row, a delete by its table, the Store's own steps by
 /// their name. Each step is counted at the length of its own stored form, the form the record holds it in.
@@ -721,7 +739,7 @@ impl WriteHandle {
         let staged = |h: &BlobHash| {
             inner.engine.has_blob(h) && (self.open_stagings.contains_key(h) || !self.folder_bytes.erased_owed.owes(h))
         };
-        let built = match current.build(&change, &staged, self.relaxed) {
+        let built = match timed_part(0, || current.build(&change, &staged, self.relaxed)) {
             Ok(built) => built,
             Err(refusal) => {
                 CHANGE_LIFE.go(ChangeState::Staged, ChangeMove::ApplyAChange, ChangeState::Nothing)?;
@@ -779,9 +797,11 @@ impl WriteHandle {
         // TRIAL[store-16]: step 3's table has no move for compaction; it is the added row "open, compact, open".
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
         let current = hold(&self.inner.state).clone();
-        let image = current.image();
         let log_bytes_before = self.inner.engine.log_bytes();
-        self.inner.engine.compact(self.next_record, &image)?;
+        let image = timed_part(3, || {
+            let image = current.image();
+            self.inner.engine.compact(self.next_record, &image).map(|()| image)
+        })?;
         self.image_bytes = image.len() as u64;
         Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: image.len() as u64 })
     }
@@ -984,12 +1004,12 @@ impl WriteHandle {
     /// Makes one record durable, then shows its moment to readers.
     fn commit(&mut self, record: &Record, next: State) -> Result<(), Refusal> {
         let plain = core_rows::form::encode(record).map_err(|e| Refusal::new(words::IO, format!("a record could not be encoded: {e}")))?;
-        self.inner.engine.append(self.next_record, &plain)?;
+        timed_part(1, || self.inner.engine.append(self.next_record, &plain))?;
         if let Record::Commit { ops, .. } = record {
             count_journal(ops);
         }
         self.next_record += 1;
-        *hold(&self.inner.state) = next;
+        timed_part(2, || *hold(&self.inner.state) = next);
         self.inner.engine.seam().reached(CommitStep::Published)
     }
 }

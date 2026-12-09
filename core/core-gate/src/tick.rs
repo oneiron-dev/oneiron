@@ -102,6 +102,14 @@ impl Gate {
     pub fn tick(&mut self, times: Times, budget: TickBudget) -> TickReport {
         tick_with(self, times, budget, CORE_JOBS)
     }
+
+    /// Row m3-write-cost-flat-in-a-big-store: the flag a host's door raises while a line waits to be answered, handed
+    /// to the ticks from now on (`None`: no tick yields). A tick that sees it raised does what a read may depend on
+    /// (the markers: index work owed, held acts, settled asks) and then stops at the next piece of its background
+    /// work with `more`, so that a write never waits behind the tick after the write before it.
+    pub fn yield_to_door(&mut self, door: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
+        self.door_waiting = door;
+    }
 }
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge).
@@ -187,7 +195,6 @@ pub const VERB_TICK: Name = Name::new("gate.tick");
 
 /// One step of the tick: its name (for the notes and the tests) and its function.
 pub(crate) struct Step {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub name: &'static str,
     pub run: fn(&mut Gate, &mut Pass<'_>),
 }
@@ -220,6 +227,15 @@ pub(crate) const STEPS: &[Step] = &[
     Step { name: "next_wake", run: upkeep::next_wake },
 ];
 
+/// The microseconds this process spent in each step of its ticks, in the order of [`STEPS`] (row
+/// m3-write-cost-flat-in-a-big-store): a host shows them on its loop's clock.
+static STEP_TIMES: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+
+/// Each step of the tick by its name, with the microseconds this process spent in it.
+pub fn step_times() -> Vec<(&'static str, u64)> {
+    STEPS.iter().enumerate().map(|(at, step)| (step.name, STEP_TIMES[at].load(std::sync::atomic::Ordering::Relaxed))).collect()
+}
+
 opened! {
 /// One tick, with the table of the core's jobs that are not verbs handed in.
 pub fn tick_with(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob]) -> TickReport {
@@ -233,7 +249,7 @@ pub fn tick_with(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
 /// Gives what was refused on the way; a refusal does not stop the open.
 pub(crate) fn recheck_grants(gate: &mut Gate, times: Times) -> Vec<Refusal> {
     let mut report = TickReport::default();
-    let mut pass = Pass { times, budget: usize::MAX, used: 0, core_jobs: CORE_JOBS, report: &mut report, stop_after: None, stopped: false };
+    let mut pass = Pass { times, budget: usize::MAX, used: 0, core_jobs: CORE_JOBS, report: &mut report, stop_after: None, stopped: false, door: None };
     waits::recheck_grants(gate, &mut pass);
     report.refused
 }
@@ -248,7 +264,7 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
         report.refused.push(r);
         return report;
     }
-    let mut pass = Pass { times, budget: budget.max_steps, used: 0, core_jobs, report: &mut report, stop_after, stopped: false };
+    let mut pass = Pass { times, budget: budget.max_steps, used: 0, core_jobs, report: &mut report, stop_after, stopped: false, door: None };
     // The encryption switch: once after an open and once after this copy joined by receiving, every act parked for
     // the policy is owed its next run (`gate.inner_decided`, drained below). A change of the policy's row owes it in
     // its own commit (`commit/hook.rs`); nothing here looks again until one of the two happens.
@@ -269,9 +285,20 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
     if let Err(r) = deposits::sweep(gate) {
         pass.refuse(r);
     }
-    for step in STEPS {
+    for (at, step) in STEPS.iter().enumerate() {
+        let began = std::time::Instant::now();
         (step.run)(gate, &mut pass);
+        STEP_TIMES[at].fetch_add(began.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
         if pass.stopped {
+            break;
+        }
+        // From the markers on, a line waiting at the door stops the tick's background work (`Gate::yield_to_door`):
+        // the markers themselves always run whole, as a read right after a write may depend on them.
+        if step.name == "markers" {
+            pass.door = gate.door_waiting.clone();
+        }
+        if pass.door_waits() {
+            pass.report.more = true;
             break;
         }
         // Asked again after each step: a step that lands the vault's end is the last one of this tick.
@@ -295,6 +322,8 @@ pub(crate) struct Pass<'a> {
     stop_after: Option<&'static [u8]>,
     /// Set when it died: no later step runs.
     pub stopped: bool,
+    /// The door's flag (`Gate::yield_to_door`), once the markers have run: raised, no further piece is taken.
+    door: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Pass<'_> {
@@ -315,12 +344,17 @@ impl Pass<'_> {
 
     /// Takes one step of the budget. False when it is used up: the tick says `more`.
     pub fn take(&mut self) -> bool {
-        if self.used >= self.budget {
+        if self.used >= self.budget || self.door_waits() {
             self.report.more = true;
             return false;
         }
         self.used += 1;
         true
+    }
+
+    /// True while a line waits at the door and this tick yields to it.
+    fn door_waits(&self) -> bool {
+        self.door.as_ref().is_some_and(|door| door.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     pub fn refuse(&mut self, refusal: Refusal) {
