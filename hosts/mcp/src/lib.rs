@@ -654,8 +654,14 @@ impl Server {
     /// its harness's ([`host_node::hook::start_given_in`]: its line under the mark, its beat), so it counts at any age
     /// while this server runs: no second start at the first call, and no start of the seat closes it. A session whose
     /// mark is not there yet asks again at its first tool call, as before.
+    ///
+    /// THE ROOM JOINS AT THE FIRST CALL (row m3-wrapper-any-generation-red-on-head): at `initialize` a mark is taken by
+    /// its session's name, by kinship or in the SSH form only, never by the room alone. A wrapped harness's server takes
+    /// its wrapper's mark as it starts, a moment after the wrapper's hook start opened it; a server of the seat with no
+    /// wrapper above it, started beside that session, must not join that turn by the room in between: it asks at its
+    /// first call, when the wrapped session's live server holds the mark, and then gives the door's own start.
     fn take_hook_start(&self, replies: &Replies) {
-        if replies.door_start() == DoorStart::Unasked && self.hook_gave_start() {
+        if replies.door_start() == DoorStart::Unasked && self.hook_gave_start_by(false) {
             *replies.start.borrow_mut() = DoorStart::Done;
         }
     }
@@ -675,10 +681,15 @@ impl Server {
 
     /// Whether a hook start gave this harness session its start (the key folder's marks; none without a folder).
     fn hook_gave_start(&self) -> bool {
+        self.hook_gave_start_by(true)
+    }
+
+    /// [`Self::hook_gave_start`], the seat's room joining a mark only when `by_room`.
+    fn hook_gave_start_by(&self, by_room: bool) -> bool {
         let session = std::env::var(SESSION_VAR).ok();
         // THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a server told the seat's room joins
         // the hook start whose turn stands open there, whatever the processes' kinship
-        let room = std::env::var(host_node::hook::ROOM_VAR).ok().filter(|r| !r.trim().is_empty());
+        let room = std::env::var(host_node::hook::ROOM_VAR).ok().filter(|r| by_room && !r.trim().is_empty());
         self.folder.as_deref().is_some_and(|folder| host_node::hook::start_given_in(folder, session.as_deref(), room.as_deref()))
     }
 
