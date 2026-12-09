@@ -301,7 +301,7 @@ impl Replies {
         let content = match beside {
             Some((start, room)) => json!([{"type": "text", "text": part(&id, &text, 0, room)}, {"type": "text", "text": start}]),
             None => {
-                let said = extra.map(|start| start_on_one_line(start, room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE)));
+                let said = extra.map(|start| start_carried(&mut held, &self.stamp, start, room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE)));
                 json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
             }
         };
@@ -421,6 +421,43 @@ pub fn start_on_one_line(start: &str, room: usize) -> String {
         if sent_len(&cut(mid)) <= room { lo = mid } else { hi = mid - 1 }
     }
     cut(lo)
+}
+
+/// THE NOTICE NEVER CUT MID-LINE (row hole-own-live-start-mark-is-not-closed): the start on a long reply's first line
+/// as [`start_on_one_line`] gives it when it stands there whole; else its first WHOLE lines that stand in `room` (none,
+/// when not even one does), and the rest of it held as a long reply of its own in `held` (the server's held replies,
+/// `stamp` its cursors' mark): the line names the cursor at which `reply_more` gives that rest, in parts, until 0
+/// bytes are left. The lines shown and the rest joined are the start after its first line, byte for byte.
+fn start_carried(held: &mut (u64, VecDeque<(String, String)>), stamp: &str, start: &str, room: usize) -> String {
+    let whole = start_on_one_line(start, usize::MAX);
+    let (head, rest) = start.split_once('\n').unwrap_or((start, ""));
+    if rest.is_empty() || sent_len(&whole) <= room {
+        return whole;
+    }
+    held.0 += 1;
+    let id = format!("r{}-{stamp}", held.0);
+    let head = head.replace(['\r', '\n'], " ");
+    let head = head.trim_end().trim_end_matches(':');
+    let total = rest.chars().count();
+    let said = |end: usize| {
+        let shown = &rest[..end];
+        format!(
+            "{head}, on this line as one JSON string (each line break written \\n), its first {} of {total} characters, whole lines; the rest, {} bytes, comes by the tool {MORE_TOOL} with {{\"cursor\":\"{id}@{end}\"}}, in parts, until 0 bytes are left: {}",
+            shown.chars().count(),
+            rest.len() - end,
+            json!(shown)
+        )
+    };
+    // the edges of whole lines: after each line break, the rest's end left out (that is the whole, which does not stand)
+    let edges: Vec<usize> = std::iter::once(0).chain(rest.match_indices('\n').map(|(i, _)| i + 1)).filter(|e| *e < rest.len()).collect();
+    let (mut lo, mut hi) = (0, edges.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if sent_len(&said(edges[mid])) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    let line = said(edges[lo]);
+    held.1.push_back((id, rest.to_string()));
+    line
 }
 
 /// The first line of a part.
@@ -550,6 +587,7 @@ impl Server {
         let answered = match message.method.as_deref() {
             Some("initialize") => {
                 let start = self.start_for_instructions(replies);
+                self.take_hook_start(replies);
                 Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref(), replies.budget, start.as_deref()))
             }
             Some("ping") => Ok(json!({})),
@@ -596,6 +634,19 @@ impl Server {
         let shown = self.start_shown(&replies.door_session(), true);
         *replies.start.borrow_mut() = DoorStart::Owed(shown.clone());
         Some(shown)
+    }
+
+    /// THE OWN LIVE START MARK IS KEPT (row hole-own-live-start-mark-is-not-closed): a session that gives its start in a
+    /// tool reply alone (no [`START_WORD`]) looks for its hook's start already at `initialize`, which a harness sends as
+    /// it starts its session, right after its hook start ran, and not first at its first tool call, which may come after
+    /// the bound (a turn that works ten minutes before it calls the door). A mark found then is taken by this server as
+    /// its harness's ([`host_node::hook::start_given_in`]: its line under the mark, its beat), so it counts at any age
+    /// while this server runs: no second start at the first call, and no start of the seat closes it. A session whose
+    /// mark is not there yet asks again at its first tool call, as before.
+    fn take_hook_start(&self, replies: &Replies) {
+        if replies.door_start() == DoorStart::Unasked && self.hook_gave_start() {
+            *replies.start.borrow_mut() = DoorStart::Done;
+        }
     }
 
     /// THE START AT THE DOOR for a tool reply: the same once, in the session's first, unless a hook gave the start
@@ -981,11 +1032,15 @@ fn ends_on_signal() {
 fn ends_on_signal() {}
 
 /// The start as the door gives it (`start`, what `hook start` printed): one line that says how many of its characters
-/// follow, of how many, then they: the first [`START_SHOWN`], or all of a start no longer.
+/// follow, of how many, then they: in the instructions (`twice`) the first [`START_SHOWN`], or all of a start no
+/// longer; in a tool reply alone, all of it.
 pub fn door_start_text(start: &str, twice: bool) -> String {
     let whole = start.chars().count();
-    let shown: String = start.chars().take(START_SHOWN).collect();
-    let said = if whole <= START_SHOWN {
+    // THE NOTICE WHOLE (row hole-own-live-start-mark-is-not-closed): a start given in a tool reply alone is given whole
+    // (a reply over the budget carries on what does not stand in its first part by reply_more, [`start_carried`]); the
+    // instructions, which nothing reads on, hold its first START_SHOWN characters, and the first reply after them the same
+    let shown: String = if twice { start.chars().take(START_SHOWN).collect() } else { start.to_string() };
+    let said = if whole <= START_SHOWN || !twice {
         format!("its {whole} characters, whole")
     } else {
         format!("its first {START_SHOWN} of {whole} characters, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call")
@@ -1406,13 +1461,22 @@ mod tests {
             assert_eq!(joined, text, "budget {budget}");
             assert!(parts.len() > 1 && parts[1..].iter().all(|p| !p.contains(DOOR_START)), "no later part carries the start");
         }
+        // row hole-own-live-start-mark-is-not-closed: a start that does not stand whole on the line is cut there only
+        // at a line's edge, and its rest comes by reply_more from the cursor the line names: joined, the start whole
         let long: String = (0..60).map(|i| format!("- note {i}: 設計の行\n")).collect();
         let start = door_start_text(&long, false);
+        assert!(start.ends_with("- note 59: 設計の行\n"), "a start in a reply alone is given whole");
         let replies = Replies::new(1200);
         let first = replies.budgeted_with(&json!(3), reply(&text), Some(&start));
         let line = first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().0.to_string();
-        assert!(line.contains("cut here to stand within the reply budget"), "{line}");
-        assert_eq!(read_all(&replies, &first).0, text, "a small budget: the start cut on its line, the reply whole");
+        assert!(line.contains("whole lines; the rest, "), "{line}");
+        let (said, shown) = line.split_once("until 0 bytes are left: ").unwrap();
+        let shown: String = serde_json::from_str(shown).unwrap();
+        assert!(shown.is_empty() || shown.ends_with('\n'), "only whole lines on the line: {shown:?}");
+        let cursor = said.rsplit_once("{\"cursor\":\"").unwrap().1.split('"').next().unwrap().to_string();
+        let rest = read_all(&replies, &replies.more(&json!(1), &cursor)).0;
+        assert_eq!(format!("{shown}{rest}"), start.split_once('\n').unwrap().1, "the start whole once its rest is joined");
+        assert_eq!(read_all(&replies, &first).0, text, "a small budget: the start carried on, the reply whole");
     }
 
     /// Row m3-door-start-no-hook-starts-once: a session whose instructions gave the start gets it in a long first
