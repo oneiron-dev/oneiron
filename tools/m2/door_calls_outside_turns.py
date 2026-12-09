@@ -5,17 +5,22 @@
         [--verbs <file>]
     python3 -I door_calls_outside_turns.py <data folder> <door> <from> <to> <turns file> --receipts [--place <place>]
 
-READ ONLY. It reads what the door logged (the host's `host.line: <unix ms> ...  <method> <verb> ...` lines, which a host
-writes when it runs with ONEIRON_TURN_TRACE; from a file, or from the user unit's log by `journalctl --user -u <name>`), the
+READ ONLY. It reads what the door logged (from a file, or from the user unit's log by `journalctl --user -u <name>`): the
+door's own log, which a host writes always (row door-logs-each-call-with-its-connection: `door.open: <unix ms> <connection>
+<side> <actor kind> <actor id>` at a connection's first line, `door.call: <unix ms> <connection> <method> <verb> <act|read|->`
+for each call, `door.close: ...`), or, from a host older than it, the `host.line: <unix ms> ...  <method> <verb> ...` lines
+it writes when it runs with ONEIRON_TURN_TRACE (read only when the door's own log has no line in the stretch), the
 store's journal (`<data folder>/oneiron.journal`: its records are counted by their frames; each record is sealed, so its
 time and verb are not read here; the Owner's `vault.receipts` lists them, the source --receipts below), and, only when the log holds calls to sort into acts and reads, the door's own list of
 verbs (`pack.list_verbs`, one read at the door, after <to>; --verbs <file> hands that list instead and the door is not
-asked). It performs no act, restarts nothing and prints no content of a row, no key and no host's name: times, the
+asked; the door's own log says act or read of each call from its receipt, and then the door is asked only for a call
+whose answer had none). It performs no act, restarts nothing and prints no content of a row, no key and no host's name: times, the
 tool's name, act or read, and a connection's number.
 
 A CONNECTION at the door: an MCP server (a harness's session) asks the tool list (`pack.list_verbs`) at its start, and
-asks it again before each tool call by a tool's name (its lookup of the verb, followed at once by the call); the door
-names no connection on a call. So a connection is told here by its tool list: a `pack.list_verbs` that no other call
+asks it again before each tool call by a tool's name (its lookup of the verb, followed at once by the call). The door's
+own log numbers its connections, but a client opens one a request (each call of `oneiron call`, each call of an MCP
+server: a server is no connection of the door's), so a connection here is a server's, told by its tool list: a `pack.list_verbs` that no other call
 follows within LOOKUP_SECS is a server's start, one that is followed is the lookup of that call and is told with it.
 Inside a window the first server's start is the turn's own (a turn has ONE) and every further one is a connection beyond
 it; outside every window each is a connection. A call a further connection makes after its tool list cannot be told
@@ -24,7 +29,8 @@ the door lacks, and the line `joint:` says so.
 
 Times: <from>, <to> and each window are unix seconds or local `YYYY-MM-DDTHH:MM:SS[.fff]`. The turns file: one window a
 line, `<start> <end> [<name>]`; `#` starts a comment.
-Lines: one a call that is not the turns' own (`<time> <act|read> <tool> connection <n|not recorded> ...`), the kept facts
+Lines: one a call that is not the turns' own (`<time> <act|read> <tool> connection <n|not recorded> ...`; from the door's
+own log, under it `  at the door: connection <n>, <actor kind> <actor id>`, who the call proved), the kept facts
 (`door log:`, `journal:`, `joint:`), and last `outside: A acts, R reads, C connections`. When the door logged no line at
 all in the stretch (a host without the trace), nothing was measured: the last line says so with `?` for each count and
 the exit is 3. Exit 0 measured, 2 usage, 1 a source that does not read.
@@ -51,6 +57,10 @@ RECEIPTS = "vault.receipts"
 LOOKUP_SECS = 1.0
 LINE = re.compile(r"host\.line: (\d{12,}) \d+ \d+ (\S+) (\S+)")
 TURN = re.compile(r"host\.(?:turn|line|call): (\d{12,}) ")
+# the door's own log (row door-logs-each-call-with-its-connection), written with or without the trace
+DOOR_CALL = re.compile(r"door\.call: (\d{12,}) (\d+) (\S+) (\S+) (act|read|-)(?: (\S+) (\S+))?")
+DOOR_OPEN = re.compile(r"door\.open: (\d{12,}) (\d+) (\S+) (?:(\S+) (\S+)|-)")
+DOOR = re.compile(r"door\.(?:open|call|close): (\d{12,}) ")
 
 
 def usage(why):
@@ -229,37 +239,53 @@ def main(argv):
     start, end = when(start), when(end)
     windows = windows_of(turns)
     lines = log_lines(source, name, start, end)
-    logged = [float(m.group(1)) / 1000 for m in map(TURN.search, lines) if m]
+    # the door's own log when it has a line in the stretch, else the trace's lines (a host older than that log)
+    door_logged = [t for t in (float(m.group(1)) / 1000 for m in map(DOOR.search, lines) if m) if start <= t <= end]
+    logged = door_logged or [float(m.group(1)) / 1000 for m in map(TURN.search, lines) if m]
     in_stretch = [t for t in logged if start <= t <= end]
-    calls = []
-    for m in map(LINE.search, lines):
-        if not m or m.group(2) not in ("call", "calls"):
-            continue
-        t = float(m.group(1)) / 1000
-        if start <= t <= end:
-            calls.extend((t, verb) for verb in m.group(3).split("+") if verb and verb != "-")
-    calls.sort()
+    calls, opened = [], {}
+    if door_logged:
+        for m in map(DOOR_OPEN.search, lines):
+            if m:
+                opened.setdefault(m.group(2), []).append((float(m.group(1)) / 1000, f"{m.group(4)} {m.group(5)}" if m.group(4) else "no actor named"))
+        for m in map(DOOR_CALL.search, lines):
+            if not m or m.group(3) not in ("call", "calls") or m.group(4) == "-":
+                continue
+            t = float(m.group(1)) / 1000
+            if start <= t <= end:
+                number = m.group(2)
+                actor = f"{m.group(6)} {m.group(7)}" if m.group(6) else max((o for o in opened.get(number, []) if o[0] <= t), default=(0, "no open line read"))[1]
+                calls.append((t, m.group(4), (number, actor), m.group(5)))
+    else:
+        for m in map(LINE.search, lines):
+            if not m or m.group(2) not in ("call", "calls"):
+                continue
+            t = float(m.group(1)) / 1000
+            if start <= t <= end:
+                calls.extend((t, verb, None, None) for verb in m.group(3).split("+") if verb and verb != "-")
+    calls.sort(key=lambda c: (c[0], c[1]))
     records, rest = journal_records(data)
-    writes = writes_of(door, verbs_file) if calls else {}
+    writes = writes_of(door, verbs_file) if any(c[3] not in ("act", "read") for c in calls) else {}
     listed, acts, reads, connections, own_seen = [], 0, 0, 0, set()
     inside_calls = 0
-    for i, (t, verb) in enumerate(calls):
+    for i, (t, verb, at_door, did) in enumerate(calls):
         if verb == LIST and i + 1 < len(calls) and calls[i + 1][1] != LIST and calls[i + 1][0] - t <= LOOKUP_SECS:
             # the lookup of the call that follows: told with that call
             inside_calls += any(w[0] <= t <= w[1] for w in windows)
             continue
         window = next((w for w in windows if w[0] <= t <= w[1]), None)
-        kind = "act" if writes.get(verb) else "read"
+        kind = did if did in ("act", "read") else "act" if writes.get(verb) else "read"
+        door_line = f"\n  at the door: connection {at_door[0]}, {at_door[1]}" if at_door else ""
         tool = verb.replace(".", "_")
         if window is None:
             connection = "not recorded"
             if verb == LIST:
                 connections += 1
                 connection = f"{connections} (its tool list: a server started outside every turn)"
-            listed.append(f"{shown(t)} {kind} {tool} connection {connection}")
+            listed.append(f"{shown(t)} {kind} {tool} connection {connection}{door_line}")
         elif verb == LIST and window in own_seen:
             connections += 1
-            listed.append(f"{shown(t)} {kind} {tool} connection {connections} (its tool list: a second server inside the turn {window[2]}, {shown(window[0])} to {shown(window[1])}, beyond the turn's own)")
+            listed.append(f"{shown(t)} {kind} {tool} connection {connections} (its tool list: a second server inside the turn {window[2]}, {shown(window[0])} to {shown(window[1])}, beyond the turn's own){door_line}")
         else:
             if verb == LIST:
                 own_seen.add(window)
@@ -269,14 +295,21 @@ def main(argv):
     for line in listed:
         print(line)
     if not in_stretch:
-        print(f"door log: no line from {shown(start)} to {shown(end)}: the host logs each line only when it runs with ONEIRON_TURN_TRACE, and this one logged none (a host without it); {len(lines)} lines read")
+        print(f"door log: no line from {shown(start)} to {shown(end)}: neither the door's own log (door.call, of a host since row door-logs-each-call-with-its-connection) nor the trace's (a host run with ONEIRON_TURN_TRACE); {len(lines)} lines read")
+    elif door_logged:
+        numbers = {c[2][0] for c in calls}
+        actors = {c[2][1] for c in calls}
+        print(f"door log: {len(calls)} calls from {shown(start)} to {shown(end)} in the door's own log, {inside_calls} of them the turns' own ({len(windows)} windows); they came on {len(numbers)} connections of the door, proved as {len(actors)} actor(s)")
     else:
-        print(f"door log: {len(calls)} calls from {shown(start)} to {shown(end)}, {inside_calls} of them the turns' own ({len(windows)} windows)")
+        print(f"door log: {len(calls)} calls from {shown(start)} to {shown(end)} in the trace's lines (a host older than the door's own log), {inside_calls} of them the turns' own ({len(windows)} windows)")
     if records is None:
         print(f"journal: {rest}")
     else:
         print(f"journal: {records} records kept, each sealed (its time, verb and actor are read inside the Gate alone){rest}; every act and every read leaves one (its receipt), listed by time to the Owner by {RECEIPTS} (the source --receipts)")
-    print(f"joint: the door names no connection on a call (not in its log, not in the receipt): a connection is told by its tool list alone, so a call a further connection makes after its tool list is not told from the turn's own, and two servers starting within {LOOKUP_SECS:g} s are told as one")
+    if door_logged:
+        print(f"joint: the door names its connection on each call and the actor it proved, but a client opens one a request (an MCP server too, and a foreign run with the company's own key proves the same person): a server is told by its tool list alone, so a call a further server makes after its tool list is not told from the turn's own, and two servers starting within {LOOKUP_SECS:g} s are told as one")
+    else:
+        print(f"joint: the door names no connection on a call (not in the trace's lines, not in the receipt): a connection is told by its tool list alone, so a call a further connection makes after its tool list is not told from the turn's own, and two servers starting within {LOOKUP_SECS:g} s are told as one")
     if not in_stretch:
         print("outside: ? acts, ? reads, ? connections (not measured: the door logged nothing in the stretch)")
         return 3

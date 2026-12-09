@@ -9,18 +9,21 @@
 # row, no key and no host's name (tools/m2/door_calls_outside_turns.py says how). It prints one line a call outside every
 # window of the turns file (time, act or read, the tool's name, its connection), and every connection inside a window beyond
 # the turn's own (a turn has ONE server: the first tool list in the window), then the kept facts (door log, journal, the
-# joint the door lacks) and a last line "outside: A acts, R reads, C connections". A door that logged nothing in the stretch
-# (a host run without ONEIRON_TURN_TRACE) measured nothing: the counts are "?" and the exit is 3.
+# joint the door lacks) and a last line "outside: A acts, R reads, C connections". The door's own log (door.open, door.call,
+# door.close: row door-logs-each-call-with-its-connection) is written with or without ONEIRON_TURN_TRACE and names each
+# call's connection at the door and the actor it proved; the trace's host.line lines are read only from a host older than
+# it. A door that logged nothing in the stretch measured nothing: the counts are "?" and the exit is 3.
 # --receipts (row owner-lists-receipts-by-time): no door log; the Owner's call of vault.receipts at the door lists the
 # vault's receipts of the stretch, sorted here against the turns file: one line a call through a door outside every window
 # (time, act or read, verb, actor) and the last line "outside: A acts, R reads, ? connections" (a receipt names no
 # connection), exit 0 when acts and reads are measured.
-# --self-test: its OWN vault on this machine (tools/m1/lib.sh), its host run with ONEIRON_TURN_TRACE, the pack notes
-# installed. Inside one window: the turn's MCP server makes two calls (its tool list and one notes_find) and a second MCP
+# --self-test: its OWN vault on this machine (tools/m1/lib.sh), its host run WITHOUT ONEIRON_TURN_TRACE (the door's own
+# log is the source), the pack notes installed. Inside one window: the turn's MCP server makes two calls (its tool list and one notes_find) and a second MCP
 # server makes one (its tool list, as each of the nine foreign runs did); after the window one act (notes.create) and one
 # read (notes.find) by `oneiron call`. It passes when the script lists exactly those last three (the act and the read
 # outside, the second server's call inside), neither call of the turn's own server, and its last line is "outside: 1 acts,
-# 2 reads, 1 connections". The second case: the same host started again WITHOUT ONEIRON_TURN_TRACE; inside a new window one
+# 2 reads, 1 connections", each listed call names its connection at the door and its person, and the host wrote no
+# host.line (no trace). The second case: the same host started again WITHOUT ONEIRON_TURN_TRACE; inside a new window one
 # act and one read by `oneiron call`, after it one act (notes.create) and one read (notes.find); with --receipts the script
 # lists exactly those two, no call made inside the window, and its last line is "outside: 1 acts, 1 reads, ? connections".
 # With no M1_PROGRAM the program of this tree is built. --keep leaves the vault's folder.
@@ -61,9 +64,9 @@ records() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import d
 
 self_test() {
   build || return 1
-  export ONEIRON_TURN_TRACE=1
-  need_a && need_pack notes || return 1
+  # the host runs without the trace: what is read is the door's own log (row door-logs-each-call-with-its-connection)
   unset ONEIRON_TURN_TRACE
+  need_a && need_pack notes || return 1
   local find from to
   find=$(fill "$M1_FIND" WORDS "orchard")
   from=$(date +%s.%N); sleep 1
@@ -118,7 +121,9 @@ PY
   printf '%s\n' "$listed" | grep -qE ' read pack_list_verbs connection 1 \(its tool list: a second server inside the turn self-test-turn, ' \
     || { WHY="the second server's call inside the window is not listed as a connection beyond the turn's own"; return 1; }
   [ "$(tail -1 "$T/s.out")" = "outside: 1 acts, 2 reads, 1 connections" ] || { WHY="the last line is '$(tail -1 "$T/s.out")'"; return 1; }
-  passed "listed the act and the read outside the window and the second server's call inside it, neither call of the turn's own server; $(tail -1 "$T/s.out")"
+  [ "$(grep -c 'host\.line: ' "$T/a.run.log")" = 0 ] || { WHY="the host wrote the trace's host.line lines: it ran with ONEIRON_TURN_TRACE"; return 1; }
+  [ "$(grep -cE '^  at the door: connection [0-9]+, person [0-9a-f]{64,}$' "$T/s.out")" = 3 ] || { WHY="not every listed call names its connection at the door and the person it proved: $(grep -c '^  at the door: ' "$T/s.out") of 3"; return 1; }
+  passed "without the trace, from the door's own log: listed the act and the read outside the window and the second server's call inside it, each with its connection at the door and its person, neither call of the turn's own server; $(tail -1 "$T/s.out")"
 }
 
 # the second case: the host started again without ONEIRON_TURN_TRACE; the receipts are the source
@@ -154,5 +159,5 @@ by_receipts() {
 }
 
 WHY=""
-if self_test && by_receipts; then echo "door_calls_outside_turns: green (its own vault: the act and the read outside the window and the second server's call inside it listed, no call of the turn's own server; $(tail -1 "$T/s.out"); without the trace, by its receipts: the act and the read outside the window listed, no call inside it; $(tail -1 "$T/r.out"))"; exit 0
+if self_test && by_receipts; then echo "door_calls_outside_turns: green (its own vault, its host without the trace, from the door's own log: the act and the read outside the window and the second server's call inside it listed, each with its connection at the door, no call of the turn's own server; $(tail -1 "$T/s.out"); without the trace, by its receipts: the act and the read outside the window listed, no call inside it; $(tail -1 "$T/r.out"))"; exit 0
 else echo "door_calls_outside_turns: red (${WHY:-no answer})"; exit 1; fi

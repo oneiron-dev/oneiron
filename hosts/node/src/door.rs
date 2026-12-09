@@ -54,6 +54,17 @@
 //! opener names, for a harness fenced away from the keys folder: a call there is proved by the caller's own key
 //! or not carried (`host.door_not_the_owners_side`). The door keeps no session and no table of who may: it fills
 //! what the caller presents, and every refusal of a call is the Gate's.
+//!
+//! THE DOOR'S LOG (row door-logs-each-call-with-its-connection): always, with or without [`TURN_TRACE_VAR`], the door
+//! says on its standard error (the unit's log) who called. Every connection that brings a line other than a beat, a
+//! `give` or a `prove` gets a number of its own for this run of the host, at that first line (a client's beat
+//! connection before its request gets none), and the door says `door.open: <ms since 1970 it was accepted>
+//! <connection> <owners|seats> <person|machine|pack ..> <id>` (the actor its first answer's receipt names, `-` when that
+//! answer has none: a challenge), then for each call of each line `door.call: <ms> <connection> <method> <verb|-> <act|read|->`
+//! (act: the call's receipt changed a row or appended an act; `-`: no receipt), with the actor at its end when it is
+//! not the connection's, and at its end `door.close: <ms> <connection> <lines>`. No argument, no content of a row, no
+//! key and no host's name. A thread of its own writes the lines, so that a log that cannot take them never holds a
+//! line of the door: what it could not take is dropped and said (`door.dropped:`).
 
 use crate::Host;
 use crate::forms::unquoted;
@@ -75,7 +86,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -288,6 +299,8 @@ impl Host {
             }
         }
         self.gate.yield_to_door(None);
+        // What the door's log was handed is written before the host ends (the `stop` line's open and call among it).
+        log_written(STOP_ANSWER_WAIT);
         stopped.store(true, Ordering::SeqCst);
         for (at, thread) in accepting {
             // The acceptor waits in `accept`: one knock lets it see the stop.
@@ -843,6 +856,66 @@ const READ_ROOM: &str = "talk.read.room";
 
 static DOOR_ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The number the door's log gives the next connection (its first line that is not a beat), from 1 in a run.
+static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The longest method or verb the door's log names; a longer one is said `-`.
+const NAME_MOST: usize = 120;
+
+/// The most lines of the door's log that wait for its thread; past it a line is dropped, and said.
+const LOG_WAITING: usize = 10_000;
+
+/// What the door's log thread is handed: a line, or a token it drops once every line before it is written.
+enum Logged {
+    Line(String),
+    Written(mpsc::Sender<()>),
+}
+
+/// The door's log: its thread, and the lines it could not take since it last said so.
+struct DoorLog {
+    send: mpsc::SyncSender<Logged>,
+    dropped: AtomicU64,
+}
+
+fn door_log() -> &'static DoorLog {
+    static LOG: std::sync::OnceLock<DoorLog> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let (send, lines) = mpsc::sync_channel::<Logged>(LOG_WAITING);
+        std::thread::spawn(move || {
+            for logged in lines {
+                match logged {
+                    Logged::Line(line) => {
+                        let dropped = door_log().dropped.swap(0, Ordering::Relaxed);
+                        let mut err = io::stderr().lock();
+                        if dropped > 0 {
+                            let _ = writeln!(err, "door.dropped: {} {dropped} lines of the door's log it could not take", unix_ms());
+                        }
+                        let _ = writeln!(err, "{line}");
+                    }
+                    Logged::Written(token) => drop(token),
+                }
+            }
+        });
+        DoorLog { send, dropped: AtomicU64::new(0) }
+    })
+}
+
+/// One line of the door's log, handed to its thread: never waited on.
+fn log_line(line: String) {
+    let log = door_log();
+    if log.send.try_send(Logged::Line(line)).is_err() {
+        log.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Waits at most `wait` for the door's log to write what it was handed (the host ends after it).
+fn log_written(wait: Duration) {
+    let (token, written) = mpsc::channel::<()>();
+    if door_log().send.try_send(Logged::Written(token)).is_ok() {
+        let _ = written.recv_timeout(wait);
+    }
+}
+
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
 fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>, given: Option<Given>, waiting: Arc<AtomicBool>) {
     for stream in listener.incoming() {
@@ -851,7 +924,127 @@ fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped
         }
         let Ok(stream) = stream else { continue };
         let (send, given, waiting) = (send.clone(), given.clone(), waiting.clone());
-        std::thread::spawn(move || converse(stream, side, send, given, waiting));
+        let accepted = unix_ms();
+        std::thread::spawn(move || converse(stream, side, send, given, waiting, accepted));
+    }
+}
+
+/// A connection as the door's log names it: its number, and the actor its first answer named.
+struct Connection {
+    number: u64,
+    actor: String,
+    lines: u64,
+}
+
+/// The receipt of a call as the door's log reads it from the answer: its actor and whether it wrote.
+#[derive(serde::Deserialize)]
+struct HeardReceipt {
+    actor: Option<HeardHolder>,
+    #[serde(default)]
+    changed: Vec<de::IgnoredAny>,
+    #[serde(default)]
+    acts: Vec<de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+struct HeardHolder {
+    id: String,
+    kind: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Heard<'a> {
+    #[serde(borrow)]
+    result: Option<&'a RawValue>,
+    #[serde(borrow)]
+    error: Option<&'a RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct HeardResult<'a> {
+    receipt: Option<HeardReceipt>,
+    #[serde(borrow)]
+    answers: Option<Vec<&'a RawValue>>,
+}
+
+#[derive(serde::Deserialize)]
+struct HeardError<'a> {
+    #[serde(borrow)]
+    data: Option<&'a RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct HeardData {
+    receipt: Option<HeardReceipt>,
+}
+
+impl HeardReceipt {
+    fn did(&self) -> &'static str {
+        if self.changed.is_empty() && self.acts.is_empty() { "read" } else { "act" }
+    }
+    fn actor(&self) -> String {
+        self.actor.as_ref().map_or_else(|| "-".into(), |actor| format!("{} {}", actor.kind.to_lowercase(), actor.id))
+    }
+}
+
+/// The receipt one answer (`{"result": ..}` or `{"error": ..}`) carries, when it carries one.
+fn receipt_in(answer: &str) -> Option<HeardReceipt> {
+    let heard: Heard = serde_json::from_str(answer).ok()?;
+    match heard.result {
+        Some(result) => serde_json::from_str::<HeardResult>(result.get()).ok()?.receipt,
+        None => serde_json::from_str::<HeardData>(serde_json::from_str::<HeardError>(heard.error?.get()).ok()?.data?.get()).ok()?.receipt,
+    }
+}
+
+/// The receipts of a `calls` answer, one for each call in its order; of any other answer, its one.
+fn receipts_in(answer: &str, method: &str) -> Vec<Option<HeardReceipt>> {
+    let answers = (method == "calls")
+        .then(|| serde_json::from_str::<Heard>(answer).ok()?.result.and_then(|result| serde_json::from_str::<HeardResult>(result.get()).ok()?.answers))
+        .flatten();
+    match answers {
+        Some(answers) => answers.iter().map(|one| receipt_in(one.get())).collect(),
+        None => vec![receipt_in(answer)],
+    }
+}
+
+/// A line's method and the verb of each of its calls (one for `call`, each for `calls`, `-` for none), for the door's log.
+fn method_and_verbs(line: &str) -> (String, Vec<String>) {
+    let Ok(request) = serde_json::from_str::<Value>(line) else { return ("-".into(), vec!["-".into()]) };
+    // A name as the log says it: one word of at most NAME_MOST bytes, else `-` (the log never carries what a line wrote).
+    let named = |text: Option<&str>| text.filter(|text| !text.is_empty() && text.len() <= NAME_MOST && !text.contains(|c: char| c.is_whitespace() || c.is_control())).unwrap_or("-").to_string();
+    let method = named(request["method"].as_str());
+    let verb_of = |params: &Value| named(params["verb"].as_str());
+    let verbs = match request["params"]["calls"].as_array() {
+        Some(calls) if method == "calls" => calls.iter().map(|call| match call.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()) {
+            Some(read) => verb_of(&read),
+            None => verb_of(call),
+        }).collect(),
+        _ => vec![verb_of(&request["params"])],
+    };
+    (method, if verbs.is_empty() { vec!["-".into()] } else { verbs })
+}
+
+/// The door's log of one line and its answer on a connection: its open at the first, then each call.
+fn log_answered(connection: &mut Option<Connection>, side: Side, accepted: u128, line: &str, answer: &str) {
+    let (method, verbs) = method_and_verbs(line);
+    let receipts = receipts_in(answer, &method);
+    let at = unix_ms();
+    let connection = connection.get_or_insert_with(|| {
+        let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
+        let actor = receipts.iter().flatten().find(|receipt| receipt.actor.is_some()).map_or_else(|| "-".into(), HeardReceipt::actor);
+        let side = match side {
+            Side::Owners => "owners",
+            Side::Seats => "seats",
+        };
+        log_line(format!("door.open: {accepted} {number} {side} {actor}"));
+        Connection { number, actor, lines: 0 }
+    });
+    connection.lines += 1;
+    for (n, verb) in verbs.iter().enumerate() {
+        let receipt = receipts.get(n).and_then(Option::as_ref);
+        let did = receipt.map_or("-", HeardReceipt::did);
+        let actor = receipt.map(HeardReceipt::actor).filter(|actor| actor != "-" && *actor != connection.actor).map(|actor| format!(" {actor}")).unwrap_or_default();
+        log_line(format!("door.call: {at} {} {method} {verb} {did}{actor}", connection.number));
     }
 }
 
@@ -879,7 +1072,16 @@ fn beat_here(line: &str) -> Option<String> {
     (request.method.as_deref() == Some(BEAT)).then(|| result(request.id.unwrap_or(Value::Null), json!({ "beat": true })))
 }
 
-fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>, waiting: Arc<AtomicBool>) {
+fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>, waiting: Arc<AtomicBool>, accepted: u128) {
+    // The door's log names the connection at its first line the loop answers, and says its end when it had one.
+    let mut connection: Option<Connection> = None;
+    conversation(stream, side, send, given, waiting, accepted, &mut connection);
+    if let Some(connection) = connection {
+        log_line(format!("door.close: {} {} {}", unix_ms(), connection.number, connection.lines));
+    }
+}
+
+fn conversation(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>, waiting: Arc<AtomicBool>, accepted: u128, connection: &mut Option<Connection>) {
     let Ok(mut out) = stream.try_clone() else { return };
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
@@ -893,12 +1095,14 @@ fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Op
             continue;
         }
         let (reply, answer) = mpsc::channel();
-        if send.send(Asked { line, side, reply, came: Instant::now() }).is_err() {
+        if send.send(Asked { line: line.clone(), side, reply, came: Instant::now() }).is_err() {
             return;
         }
         // The loop's tick yields to a line that waits (`Gate::yield_to_door`).
         waiting.store(true, Ordering::SeqCst);
         let Ok(answer) = answer.recv() else { return };
+        // Said before the answer is written: the line a `stop` answers is in the log the host writes out before it ends.
+        log_answered(connection, side, accepted, &line, &answer.line);
         if writeln!(out, "{}", answer.line).and_then(|()| out.flush()).is_err() {
             return;
         }

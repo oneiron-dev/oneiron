@@ -166,6 +166,39 @@ fn call_carries_a_verb_through_the_door() {
     stop(&f, host);
 }
 
+/// Row door-logs-each-call-with-its-connection: without the trace the door says each connection that brought a line
+/// (its number, its side and the person its answer proved), each call on it (its verb, act or read) and its end; a
+/// client's beat connection before its request gets no number.
+#[test]
+fn the_door_logs_each_call_with_its_connection() {
+    let f = Folders::new();
+    f.make();
+    let host = Command::new(PROGRAM).arg("run").arg(f.data()).arg(f.keys()).env_remove("ONEIRON_TURN_TRACE").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the host starts");
+    let start = Instant::now();
+    while UnixStream::connect(f.door()).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the door answers within 30 s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let read = f.client(&["call", "people.read", "null"]);
+    assert!(read.status.success(), "people.read: {} {}", text(&read.stdout), text(&read.stderr));
+    let ended = stop(&f, host);
+    let log = text(&ended.stderr);
+    assert!(!log.contains("host.line: "), "no trace: {log}");
+    let called: Vec<&str> = log.lines().filter(|line| line.starts_with("door.call: ") && line.ends_with(" call people.read read")).collect();
+    assert_eq!(called.len(), 1, "one line for the call: {log}");
+    let number = called[0].split_whitespace().nth(2).expect("its connection");
+    let opened: Vec<&str> = log.lines().filter(|line| line.starts_with("door.open: ") && line.split_whitespace().nth(2) == Some(number)).collect();
+    assert_eq!(opened.len(), 1, "one open line for connection {number}: {log}");
+    let words: Vec<&str> = opened[0].split_whitespace().collect();
+    assert!(matches!(words.as_slice(), ["door.open:", at, _, "owners", "person", id] if at.parse::<u128>().is_ok() && id.len() >= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())), "{log}");
+    assert!(log.lines().any(|line| line.starts_with("door.call: ") && line.ends_with(" stop - -")), "the stop is said: {log}");
+    // Only the lines the loop answered are connections: the numbers run from 1 with no gap for the clients' beats.
+    let mut numbers: Vec<u64> = log.lines().filter(|line| line.starts_with("door.open: ")).map(|line| line.split_whitespace().nth(2).and_then(|n| n.parse().ok()).expect("a number")).collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>(), "{log}");
+    assert!(numbers.len() <= 3, "the beats got no number: {log}");
+}
+
 /// 1b: a refusal comes back with the Gate's word, and the program's exit code is 1.
 #[test]
 fn a_refused_call_comes_back_with_the_gates_word() {
