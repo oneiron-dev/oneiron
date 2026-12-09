@@ -14,6 +14,7 @@ use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, 
 use core_gate::core_body::part_a::project as project_verbs;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowSlot};
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs};
+use core_gate::core_body::part_b::vault as vault_verbs;
 use core_pack_api::VerbDecl;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityId, TABLE_RECORD};
@@ -84,6 +85,11 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         // The garden's room the reader is in, the private thread of it and the cellar's room that only the woven twin
         // holds, and an id no roster has; each over the whole history and over a past stretch.
         roster_ids(scene).into_iter().flat_map(|of| [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of, within, labels: false }))).collect()
+    } else if *name == vault_verbs::RECEIPTS {
+        // The Owner's list of receipts (no reader of the bench is the Owner): over the whole history and over a past
+        // stretch.
+        use core_pack_api::rows::scope::Moment;
+        [(0, u64::MAX), (0, 1)].map(|(from, to)| encode(&vault_verbs::ReceiptsAsk { from: Moment(from), to: Moment(to), after: None })).to_vec()
     } else if *name == core_pack_api::AGENTS_BROUGHT {
         vec![proofs_test_client::declaration().encode()]
     } else {

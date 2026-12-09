@@ -100,7 +100,7 @@ pub mod words {
     pub const MACHINE_NOT_IN: Name = Name::new("gate.machine_not_in");
     /// The Owner role is given only by `grant.make_owner`, which declares the hand-over of ownership.
     pub const OWNER_ROLE_OWN_VERB: Name = Name::new("gate.owner_role_by_its_own_verb");
-    /// A read the vault's Owner alone is given (`vault.receipts`), asked by someone else.
+    /// A read the vault's Owner alone is given, asked by someone else (`vault.receipts` gives others an empty page).
     pub const OWNERS_ONLY: Name = Name::new("gate.owners_only");
 
     pub const ALL: &[Name] = &[

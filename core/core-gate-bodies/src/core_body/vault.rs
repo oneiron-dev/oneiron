@@ -189,15 +189,16 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
 /// the outer call, how it ended and its id. An act is a receipt whose commit changed a row (it has a line) or
 /// appended a signed act; every other one is a read. It reads the heads that travel (an act or a read made on any
 /// machine of the vault; this machine's receipts of arrivals are no call and are not listed) and gives NO content
-/// of any row and no key, so no holder's term is skipped. The Owner's only: anyone else is refused before a receipt
-/// is read. Like every read of his it leaves its own receipt. The Gate runs it over the whole snapshot (`core-gate`,
+/// of any row and no key, so no holder's term is skipped. The Owner's only: anyone else is given an empty page before
+/// a receipt is read, the same bytes as a stretch with no receipt (as `memory.owner_access` gives others an empty
+/// list), so no one else learns that a call was made. Like every read of his it leaves its own receipt. The Gate runs it over the whole snapshot (`core-gate`,
 /// `call.rs`), so the thousands of heads it reads are not each recorded as served. As built every page reads every
 /// head; a receipt that arrives later from another machine with an earlier moment sorts before a page already read.
 pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let ask: ReceiptsAsk = super::args(&RECEIPTS, input)?;
     let owner = cx.actor.as_person().is_some_and(|person| core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people));
     if !owner {
-        return Err(Refusal::new(super::words::OWNERS_ONLY, "the vault's receipts are listed to its Owner alone"));
+        return Ok(CoreAnswer { output: output(&ReceiptsPage { receipts: Vec::new(), next: None }), batch: Batch::new(), acts: Vec::new() });
     }
     let after = ask.after.map(|c| (c.at, c.receipt));
     let mut heads: Vec<Receipt> = view
@@ -292,7 +293,8 @@ mod tests {
         assert_eq!(listed, vec![(early.id, Did::Act), (late.id, Did::Read)], "the stretch alone, in time order: an act has a line");
         assert_eq!(page.receipts[0].call, early.call);
         assert_eq!(page.next, None, "one page holds the stretch");
-        assert_eq!(word(bed.run(&verb("vault.receipts"), person("bob"), "r", &ask)), super::super::words::OWNERS_ONLY);
+        let bobs: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("bob"), "r", &ask).unwrap().output).unwrap();
+        assert_eq!(bobs, ReceiptsPage { receipts: Vec::new(), next: None }, "anyone else is given the page of a stretch with no receipt");
     }
 
     #[test]

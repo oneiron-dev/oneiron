@@ -16,6 +16,20 @@ fn commit(f: &Folders) -> u64 {
     ask(&f.door(), "status", &j!({})).expect("the door answers")["result"]["commit"].as_u64().expect("a commit number")
 }
 
+/// The commit number once the host is quiet: the door answers a line between two ticks of the background work (row
+/// m3-write-cost-flat-in-a-big-store), so the work a write owes can commit after its answer, later on a loaded machine.
+/// Read until the number holds still three times running, 200 ms apart (at most 30 s).
+fn quiet_commit(f: &Folders) -> u64 {
+    let (mut last, mut still) = (commit(f), 0);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while still < 3 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let now = commit(f);
+        (last, still) = if now == last { (last, still + 1) } else { (now, 0) };
+    }
+    last
+}
+
 /// A new world's place, drawn by `id` as a person draws it.
 fn place() -> String {
     let id = Command::new(PROGRAM).arg("id").output().expect("id runs");
@@ -107,7 +121,7 @@ fn text_that_is_not_the_form_is_refused_with_the_forms_name_and_never_reaches_th
     let host = f.run();
     let place = place();
     let subject = subject(&f, &place);
-    let before = commit(&f);
+    let before = quiet_commit(&f);
     let wrong = f.client(&["call", "memory.state_claim", "--call", "the-claim", "--place", &place, r#"{"kind":"memory.claim","subject":7}"#]);
     assert_eq!(wrong.status.code(), Some(1), "refused: {}", text(&wrong.stdout));
     let error = json(&wrong);
