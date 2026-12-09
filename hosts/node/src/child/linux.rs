@@ -164,6 +164,8 @@ const RESTRICT_SELF: usize = 446;
 const CREATE_RULESET_VERSION: usize = 1;
 const RULE_PATH_BENEATH: usize = 1;
 const PR_SET_NO_NEW_PRIVS: usize = 38;
+const PR_SET_PDEATHSIG: usize = 1;
+const SIGKILL: usize = 9;
 const NEW_NAMESPACES: usize = 0x1000_0000 /* user */ | 0x4000_0000 /* network */ | 0x0800_0000 /* IPC */ | 0x0400_0000 /* host name */
     | 0x0002_0000 /* mounts */ | 0x2000_0000 /* process ids, for the children */;
 const SIGCHLD: usize = 17;
@@ -427,6 +429,9 @@ pub(super) struct Confinement {
     _args: Vec<CString>,
     /// The addresses of `_args`, then 0: the exec's argument list.
     argv: Vec<usize>,
+    /// A guest's (row hole-run-beside-red-on-head): the child and its guest are killed when the thread that started
+    /// the child ends ([`Confinement::ending_with_starter`]).
+    with_starter: bool,
 }
 
 fn c_text(bytes: &[u8]) -> io::Result<CString> {
@@ -438,6 +443,13 @@ fn under(base: &str, path: &Path) -> io::Result<CString> {
 }
 
 impl Confinement {
+    /// This confinement, for a guest (row hole-run-beside-red-on-head): the child is killed when the thread that
+    /// started it ends, and its guest when the child ends, so a program behind the fence does not outlive the
+    /// process that runs it (the sandbox runner a host's program port starts, which that host's watcher ends with it).
+    pub(super) fn ending_with_starter(self) -> Confinement {
+        Confinement { with_starter: true, ..self }
+    }
+
     /// The confinement of a start of the sealed program `program` (a descriptor the host holds until the start
     /// returns) with `args` (the first is its name), beneath `readable`, with at most `memory_bytes` of address space
     /// in each process and `processes` at once; and the write end of its gate, which the host keeps: one byte written
@@ -519,7 +531,7 @@ impl Confinement {
             (true, false) => &WIDE_FILTER,
             (false, _) => &FILTER,
         };
-        let confinement = Confinement { ruleset: ruleset(readable, writable, &devices, &files)?, gate, maps, folders, binds, links, limits, devices: device_binds, filter, proc: wide, tmp, program, _args: args, argv };
+        let confinement = Confinement { ruleset: ruleset(readable, writable, &devices, &files)?, gate, maps, folders, binds, links, limits, devices: device_binds, filter, proc: wide, tmp, program, _args: args, argv, with_starter: false };
         Ok((confinement, opener))
     }
 
@@ -531,6 +543,9 @@ impl Confinement {
     /// only when a step before the descriptors were closed failed; a later failure ends the guest.
     fn enter(&self) -> io::Result<()> {
         let text = |c: &CString| c.as_ptr() as usize;
+        if self.with_starter {
+            call(PRCTL, [PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0])?;
+        }
         call(PRCTL, [PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0])?;
         call(UNSHARE, [NEW_NAMESPACES, 0, 0, 0, 0])?;
         for (path, bytes) in &self.maps {
@@ -542,6 +557,11 @@ impl Confinement {
         let guest = call(CLONE, [SIGCHLD, 0, 0, 0, 0])?;
         if guest != 0 {
             wait_on(guest);
+        }
+        // the guest, the first process of its namespace, is killed when the child that waits on it ends: every
+        // process of the namespace (the program and all it started) goes with it
+        if self.with_starter {
+            call(PRCTL, [PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0])?;
         }
         let (tmpfs, tmp, new, old) = (c"tmpfs".as_ptr() as usize, c"/tmp".as_ptr() as usize, c"/tmp/new".as_ptr() as usize, c"/tmp/old".as_ptr() as usize);
         call(MOUNT, [0, c"/".as_ptr() as usize, 0, MS_REC_PRIVATE, 0])?;

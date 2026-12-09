@@ -104,6 +104,9 @@ mod elsewhere {
         pub(super) fn new(_: &[PathBuf], _: &[PathBuf], _: bool, _: bool, _: Option<&Path>, _: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32, _: u32) -> io::Result<(Confinement, File)> {
             unsupported()
         }
+        pub(super) fn ending_with_starter(self) -> Confinement {
+            self
+        }
     }
     pub(super) fn enter(_: Option<&Confinement>) -> io::Result<()> {
         unsupported()
@@ -254,7 +257,7 @@ impl Fence {
 /// confinement, which run the sealed copy with the build's arguments themselves); behind one that confines, also the
 /// gate of its guest, which the host opens at the first request.
 #[cfg(unix)]
-fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &ChildBudget) -> std::io::Result<(Command, Option<std::fs::File>)> {
+fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &ChildBudget, policy: ChildPolicy) -> std::io::Result<(Command, Option<std::fs::File>)> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
@@ -267,6 +270,8 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
             let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
             let args = args.map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other)).collect::<std::io::Result<_>>()?;
             let (confinement, gate) = Confinement::new(readable, &fence.writable, fence.wide, fence.sockets, fence.tmp.as_deref(), &fence.files, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes, budget.descriptors)?;
+            // a guest does not outlive the thread that started it (row hole-run-beside-red-on-head)
+            let confinement = if policy == ChildPolicy::Guest { confinement.ending_with_starter() } else { confinement };
             (Some(confinement), Some(gate))
         }
         None => (None, None),
@@ -282,7 +287,7 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
 
 /// Off Unix no process is started (a start is refused before it reaches here: there is no sealed copy).
 #[cfg(not(unix))]
-fn command(_: &PinnedBuild, _: &std::fs::File, _: &Fence, _: &ChildBudget) -> std::io::Result<(Command, Option<std::fs::File>)> {
+fn command(_: &PinnedBuild, _: &std::fs::File, _: &Fence, _: &ChildBudget, _: ChildPolicy) -> std::io::Result<(Command, Option<std::fs::File>)> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
@@ -457,7 +462,7 @@ impl Supervisor {
         if ContentHash::of(&read_sealed(&mut copy).map_err(not_started)?) != build.hash {
             return Err(Refusal::new(CHILD_BUILD_NOT_PINNED, format!("the program of the build {} is not the pinned bytes", build.hash.short())));
         }
-        let (mut command, gate) = command(build, &copy, fence, &spec.budget).map_err(not_started)?;
+        let (mut command, gate) = command(build, &copy, fence, &spec.budget, spec.policy).map_err(not_started)?;
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
         if children.revoked.contains(&spec.grant) {
             return Err(revoked());
