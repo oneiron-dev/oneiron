@@ -104,8 +104,9 @@ pub fn door_in(keys: &Path) -> PathBuf {
 /// tick=<ms> out=<ms> keys=<ms>` (the turn's three parts, then the statement of keys and the proof lent after it), and
 /// after each line it answered, `host.line: <end> <ms answering> <ms it waited from its arrival> <method> <verb> <write
 /// parts> took=<us> waited=<us> rows=<rows the store read for it>`, and
-/// after each call of a line of several (`calls`), `host.call: <end> <ms> <rows the store read> <verb>`, and after a turn
-/// that handed another machine units, `host.sent: <end> <machine> units=<units> out=<ms>`. It
+/// after each call of a line of several (`calls`), `host.call: <end> <ms> <rows the store read> <verb>`, and after each
+/// line `host.linerows: <method> <verb> <rows the store read>` (row m3-hook-reads-flat-with-the-companies), and after a
+/// turn that handed another machine units, `host.sent: <end> <machine> units=<units> out=<ms>`. It
 /// changes no answer and no turn: tools/m3/seat_answered_while_others_call.sh reads it to say what a slow call waited for.
 pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 
@@ -297,6 +298,8 @@ impl Host {
                 if trace {
                     let (method, verb) = method_and_verb(&one.line);
                     eprintln!("host.line: {} {} {} {method} {verb} {} took={}us waited={}us rows={rows}", unix_ms(), answering.elapsed().as_millis(), answering.duration_since(one.came).as_millis(), write_parts(parts_before), answering.elapsed().as_micros(), answering.duration_since(one.came).as_micros());
+                    // Row m3-hook-reads-flat-with-the-companies: each line's rows read, `host.linerows: <method> <verb> <rows>`.
+                    eprintln!("host.linerows: {method} {verb} {rows}");
                 }
                 let (written, wait_written) = mpsc::channel::<()>();
                 let _ = one.reply.send(Answer { line: answer, _written: written });

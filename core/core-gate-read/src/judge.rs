@@ -836,6 +836,22 @@ pub fn setting_at_row(
 /// folded; a scan of Project's state in force (twice: once for the links, once per project).
 // TRIAL[gate-g3-10]: a Grant carries no clearance (band) for its reader, so a sight made from a Grant or a project seat sits at the highest band, as Scope's own room and thread sights do (level::RESTRICTED).
 // TRIAL[gate-g3-11]: a ScopeValue has no form for "this reach but for that place" (sights only add). A Grant with one of the narrowings that take the read power away below its reach gives NO sight, so the narrowed place is never shown through it; what it still names outside the narrowed place is not shown through it either, until a sight can say "but for".
+/// The sights the rooms give `holder`: a scan of every room row, each decoded and its log folded, kept beside the
+/// store by the holder until the rooms change (`View::kept_from`; row m3-hook-reads-flat-with-the-companies: every act
+/// read every room of the vault again, so a seat's reads grew with each seat attached anywhere).
+fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
+    let what = [b"gate.scope.room_sights/".as_slice(), &holder.to_stored()].concat();
+    let tables = [core_scope::TABLE_ROOM];
+    if let Some(kept) = read.snapshot.kept_from(&what, &tables).and_then(|bytes| postcard::from_bytes::<Vec<Sight>>(&bytes).ok()) {
+        return kept;
+    }
+    let sights: Vec<Sight> = read.snapshot.scan(&core_scope::TABLE_ROOM, b"").into_iter().filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok()).flat_map(|room| room.sights_of(holder)).collect();
+    if let Ok(bytes) = postcard::to_allocvec(&sights) {
+        read.snapshot.keep_from(&what, &tables, &bytes);
+    }
+    sights
+}
+
 pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader {
     let at = read.times.authority;
     let (grant, people) = (&read.folded.grant, &read.folded.people);
@@ -862,11 +878,7 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             Reach::At(place) => sights.push(Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED }),
         }
     }
-    for (_, row) in read.snapshot.scan(&core_scope::TABLE_ROOM, b"") {
-        if let Ok(room) = RoomRoster::from_bytes(&row.body) {
-            sights.extend(room.sights_of(&holder.id));
-        }
-    }
+    sights.extend(room_sights_of(read, &holder.id));
     sights.extend(core_scope::thread::sights_of_every_thread(&private_threads(read), &holder.id));
     if let Some(person) = holder.as_person() {
         for project in core_project::read::links(&read.snapshot).keys() {

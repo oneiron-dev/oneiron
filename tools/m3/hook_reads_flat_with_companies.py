@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""hook_reads_flat_with_companies.py: the fill and the measures of tools/m3/hook_reads_flat_with_companies.sh (row
+m3-hook-reads-flat-with-the-companies). Run by that script alone, with the variables of tools/m3/ten_companies.py (M3_T,
+M3_PA, M3_DOOR_A, M3_M2) and M3_LOG (host A's log, its trace on: ONEIRON_TURN_TRACE).
+  fill <company> <turns>  the company's lead posts into its own room through its kit's MCP server until it holds <turns>
+  stage <label>           c01's hook start and hook end, 3 tries: the rows host A read for each read of each hook (the least
+                          of the 3), printed and kept in stages.jsonl
+  judge                   every talk.read.room a hook makes within 5 rows of its stage of 3 at every later stage; every
+                          other read flat by the same bound or ONE LACKS line with its rise and its cause; the last line
+"""
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ten_companies as tc  # noqa: E402
+from ten_companies import Kit, Red  # noqa: E402
+
+T, LOG = tc.T, os.environ["M3_LOG"]
+BOUND = 5  # pre-registered by the row: at most 5 rows above the stage of 3
+TRIES = 3
+
+
+def size():
+    return os.path.getsize(LOG)
+
+
+def topup(name, k):
+    """`k` more turns of the company's lead in its own room, through its kit's MCP server: the page of its newest 64 turns
+    a hook start reads then holds those alone, as it did at the stage before (the measures of a stage add turns)."""
+    c = next(x for x in tc.companies() if x["name"] == name)
+    kit = Kit(c)
+    s = kit.session()
+    try:
+        head = tc.head_of(s, c)
+        for i in range(k):
+            a = tc.post_args(kit, c["room"], head, f"{c['name']} page turn {i + 1}: the {c['word']} ledger, margin note {i + 1}", owner=False)
+            head = s.done("talk_turn_post", a, None, c["person"])["turn"]
+    finally:
+        s.close()
+    print(f"top-up {name}: {k} turns more in its room")
+
+
+def prime(label):
+    """c01's tries of a stage, not measured: before the stage of 3, so that c01's room stands at every measured stage as
+    it does after a stage (its tries, then one hook start and end of its own, then 64 turns more)."""
+    c = tc.companies()[0]
+    kit, n, w = Kit(c), c["name"], c["word"]
+    for i in range(TRIES):
+        task = f"{n} at {label}, try {i + 1}: where does the {w} ledger stand"
+        kit.start(task)
+        kit.end(task, f"{w}-measured, the ledger stands")
+    print(f"prime: c01's {TRIES} tries before {label}, not measured")
+
+
+def stage(label):
+    cs = tc.companies()
+    c = cs[0]
+    kit, n, w = Kit(c), c["name"], c["word"]
+    best = {"start": {}, "end": {}}
+    totals = {"start": [], "end": []}
+    # A call of a line of several (`calls`) is read from its `host.call` line; any other line from its `host.linerows`.
+    for i in range(TRIES):
+        task = f"{n} at {label}, try {i + 1}: where does the {w} ledger stand"
+        a = size()
+        kit.start(task)
+        b = size()
+        kit.end(task, f"{w}-measured, the ledger stands")
+        e = size()
+        for hook, (x, y) in (("start", (a, b)), ("end", (b, e))):
+            # the trace of this hook alone: from the byte the log stood at when it began to the byte at its end
+            with open(LOG, "rb") as f:
+                f.seek(x)
+                seg = f.read(y - x).decode("utf-8", "replace")
+            got = []
+            lines = seg.splitlines()
+            for j, l in enumerate(lines):
+                ws = l.split()
+                if l.startswith("host.call: ") and len(ws) >= 5:
+                    tb = " ".join(lines[j + 1].split()[2:]) if j + 1 < len(lines) and lines[j + 1].startswith("host.tables: ") else ""
+                    got.append([ws[4], int(ws[3]), tb])
+                elif l.startswith("host.linerows: ") and len(ws) >= 4 and ws[1] != "calls":
+                    got.append([ws[2] if ws[1] == "call" else ws[1], int(ws[3]), " ".join(ws[4:])])
+            seen = {}
+            for r in got:
+                seen[r[0]] = seen.get(r[0], 0) + 1
+                if seen[r[0]] > 1:
+                    r[0] = f"{r[0]}#{seen[r[0]]}"
+            totals[hook].append(sum(r[1] for r in got))
+            for lab, rows, tables in got:
+                if lab not in best[hook] or rows < best[hook][lab][0]:
+                    best[hook][lab] = (rows, tables)
+    rec = {"stage": label, "start": {k: v[0] for k, v in best["start"].items()}, "end": {k: v[0] for k, v in best["end"].items()},
+           "start_total": min(totals["start"]), "end_total": min(totals["end"])}
+    with open(f"{T}/stages.jsonl", "a") as f:
+        f.write(json.dumps(rec) + "\n")
+    for hook in ("start", "end"):
+        print(f"rows at {label}: c01's hook {hook}: " + ", ".join(f"{k} {v[0]}" for k, v in best[hook].items()) + f" (in all {rec[hook + '_total']}, the least of {TRIES})")
+
+
+# The cause of each read that still rises, as this row measured it (rows by table at each stage): a company's content or
+# a read of every row of a table the core keys by no place, room, person or parent. Each needs a key the store does not
+# hold today (a new index family: the store's work after the GO, q162, q173, q174) and keeps its LACKS line.
+CAUSE = {
+    "notes.find": "Memory's order by time and the words' postings span every place (memory.index.order, memory.entity): a later company's"
+                  " notes that hold the task's words are walked and left out by the act's place; a company's content, not a bare seat",
+    "notes.list": "Memory's order by time spans every place (memory.index.order): the person's newest notes of a kind are found by"
+                  " walking it newest first, past the notes later companies wrote since; a company's content, not a bare seat",
+    "checkin.open_asks": "it reads every ask of the vault (checkin.ask) and keeps the person's: each seat's attach opens one (its key's"
+                         " enrolment), so it rises with every seat, bare or not; asks read by the person need an index of asks by person",
+    "talk.turn.post": "the Gate finds a post's destination by a scan of every room (destination_roster) and the commit's kept check folds"
+                      " every room and thread (commit/check.rs): how the Gate finds a destination is not this row's",
+}
+
+
+def judge():
+    st = [json.loads(l) for l in open(f"{T}/stages.jsonl")]
+    base, later = st[0], st[1:]
+    bad, lacks = [], []
+    for hook in ("start", "end"):
+        for lab, b in base[hook].items():
+            rises = [(s["stage"], s[hook].get(lab)) for s in later]
+            over = [(sg, v) for sg, v in rises if v is not None and v > b + BOUND]
+            nums = f"{b} at {base['stage']}, " + ", ".join(f"{v} at {sg}" for sg, v in rises)
+            if not over:
+                continue
+            if lab.split("#")[0] == "talk.read.room":
+                bad.append(f"the hook {hook}'s {lab} rises more than {BOUND} rows over its stage of 3: {nums}")
+            else:
+                cause = CAUSE.get(lab.split("#")[0], "its cause is not named by this check")
+                lacks.append(f"LACKS: the hook {hook}'s {lab} grows with the companies: {nums}; its cause: {cause}")
+    for l in lacks:
+        print(l)
+    if bad:
+        raise Red("; ".join(bad))
+    print(f"hook reads flat with the companies: green: every talk.read.room of c01's hook start and hook end within {BOUND} rows of its stage of 3 at "
+          + ", ".join(s["stage"] for s in later) + f"; hook start in all {base['start_total']} rows at 3, " + ", ".join(f"{s['start_total']} at {s['stage']}" for s in later)
+          + f"; hook end {base['end_total']} at 3, " + ", ".join(f"{s['end_total']} at {s['stage']}" for s in later) + f"; {len(lacks)} LACKS line{'' if len(lacks) == 1 else 's'}")
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1] == "fill":
+            c = next(x for x in tc.companies() if x["name"] == sys.argv[2])
+            have, why = tc.fill([c], int(sys.argv[3]), 300)
+            if why:
+                raise Red("the fill: " + "; ".join(why.values()))
+            print(f"fill {c['name']}: its room holds {have[c['name']]} turns")
+        elif sys.argv[1] == "prime":
+            prime(sys.argv[2])
+        elif sys.argv[1] == "stage":
+            # c01's room before each stage alike: one hook start and end of its own (not measured), then 64 turns more,
+            # so the newest kept turn of its own stands just behind the page its hook start reads, at every stage
+            warm = tc.companies()[0]
+            Kit(warm).start(f"c01 before {sys.argv[2]}: where does the {warm['word']} ledger stand")
+            Kit(warm).end(f"c01 before {sys.argv[2]}: where does the {warm['word']} ledger stand", f"{warm['word']}-warm, the ledger stands")
+            topup("c01", 64)
+            stage(sys.argv[2])
+        else:
+            judge()
+    except Red as e:
+        print(f"hook reads flat with the companies: red, {e}")
+        sys.exit(1)
+    except Exception as e:
+        print(f"hook reads flat with the companies: red, {type(e).__name__}: {e}")
+        sys.exit(1)

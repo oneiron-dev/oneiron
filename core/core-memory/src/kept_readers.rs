@@ -103,9 +103,22 @@ impl<'v> Rosters<'v> {
     /// [`SIGHTS_KEPT_BYTES`].
     fn folded(&self) -> &[(Place, Vec<Sight>)] {
         self.folded.get_or_init(|| {
+            // Row m3-hook-reads-flat-with-the-companies: every room and thread of the vault was read again for each
+            // kept row a read gave (c01's page of 64 turns read about 143 rows more for each seat attached anywhere).
+            // The fold is a function of those two tables and the reader alone, so it is kept beside the store by the
+            // reader (`View::kept_from`) until either table changes; a view that keeps nothing folds as before.
+            let what = [b"memory.kept_readers.folded/".as_slice(), &self.reader.to_stored()].concat();
+            let tables = [TABLE_ROOM, TABLE_THREAD];
+            if let Some(kept) = self.view.kept_from(&what, &tables).and_then(|bytes| postcard::from_bytes::<Vec<(Place, Vec<Sight>)>>(&bytes).ok()) {
+                return kept;
+            }
             let rooms = self.view.scan(&TABLE_ROOM, b"").into_iter().map(|(_, r)| (r.place, kept_sights(0, &self.reader, &r.body, || RoomRoster::from_bytes(&r.body).map(|room| room.sights_of(&self.reader)).unwrap_or_default())));
             let threads = self.view.scan(&TABLE_THREAD, b"").into_iter().map(|(_, r)| (r.place, kept_sights(1, &self.reader, &r.body, || PrivateThread::from_bytes(&r.body).map(|thread| thread.sights_of(&self.reader)).unwrap_or_default())));
-            rooms.chain(threads).collect()
+            let folded: Vec<(Place, Vec<Sight>)> = rooms.chain(threads).collect();
+            if let Ok(bytes) = postcard::to_allocvec(&folded) {
+                self.view.keep_from(&what, &tables, &bytes);
+            }
+            folded
         })
     }
 

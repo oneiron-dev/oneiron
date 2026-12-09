@@ -431,6 +431,16 @@ pub trait View {
     }
     /// Takes the sum computed since [`View::kept`] answered `None` for `what`.
     fn keep(&self, _what: &[u8], _sum: &[u8]) {}
+    /// A value computed from the rows of `tables` ALONE, kept beside the store under `what` ([`View::keep_from`]),
+    /// where the view keeps such values and none of those tables changed since (row
+    /// m3-hook-reads-flat-with-the-companies: the rosters of every room, folded for one reader, read once a change of
+    /// the rooms and not once a row given). `None`: read the tables, then hand the value to [`View::keep_from`]. A view
+    /// that adds or hides rows of its own (an overlay, a narrowed view) keeps nothing and answers `None`.
+    fn kept_from(&self, _what: &[u8], _tables: &[Name]) -> Option<Vec<u8>> {
+        None
+    }
+    /// Takes a value computed from the rows of `tables` alone, for [`View::kept_from`].
+    fn keep_from(&self, _what: &[u8], _tables: &[Name], _value: &[u8]) {}
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).

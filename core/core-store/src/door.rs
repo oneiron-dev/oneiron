@@ -384,6 +384,30 @@ impl View for Snapshot {
     fn seq(&self) -> u64 {
         self.seq
     }
+    /// Kept beside the store ([`Snapshot::kept`]) under `what` and this snapshot's mode, which decides the rows it gives.
+    /// The tables are noted as read all the same, so a sum kept over this read hangs on them too.
+    fn kept_from(&self, what: &[u8], tables: &[Name]) -> Option<Vec<u8>> {
+        let value = self.kept(&self.kept_from_name(what))?;
+        let bytes = value.downcast::<Vec<u8>>().ok().map(|bytes| (*bytes).clone())?;
+        for table in tables {
+            self.note(table);
+        }
+        Some(bytes)
+    }
+    fn keep_from(&self, what: &[u8], tables: &[Name], value: &[u8]) {
+        self.keep(&self.kept_from_name(what), &tables.iter().cloned().collect(), Arc::new(value.to_vec()));
+    }
+}
+
+impl Snapshot {
+    /// The name [`View::kept_from`] keeps a value under: its own, then the snapshot's mode.
+    fn kept_from_name(&self, what: &[u8]) -> Vec<u8> {
+        let mode = match self.mode {
+            SnapshotMode::Raw => b'r',
+            SnapshotMode::Shown => b's',
+        };
+        [b"view.kept_from/".as_slice(), &[mode], what].concat()
+    }
 }
 
 impl Store {
