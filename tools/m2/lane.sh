@@ -790,9 +790,11 @@ lane_read_table() {
   done
   # the builders the Owner named at the table's place (roster_note): every holder by its name, with two inputs too
   at_table call notes.list --place "$TABLE" "$M2_ROSTER_LIST" > "$d/roster" 2> "$d/roster.err" || : > "$d/roster"
-  python3 -I - "$d" "$FA" "$out" "$SEAT_WHO" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
+  python3 -I - "$d" "$FA" "$out" "$SEAT_WHO" "${EXPORT_LANDED:-}" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
 import glob, hashlib, json, os, re, sys
 d, fa, out = sys.argv[1:4]
+# the hand-in a landing's close published, when this read is that close's export (EXPORT_LANDED, lane_export)
+published = dict(zip(("work", "commit", "branch", "head", "try"), (sys.argv[5].split("\t") if len(sys.argv) > 5 else []) + [""] * 5))
 def output(f):
     try: x = json.load(open(f))
     except Exception: return None
@@ -882,6 +884,13 @@ for t in tasks:
         commit, branch = landing["commit"], landing.get("branch") or ""
     elif m:
         commit, branch = (m.group(1) if m.group(1) != "-" else ""), m.group(2) or landing.get("branch") or ""
+    elif published["work"] == t["task"] and published["commit"] and landing.get("reads") in ("landing", "landed") \
+            and landing.get("branch") == published["branch"] \
+            and not (published["head"] and landing.get("head") and landing.get("head") != published["head"]) \
+            and not (published["try"] and landing.get("attempt") and landing.get("attempt") != published["try"]):
+        # THE COMMIT THE CLOSE PUBLISHED (row replay-export-commit-of-a-replaced-try): this read is the export of the
+        # close of the very hand-in the landing read names, which landed before it reads so (lane_export)
+        commit, branch = published["commit"], published["branch"]
     else:
         commit, branch = "", landing.get("branch") or ""
     # A HAND-IN UNDER THE TRY THAT STANDS (row vault-takes-second-hand-in): a landing handed in under an earlier try (the
@@ -972,6 +981,12 @@ lane_export_to() { printf '%s' "${M2_TABLE_EXPORT:-$([ -z "${FA:-}" ] || head -1
 # under the lock .table.lock in the destination; so an older read that ends late is kept under its time and never
 # replaces a newer one (a read that began after a landing holds it). EXPORTED: where it stands; EXPORT_KEPT: the newer
 # export table.json links instead, when there is one; WHY: the reason when it failed.
+# THE COMMIT A CLOSE PUBLISHED (row replay-export-commit-of-a-replaced-try; the replay's TEAM4-05-disconnect-try): a
+# landing's close (lane_land_close) runs inside the landing, after its publish and before it reads landed, so the read
+# of the landing in its export names no commit yet; when the row's finish is refused (the try was detached and a new one
+# holds the row) no result names one either. EXPORT_LANDED, set by that close: the hand-in it published (work, commit,
+# branch, head, try, tab-separated); while the row's landing read is that very hand-in and nothing else names a commit,
+# the row's copy names that commit with its branch, as the landed record says them later.
 lane_export() {
   local to=${1:-$(lane_export_to)} file sum back host dir linked
   EXPORTED=""; EXPORT_KEPT=""; EXPORT_BOTH=""
@@ -1196,6 +1211,8 @@ lane_land_close() {
   else CLOSE_OPEN=read
   fi
   [ -z "$WHY" ] || { undone=$WHY; line="$line; ITS ROW IS NOT DONE: $undone"; }
+  # its export is told the hand-in this close published (EXPORT_LANDED, lane_export)
+  local EXPORT_LANDED; EXPORT_LANDED=$(printf '%s\t' "$work" "$commit" "$branch" "$head" "$try")
   if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}${SEAT_NAMED:-}"
   else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)${SEAT_NAMED:-}"; undone=${undone:-export}; CLOSE_OPEN="${CLOSE_OPEN:+$CLOSE_OPEN, }copy"; fi
   # A LANDING WHOSE EXPORT FAILED IS NEVER GREEN (TEAM2-14): the only copy outside the vault was not written; the landing
