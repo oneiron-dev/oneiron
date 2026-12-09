@@ -1,0 +1,9 @@
+# tools/m2/holes.helpers: THE SCRIPTS OF tools/m2 THAT NO STEP, SUITE OR LIST RUNS AND THAT ARE NO CHECK OF THEIR OWN VAULT,
+# each with its reason (row hole-checks-one-list-and-none-unrun). One line a script: its file name, then why it is not on
+# tools/m2/holes.list. tools/m2/every_check_listed.sh counts a script named here as placed. A line starting with # is a comment.
+usage_header.sh the lane's check of the usage form of every script here (row lane-usage-header), named by the row's piece as no check of a hole; runs no vault
+booked_selftest.sh the selftest of the runner tools/m2/booked.sh itself (made-up checks, no program, no vault)
+first_row.sh m2-first-row's read of the lane's OWN standing vault (a held row): it makes no vault of its own, and a run of holes.list never touches the lane's vault
+door_calls_outside_turns.sh a read-out command over a vault's door log and turns file it is handed as arguments (row trial-door-calls-outside-turns), no check
+note_own_session_order.sh part 2 of tools/m2/note_own_session_turn.sh, which runs it
+team_at_once_more.sh sourced by tools/m2/team_seats.sh for tools/m2/team_at_once.sh, never run alone

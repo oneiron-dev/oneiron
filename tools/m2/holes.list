@@ -1,0 +1,94 @@
+# tools/m2/holes.list: EVERY CHECK OF tools/m2 THAT NO STEP, SUITE OR BOOKED LIST RUNS, IN ONE LIST (row
+# hole-checks-one-list-and-none-unrun; q184), read by tools/m2/booked.sh in the form of tools/m2/booked.list:
+#   bash tools/m2/booked.sh --list tools/m2/holes.list [--only <id>]
+# One line a check: its id (the script's name without .sh or .py), then its command as the script's own usage line gives it,
+# with none of the usage's optional parts (booked.sh gives each M1_PROGRAM, the tree's oneiron, and no second host). Each
+# makes its OWN vault; none touches a standing vault. The checks of ja-ocr's hook and turn holes come first, then the guard
+# every_check_listed.sh, the Antigravity kit's check, the rest of q184's 57, the checks only tools/m2/README.md named, and
+# last the two that take about ten minutes each. A script that is no check stands in tools/m2/holes.helpers with its
+# reason. A new check of tools/m2 goes on this list, else every_check_listed.sh is red. A line starting with # is a comment.
+orphan_start_mark bash tools/m2/orphan_start_mark.sh
+hook_end_newest_turn bash tools/m2/hook_end_newest_turn.sh
+hole_hook_part_refused bash tools/m2/hole_hook_part_refused.sh
+start_recall_current bash tools/m2/start_recall_current.sh
+turn_session bash tools/m2/turn_session.sh
+turn_end_notes_since_start bash tools/m2/turn_end_notes_since_start.sh
+turn_names_plan bash tools/m2/turn_names_plan.sh
+closure_text_names_seat_once bash tools/m2/closure_text_names_seat_once.sh
+start_hook_plan_bytes bash tools/m2/start_hook_plan_bytes.sh
+seat_note_own_session_copies bash tools/m2/seat_note_own_session_copies.sh
+every_check_listed bash tools/m2/every_check_listed.sh
+attach_antigravity bash tools/m2/attach_antigravity.sh
+ask_answer_closes bash tools/m2/ask_answer_closes.sh
+call_seat_key bash tools/m2/call_seat_key.sh
+call_told_when_path_is_down bash tools/m2/call_told_when_path_is_down.sh
+declaration_pin bash tools/m2/declaration_pin.sh
+doc_read_inline bash tools/m2/doc_read_inline.sh
+edit_reply_around bash tools/m2/edit_reply_around.sh
+first_attach_one_table bash tools/m2/first_attach_one_table.sh
+first_row_grader_true bash tools/m2/first_row_grader_true.sh
+form_refusal bash tools/m2/form_refusal.sh
+grant_renounce bash tools/m2/grant_renounce.sh
+handback_own_try bash tools/m2/handback_own_try.sh
+handin_checks_claim bash tools/m2/handin_checks_claim.sh
+held_write_yes bash tools/m2/held_write_yes.sh
+hole_mcp_no_args_empty_object bash tools/m2/hole_mcp_no_args_empty_object.sh
+hook_start_race bash tools/m2/hook_start_race.sh
+import_carried bash tools/m2/import_carried.sh
+import_finishes_landed_row bash tools/m2/import_finishes_landed_row.sh
+inside_landing_scan bash tools/m2/inside_landing_scan.sh
+invite_number_at_accept bash tools/m2/invite_number_at_accept.sh
+key_replacement_closes bash tools/m2/key_replacement_closes.sh
+kit_kept bash tools/m2/kit_kept.sh
+kit_page_place bash tools/m2/kit_page_place.sh
+landing_conflict_true bash tools/m2/landing_conflict_true.sh
+landing_exports_table bash tools/m2/landing_exports_table.sh
+landing_green_closed bash tools/m2/landing_green_closed.sh
+landing_retry_keeps_commit bash tools/m2/landing_retry_keeps_commit.sh
+land_inside bash tools/m2/land_inside.sh
+land_one_at_a_time bash tools/m2/land_one_at_a_time.sh
+late_attach_import bash tools/m2/late_attach_import.sh
+list_by_edit bash tools/m2/list_by_edit.sh
+long_document_edit_in_time bash tools/m2/long_document_edit_in_time.sh
+mcp_shapes bash tools/m2/mcp_shapes.sh
+note_own_session_turn bash tools/m2/note_own_session_turn.sh
+one_room_a_place bash tools/m2/one_room_a_place.sh
+pack_refusal_true bash tools/m2/pack_refusal_true.sh
+plan_pin_base bash tools/m2/plan_pin_base.sh
+post_handle_addressee bash tools/m2/post_handle_addressee.sh
+question_stays_question bash tools/m2/question_stays_question.sh
+recall_newest bash tools/m2/recall_newest.sh
+recall_plan bash tools/m2/recall_plan.sh
+rehearsals_true bash tools/m2/rehearsals_true.sh
+room_headers bash tools/m2/room_headers.sh
+room_newest_door bash tools/m2/room_newest_door.sh
+run_beside bash tools/m2/run_beside.sh
+search_one_parse bash tools/m2/search_one_parse.sh
+seat_tools bash tools/m2/seat_tools.sh
+sign_request_own_seat bash tools/m2/sign_request_own_seat.sh
+sign_slot_per_write bash tools/m2/sign_slot_per_write.sh
+standing_kits bash tools/m2/standing_kits.sh
+start_opens_turn bash tools/m2/start_opens_turn.sh
+step9_two_inputs bash tools/m2/step9_two_inputs.sh
+steps_read_true bash tools/m2/steps_read_true.sh
+stop_unread_transcript bash tools/m2/stop_unread_transcript.sh
+table_at_vault_place bash tools/m2/table_at_vault_place.sh
+table_export_true bash tools/m2/table_export_true.sh
+table_import_true bash tools/m2/table_import_true.sh
+table_restore_true bash tools/m2/table_restore_true.sh
+talk_version bash tools/m2/talk_version.sh
+team4_receipt_bound_to_required_test bash tools/m2/team4_receipt_bound_to_required_test.sh
+team_at_once bash tools/m2/team_at_once.sh
+team_seats bash tools/m2/team_seats.sh
+test_move_in_contract python3 -IB tools/m2/test_move_in_contract.py
+thread_read_flat bash tools/m2/thread_read_flat.sh
+tool_fields bash tools/m2/tool_fields.sh
+turn_end_whole bash tools/m2/turn_end_whole.sh
+turn_on_b bash tools/m2/turn_on_b.sh
+upgrade_old_vault_taken bash tools/m2/upgrade_old_vault_taken.sh
+upgrade_one_binary bash tools/m2/upgrade_one_binary.sh
+upgrade_readback_text bash tools/m2/upgrade_readback_text.sh
+vault_outlives bash tools/m2/vault_outlives.sh
+write_retry_once bash tools/m2/write_retry_once.sh
+pass_deadline bash tools/m2/pass_deadline.sh
+find_flat bash tools/m2/find_flat.sh
