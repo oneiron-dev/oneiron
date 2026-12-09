@@ -115,3 +115,5 @@ TEAM4-03 bash tools/m2/team4_export_neighbor_inflight.sh
 TEAM4-02.1 bash tools/m2/team4_day_eight_seats.sh
 TEAM4-02.2 bash tools/m2/team4_prelanding_restore.sh
 TEAM4-07 bash tools/m2/team4_fence_tools.sh
+# the replay of 9 Dec (the Orchestrator, 11:45): its crossed check of TEAM3-09, under the id his ruling spells
+X09-recall-cut bash tools/m2/team4_recall_cut_cross.sh
