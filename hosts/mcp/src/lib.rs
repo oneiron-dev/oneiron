@@ -741,6 +741,8 @@ impl Server {
                 }
                 tool_result(answer)
             }
+            // A path that went silent under the call is told by its word (row hole-call-is-told-the-path-is-down).
+            Err(e) if e.to_string().starts_with(door::PATH_SILENT) => refused_result(&format!("host.door: {e}"), json!({"word": door::PATH_SILENT, "message": format!("host.door: {e}")})),
             Err(e) => refused_result(&format!("host.door: {e}"), json!({"message": format!("host.door: {e}")})),
         })
     }
@@ -1493,7 +1495,11 @@ mod tests {
                 if io::BufReader::new(&stream).read_line(&mut line).is_err() {
                     return;
                 }
-                let _ = tell.send(serde_json::from_str::<Value>(&line).unwrap());
+                // The client's beat before each request (row hole-call-is-told-the-path-is-down) is answered, not told.
+                let request = serde_json::from_str::<Value>(&line).unwrap();
+                if request["method"] != "beat" {
+                    let _ = tell.send(request);
+                }
                 let mut out = &stream;
                 let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": {"note": "n1"}}}));
             }
@@ -1573,7 +1579,8 @@ mod tests {
                 }
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let output = if request["params"]["verb"] == LIST_VERBS { answer.clone() } else { json!({"seen": true}) };
-                if request["params"]["verb"] != LIST_VERBS {
+                // The client's beat before each request (row hole-call-is-told-the-path-is-down) is answered, not told.
+                if request["params"]["verb"] != LIST_VERBS && request["method"] != "beat" {
                     let _ = tell.send(request);
                 }
                 let mut out = &stream;

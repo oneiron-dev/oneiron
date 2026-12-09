@@ -3,7 +3,7 @@
 # that stands on two of our machines and is upgraded in place. It is NOT the house's vault: the owner makes that with his own
 # key, nothing of his goes into this one, and whether it is adopted or left behind is his word. Host A is the machine this runs
 # on; host B is reached by ssh at M1_HOST_B (the environment, else m1.env, as tools/m1 reads it).
-#   [M1_HOST_B=<ssh name>] [M1_COMMIT=<commit>] bash tools/m2/trial.sh start|upgrade|status
+#   [M1_HOST_B=<ssh name>] [M1_COMMIT=<commit>] bash tools/m2/trial.sh start|upgrade|status|path-unit
 # Each verb prints one line, "trial vault green: ..." or "trial vault red: <the first answer that was not the expected one>".
 #   start    makes the vault if it is not there: new and empty, its Owner's key made by `make` on A, B joined and synced as M1's
 #            two machines are (tools/m1/lib.sh), the Owner's own key on B enrolled. Its hosts are user units named
@@ -34,6 +34,9 @@
 #            an act taken in the run is taken back, and the line is "trial vault red: refused <the refusal's name>: ...",
 #            exit 1, with every pack answering as before; the new program keeps the vault's place only with its
 #            declarations accepted.
+#   path-unit  prints the unit file of the path as start and upgrade write it, and touches nothing (no ssh, no lock;
+#            B's folder is shown as <home on B>/... when it is not read). The path notices a silent forward in 10 s
+#            (OpenSSH's keepalive, 5 s twice) and is back 2 s after it ended (row hole-call-is-told-the-path-is-down).
 #   status  says what runs and stops nothing: green when A and B answer on the program of one commit, put there by an
 #            upgrade, and the marker note written before that upgrade is read on both.
 # ONE AT A TIME (row m2-trial-upgrade-lock): start and upgrade hold one lock on A for their whole run, the file ja-ocr-trial.lock
@@ -66,7 +69,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 1:start|1:upgrade|1:status|1:path-unit) VERB=$1 ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
@@ -77,7 +80,7 @@ UNIT=oneiron-$M2_VAULT
 REL=.local/share/oneiron/$M2_VAULT
 DA=$HOME/$REL
 # one start or upgrade at a time on A: the lock is held on fd 9 until this script ends (no child of it outlives it)
-if [ "$VERB" != status ]; then
+if [ "$VERB" = start ] || [ "$VERB" = upgrade ]; then
   mkdir -p "$(dirname "$DA")" && exec 9>> "$DA.lock" \
     || { echo "trial vault red: the lock file $DA.lock cannot be opened"; exit 1; }
   if ! flock -n 9; then
@@ -142,9 +145,9 @@ Description=$M2_VAULT_SAYS: the path between its two doors, each forwarded to th
 [Service]
 ExecStartPre=-$rm -f $DA/b.door
 ExecStartPre=-$ssh -o BatchMode=yes -o ConnectTimeout=10 $M1_HOST_B rm -f $DB/a.door
-ExecStart=$ssh -N -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L $DA/b.door:$DB/keys/door -R $DB/a.door:$DA/keys/door $M1_HOST_B
+ExecStart=$ssh -N -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -L $DA/b.door:$DB/keys/door -R $DB/a.door:$DA/keys/door $M1_HOST_B
 Restart=always
-RestartSec=5
+RestartSec=2
 
 [Install]
 WantedBy=default.target
@@ -642,5 +645,10 @@ status() {
   WHY="A and B answer on the program of one commit of rebuild (${commit[a]}, sha256 ${sha[a]:0:12}), and the marker note written before the last upgrade is read on both (vault ${A_VAULT:0:12}; A at commit $(jget "$T/a.status" commit), B ($M1_HOST_B) at commit $(jget "$T/b.status" commit), joined; the marker note ${note:1:12} was written at $(date -d "@$marked" '+%F %T'), the upgrade put the program on B at $(date -d "@${put[b]}" '+%T') and on A at $(date -d "@${put[a]}" '+%T'); $what)"
 }
 
+# path-unit: the path's unit text as this tree writes it, read without touching anything
+if [ "$VERB" = path-unit ]; then
+  DB=${DB:-<home on B>/$REL}; M1_HOST_B=${M1_HOST_B:-<B>}
+  path_text; exit 0
+fi
 WHY=""
 if "$VERB"; then echo "trial vault green: $WHY"; exit 0; else echo "trial vault red: ${WHY:-no answer}"; exit 1; fi

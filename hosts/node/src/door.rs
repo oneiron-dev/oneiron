@@ -27,6 +27,10 @@
 //! - `linked`: the packs this program links (`packs`: each one's `name`, `version` and `declaration_raw`, the
 //!   declaration's canonical bytes in hex, which are the arguments of the Owner's `pack.install`). Linked is not
 //!   installed: a linked pack's verb is no verb of the vault until that install.
+//! - `beat`: the door's heartbeat, answered on the door's own thread beside the host's loop (`{"beat": true}`), so a
+//!   slow call never makes the path look silent. The client beats once before each request and beside it while it
+//!   waits ([`ask_raw`]; row hole-call-is-told-the-path-is-down): a path that answers no beat for [`SILENT_AFTER`]
+//!   ends the request with [`PATH_SILENT`], `not sent` when the request was never written, else `not confirmed`.
 //! - `stop`: the host answers, stops serving, and closes the vault.
 //! - `answer_pairing` (`offer` as the JSON of the offer `machine.show_link` gave, or `offer_raw` in hex): the joining
 //!   machine's answer to it, in the shape of a done call (`output`, `output_raw`), to be redeemed on the machine that
@@ -100,6 +104,22 @@ pub const NOT_THE_OWNERS_SIDE: &str = "host.door_not_the_owners_side";
 
 /// The word the Gate answers a call with when the caller's own device must sign an act first.
 pub const SIGN_THIS_FIRST: &str = "gate.sign_this_first";
+
+/// The word a client ends a request with when the path to the door went silent under it, or was silent before it
+/// (row hole-call-is-told-the-path-is-down): `not sent` when nothing of the request left, `not confirmed: read back
+/// before you send again` when it had left. The same call told again under its own name (`call`) is applied once.
+pub const PATH_SILENT: &str = "door.path_silent";
+
+/// How long the path to the door may answer no beat before a request through it is told the path is silent. The
+/// bound is on the path's silence alone: a slow call on a path that beats is never cut.
+pub const SILENT_AFTER: Duration = Duration::from_secs(10);
+
+/// How often the client beats beside a request it waits on, and how often it looks.
+const BEAT_EVERY: Duration = Duration::from_secs(2);
+const BEAT_LOOK: Duration = Duration::from_millis(250);
+
+/// The door's heartbeat method.
+const BEAT: &str = "beat";
 
 /// The side of the door a line came in at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -790,6 +810,15 @@ fn given_here(line: &str, given: Option<&Given>) -> Option<String> {
     })
 }
 
+/// The answer to a `beat`, made on the door's thread beside the host's loop; `None` for every other line.
+fn beat_here(line: &str) -> Option<String> {
+    if !line.contains(BEAT) {
+        return None;
+    }
+    let request: Request = serde_json::from_str(line).ok()?;
+    (request.method.as_deref() == Some(BEAT)).then(|| result(request.id.unwrap_or(Value::Null), json!({ "beat": true })))
+}
+
 fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>) {
     let Ok(mut out) = stream.try_clone() else { return };
     for line in BufReader::new(stream).lines() {
@@ -797,7 +826,7 @@ fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Op
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(answer) = given_here(&line, given.as_ref()) {
+        if let Some(answer) = beat_here(&line).or_else(|| given_here(&line, given.as_ref())) {
             if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
                 return;
             }
@@ -824,12 +853,145 @@ pub fn ask_raw(door: &Path, method: &str, params: &str) -> io::Result<Value> {
     serde_json::from_str::<&RawValue>(params).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("the params are no JSON: {e}")))?;
     // A request is one line. JSON that reads holds a line break only between its tokens, where a space reads the same.
     let params = params.replace(['\n', '\r'], " ");
+    // The path is heard first, on a connection of its own opened and closed before the request's (a door may answer
+    // one line a connection, one connection at a time): through a path that answers no beat, nothing is written.
+    if !beat_answered(door)? {
+        return Err(path_silent(door, false));
+    }
     let mut stream = UnixStream::connect(door).map_err(|e| io::Error::new(e.kind(), format!("no host answers at the door {}: {e}", door.display())))?;
-    writeln!(stream, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{},\"params\":{params}}}", json!(method))?;
-    stream.flush()?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
+    let mut answers = BufReader::new(stream.try_clone()?);
+    let watch = Watch::beside(door, &stream);
+    let written = writeln!(stream, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{},\"params\":{params}}}", json!(method)).and_then(|()| stream.flush());
+    let mut line = Vec::new();
+    let read = written.and_then(|()| answers.read_until(b'\n', &mut line));
+    let silent = watch.end();
+    // An answer that came whole stands, even when the watch spoke at the same moment.
+    if !line.ends_with(b"\n") || read.is_err() {
+        if silent {
+            return Err(path_silent(door, true));
+        }
+        read?;
+    }
+    let line = String::from_utf8(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the door's answer is no text: {e}")))?;
     serde_json::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the door's answer is no JSON: {e}")))
+}
+
+/// The refusal of a request whose path to `door` was silent: `left` when the request had been written.
+fn path_silent(door: &Path, left: bool) -> io::Error {
+    let secs = SILENT_AFTER.as_secs();
+    let said = if left {
+        format!("{PATH_SILENT}: not confirmed: read back before you send again: the request left, and the path to the door {} answered no beat for {secs} s before its answer came (a call told again under its own name `call` is applied once)", door.display())
+    } else {
+        format!("{PATH_SILENT}: not sent: the path to the door {} answered no beat for {secs} s, and nothing of the request was written", door.display())
+    };
+    io::Error::new(io::ErrorKind::TimedOut, said)
+}
+
+/// One beat on a connection of its own before the request: whether any answer came within [`SILENT_AFTER`] (a door
+/// older than the beat answers it too, with its error for a method it does not know).
+fn beat_answered(door: &Path) -> io::Result<bool> {
+    let mut stream = UnixStream::connect(door).map_err(|e| io::Error::new(e.kind(), format!("no host answers at the door {}: {e}", door.display())))?;
+    let mut answers = BufReader::new(stream.try_clone()?);
+    stream.set_read_timeout(Some(SILENT_AFTER))?;
+    stream.set_write_timeout(Some(SILENT_AFTER))?;
+    let mut line = Vec::new();
+    let heard = match writeln!(stream, "{}", json!({"jsonrpc": "2.0", "id": 0, "method": BEAT})).and_then(|()| stream.flush()) {
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(false),
+        Err(e) => Err(e),
+        Ok(()) => loop {
+            match answers.read_until(b'\n', &mut line) {
+                Ok(0) => break Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the door closed without an answer")),
+                Ok(_) if line.ends_with(b"\n") => break Ok(true),
+                Ok(_) => continue,
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => break Err(e),
+            }
+        },
+    };
+    heard
+}
+
+/// The heartbeat beside one request: a second connection to the same door, opened when the request was not answered
+/// in [`BEAT_EVERY`], beats every [`BEAT_EVERY`]; when no beat
+/// was answered for [`SILENT_AFTER`], the request's connection is shut so that its read ends, and the watch says so.
+struct Watch {
+    done: Arc<AtomicBool>,
+    silent: Arc<AtomicBool>,
+}
+
+impl Watch {
+    fn beside(door: &Path, call: &UnixStream) -> Watch {
+        let (done, silent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        if let Ok(call) = call.try_clone() {
+            let (door, done, silent) = (door.to_path_buf(), done.clone(), silent.clone());
+            std::thread::spawn(move || watch(&door, &call, &done, &silent));
+        }
+        Watch { done, silent }
+    }
+    /// The request is answered or failed: the watch stops; whether it found the path silent.
+    fn end(self) -> bool {
+        self.done.store(true, Ordering::SeqCst);
+        self.silent.load(Ordering::SeqCst)
+    }
+}
+
+fn watch(door: &Path, call: &UnixStream, done: &AtomicBool, silent: &AtomicBool) {
+    let mut heard = Instant::now();
+    let mut beat: Option<(UnixStream, BufReader<UnixStream>)> = None;
+    let (mut waiting, mut next) = (false, Instant::now() + BEAT_EVERY);
+    let mut line = Vec::new();
+    while !done.load(Ordering::SeqCst) {
+        if heard.elapsed() >= SILENT_AFTER {
+            silent.store(true, Ordering::SeqCst);
+            let _ = call.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+        let Some((stream, answers)) = beat.as_mut() else {
+            let now = Instant::now();
+            if now < next {
+                std::thread::sleep((next - now).min(BEAT_LOOK));
+                continue;
+            }
+            let opened = UnixStream::connect(door).and_then(|stream| {
+                stream.set_read_timeout(Some(BEAT_LOOK))?;
+                stream.set_write_timeout(Some(BEAT_LOOK))?;
+                let answers = BufReader::new(stream.try_clone()?);
+                Ok((stream, answers))
+            });
+            match opened {
+                Ok(pair) => (beat, waiting) = (Some(pair), false),
+                Err(_) => std::thread::sleep(BEAT_LOOK),
+            }
+            line.clear();
+            continue;
+        };
+        if !waiting {
+            let now = Instant::now();
+            if now < next {
+                std::thread::sleep((next - now).min(BEAT_LOOK));
+                continue;
+            }
+            if writeln!(stream, "{}", json!({"jsonrpc": "2.0", "id": 0, "method": BEAT})).and_then(|()| stream.flush()).is_err() {
+                beat = None;
+                continue;
+            }
+            waiting = true;
+        }
+        match answers.read_until(b'\n', &mut line) {
+            Ok(0) => {
+                beat = None;
+                std::thread::sleep(BEAT_LOOK);
+            }
+            Ok(_) if line.ends_with(b"\n") => {
+                (heard, waiting, next) = (Instant::now(), false, Instant::now() + BEAT_EVERY);
+                line.clear();
+            }
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(_) => beat = None,
+        }
+    }
 }
 
 /// One request through the door at `door`, waiting at most `wait` to connect, write and read: the path's hand-over
