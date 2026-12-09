@@ -66,13 +66,41 @@ written() {
   WHY="the line the kit prints after '$2' does not parse as JSON: $(first "$T/$1")"; return 1
 }
 # hooked <event> <payload JSON>: the command of that event in the written hooks.json, run in the workspace with nothing in
-# its environment and the payload on its standard input; its answer in $T/<event>.out, what it said beside it in .err
+# its environment and the payload on its standard input; its answer in $T/<event>.out, what it said beside it in .err.
+# Antigravity runs its hooks as its own children and lives through the session, from SessionStart to Stop, while the MCP
+# server runs beside it; a hook start names that living harness in its mark (row m3-killed-hook-start-is-closed-at-next),
+# and a start whose harness is gone is closed by the next one. So every hook line runs here as the child of ONE process
+# that stands for Antigravity ($T/agy.sh, a script, so it is no mere runner of a hook line) and lives until the Stop's
+# line has run (row attach-antigravity-check-green-on-head).
+AGY_PID=""
 hooked() {
-  local line
+  local line i
   line=$(python3 -I -c 'import json, sys; h = json.load(open(sys.argv[1]))["oneiron"][sys.argv[2]]; assert len(h) == 1 and h[0]["type"] == "command"; print(h[0]["command"])' "$T/ws/.agents/hooks.json" "$1" 2> /dev/null) \
     || { WHY="hooks.json as printed has no one command for the event $1: $(first "$T/ws/.agents/hooks.json")"; return 1; }
-  ( cd "$T/ws" && printf '%s' "$2" | env -i PATH=/usr/bin:/bin sh -c "$line" ) > "$T/$1.out" 2> "$T/$1.err" \
-    || { WHY="the command of the hook $1 as printed gave exit $?: $(first "$T/$1.err" "$T/$1.out")"; return 1; }
+  if [ -z "$AGY_PID" ]; then
+    cat > "$T/agy.sh" <<'AGY'
+# the harness of the session: each hook line its own child, with the payload on its standard input; it ends after Stop
+T=$1; CHECK=$2
+cd "$T/ws" || exit 1
+while [ "$SECONDS" -lt 900 ] && kill -0 "$CHECK" 2> /dev/null; do
+  [ -e "$T/agy.next" ] || { sleep 0.1; continue; }
+  event=$(cat "$T/agy.next")
+  env -i PATH=/usr/bin:/bin sh -c "$(cat "$T/agy.line")" < "$T/agy.payload" > "$T/$event.out" 2> "$T/$event.err"
+  echo "$?" > "$T/$event.rc"; rm -f "$T/agy.next"
+  [ "$event" != Stop ] || exit 0
+done
+AGY
+    bash "$T/agy.sh" "$T" "$$" > /dev/null 2>&1 & AGY_PID=$!
+  fi
+  printf '%s' "$line" > "$T/agy.line"; printf '%s' "$2" > "$T/agy.payload"; rm -f "$T/$1.rc"
+  echo "$1" > "$T/agy.next"
+  for i in $(seq 1 3000); do
+    [ -s "$T/$1.rc" ] && break
+    kill -0 "$AGY_PID" 2> /dev/null || break
+    sleep 0.1
+  done
+  [ -s "$T/$1.rc" ] || { WHY="the harness that runs the hook lines ended or did not run the hook $1 in 300 s: $(first "$T/$1.err" "$T/$1.out")"; return 1; }
+  [ "$(cat "$T/$1.rc")" = 0 ] || { WHY="the command of the hook $1 as printed gave exit $(cat "$T/$1.rc"): $(first "$T/$1.err" "$T/$1.out")"; return 1; }
 }
 # payload <event> [<more fields as JSON>]: what Antigravity gives a hook on its standard input (antigravity.google/docs/hooks)
 payload() { python3 -I -c '
