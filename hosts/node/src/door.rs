@@ -227,6 +227,10 @@ impl Host {
         drop(send);
         let budget = TickBudget::default();
         let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
+        if trace {
+            // The store's image writes in the same trace (`store.image: ...`), beside the loop's turns.
+            core_store::trace_images(true);
+        }
         let mut stop = false;
         let mut quiet = crate::heap::Quiet::default();
         // The last turn whose tick no line cut short: a tick yields to the door only while one ran whole within

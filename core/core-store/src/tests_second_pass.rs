@@ -607,3 +607,49 @@ fn measure_the_open_time_of_10000_small_commits_before_and_after_a_compaction() 
         opened("after the compaction").unwrap();
     }
 }
+
+/// The tick's image is written beside the writer (q178): commits made while it is written land in the fresh log after it,
+/// the old log is cut only once the new image is whole, and a store opened after it, or after a stop that waited for it,
+/// holds every commit. An engine that writes its image only whole compacts at once, as `compact_past_image` does.
+#[test]
+fn an_image_written_beside_the_writer_keeps_every_commit_made_meanwhile() {
+    let fk = Arc::new(FileKey::generate());
+    let dir = tempfile::tempdir().unwrap();
+    for d in disks() {
+        let path = dir.path().join(d.name);
+        let name = d.name;
+        {
+            let (_store, mut w) = d.open(&path, &fk);
+            for i in 0..200 {
+                commit(&mut w, put(&format!("k{i}"), "a value of some length to fill the image"));
+            }
+            let first = w.compact_past_image_beside(0).unwrap();
+            for i in 0..50 {
+                commit(&mut w, put(&format!("m{i}"), "written while the image is written"));
+            }
+            let done = match first {
+                Some(done) => done,
+                None => loop {
+                    if let Some(done) = w.compact_past_image_beside(u64::MAX).unwrap() {
+                        break done;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                },
+            };
+            assert_eq!(w.image_bytes(), done.image_bytes, "{name}");
+            assert!(w.log_bytes() > 0 || first.is_some(), "{name}: the commits made meanwhile follow the image in the log");
+            commit(&mut w, put("after", "1"));
+            // a second image begun and the handle dropped at once: the stop waits for it
+            while w.log_bytes() <= w.image_bytes() {
+                commit(&mut w, put("fill", "a value of some length to fill the image again and again"));
+            }
+            assert_eq!(w.compact_past_image_beside(0).unwrap().is_some(), first.is_some(), "{name}");
+            commit(&mut w, put("last", "2"));
+        }
+        let (store, _w) = d.open(&path, &fk);
+        let now = store.snapshot();
+        for k in ["k0", "k199", "m0", "m49", "after", "last"] {
+            assert!(value(&now, k).is_some(), "{name}: {k} after the open");
+        }
+    }
+}

@@ -81,6 +81,31 @@ pub struct WriteHandle {
     pub(crate) folders: BTreeMap<Id, crate::folder::Laid>,
     /// The erased bytes and staged bytes the folders track (need G38), boxed: most handles lay none.
     pub(crate) folder_bytes: Box<crate::folder::FolderBytes>,
+    /// The image written beside the writer's thread, while one is (q178): one at a time.
+    beside: Option<std::thread::JoinHandle<Result<Compacted, Refusal>>>,
+}
+
+impl Drop for WriteHandle {
+    /// A stop waits for the image written beside: it ends whole with its cut, or the old image keeps its whole log.
+    fn drop(&mut self) {
+        let _ = self.finish_beside();
+    }
+}
+
+static TRACE_IMAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says each image write on the standard error, `store.image: <ms since 1970> <step> ...` (the host's trace, q178):
+/// `began <commit> <us the writer took to take the moment>` at its moment, `whole <generation> <bytes> <ms>` once it is on the disk, `cut <generation> <bytes
+/// of the log carried> <ms the log was held>` when the fresh log took its place.
+pub fn trace_images(on: bool) {
+    TRACE_IMAGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn image_trace(line: std::fmt::Arguments<'_>) {
+    if TRACE_IMAGES.load(std::sync::atomic::Ordering::Relaxed) {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        eprintln!("store.image: {ms} {line}");
+    }
 }
 
 /// The holders of one staged part. Need G3.
@@ -364,7 +389,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, image_bytes: 0, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folder_bytes: Box::default() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, image_bytes: 0, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folder_bytes: Box::default(), beside: None })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -799,6 +824,8 @@ impl WriteHandle {
     /// state before it or after it, which are the same moment; after any failed step the store
     /// stops until it is opened again. When to compact is the caller's choice.
     pub fn compact(&mut self) -> Result<Compacted, Refusal> {
+        // One image at a time: one written beside ends first (an erase's image must follow it).
+        self.finish_beside()?;
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
         // TRIAL[store-16]: step 3's table has no move for compaction; it is the added row "open, compact, open".
@@ -861,6 +888,78 @@ impl WriteHandle {
     /// An erase still compacts at once with [`WriteHandle::compact_when_larger`] and a limit of 0.
     pub fn compact_past_image(&mut self, floor: u64) -> Result<Option<Compacted>, Refusal> {
         self.compact_when_larger(floor.max(self.image_bytes))
+    }
+
+    /// [`WriteHandle::compact_past_image`] with the image written beside the writer's thread (q178): the moment is
+    /// handed to a thread that encodes, seals and writes the image whole on the disk, and only then cuts the log
+    /// (the records appended meanwhile follow the new image in the fresh log). The writer goes on committing; one
+    /// image at a time. Gives the image that ended since the last call, if one did; an engine that writes its image
+    /// only whole compacts here as `compact_past_image` does.
+    pub fn compact_past_image_beside(&mut self, floor: u64) -> Result<Option<Compacted>, Refusal> {
+        if let Some(thread) = &self.beside {
+            if !thread.is_finished() {
+                return Ok(None);
+            }
+            return self.finish_beside();
+        }
+        if !self.inner.engine.splits_image() {
+            return self.compact_past_image(floor);
+        }
+        let _call = WritingCall(self.inner.clone());
+        let log_bytes_before = self.inner.engine.log_bytes();
+        if log_bytes_before <= floor.max(self.image_bytes) {
+            return Ok(None);
+        }
+        self.inner.engine.seam().alive()?;
+        STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+        let taking = std::time::Instant::now();
+        let current = hold(&self.inner.state).clone();
+        self.inner.engine.begin_image()?;
+        let (inner, first_record, began) = (self.inner.clone(), self.next_record, std::time::Instant::now());
+        image_trace(format_args!("began {} {}", current.seq, taking.elapsed().as_micros()));
+        let spawned = std::thread::Builder::new().name("store-image".into()).spawn(move || {
+            let seq = current.seq;
+            let (image_bytes, done) = timed_part(3, || {
+                let image = current.image();
+                drop(current);
+                let image_bytes = image.len() as u64;
+                let done = inner.engine.write_image(&image).and_then(|written| {
+                    drop(image);
+                    image_trace(format_args!("whole {} {image_bytes} {}", written.generation, began.elapsed().as_millis()));
+                    let cut = std::time::Instant::now();
+                    inner.engine.cut_log(written, first_record)?;
+                    image_trace(format_args!("cut {} {} {}", written.generation, inner.engine.log_bytes(), cut.elapsed().as_millis()));
+                    Ok(())
+                });
+                (image_bytes, done)
+            });
+            if done.is_err() {
+                inner.engine.drop_image();
+            }
+            done.map(|()| Compacted { seq, log_bytes_before, image_bytes })
+        });
+        match spawned {
+            Ok(thread) => {
+                self.beside = Some(thread);
+                Ok(None)
+            }
+            Err(e) => {
+                self.inner.engine.drop_image();
+                Err(Refusal::new(words::STOPPED, format!("no thread to write the image beside: {e}")))
+            }
+        }
+    }
+
+    /// Waits for the image written beside, when one is, and takes its bytes as the last image's.
+    fn finish_beside(&mut self) -> Result<Option<Compacted>, Refusal> {
+        let Some(thread) = self.beside.take() else { return Ok(None) };
+        let done = thread.join().unwrap_or_else(|_| {
+            self.inner.engine.drop_image();
+            self.inner.engine.seam().stop();
+            Err(Refusal::new(words::STOPPED, "the thread that wrote the image beside ended in a panic".to_string()))
+        })?;
+        self.image_bytes = done.image_bytes;
+        Ok(Some(done))
     }
 
     /// Hands the Store the table of kinds (step 2, 4.3; ST-7). Rows of a kind not in it are kept

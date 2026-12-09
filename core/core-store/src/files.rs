@@ -43,6 +43,11 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     fn make_folder(&self, under: &str) -> io::Result<()>;
     /// Writes `bytes` as the whole of the file `name` (made, or emptied first) and flushes it.
     fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()>;
+    /// [`StoreFiles::write_new`] for a file no other call names (an image written beside the writer, q178): the
+    /// bytes are written and flushed without holding the writes of the other files back. By default the same.
+    fn write_new_beside(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.write_new(name, bytes)
+    }
     /// Appends `bytes` at the end of the file `name`. Not flushed: [`StoreFiles::flush`] is the
     /// durable step.
     fn append(&self, name: &str, bytes: &[u8]) -> io::Result<()>;
@@ -270,6 +275,17 @@ impl StoreFiles for FolderFiles {
         let mut held = self.writing()?;
         held.appending.remove(name);
         let mut f = private_file().write(true).create(true).truncate(true).open(self.path(name))?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    }
+    fn write_new_beside(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        // Opened while the store holds the writer lock; written and synced without the guard, so an append to the
+        // journal goes on meanwhile. A file left by a store that closed meanwhile is a temporary one no head names.
+        let mut f = {
+            let mut held = self.writing()?;
+            held.appending.remove(name);
+            private_file().write(true).create(true).truncate(true).open(self.path(name))?
+        };
         f.write_all(bytes)?;
         f.sync_all()
     }

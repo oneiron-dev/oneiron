@@ -618,8 +618,9 @@ pub(crate) fn compact_when_larger(gate: &mut Gate, limit: u64) -> Result<Option<
 
 /// The tick's compaction: when the log holds more than the larger of `floor` (the Setting) and the last image's
 /// bytes, so a compaction's bytes for each act stay flat as the vault grows.
+/// The image is written beside the loop's thread (q178): a write that comes in meanwhile does not wait for it.
 pub(crate) fn compact_past_image(gate: &mut Gate, floor: u64) -> Result<Option<Compacted>, Refusal> {
-    gate.writer.handle.compact_past_image(floor)
+    gate.writer.handle.compact_past_image_beside(floor)
 }
 
 /// Keeps large bytes beside the rows before the commit that uses them. A batch cannot say that a

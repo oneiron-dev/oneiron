@@ -20,7 +20,7 @@
 //! journal names the old image, after it the new journal names the new one. Files no head names
 //! are removed at open.
 
-use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
+use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, ImageWritten, LogHead, Opened, Seam, hold, image_piece};
 use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, write_whole};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
@@ -108,6 +108,9 @@ pub(crate) struct JournalEngine {
     writing: Mutex<()>,
     head: Mutex<LogHead>,
     log_bytes: AtomicU64,
+    /// While an image is written beside the writer (q178): the frames appended since its moment, which the fresh
+    /// journal carries after its head.
+    tail: Mutex<Option<Vec<u8>>>,
     blobs: BlobFiles,
     seam: Seam,
     /// Dropped last, after the journal is closed (ST-1).
@@ -155,6 +158,7 @@ impl JournalEngine {
             writing: Mutex::new(()),
             head: Mutex::new(head),
             log_bytes: AtomicU64::new(length.saturating_sub(head_end as u64)),
+            tail: Mutex::new(None),
             blobs,
             seam: Seam::new(Some(files_for_steps)),
             _lock: lock,
@@ -342,7 +346,69 @@ impl Engine for JournalEngine {
         self.seam.reached(CommitStep::Written)?;
         self.wrote("flush the journal", self.files.flush(JOURNAL_FILE))?;
         self.log_bytes.fetch_add(frame.len() as u64, Ordering::SeqCst);
+        if let Some(tail) = hold(&self.tail).as_mut() {
+            tail.extend_from_slice(&frame);
+        }
         self.seam.reached(CommitStep::Synced)
+    }
+
+    fn splits_image(&self) -> bool {
+        true
+    }
+
+    fn begin_image(&self) -> Result<(), Refusal> {
+        self.seam.alive()?;
+        let _writing = hold(&self.writing);
+        *hold(&self.tail) = Some(Vec::new());
+        Ok(())
+    }
+
+    fn write_image(&self, image: &[u8]) -> Result<ImageWritten, Refusal> {
+        self.seam.alive()?;
+        let old = *hold(&self.head);
+        let generation = old.generation + 1;
+        let sealed = self.key.seal(image_piece(generation), image);
+        let hash = core_base::fingerprint::file_hash(&sealed);
+        let image_frame = frame_of(&sealed);
+        drop(sealed);
+        // Until the cut, the old journal names the old image and holds every record: the next open removes the rest.
+        let name = image_file(generation);
+        let tmp = format!("{name}.tmp");
+        self.wrote("write the image", self.files.write_new_beside(&tmp, &image_frame))?;
+        drop(image_frame);
+        self.seam.alive()?;
+        self.wrote("put the image in place", self.files.rename(&tmp, &name))?;
+        self.wrote("flush the store's folder", self.files.flush_folder(""))?;
+        Ok(ImageWritten { generation, hash, old_generation: old.generation })
+    }
+
+    fn cut_log(&self, written: ImageWritten, first_record: u64) -> Result<(), Refusal> {
+        let head = LogHead { generation: written.generation, first_record, image: Some(written.hash) };
+        let mut journal = frame_of(&self.key.seal(0, &head.plain()));
+        {
+            let _writing = hold(&self.writing);
+            self.seam.alive()?;
+            let Some(tail) = hold(&self.tail).take() else {
+                return Err(Refusal::new(words::STOPPED, "an image was cut that was not begun".to_string()));
+            };
+            journal.extend_from_slice(&tail);
+            self.wrote("write the fresh journal", self.files.write_new(JOURNAL_TMP, &journal))?;
+            self.wrote("put the fresh journal in place", self.files.rename(JOURNAL_TMP, JOURNAL_FILE))?;
+            *hold(&self.head) = head;
+            self.log_bytes.store(tail.len() as u64, Ordering::SeqCst);
+            // As in a whole compaction: a commit appended before the folder is flushed could be lost with the
+            // switch, so a failure here stops the store.
+            self.wrote("flush the store's folder", self.files.flush_folder(""))?;
+        }
+        if written.old_generation > 0 {
+            self.wrote("remove the old image", self.files.remove(&image_file(written.old_generation)))?;
+            self.wrote("flush the store's folder", self.files.flush_folder(""))?;
+        }
+        Ok(())
+    }
+
+    fn drop_image(&self) {
+        *hold(&self.tail) = None;
     }
 
     fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal> {

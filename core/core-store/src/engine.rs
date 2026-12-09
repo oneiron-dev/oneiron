@@ -30,6 +30,30 @@ pub(crate) trait Engine: Send + Sync {
     /// starts a fresh log after it whose first record will be `first_record`. Interrupted at any
     /// step, the store opens to the image and log before it or to the ones after it, never a mix.
     fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal>;
+    /// True when this engine writes its image apart from the cut of its log (q178): [`Engine::begin_image`] on the
+    /// writer's thread, [`Engine::write_image`] and [`Engine::cut_log`] on a thread beside it. Otherwise only whole.
+    fn splits_image(&self) -> bool {
+        false
+    }
+    /// On the writer's thread, at the moment the image will hold: every record appended from here is kept for the
+    /// fresh log as well, so the cut carries it after the new image.
+    fn begin_image(&self) -> Result<(), Refusal> {
+        Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
+    }
+    /// Beside the writer: writes the image of the next generation whole on the disk (written, synced, in place). The
+    /// log is not touched: interrupted here, the store opens to the old image and its whole log.
+    fn write_image(&self, image: &[u8]) -> Result<ImageWritten, Refusal> {
+        let _ = image;
+        Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
+    }
+    /// Beside the writer, after [`Engine::write_image`]: the fresh log (the new head and every record appended since
+    /// [`Engine::begin_image`]) takes the log's name, then the old image goes. Appends wait only for this step.
+    fn cut_log(&self, written: ImageWritten, first_record: u64) -> Result<(), Refusal> {
+        let _ = (written, first_record);
+        Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
+    }
+    /// An image begun and not cut (a failed step): the records kept for the fresh log are dropped.
+    fn drop_image(&self) {}
     /// The bytes of the records kept after the last image: what an open replays one by one.
     fn log_bytes(&self) -> u64;
     /// Rewrites the engine's own file without its free pages, when it keeps such pages (LMDB,
@@ -51,6 +75,16 @@ pub(crate) trait Engine: Send + Sync {
     fn blob_files(&self) -> Result<Vec<BlobHash>, Refusal>;
     /// What this engine keeps beside the moment that may hold bytes the moment no longer has.
     fn facts(&self) -> EngineFacts;
+}
+
+/// An image written whole beside the writer and not yet followed by its log ([`Engine::write_image`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ImageWritten {
+    pub generation: u64,
+    /// The BLAKE3 hash of its sealed bytes, as the fresh head names it.
+    pub hash: [u8; 32],
+    /// The generation of the image the log follows now (0: none), removed after the cut.
+    pub old_generation: u64,
 }
 
 /// What an engine says of its own files, for [`crate::Store::old_carriers`] (fourth pass).
