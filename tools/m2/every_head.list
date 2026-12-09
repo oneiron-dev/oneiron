@@ -1,0 +1,7 @@
+# tools/m2/every_head.list: THE CHECKS THAT THE GRADE RUNS ON EVERY GRADED HEAD, after M1 and M2, in one list (row
+# hole-hook-start-check-runs-on-every-head; q202 (b)), read by tools/m2/booked.sh in the form of tools/m2/booked.list:
+#   M1_PROGRAM=<the head's oneiron> bash tools/m2/booked.sh --list tools/m2/every_head.list
+# Only a check that judges what is the same at any load stands here (a count, never a time: the host of a grade is loaded),
+# that takes about a minute with the program built, and that makes its OWN vault. Each one also stands in tools/m2/holes.list,
+# which runs once a day. A later per-head check joins by a row that adds its line here. A line starting with # is a comment.
+hook_start_calls bash tools/m2/hook_start_calls.sh

@@ -18,6 +18,7 @@ own_live_start_mark_kept bash tools/m2/own_live_start_mark_kept.sh
 start_mark_known_by_session_name bash tools/m2/start_mark_known_by_session_name.sh
 turn_end bash tools/m2/turn_end.sh
 hook_start_time bash tools/m2/hook_start_time.sh
+hook_start_calls bash tools/m2/hook_start_calls.sh
 hook_end_newest_turn bash tools/m2/hook_end_newest_turn.sh
 hole_hook_part_refused bash tools/m2/hole_hook_part_refused.sh
 start_recall_current bash tools/m2/start_recall_current.sh
