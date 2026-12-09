@@ -96,7 +96,10 @@
 //!   folder noted its notes in that copy, not here.
 //!   Several sessions of one key may overlap; each end closes only its own session's turn. With no open turn of its
 //!   own session the end closes none and the turn is a turn of its own, after the room's head; when another
-//!   session's turn stands open it says so by its session's name (one line on the standard error). A turn left open
+//!   session's turn stands open it says so by its session's name (one line on the standard error). That turn of its
+//!   own names, in its `wrote:` line, the writes its session noted that no turn of the room names yet (row
+//!   hole-end-without-start-books-its-writes: a start that never reached the vault opened no turn to book them in);
+//!   an end that names no session, those noted under its asks' starts and the door's own starts no longer open. A turn left open
 //!   by a session that never ended stays open. The end reads the room newest first, a page at a time, until a page
 //!   holds that open turn: one read when the open turn is on the newest page, however long the room is. What
 //!   was asked stands in a turn once: an end that goes on with a turn whose start wrote the same asks carries only
@@ -1558,6 +1561,47 @@ fn bookable_taking(folder: Option<&std::path::Path>, session: Option<&str>, took
         return Bookable::Only(mine);
     }
     Bookable::AllBut(others)
+}
+
+/// THE END WITHOUT A START BOOKS ITS WRITES (row hole-end-without-start-books-its-writes; the Orchestrator's cases D1
+/// and D1OLD): the notes an end with NO open turn of its own may name in the turn it keeps, as the key folder noted
+/// them. A named end: its own session's (and the door starts' it took). An end that names no session: those noted
+/// under its asks' session-less starts ([`HOOK_SESSION`] of their digest) and under the door's own starts
+/// ([`DOOR_SESSION`]) whose turn no longer stands open (a door whose mark stands ends its own turn and books them
+/// there). The end leaves out every one a turn of the room already names in its `wrote:` line.
+fn noted_without_turn(folder: &std::path::Path, session: Option<&str>, asked: Option<&str>, took: &[String]) -> BTreeSet<String> {
+    let read = |s: &str| -> Vec<String> {
+        std::fs::read_to_string(session_file(folder, s)).map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default()
+    };
+    let mut mine = BTreeSet::new();
+    if let Some(session) = session {
+        mine.extend(read(session));
+        for door in took {
+            mine.extend(read(door));
+        }
+        return mine;
+    }
+    let digest = asked.map(|a| format!("{HOOK_SESSION}{}-", asks_digest(a)));
+    let Ok(files) = std::fs::read_dir(folder.join(SESSIONS)) else { return mine };
+    for file in files.flatten() {
+        let Some(name) = file.file_name().to_str().and_then(core_base::hex::decode_vec).and_then(|b| String::from_utf8(b).ok()) else { continue };
+        let of_asks = digest.as_deref().is_some_and(|d| name.starts_with(d));
+        if of_asks || (name.starts_with(DOOR_SESSION) && !still_open(folder, &name)) {
+            mine.extend(read(&name));
+        }
+    }
+    mine
+}
+
+/// Whether a turn of the room names `note` in a `wrote:` line (an end booked it there).
+fn books_note(turn: &Value, note: &str) -> bool {
+    whole_text(turn).lines().any(|l| l.starts_with(WROTE) && l.contains(note))
+}
+
+/// Whether a turn was opened by the door's own start (its opening names a [`DOOR_SESSION`] session).
+fn opened_at_door(turn: &Value) -> bool {
+    let whole = whole_text(turn);
+    whole.starts_with(OPENED) && opened_of(&whole).0.is_some_and(|s| s.starts_with(DOOR_SESSION))
 }
 
 /// A session as a turn names it: one line, none when empty.
@@ -3379,6 +3423,35 @@ impl Hook {
         }
     }
 
+    /// THE END WITHOUT A START BOOKS ITS WRITES (row hole-end-without-start-books-its-writes): the `wrote:` line of an
+    /// end that keeps a turn of its own, having found no open turn of its own in the room (`turns`, the whole room it
+    /// read): the notes its session noted ([`noted_without_turn`]) that no turn of the room names yet, each once,
+    /// oldest first; nothing when there is none. The notes are asked for since the person's newest turn that no door
+    /// start opened (none in the room: every note), and only when there is one to name.
+    fn wrote_without_turn(&self, person: &Value, session: Option<&str>, asked: Option<&str>, took: &[String], turns: &[Value]) -> String {
+        let Some(folder) = self.folder.as_deref() else { return String::new() };
+        let mine: BTreeSet<String> = noted_without_turn(folder, session, asked, took).into_iter().filter(|n| !turns.iter().any(|t| books_note(t, n))).collect();
+        if mine.is_empty() {
+            return String::new();
+        }
+        let since = turns.iter().filter(|t| t["row"]["author"] == *person && !opened_at_door(t)).filter_map(|t| t["row"]["at"].as_u64()).max();
+        let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": since});
+        let Ok(listed) = self.call("notes.list", &asked.to_string()) else { return String::new() };
+        let mut wrote: Vec<(u64, String)> = listed["output"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|n| (&n["writer"] == person || &n["editor"] == person) && mine.contains(&text_of(&n["note"])))
+            .map(|n| (n["edited"].as_u64().or_else(|| n["written"].as_u64()).unwrap_or(0), format!("{} {}", text_of(&n["kind"]), text_of(&n["note"]))))
+            .collect();
+        wrote.sort();
+        wrote.dedup_by(|a, b| a.1 == b.1);
+        match wrote.is_empty() {
+            true => String::new(),
+            false => format!("\n{WROTE}{}", wrote.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join(", ")),
+        }
+    }
+
     fn end(&self, handed: &Handed, session: Option<&str>, took: &[String]) -> ExitCode {
         let Some(room) = &self.room else { return said(&format!("no room: give --room <id> or set {ROOM_VAR}")) };
         if self.place.is_none() {
@@ -3443,6 +3516,12 @@ impl Hook {
             }
         }
         // A turn of its own goes after the head; when another's turn landed since it was read, after the head then.
+        // With no open turn of its own, it names the writes its session noted that no turn of the room names (row
+        // hole-end-without-start-books-its-writes: a start that never reached the vault leaves them in no turn else).
+        let text = match open {
+            None if !room_refused => format!("{text}{}", self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)),
+            _ => text,
+        };
         let mut told = String::new();
         let posted = posted.or_else(|_| {
             if room_refused {
@@ -4022,6 +4101,36 @@ mod tests {
         assert!(own.books("n-decision") && own.books("n-result") && !own.books("n-beta") && !own.books("n-unnoted"));
         let beta = bookable(Some(folder), Some("beta"));
         assert!(beta.books("n-beta") && !beta.books("n-decision"), "a session that noted its own books those alone");
+    }
+
+    /// Row hole-end-without-start-books-its-writes: an end with no open turn of its own names its own session's noted
+    /// writes; one that names no session, those of its asks' starts and of the door's starts no longer open (a door whose
+    /// mark stands books its own at its end); never another named session's; a turn that names a note books it.
+    #[test]
+    fn an_end_without_a_start_names_its_sessions_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
+        let (gone, live) = (format!("{DOOR_SESSION}41-aaaaaa"), format!("{DOOR_SESSION}42-bbbbbb"));
+        let asks = format!("{HOOK_SESSION}{}-7-1", asks_digest("count the ledger"));
+        std::fs::write(session_file(folder, "named"), "n-named\n").unwrap();
+        std::fs::write(session_file(folder, "other"), "n-other\n").unwrap();
+        std::fs::write(session_file(folder, &gone), "n-gone\n").unwrap();
+        std::fs::write(session_file(folder, &live), "n-live\n").unwrap();
+        std::fs::write(session_file(folder, &asks), "n-asks\n").unwrap();
+        mark_open(folder, &live);
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        assert_eq!(noted_without_turn(folder, Some("named"), None, &[]), set(&["n-named"]));
+        assert_eq!(noted_without_turn(folder, Some("named"), None, std::slice::from_ref(&gone)), set(&["n-gone", "n-named"]));
+        assert_eq!(noted_without_turn(folder, Some("fresh"), None, &[]), set(&[]), "a named session that noted nothing names nothing");
+        assert_eq!(noted_without_turn(folder, None, Some("count the ledger"), &[]), set(&["n-asks", "n-gone"]));
+        assert_eq!(noted_without_turn(folder, None, Some("other words"), &[]), set(&["n-gone"]));
+        let turn = json!({"messages": [{"text": "asked: x\ndone and said: y\nwrote: observation n-gone, plan n-p"}]});
+        assert!(books_note(&turn, "n-gone") && books_note(&turn, "n-p") && !books_note(&turn, "n-named"));
+        let said = json!({"messages": [{"text": "asked: x\ndone and said: I wrote n-named"}]});
+        assert!(!books_note(&said, "n-named"), "a note named outside a wrote line is not booked");
+        let door = json!({"messages": [{"text": format!("{OPENED}: 0 lines\n{SESSION}{live}\nasked: the start at the door")}]});
+        assert!(opened_at_door(&door) && !opened_at_door(&said));
     }
 
     /// Row m3-hook-start-no-session-is-one-start: a start that names no session marks its turn open under a session of

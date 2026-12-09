@@ -20,6 +20,7 @@ turn_end_notes_since_start bash tools/m2/turn_end_notes_since_start.sh
 turn_names_plan bash tools/m2/turn_names_plan.sh
 closure_text_names_seat_once bash tools/m2/closure_text_names_seat_once.sh
 closure_completes_taken_door_turn bash tools/m2/closure_completes_taken_door_turn.sh
+end_without_start_books_writes bash tools/m2/end_without_start_books_writes.sh
 start_hook_plan_bytes bash tools/m2/start_hook_plan_bytes.sh
 seat_note_own_session_copies bash tools/m2/seat_note_own_session_copies.sh
 every_check_listed bash tools/m2/every_check_listed.sh
