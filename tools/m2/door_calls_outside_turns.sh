@@ -2,6 +2,7 @@
 # door_calls_outside_turns.sh: EVERY CALL THROUGH A DOOR OUTSIDE THE COMPANY'S OWN TURNS (row trial-door-calls-outside-turns;
 # the Orchestrator's section of 9 Dec 10:27: other leads' runs started ja-ocr's vault server through ja-ocr's own door and key).
 #   bash tools/m2/door_calls_outside_turns.sh <data folder> <door> <from> <to> <turns file> (--log <file> | --unit <name>) [--verbs <file>]
+#   bash tools/m2/door_calls_outside_turns.sh <data folder> <door> <from> <to> <turns file> --receipts [--place <place>]
 #   [M1_PROGRAM=<oneiron>] bash tools/m2/door_calls_outside_turns.sh --self-test [--keep]
 # READ ONLY: it reads what the door and its unit logged, the store's journal by its frames and, when the log holds calls to
 # sort, the door's own list of verbs (one read, after <to>); it performs no act, restarts nothing and prints no content of a
@@ -10,18 +11,25 @@
 # the turn's own (a turn has ONE server: the first tool list in the window), then the kept facts (door log, journal, the
 # joint the door lacks) and a last line "outside: A acts, R reads, C connections". A door that logged nothing in the stretch
 # (a host run without ONEIRON_TURN_TRACE) measured nothing: the counts are "?" and the exit is 3.
+# --receipts (row owner-lists-receipts-by-time): no door log; the Owner's call of vault.receipts at the door lists the
+# vault's receipts of the stretch, sorted here against the turns file: one line a call through a door outside every window
+# (time, act or read, verb, actor) and the last line "outside: A acts, R reads, ? connections" (a receipt names no
+# connection), exit 0 when acts and reads are measured.
 # --self-test: its OWN vault on this machine (tools/m1/lib.sh), its host run with ONEIRON_TURN_TRACE, the pack notes
 # installed. Inside one window: the turn's MCP server makes two calls (its tool list and one notes_find) and a second MCP
 # server makes one (its tool list, as each of the nine foreign runs did); after the window one act (notes.create) and one
 # read (notes.find) by `oneiron call`. It passes when the script lists exactly those last three (the act and the read
 # outside, the second server's call inside), neither call of the turn's own server, and its last line is "outside: 1 acts,
-# 2 reads, 1 connections". With no M1_PROGRAM the program of this tree is built. --keep leaves the vault's folder.
+# 2 reads, 1 connections". The second case: the same host started again WITHOUT ONEIRON_TURN_TRACE; inside a new window one
+# act and one read by `oneiron call`, after it one act (notes.create) and one read (notes.find); with --receipts the script
+# lists exactly those two, no call made inside the window, and its last line is "outside: 1 acts, 1 reads, ? connections".
+# With no M1_PROGRAM the program of this tree is built. --keep leaves the vault's folder.
 # One line last: "door_calls_outside_turns: green (...)" or "... red (<what failed>)". Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 if [ "${1:-}" != "--self-test" ]; then
-  [ $# -ge 7 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
+  [ $# -ge 6 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
   exec python3 -I "$HERE/door_calls_outside_turns.py" "$@"
 fi
 shift
@@ -113,6 +121,38 @@ PY
   passed "listed the act and the read outside the window and the second server's call inside it, neither call of the turn's own server; $(tail -1 "$T/s.out")"
 }
 
+# the second case: the host started again without ONEIRON_TURN_TRACE; the receipts are the source
+by_receipts() {
+  local find from to start end traced
+  find=$(fill "$M1_FIND" WORDS "orchard")
+  stop_a; unset ONEIRON_TURN_TRACE
+  traced=$(grep -c 'host\.line: ' "$T/a.run.log")
+  start_a "${A_FLAGS[@]}" || return 1
+  from=$(date +%s.%N); sleep 1
+  # the window: one act and one read inside it
+  start=$(date +%s.%N); sleep 0.5
+  ask "notes.create inside the window" "$T/r.in.act" oa call notes.create --place "$PLACE" "$(fill "$M1_NOTE" TITLE "inside" TEXT "a note written inside the turn")" || return 1
+  ask "notes.find inside the window" "$T/r.in.read" oa call notes.find --place "$PLACE" "$find" || return 1
+  sleep 0.5; end=$(date +%s.%N)
+  printf '%s %s self-test-turn-2\n' "$start" "$end" > "$T/turns2"
+  sleep 1
+  # outside the window: one act and one read
+  ask "notes.create outside the window" "$T/r.o.act" oa call notes.create --place "$PLACE" "$(fill "$M1_NOTE" TITLE "outside again" TEXT "a second note written outside the turn")" || return 1
+  ask "notes.find outside the window" "$T/r.o.read" oa call notes.find --place "$PLACE" "$find" || return 1
+  sleep 1; to=$(date +%s.%N)
+  [ "$(grep -c 'host\.line: ' "$T/a.run.log")" = "$traced" ] || { WHY="the host started again logged its calls: it runs with the trace"; return 1; }
+  bash "$0" "$T/a.data" "$T/a.keys/door" "$from" "$to" "$T/turns2" --receipts > "$T/r.out" 2> "$T/r.err"
+  local rc=$? listed
+  cat "$T/r.out"
+  [ "$rc" = 0 ] || { WHY="--receipts gave exit $rc: $(first "$T/r.err" "$T/r.out")"; return 1; }
+  listed=$(grep -E '^[0-9]{4}-' "$T/r.out")
+  [ "$(printf '%s\n' "$listed" | grep -c .)" = 2 ] || { WHY="--receipts listed $(printf '%s\n' "$listed" | grep -c .) calls, not 2: $(printf '%s' "$listed" | tr '\n' ';' | cut -c1-300)"; return 1; }
+  printf '%s\n' "$listed" | grep -qE ' act notes\.create actor ' || { WHY="--receipts: the act outside the window is not listed"; return 1; }
+  printf '%s\n' "$listed" | grep -qE ' read notes\.find actor ' || { WHY="--receipts: the read outside the window is not listed"; return 1; }
+  [ "$(tail -1 "$T/r.out")" = "outside: 1 acts, 1 reads, ? connections" ] || { WHY="--receipts: the last line is '$(tail -1 "$T/r.out")'"; return 1; }
+  passed "without the trace, --receipts listed the act and the read outside the window and no call inside it; $(tail -1 "$T/r.out")"
+}
+
 WHY=""
-if self_test; then echo "door_calls_outside_turns: green (its own vault: the act and the read outside the window and the second server's call inside it listed, no call of the turn's own server; $(tail -1 "$T/s.out"))"; exit 0
+if self_test && by_receipts; then echo "door_calls_outside_turns: green (its own vault: the act and the read outside the window and the second server's call inside it listed, no call of the turn's own server; $(tail -1 "$T/s.out"); without the trace, by its receipts: the act and the read outside the window listed, no call inside it; $(tail -1 "$T/r.out"))"; exit 0
 else echo "door_calls_outside_turns: red (${WHY:-no answer})"; exit 1; fi

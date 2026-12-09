@@ -1623,6 +1623,9 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 // The door of a retirement reads every registration of the vault, whatever the caller's view shows:
                 // "no live capsule names the record" is a fact of the whole inventory.
                 crate::core_body::part_b::machine::retire_key_record(&cx, &read.snapshot, &f.input, &facts)?
+            } else if *verb == crate::core_body::part_b::vault::RECEIPTS {
+                // The Owner's list of receipts reads every head of the vault: the view would record each as served.
+                crate::core_body::part_b::vault::receipts(&cx, &read.snapshot, &f.input, &facts)?
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };

@@ -3,11 +3,12 @@
 
     python3 -I door_calls_outside_turns.py <data folder> <door> <from> <to> <turns file> (--log <file> | --unit <name>)
         [--verbs <file>]
+    python3 -I door_calls_outside_turns.py <data folder> <door> <from> <to> <turns file> --receipts [--place <place>]
 
 READ ONLY. It reads what the door logged (the host's `host.line: <unix ms> ...  <method> <verb> ...` lines, which a host
 writes when it runs with ONEIRON_TURN_TRACE; from a file, or from the user unit's log by `journalctl --user -u <name>`), the
 store's journal (`<data folder>/oneiron.journal`: its records are counted by their frames; each record is sealed, so its
-time and verb are not read here), and, only when the log holds calls to sort into acts and reads, the door's own list of
+time and verb are not read here; the Owner's `vault.receipts` lists them, the source --receipts below), and, only when the log holds calls to sort into acts and reads, the door's own list of
 verbs (`pack.list_verbs`, one read at the door, after <to>; --verbs <file> hands that list instead and the door is not
 asked). It performs no act, restarts nothing and prints no content of a row, no key and no host's name: times, the
 tool's name, act or read, and a connection's number.
@@ -27,6 +28,13 @@ Lines: one a call that is not the turns' own (`<time> <act|read> <tool> connecti
 (`door log:`, `journal:`, `joint:`), and last `outside: A acts, R reads, C connections`. When the door logged no line at
 all in the stretch (a host without the trace), nothing was measured: the last line says so with `?` for each count and
 the exit is 3. Exit 0 measured, 2 usage, 1 a source that does not read.
+
+--receipts: the source is the vault's own record and no door log is read. The Owner's call of `vault.receipts` at the
+door (its Owners' socket; at --place when given) lists every receipt of the stretch in time order, page by page: the
+time, act or read, the verb, the actor and the call of each. One line a call through a door (a person's call; a call
+that left several receipts is one, an act when any wrote) outside every window, `<time> <act|read> <verb> actor <id>
+call <id>`; the machine's and the packs' own work and a body's inner acts are counted and not listed. A receipt names
+no connection, so the last line is `outside: A acts, R reads, ? connections` and the exit is 0 (acts and reads measured).
 """
 import datetime
 import json
@@ -37,6 +45,8 @@ import subprocess
 import sys
 
 LIST = "pack.list_verbs"
+# the Owner's list of the vault's receipts by time (row owner-lists-receipts-by-time)
+RECEIPTS = "vault.receipts"
 # a server asks its lookup and then the call itself at once (measured: 11 ms on an idle host)
 LOOKUP_SECS = 1.0
 LINE = re.compile(r"host\.line: (\d{12,}) \d+ \d+ (\S+) (\S+)")
@@ -139,9 +149,81 @@ def writes_of(door, verbs_file):
     return {v["name"]: bool(v.get("writes")) for v in listed if isinstance(v, dict) and "name" in v}
 
 
+def door_call(door, verb, args, place):
+    """One call at the door's socket as the Owner's side gives it: its output, or exit 1 with what it answered."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(120)
+    params = {"verb": verb, "args": args}
+    if place:
+        params["place"] = place
+    try:
+        s.connect(door)
+        s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "call", "params": params}) + "\n").encode())
+        answer = json.loads(s.makefile("rb").readline())
+    except (OSError, ValueError) as e:
+        sys.stderr.write(f"door_calls_outside_turns: the door did not answer {verb}: {e}\n")
+        sys.exit(1)
+    finally:
+        s.close()
+    result = answer.get("result") or {}
+    if "output" not in result or result.get("answer") not in (None, "done"):
+        why = answer.get("error") or result.get("refused") or result
+        sys.stderr.write(f"door_calls_outside_turns: {verb} was refused at the door: {json.dumps(why)[:300]}\n")
+        sys.exit(1)
+    return result["output"]
+
+
+def receipts_of(door, start, end, place):
+    """Every receipt from <start> to <end> by the Owner's `vault.receipts`, page after page, in time order."""
+    out, after, pages = [], None, 0
+    while True:
+        page = door_call(door, RECEIPTS, {"from": int(start * 1000), "to": int(end * 1000), "after": after}, place)
+        out.extend(page.get("receipts") or [])
+        pages += 1
+        after = page.get("next")
+        if not after:
+            return out, pages
+
+
+def by_receipts(door, start, end, windows, place):
+    """The source --receipts: the receipts of the stretch sorted against the turns. One line a call through a door (a
+    person's call, no body's inner act) outside every window; the machine's and the packs' own work and the inner acts
+    are counted in the kept facts. A call that left several receipts is one call: an act when any of them wrote."""
+    receipts, pages = receipts_of(door, start, end, place)
+    calls, own_work, inner = {}, 0, 0
+    for r in receipts:
+        if r.get("outer"):
+            inner += 1
+            continue
+        if (r.get("actor") or {}).get("kind") != "Person":
+            own_work += 1
+            continue
+        first = calls.setdefault(r["call"], dict(r))
+        if r.get("did") == "act":
+            first["did"] = "act"
+    acts = reads = inside = 0
+    for c in sorted(calls.values(), key=lambda c: (c["at"], c["receipt"])):
+        t = c["at"] / 1000
+        if any(w[0] <= t <= w[1] for w in windows):
+            inside += 1
+            continue
+        kind = "act" if c.get("did") == "act" else "read"
+        ended = "" if c.get("end") == "Applied" else f" (ended {c.get('end')})"
+        print(f"{shown(t)} {kind} {c['verb']} actor {c['actor']['id']} call {c['call']}{ended}")
+        acts, reads = acts + (kind == "act"), reads + (kind == "read")
+    print(f"receipts: {len(receipts)} from {shown(start)} to {shown(end)} ({pages} page(s) of the Owner's {RECEIPTS}): {len(calls)} calls through a door, {inside} of them inside the turns ({len(windows)} windows); {own_work} the machine's or a pack's own work and {inner} inner acts of a body, not listed")
+    print("joint: a receipt names no connection (not the MCP server, not the harness's session): the connections are not measured by this source")
+    print(f"outside: {acts} acts, {reads} reads, ? connections")
+    return 0
+
+
 def main(argv):
+    if len(argv) >= 6 and argv[5] == "--receipts":
+        data, door, start, end, turns = argv[:5]
+        place = argv[7] if len(argv) >= 8 and argv[6] == "--place" else None
+        return by_receipts(door, when(start), when(end), windows_of(turns), place)
     if len(argv) < 7 or argv[5] not in ("--log", "--unit"):
-        usage("python3 -I door_calls_outside_turns.py <data> <door> <from> <to> <turns file> (--log <file> | --unit <name>) [--verbs <file>]")
+        usage("python3 -I door_calls_outside_turns.py <data> <door> <from> <to> <turns file> (--log <file> | --unit <name> [--verbs <file>] | --receipts [--place <place>])")
     data, door, start, end, turns, source, name = argv[:7]
     verbs_file = argv[8] if len(argv) >= 9 and argv[7] == "--verbs" else None
     start, end = when(start), when(end)
@@ -193,7 +275,7 @@ def main(argv):
     if records is None:
         print(f"journal: {rest}")
     else:
-        print(f"journal: {records} records kept, each sealed (its time, verb and actor are read inside the Gate alone){rest}; every act and every read leaves one (its receipt), and no verb lists receipts by time")
+        print(f"journal: {records} records kept, each sealed (its time, verb and actor are read inside the Gate alone){rest}; every act and every read leaves one (its receipt), listed by time to the Owner by {RECEIPTS} (the source --receipts)")
     print(f"joint: the door names no connection on a call (not in its log, not in the receipt): a connection is told by its tool list alone, so a call a further connection makes after its tool list is not told from the turn's own, and two servers starting within {LOOKUP_SECS:g} s are told as one")
     if not in_stretch:
         print("outside: ? acts, ? reads, ? connections (not measured: the door logged nothing in the stretch)")

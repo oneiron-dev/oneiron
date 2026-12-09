@@ -4,7 +4,10 @@
 //! identity and how it is rooted.
 
 use super::{draft, effects, needs_root, output, read, write};
-use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, Receipt, ReceiptEnd, ReceiptId};
+use core_decls::grant::Holder;
+use core_grant::HolderPerson;
+use core_rows::scope::Moment;
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, Undo};
@@ -20,6 +23,15 @@ pub const DELETE: Name = Name::new("vault.delete");
 pub const ERASE: Name = Name::new("vault.erase");
 pub const HAND_ROOT_ON: Name = Name::new("vault.hand_root_on");
 pub const READ: Name = Name::new("vault.read");
+pub const RECEIPTS: Name = Name::new("vault.receipts");
+
+/// The most receipts one page of `vault.receipts` gives.
+pub const RECEIPTS_PAGE: usize = 500;
+/// The Gate's tables of receipts as `core-gate` names them (`core_gate::kinds`): the heads that travel, and the lines
+/// (that travel, and that stay on this machine), each keyed under its receipt's id. This crate never names `core-gate`.
+const TABLE_RECEIPT: Name = Name::new("gate.receipt");
+const TABLE_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
+const TABLE_RECEIPT_LINE_HERE: Name = Name::new("gate.receipt_line_here");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandRootOnArgs {
@@ -46,6 +58,52 @@ pub struct VaultSeen {
     pub state: core_vault::life::RootState,
 }
 
+/// `vault.receipts`: the stretch of time asked, both ends in, and where the page before ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptsAsk {
+    pub from: Moment,
+    pub to: Moment,
+    /// The `next` of the page before; `None` for the first page.
+    #[serde(default)]
+    pub after: Option<ReceiptsCursor>,
+}
+
+/// Where a page of `vault.receipts` ended: the time and the id of its last receipt (the list's order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ReceiptsCursor {
+    pub at: Moment,
+    pub receipt: ReceiptId,
+}
+
+/// An act (it wrote: its commit changed a row or appended a signed act) or a read (it changed nothing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Did {
+    Act,
+    Read,
+}
+
+/// One receipt as the Owner's list gives it: what its head says of the call, and nothing of a row or a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptListed {
+    pub at: Moment,
+    pub did: Did,
+    pub verb: Name,
+    pub actor: Holder,
+    pub call: CallId,
+    /// The outer act's call when a body called this one; `None` for a call through a door.
+    pub outer: Option<CallId>,
+    pub end: ReceiptEnd,
+    pub receipt: ReceiptId,
+}
+
+/// `vault.receipts`: one page, and where the next starts (`None`: the stretch is listed to its end).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptsPage {
+    pub receipts: Vec<ReceiptListed>,
+    pub next: Option<ReceiptsCursor>,
+}
+
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     let gone = [Loss::DataWithNoCopy];
     vec![
@@ -69,6 +127,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             run: hand_root_on,
         },
         CoreVerb { decl: read(READ, "vault.nothing", "vault.vault_seen", powers::READ), run: read_vault },
+        CoreVerb { decl: read(RECEIPTS, "vault.receipts_ask", "vault.receipts_page", powers::READ), run: receipts },
     ]
 }
 
@@ -124,6 +183,41 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
     Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
 }
 
+/// `vault.receipts` (q183, the trial's record): the Owner lists the vault's receipts by time. Given `from` and `to`
+/// (both ends in) it gives the receipts whose head says a moment in that stretch, in (time, receipt) order, a page of
+/// at most [`RECEIPTS_PAGE`] with the cursor of the next: each its time, act or read, the verb, the actor, the call,
+/// the outer call, how it ended and its id. An act is a receipt whose commit changed a row (it has a line) or
+/// appended a signed act; every other one is a read. It reads the heads that travel (an act or a read made on any
+/// machine of the vault; this machine's receipts of arrivals are no call and are not listed) and gives NO content
+/// of any row and no key, so no holder's term is skipped. The Owner's only: anyone else is refused before a receipt
+/// is read. Like every read of his it leaves its own receipt. The Gate runs it over the whole snapshot (`core-gate`,
+/// `call.rs`), so the thousands of heads it reads are not each recorded as served. As built every page reads every
+/// head; a receipt that arrives later from another machine with an earlier moment sorts before a page already read.
+pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let ask: ReceiptsAsk = super::args(&RECEIPTS, input)?;
+    let owner = cx.actor.as_person().is_some_and(|person| core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people));
+    if !owner {
+        return Err(Refusal::new(super::words::OWNERS_ONLY, "the vault's receipts are listed to its Owner alone"));
+    }
+    let after = ask.after.map(|c| (c.at, c.receipt));
+    let mut heads: Vec<Receipt> = view
+        .scan(&TABLE_RECEIPT, b"")
+        .into_iter()
+        .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
+        .filter(|r| ask.from <= r.at && r.at <= ask.to && after.is_none_or(|after| (r.at, r.id) > after))
+        .collect();
+    heads.sort_by_key(|r| (r.at, r.id));
+    let more = heads.len() > RECEIPTS_PAGE;
+    heads.truncate(RECEIPTS_PAGE);
+    let wrote = |r: &Receipt| !r.acts.is_empty() || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].iter().any(|table| !view.scan(table, &r.id.0.to_stored()).is_empty());
+    let receipts: Vec<ReceiptListed> = heads
+        .iter()
+        .map(|r| ReceiptListed { at: r.at, did: if wrote(r) { Did::Act } else { Did::Read }, verb: r.verb.clone(), actor: r.actor, call: r.call, outer: r.outer, end: r.end, receipt: r.id })
+        .collect();
+    let next = more.then(|| receipts.last().map(|r| ReceiptsCursor { at: r.at, receipt: r.receipt })).flatten();
+    Ok(CoreAnswer { output: output(&ReceiptsPage { receipts, next }), batch: Batch::new(), acts: Vec::new() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
@@ -154,6 +248,69 @@ mod tests {
         assert_eq!(a.acts[0].kind, core_vault::part::KIND_ROOT_HANDED_ON);
     }
 
+    /// A receipt head as the Gate stores it (its form with names), keyed by its id, with one line when it `wrote`.
+    fn stored_receipt(bed: &mut Bed, name: &str, at: u64, wrote: bool) -> Receipt {
+        let ann = Holder::person(person("ann"));
+        let receipt = Receipt {
+            id: ReceiptId(id(name)),
+            call: CallId(id(&format!("call {name}"))),
+            verb: Name::new("notes.find"),
+            actor: ann,
+            for_whom: ann,
+            place: place(),
+            at: Moment(at),
+            machine: id("machine one"),
+            under: Vec::new(),
+            end: ReceiptEnd::Applied,
+            word: None,
+            changed: Vec::new(),
+            acts: Vec::new(),
+            outer: None,
+            proved: None,
+            made_with: None,
+            carried: None,
+        };
+        let head = core_rows::store::Draft::in_form(core_rows::store::RowKey::by_id(TABLE_RECEIPT, receipt.id.0), TABLE_RECEIPT, place(), &receipt).unwrap();
+        let mut batch = Batch::new().put(head);
+        if wrote {
+            let line = core_rows::store::RowKey::new(TABLE_RECEIPT_LINE, [receipt.id.0.to_stored(), id("row").to_stored()].concat());
+            batch = batch.put(core_rows::store::Draft::new(line, TABLE_RECEIPT_LINE, place(), vec![0]));
+        }
+        bed.apply(batch);
+        receipt
+    }
+
+    #[test]
+    fn the_owner_lists_the_receipts_of_a_stretch_in_time_order_and_no_one_else_does() {
+        let mut bed = Bed::with_owner("ann");
+        let late = stored_receipt(&mut bed, "late", 3_000, false);
+        let early = stored_receipt(&mut bed, "early", 1_000, true);
+        stored_receipt(&mut bed, "after", 9_000, false);
+        let ask = ReceiptsAsk { from: Moment(500), to: Moment(5_000), after: None };
+        let page: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("ann"), "r", &ask).unwrap().output).unwrap();
+        let listed: Vec<(ReceiptId, Did)> = page.receipts.iter().map(|r| (r.receipt, r.did)).collect();
+        assert_eq!(listed, vec![(early.id, Did::Act), (late.id, Did::Read)], "the stretch alone, in time order: an act has a line");
+        assert_eq!(page.receipts[0].call, early.call);
+        assert_eq!(page.next, None, "one page holds the stretch");
+        assert_eq!(word(bed.run(&verb("vault.receipts"), person("bob"), "r", &ask)), super::super::words::OWNERS_ONLY);
+    }
+
+    #[test]
+    fn a_page_holds_at_most_five_hundred_and_the_cursor_gives_the_rest() {
+        let mut bed = Bed::with_owner("ann");
+        for n in 0..RECEIPTS_PAGE + 2 {
+            stored_receipt(&mut bed, &format!("r{n}"), 1_000 + n as u64, false);
+        }
+        let mut ask = ReceiptsAsk { from: Moment(0), to: Moment(u64::MAX), after: None };
+        let first: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("ann"), "r", &ask).unwrap().output).unwrap();
+        assert_eq!(first.receipts.len(), RECEIPTS_PAGE);
+        ask.after = first.next;
+        let rest: ReceiptsPage = postcard::from_bytes(&bed.run(&verb("vault.receipts"), person("ann"), "r", &ask).unwrap().output).unwrap();
+        assert_eq!(rest.receipts.len(), 2);
+        assert_eq!(rest.next, None);
+        assert!(first.receipts.last().unwrap().at < rest.receipts[0].at);
+    }
+
     #[test]
     fn read_says_how_the_vault_is_rooted() {
         let bed = Bed::with_owner("ann");
@@ -171,4 +328,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // `HandRootOnArgs` is read for a vault rooted before pins.
     w.form::<HandPinnedRootOnArgs>(Name::new("vault.hand_root_on_args"));
     w.form::<VaultSeen>(Name::new("vault.vault_seen"));
+    w.form::<ReceiptsAsk>(Name::new("vault.receipts_ask"));
+    w.form::<ReceiptsPage>(Name::new("vault.receipts_page"));
 }
