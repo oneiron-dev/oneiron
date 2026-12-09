@@ -667,7 +667,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             // THE KILLED START IS CLOSED AT THE NEXT (row m3-killed-start-is-closed-at-the-next): the door's starts of
             // this seat whose server is gone are closed first, and the start says so in ONE line, its first.
             if let Some(folder) = &hook.folder
-                && let Some(line) = close_killed_starts(folder, session.as_deref(), hook.place.as_deref(), hook.room.as_deref())
+                && let Some(line) = close_killed_starts(&hook, folder, session.as_deref())
             {
                 println!("{line}");
             }
@@ -1255,7 +1255,13 @@ fn utc_text(seconds: u64) -> String {
 /// `None` when nothing was closed. The starts of hooks, those that named no session and (row
 /// m3-killed-named-session-closed-at-next) those that named one other than this start's, are closed so when their
 /// harness is gone ([`harness_gone`]).
-fn close_killed_starts(folder: &std::path::Path, session: Option<&str>, place: Option<&str>, room: Option<&str>) -> Option<String> {
+///
+/// A MARK WITH NO TURN IS CLOSED WITHOUT A TURN (row hole-orphan-start-mark-closed-quietly): a gone start that opened
+/// no turn and acted not ([`opened_no_turn`]) is ended with NO turn in the room ([`end_quietly`]): nothing of it is
+/// posted, and the start's line does not name it. A start that opened its turn is closed as above, and its closing
+/// names when that session began and its mark's last beat, so a reader places it before the turns that began later.
+fn close_killed_starts(hook: &Hook, folder: &std::path::Path, session: Option<&str>) -> Option<String> {
+    let (place, room) = (hook.place.as_deref(), hook.room.as_deref());
     let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
     let now = std::time::SystemTime::now();
     let found_at = utc_text(now.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
@@ -1275,26 +1281,43 @@ fn close_killed_starts(folder: &std::path::Path, session: Option<&str>, place: O
             continue;
         }
         let door = theirs.starts_with(DOOR_SESSION);
-        let hook = theirs.starts_with(HOOK_SESSION);
-        let beat_age = file.metadata().and_then(|m| m.modified()).ok().and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
+        let nameless = theirs.starts_with(HOOK_SESSION);
+        let modified = file.metadata().and_then(|m| m.modified()).ok();
+        let beat_age = modified.and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
         let Some(why) = (if door { server_gone(&text, beat_age) } else { harness_gone(&text, beat_age) }) else { continue };
         // the mark is taken by this start alone; a start that lost the race leaves it to the one that won
         let taken = path.with_extension(format!("{}.closing", std::process::id()));
         if std::fs::rename(&path, &taken).is_err() {
             continue;
         }
-        let by = session.map(|s| format!("the start of session {s}")).unwrap_or_else(|| "a start of this seat".into());
-        let said = if hook {
+        let (began, last_beat) = (mark_began(&text), modified.map(seconds_of).map(utc_text).unwrap_or_else(|| "not read".into()));
+        // THE MARK ALONE: no turn of it stands in the room, so none is posted for it; its end is kept in the vault
+        if opened_no_turn(folder, theirs, &text) {
+            match end_quietly(hook, theirs, &began, &last_beat, &why, &found_at) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&taken);
+                }
+                Err(e) => {
+                    // kept for a later start, which tries again; the start's page says nothing of it
+                    let _ = std::fs::rename(&taken, &path);
+                    eprintln!("oneiron hook: the start mark {theirs}, which opened no turn, is not ended yet (a later start tries again): {e}");
+                }
+            }
+            continue;
+        }
+        let by = session.map(|s| format!("the start of session {s} of this seat")).unwrap_or_else(|| "a start of this seat".into());
+        let when = format!("That session began at {began}; its mark's last beat was at {last_beat}.");
+        let said = if nameless {
             format!(
-                "asked: the start of a hook that named no session\ndone and said: {ENDED_WITHOUT_END_MARK}the harness of the hook start marked {theirs} (it named no session) ended without an end (killed, cut, or its machine lost): {why}. Found at {found_at} by {by} of this seat, which closed this turn then; when the harness ended is not known, and this end is kept at the finding.\n"
+                "asked: the start of a hook that named no session\ndone and said: {ENDED_WITHOUT_END_MARK}the harness of the hook start marked {theirs} (it named no session) ended without an end (killed, cut, or its machine lost): {why}. {when} Found at {found_at} by {by}, which closed this turn then; when the harness ended is not known, and this end is kept at the finding.\n"
             )
         } else if !door {
             format!(
-                "asked: the start of session {theirs} by its hook\ndone and said: {ENDED_WITHOUT_END_MARK}the harness of session {theirs} (its hook start named it) ended without an end (killed, cut, or its machine lost): {why}. Found at {found_at} by {by} of this seat, which closed this turn then; when the harness ended is not known, and this end is kept at the finding.\n"
+                "asked: the start of session {theirs} by its hook\ndone and said: {ENDED_WITHOUT_END_MARK}the harness of session {theirs} (its hook start named it) ended without an end (killed, cut, or its machine lost): {why}. {when} Found at {found_at} by {by}, which closed this turn then; when the harness ended is not known, and this end is kept at the finding.\n"
             )
         } else {
             format!(
-                "asked: the start at the door\ndone and said: {ENDED_WITHOUT_END_MARK}the door's MCP server of session {theirs} ended without an end (killed, cut, or its machine lost): {why}. Found at {found_at} by {by} of this seat, which closed this turn then; when the server ended is not known, and this end is kept at the finding.\n"
+                "asked: the start at the door\ndone and said: {ENDED_WITHOUT_END_MARK}the door's MCP server of session {theirs} ended without an end (killed, cut, or its machine lost): {why}. {when} Found at {found_at} by {by}, which closed this turn then; when the server ended is not known, and this end is kept at the finding.\n"
             )
         };
         match end_session(folder, theirs, place, room, &said) {
@@ -1320,6 +1343,55 @@ fn close_killed_starts(folder: &std::path::Path, session: Option<&str>, place: O
         line.push_str(&format!("{}{}", if closed.is_empty() { "" } else { "; " }, failed.join("; ")));
     }
     Some(line)
+}
+
+/// THE MARK ALONE (row hole-orphan-start-mark-closed-quietly): the tag of the note a start keeps, at the seat's own
+/// place, of a start mark it ended with no turn; the seat's own read of its ended marks lists the notes of kind
+/// [`ENDED_NO_TURN_KIND`] tagged so.
+pub const ENDED_NO_TURN_TAG: &str = "start-mark-ended";
+/// The note's kind and level, as the map note's: read only when asked for by name, so no search, no list that does not
+/// name its kind and no recall of a later start shows it.
+pub const ENDED_NO_TURN_KIND: &str = "research";
+/// The first words of the note's title; the mark's session follows.
+pub const ENDED_NO_TURN_TITLE: &str = "a start mark of this seat ended with no turn: ";
+/// The first words of the note's line that gives why the mark was ended.
+pub const ENDED_NO_TURN_REASON: &str = "reason: ended, no turn: ";
+
+/// A moment as seconds since the epoch (0 before it).
+fn seconds_of(at: std::time::SystemTime) -> u64 {
+    at.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// When the start of a mark (its text) began, as UTC text: its second line, the moment in nanoseconds since the epoch.
+fn mark_began(text: &str) -> String {
+    text.lines().nth(1).and_then(|l| l.trim().parse::<u128>().ok()).map(|n| utc_text((n / 1_000_000_000) as u64)).unwrap_or_else(|| "not read".into())
+}
+
+/// Whether the start of the mark of `session` (its text) opened no turn and its session acted not: the mark names no
+/// room its turn was opened in ([`ROOM_LINE`]: nothing was said in the room), no door's turn it took ([`TOOK`]), and
+/// the key folder notes no write of the session ([`SESSIONS`]).
+fn opened_no_turn(folder: &std::path::Path, session: &str, text: &str) -> bool {
+    let said = text.lines().map(str::trim).any(|l| l.starts_with(ROOM_LINE) || l.starts_with(TOOK));
+    let wrote = std::fs::read_to_string(session_file(folder, session)).is_ok_and(|t| !t.trim().is_empty());
+    !said && !wrote
+}
+
+/// THE MARK ALONE IS ENDED WITH NO TURN (row hole-orphan-start-mark-closed-quietly): the end of the start mark of
+/// `session`, which opened no turn, kept in the vault as ONE note of the seat at its own place ([`ENDED_NO_TURN_TAG`]):
+/// its session, when it began, its last beat, when and why it was ended. Nothing is posted in the room.
+fn end_quietly(hook: &Hook, session: &str, began: &str, last_beat: &str, why: &str, found_at: &str) -> Result<(), String> {
+    if hook.place.is_none() {
+        return Err("the start names no place to keep its end at".into());
+    }
+    let text = format!(
+        "session: {session}\nbegan: {began}\nlast beat: {last_beat}\nended: {found_at}, by a later start of this seat\n{ENDED_NO_TURN_REASON}its start opened no turn in the room and its session wrote nothing, so no turn is posted for it; {why}\n"
+    );
+    let args = json!({
+        "kind": ENDED_NO_TURN_KIND, "title": format!("{ENDED_NO_TURN_TITLE}{session}"), "text": text, "tags": [ENDED_NO_TURN_TAG], "about": [],
+        "overrides": { "extraction": null, "level": START_MAP_LEVEL, "retention": null, "archive_after_days": null },
+        "source": "Observed", "written_from": [], "origin": null
+    });
+    hook.call(NOTE_WRITE, &args.to_string()).map(|_| ())
 }
 
 /// `hook end` of `session` as this program, the seat's key folder `folder`, handed `said`: the turn kept, as it says.
@@ -3985,6 +4057,23 @@ mod tests {
             assert!(!start_given(folder, None), "a named session whose harness is gone counts for no other session");
             assert!(start_given(folder, Some("alpha")), "its own session's mark counts as the landed rule says");
         }
+    }
+
+    /// Row hole-orphan-start-mark-closed-quietly: a mark is the mark alone while its start named no room it opened a
+    /// turn in, took no door's turn and its session noted no write; its begin time is read from its second line.
+    #[test]
+    fn a_mark_alone_opened_no_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let bare = "hook-start-cbf29ce484222325-1-2\n1796769480198241222\n1/1\n";
+        assert!(opened_no_turn(folder, "hook-start-cbf29ce484222325-1-2", bare));
+        assert!(!opened_no_turn(folder, "s", &format!("s\n1\n{ROOM_LINE}r-1\n")), "a turn opened in a room");
+        assert!(!opened_no_turn(folder, "s", &format!("s\n1\n{TOOK}{DOOR_SESSION}1-2\n")), "a door's turn taken");
+        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
+        std::fs::write(session_file(folder, "w"), "n-1\n").unwrap();
+        assert!(!opened_no_turn(folder, "w", "w\n1\n"), "a session that wrote a note acted");
+        assert_eq!(mark_began(bare), "2026-12-08T22:38:00Z");
+        assert_eq!(mark_began("s\nnot a moment\n"), "not read");
     }
 
     /// Row m3-door-start-joins-the-seats-open-turn: the join key is the room. A server told the room joins a live hook
