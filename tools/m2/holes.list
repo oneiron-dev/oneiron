@@ -12,6 +12,7 @@
 # last the two that take about ten minutes each. A script that is no check stands in tools/m2/holes.helpers with its
 # reason. A new check of tools/m2 goes on this list, else every_check_listed.sh is red. A line starting with # is a comment.
 orphan_start_mark bash tools/m2/orphan_start_mark.sh
+trial_hole_census_check bash tools/m2/trial_hole_census_check.sh
 hook_end_newest_turn bash tools/m2/hook_end_newest_turn.sh
 hole_hook_part_refused bash tools/m2/hole_hook_part_refused.sh
 start_recall_current bash tools/m2/start_recall_current.sh
