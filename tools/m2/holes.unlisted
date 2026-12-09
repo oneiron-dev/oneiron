@@ -1,0 +1,4 @@
+# tools/m2/holes.unlisted: the scripts of tools/m2 whose header names a hole's row or a dated hole of the trial and that
+# neither holes.list nor booked.list names, each with one line of reason (row holes-list-names-every-holes-check; read by
+# tools/m2/holes_list_whole.sh): what the list's caller cannot give that check, or why it is no check.
+trial.sh the trial vault's own command (start, upgrade, status, path-unit), no check: it acts on a standing vault, which no run of holes.list touches

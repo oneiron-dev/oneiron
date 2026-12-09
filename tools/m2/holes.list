@@ -13,6 +13,10 @@
 # reason. A new check of tools/m2 goes on this list, else every_check_listed.sh is red. A line starting with # is a comment.
 orphan_start_mark bash tools/m2/orphan_start_mark.sh
 trial_hole_census_check bash tools/m2/trial_hole_census_check.sh
+own_live_start_mark_kept bash tools/m2/own_live_start_mark_kept.sh
+start_mark_known_by_session_name bash tools/m2/start_mark_known_by_session_name.sh
+turn_end bash tools/m2/turn_end.sh
+hook_start_time bash tools/m2/hook_start_time.sh
 hook_end_newest_turn bash tools/m2/hook_end_newest_turn.sh
 hole_hook_part_refused bash tools/m2/hole_hook_part_refused.sh
 start_recall_current bash tools/m2/start_recall_current.sh
@@ -25,6 +29,7 @@ end_without_start_books_writes bash tools/m2/end_without_start_books_writes.sh
 start_hook_plan_bytes bash tools/m2/start_hook_plan_bytes.sh
 seat_note_own_session_copies bash tools/m2/seat_note_own_session_copies.sh
 every_check_listed bash tools/m2/every_check_listed.sh
+holes_list_whole bash tools/m2/holes_list_whole.sh
 attach_antigravity bash tools/m2/attach_antigravity.sh
 ask_answer_closes bash tools/m2/ask_answer_closes.sh
 call_seat_key bash tools/m2/call_seat_key.sh
@@ -98,5 +103,15 @@ upgrade_readback_text M1_HOST_B=$M1_HOST_B bash tools/m2/upgrade_readback_text.s
 vault_outlives M1_HOST_B=$M1_HOST_B bash tools/m2/vault_outlives.sh
 write_retry_once bash tools/m2/write_retry_once.sh
 holes_list_machines M1_HOST_B=$M1_HOST_B M1_MODEL_SERVER=$M1_MODEL_SERVER M1_MODEL_ID=$M1_MODEL_ID bash tools/m2/holes_list_machines.sh
+doc_replace M1_HOST_B=$M1_HOST_B bash tools/m2/doc_replace.sh
+hole_upgrade_whole_or_not M1_HOST_B=$M1_HOST_B bash tools/m2/hole_upgrade_whole_or_not.sh
+hole_verbs_listed_when_passed_on bash tools/m2/hole_verbs_listed_when_passed_on.sh
+list_index bash tools/m2/list_index.sh
+list_edited_index bash tools/m2/list_edited_index.sh
+note_pin bash tools/m2/note_pin.sh
+reply_budget bash tools/m2/reply_budget.sh
+room_newest bash tools/m2/room_newest.sh
+room_read_flat bash tools/m2/room_read_flat.sh
+seat_key_at_once bash tools/m2/seat_key_at_once.sh
 pass_deadline bash tools/m2/pass_deadline.sh
 find_flat bash tools/m2/find_flat.sh
