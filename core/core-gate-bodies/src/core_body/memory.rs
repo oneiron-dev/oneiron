@@ -727,6 +727,11 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
 fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: DocumentReadForm = args(&read_document_at_decl(), cx, input)?;
     let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
+    // A document asked as it stands now that this reader is not shown here (none of this id, or another's) is refused
+    // by Memory's one word, the same for both, not answered as none (row m3-ten-companies-one-vault).
+    if read.is_none() && a.at.is_none() {
+        return Err(Refusal::new(core_memory::words::NOT_SHOWN, "no document of this id is shown to this reader at this place"));
+    }
     // The version read is the base of the caller's next splice that names no pin (row hole-plan-pin-base).
     if let Some(read) = &read {
         super::memory_edit::read_seen(cx, facts, a.document, &read.version);

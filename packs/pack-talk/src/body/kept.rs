@@ -197,6 +197,18 @@ impl Roster {
     }
 }
 
+/// True when the core's scoped roster read at the act's place answers that this actor may read no roster of `room`
+/// (no such room here, or one it is not in and not the Owner of). Any other answer (a refusal, a hold) is false: the
+/// read then answers as it did before.
+pub(super) fn roster_out_of_sight(call: &Call<'_>, room: Id) -> bool {
+    let args = postcard::to_allocvec(&ScopeRosterQuery { of: room, within: Window::ALWAYS, labels: false }).expect("plain data");
+    call.view.inner_read();
+    match call.core.call_verb(&READ_ROSTER, &ActInput { args, ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => matches!(postcard::from_bytes::<Option<ScopeRoster>>(&bytes), Ok(None)),
+        _ => false,
+    }
+}
+
 /// The people in the room now, through the core's scoped roster read at the act's place. A roster out of sight
 /// reads as an empty one: nobody addressed by id stands on it, and a stream's writer is not of the room. A member's
 /// handle is the name People shows for them (the roster's `label`): a typed handle names the member who carries it.
@@ -335,7 +347,15 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 ReadAsk::Thread(_) => u64::try_from(call.body.int(call.cx, &keys::THREAD_FRESH_FOR)?).unwrap_or(0).saturating_mul(1_000),
                 _ => 0,
             };
-            answer_read(&read_room(call, read_ask.room(), Roster::Unread)?, read_ask, rows, Freshness { now: call.cx.at, fresh_for_ms })
+            let read = read_room(call, read_ask.room(), Roster::Unread)?;
+            // A thread, a turn or a span of a room this reader is shown no turn of here and whose roster it may not read
+            // here (no such room at this place, or not its room) is refused by name, not answered as an empty page. The
+            // room's own read still answers its empty page there (the keeper tests pin it, TALK-N10: the core's roster
+            // read cannot tell a room of the reader's at another place from one not its own).
+            if !matches!(read_ask, ReadAsk::Room(_)) && read.standing.turns.iter().all(|t| read.standing.unseen.contains(&t.id)) && roster_out_of_sight(call, read_ask.room()) {
+                return Err(refuse(words::NOT_IN_ROOM, format!("room {} is not a room this reader is in at this place: it reads no turn and no roster of it here", read_ask.room())));
+            }
+            answer_read(&read, read_ask, rows, Freshness { now: call.cx.at, fresh_for_ms })
         }
     }
 }
