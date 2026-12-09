@@ -58,9 +58,11 @@
 //!   alone showed it nothing of what was carried for it. So at a session's FIRST start in the room, whatever its words,
 //!   the start shows, after the newest plan: the newest handover carried for the person (its own newest plan titled
 //!   [`CARRIED`]) whole, as the charter is shown; the titles of its carried memory notes (its own notes of kind
-//!   [`MEMORY_KIND`] titled so), each with the one call that reads it; and, when a handover was carried for it, its last
-//!   Complete turns in the room's page (at most [`FIRST_TURNS`]), oldest first (a fresh session of a seat with nothing
-//!   carried recalls by its words alone: TEAM3-09, a start whose words match nothing shows no earlier turn). THE SIGN is what the vault holds already: the start names a session, and
+//!   [`MEMORY_KIND`] titled so), each with the one call that reads it; and, when a handover was carried for it or the
+//!   start names no query (row door-start-no-query-shows-old-turns: the door's start for a session no hook started, a
+//!   hook start with no words; no query is not a query that matches nothing), its last Complete turns in the room's
+//!   page (at most [`FIRST_TURNS`]), oldest first (a fresh session of a seat with nothing carried whose start names
+//!   words recalls by them alone: TEAM3-09, a start whose words match nothing shows no earlier turn). THE SIGN is what the vault holds already: the start names a session, and
 //!   the person's newest turn in the room's page that a start opened was not opened by that session (its opening's
 //!   `session:` line, read cut in the start's last request, no request more), or the page holds none. A start of a
 //!   session that opened a turn before, and a start that names no session, show what they showed before; only a first
@@ -550,14 +552,11 @@ fn outside_block(room: &str, page: &Value) -> Option<(Vec<String>, String, Strin
 }
 
 /// The person's last Complete turns of the page (`turns`, newest first) a first start reads whole and shows: those the
-/// recall does not show already, in a room, and only when a handover was carried for the person (`handover`, a seat
-/// moved in). A fresh session of a seat with nothing carried recalls by its words alone (row
-/// replay-start-no-match-shows-no-old-turns; TEAM3-09: a start whose words match nothing shows no earlier turn and
-/// reads none whole).
-fn carried_turns(room: Option<&str>, handover: Option<&Value>, turns: &[Value], recalled: &[String]) -> Vec<Value> {
-    if handover.is_none() {
-        return Vec::new();
-    }
+/// recall does not show already, in a room. The start passes them only when a handover was carried for the person (a
+/// seat moved in) or when it names no query (row door-start-no-query-shows-old-turns); a fresh session of a seat with
+/// nothing carried whose start names words recalls by them alone (row replay-start-no-match-shows-no-old-turns;
+/// TEAM3-09: a start whose words match nothing shows no earlier turn and reads none whole).
+fn carried_turns(room: Option<&str>, turns: &[Value], recalled: &[String]) -> Vec<Value> {
     turns.iter().filter(|t| room.is_some() && !recalled.contains(&format!("turn {}", text_of(&t["turn"])))).cloned().collect()
 }
 
@@ -2891,7 +2890,12 @@ impl Hook {
         // THE OPENING NAMES WHAT WAS CARRIED: a start that may be its session's first reads what was carried in this
         // request, and opens its turn after it, in one request of its own.
         let handover = plans.iter().find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED))).cloned();
-        let to_carry: Vec<Value> = if maybe_first && !matches!(sign, Sign::Later) { carried_turns(room, handover.as_ref(), &last_turns, &recalled) } else { Vec::new() };
+        // NO QUERY IS NO NO-MATCH (row door-start-no-query-shows-old-turns): a first start carries the person's last
+        // turns when a handover was carried for it, or when it names no query at all (the door's start for a session
+        // no hook started, a hook start with no words): there are no words to recall by. A start whose words match
+        // nothing shows no earlier turn (TEAM3-09).
+        let kept_turns: &[Value] = if handover.is_some() || asked.trim().is_empty() { &last_turns } else { &[] };
+        let to_carry: Vec<Value> = if maybe_first && !matches!(sign, Sign::Later) { carried_turns(room, kept_turns, &recalled) } else { Vec::new() };
         let carry_calls: Vec<(&str, String)> = if maybe_first && !matches!(sign, Sign::Later) { carried_calls(room, handover.as_ref(), &to_carry) } else { Vec::new() };
         // The tasks given to the person at the table, read with them once the person is known.
         let whom = [&person, &room_actor, &asker].into_iter().find(|p| !p.is_null()).cloned().unwrap_or(Value::Null);
@@ -3125,7 +3129,7 @@ impl Hook {
             let (carried, mut named) = if maybe_first {
                 self.carried_shown(room, session, &whom, handover.as_ref(), &recalled, carried_answers, &mut unread, &mut parts)
             } else {
-                self.carried_lines(room, session, &whom, handover.as_ref(), &last_turns, &recalled, &mut unread, &mut parts)
+                self.carried_lines(room, session, &whom, handover.as_ref(), kept_turns, &recalled, &mut unread, &mut parts)
             };
             lines.splice(carried_at..carried_at, carried);
             // THE CARRIED ASKS FROM OUTSIDE THE VAULT: their block, before the recall, and one part more the opening names.
@@ -3269,7 +3273,7 @@ impl Hook {
         if person.is_null() {
             return (Vec::new(), None);
         }
-        let turns = carried_turns(room, handover, turns, recalled);
+        let turns = carried_turns(room, turns, recalled);
         let calls = carried_calls(room, handover, &turns);
         let answered = self.told(calls.len()).and_then(|told| {
             let params: Vec<String> = calls.iter().zip(&told).map(|((verb, args), t)| self.params(verb, args, Some(t))).collect();
