@@ -17,7 +17,8 @@
 //!   Gate. No answer of the door quotes a value a line gave that it could not read ([`crate::forms::unquoted`]).
 //! - `calls` (`calls`: a list, each item the params of one `call`): each is one call through the Gate, told in the
 //!   order of the list; `answers` holds for each what `call` would have answered, as `{"result": ..}` or
-//!   `{"error": ..}`. One request and one answer carry them all: a hook's recall is one line at the door.
+//!   `{"error": ..}`. One request and one answer carry them all: a hook's recall is one line at the door. With
+//!   `arrived` (the params of `arrived`), that is answered after them in the same line, as `arrived` in the answer.
 //! - `acts_to_sign` (`call`; `as`: `{key, signature}`, the caller's key's signature over the challenge of that call,
 //!   as `call` takes it): the acts the Gate asked that key to sign after it answered that call
 //!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex). The
@@ -583,7 +584,18 @@ impl Host {
                 }
             });
         }
-        Ok(json!({"answers": answers}))
+        // THE ARRIVED IN THE SAME LINE (row hole-hook-start-time-red-on-head): a hook's start asks what came into its
+        // room after its calls, in their line, so the start is three lines at the door.
+        let Some(arrived) = &params.arrived else { return Ok(json!({"answers": answers})) };
+        let arrived = match serde_json::from_str::<Params>(arrived.get()) {
+            Ok(one) => self.door_arrived(&one, side),
+            Err(e) => Err((-32602, format!("the params of arrived do not read: {}", unquoted_text(&e, arrived.get())), None)),
+        };
+        let arrived = match arrived {
+            Ok(value) => json!({"result": value}),
+            Err((code, message, data)) => json!({"error": {"code": code, "message": message, "data": data}}),
+        };
+        Ok(json!({"answers": answers, "arrived": arrived}))
     }
 
     /// The frames of a call, for the key that proves it is theirs: `as` is read as `call` reads it. With no key
@@ -697,6 +709,9 @@ struct Params {
     room: Option<String>,
     /// A commit number of this host's store (`arrived`: the turns that came in after it).
     after: Option<u64>,
+    /// `calls`: the params of an `arrived` answered in the same line, after the calls (row
+    /// hole-hook-start-time-red-on-head).
+    arrived: Option<Box<RawValue>>,
 }
 
 /// One proof `arrived` reads a turn with: a call's name and the caller's proof over its challenge.
@@ -1116,12 +1131,34 @@ pub fn ask(door: &Path, method: &str, params: &Value) -> io::Result<Value> {
 
 /// The same, with the params as JSON text: the order of an object's fields is kept as written.
 pub fn ask_raw(door: &Path, method: &str, params: &str) -> io::Result<Value> {
+    ask_line(door, method, params, false)
+}
+
+/// The door this process heard last through its path, and when (row hole-hook-start-time-red-on-head): an answer
+/// that came whole through the path within [`BEAT_EVERY`] is a beat heard, and the next request needs none before it.
+static HEARD: std::sync::Mutex<Option<(PathBuf, Instant)>> = std::sync::Mutex::new(None);
+
+fn heard_now(door: &Path) {
+    if let Ok(mut heard) = HEARD.lock() {
+        *heard = Some((door.to_path_buf(), Instant::now()));
+    }
+}
+
+fn heard_lately(door: &Path) -> bool {
+    HEARD.lock().ok().and_then(|heard| heard.as_ref().map(|(at, when)| at == door && when.elapsed() < BEAT_EVERY)).unwrap_or(false)
+}
+
+/// One request through the door; `fresh`: a challenge for names no call was told under before, which needs no beat
+/// before it (nothing it does can be applied twice, and its names are never told again), and whose silent path says
+/// its calls were `not sent`.
+fn ask_line(door: &Path, method: &str, params: &str, fresh: bool) -> io::Result<Value> {
     serde_json::from_str::<&RawValue>(params).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("the params are no JSON: {e}")))?;
     // A request is one line. JSON that reads holds a line break only between its tokens, where a space reads the same.
     let params = params.replace(['\n', '\r'], " ");
     // The path is heard first, on a connection of its own opened and closed before the request's (a door may answer
-    // one line a connection, one connection at a time): through a path that answers no beat, nothing is written.
-    if !beat_answered(door)? {
+    // one line a connection, one connection at a time): through a path that answers no beat, nothing is written. A
+    // path that answered this process within a beat's interval was heard already (a hook's start is three lines).
+    if !fresh && !heard_lately(door) && !beat_answered(door)? {
         return Err(path_silent(door, false));
     }
     let mut stream = UnixStream::connect(door).map_err(|e| io::Error::new(e.kind(), format!("no host answers at the door {}: {e}", door.display())))?;
@@ -1134,10 +1171,11 @@ pub fn ask_raw(door: &Path, method: &str, params: &str) -> io::Result<Value> {
     // An answer that came whole stands, even when the watch spoke at the same moment.
     if !line.ends_with(b"\n") || read.is_err() {
         if silent {
-            return Err(path_silent(door, true));
+            return Err(path_silent(door, !fresh));
         }
         read?;
     }
+    heard_now(door);
     let line = String::from_utf8(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the door's answer is no text: {e}")))?;
     serde_json::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the door's answer is no JSON: {e}")))
 }
@@ -1167,7 +1205,10 @@ fn beat_answered(door: &Path) -> io::Result<bool> {
         Ok(()) => loop {
             match answers.read_until(b'\n', &mut line) {
                 Ok(0) => break Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the door closed without an answer")),
-                Ok(_) if line.ends_with(b"\n") => break Ok(true),
+                Ok(_) if line.ends_with(b"\n") => {
+                    heard_now(door);
+                    break Ok(true);
+                }
                 Ok(_) => continue,
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break Ok(false),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -1444,12 +1485,34 @@ pub fn proofs_as(door: &Path, key: &OwnKey, names: &[String]) -> io::Result<Vec<
     }
 }
 
+/// `n` calls' names, none told before, with the proofs of `key` for them: their challenges asked in ONE request at
+/// the door, with no beat before it (row hole-hook-start-time-red-on-head): a challenge of fresh names applies
+/// nothing and its names are never told again, so a path silent under it loses nothing (its calls were not sent).
+pub fn fresh_proofs_as(door: &Path, key: &OwnKey, n: usize) -> io::Result<Vec<(String, Value)>> {
+    let names: Vec<String> = (0..n).map(|_| fresh_name()).collect();
+    let asked = ask_line(door, "challenge", &json!({"calls": names}).to_string(), true)?;
+    match asked.pointer("/result/challenges").and_then(Value::as_array) {
+        Some(challenges) if challenges.len() == names.len() => {
+            names.into_iter().zip(challenges).map(|(name, c)| key.prove(&c["challenge"]).map(|proof| (name, proof)).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))).collect()
+        }
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the door gave no challenge for each of {n} calls: {}", asked.pointer("/error/message").and_then(Value::as_str).unwrap_or("its answer names none")))),
+    }
+}
+
 /// Several calls in ONE request at the door (`calls`): each item is the params of one call as JSON text. The answer to
 /// each as it came (`result` or `error`), in their order.
 pub fn ask_calls(door: &Path, calls: &[String]) -> io::Result<Vec<Value>> {
-    let asked = ask_raw(door, "calls", &format!("{{\"calls\":[{}]}}", calls.join(",")))?;
+    ask_calls_with(door, calls, None).map(|(answers, _)| answers)
+}
+
+/// The same, with the door's `arrived` (its params, `room`, `after`, `place` and `calls`, its proofs) answered in the
+/// same request after the calls (row hole-hook-start-time-red-on-head: a hook's start is three lines at the door):
+/// its answer as it came (`result` or `error`), `None` from a door that does not answer it there.
+pub fn ask_calls_with(door: &Path, calls: &[String], arrived: Option<&Value>) -> io::Result<(Vec<Value>, Option<Value>)> {
+    let more = arrived.map(|a| format!(",\"arrived\":{a}")).unwrap_or_default();
+    let asked = ask_raw(door, "calls", &format!("{{\"calls\":[{}]{more}}}", calls.join(",")))?;
     match asked.pointer("/result/answers").and_then(Value::as_array) {
-        Some(answers) if answers.len() == calls.len() => Ok(answers.clone()),
+        Some(answers) if answers.len() == calls.len() => Ok((answers.clone(), asked.pointer("/result/arrived").cloned())),
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the door did not answer each of {} calls: {}", calls.len(), asked.pointer("/error/message").and_then(Value::as_str).unwrap_or("its answer names none")))),
     }
 }

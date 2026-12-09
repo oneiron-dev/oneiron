@@ -2229,12 +2229,11 @@ impl Hook {
     }
 
     fn told(&self, n: usize) -> Result<Vec<Told>, String> {
-        let names: Vec<String> = (0..n).map(|_| door::fresh_name()).collect();
-        let proofs: Vec<Option<Value>> = match &self.key {
-            None => vec![None; n],
-            Some(key) => door::proofs_as(&self.door, key, &names).map_err(|e| e.to_string())?.into_iter().map(Some).collect(),
-        };
-        Ok(names.into_iter().zip(proofs).map(|(name, proof)| Told { name, proof }).collect())
+        match &self.key {
+            None => Ok((0..n).map(|_| Told { name: door::fresh_name(), proof: None }).collect()),
+            // Fresh names: their challenge needs no beat before it (row hole-hook-start-time-red-on-head).
+            Some(key) => Ok(door::fresh_proofs_as(&self.door, key, n).map_err(|e| e.to_string())?.into_iter().map(|(name, proof)| Told { name, proof: Some(proof) }).collect()),
+        }
     }
 
     /// What the door answered a call told with its proof, as [`Hook::call`] gives it. A call the Gate wants an act
@@ -2324,6 +2323,20 @@ impl Hook {
         Ok(ids)
     }
 
+    /// The params of the door's `arrived` for `room`: after the commit `kept` (none: 0), proved by `told`.
+    fn arrived_params(&self, room: &str, kept: Option<u64>, told: &[Told]) -> Value {
+        let calls: Vec<Value> = told.iter().filter_map(|t| Some(json!({"call": t.name, "as": t.proof.clone()?}))).collect();
+        let place: Value = self.place.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or(Value::Null);
+        json!({"room": room, "after": kept.unwrap_or(0), "place": place, "calls": calls})
+    }
+
+    /// The commit the key folder keeps for `room` ([`ROOMS_ARRIVED`]), whoever it was kept for: what a start asks
+    /// `arrived` after in its line of calls (the person is known after it, and [`Hook::arrived_answers`] judges).
+    fn arrived_kept(&self, room: &str) -> Option<Option<u64>> {
+        let file = self.folder.as_deref().and_then(|f| arrived_file(f, room))?;
+        Some(std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|kept| kept["commit"].as_u64()))
+    }
+
     /// The turns that came into `room` from another machine since this person's last start in it, as the host's
     /// store took them in (its feed by commit: the door's `arrived`, after the commit the key folder keeps in
     /// [`ROOMS_ARRIVED`]), that may be answers to the person: a turn on the room's newest page `newest` only when its
@@ -2332,7 +2345,10 @@ impl Hook {
     /// comes in once. No commit kept (a first start, a missing or cut-short file): none, and the commit is kept. A
     /// feed that no longer keeps what follows the kept commit (or a host that does not answer `arrived`): none, and the
     /// room's read back ([`ROOMS_READ_BACK`]) is dropped, so the room is read back once.
-    fn arrived_answers(&self, room: &str, newest: &[Value], me: &Value, unread: &mut Vec<Unread>) -> Vec<Value> {
+    /// `asked`: what the start's line of calls was answered for `arrived` ([`Hook::arrived_params`]), when it was
+    /// asked there (row hole-hook-start-time-red-on-head): no request more; a door that answered it not, the request
+    /// of its own as before.
+    fn arrived_answers(&self, room: &str, newest: &[Value], me: &Value, unread: &mut Vec<Unread>, asked: Option<Value>) -> Vec<Value> {
         let (Some(folder), Some(file)) = (self.folder.as_deref(), self.folder.as_deref().and_then(|f| arrived_file(f, room))) else { return Vec::new() };
         if me.is_null() {
             return Vec::new();
@@ -2342,19 +2358,23 @@ impl Hook {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(|kept| kept["person"] == *me)
             .and_then(|kept| kept["commit"].as_u64());
-        // The door names a turn only to a reader who may read it (row m3-arrived-ids-held-to-the-roster): the key's
-        // proofs for the reads it makes as this person, one a turn; more turns than proofs, and the room is read back.
-        // With no commit kept no turn is shown (below): the commit alone is asked, with no proof.
-        let told = match (self.key.is_some() && kept.is_some()).then(|| self.told(ARRIVED_PROOFS)).transpose() {
-            Ok(told) => told.unwrap_or_default(),
-            Err(e) => {
-                unread.push(Unread::of("the turns carried into the room since your last start", &e));
-                return Vec::new();
+        let answer = match asked {
+            Some(answer) => Ok(answer),
+            None => {
+                // The door names a turn only to a reader who may read it (row m3-arrived-ids-held-to-the-roster): the
+                // key's proofs for the reads it makes as this person, one a turn; more turns than proofs, and the room
+                // is read back. With no commit kept no turn is shown (below): the commit alone is asked, with no proof.
+                let told = match (self.key.is_some() && kept.is_some()).then(|| self.told(ARRIVED_PROOFS)).transpose() {
+                    Ok(told) => told.unwrap_or_default(),
+                    Err(e) => {
+                        unread.push(Unread::of("the turns carried into the room since your last start", &e));
+                        return Vec::new();
+                    }
+                };
+                door::ask(&self.door, "arrived", &self.arrived_params(room, kept, &told))
             }
         };
-        let calls: Vec<Value> = told.iter().filter_map(|t| Some(json!({"call": t.name, "as": t.proof.clone()?}))).collect();
-        let place: Value = self.place.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or(Value::Null);
-        let read = match door::ask(&self.door, "arrived", &json!({"room": room, "after": kept.unwrap_or(0), "place": place, "calls": calls})) {
+        let read = match answer {
             Ok(answer) if answer["result"].is_object() => answer["result"].clone(),
             Ok(answer) => {
                 let _ = std::fs::remove_file(&file);
@@ -2578,16 +2598,27 @@ impl Hook {
         // THE CARRIED ASKS FROM OUTSIDE THE VAULT (row m3-opening-names-carried-outside-asks): one name more, for the read
         // of the room's oldest turns in the same last request, after the reads of what was carried.
         let outside_slot = carried_slot + 2 + FIRST_TURNS;
-        let told = match self.told(sign_slot + usize::from(room.is_some() && session.is_some()) + if maybe_first { 3 + FIRST_TURNS } else { 0 }) {
+        // THE ARRIVED IN THE SAME LINE (row hole-hook-start-time-red-on-head): what came into the room from another
+        // machine since the last start is asked in this line of calls, its proofs with theirs, so a start is three
+        // lines at the door: the challenge, the calls and the last request.
+        let arrived_kept = room.and_then(|room| self.arrived_kept(room));
+        let arrived_n = if self.key.is_some() && arrived_kept.flatten().is_some() { ARRIVED_PROOFS } else { 0 };
+        let told_n = sign_slot + usize::from(room.is_some() && session.is_some()) + if maybe_first { 3 + FIRST_TURNS } else { 0 };
+        let mut told = match self.told(told_n + arrived_n) {
             Ok(told) => told,
             Err(e) => return said(&e),
+        };
+        let arrived_told = told.split_off(told_n);
+        let arrived_args = match (room, arrived_kept) {
+            (Some(room), Some(kept)) => Some(self.arrived_params(room, kept, &arrived_told)),
+            _ => None,
         };
         let params: Vec<String> = calls
             .iter()
             .zip(&told)
             .map(|((label, verb, args), told)| self.params_at(if *label == DIRECTION_TAG { self.table.as_deref() } else { self.place.as_deref() }, verb, args, Some(told)))
             .collect();
-        let answers = match door::ask_calls(&self.door, &params) {
+        let (answers, mut arrived_asked) = match door::ask_calls_with(&self.door, &params, arrived_args.as_ref()) {
             Ok(answers) => answers,
             Err(e) => return said(&e.to_string()),
         };
@@ -2758,7 +2789,7 @@ impl Hook {
                     // THE ANSWERS CARRIED IN LATE (row m3-late-carried-answer-is-recalled): an answer written on another
                     // machine at a moment older than the person's newest ended turn, or than the kept read back, that came
                     // in since the last start; found by its arrival, shown once.
-                    for id in self.arrived_answers(room, &headers, &me, &mut unread) {
+                    for id in self.arrived_answers(room, &headers, &me, &mut unread, arrived_asked.take()) {
                         if !answer_ids.contains(&id) {
                             answer_ids.push(id);
                         }
