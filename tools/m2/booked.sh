@@ -4,8 +4,8 @@
 #   bash tools/m2/booked.sh [--read m2|team|team-2] [--only <id>] [--list <file>]
 # Reads tools/m2/booked.list (--list: another file of the same form): one line a finding, its id and its booked command as
 # the read wrote it. Runs each command from the root of this tree, one at a time, as written (each makes its OWN vault), and
-# prints one line a check: "<id> green|RED|absent|none <seconds>". The last line: "booked <read>: G green, R red, A absent,
-# of T" (<read> is all with no --read and no --only). --read runs one read (M2- is m2, TEAM- team, TEAM2- team-2); --only <id> one check
+# prints one line a check: "<id> green|RED|absent|none|UNRUN <seconds>". The last line: "booked <read>: G green, R red, A absent,
+# of T" (<read> is all with no --read and no --only; ", U unrun" before "of T" when a line read UNRUN). --read runs one read (M2- is m2, TEAM- team, TEAM2- team-2); --only <id> one check
 # (and the .1 and .2 of an id with two).
 # absent: the check's file is not in this tree, its row has not landed. Its file is a path under tools/ in the command (a
 # fixture's tools/m2/<file>); a unittest named after a python file whose file has no such test; a cargo test whose
@@ -17,9 +17,13 @@
 # else cargo's own for this tree, and M1_PROGRAM: the one given, else the Replay's first booked line is built once first
 # (cargo build --locked -p host-home --bin oneiron --example oneiron_before_pages) and M1_PROGRAM is its oneiron.
 # "fixture X.sh" is bash tools/m2/X.sh in that environment.
+# A LINE THAT ASKS: the CALLER names the second machine and the model server in its own environment (M1_HOST_B, M1_MODEL_SERVER,
+# M1_MODEL_ID; M2_KITS, else ~/.config/oneiron/recovery-kits); a line whose command names one of them gets the caller's value of
+# it, no other line does. UNRUN (never green, never RED): a line asks for one the caller gave none of, or for a kits folder
+# that is not on this machine; its cause goes to standard error and nothing runs.
 # Each check's output is kept in a folder named on standard error, with the cause of each RED and absent (the last lines
 # of a RED's output). It edits no booked check, adds no assertion of its own and touches no standing vault or unit.
-# Exit 0 only when no check is RED and none absent; 1 otherwise; 2 usage.
+# Exit 0 only when no check is RED, none absent and none UNRUN; 1 otherwise; 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -83,13 +87,34 @@ absent_why() {
 }
 is_cargo_test() { [[ " $1 " =~ [[:space:]]cargo[[:space:]]+test[[:space:]] ]]; }
 
+# the caller's own machines, kept before the reads' environment blanks them; handed ONLY to a line that names the variable
+ASKABLE=(M1_HOST_B M1_MODEL_SERVER M1_MODEL_ID M2_KITS)
+declare -A GIVEN=([M1_HOST_B]=${M1_HOST_B:-} [M1_MODEL_SERVER]=${M1_MODEL_SERVER:-} [M1_MODEL_ID]=${M1_MODEL_ID:-}
+  [M2_KITS]=${M2_KITS:-$HOME/.config/oneiron/recovery-kits})
+asks() {  # the variables of ASKABLE the command names, one a line
+  local v
+  for v in "${ASKABLE[@]}"; do [[ "$1" =~ (^|[^A-Za-z0-9_])${v}([^A-Za-z0-9_]|$) ]] && echo "$v"; done
+}
+unrun_why() {  # what a line that asks lacks; nothing when it lacks nothing
+  local v out=""
+  for v in $(asks "$1"); do
+    case "$v" in
+      M2_KITS) [ -d "${GIVEN[M2_KITS]}" ] || out+="${out:+; }no kits folder ${GIVEN[M2_KITS]} on this machine" ;;
+      *) [ -n "${GIVEN[$v]}" ] || out+="${out:+; }the caller gave no $v" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/booked.XXXXXX")
 echo "booked: each check's output in $LOGS" >&2
 STATE=() WHYS=() NEED_PROGRAM=0
 for ((k = 0; k < ${#IDS[@]}; k++)); do
   if [ "${CMDS[$k]}" = none ]; then STATE[$k]=none; WHYS[$k]=""; continue; fi
   WHYS[$k]=$(absent_why "${CMDS[$k]}")
-  if [ -n "${WHYS[$k]}" ]; then STATE[$k]=absent; else STATE[$k]=run; NEED_PROGRAM=1; fi
+  if [ -n "${WHYS[$k]}" ]; then STATE[$k]=absent; continue; fi
+  WHYS[$k]=$(unrun_why "${CMDS[$k]}")
+  if [ -n "${WHYS[$k]}" ]; then STATE[$k]=unrun; else STATE[$k]=run; NEED_PROGRAM=1; fi
 done
 
 export M1_CONFIG=/dev/null M1_HOST_B="" M1_MODEL_SERVER="" M1_MODEL_ID="" GIT_ALLOW_PROTOCOL=file PYTHONDONTWRITEBYTECODE=1
@@ -109,15 +134,16 @@ fi
 case "${M1_PROGRAM:-}" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
 export M1_PROGRAM
 
-G=0 RED=0 A=0
+G=0 RED=0 A=0 U=0
 for ((k = 0; k < ${#IDS[@]}; k++)); do
   id=${IDS[$k]} cmd=${CMDS[$k]} log=$LOGS/${IDS[$k]}.log
   case "${STATE[$k]}" in
     none) echo "$id none 0"; continue ;;
     absent) A=$((A + 1)); echo "$id absent 0"; echo "  $id absent: ${WHYS[$k]}" >&2; continue ;;
+    unrun) U=$((U + 1)); echo "$id UNRUN 0"; echo "  $id UNRUN: ${WHYS[$k]}" >&2; continue ;;
   esac
   t0=$(date +%s)
-  ( cd "$ROOT" && exec bash -c 'fixture() { bash "tools/m2/$1"; }
+  ( cd "$ROOT" && for v in $(asks "$cmd"); do export "$v=${GIVEN[$v]}"; done && exec bash -c 'fixture() { bash "tools/m2/$1"; }
 '"$cmd" ) > "$log" 2>&1 < /dev/null
   rc=$?
   secs=$(( $(date +%s) - t0 ))
@@ -133,5 +159,5 @@ for ((k = 0; k < ${#IDS[@]}; k++)); do
 done
 LABEL=${READ:-all}
 [ -z "$ONLY" ] || [ -n "$READ" ] || [ "$(read_of "$ONLY")" = other ] || LABEL=$(read_of "$ONLY")
-echo "booked $LABEL: $G green, $RED red, $A absent, of ${#IDS[@]}"
-[ "$RED" = 0 ] && [ "$A" = 0 ]
+echo "booked $LABEL: $G green, $RED red, $A absent,$([ "$U" = 0 ] || echo " $U unrun,") of ${#IDS[@]}"
+[ "$RED" = 0 ] && [ "$A" = 0 ] && [ "$U" = 0 ]
