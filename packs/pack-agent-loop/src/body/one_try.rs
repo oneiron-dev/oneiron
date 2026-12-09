@@ -93,14 +93,43 @@ fn read_one(view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Option<Strin
     }
 }
 
+/// The word of a call line and what follows it. The bare form is the seat text's (`SAY done`); a model writes the
+/// same call with a list mark before it (`- `, `* `, `1. `), its word in emphasis (`**SAY**`) or a colon after the
+/// word (`SAY: done`), and each of these is the same call. The word is upper case, as the seat text spells it: a
+/// line of speech that starts with `Note` is no call.
+fn call_line(line: &str) -> Option<(&'static str, &str)> {
+    let line = line.trim().trim_matches('`').trim();
+    let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let line = if digits.len() < line.len() && (digits.starts_with(". ") || digits.starts_with(") ")) { &digits[1..] } else { line };
+    let line = line.trim_start_matches(|c: char| matches!(c, '-' | '*' | '+' | '_' | '>' | '#' | '•') || c.is_whitespace());
+    for word in ["NOTE", "SAY"] {
+        let Some(rest) = line.strip_prefix(word) else { continue };
+        let marks = rest.trim_start_matches(['*', '_', '`']);
+        let after = marks.strip_prefix(':').unwrap_or(marks);
+        // the word stands alone: `NOTES ...` or `SAYING ...` is no call
+        if !after.starts_with(char::is_whitespace) && after.len() == marks.len() {
+            continue;
+        }
+        let after = after.trim_start_matches(['*', '_']).trim().trim_end_matches('`').trim();
+        if !after.is_empty() {
+            return Some((word, after));
+        }
+    }
+    None
+}
+
 /// The reply's program: the calls it names, in order, as the try forwards them. `place` is the try's own (the carry
 /// session's): talk's post reads its place from its frame, so a `SAY` names it; a note is written at the call's place.
+/// THE TRY ENDS WITH ITS TURN IN THE ROOM (row m2-step-6-try-ends-before-the-wrap): a reply whose program carries
+/// calls but no `SAY` (the seat text's last call, `then SAY done`) ends with the try's own turn after them, saying
+/// done; the agent's work is never left with no word in the task's thread. A reply with no call at all carries none.
 pub fn program(reply: &str, asked: &TryAsked, place: Place) -> Vec<CarriedCall> {
     let reply = reply.rsplit("</think>").next().unwrap_or(reply);
     let mut calls = Vec::new();
+    let mut said = false;
     for line in reply.lines() {
-        let line = line.trim().trim_matches('`').trim();
-        if let Some(rest) = line.strip_prefix("NOTE ") {
+        let Some((word, rest)) = call_line(line) else { continue };
+        if word == "NOTE" {
             let (title, text) = rest.split_once('|').unwrap_or((rest, ""));
             let args = NoteCreate {
                 kind: "observation".into(),
@@ -114,25 +143,34 @@ pub fn program(reply: &str, asked: &TryAsked, place: Place) -> Vec<CarriedCall> 
                 origin: None,
             };
             calls.push(CarriedCall { verb: outside::NOTES_CREATE, args: encode(&args), place: None });
-        } else if let Some(text) = line.strip_prefix("SAY ") {
-            let args = TurnPost {
-                room: asked.room,
-                thread: Some(asked.turn),
-                head: Some(asked.turn),
-                answers: None,
-                addressed: Vec::new(),
-                once_for: None,
-                continues: None,
-                regenerates: None,
-                started_session: None,
-                parts: vec![(text.trim().into(), None)],
-                end: 0,
-                level: None,
-            };
-            calls.push(CarriedCall { verb: outside::TALK_TURN_POST, args: encode(&args), place: Some(place) });
+        } else {
+            calls.push(turn_post(rest, asked, place));
+            said = true;
         }
     }
+    if !said && !calls.is_empty() {
+        calls.push(turn_post("done", asked, place));
+    }
     calls
+}
+
+/// The agent's turn in the task's thread, after the task: talk's post, at the try's own place.
+fn turn_post(text: &str, asked: &TryAsked, place: Place) -> CarriedCall {
+    let args = TurnPost {
+        room: asked.room,
+        thread: Some(asked.turn),
+        head: Some(asked.turn),
+        answers: None,
+        addressed: Vec::new(),
+        once_for: None,
+        continues: None,
+        regenerates: None,
+        started_session: None,
+        parts: vec![(text.trim().into(), None)],
+        end: 0,
+        level: None,
+    };
+    CarriedCall { verb: outside::TALK_TURN_POST, args: encode(&args), place: Some(place) }
 }
 
 pub fn entry(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &[u8]) -> Result<Answer, Refusal> {
@@ -188,4 +226,67 @@ pub fn entry(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &[u8]
         .collect();
     let done = TryDone { calls: calls.iter().map(|call| call.verb.as_str().to_string()).collect(), model: head.served_model.clone(), model_calls: 1 };
     Ok(Answer { output: encode(&done), work, ..Answer::default() }.ending_in(words::RESTED))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+
+    fn asked() -> TryAsked {
+        TryAsked { room: Id::of(Purpose::new("loop.tests"), &[b"room"]), turn: Id::of(Purpose::new("loop.tests"), &[b"turn"]), rows: Vec::new() }
+    }
+
+    fn place() -> Place {
+        Place::whole_world(Id::of(Purpose::new("loop.tests"), &[b"home"]))
+    }
+
+    fn note(title: &str, text: &str) -> CarriedCall {
+        let args = NoteCreate { kind: "observation".into(), title: title.into(), text: text.into(), tags: Vec::new(), about: Vec::new(), overrides: [None; 4], source: Source::Inferred, written_from: Vec::new(), origin: None };
+        CarriedCall { verb: outside::NOTES_CREATE, args: encode(&args), place: None }
+    }
+
+    /// The seat text's own form, and the forms a model writes the same calls in besides: a list mark, emphasis, a
+    /// colon after the word, a fence's ticks. A line of speech, a longer word and a word with nothing after it are
+    /// no call.
+    #[test]
+    fn a_call_line_reads_in_the_forms_a_model_writes_it() {
+        for line in ["SAY done", "  SAY done  ", "`SAY done`", "SAY: done", "- SAY done", "* SAY done", "1. SAY done", "2) SAY done", "**SAY** done", "**SAY:** done", "**SAY**: done", "_SAY_ done", "> SAY done", "SAY\tdone"] {
+            assert_eq!(call_line(line), Some(("SAY", "done")), "{line:?}");
+        }
+        assert_eq!(call_line("- NOTE seat-1 | the seat ran"), Some(("NOTE", "seat-1 | the seat ran")));
+        assert_eq!(call_line("NOTE: seat-1 | the seat ran"), Some(("NOTE", "seat-1 | the seat ran")));
+        for line in ["Note that the title is seat-1", "Say done", "SAYING done", "NOTES seat-1 | x", "SAY", "SAY:", "**SAY**", "", "done"] {
+            assert_eq!(call_line(line), None, "{line:?}");
+        }
+    }
+
+    /// The seat text's program: a note, then the turn; the turn is posted at the try's own place, in the task's
+    /// thread.
+    #[test]
+    fn a_note_then_say_done_is_the_note_then_the_turn() {
+        let calls = program("NOTE seat-1 | the seat of our own ran this try\nSAY done", &asked(), place());
+        assert_eq!(calls, vec![note("seat-1", "the seat of our own ran this try"), turn_post("done", &asked(), place())]);
+        assert_eq!(calls[1].place, Some(place()));
+        // the reasoning a model leaves in its content is not read
+        let thought = program("<think>SAY not yet</think>\n- NOTE seat-1 | the seat of our own ran this try\n**SAY:** done", &asked(), place());
+        assert_eq!(thought, calls);
+    }
+
+    /// THE TRY ENDS WITH ITS TURN IN THE ROOM (M2 step 6 red of 9 Dec 11:29: the program was the note ONLY, and
+    /// the task's thread held no turn of the agent's): calls with no SAY end with the try's own turn saying done,
+    /// after them; a SAY the model wrote is the only turn; a reply with no call carries nothing.
+    #[test]
+    fn a_program_with_no_say_ends_with_the_trys_own_turn_saying_done() {
+        let only_the_note = program("NOTE seat-1 | the seat of our own ran this try", &asked(), place());
+        assert_eq!(only_the_note, vec![note("seat-1", "the seat of our own ran this try"), turn_post("done", &asked(), place())]);
+        let on_one_line = program("NOTE seat-1 | the seat of our own ran this try, then SAY done", &asked(), place());
+        assert_eq!(on_one_line.len(), 2);
+        assert_eq!(on_one_line[1], turn_post("done", &asked(), place()));
+        let said = program("NOTE seat-1 | x\nSAY the note is written, done", &asked(), place());
+        assert_eq!(said.iter().filter(|call| call.verb == outside::TALK_TURN_POST).count(), 1);
+        assert_eq!(said[1], turn_post("the note is written, done", &asked(), place()));
+        assert!(program("I cannot do that.", &asked(), place()).is_empty());
+        assert!(program("", &asked(), place()).is_empty());
+    }
 }
