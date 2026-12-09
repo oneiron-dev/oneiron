@@ -222,11 +222,14 @@ impl Host {
         let mut whole_at = Instant::now();
         // When the last line was answered: within DOOR_QUIET of it a tick runs as if a line waited.
         let mut line_at: Option<Instant> = None;
+        // Set once a tick leaves nothing more and the Gate owes no work: until then every tick runs whole, a line that
+        // comes is answered between two ticks, and the work the start owed is done before a line sees the commit.
+        let mut started = false;
         while !stop {
             let began = Instant::now();
             let parts_before = core_store::write_times();
             let steps_before = core_gate::tick::step_times();
-            let yields = whole_at.elapsed() < WHOLE_TICK_AT_LEAST;
+            let yields = started && whole_at.elapsed() < WHOLE_TICK_AT_LEAST;
             let quiet_in = line_at.map(|at| DOOR_QUIET.saturating_sub(at.elapsed())).filter(|left| yields && !left.is_zero());
             if quiet_in.is_some() {
                 waiting.store(true, Ordering::SeqCst);
@@ -236,6 +239,7 @@ impl Host {
             if !yields || !waiting.load(Ordering::SeqCst) {
                 whole_at = Instant::now();
             }
+            started = started || (!turn.tick.more && !self.gate.owes_work());
             let kept = Instant::now();
             self.state_keys_once();
             self.lend_peer_proof();
