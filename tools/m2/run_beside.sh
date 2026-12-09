@@ -226,14 +226,62 @@ two_at_once() {
   wait_run "$side" "$two" Ended || return 1; passed_run "$side" "$two" || return 1
   has_in_lines "$READ_JSON" "two met one" || { WHY="program.read of $two on ${side^^} does not keep 'two met one' in its last lines: $(first "$READ_OUT")"; return 1; }
 }
+# CUT_FINDER: the processes of the cut run's program on one machine, as that machine numbers them, one pid a line: the
+# same finder as cut_finder of tools/m2/run.sh (row hole-run-beside-finder-names-program; q195, q190). The program writes
+# its pid from inside its own pid namespace (behind the fence every program is 2 there, and 2 on the machine is another
+# process): it is the process whose NSpid ends in that pid AND whose working folder is this run's worktree (the same
+# folder, by device and inode), never one by NSpid alone; with its process group as the machine numbers it (never group
+# 0) and every child of them. The first call keeps what it found in <seen> (pid, start time and group of each); every
+# call names those again while they live, so what the kill left behind is still found once the process that wrote the
+# pid is gone. Exit 1 when it cannot look. Run as: python3 -I -c "$CUT_FINDER" <pid> <worktree> <seen>.
+CUT_FINDER='
+import os, sys
+want, wt, seen = sys.argv[1:4]
+w = os.stat(wt)
+procs = {}  # pid: (parent, group, start time, NSpid)
+for p in os.listdir("/proc"):
+    if not p.isdigit(): continue
+    try:
+        s = open(f"/proc/{p}/stat").read(); f = s[s.rindex(")") + 2:].split()
+        ns = next((l.split()[1:] for l in open(f"/proc/{p}/status") if l.startswith("NSpid:")), [])
+    except (OSError, ValueError): continue
+    procs[int(p)] = (int(f[1]), int(f[2]), f[19], ns)
+def in_worktree(p):
+    try: c = os.stat(f"/proc/{p}/cwd")
+    except OSError: return False
+    return (c.st_dev, c.st_ino) == (w.st_dev, w.st_ino)
+found = {p for p, (_, _, _, ns) in procs.items() if ns and ns[-1] == want and in_worktree(p)}
+kept = []
+if os.path.exists(seen): kept = [l.split() for l in open(seen) if l.strip()]
+found |= {int(p) for p, start, _ in kept if int(p) in procs and procs[int(p)][2] == start}
+groups = ({procs[p][1] for p in found} | {int(g) for _, _, g in kept}) - {0}
+found |= {p for p, v in procs.items() if v[1] in groups}
+while True:
+    more = {p for p, v in procs.items() if v[0] in found} - found
+    if not more: break
+    found |= more
+if not kept:
+    with open(seen, "w") as o: o.writelines(f"{p} {procs[p][2]} {procs[p][1]}\n" for p in sorted(found))
+for p in sorted(found): print(p)'
+# cut_finder <a|b> <pid> <worktree> <seen>: CUT_FINDER on that machine (on B over ssh, the program handed as base64)
+cut_finder() {
+  if [ "$1" = a ]; then python3 -I -c "$CUT_FINDER" "$2" "$3" "$4"
+  else on_b "python3 -I -c \"\$(echo $(printf '%s' "$CUT_FINDER" | base64 -w0) | base64 -d)\" $2 $3 $4"; fi
+}
 # cut_run <a|b>: (4) the host of that machine is killed (KILL) while slow.sh runs; the program's whole process group
-# goes with it, and after the host starts again the run reads Cut and 'cut', never 'done command passed'
+# goes with it, and after the host starts again the run reads Cut and 'cut', never 'done command passed'. The program is
+# looked for by CUT_FINDER, and it must be SEEN ALIVE by it before the kill: a finder that finds nothing proves nothing.
 cut_run() {
-  local side=$1 S=${1^^} work="beside-$1-cut-$STAMP" wt pid i pgid=""; wt=$(wt_of "$1")
+  local side=$1 S=${1^^} work="beside-$1-cut-$STAMP" wt pid i spid="" pgid="" seen; wt=$(wt_of "$1")
+  if [ "$side" = a ]; then seen=$T/cut-a.seen; else seen=$TB/cut-b.seen; fi
   start_run "$side" "$work" "sh slow.sh" || return 1
   wait_file "$side" "$wt/slow.pid" 60 || { WHY="the sleeping program of $work was not started on $S in 30 s (no $wt/slow.pid)"; return 1; }
-  pgid=$(on_side "$side" "ps -o pgid= -p \$(cat $wt/slow.pid)" 2> /dev/null | tr -d ' ')
-  [ -n "$pgid" ] || { WHY="the sleeping program of $work on $S has no live process (pid in $wt/slow.pid)"; return 1; }
+  spid=$(on_side "$side" "tr -d ' \n' < $wt/slow.pid" 2> /dev/null)
+  [[ "$spid" =~ ^[0-9]+$ ]] || { WHY="the sleeping program of $work on $S wrote no pid in $wt/slow.pid"; return 1; }
+  cut_finder "$side" "$spid" "$wt" "$seen" > "$T/cut.alive" 2> "$T/cut.find.err" || { WHY="the program of the cut run $work could not be looked for on $S: $(first "$T/cut.find.err")"; return 1; }
+  [ -s "$T/cut.alive" ] || { WHY="the program of the cut run $work was never found alive on $S before the kill: no process there whose NSpid ends in the pid it wrote ($spid) and whose working folder is its worktree $wt"; return 1; }
+  pgid=$(on_side "$side" "cut -d' ' -f3 $seen | sort -u | tr '\n' ' '" 2> /dev/null); pgid=${pgid% }
+  passed "the program of the cut run $work alive on $S before the kill, as the machine numbers it: pids $(first "$T/cut.alive"), process group $pgid"
   if [ "$side" = a ]; then
     pid=$A_PID; kill -KILL "$pid" 2> /dev/null || { WHY="host A (pid $pid) could not be killed to cut $work"; return 1; }
     wait "$pid" 2> /dev/null; A_PID=""
@@ -241,8 +289,9 @@ cut_run() {
     on_b "kill -KILL $B_PID" 2> /dev/null || { WHY="host B (pid $B_PID) could not be killed to cut $work"; return 1; }
     B_PID=""
   fi
-  for i in $(seq 1 30); do on_side "$side" "pgrep -g $pgid" > "$T/cut.left" 2> /dev/null || break; sleep 0.5; done
-  on_side "$side" "pgrep -g $pgid" > "$T/cut.left" 2> /dev/null && { WHY="the program of the cut run $work (process group $pgid) is still alive 15 s after host $S was killed: $(first "$T/cut.left")"; return 1; }
+  for i in $(seq 1 30); do cut_finder "$side" "$spid" "$wt" "$seen" > "$T/cut.left" 2> "$T/cut.find.err" && ! [ -s "$T/cut.left" ] && break; sleep 0.5; done
+  cut_finder "$side" "$spid" "$wt" "$seen" > "$T/cut.left" 2> "$T/cut.find.err" || { WHY="the program of the cut run $work could not be looked for on $S after the kill: $(first "$T/cut.find.err")"; return 1; }
+  [ -s "$T/cut.left" ] && { WHY="the program of the cut run $work (process group $pgid) is still alive 15 s after host $S was killed: $(first "$T/cut.left")"; return 1; }
   if [ "$side" = a ]; then start_a --peer "$B_MACHINE=$(peer_door_of_b)" || return 1; else start_b --peer "$A_MACHINE=$(peer_door_of_a)" || return 1; fi
   wait_run "$side" "$work" Cut || return 1
   [ "$(jget "$READ_JSON" reads)" = cut ] || { WHY="program.read of the cut run $work on $S, after $S started again, does not read 'cut': $(first "$READ_OUT")"; return 1; }
