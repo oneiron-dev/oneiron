@@ -7,6 +7,7 @@ trial-holes-by-stretch-apparatus-apart; the Orchestrator's sections of 9 Dec 12:
         --upgrades <folder of the upgrades' run folders> --from <time> --to <time>
         [--vault <name in the run logs, ja-ocr-trial>] [--loop <session prefix, ja-ocr-turn->]
         [--first-named <time>] [--ruled '<from> <to> <what was ruled, and whose section>'] ...
+        [--grades <the table's sqlite file: its step 7 rows of M2's grades, table m2_grades; read only>]
 
 READ ONLY, AS THE OWNER: its calls go to the Owner's door alone (`vault.receipts`, the listing of row
 owner-lists-receipts-by-time; `notes.list` of the seat's start-mark-ended notes at its place; `talk.read.room` of its room),
@@ -34,14 +35,28 @@ product's before the first named loop turn and TO LOOK AT from it on (in neither
 turn's window that is neither the turn its end kept nor a closure is a DOOR START (a hook start that did not reach the
 vault), printed with its id, in neither total. The first named turn: --first-named, else the first start row of a loop
 session in hooks.jsonl (said so).
+BOTH COUNTS, ALWAYS (row trial-census-step7-reads-both-counts; the Orchestrator's section of Wed 9 Dec 15:43, q193 RULED
+(a), AN AMENDMENT MADE AFTER A COUNT WAS READ): every stretch line and the last line give the count BY THE LETTER (the rule
+above, before the amendment) and the count UNDER (a) side by side, naming his section; no form of the census gives one
+without the other. UNDER (a), ONE MATCH RULE: a read by the seat's key of people.read, talk.read.room or notes.list outside
+its sessions is APPARATUS (it voids nothing) only when a step 7 record of an M2 grade (--grades: the step 7 row of the
+grade in the table, its time `at`, written when the grade is recorded) stands 0 to N s AFTER it. N is the widest gap seen
+over every step 7 of the trial's grades (from --from to --to): a step 7's reads are the reads of those kinds at most 60 s
+before its record and after the record before it, its gap the record's time less its first read's; the widest, rounded up
+to the next 5 s, printed with that gap. A read after the record never matches; any other verb (pack.list_verbs) and any
+act never match; a read of those kinds with no such record voids its stretch as before. With no --grades no read matches.
 Last line: 'trial census: <S> stretches (<V> VOID): <T> turns, <P> product holes, <A> apparatus holes, <L> to look at
-(VOID stretches enter no total)'. Exit 0 read, 1 a source that does not read, 2 usage.
+(by the letter, ...) | under (a), ...: <S> stretches (<V'> VOID): <T'> turns, ... (VOID stretches enter no total)'.
+Exit 0 read, 1 a source that does not read, 2 usage.
 """
 import datetime
 import glob
 import json
+import math
 import os
+import pathlib
 import re
+import sqlite3
 import subprocess
 import sys
 
@@ -55,6 +70,13 @@ MARK = "ENDED WITHOUT AN END: "
 LINE = "an earlier session of this seat ended without an end: "
 MARGIN = 2.0
 STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (.*)$")
+# the amendment (a): the Orchestrator's section of Wed 9 Dec 15:43 on the lane's page (q193)
+AMEND = "(a), the Orchestrator's section of Wed 9 Dec 15:43 (q193)"
+AMEND_WORDS = "an amendment made after a count was read"
+READ_BEFORE = ("the count read by the letter before it (9 Dec 15:34): 5 stretches counted, 15 turns, 0 product holes, "
+               "1 apparatus hole; he had not read the count under (a)")
+STEP7_VERBS = ("people.read", "talk.read.room", "notes.list")
+STEP7_SEARCH = 60.0
 
 
 def usage(why):
@@ -82,7 +104,7 @@ def hm(secs):
 
 
 def args_of(argv):
-    a = {"ruled": [], "vault": "ja-ocr-trial", "loop": "ja-ocr-turn-", "first-named": None}
+    a = {"ruled": [], "vault": "ja-ocr-trial", "loop": "ja-ocr-turn-", "first-named": None, "grades": None}
     i = 0
     while i < len(argv):
         k = argv[i]
@@ -203,6 +225,41 @@ def loop_turns(path, prefix):
     return turns, closed_lines, first
 
 
+def step7_records(path):
+    """The step 7 records of M2's grades: [(at, tree, commit, green)] from the table's m2_grades, opened read only."""
+    try:
+        db = sqlite3.connect(pathlib.Path(path).absolute().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT at, tree, commit_sha, green FROM m2_grades WHERE step = 7 ORDER BY at").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        sys.stderr.write(f"trial_hole_census: the grades ({path}) do not read: {e}\n")
+        sys.exit(1)
+    return [(float(r[0]), r[1] or "-", r[2] or "-", bool(r[3])) for r in rows]
+
+
+def step7_window(records, reads, start, end):
+    """N of the match rule: the widest gap seen over every step 7 of the trial's grades (a step 7's reads: those of its
+    kinds at most STEP7_SEARCH s before its record and after the record before it), rounded up to the next 5 s.
+    Returns (N or None, the widest gap, its record, how many records in the trial, how many with reads)."""
+    widest, of, inside, with_reads, prev = None, None, 0, 0, None
+    for rec in records:
+        at = rec[0]
+        if start <= at <= end:
+            inside += 1
+            mine = [t for t in reads if at - STEP7_SEARCH <= t <= at and (prev is None or t > prev)]
+            if mine:
+                with_reads += 1
+                gap = at - min(mine)
+                if widest is None or gap > widest:
+                    widest, of = gap, rec
+        prev = at
+    if widest is None:
+        return None, None, None, inside, with_reads
+    return max(5, int(math.ceil(widest / 5.0)) * 5), widest, of, inside, with_reads
+
+
 def began_of(session):
     """When a session began, by its name alone: hook-start-<digest>-<pid>-<ns>, upgrade-check-<commit>-<UTC>,
     <loop>-YYYYMMDD-HHMMSS-<hex>; None when the name does not tell."""
@@ -245,6 +302,7 @@ def closure_session(text):
 def main(argv):
     a = args_of(argv)
     start, end = when(a["from"]), when(a["to"])
+    records = step7_records(a["grades"]) if a["grades"] else []
     owner = Owner(a["program"], a["door"])
     ups = [u for u in upgrades_of(a["upgrades"], a["vault"]) if start < u["at"] < end]
     checks = [u["check"] for u in ups]
@@ -292,6 +350,13 @@ def main(argv):
             s["apparatus_reads"] += 1
         elif not any(tw["window"][0] <= t <= tw["window"][1] for tw in turns):
             s["voids"].append((t, c.get("did") == "act", c.get("verb")))
+    # under (a): the match rule; a voiding read of step 7's kinds with a step 7 record 0 to N s after it is apparatus
+    kinds = sorted(v[0] for s in stretches for v in s["voids"] if not v[1] and v[2] in STEP7_VERBS)
+    step7_n, widest, of, inside, with_reads = step7_window(records, kinds, start, end)
+    marks_at = [r[0] for r in records]
+
+    def matched(v):
+        return step7_n is not None and not v[1] and v[2] in STEP7_VERBS and any(v[0] <= r <= v[0] + step7_n for r in marks_at)
     # the turns
     for t in turns:
         if start <= t["began"] < end:
@@ -349,31 +414,48 @@ def main(argv):
         own = next((t for t in turns if t["window"][0] <= at <= t["window"][1]), None)
         if own is not None and own["end"] is not None:
             stretch_of(at)["door"].append(f"{tid} (in {own['name']}, {hm(at)})")
-    # the lines
+    # the lines: every stretch and the last line give the count by the letter AND under (a), side by side
     total = {"turns": 0, "product": 0, "apparatus": 0, "look": 0}
-    void_n = 0
+    total_a = dict(total)
+    void_n = void_a_n = 0
     print(f"first named turn: {shown(first) if first else 'none'} ({first_said})")
     for u in ups:
         print(f"upgrade {u['run']}: at {hm(u['at'])}; apparatus: the census {hm(u['census'][0] + MARGIN)} to {hm(u['census'][1] - MARGIN)}, the check's window {hm(u['check'][0] + MARGIN)} to {hm(u['check'][1] - MARGIN)}")
+    print(f"both counts: by the letter (the rule before the amendment) and under {AMEND}, {AMEND_WORDS}; {READ_BEFORE}")
+    rule = (f"match rule under (a): a read by the seat's key of {', '.join(STEP7_VERBS)} outside its sessions is APPARATUS only"
+            f" when a step 7 record of an M2 grade (the grade's step 7 row in the table, its time at, written when the grade is"
+            f" recorded) stands 0 to N s after it; a step 7's reads: those kinds at most {STEP7_SEARCH:.0f} s before its record and"
+            f" after the record before it; a read after its record, any other verb (pack.list_verbs) and any act never match")
+    if not a["grades"]:
+        print(f"{rule}; N: none, no step 7 record was given (--grades), so no read matches")
+    elif step7_n is None:
+        print(f"{rule}; N: none, no step 7 of the trial's grades ({inside} records) has a read of those kinds, so no read matches")
+    else:
+        print(f"{rule}; N = {step7_n} s: the widest gap seen over every step 7 of the trial's grades is {widest:.1f} s (step 7 at"
+              f" {hm(of[0])} of {of[1]} {of[2]}, {'green' if of[3] else 'red'}; {with_reads} of {inside} records with reads),"
+              f" rounded up to the next 5 s")
+
+    def why(voids):
+        acts = sum(1 for v in voids if v[1])
+        ts = [v[0] for v in voids]
+        verbs = {}
+        for v in voids:
+            verbs[v[2]] = verbs.get(v[2], 0) + 1
+        return (f" ({acts} acts, {len(voids) - acts} reads by the seat's key outside its sessions, first {hm(min(ts))}, last {hm(max(ts))}:"
+                f" {', '.join(f'{k} x{c}' for k, c in sorted(verbs.items()))})")
+
     for s in stretches:
-        acts = sum(1 for v in s["voids"] if v[1])
-        reads = len(s["voids"]) - acts
         void = bool(s["voids"]) or bool(s["ruled"])
+        step7 = [v for v in s["voids"] if matched(v)]
+        left = [v for v in s["voids"] if not matched(v)]
+        void_a = bool(left) or bool(s["ruled"])
         head = f"stretch {hm(s['from'])} to {hm(s['to'])}: "
         if void:
             void_n += 1
             head += "VOID"
             if s["ruled"]:
                 head += f" (ruled: {s['ruled']})"
-            if s["voids"]:
-                ts = [v[0] for v in s["voids"]]
-                verbs = {}
-                for v in s["voids"]:
-                    verbs[v[2]] = verbs.get(v[2], 0) + 1
-                head += (f" ({acts} acts, {reads} reads by the seat's key outside its sessions, first {hm(min(ts))}, last {hm(max(ts))}:"
-                         f" {', '.join(f'{k} x{n}' for k, n in sorted(verbs.items()))})")
-            else:
-                head += " (0 acts, 0 reads by the seat's key outside its sessions)"
+            head += why(s["voids"]) if s["voids"] else " (0 acts, 0 reads by the seat's key outside its sessions)"
         else:
             head += "counts (0 acts, 0 reads by the seat's key outside its sessions)"
         body = (f"; turns {len(s['turns'])}: {', '.join(t['name'] for t in s['turns']) or '-'}"
@@ -382,15 +464,28 @@ def main(argv):
                 f"; to look at {len(s['holes']['look'])}: {'; '.join(s['holes']['look']) or '-'}"
                 f"; door starts {len(s['door'])}: {'; '.join(s['door']) or '-'}"
                 f"; apparatus reads {s['apparatus_reads']}, other keys' reads {s['other_reads']}")
-        print(head + body + ("; in NO total" if void else ""))
-        if not void:
-            total["turns"] += len(s["turns"])
-            for k in ("product", "apparatus", "look"):
-                total[k] += len(s["holes"][k])
-    print(f"trial census: {len(stretches)} stretches ({void_n} VOID): {total['turns']} turns, {total['product']} product holes, "
-          f"{total['apparatus']} apparatus holes, {total['look']} to look at (VOID stretches enter no total)")
-    return 0
+        letter = f"; by the letter: {'in NO total' if void else 'counted'}"
+        matched_words = (f"{len(step7)} step 7 reads matched, apparatus" + (f", {hm(min(v[0] for v in step7))} to {hm(max(v[0] for v in step7))}" if step7 else ""))
+        if void_a:
+            void_a_n += 1
+            under = "VOID" + (f" (ruled: {s['ruled']})" if s["ruled"] else "")
+            under += why(left) if left else " (0 acts, 0 reads by the seat's key outside its sessions)"
+            under = f"; under {AMEND}: {under}; {matched_words}; in NO total"
+        else:
+            under = f"; under {AMEND}: counts (0 acts, 0 reads by the seat's key outside its sessions); {matched_words}; counted"
+        print(head + body + letter + under)
+        for tot, v_ in ((total, void), (total_a, void_a)):
+            if not v_:
+                tot["turns"] += len(s["turns"])
+                for k in ("product", "apparatus", "look"):
+                    tot[k] += len(s["holes"][k])
 
+    def count(t, v):
+        return (f"{len(stretches)} stretches ({v} VOID): {t['turns']} turns, {t['product']} product holes, "
+                f"{t['apparatus']} apparatus holes, {t['look']} to look at")
+    print(f"trial census: {count(total, void_n)} (by the letter, the rule before the amendment) | under {AMEND}, {AMEND_WORDS}: "
+          f"{count(total_a, void_a_n)} (VOID stretches enter no total)")
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

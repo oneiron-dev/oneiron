@@ -13,6 +13,7 @@
 # reason. A new check of tools/m2 goes on this list, else every_check_listed.sh is red. A line starting with # is a comment.
 orphan_start_mark bash tools/m2/orphan_start_mark.sh
 trial_hole_census_check bash tools/m2/trial_hole_census_check.sh
+trial_census_both_counts bash tools/m2/trial_census_both_counts.sh
 own_live_start_mark_kept bash tools/m2/own_live_start_mark_kept.sh
 start_mark_known_by_session_name bash tools/m2/start_mark_known_by_session_name.sh
 turn_end bash tools/m2/turn_end.sh
