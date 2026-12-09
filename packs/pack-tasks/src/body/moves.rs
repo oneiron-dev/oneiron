@@ -476,14 +476,18 @@ impl Act<'_> {
                 let task = self.load(task)?;
                 self.in_state(&task, verb, &[TaskState::Done, TaskState::Failed])?;
                 let Some((closing, _)) = task.closing() else { return Err(refuse(words::NOT_IN_THAT_STATE, "the task has no result to set aside")) };
-                let closing = closing.id;
-                let batch = Batch::new().put(self.fact(task.id, task.place, Fact::Reopened { by: self.me(), sets_aside: closing })?).put(self.report(&task, None, ReportKind::Progress, left, Vec::new())?);
-                // The state it then reads as: the same reading with that result set aside.
+                let reopened = Fact::Reopened { by: self.me(), sets_aside: closing.id };
+                // Who, when and why (row m3-done-task-opens-again): the Reopened fact under the steering one's stamp, and
+                // in the same act its words, a report with no try; the closing result is set aside, never changed.
+                let batch = Batch::new().put(self.fact(task.id, task.place, reopened.clone())?).put(self.report(&task, None, ReportKind::Progress, left, Vec::new())?);
+                // The state it then reads as: the task's facts with this reopen folded in (what was given or taken
+                // before it stands no more) and that result set aside.
                 let results: Vec<state::ResultSeen> = task.results.iter().map(|(seen, _)| seen.clone()).collect();
                 let reports: Vec<state::ReportSeen> = task.reports.iter().map(|(seen, _)| seen.clone()).collect();
-                let mut aside = set_aside(&task.facts);
-                aside.insert(closing);
-                let state = state::state_of(task.meta.role, &task.standing, &results, &reports, &aside, task.settled.is_some());
+                let mut facts = task.facts.clone();
+                facts.push(FactSeen { id: fact_id(task.id, &reopened), fact: reopened, written_by: self.me(), at: self.cx.at });
+                let standing = facts::fold(&facts, &task.closed, &state::given_back_tries(&reports), &task.rules);
+                let state = state::state_of(task.meta.role, &standing, &results, &reports, &set_aside(&facts), task.settled.is_some());
                 steered(task.id, state, Vec::new(), batch)
             }
             // A builder's question on a row (row m3-question-rows-inside): the open ask settles on its first option,

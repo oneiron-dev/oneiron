@@ -4,7 +4,7 @@
 use super::rows::{Loaded, ceilings};
 use super::{Act, done, refuse};
 use crate::facts::Fact;
-use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
+use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry, SetAsideSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
 use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::Role;
@@ -37,11 +37,41 @@ impl Act<'_> {
             // A try still open on a task that ended by a result with no try (the Owner's close, a close as failed)
             // ends with it: set aside at that result's time, its words the close's reason (row m3-table-close-is-closed-in-the-vault).
             let closed = || closing.filter(|_| task.state.is_end()).map(|(seen, row)| TryEnded { how: TryEnd::SetAside, at: Some(seen.at), text: row.text.clone() });
-            TrySeen { attempt: holder.attempt, number: holder.number, by: holder.by, at: holder.at, ended: result.or_else(back).or_else(set_aside).or_else(closed) }
+            // A try a reopen ended (row m3-done-task-opens-again) stays ended where it ended: at the first close with no
+            // try after it began and not after the reopen, its words that close's reason; else at the reopen.
+            let reopened = || {
+                let at = task.standing.reopened_at.filter(|_| task.standing.ended_by_reopen.contains(&holder.attempt))?;
+                let close = task.results.iter().filter(|(seen, _)| seen.attempt.is_none() && seen.at >= holder.at && seen.at <= at).min_by_key(|(seen, _)| (seen.at, seen.id));
+                Some(close.map_or(TryEnded { how: TryEnd::SetAside, at: Some(at), text: String::new() }, |(seen, row)| TryEnded { how: TryEnd::SetAside, at: Some(seen.at), text: row.text.clone() }))
+            };
+            TrySeen { attempt: holder.attempt, number: holder.number, by: holder.by, at: holder.at, ended: result.or_else(back).or_else(set_aside).or_else(reopened).or_else(closed) }
         });
+        // Every result with who set it aside, when and why (row m3-done-task-opens-again): nothing of an earlier end is lost.
+        let closes_now = task.closing().map(|(seen, _)| seen.id);
+        let mut results: Vec<ResultEntry> = task
+            .results
+            .iter()
+            .map(|(seen, row)| {
+                let aside = task
+                    .facts
+                    .iter()
+                    .filter_map(|fact| match &fact.fact {
+                        Fact::Reopened { by, sets_aside } if *by == fact.written_by && *sets_aside == seen.id => {
+                            // Its words: the report with no try the same act wrote (one stamp, one writer).
+                            let why = task.reports.iter().find(|(report, _)| report.by == *by && report.at == fact.at && report.attempt.is_none() && report.kind == ReportKind::Progress);
+                            Some(SetAsideSeen { by: *by, at: fact.at, why: why.map(|(_, row)| row.text.clone()).unwrap_or_default() })
+                        }
+                        Fact::Assigned { by, sets_aside: Some(aside), .. } if *aside == seen.id => Some(SetAsideSeen { by: *by, at: fact.at, why: String::new() }),
+                        _ => None,
+                    })
+                    .min_by_key(|aside| aside.at);
+                ResultEntry { result: seen.id, attempt: seen.attempt, outcome: seen.outcome, by: seen.by, at: seen.at, text: row.text.clone(), closes: closes_now == Some(seen.id), set_aside: aside }
+            })
+            .collect();
+        results.sort_by_key(|entry| (entry.at, entry.result));
         // Who made it and when: the earliest Owner fact its own writer stamped (the one that proves the owner).
         let made = task.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
-        done(&TriesSeen { task: task.id, state: task.state, tries: tries.collect(), made_by: made.map(|seen| seen.written_by), made_at: made.map(|seen| seen.at) }, Batch::new())
+        done(&TriesSeen { task: task.id, state: task.state, tries: tries.collect(), made_by: made.map(|seen| seen.written_by), made_at: made.map(|seen| seen.at), results }, Batch::new())
     }
 
     /// `tasks.questions` (row m3-question-rows-inside): the asks at the call's place, in the order of their ids, each

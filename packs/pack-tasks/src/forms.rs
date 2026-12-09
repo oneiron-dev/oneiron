@@ -678,6 +678,34 @@ pub struct TriesSeen {
     pub tries: Vec<TrySeen>,
     pub made_by: Option<Id>,
     pub made_at: Option<Moment>,
+    /// Every result written for the task, in the order of their moments (row m3-done-task-opens-again): a Done that
+    /// a reopen set aside stays readable here, with who wrote it, when and why, and who opened the task again, when
+    /// and why. (Added at the end of the form after its first publication: the first form reads as none.)
+    #[serde(default, deserialize_with = "tail")]
+    pub results: Vec<ResultEntry>,
+}
+
+/// One result of a task as its history gives it: the try it came from (`None`: a close with no try, the steering
+/// close's), done or failed, who wrote it and when, its text; whether it is the result that closes the task now; and,
+/// when a reopen (or a redo) set it aside, by whom, when and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultEntry {
+    pub result: Id,
+    pub attempt: Option<Id>,
+    pub outcome: Outcome,
+    pub by: Id,
+    pub at: Moment,
+    pub text: String,
+    pub closes: bool,
+    pub set_aside: Option<SetAsideSeen>,
+}
+
+/// Who set a result aside, when and why: a steering reopen with its words (what is left), or a redo (no words here).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAsideSeen {
+    pub by: Id,
+    pub at: Moment,
+    pub why: String,
 }
 
 /// `tasks.list`: the tasks at the call's place.
