@@ -816,7 +816,10 @@ pub fn still_open(folder: &std::path::Path, session: &str) -> bool {
 fn doors_taken(folder: &std::path::Path, session: Option<&str>, asked: Option<&str>) -> Vec<String> {
     let took = |text: &str| -> Vec<String> { text.lines().filter_map(|l| l.trim().strip_prefix(TOOK)).map(str::to_string).collect() };
     if let Some(session) = session {
-        return std::fs::read_to_string(open_file(folder, session)).map(|t| took(&t)).unwrap_or_default();
+        // THE CLOSING END (row hole-closure-finds-the-door-turn-it-took): a later start that closes this session's
+        // killed start took its mark first ([`close_killed_starts`]: <mark>.<pid>.closing); the took lines are read there
+        let file = open_file(folder, session);
+        return std::fs::read_to_string(&file).ok().or_else(|| closing_text(&file)).map(|t| took(&t)).unwrap_or_default();
     }
     let Some(digest) = asked.map(|a| format!("{HOOK_SESSION}{}-", asks_digest(a))) else { return Vec::new() };
     let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return Vec::new() };
@@ -827,6 +830,15 @@ fn doors_taken(folder: &std::path::Path, session: Option<&str>, asked: Option<&s
         .filter(|t| t.lines().next().is_some_and(|s| s.trim().starts_with(&digest)))
         .flat_map(|t| took(&t))
         .collect()
+}
+
+/// The text of the mark `file` as a closing start took it ([`close_killed_starts`] renames it `<file>.<pid>.closing`).
+fn closing_text(file: &std::path::Path) -> Option<String> {
+    let name = format!("{}.", file.file_name()?.to_str()?);
+    std::fs::read_dir(file.parent()?).ok()?.flatten().find_map(|f| {
+        let other = f.file_name().into_string().ok()?;
+        other.strip_prefix(&name)?.ends_with(".closing").then(|| std::fs::read_to_string(f.path()).ok())?
+    })
 }
 
 /// THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried): the file of a key folder that names the
@@ -4146,6 +4158,12 @@ mod tests {
         mark_closed(folder, &door);
         assert!(!still_open(folder, &door), "the door's server ends no turn a hook took");
         assert_eq!(doors_taken(folder, Some("gamma"), None), vec![door.clone()]);
+        // the closing end (row hole-closure-finds-the-door-turn-it-took): a later start took gamma's mark to close it
+        let (gamma, closing) = (open_file(folder, "gamma"), open_file(folder, "gamma").with_extension("4242.closing"));
+        std::fs::rename(&gamma, &closing).unwrap();
+        assert_eq!(doors_taken(folder, Some("gamma"), None), vec![door.clone()], "the closing end reads the mark taken to close it");
+        assert!(doors_taken(folder, Some("gam"), None).is_empty(), "another session's closing mark is not read");
+        std::fs::rename(&closing, &gamma).unwrap();
         let mark = sessionless_mark("fold the heron");
         mark_open(folder, &mark);
         mark_line(folder, &mark, &format!("{TOOK}{door}"));
