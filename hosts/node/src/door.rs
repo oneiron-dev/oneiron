@@ -102,8 +102,10 @@ pub fn door_in(keys: &Path) -> PathBuf {
 /// THE LOOP'S OWN CLOCK (row m3-seat-answered-while-six-others-call): with this variable set (to anything) at `run`,
 /// the door's loop says on its standard error, after each turn, `host.turn: <end, ms since 1970> <ms> in=<ms>
 /// tick=<ms> out=<ms> keys=<ms>` (the turn's three parts, then the statement of keys and the proof lent after it), and
-/// after each line it answered, `host.line: <end> <ms answering> <ms it waited from its arrival> <method> <verb>`, and
-/// after each call of a line of several (`calls`), `host.call: <end> <ms> <rows the store read> <verb>`. It
+/// after each line it answered, `host.line: <end> <ms answering> <ms it waited from its arrival> <method> <verb> <write
+/// parts> took=<us> waited=<us> rows=<rows the store read for it>`, and
+/// after each call of a line of several (`calls`), `host.call: <end> <ms> <rows the store read> <verb>`, and after a turn
+/// that handed another machine units, `host.sent: <end> <machine> units=<units> out=<ms>`. It
 /// changes no answer and no turn: tools/m3/seat_answered_while_others_call.sh reads it to say what a slow call waited for.
 pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 
@@ -263,6 +265,11 @@ impl Host {
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
                 eprintln!("host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={} {} took={}us{}", unix_ms(), began.elapsed().as_millis(), kept.elapsed().as_millis(), write_parts(parts_before), began.elapsed().as_micros(), step_parts(&steps_before));
+                // What the turn handed another machine (row m3-first-hook-after-a-fill-in-time: the check sees when the
+                // backlog of a machine that was away leaves).
+                for (machine, units) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().ok().map(|units| (machine, units))) {
+                    eprintln!("host.sent: {} {} units={units} out={went_out}", unix_ms(), machine.0.to_hex());
+                }
             }
             // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
             for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
@@ -285,10 +292,11 @@ impl Host {
                 let answering = Instant::now();
                 let parts_before = core_store::write_times();
                 let (answer, stops) = self.answer_line(&one.line, one.side);
-                DOOR_ROWS_READ.fetch_add(core_store::rows_read().saturating_sub(before), Ordering::Relaxed);
+                let rows = core_store::rows_read().saturating_sub(before);
+                DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
                 if trace {
                     let (method, verb) = method_and_verb(&one.line);
-                    eprintln!("host.line: {} {} {} {method} {verb} {} took={}us waited={}us", unix_ms(), answering.elapsed().as_millis(), answering.duration_since(one.came).as_millis(), write_parts(parts_before), answering.elapsed().as_micros(), answering.duration_since(one.came).as_micros());
+                    eprintln!("host.line: {} {} {} {method} {verb} {} took={}us waited={}us rows={rows}", unix_ms(), answering.elapsed().as_millis(), answering.duration_since(one.came).as_millis(), write_parts(parts_before), answering.elapsed().as_micros(), answering.duration_since(one.came).as_micros());
                 }
                 let (written, wait_written) = mpsc::channel::<()>();
                 let _ = one.reply.send(Answer { line: answer, _written: written });

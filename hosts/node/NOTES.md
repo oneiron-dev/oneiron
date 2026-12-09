@@ -52,9 +52,11 @@ by the Gate's `receive_asking`. The loop keeps carrier state only:
 - the hand-overs: per machine, the commit it SAID IT APPLIED this machine's units of (F28 of the batch read of M1: progress
   moves on the receiver's word, not on the path's taking the units, which says only that they wait in the other door's
   memory). A receiver owes that word once its Gate took or knew a unit of the run and no row of it waits for a piece. Until
-  the word for the commit last handed at is in, `units_for` is asked again at the same commit after a wait of 1 s, doubled
-  with each hand-over in a row up to 60 s (the frames owed still go meanwhile); after it, only after a new commit: a pair
-  at rest hands nothing. And the pause after the path refused a machine: 1 s, doubled with each refusal in a row up to
+  the word for the commit last handed at is in, no new hand-over leaves, also when the commit moved, and `units_for` is
+  asked again after a wait of 1 s, or ten times what making and sending the last hand-over held the loop when that is
+  more (row m3-first-hook-after-a-fill-in-time: a whole vault of 190000 units held it 6 to 7 s), doubled with each
+  hand-over in a row up to 60 s (the frames owed still go meanwhile); after it, only after a new commit: a pair at rest
+  hands nothing. And the pause after the path refused a machine: 1 s, doubled with each refusal in a row up to
   60 s. Everything owed is kept while it lasts; `run` sleeps until the earliest of the tick's next wake and the next try
   (never longer than `longest_sleep`);
 - the work of one turn: at most `Carriage::machines_a_turn` (16) machines are looked at, in turn from where the last turn

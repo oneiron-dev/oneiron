@@ -415,13 +415,19 @@ struct Handed {
 /// moves nothing, as a word for no hand-over.
 const FLYING_KEPT: usize = 64;
 
+/// THE WAIT FOLLOWS THE COST (row m3-first-hook-after-a-fill-in-time): an unanswered hand-over is not made again
+/// before this many times what making and sending it held the loop (within the carriage's pauses). A whole vault of
+/// 190000 units held A's loop 6 to 7 s a hand-over, and made again at 1, 2 and 4 s while the other machine applied
+/// it, it held the door three times in one hook start (19.29 s); a hand-over of a few units waits the first pause.
+const AGAIN_PER_COST: u64 = 10;
+
 impl Handed {
     /// The moment the loop turns for this machine again with no new commit: the end of the pause after a refusal, or
     /// of the wait for the other machine's word at `commit`.
     fn next_try(&self, commit: u64) -> Option<Moment> {
         match self.sent {
             None => (self.retry_at > 0).then_some(Moment(self.retry_at)),
-            Some(sent) => (sent == commit && self.applied != Some(commit)).then_some(Moment(self.again_at)),
+            Some(sent) => (self.applied.is_none_or(|applied| applied < sent) && self.applied != Some(commit)).then_some(Moment(self.again_at)),
         }
     }
 }
@@ -841,12 +847,17 @@ impl Host {
             if now.authority.0 < handed.retry_at {
                 continue;
             }
-            let again = handed.sent == Some(commit);
-            let due = handed.applied != Some(commit) && (!again || now.authority.0 >= handed.again_at);
+            // THE WORD FIRST (row m3-first-hook-after-a-fill-in-time): while the other machine's word for the last
+            // hand-over is not in, no new one leaves before the wait for it ends, also when the commit moved. Each holds
+            // every row changed since `applied`: one a turn while that machine is behind passed the whole backlog over
+            // in every turn (7.96 s a turn of `out` after a fill of 5000 turns, the door answering no line meanwhile).
+            let unanswered = handed.sent.is_some_and(|sent| handed.applied.is_none_or(|applied| applied < sent));
+            let due = handed.applied != Some(commit) && (!unanswered || now.authority.0 >= handed.again_at);
             // Only what changed since the commit that machine applied; the whole vault for a machine new to this open,
             // when its wants changed or the feed no longer keeps what follows (the Gate says which).
             // What a hand-over left out, what that machine refused, and a kind that started to travel are owed again:
             // the whole vault at the next hand-over, until one is applied that owes nothing.
+            let handing_began = Instant::now();
             let (units, wants, owes) = if due {
                 let handing = self.gate.units_owed(*peer, now, handed.applied.zip(handed.applied_wants), handed.applied_owes);
                 if let Pass::Full { why, looked } = &handing.pass
@@ -876,7 +887,9 @@ impl Host {
                 Ok(()) => {
                     (handed.pause_ms, handed.retry_at) = (0, 0);
                     if !units.is_empty() {
-                        handed.again_ms = if again { doubled(handed.again_ms) } else { carriage.first_pause_ms };
+                        let cost = u64::try_from(handing_began.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_mul(AGAIN_PER_COST);
+                        let first = cost.clamp(carriage.first_pause_ms, carriage.longest_pause_ms.max(carriage.first_pause_ms));
+                        handed.again_ms = if unanswered { doubled(handed.again_ms).max(first) } else { first };
                         (handed.sent, handed.again_at) = (Some(commit), now.authority.0.saturating_add(handed.again_ms));
                         handed.flying.insert(commit, (wants, owes));
                         while handed.flying.len() > FLYING_KEPT {
