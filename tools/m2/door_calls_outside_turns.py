@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""door_calls_outside_turns.py: the reader of tools/m2/door_calls_outside_turns.sh (row trial-door-calls-outside-turns).
+
+    python3 -I door_calls_outside_turns.py <data folder> <door> <from> <to> <turns file> (--log <file> | --unit <name>)
+        [--verbs <file>]
+
+READ ONLY. It reads what the door logged (the host's `host.line: <unix ms> ...  <method> <verb> ...` lines, which a host
+writes when it runs with ONEIRON_TURN_TRACE; from a file, or from the user unit's log by `journalctl --user -u <name>`), the
+store's journal (`<data folder>/oneiron.journal`: its records are counted by their frames; each record is sealed, so its
+time and verb are not read here), and, only when the log holds calls to sort into acts and reads, the door's own list of
+verbs (`pack.list_verbs`, one read at the door, after <to>; --verbs <file> hands that list instead and the door is not
+asked). It performs no act, restarts nothing and prints no content of a row, no key and no host's name: times, the
+tool's name, act or read, and a connection's number.
+
+A CONNECTION at the door: an MCP server (a harness's session) asks the tool list (`pack.list_verbs`) at its start, and
+asks it again before each tool call by a tool's name (its lookup of the verb, followed at once by the call); the door
+names no connection on a call. So a connection is told here by its tool list: a `pack.list_verbs` that no other call
+follows within LOOKUP_SECS is a server's start, one that is followed is the lookup of that call and is told with it.
+Inside a window the first server's start is the turn's own (a turn has ONE) and every further one is a connection beyond
+it; outside every window each is a connection. A call a further connection makes after its tool list cannot be told
+from the turn's own calls, and two servers that ask within LOOKUP_SECS of each other are told as one: that is the joint
+the door lacks, and the line `joint:` says so.
+
+Times: <from>, <to> and each window are unix seconds or local `YYYY-MM-DDTHH:MM:SS[.fff]`. The turns file: one window a
+line, `<start> <end> [<name>]`; `#` starts a comment.
+Lines: one a call that is not the turns' own (`<time> <act|read> <tool> connection <n|not recorded> ...`), the kept facts
+(`door log:`, `journal:`, `joint:`), and last `outside: A acts, R reads, C connections`. When the door logged no line at
+all in the stretch (a host without the trace), nothing was measured: the last line says so with `?` for each count and
+the exit is 3. Exit 0 measured, 2 usage, 1 a source that does not read.
+"""
+import datetime
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+
+LIST = "pack.list_verbs"
+# a server asks its lookup and then the call itself at once (measured: 11 ms on an idle host)
+LOOKUP_SECS = 1.0
+LINE = re.compile(r"host\.line: (\d{12,}) \d+ \d+ (\S+) (\S+)")
+TURN = re.compile(r"host\.(?:turn|line|call): (\d{12,}) ")
+
+
+def usage(why):
+    sys.stderr.write(f"door_calls_outside_turns: {why}\n")
+    sys.exit(2)
+
+
+def when(text):
+    """Unix seconds of a time given as unix seconds or local ISO."""
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        return datetime.datetime.fromisoformat(text.replace(" ", "T")).timestamp()
+    except ValueError:
+        usage(f"{text!r} is no time (unix seconds or YYYY-MM-DDTHH:MM:SS)")
+
+
+def shown(secs):
+    return datetime.datetime.fromtimestamp(secs).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def windows_of(path):
+    out = []
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError as e:
+        usage(f"the turns file does not read: {e.strerror}")
+    for n, line in enumerate(lines, 1):
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        if len(words) < 2:
+            usage(f"line {n} of the turns file is not '<start> <end> [<name>]'")
+        start, end = when(words[0]), when(words[1])
+        out.append((start, end, " ".join(words[2:]) or f"turn {len(out) + 1}"))
+    return sorted(out)
+
+
+def log_lines(source, name, start, end):
+    if source == "--log":
+        try:
+            return open(name, encoding="utf-8", errors="replace").read().splitlines()
+        except OSError as e:
+            sys.stderr.write(f"door_calls_outside_turns: the log {name} does not read: {e.strerror}\n")
+            sys.exit(1)
+    command = ["journalctl", "--user", "-u", name, "--no-pager", "-o", "cat", "--since", f"@{int(start) - 60}", "--until", f"@{int(end) + 60}"]
+    got = subprocess.run(command, capture_output=True, text=True)
+    if got.returncode != 0:
+        sys.stderr.write(f"door_calls_outside_turns: the log of the unit {name} does not read: {got.stderr.strip()[:200]}\n")
+        sys.exit(1)
+    return got.stdout.splitlines()
+
+
+def journal_records(data):
+    """The records of the store's journal by their frames (frame 0 is its head), and whether its end is whole."""
+    path = os.path.join(data, "oneiron.journal")
+    try:
+        with open(path, "rb") as f:
+            bytes_ = f.read()
+    except OSError as e:
+        return None, f"{path} does not read: {e.strerror}"
+    at, frames = 0, 0
+    while at + 40 <= len(bytes_):
+        length = int.from_bytes(bytes_[at:at + 4], "little")
+        if at + 40 + length > len(bytes_):
+            break
+        at += 40 + length
+        frames += 1
+    return max(frames - 1, 0), "" if at == len(bytes_) else f", and {len(bytes_) - at} bytes of a record being written"
+
+
+def writes_of(door, verbs_file):
+    """Each verb's `writes` from the door's own list of verbs."""
+    if verbs_file:
+        listed = json.load(open(verbs_file, encoding="utf-8"))
+    else:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(120)
+        try:
+            s.connect(door)
+            request = {"jsonrpc": "2.0", "id": 1, "method": "call", "params": {"verb": LIST, "args": None}}
+            s.sendall((json.dumps(request) + "\n").encode())
+            answer = json.loads(s.makefile("rb").readline())
+        except (OSError, ValueError) as e:
+            sys.stderr.write(f"door_calls_outside_turns: the door did not give its list of verbs: {e}\n")
+            sys.exit(1)
+        finally:
+            s.close()
+        listed = (answer.get("result") or {}).get("output")
+        if not isinstance(listed, list):
+            sys.stderr.write(f"door_calls_outside_turns: the door's list of verbs was refused: {json.dumps(answer.get('error'))[:200]}\n")
+            sys.exit(1)
+    listed = listed.get("output", listed) if isinstance(listed, dict) else listed
+    return {v["name"]: bool(v.get("writes")) for v in listed if isinstance(v, dict) and "name" in v}
+
+
+def main(argv):
+    if len(argv) < 7 or argv[5] not in ("--log", "--unit"):
+        usage("python3 -I door_calls_outside_turns.py <data> <door> <from> <to> <turns file> (--log <file> | --unit <name>) [--verbs <file>]")
+    data, door, start, end, turns, source, name = argv[:7]
+    verbs_file = argv[8] if len(argv) >= 9 and argv[7] == "--verbs" else None
+    start, end = when(start), when(end)
+    windows = windows_of(turns)
+    lines = log_lines(source, name, start, end)
+    logged = [float(m.group(1)) / 1000 for m in map(TURN.search, lines) if m]
+    in_stretch = [t for t in logged if start <= t <= end]
+    calls = []
+    for m in map(LINE.search, lines):
+        if not m or m.group(2) not in ("call", "calls"):
+            continue
+        t = float(m.group(1)) / 1000
+        if start <= t <= end:
+            calls.extend((t, verb) for verb in m.group(3).split("+") if verb and verb != "-")
+    calls.sort()
+    records, rest = journal_records(data)
+    writes = writes_of(door, verbs_file) if calls else {}
+    listed, acts, reads, connections, own_seen = [], 0, 0, 0, set()
+    inside_calls = 0
+    for i, (t, verb) in enumerate(calls):
+        if verb == LIST and i + 1 < len(calls) and calls[i + 1][1] != LIST and calls[i + 1][0] - t <= LOOKUP_SECS:
+            # the lookup of the call that follows: told with that call
+            inside_calls += any(w[0] <= t <= w[1] for w in windows)
+            continue
+        window = next((w for w in windows if w[0] <= t <= w[1]), None)
+        kind = "act" if writes.get(verb) else "read"
+        tool = verb.replace(".", "_")
+        if window is None:
+            connection = "not recorded"
+            if verb == LIST:
+                connections += 1
+                connection = f"{connections} (its tool list: a server started outside every turn)"
+            listed.append(f"{shown(t)} {kind} {tool} connection {connection}")
+        elif verb == LIST and window in own_seen:
+            connections += 1
+            listed.append(f"{shown(t)} {kind} {tool} connection {connections} (its tool list: a second server inside the turn {window[2]}, {shown(window[0])} to {shown(window[1])}, beyond the turn's own)")
+        else:
+            if verb == LIST:
+                own_seen.add(window)
+            inside_calls += 1
+            continue
+        acts, reads = acts + (kind == "act"), reads + (kind == "read")
+    for line in listed:
+        print(line)
+    if not in_stretch:
+        print(f"door log: no line from {shown(start)} to {shown(end)}: the host logs each line only when it runs with ONEIRON_TURN_TRACE, and this one logged none (a host without it); {len(lines)} lines read")
+    else:
+        print(f"door log: {len(calls)} calls from {shown(start)} to {shown(end)}, {inside_calls} of them the turns' own ({len(windows)} windows)")
+    if records is None:
+        print(f"journal: {rest}")
+    else:
+        print(f"journal: {records} records kept, each sealed (its time, verb and actor are read inside the Gate alone){rest}; every act and every read leaves one (its receipt), and no verb lists receipts by time")
+    print(f"joint: the door names no connection on a call (not in its log, not in the receipt): a connection is told by its tool list alone, so a call a further connection makes after its tool list is not told from the turn's own, and two servers starting within {LOOKUP_SECS:g} s are told as one")
+    if not in_stretch:
+        print("outside: ? acts, ? reads, ? connections (not measured: the door logged nothing in the stretch)")
+        return 3
+    print(f"outside: {acts} acts, {reads} reads, {connections} connections")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
