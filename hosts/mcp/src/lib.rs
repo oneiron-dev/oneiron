@@ -24,7 +24,8 @@
 //! (`--reply-budget`, else `ONEIRON_REPLY_BUDGET`, else 8000; 0 turns it off). The budget counts EVERY byte of the
 //! reply as the harness receives it (row hole-doc-read-inline): the whole JSON-RPC line, its text as escaped there and
 //! the structured copy of the answer beside it (`structuredContent`, the same answer once more). A reply whose line is
-//! over it comes back as its first part, FIRST in it one line that says how many bytes are left and names the cursor; the
+//! over it only by that copy comes whole as its text, the copy left out (row hole-room-newest-door-red-on-head). A reply
+//! whose line without the copy is over it comes back as its first part, FIRST in it one line that says how many bytes are left and names the cursor; the
 //! server's own tool `reply_more` (its one field: the cursor) gives the next part the same way until none is left.
 //! Nothing is dropped, summarized or reordered: the parts joined, each without its first line, are the reply's text
 //! byte for byte (a part ends on a character's edge), and the line of each part is within the budget. The cursors are this process's own and name the eight newest
@@ -244,8 +245,8 @@ impl Replies {
     }
 
     /// A tool's result as the harness gets it in the answer to the request `asked`: unchanged when its whole line is
-    /// within the budget; else its first part (one text, no structured copy, its line within the budget), the whole
-    /// text held for `reply_more`.
+    /// within the budget; its text whole without the structured copy when that line is within it; else its first part
+    /// (one text, no structured copy, its line within the budget), the whole text held for `reply_more`.
     pub fn budgeted(&self, asked: &Value, result: Value) -> Value {
         self.budgeted_with(asked, result, None)
     }
@@ -288,6 +289,16 @@ impl Replies {
             _ => None,
         };
         let Some(text) = long else { return with_extra(result) };
+        // THE TEXT WHOLE WITHOUT ITS COPY (row hole-room-newest-door-red-on-head): a reply whose line is over the budget
+        // only by its structured copy comes whole as its text (with the door's start when it carries one), the copy left
+        // out and no reply_more line; only a reply whose own line is over the budget comes in parts
+        let mut alone = with_extra(result.clone());
+        if let Some(fields) = alone.as_object_mut() {
+            fields.remove("structuredContent");
+        }
+        if line_of(asked, &alone).len() <= self.budget {
+            return alone;
+        }
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let mut held = self.held.borrow_mut();
         held.0 += 1;
@@ -1407,8 +1418,10 @@ mod tests {
         assert!(part("r1-x", "あい", 3, 1).ends_with("cursor none: this part ends the reply]\nい"));
     }
 
-    /// Row hole-doc-read-inline: the budget counts the reply as it is sent: a text within the budget whose line, with
-    /// its escapes and the structured copy beside it, is over it comes in parts; each part's whole line is within it.
+    /// Row hole-doc-read-inline: the budget counts the reply as it is sent, with its escapes and the structured copy
+    /// beside it. Row hole-room-newest-door-red-on-head: a text within the budget whose line is over it only by that
+    /// copy comes whole as its text, the copy left out, no reply_more line; a text whose own line is over the budget
+    /// comes in parts, each part's whole line within it.
     #[test]
     fn the_budget_counts_the_whole_line_with_its_structured_copy() {
         let text: String = (0..250).map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n")).collect();
@@ -1417,6 +1430,20 @@ mod tests {
         let sent = line_of(&json!(7), &result).len();
         assert!(content < DEFAULT_BUDGET && sent > DEFAULT_BUDGET, "the text alone {content} bytes, its line {sent}");
         let replies = Replies::new(DEFAULT_BUDGET);
+        let first = replies.budgeted(&json!(7), result.clone());
+        assert!(first.get("structuredContent").is_none());
+        assert_eq!(first["content"].as_array().unwrap().len(), 1, "one text: {first}");
+        assert_eq!(content_text(&first), content_text(&result), "the reply is its text whole");
+        assert!(!content_text(&first).starts_with("[reply_more: "), "no reply_more line");
+        let whole = line_of(&json!(7), &first).len();
+        assert!(whole <= DEFAULT_BUDGET, "its line of {whole} bytes within the budget {DEFAULT_BUDGET}");
+        // a text whose own line is over the budget comes in parts
+        let text: String = (0..500).map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n")).collect();
+        let result = tool_result(json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}));
+        let mut alone = result.clone();
+        alone.as_object_mut().unwrap().remove("structuredContent");
+        let own = line_of(&json!(7), &alone).len();
+        assert!(own > DEFAULT_BUDGET, "the text's own line {own} bytes");
         let first = replies.budgeted(&json!(7), result.clone());
         assert!(first.get("structuredContent").is_none());
         let (joined, parts) = read_all(&replies, &first);
