@@ -482,6 +482,13 @@ impl Store {
         hold(&self.inner.state).clone()
     }
 
+    /// What the store's moment now holds in memory, by holder (row m3-an-act-is-small-in-memory): one line a holder,
+    /// `(holder, entries, bytes, spare)`, the spare being the capacity among those bytes that holds no entry. The rows
+    /// of each table are one holder, `rows <table>`.
+    pub fn held_by_holder(&self) -> Vec<(String, u64, u64, u64)> {
+        crate::held::census(&self.now()).into_iter().map(|(name, h)| (name, h.entries, h.bytes, h.spare)).collect()
+    }
+
     /// One moment of the store, for reading: every row, of any kind ([`SnapshotMode::Raw`]).
     // TRIAL[store-4]: the fixed snapshot stays raw, as other crates were built on it; ST-7 holds only where the Gate hands out `shown()`.
     pub fn snapshot(&self) -> Snapshot {

@@ -315,6 +315,12 @@ impl Gate {
         self.store.snapshot().seq()
     }
 
+    /// What the store holds in memory now, by holder (row m3-an-act-is-small-in-memory): `(holder, entries, bytes,
+    /// spare)` ([`core_store::Store::held_by_holder`]).
+    pub fn held_by_holder(&self) -> Vec<(String, u64, u64, u64)> {
+        self.store.held_by_holder()
+    }
+
     /// This machine's id (the storage id of this copy while it has no profile).
     pub fn machine(&self) -> core_base::fingerprint::Id {
         self.machine

@@ -61,6 +61,7 @@ mod door;
 mod engine;
 mod files;
 mod folder;
+mod held;
 mod journal;
 mod kept;
 #[cfg(feature = "lmdb")]

@@ -4,7 +4,12 @@
 
 mod linked;
 
+/// Every allocation counted, so the door's status names the heap (row m3-an-act-is-small-in-memory).
+#[global_allocator]
+static HEAP: host_node::heap::Counting = host_node::heap::Counting;
+
 fn main() -> std::process::ExitCode {
+    host_node::heap::hold_large_apart();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {
         return code;

@@ -216,6 +216,7 @@ impl Host {
         let budget = TickBudget::default();
         let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
         let mut stop = false;
+        let mut quiet = crate::heap::Quiet::default();
         // The last turn whose tick no line cut short: a tick yields to the door only while one ran whole within
         // WHOLE_TICK_AT_LEAST, so that a door that is never quiet still leaves the background work its turns.
         let mut whole_at = Instant::now();
@@ -238,6 +239,7 @@ impl Host {
             let kept = Instant::now();
             self.state_keys_once();
             self.lend_peer_proof();
+            quiet.after_turn(self.gate.seq());
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
                 eprintln!("host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={} {} took={}us{}", unix_ms(), began.elapsed().as_millis(), kept.elapsed().as_millis(), write_parts(parts_before), began.elapsed().as_micros(), step_parts(&steps_before));
@@ -342,12 +344,17 @@ impl Host {
     fn door_status(&self) -> Value {
         // One open report: each is a walk of the vault's tables.
         let report = self.gate.open_report().ok();
+        let (heap_live, heap_peak) = crate::heap::live_and_peak();
         json!({
             "vault": report.as_ref().and_then(|r| r.vault.as_ref()).map(|v| v.0.to_hex()),
             "machine": self.gate.machine().to_hex(),
             "commit": self.gate.seq(),
             // The journal's bytes this process appended, by kind (row m3-an-act-is-small-in-the-vault): [kind, steps, bytes].
             "journal_by_kind": core_store::journal_bytes_by_kind().into_iter().map(|(k, n, b)| json!([k, n, b])).collect::<Vec<Value>>(),
+            // What the store holds in memory by holder, and the heap as the program's allocator counts it (row
+            // m3-an-act-is-small-in-memory): [holder, entries, bytes, spare capacity among them].
+            "held_by_holder": self.gate.held_by_holder().into_iter().map(|(h, n, b, s)| json!([h, n, b, s])).collect::<Vec<Value>>(),
+            "heap": {"live": heap_live, "peak": heap_peak},
             "first_person": self.gate.first_person().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
             "joined": report.as_ref().is_some_and(|r| r.joined),
             "rooted": report.as_ref().is_some_and(|r| r.rooted),

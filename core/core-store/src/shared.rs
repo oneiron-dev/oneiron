@@ -167,6 +167,15 @@ impl<C: Clone> Chunks<C> {
     }
 }
 
+impl<C> Chunks<C> {
+    /// The bytes the list of chunks holds itself (row m3-an-act-is-small-in-memory): the list of groups and each group's
+    /// list of chunk pointers, each with its `Arc`'s header and room, not the chunks they point to.
+    pub fn list_bytes(&self) -> usize {
+        let groups = ARC_HEADER + std::mem::size_of::<Vec<Arc<Vec<C>>>>() + self.groups.capacity() * std::mem::size_of::<Arc<Vec<C>>>();
+        groups + self.groups.iter().map(|group| ARC_HEADER + std::mem::size_of::<Vec<C>>() + group.capacity() * std::mem::size_of::<C>()).sum::<usize>()
+    }
+}
+
 impl<C: Clone> From<Vec<C>> for Chunks<C> {
     fn from(chunks: Vec<C>) -> Self {
         let len = chunks.len();
@@ -197,6 +206,22 @@ impl<K, V> Default for SharedMap<K, V> {
     fn default() -> Self {
         SharedMap { chunks: Chunks::default(), len: 0 }
     }
+}
+
+/// The chunk to take one more entry, this moment's own, with room for that one and no more (row
+/// m3-an-act-is-small-in-memory): a chunk another moment shares is copied into a vector of its length and one, not
+/// copied and then doubled by the insert, so a chunk at rest holds its entries and no spare half beside them.
+fn own_for_one_more<T: Clone>(chunk: &mut Arc<Vec<T>>) -> &mut Vec<T> {
+    if Arc::get_mut(chunk).is_none() {
+        let mut copy = Vec::with_capacity(chunk.len() + 1);
+        copy.extend_from_slice(chunk);
+        *chunk = Arc::new(copy);
+    }
+    let own = Arc::get_mut(chunk).expect("the chunk is this moment's own");
+    if own.len() == own.capacity() {
+        own.reserve_exact(1);
+    }
+    own
 }
 
 /// The chunk that holds `key` or would take it: the last whose first key is not above it, else the first.
@@ -260,17 +285,18 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         }
         let c = chunk_of(&self.chunks, &key);
         let last = c + 1 == self.chunks.len();
-        let chunk = Arc::make_mut(self.chunks.make_mut(c));
-        let at = match chunk.binary_search_by(|(k, _)| k.cmp(&key)) {
-            Ok(i) => return Some(std::mem::replace(&mut chunk[i].1, value)),
+        let at = match self.chunks[c].binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(i) => return Some(std::mem::replace(&mut Arc::make_mut(self.chunks.make_mut(c))[i].1, value)),
             Err(i) => i,
         };
+        let chunk = own_for_one_more(self.chunks.make_mut(c));
         chunk.insert(at, (key, value));
         self.len += 1;
         if chunk.len() > MOST {
             // Keys that only grow (a put after the last key) leave the full chunk full.
             let split = if last && at + 1 == chunk.len() { MOST } else { chunk.len() / 2 };
             let tail = chunk.split_off(split);
+            chunk.shrink_to_fit();
             self.chunks.insert(c + 1, Arc::new(tail));
         }
         None
@@ -292,7 +318,9 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
             if self.chunks[left].len() + self.chunks[left + 1].len() <= MOST {
                 let right = self.chunks.remove(left + 1);
                 let right = Arc::try_unwrap(right).unwrap_or_else(|shared| (*shared).clone());
-                Arc::make_mut(self.chunks.make_mut(left)).extend(right);
+                let joined = Arc::make_mut(self.chunks.make_mut(left));
+                joined.extend(right);
+                joined.shrink_to_fit();
             }
         }
         Some(value)
@@ -314,6 +342,46 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         let c = if self.chunks.is_empty() { 0 } else { chunk_of(&self.chunks, start) };
         let skip = self.chunks.get(c).map_or(0, |chunk| chunk.partition_point(|(k, _)| k.borrow() < start));
         self.chunks.iter_from(c).enumerate().flat_map(move |(n, chunk)| chunk[if n == 0 { skip } else { 0 }..].iter().map(|(k, v)| (k, v)))
+    }
+}
+
+/// What a map, a table map or a list holds in memory (row m3-an-act-is-small-in-memory): its entries, the bytes they
+/// take (each entry's own size in its chunk, what `heap` says it holds beside, the chunks' headers and their list), and
+/// of those bytes the capacity its chunks hold beyond their entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub entries: u64,
+    pub bytes: u64,
+    pub spare: u64,
+}
+
+impl Held {
+    pub fn add(&mut self, other: Held) {
+        self.entries += other.entries;
+        self.bytes += other.bytes;
+        self.spare += other.spare;
+    }
+}
+
+/// The header of an `Arc` beside its value (two counts).
+const ARC_HEADER: usize = 16;
+
+fn held_chunks<T>(chunks: &Chunks<Arc<Vec<T>>>, heap: impl Fn(&T) -> usize) -> Held {
+    let size = std::mem::size_of::<T>();
+    let mut held = Held { entries: 0, bytes: chunks.list_bytes() as u64, spare: 0 };
+    for chunk in chunks.iter() {
+        held.entries += chunk.len() as u64;
+        held.bytes += (ARC_HEADER + std::mem::size_of::<Vec<T>>() + chunk.capacity() * size) as u64;
+        held.spare += ((chunk.capacity() - chunk.len()) * size) as u64;
+        held.bytes += chunk.iter().map(&heap).sum::<usize>() as u64;
+    }
+    held
+}
+
+impl<K, V> SharedMap<K, V> {
+    /// What this map holds ([`Held`]); `heap` names the bytes an entry holds outside its chunk.
+    pub fn held(&self, heap: impl Fn(&K, &V) -> usize) -> Held {
+        held_chunks(&self.chunks, |(k, v)| heap(k, v))
     }
 }
 
@@ -431,6 +499,13 @@ impl<V: Clone> TableMap<V> {
     }
 }
 
+impl<V> TableMap<V> {
+    /// What each table holds ([`Held`]), by table name.
+    pub fn held_by_table(&self, heap: impl Fn(&RowKey, &V) -> usize) -> Vec<(&str, Held)> {
+        self.tables.iter().map(|(name, map)| (&**name, map.held(&heap))).collect()
+    }
+}
+
 impl<V: Clone> From<BTreeMap<RowKey, V>> for TableMap<V> {
     fn from(map: BTreeMap<RowKey, V>) -> Self {
         let len = map.len();
@@ -483,12 +558,8 @@ impl<T: Clone> SharedList<T> {
 
     pub fn push(&mut self, item: T) {
         match self.chunks.last_mut() {
-            Some(last) if last.len() < MOST => Arc::make_mut(last).push(item),
-            _ => {
-                let mut chunk = Vec::with_capacity(MOST);
-                chunk.push(item);
-                self.chunks.push(Arc::new(chunk));
-            }
+            Some(last) if last.len() < MOST => own_for_one_more(last).push(item),
+            _ => self.chunks.push(Arc::new(vec![item])),
         }
         self.len += 1;
     }
@@ -517,6 +588,13 @@ impl<T: Clone> SharedList<T> {
             Arc::make_mut(self.chunks.make_mut(0)).drain(..part);
         }
         self.len -= gone + part;
+    }
+}
+
+impl<T> SharedList<T> {
+    /// What this list holds ([`Held`]).
+    pub fn held(&self, heap: impl Fn(&T) -> usize) -> Held {
+        held_chunks(&self.chunks, heap)
     }
 }
 
