@@ -32,6 +32,16 @@
 # task <id> (row <row>) reads <state>; nothing written". landed: refused by name, table.row_landed, nothing changed (take
 # and finish close a landed row): exit 3. No task for the row: tasks.not_found on stderr, exit 4. A refusal of the
 # vault: its answer printed WHOLE on stderr, exit 1; nothing is half done (the close is one act).
+# THE REOPEN MODE (row m3-table-reopen-opens-the-vault-task): a row the table opens again is opened again in the
+# vault, at the vault's Owner door, with nothing made, built or scratched:
+#   M1_PROGRAM=<oneiron> bash tools/m3/table_close_in_vault.sh --reopen <row> --reason <text> --door <the Owner's door> --place <the table's place>
+# It finds the row's task as --close finds it (the exact id with tasks.get, a row id in every page of tasks.list) and
+# calls the Owner's act tasks.steer Reopen with the reason as what is left. A task that reads Done or Failed: exit 0 and
+# ONE line "opened again: task <id> (row <row>) from <state>, now <state>, left: <reason>". A task that has not ended
+# (Open, Assigned, Taken, Blocked, Unconfirmed, Forked): exit 0, "open already: task <id> (row <row>) reads <state>,
+# held by <holder or nobody>; nothing changed" (a holder keeps it). No task for the row: tasks.not_found on stderr,
+# exit 4, as --close answers. Any other answer of the door (a refusal, or a task that reads as cancelled): its answer
+# WHOLE on stderr, exit 1; nothing is half done (the reopen is one act).
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/table_close_in_vault.sh [--keep]
 # One line a case, then the last line: "table close in vault: green (...)" or "table close in vault: red, <first unexpected
@@ -40,11 +50,12 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
-if [ "${1:-}" = --close ]; then
-  ROW="" REASON="" STATE="" DOOR="" PLACE=""
+if [ "${1:-}" = --close ] || [ "${1:-}" = --reopen ]; then
+  MODE=${1#--} ROW="" REASON="" STATE="" DOOR="" PLACE=""
+  NAME="table $MODE in vault"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --close) [ $# -ge 2 ] || usage; ROW=$2; shift 2 ;;
+      --close|--reopen) [ "$1" = "--$MODE" ] && [ $# -ge 2 ] || usage; ROW=$2; shift 2 ;;
       --reason) [ $# -ge 2 ] || usage; REASON=$2; shift 2 ;;
       --table-state) [ $# -ge 2 ] || usage; STATE=$2; shift 2 ;;
       --door) [ $# -ge 2 ] || usage; DOOR=$2; shift 2 ;;
@@ -53,11 +64,11 @@ if [ "${1:-}" = --close ]; then
     esac
   done
   [ -n "$ROW" ] && [ -n "$REASON" ] && [ -n "$DOOR" ] && [ -n "$PLACE" ] && [ -n "${M1_PROGRAM:-}" ] || usage
-  case "$STATE" in
+  if [ "$MODE" = reopen ]; then [ -z "$STATE" ] || usage; else case "$STATE" in
     landed) echo "table close in vault: refused, table.row_landed: the row $ROW is landed on the table; take and finish close a landed row in the vault; nothing changed" >&2; exit 3 ;;
     closed) ;;
     *) usage ;;
-  esac
+  esac; fi
   W=$(mktemp -d "${TMPDIR:-/tmp}/table-close.XXXXXX") || exit 1
   trap 'rm -rf "$W"' EXIT
   call() { ( cd "$W" && ONEIRON_DOOR=$DOOR timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" call "$1" --place "$PLACE" "$2" ); }
@@ -71,7 +82,7 @@ try: d = json.load(open(sys.argv[1]))
 except Exception: sys.exit(1)
 if d.get("answer") != "done": sys.exit(1)
 t = d.get("output", d)
-print(t["task"], t.get("state"))
+print(t["task"], t.get("state"), t.get("holder") or "-")
 PY
 ) || { found=""; GOT="tasks.get of the id answered: $(cat "$W/get" "$W/get.err" 2> /dev/null | head -c 300 | tr '\n\t' '  ')"; }
   fi
@@ -90,21 +101,39 @@ out = d.get("output", d)
 tasks, hit = out.get("tasks") or [], ""
 for item in tasks:
     t = item[-1] if isinstance(item, list) else item
-    if sys.argv[2] in (t.get("line"), t.get("task")): hit = "%s %s" % (t["task"], t.get("state")); break
+    if sys.argv[2] in (t.get("line"), t.get("task")): hit = "%s %s %s" % (t["task"], t.get("state"), t.get("holder") or "-"); break
 print(len(tasks), json.dumps(out.get("next")) if out.get("next") else "null", hit)
 PY
 )
-      if [ $? != 0 ]; then { echo "table close in vault: refused, the vault's tasks.list at the table's place (page $PAGES, after $AFTER):"; cat "$W/list" "$W/list.err"; } >&2; exit 1; fi
+      if [ $? != 0 ]; then { echo "$NAME: refused, the vault's tasks.list at the table's place (page $PAGES, after $AFTER):"; cat "$W/list" "$W/list.err"; } >&2; exit 1; fi
       read -r n next hit <<< "$page"
       SEEN=$((SEEN + n))
       if [ -n "$hit" ]; then found=$hit; break; fi
       [ "$next" = null ] && break
-      if [ "$next" = "$AFTER" ]; then { echo "table close in vault: refused, the vault's tasks.list at the table's place gave the same next cursor again after page $PAGES: $next"; } >&2; exit 1; fi
+      if [ "$next" = "$AFTER" ]; then { echo "$NAME: refused, the vault's tasks.list at the table's place gave the same next cursor again after page $PAGES: $next"; } >&2; exit 1; fi
       AFTER=$next
     done
   fi
-  if [ -z "$found" ]; then echo "table close in vault: refused, tasks.not_found: no task at the table's place $PLACE is the row $ROW (every list page read: $PAGES page(s), $SEEN task(s)${GOT:+; $GOT}); nothing changed" >&2; exit 4; fi
-  TASK=${found%% *}; WAS=${found#* }
+  if [ -z "$found" ]; then echo "$NAME: refused, tasks.not_found: no task at the table's place $PLACE is the row $ROW (every list page read: $PAGES page(s), $SEEN task(s)${GOT:+; $GOT}); nothing changed" >&2; exit 4; fi
+  read -r TASK WAS HOLDER <<< "$found"
+  if [ "$MODE" = reopen ]; then
+    case "$WAS" in
+      Open|Assigned|Taken|Blocked|Unconfirmed|Forked)
+        [ "$HOLDER" = - ] && HOLDER=nobody
+        echo "open already: task $TASK (row $ROW) reads $WAS, held by $HOLDER; nothing changed"; exit 0 ;;
+    esac
+    call tasks.steer "$(python3 -I -c 'import json, sys; print(json.dumps({"Reopen": {"task": sys.argv[1], "left": sys.argv[2]}}))' "$TASK" "$REASON")" > "$W/reopen" 2> "$W/reopen.err"
+    rc=$?
+    NOW=$(python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+if d.get("answer") != "done": sys.exit(1)
+print(d.get("output", d).get("state"))' "$W/reopen" 2> /dev/null)
+    if [ $rc != 0 ] || [ -z "$NOW" ]; then
+      { echo "$NAME: refused, the vault's tasks.steer Reopen of task $TASK (row $ROW, from $WAS):"; cat "$W/reopen" "$W/reopen.err"; } >&2; exit 1
+    fi
+    echo "opened again: task $TASK (row $ROW) from $WAS, now $NOW, left: $REASON"
+    exit 0
+  fi
   case "$WAS" in Done|Failed|Cancelled) echo "already closed: task $TASK (row $ROW) reads $WAS; nothing written"; exit 0 ;; esac
   call tasks.steer "$(python3 -I -c 'import json, sys; print(json.dumps({"Close": {"task": sys.argv[1], "reason": sys.argv[2]}}))' "$TASK" "$REASON")" > "$W/close" 2> "$W/close.err"
   rc=$?
