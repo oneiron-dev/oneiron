@@ -1089,9 +1089,48 @@ seat_inputs() {
   SEAT_NAMED=""; seat_roster_note "$name" || SEAT_NAMED="; THE BUILDER $name WAS NOT NAMED AT THE TABLE: $WHY"; WHY=""
 }
 
+# lane_land_from_vault <row>: THE LANDING FROM INSIDE (row m3-go-landing-from-inside). Where the setting M2_TABLE_RECORD,
+# else the first line of the record `table-record` beside the vault, says `vault`, the vault's table is the lane's record
+# and the landing takes the row's hand-in FROM it: <row> is the row's id as the lane names it (its task's line at the
+# table's place) or its task's id. LAND_TASK: that task, the work id program.land lands (the hand-in kept under it names
+# the branch and the head; its brief's done_means name the done command the merged tree must pass, TEAM4-06); LAND_FROM:
+# the line that says what the vault's table held of it. program.land runs as before (packs/pack-program/src/land.sh: the
+# scan before the push, the gate, the merge) and its close writes landed with the commit into the vault's table
+# (tasks.finish) before the mirror is written (the export). Elsewhere, or a <row> that no one task at the table's place
+# names: LAND_TASK is <row> as given, and nothing is read or said.
+lane_land_from_vault() {
+  local found
+  LAND_TASK=$1; LAND_FROM=""
+  [ "${M2_TABLE_RECORD:-$([ -z "${FA:-}" ] || head -1 "$FA/table-record" 2> /dev/null)}" = vault ] || return 0
+  lane_list_pages "$T/land.rows" || return 1
+  found=$(python3 -I -c '
+import glob, json, sys
+def output(f): x = json.load(open(f)); return x.get("output", x)
+found = [t["task"] for f in glob.glob(sys.argv[1] + "/list.*") if f.rsplit(".", 1)[1].isdigit() for (_, t) in output(f)["tasks"]
+         if t.get("role") not in ("Ask", "Checkin") and sys.argv[2] in (t.get("line"), t.get("task"))]
+print(found[0] if len(found) == 1 else "")' "$T/land.rows" "$1") && [ -n "$found" ] || return 0
+  LAND_TASK=$found
+  lane_read_landing "$LAND_TASK" "$T/land.handed" || return 1
+  ask "tasks.brief of $LAND_TASK at the table's place" "$T/land.brief" at_table call tasks.brief --place "$TABLE" "{\"task\":\"$LAND_TASK\",\"revision\":0}" || return 1
+  LAND_FROM=$(python3 -I -c '
+import json, sys
+def output(f):
+    try: x = json.load(open(f))
+    except Exception: return {}
+    return x.get("output", x) if isinstance(x, dict) else {}
+row, task, handed, brief = sys.argv[1], sys.argv[2], output(sys.argv[3]), output(sys.argv[4])
+means = ((brief.get("brief") or {}).get("done_means") or []) + ["", ""]
+print("the row %s taken from the vault'"'"'s table (task %s): its hand-in on %s at %s (it read %s), its done command %s expecting %s"
+      % (row, task[:12], handed.get("branch") or "no branch", (handed.get("head") or "no head")[:12], handed.get("reads") or "nothing handed in",
+         json.dumps(means[0]), json.dumps(means[1])))' "$1" "$LAND_TASK" "$T/land.handed" "$T/land.brief")
+}
+
 lane_land() {
   local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" repo i owed commit
   if [ -n "$SEAT_ONLY" ]; then :; else attached "$name" && table_place || return 1; fi
+  # THE LANDING FROM INSIDE (row m3-go-landing-from-inside): where the vault's table is the record, the row is taken from it
+  lane_land_from_vault "$work" || return 1
+  work=$LAND_TASK
   # THE CLOSE IS LEFT BEFORE THE CALL (TEAM3-06): the work's run names its worktree, and the close is left in that
   # repository and held before program.land is asked; a caller that ends the moment the door accepts leaves it standing.
   # The landing runs in the hand-in's repository: when the accepted reply names another one, the close moves there
@@ -1137,6 +1176,7 @@ lane_land() {
       "$(jget "$T/landing" handed_in_by 2> /dev/null)"; i=$?
   fi
   lane_land_hold_off
+  WHY="${LAND_FROM:+$LAND_FROM; }$WHY"
   return "$i"
 }
 
