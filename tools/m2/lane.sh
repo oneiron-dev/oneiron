@@ -37,6 +37,11 @@
 #                                             A copy's tries (TEAM4-02) are made again by their own seats when attached
 #                                             here: the tries given back before the claimer's take, each with its words,
 #                                             and a done row's last try finished by its seat; the brief names them.
+#                                             THE VAULT IS THE RECORD (row m3-go-vault-table-is-the-record): where the
+#                                             setting M2_TABLE_RECORD, else the first line of the record `table-record`
+#                                             beside the vault, says `vault`, no import writes the vault from the mirror:
+#                                             it is refused by name and writes nothing (a fresh vault, with no such
+#                                             record, takes a copy as before: the way back).
 #   bash tools/m2/lane.sh views next|claims|stuck|changed [<ms>]
 #                                             THE TABLE'S FOUR VIEWS (row m3-table-views-inside; tools/m2/table_views.sh):
 #                                             a read through the door, one line a row, printed before the verb's line;
@@ -56,6 +61,13 @@
 #                                             with a builder's two inputs (ONEIRON_AS, ONEIRON_DOOR, with P and TABLE) the
 #                                             read is the seat's own; a row changed both in table.json there since the
 #                                             export it links and inside the vault is named, red, table.json left as it is.
+#                                             THE VAULT IS THE RECORD (row m3-go-vault-table-is-the-record): where the
+#                                             setting M2_TABLE_RECORD, else the first line of the record `table-record`
+#                                             beside the vault, says `vault`, table.json there is the vault's mirror: each
+#                                             row of it that is neither what the export it links wrote nor what the vault
+#                                             holds now (changed or added outside, on one side or on both) is named on the
+#                                             green line ("THE MIRROR DIFFERED FROM THE VAULT ..."), and table.json is
+#                                             turned to the vault's read as always; the vault is never written from it.
 #   bash tools/m2/lane.sh land <builder> <work> <target> <remote> <private>
 #                                             THE LANDING AT THE DOOR: program.land of the handed-in work as the builder,
 #                                             waited for; landed, its row's task is done ("landed at <commit> from
@@ -208,6 +220,10 @@ lane_builder_one() {
 lane_import() {
   local name=$1 rows=$2; shift 2
   { [ -n "${PA:-}" ] || trial_vault; } && attached "$name" || return 1
+  # THE VAULT IS THE RECORD (row m3-go-vault-table-is-the-record): the vault's table is the lane's record and the outside
+  # table its mirror, so no import writes the vault from it; refused before anything is written (not even `imported`)
+  [ "${M2_TABLE_RECORD:-$(head -1 "$FA/table-record" 2> /dev/null)}" != vault ] \
+    || { WHY="THE VAULT'S TABLE IS THE RECORD (M2_TABLE_RECORD, or the record table-record beside the vault, says vault): no import writes the vault from the mirror $rows; nothing was written"; return 1; }
   # AT: the table's place, TABLE as its caller set it (the verb import and lane_builder call table_place first: on a
   # vault the rows stay at the vault's place). THE IMPORT RUNS ALONE (row lane-import-runs-alone; M2-24, M2-25, M2-30):
   # it calls no function of this file but trial_vault, attached and oa, so a caller that set no TABLE imports at the
@@ -987,9 +1003,14 @@ lane_export_to() { printf '%s' "${M2_TABLE_EXPORT:-$([ -z "${FA:-}" ] || head -1
 # holds the row) no result names one either. EXPORT_LANDED, set by that close: the hand-in it published (work, commit,
 # branch, head, try, tab-separated); while the row's landing read is that very hand-in and nothing else names a commit,
 # the row's copy names that commit with its branch, as the landed record says them later.
+# THE VAULT IS THE RECORD (row m3-go-vault-table-is-the-record): where the setting M2_TABLE_RECORD, else the first line of
+# the record `table-record` beside the vault, says `vault`, table.json is the vault's mirror and the outside has no side:
+# EXPORT_DIFFERED names each row of it that is neither what the export it links wrote nor what the vault holds now, and
+# table.json is turned to this read under the same rule as any other (never the vault from it).
 lane_export() {
-  local to=${1:-$(lane_export_to)} file sum back host dir linked
-  EXPORTED=""; EXPORT_KEPT=""; EXPORT_BOTH=""
+  local to=${1:-$(lane_export_to)} file sum back host dir linked record=""
+  EXPORTED=""; EXPORT_KEPT=""; EXPORT_BOTH=""; EXPORT_DIFFERED=""
+  [ "${M2_TABLE_RECORD:-$([ -z "${FA:-}" ] || head -1 "$FA/table-record" 2> /dev/null)}" != vault ] || record=vault
   [ -n "$to" ] || { WHY="no destination is set (M2_TABLE_EXPORT, or the record table-export beside the vault)"; return 1; }
   # every duty of a published landing that stands for this folder is paid first (row finish-and-export-every-published-
   # landing): its own close and copy, before this copy is read
@@ -997,9 +1018,9 @@ lane_export() {
   file="table-$(date -u +%Y%m%dT%H%M%S.%NZ).json"
   lane_read_table "$T/export.json" || return 1
   sum=$(sha256sum < "$T/export.json" | cut -c1-64)
-  # put <folder> <file>: the export on standard input, written whole, linked to its name; under the lock, table.json
-  # turned to it when what it links is no export of a later read; then the sha256 of what stands under the name, and the
-  # name table.json links
+  # put <folder> <file> [vault]: the export on standard input, written whole, linked to its name; under the lock, table.json
+  # turned to it when what it links is no export of a later read; then the sha256 of what stands under the name, the
+  # name table.json links, and the rows named (changed on both sides; with vault, every row the mirror changed itself)
   local put='set -e; umask 077; mkdir -p -- "$1"; cd -- "$1"; cat > ".$2.part"; ln ".$2.part" "$2"; rm -f ".$2.part"
 exec 9>> .table.lock; if command -v flock > /dev/null; then flock 9; fi
 now=$(readlink table.json || :); case "$now" in table-*.json) ;; *) now="" ;; esac
@@ -1011,25 +1032,28 @@ def rows(f):
     try: return {r[\"id\"]: r for r in json.load(open(f))}
     except Exception: return {}
 base, out, new = (rows(f) for f in sys.argv[1:4])
+vault = len(sys.argv) > 4 and sys.argv[4] == \"vault\"
 same = lambda a, b: json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 said = []
 for i in sorted(set(out) | set(new)):
-    if not same(out.get(i), base.get(i)) and not same(new.get(i), base.get(i)) and not same(out.get(i), new.get(i)):
+    if not same(out.get(i), base.get(i)) and not same(out.get(i), new.get(i)) and (vault or not same(new.get(i), base.get(i))):
         o, n = out.get(i) or {}, new.get(i) or {}
         said.append(i + \" (\" + \",\".join(k for k in sorted(set(o) | set(n)) if not same(o.get(k), n.get(k))) + \")\")
-print(\"; \".join(said))" .table.base.json table.json "$2")
+print(\"; \".join(said))" .table.base.json table.json "$2" "${3:-}")
 fi
-if [ -z "$both" ] && { [ -z "$now" ] || [ "$(printf "%s\n" "$now" "$2" | LC_ALL=C sort | tail -1)" = "$2" ]; }; then
+if { [ -z "$both" ] || [ "${3:-}" = vault ]; } && { [ -z "$now" ] || [ "$(printf "%s\n" "$now" "$2" | LC_ALL=C sort | tail -1)" = "$2" ]; }; then
   ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json; cp -f "$2" .table.base.json.next; mv -f .table.base.json.next .table.base.json
 fi
 sha256sum < "$2" | cut -c1-64; readlink table.json || echo table.json; printf "%s\n" "$both"'
   if [[ "$to" =~ ^[^/]+: ]]; then
     host=${to%%:*}; dir=${to#*:}
-    back=$("${M1_SSH[@]}" "$host" "bash -c $(printf %q "$put") put $(printf %q "$dir") $file" < "$T/export.json" 2> "$T/export.err")
+    back=$("${M1_SSH[@]}" "$host" "bash -c $(printf %q "$put") put $(printf %q "$dir") $file $record" < "$T/export.json" 2> "$T/export.err")
   else
-    back=$(bash -c "$put" put "$to" "$file" < "$T/export.json" 2> "$T/export.err")
+    back=$(bash -c "$put" put "$to" "$file" "$record" < "$T/export.json" 2> "$T/export.err")
   fi || { WHY="the export to $to was not written: $(first "$T/export.err")"; return 1; }
   local both; both=$(sed -n 3p <<< "$back"); linked=$(sed -n 2p <<< "$back"); back=$(sed -n 1p <<< "$back")
+  # THE VAULT IS THE RECORD: what the mirror changed itself is named, and the vault's read stands in it
+  [ "$record" != vault ] || { EXPORT_DIFFERED=$both; both=""; }
   [ "$back" = "$sum" ] || { WHY="the export written to $to/$file reads back ${back:0:12}, not the ${sum:0:12} that was sent"; return 1; }
   [ "$linked" = "$file" ] || EXPORT_KEPT=$linked
   EXPORTED="$to/$file"; EXPORT_ROWS=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$T/export.json")
@@ -1519,9 +1543,9 @@ case "$VERB" in
       KA=$ONEIRON_AS; SEAT_A=$ONEIRON_DOOR; PA=${P:-$(command -v oneiron 2> /dev/null)}; TABLE=${M2_SEAT_TABLE:-${TABLE:-}}; FA=""; SEAT_ONLY=1
       oa() { echo "lane.sh: a call at the Owner's door ($2) with a builder's two inputs: none is made" >&2; return 1; }
       [ -n "$PA" ] && [ -d "$KA" ] && [ -n "$TABLE" ] || { echo "lane export red: P, ONEIRON_AS or TABLE names nothing"; exit 1; }
-      lane_export "$@" && WHY="the table at the place ${TABLE:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows), read with a builder's two inputs${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}"
+      lane_export "$@" && WHY="the table at the place ${TABLE:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows), read with a builder's two inputs${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}${EXPORT_DIFFERED:+; THE MIRROR DIFFERED FROM THE VAULT, whose table is the record, and was overwritten from it: $EXPORT_DIFFERED}"
     else
-      trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}"
+      trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}${EXPORT_DIFFERED:+; THE MIRROR DIFFERED FROM THE VAULT, whose table is the record, and was overwritten from it: $EXPORT_DIFFERED}"
     fi ;;
   land) [ $# -eq 5 ] || usage
     # a builder's two inputs (ONEIRON_AS and ONEIRON_DOOR in its environment): its own calls alone; else the trial vault's
