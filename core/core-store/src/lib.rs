@@ -91,6 +91,8 @@ mod tests_sixth_pass;
 mod tests_reader_open;
 #[cfg(test)]
 mod tests_overlay_readers;
+#[cfg(test)]
+mod tests_step_profile;
 // The folder tests use Unix-only std calls and rustix, which this crate names on Unix alone.
 #[cfg(all(test, unix))]
 mod tests_folder;

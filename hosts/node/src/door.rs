@@ -77,6 +77,7 @@ use core_gate::types::{CallAnswer, CallId};
 use core_gate::types::CallReq;
 use core_people::Presented;
 use core_rows::scope::Place;
+use core_rows::time::{Step, StepHandle, StepObserver};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use core_vault::{ActBody, SignedAct};
 use serde::de;
@@ -109,6 +110,23 @@ pub fn door_in(keys: &Path) -> PathBuf {
 /// turn that handed another machine units, `host.sent: <end> <machine> units=<units> out=<ms>`. It
 /// changes no answer and no turn: tools/m3/seat_answered_while_others_call.sh reads it to say what a slow call waited for.
 pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
+
+/// THE STEP PROFILE (row step-profile-of-notes-find-and-create): with this variable present (set to anything) when
+/// `run` starts, the host hands the Gate an observer over its steady clock (`core_gate::Ports::steps`), read once at
+/// the start; without it, none, and no step reads the clock for a profile. At the start the run log (the host's
+/// standard error) says once `host.steps: empty_span_ns=<n>`, what one probe costs here
+/// (`core_rows::time::StepObserver::empty_span_ns`). Then, for each ONE `call` on a line of the Owner's side whose verb
+/// is one of [`PROFILED_VERBS`], whose body ran for the actor the Gate proved to be the Owner and that was answered
+/// done (a repeat answered from its kept receipt runs no body), once its reply was written and flushed and before the
+/// next line of that connection is read: `host.steps: <verb> whole=<us> queue=<us> parse=<us> admission=<us>
+/// pack_body=<us> memory_reads=<us> commit_prepare=<us> store_build=<us> journal_append=<us> journal_sync=<us>
+/// publish=<us> receipt_view=<us> reply=<us> reads=<count>`, the twelve steps of `core_rows::time::Step` and the whole
+/// span by its own pair of readings, in whole microseconds. Numbers only: no key, no id, no place, no text. An item of
+/// `calls` gets no record. It changes no answer and no receipt: `tools/stopwatch.sh --probes` reads it.
+pub const STEP_PROFILE_VAR: &str = "ONEIRON_STEP_PROFILE";
+
+/// The verbs whose calls the step profile records, in this first cut.
+pub const PROFILED_VERBS: [&str; 2] = ["notes.find", "notes.create"];
 
 /// The longest the host sleeps between two looks at its door when no work is due.
 const LONGEST_SLEEP: Duration = Duration::from_millis(50);
@@ -159,6 +177,8 @@ struct Asked {
     reply: mpsc::Sender<Answer>,
     /// When the line came in at the door (the loop's clock, `TURN_TRACE_VAR`).
     came: Instant,
+    /// The step profile's handle of the line, taken as the door's reader returned it ([`STEP_PROFILE_VAR`]).
+    steps: Option<StepHandle>,
 }
 
 impl Host {
@@ -212,6 +232,7 @@ impl Host {
 
     /// [`Host::serve`], with the seats' side of the door at `seats` when it is named.
     pub fn serve_with_seats(&mut self, door: &Path, seats: Option<&Path>) -> io::Result<()> {
+        say_probe_cost(self.steps.as_deref());
         // Before the door opens: what a caller reads at the door is never changed under it by this statement.
         self.state_keys_once();
         // From here a loop serves: a model call is sent beside it, and the door answers while the model works.
@@ -225,7 +246,9 @@ impl Host {
         let mut accepting = Vec::new();
         for (at, listener, side) in listeners {
             let (send, stopped, given, waiting) = (send.clone(), stopped.clone(), (side == Side::Owners).then(|| self.given.clone()).flatten(), waiting.clone());
-            accepting.push((at, std::thread::spawn(move || accept(listener, side, send, stopped, given, waiting))));
+            let steps = self.steps_at(side);
+            let accepts = move || accept(listener, side, send, stopped, given, waiting, steps);
+            accepting.push((at, std::thread::spawn(accepts)));
         }
         drop(send);
         let budget = TickBudget::default();
@@ -289,10 +312,12 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
+                // The step profile: the loop takes the line up, and the line's parse begins.
+                Step::Parse.begins(one.steps.as_ref());
                 let before = core_store::rows_read();
                 let answering = Instant::now();
                 let parts_before = core_store::write_times();
-                let (answer, stops) = self.answer_line(&one.line, one.side);
+                let (answer, stops) = self.answer_line(&one.line, one.side, one.steps.as_ref());
                 let rows = core_store::rows_read().saturating_sub(before);
                 DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
                 if trace {
@@ -330,8 +355,13 @@ impl Host {
         Ok(())
     }
 
-    /// The answer to one line, and whether it stops the host.
-    fn answer_line(&mut self, line: &str, side: Side) -> (String, bool) {
+    /// The answer to one line, and whether it stops the host. `steps`: the line's handle under the step profile.
+    fn answer_line(
+        &mut self,
+        line: &str,
+        side: Side,
+        steps: Option<&StepHandle>,
+    ) -> (String, bool) {
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
             Err(e) => return (error(Value::Null, -32700, &format!("the line is no request: {}", unquoted_text(&e, line)), None), false),
@@ -353,7 +383,7 @@ impl Host {
             "challenge" => self.door_challenge(&params),
             "arrived" => self.door_arrived(&params, side),
             "linked" => Ok(self.door_linked()),
-            "call" => self.door_call(params, side),
+            "call" => self.door_call_stepped(params, side, steps),
             "calls" => self.door_calls(&params, side),
             "acts_to_sign" => self.door_acts_to_sign(&params),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
@@ -634,6 +664,38 @@ impl Host {
         let handed = acts.len();
         self.gate.hand_signed_acts(call, acts);
         Ok(json!({"handed": handed}))
+    }
+
+    /// The step profile's observer at the door's side `side`: the profile reads the Owner's side alone.
+    fn steps_at(&self, side: Side) -> Option<Arc<StepObserver>> {
+        self.steps.clone().filter(|_| side == Side::Owners)
+    }
+
+    /// [`Host::door_call`], under the step profile when the line has a handle ([`STEP_PROFILE_VAR`]): the handle armed
+    /// for the one call the line makes (the Gate takes it as the call enters), and the call's record kept under its verb
+    /// when the verb is one of [`PROFILED_VERBS`] and the answer is done. Whether its body ran for the proved Owner is
+    /// the Gate's marks' to say.
+    fn door_call_stepped(
+        &mut self,
+        params: Params,
+        side: Side,
+        steps: Option<&StepHandle>,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        let (Some(steps), Some(observer)) = (steps, self.steps.clone()) else {
+            return self.door_call(params, side);
+        };
+        let verb = params.verb.as_deref();
+        let verb = PROFILED_VERBS.into_iter().find(|profiled| Some(*profiled) == verb);
+        observer.arm(steps.clone());
+        let answered = self.door_call(params, side);
+        // A call refused at the door never entered the Gate: its handle is taken back here.
+        let _ = observer.take_armed();
+        if let (Some(verb), Ok(value)) = (verb, &answered)
+            && value.get("answer").and_then(Value::as_str) == Some("done")
+        {
+            steps.keep(verb);
+        }
+        answered
     }
 
     fn door_call(&mut self, params: Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
@@ -947,15 +1009,24 @@ fn log_written(wait: Duration) {
 }
 
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
-fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>, given: Option<Given>, waiting: Arc<AtomicBool>) {
+fn accept(
+    listener: UnixListener,
+    side: Side,
+    send: mpsc::Sender<Asked>,
+    stopped: Arc<AtomicBool>,
+    given: Option<Given>,
+    waiting: Arc<AtomicBool>,
+    steps: Option<Arc<StepObserver>>,
+) {
     for stream in listener.incoming() {
         if stopped.load(Ordering::SeqCst) {
             return;
         }
         let Ok(stream) = stream else { continue };
         let (send, given, waiting) = (send.clone(), given.clone(), waiting.clone());
+        let steps = steps.clone();
         let accepted = unix_ms();
-        std::thread::spawn(move || converse(stream, side, send, given, waiting, accepted));
+        std::thread::spawn(move || converse(stream, side, send, given, waiting, accepted, steps));
     }
 }
 
@@ -1102,19 +1173,39 @@ fn beat_here(line: &str) -> Option<String> {
     (request.method.as_deref() == Some(BEAT)).then(|| result(request.id.unwrap_or(Value::Null), json!({ "beat": true })))
 }
 
-fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>, waiting: Arc<AtomicBool>, accepted: u128) {
+fn converse(
+    stream: UnixStream,
+    side: Side,
+    send: mpsc::Sender<Asked>,
+    given: Option<Given>,
+    waiting: Arc<AtomicBool>,
+    accepted: u128,
+    steps: Option<Arc<StepObserver>>,
+) {
     // The door's log names the connection at its first line the loop answers, and says its end when it had one.
     let mut connection: Option<Connection> = None;
-    conversation(stream, side, send, given, waiting, accepted, &mut connection);
+    conversation(stream, side, send, given, waiting, accepted, &mut connection, steps.as_deref());
     if let Some(connection) = connection {
         log_line(format!("door.close: {} {} {}", unix_ms(), connection.number, connection.lines));
     }
 }
 
-fn conversation(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>, waiting: Arc<AtomicBool>, accepted: u128, connection: &mut Option<Connection>) {
+#[allow(clippy::too_many_arguments)]
+fn conversation(
+    stream: UnixStream,
+    side: Side,
+    send: mpsc::Sender<Asked>,
+    given: Option<Given>,
+    waiting: Arc<AtomicBool>,
+    accepted: u128,
+    connection: &mut Option<Connection>,
+    observer: Option<&StepObserver>,
+) {
     let Ok(mut out) = stream.try_clone() else { return };
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
+        // The step profile: the line's handle, as the reader returned the line whole.
+        let steps = observer.map(StepObserver::line_read);
         if line.trim().is_empty() {
             continue;
         }
@@ -1125,7 +1216,14 @@ fn conversation(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given
             continue;
         }
         let (reply, answer) = mpsc::channel();
-        if send.send(Asked { line: line.clone(), side, reply, came: Instant::now() }).is_err() {
+        let asked = Asked {
+            line: line.clone(),
+            side,
+            reply,
+            came: Instant::now(),
+            steps: steps.clone(),
+        };
+        if send.send(asked).is_err() {
             return;
         }
         // The loop's tick yields to a line that waits (`Gate::yield_to_door`).
@@ -1136,7 +1234,30 @@ fn conversation(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given
         if writeln!(out, "{}", answer.line).and_then(|()| out.flush()).is_err() {
             return;
         }
+        say_steps(steps.as_ref());
     }
+}
+
+/// What one probe of the step profile costs here, said once as the host starts serving ([`STEP_PROFILE_VAR`]).
+fn say_probe_cost(steps: Option<&StepObserver>) {
+    if let Some(steps) = steps {
+        eprintln!("host.steps: empty_span_ns={}", steps.empty_span_ns());
+    }
+}
+
+/// The step profile's record of a line's call ([`STEP_PROFILE_VAR`]), once its reply's flush returned: said when the
+/// line has a handle, its call was kept and its chain of marks is whole; written whole before the conversation reads
+/// its next line.
+fn say_steps(steps: Option<&StepHandle>) {
+    let Some(steps) = steps else { return };
+    let Some(verb) = steps.kept() else { return };
+    steps.end();
+    let Some(times) = steps.times() else { return };
+    let mut record = format!("host.steps: {verb} whole={}", times.whole);
+    for step in Step::ALL {
+        record.push_str(&format!(" {}={}", step.name(), times.of(step)));
+    }
+    let _ = writeln!(io::stderr().lock(), "{record} reads={}", times.reads);
 }
 
 /// The client: one request through the door at `door`, and its answer as it came (`result` or `error`).

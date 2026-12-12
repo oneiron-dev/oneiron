@@ -72,6 +72,10 @@ pub struct Ports {
     pub reveal_recipient: Option<Box<dyn RevealRecipient + Send>>,
     /// The clock that measures a step (empty: a length reads "not measured: not supported here").
     pub steady: Option<Arc<dyn SteadyClock + Send + Sync>>,
+    /// The step profile's observer (row step-profile-of-notes-find-and-create), beside the steady clock and reading it
+    /// alone ([`Ports::observe_steps`]): filled only when the host's profile is on. Empty: the Gate takes no handle
+    /// and makes not one reading of the clock for a profile.
+    pub steps: Option<Arc<core_rows::time::StepObserver>>,
     /// The runner of guests (need G23; empty: every call of `core_pack_api::runner::PORT` is refused, no guest runs).
     pub runner: Option<Box<dyn LocalRunner>>,
 }
@@ -105,6 +109,16 @@ impl Ports {
     /// The steady clock's reading now, when the host filled one.
     pub fn steady_micros(&self) -> Option<u64> {
         self.steady.as_ref().map(|clock| clock.micros())
+    }
+
+    /// Fills the step profile's observer over the steady clock the host filled: every mark of a step is a reading of
+    /// that clock, in its microseconds. A host that filled no steady clock gets no observer.
+    pub fn observe_steps(&mut self) {
+        let steady = self.steady.clone();
+        self.steps = steady.map(|steady| {
+            let clock: core_rows::time::StepClock = Arc::new(move || steady.micros());
+            Arc::new(core_rows::time::StepObserver::new(clock))
+        });
     }
 }
 

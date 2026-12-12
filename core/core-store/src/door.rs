@@ -13,6 +13,7 @@ use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, Vie
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
+use core_rows::time::{ReadSpan, Step, StepHandle};
 use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committed_body_digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -83,6 +84,9 @@ pub struct WriteHandle {
     pub(crate) folder_bytes: Box<crate::folder::FolderBytes>,
     /// The image written beside the writer's thread, while one is (q178): one at a time.
     beside: Option<std::thread::JoinHandle<Result<Compacted, Refusal>>>,
+    /// The step profile's handle of the call whose commit is next ([`WriteHandle::carry_steps`]), until
+    /// [`WriteHandle::apply_proved`] takes it.
+    steps: Option<StepHandle>,
 }
 
 impl Drop for WriteHandle {
@@ -144,6 +148,9 @@ pub struct Snapshot {
     kept: Arc<crate::kept::Kept>,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
     reads: Option<Arc<Mutex<crate::kept::Reads>>>,
+    /// The step profile's handle of the call whose body reads this copy ([`Snapshot::carry_steps`]); `None`: no
+    /// read is timed, and the clock is not read.
+    steps: Option<StepHandle>,
 }
 
 impl Snapshot {
@@ -160,6 +167,7 @@ impl Snapshot {
             changed: state.changed.clone(),
             kept: state.kept.clone(),
             reads: None,
+            steps: None,
         }
     }
 
@@ -194,6 +202,18 @@ impl Snapshot {
         let reads = self.reads.take()?;
         let reads = hold(&reads);
         (!reads.whole).then(|| reads.tables.clone())
+    }
+
+    /// From here this snapshot (and every copy made of it after) carries the step profile's handle of one call: a raw
+    /// read ([`View::get`], [`View::scan`], [`View::scan_range`]) in that call's body's span is timed into its
+    /// `memory_reads` ([`StepHandle::read_span`]). A snapshot that carries none reads as before.
+    pub fn carry_steps(&mut self, steps: StepHandle) {
+        self.steps = Some(steps);
+    }
+
+    /// The span of one raw read, for the step profile when this copy carries a call's handle: open until dropped.
+    fn read_span(&self) -> Option<ReadSpan<'_>> {
+        self.steps.as_ref().and_then(StepHandle::read_span)
     }
 
     fn note(&self, table: &Name) {
@@ -359,6 +379,7 @@ fn counted<T>(rows: Vec<T>) -> Vec<T> {
 
 impl View for Snapshot {
     fn get(&self, key: &RowKey) -> Option<Row> {
+        let _span = self.read_span();
         self.note(&key.table);
         let row = self.rows.get(key).filter(|r| self.admits(r)).cloned();
         if row.is_some() {
@@ -370,6 +391,7 @@ impl View for Snapshot {
         Snapshot::kind(self, kind).map(|kind| kind.readers)
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let _span = self.read_span();
         self.note(table);
         let start = RowKey { table: table.clone(), key: prefix.to_vec() };
         counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && k.key.starts_with(prefix)).filter(|(_, r)| self.admits(r)).map(|(k, r)| (k.key.clone(), r.clone())).collect())
@@ -377,6 +399,7 @@ impl View for Snapshot {
     /// A real range read: it starts at `from` and stops at `to` or after `limit` rows shown,
     /// whichever comes first, and reads nothing else (schedule-8).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
+        let _span = self.read_span();
         self.note(table);
         let start = RowKey { table: table.clone(), key: from.to_vec() };
         counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to)).filter(|(_, r)| self.admits(r)).take(limit).map(|(k, r)| (k.key.clone(), r.clone())).collect())
@@ -413,7 +436,19 @@ impl Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, image_bytes: 0, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folder_bytes: Box::default(), beside: None })
+        let handle = WriteHandle {
+            inner: inner.clone(),
+            next_record,
+            image_bytes: 0,
+            witness: None,
+            relaxed: Relaxed::default(),
+            open_stagings: BTreeMap::new(),
+            folders: BTreeMap::new(),
+            folder_bytes: Box::default(),
+            beside: None,
+            steps: None,
+        };
+        (Store { inner }, handle)
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -674,7 +709,7 @@ impl WriteHandle {
     /// [`words::STOPPED`] after a write failed.
     pub fn apply(&mut self, change: Change) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
-        self.apply_change(change, false).map(|(committed, _)| committed)
+        self.apply_change(change, false, None).map(|(committed, _)| committed)
     }
 
     /// Applies a change whose deletes are ERASES (the Gate's erase, need G38), as [`Self::apply`]
@@ -714,7 +749,7 @@ impl WriteHandle {
     pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
-        self.apply_change(change, false).map(|(committed, _)| committed)
+        self.apply_change(change, false, None).map(|(committed, _)| committed)
     }
 
     /// The held writer of [`WriteHandle::apply_judged`], answering with the [`ProofOfCommit`] of
@@ -723,7 +758,7 @@ impl WriteHandle {
     pub fn apply_judged_proved(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<ProofOfCommit, Refusal> {
         let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
-        self.prove_change(change)
+        self.prove_change(change, None)
     }
 
     /// The judged door is one call from here: its caller holds the call's guard, so a judgement
@@ -743,14 +778,30 @@ impl WriteHandle {
     /// Once the Gate handed in the keystore's witness key ([`WriteHandle::take_witness_key`]),
     /// the proof also carries the witness of the commit: a tag over the store's name, the
     /// commit's number and the digests of the bodies, which Secret's `verify_commit` checks.
+    ///
+    /// The step profile's handle this handle carries ([`WriteHandle::carry_steps`]) is taken for this one commit: it
+    /// reads where the store's build begins (here), where the journal's append is called, and the one sync of the
+    /// journal from its entry to its return. With none, not one reading.
     pub fn apply_proved(&mut self, change: Change) -> Result<ProofOfCommit, Refusal> {
+        let steps = self.steps.take();
+        Step::StoreBuild.begins(steps.as_ref());
         let _call = WritingCall(self.inner.clone());
-        self.prove_change(change)
+        self.prove_change(change, steps.as_ref())
+    }
+
+    /// The step profile's handle of the call whose commit [`WriteHandle::apply_proved`] makes next (row
+    /// step-profile-of-notes-find-and-create): the write path carries it for that commit alone. `None` carries none.
+    pub fn carry_steps(&mut self, steps: Option<StepHandle>) {
+        self.steps = steps;
     }
 
     /// [`WriteHandle::apply_proved`] under its caller's guard of the call.
-    fn prove_change(&mut self, change: Change) -> Result<ProofOfCommit, Refusal> {
-        let (committed, bodies) = self.apply_change(change, true)?;
+    fn prove_change(
+        &mut self,
+        change: Change,
+        steps: Option<&StepHandle>,
+    ) -> Result<ProofOfCommit, Refusal> {
+        let (committed, bodies) = self.apply_change(change, true, steps)?;
         let witness = self.witness.as_ref().map(|k| k.witness(committed.seq, &bodies));
         Ok(ProofOfCommit { committed, bodies, witness })
     }
@@ -785,7 +836,12 @@ impl WriteHandle {
 
     /// One change, under the guard of the public call that holds it (one guard per call: the
     /// store's files hear of its end once).
-    fn apply_change(&mut self, change: Change, prove: bool) -> Result<(Committed, BTreeSet<Id>), Refusal> {
+    fn apply_change(
+        &mut self,
+        change: Change,
+        prove: bool,
+        steps: Option<&StepHandle>,
+    ) -> Result<(Committed, BTreeSet<Id>), Refusal> {
         let inner = self.inner.clone();
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
@@ -812,7 +868,8 @@ impl WriteHandle {
         // record, or a reach that fails, leaves it owed for the next tick or open. A row the
         // change puts back is not erased.
         self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains_key(*key)).cloned().collect())?;
-        self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
+        let any_token = self.relaxed.token_used_twice;
+        self.commit(&Record::Commit { seq, ops: change.ops, any_token }, built.next, steps)?;
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays, and so does
         // the hold of a folder's save, which its lease's next save or end gives back.
         for hash in &bound {
@@ -1013,7 +1070,7 @@ impl WriteHandle {
         let seq = next.seq;
         let listed = next.kinds.as_ref().map(|k| k.values().cloned().collect()).unwrap_or_default();
         self.inner.engine.seam().reached(CommitStep::Checked)?;
-        self.commit(&Record::Kinds { seq, table: listed }, next)?;
+        self.commit(&Record::Kinds { seq, table: listed }, next, None)?;
         Ok(Committed { seq })
     }
 
@@ -1038,7 +1095,7 @@ impl WriteHandle {
             return Ok(through);
         }
         self.inner.engine.seam().reached(CommitStep::Checked)?;
-        self.commit(&Record::Prune { through }, current.pruned(through))?;
+        self.commit(&Record::Prune { through }, current.pruned(through), None)?;
         Ok(through)
     }
 
@@ -1131,10 +1188,17 @@ impl WriteHandle {
         self.inner.engine.remove_blob(hash)
     }
 
-    /// Makes one record durable, then shows its moment to readers.
-    fn commit(&mut self, record: &Record, next: State) -> Result<(), Refusal> {
+    /// Makes one record durable, then shows its moment to readers. `steps`: the step profile's handle of the call the
+    /// record is for, read where the journal's append is called.
+    fn commit(
+        &mut self,
+        record: &Record,
+        next: State,
+        steps: Option<&StepHandle>,
+    ) -> Result<(), Refusal> {
         let plain = core_rows::form::encode(record).map_err(|e| Refusal::new(words::IO, format!("a record could not be encoded: {e}")))?;
-        timed_part(1, || self.inner.engine.append(self.next_record, &plain))?;
+        Step::JournalAppend.begins(steps);
+        timed_part(1, || self.inner.engine.append_stepped(self.next_record, &plain, steps))?;
         if let Record::Commit { ops, .. } = record {
             count_journal(ops);
         }

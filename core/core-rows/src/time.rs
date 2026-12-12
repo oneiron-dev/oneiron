@@ -4,6 +4,8 @@
 //! between them. So this type has no constructor from two moments and no arithmetic.
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Why a length of time was not measured: the six reasons of the measurement row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,6 +43,344 @@ impl Measured {
     }
 }
 
+/// A host's steady clock as the step profile reads it: microseconds since a point of the host's choosing, never less
+/// than an earlier answer. The host hands in the clock it hands the Gate (`core_gate::Ports::steady`); this crate
+/// sits below the Gate and names that port by this shape alone.
+pub type StepClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// THE TWELVE STEPS OF ONE CALL, as a step profile names them (row step-profile-of-notes-find-and-create), in the
+/// order it prints them, read in the design's six steps of one call (1 Replica; 2 People, Grant, Setting, Scope;
+/// 3 Check-in; 4 Line and Secret; 5 the body runs; 6 one commit):
+///
+/// - `queue` and `parse` come before step 1 and are the host's own: the line waits from the door's reader to the
+///   host's loop, then the host reads it and makes the call (its stamp, the caller's proof) up to the Gate's entry.
+/// - `admission` is steps 1 to 3: the verb looked up, the actor proved, the request's digest, the repeat, the
+///   judgement, the hooks before, the body's setup.
+/// - step 4 takes no time for `notes.find` and `notes.create`.
+/// - `pack_body` and `memory_reads` are step 5: the body's span, from its entry to its return, cut in two: the raw
+///   reads of its snapshot copies (`memory_reads`, the spans of the reads summed) and the rest (`pack_body`).
+/// - `commit_prepare`, `store_build`, `journal_append`, `journal_sync` and `publish` are step 6: the body's result made
+///   into one commit, the store's change built, the record sealed and written, the ONE sync of the journal, then the
+///   moment published, the Gate's fold and the call's tail.
+/// - `receipt_view` and `reply` come after step 6 and are the host's own: the receipt as its caller may see it, then
+///   the reply made, written and flushed.
+///
+/// Every step but `memory_reads` is an OUTER step: each ends where the next begins, at one reading of the host's
+/// steady clock, so there is no gap and no overlap, and their lengths sum to the span from the line read to the reply
+/// flushed. The marks are readings of ONE steady clock, never two stamps of a clock that may be set between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Step {
+    Queue,
+    Parse,
+    Admission,
+    PackBody,
+    MemoryReads,
+    CommitPrepare,
+    StoreBuild,
+    JournalAppend,
+    JournalSync,
+    Publish,
+    ReceiptView,
+    Reply,
+}
+
+impl Step {
+    /// The twelve, in the order a profile prints them.
+    pub const ALL: [Step; 12] = [
+        Step::Queue,
+        Step::Parse,
+        Step::Admission,
+        Step::PackBody,
+        Step::MemoryReads,
+        Step::CommitPrepare,
+        Step::StoreBuild,
+        Step::JournalAppend,
+        Step::JournalSync,
+        Step::Publish,
+        Step::ReceiptView,
+        Step::Reply,
+    ];
+
+    /// The step's name in a profile.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Step::Queue => "queue",
+            Step::Parse => "parse",
+            Step::Admission => "admission",
+            Step::PackBody => "pack_body",
+            Step::MemoryReads => "memory_reads",
+            Step::CommitPrepare => "commit_prepare",
+            Step::StoreBuild => "store_build",
+            Step::JournalAppend => "journal_append",
+            Step::JournalSync => "journal_sync",
+            Step::Publish => "publish",
+            Step::ReceiptView => "receipt_view",
+            Step::Reply => "reply",
+        }
+    }
+
+    /// This step begins now on the call's handle, when the call has one ([`StepHandle::begin`]); with none, nothing is
+    /// read: the one line each place of the profile writes.
+    pub fn begins(self, steps: Option<&StepHandle>) {
+        if let Some(steps) = steps {
+            steps.begin(self);
+        }
+    }
+
+    /// The outer step that ends where this one begins: none for the first, and none for `memory_reads`, which lies
+    /// inside the body's span and begins at no mark of its own.
+    const fn after(self) -> Option<Step> {
+        match self {
+            Step::Queue | Step::MemoryReads => None,
+            Step::Parse => Some(Step::Queue),
+            Step::Admission => Some(Step::Parse),
+            Step::PackBody => Some(Step::Admission),
+            Step::CommitPrepare => Some(Step::PackBody),
+            Step::StoreBuild => Some(Step::CommitPrepare),
+            Step::JournalAppend => Some(Step::StoreBuild),
+            Step::JournalSync => Some(Step::JournalAppend),
+            Step::Publish => Some(Step::JournalSync),
+            Step::ReceiptView => Some(Step::Publish),
+            Step::Reply => Some(Step::ReceiptView),
+        }
+    }
+}
+
+/// The mark of the reply's end, after the twelve steps' own places.
+const END: usize = 12;
+
+/// The marks in the order the outer steps begin, then the reply's end.
+const OUTER: [usize; 12] = [
+    Step::Queue as usize,
+    Step::Parse as usize,
+    Step::Admission as usize,
+    Step::PackBody as usize,
+    Step::CommitPrepare as usize,
+    Step::StoreBuild as usize,
+    Step::JournalAppend as usize,
+    Step::JournalSync as usize,
+    Step::Publish as usize,
+    Step::ReceiptView as usize,
+    Step::Reply as usize,
+    END,
+];
+
+/// A mark not read (yet).
+const UNREAD: u64 = u64::MAX;
+
+/// How many empty spans [`StepObserver::empty_span_ns`] times.
+const EMPTY_SPANS: u64 = 1_000_000;
+
+/// THE STEP PROFILE'S OBSERVER: what a host hands in through the Gate's ports, beside its steady clock, when its
+/// profile is on, and nothing at all when it is off. It reads that one clock: every mark of a step is one reading of
+/// it, in its microseconds. The host takes a handle for each line its door reads whole ([`StepObserver::line_read`])
+/// and arms it for the one call the line makes ([`StepObserver::arm`]); the Gate takes it as that call enters
+/// ([`StepObserver::take_armed`]), and the body's snapshot copies and the store's write path carry it for the length
+/// of the call. No static, no state of a thread, no build flag: a host that hands in none pays not one reading.
+pub struct StepObserver {
+    clock: StepClock,
+    armed: Mutex<Option<StepHandle>>,
+}
+
+impl StepObserver {
+    pub fn new(clock: StepClock) -> StepObserver {
+        StepObserver {
+            clock,
+            armed: Mutex::new(None),
+        }
+    }
+
+    /// One reading of the host's steady clock.
+    pub fn read(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// One empty span: the two readings a step's span costs, with nothing between them.
+    pub fn empty_span(&self) -> u64 {
+        let began = self.read();
+        self.read().saturating_sub(began)
+    }
+
+    /// What one probe costs here, in nanoseconds: 1,000,000 empty spans timed by ONE pair of readings around all of
+    /// them, divided by their number. The clock counts microseconds, so one span cannot be read alone.
+    pub fn empty_span_ns(&self) -> u64 {
+        let began = self.read();
+        for _ in 0..EMPTY_SPANS {
+            std::hint::black_box(self.empty_span());
+        }
+        self.read().saturating_sub(began) * 1_000 / EMPTY_SPANS
+    }
+
+    /// The handle of one line, as the door's reader returned it whole: the whole span's first reading, then the
+    /// queue begins.
+    pub fn line_read(&self) -> StepHandle {
+        let marks = Marks {
+            clock: self.clock.clone(),
+            whole: [AtomicU64::new(UNREAD), AtomicU64::new(UNREAD)],
+            began: std::array::from_fn(|_| AtomicU64::new(UNREAD)),
+            in_body: AtomicBool::new(false),
+            read_us: AtomicU64::new(0),
+            reads: AtomicU64::new(0),
+            kept: OnceLock::new(),
+        };
+        marks.whole[0].store(self.read(), Ordering::Relaxed);
+        marks.began[Step::Queue as usize].store(self.read(), Ordering::Relaxed);
+        StepHandle(Arc::new(marks))
+    }
+
+    /// Arms `handle` for the next call that enters the Gate; it replaces one armed before and never taken.
+    pub fn arm(&self, handle: StepHandle) {
+        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+    }
+
+    /// The handle armed for this call, once: the Gate takes it as the call enters, the host takes back one that no
+    /// call took.
+    pub fn take_armed(&self) -> Option<StepHandle> {
+        self.armed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// The marks of one call: the readings of the host's steady clock at which its steps began, read in order.
+#[derive(Clone)]
+pub struct StepHandle(Arc<Marks>);
+
+struct Marks {
+    clock: StepClock,
+    /// The whole span's own pair of readings: the line read, the reply flushed.
+    whole: [AtomicU64; 2],
+    /// Where each outer step began, at its place in [`Step::ALL`], and the reply's end at [`END`].
+    began: [AtomicU64; 13],
+    /// The body's span is open: a raw read of its snapshot copies is timed.
+    in_body: AtomicBool,
+    /// The spans of the raw reads in the body's span, summed, and how many reads.
+    read_us: AtomicU64,
+    reads: AtomicU64,
+    /// The verb a host keeps the call's record under, once the call met what the record asks.
+    kept: OnceLock<&'static str>,
+}
+
+impl StepHandle {
+    /// The step `step` begins now, at one reading of the clock: once, and only after the outer step before it began.
+    /// A mark out of that order, or a second one, reads nothing: an inner act's commit or a second commit of the
+    /// call stays inside the step it falls in, and a chain that broke off stays broken. `queue` begins with the
+    /// handle and `memory_reads` at no mark.
+    pub fn begin(&self, step: Step) {
+        if let Some(after) = step.after() {
+            self.mark(step as usize, after as usize);
+        }
+    }
+
+    /// The reply's flush returned: the last step ends, then the whole span's second reading.
+    pub fn end(&self) {
+        self.mark(END, Step::Reply as usize);
+        let whole = &self.0.whole[1];
+        if whole.load(Ordering::Relaxed) == UNREAD {
+            whole.store((self.0.clock)(), Ordering::Relaxed);
+        }
+    }
+
+    fn mark(&self, at: usize, after: usize) {
+        let marks = &self.0;
+        if marks.began[after].load(Ordering::Relaxed) == UNREAD
+            || marks.began[at].load(Ordering::Relaxed) != UNREAD
+        {
+            return;
+        }
+        if at == Step::CommitPrepare as usize {
+            marks.in_body.store(false, Ordering::Relaxed);
+        }
+        marks.began[at].store((marks.clock)(), Ordering::Relaxed);
+        if at == Step::PackBody as usize {
+            marks.in_body.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A raw read of a snapshot copy: inside the body's span its own span is added to `memory_reads` and it is
+    /// counted (a miss too); outside it, nothing is read of the clock.
+    pub fn time_read<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _span = self.read_span();
+        read()
+    }
+
+    /// The span of one raw read, from now until the span is dropped ([`ReadSpan`]); `None`, and no reading, outside
+    /// the body's span.
+    pub fn read_span(&self) -> Option<ReadSpan<'_>> {
+        let marks = &*self.0;
+        let open = marks.in_body.load(Ordering::Relaxed);
+        open.then(|| ReadSpan {
+            marks,
+            began: (marks.clock)(),
+        })
+    }
+
+    /// Keeps the call's record under `verb`, once: the host's word that the call is one a profile records.
+    pub fn keep(&self, verb: &'static str) {
+        let _ = self.0.kept.set(verb);
+    }
+
+    /// The verb the call's record is kept under, if it is kept.
+    pub fn kept(&self) -> Option<&'static str> {
+        self.0.kept.get().copied()
+    }
+
+    /// The call's twelve lengths and its whole span, once every mark of the chain was read in order and the reply's
+    /// end closed it; `None` for a chain that broke off (a body that never ran for the proved Owner, a repeat, a
+    /// commit that never reached the journal's sync).
+    pub fn times(&self) -> Option<StepTimes> {
+        let marks = &self.0;
+        let read = |mark: &AtomicU64| Some(mark.load(Ordering::Relaxed)).filter(|at| *at != UNREAD);
+        let mut steps = [0u64; 12];
+        for pair in OUTER.windows(2) {
+            steps[pair[0]] =
+                read(&marks.began[pair[1]])?.checked_sub(read(&marks.began[pair[0]])?)?;
+        }
+        let body = steps[Step::PackBody as usize];
+        let memory = marks.read_us.load(Ordering::Relaxed).min(body);
+        steps[Step::MemoryReads as usize] = memory;
+        steps[Step::PackBody as usize] = body - memory;
+        let whole = read(&marks.whole[1])?.checked_sub(read(&marks.whole[0])?)?;
+        Some(StepTimes {
+            whole,
+            steps,
+            reads: marks.reads.load(Ordering::Relaxed),
+        })
+    }
+}
+
+/// The span of one raw read in a body's span ([`StepHandle::read_span`]): dropped, it adds its length to
+/// `memory_reads` and counts the read.
+pub struct ReadSpan<'a> {
+    marks: &'a Marks,
+    began: u64,
+}
+
+impl Drop for ReadSpan<'_> {
+    fn drop(&mut self) {
+        let took = (self.marks.clock)().saturating_sub(self.began);
+        self.marks.read_us.fetch_add(took, Ordering::Relaxed);
+        self.marks.reads.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What a profile records of one call: the length of each step in [`Step::ALL`]'s order and of the whole span (by
+/// its own pair of readings), in microseconds, and how many raw reads `memory_reads` holds (a miss counted too).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepTimes {
+    pub whole: u64,
+    pub steps: [u64; 12],
+    pub reads: u64,
+}
+
+impl StepTimes {
+    /// The length of one step.
+    pub fn of(&self, step: Step) -> u64 {
+        self.steps[step as usize]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,5 +405,183 @@ mod tests {
         // A length of nothing was measured; "not measured" is not a length of nothing.
         assert_eq!(Measured::Micros(0).micros(), Some(0));
         assert_eq!(Measured::NotMeasured(NotMeasured::CutShort).micros(), None);
+    }
+
+    /// A steady clock for the tests: each reading moves on by the next of `steps` (by 0 once they run out); the
+    /// readings are counted.
+    fn script(steps: Vec<u64>) -> (StepClock, Arc<AtomicU64>) {
+        let readings = Arc::new(AtomicU64::new(0));
+        let (count, held) = (readings.clone(), Mutex::new((0u64, steps.into_iter())));
+        let clock: StepClock = Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            let mut held = held.lock().expect("one reader at a time");
+            held.0 += held.1.next().unwrap_or(0);
+            held.0
+        });
+        (clock, readings)
+    }
+
+    /// The chain of one call walked in order: `inside` raw reads in the body's span, and one read before it and one
+    /// after it that are not the body's.
+    fn walk(observer: &StepObserver, inside: usize) -> StepHandle {
+        let handle = observer.line_read();
+        handle.begin(Step::Parse);
+        handle.begin(Step::Admission);
+        handle.time_read(|| ());
+        handle.begin(Step::PackBody);
+        for _ in 0..inside {
+            handle.time_read(|| ());
+        }
+        handle.begin(Step::CommitPrepare);
+        handle.time_read(|| ());
+        for step in [
+            Step::StoreBuild,
+            Step::JournalAppend,
+            Step::JournalSync,
+            Step::Publish,
+            Step::ReceiptView,
+            Step::Reply,
+        ] {
+            handle.begin(step);
+        }
+        handle.end();
+        handle
+    }
+
+    /// Each step is the span between its own two marks: a reading moved on by a number of its own at every mark
+    /// shows each length where it belongs, the body's span cut into its read and the rest, and the whole span's pair
+    /// of readings around them all.
+    #[test]
+    fn each_step_spans_its_mark_to_the_next_and_the_body_is_cut_into_its_reads_and_the_rest() {
+        let (clock, readings) =
+            script(vec![100, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        let observer = StepObserver::new(clock);
+        let times = walk(&observer, 1).times().expect("a whole chain");
+        assert_eq!(times.steps, [2, 3, 4, 12, 6, 8, 9, 10, 11, 12, 13, 14]);
+        assert_eq!((times.whole, times.reads), (120, 1));
+        assert_eq!(
+            times.steps.iter().sum::<u64>(),
+            205 - 101,
+            "the outer steps sum to the span from the queue's mark to the reply's end"
+        );
+        assert_eq!(times.of(Step::JournalSync), 11);
+        assert_eq!(
+            readings.load(Ordering::Relaxed),
+            16,
+            "two readings a raw read in the body, none for a read outside it"
+        );
+        let names: Vec<&str> = Step::ALL.iter().map(|step| step.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "queue",
+                "parse",
+                "admission",
+                "pack_body",
+                "memory_reads",
+                "commit_prepare",
+                "store_build",
+                "journal_append",
+                "journal_sync",
+                "publish",
+                "receipt_view",
+                "reply"
+            ]
+        );
+    }
+
+    /// A mark out of the chain's order, or a second one, reads nothing and moves nothing, and a chain that broke off
+    /// (a body that never ran for the proved Owner, a repeat) gives no times at all.
+    #[test]
+    fn a_mark_out_of_order_or_twice_reads_nothing_and_a_chain_that_broke_off_gives_no_times() {
+        let (clock, readings) = script(vec![1; 64]);
+        let observer = StepObserver::new(clock);
+        let handle = observer.line_read();
+        handle.begin(Step::StoreBuild);
+        handle.begin(Step::Queue);
+        handle.begin(Step::MemoryReads);
+        handle.time_read(|| ());
+        assert_eq!(
+            readings.load(Ordering::Relaxed),
+            2,
+            "only the line's two readings"
+        );
+        handle.begin(Step::Parse);
+        handle.begin(Step::Parse);
+        assert_eq!(readings.load(Ordering::Relaxed), 3, "a step begins once");
+        handle.begin(Step::Admission);
+        // No body: every mark after it is out of order.
+        for step in [
+            Step::CommitPrepare,
+            Step::StoreBuild,
+            Step::JournalAppend,
+            Step::JournalSync,
+            Step::Publish,
+            Step::ReceiptView,
+            Step::Reply,
+        ] {
+            handle.begin(step);
+        }
+        handle.end();
+        assert_eq!(
+            readings.load(Ordering::Relaxed),
+            5,
+            "the admission's mark and the whole span's second reading"
+        );
+        assert_eq!(handle.times(), None);
+    }
+
+    /// The observer arms a handle for ONE call: the Gate takes it once, and a second take finds none. A kept verb is
+    /// kept once.
+    #[test]
+    fn an_armed_handle_is_taken_once_and_a_record_is_kept_under_one_verb() {
+        let (clock, _) = script(Vec::new());
+        let observer = StepObserver::new(clock);
+        assert!(observer.take_armed().is_none(), "nothing armed");
+        let handle = observer.line_read();
+        observer.arm(handle.clone());
+        assert!(observer.take_armed().is_some());
+        assert!(observer.take_armed().is_none(), "taken once");
+        assert_eq!(handle.kept(), None);
+        handle.keep("notes.find");
+        handle.keep("notes.create");
+        assert_eq!(handle.kept(), Some("notes.find"));
+    }
+
+    /// The cost of one probe: 1,000,000 empty spans of two readings each, timed by one pair of readings around them.
+    /// A clock that moves one microsecond a reading gives two microseconds a span: 2,000 ns.
+    #[test]
+    fn the_empty_span_is_timed_over_a_million_spans_by_one_pair_of_readings() {
+        let (clock, readings) = script(vec![1; 2_000_002]);
+        let observer = StepObserver::new(clock);
+        assert_eq!(observer.empty_span_ns(), 2_000);
+        assert_eq!(readings.load(Ordering::Relaxed), 2_000_002);
+    }
+
+    proptest::proptest! {
+        /// THE SUM RULE's law, for any clock that never goes back: the twelve steps sum to the span from the queue's
+        /// mark to the reply's end with no gap and no overlap; the whole span's own pair lies around them, by the two
+        /// readings outside the chain alone; `memory_reads` is the reads' own spans, summed, and with `pack_body` it
+        /// is the body's span.
+        #[test]
+        fn the_twelve_steps_sum_to_the_span_from_line_read_to_reply_flushed_with_no_gap_or_overlap(
+            inside in 0usize..24,
+            moves in proptest::collection::vec(0u64..50_000, 62),
+        ) {
+            let count = 14 + 2 * inside;
+            let moves: Vec<u64> = moves.into_iter().take(count).collect();
+            let (clock, readings) = script(moves.clone());
+            let observer = StepObserver::new(clock);
+            let times = walk(&observer, inside).times().expect("a whole chain");
+            proptest::prop_assert_eq!(readings.load(Ordering::Relaxed), count as u64);
+            let sum: u64 = times.steps.iter().sum();
+            proptest::prop_assert_eq!(sum, moves[2..=12 + 2 * inside].iter().sum::<u64>());
+            proptest::prop_assert_eq!(times.whole - sum, moves[1] + moves[13 + 2 * inside]);
+            let read_spans: u64 = (0..inside).map(|j| moves[6 + 2 * j]).sum();
+            proptest::prop_assert_eq!(times.of(Step::MemoryReads), read_spans);
+            let body: u64 = moves[5..=5 + 2 * inside].iter().sum();
+            proptest::prop_assert_eq!(times.of(Step::PackBody) + times.of(Step::MemoryReads), body);
+            proptest::prop_assert_eq!(times.reads, inside as u64);
+        }
     }
 }

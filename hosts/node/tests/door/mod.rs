@@ -199,6 +199,43 @@ fn the_door_logs_each_call_with_its_connection() {
     assert!(numbers.len() <= 3, "the beats got no number: {log}");
 }
 
+/// Row step-profile-of-notes-find-and-create: the step profile is switched by ONEIRON_STEP_PROFILE at `run` alone. On,
+/// the run log says once what one probe costs here, and a call of a verb the profile does not name leaves no record;
+/// off, the run log holds no line `host.steps:` at all.
+#[test]
+fn the_step_profile_is_switched_at_the_start_and_records_no_verb_it_does_not_name() {
+    for on in [true, false] {
+        let f = Folders::new();
+        f.make();
+        let mut run = Command::new(PROGRAM);
+        run.arg("run").arg(f.data()).arg(f.keys()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if on {
+            run.env("ONEIRON_STEP_PROFILE", "1");
+        } else {
+            run.env_remove("ONEIRON_STEP_PROFILE");
+        }
+        let host = run.spawn().expect("the host starts");
+        let start = Instant::now();
+        while UnixStream::connect(f.door()).is_err() {
+            assert!(start.elapsed() < Duration::from_secs(30), "the door answers within 30 s");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let read = f.client(&["call", "people.read", "null"]);
+        assert!(read.status.success(), "people.read: {}", text(&read.stderr));
+        assert_eq!(json(&read)["answer"], "done");
+        let ended = stop(&f, host);
+        let log = text(&ended.stderr);
+        let said: Vec<&str> = log.lines().filter(|line| line.starts_with("host.steps:")).collect();
+        if on {
+            assert_eq!(said.len(), 1, "the probe's cost once, and no record of people.read: {log}");
+            let ns = said[0].strip_prefix("host.steps: empty_span_ns=").expect("the probe's cost");
+            assert!(ns.parse::<u64>().is_ok(), "{log}");
+        } else {
+            assert!(said.is_empty(), "the profile is off: {log}");
+        }
+    }
+}
+
 /// 1b: a refusal comes back with the Gate's word, and the program's exit code is 1.
 #[test]
 fn a_refused_call_comes_back_with_the_gates_word() {

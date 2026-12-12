@@ -24,6 +24,7 @@ use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, ImageWritte
 use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, write_whole};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
+use core_rows::time::{Step, StepHandle};
 use core_secret::FileKey;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -167,6 +168,34 @@ impl JournalEngine {
             engine.seam.read_only();
         }
         Ok((engine, Opened { image, first_record: head.first_record, records }))
+    }
+
+    /// [`Engine::append`]; with the step profile's handle of the call the record is for, the ONE sync of the journal is
+    /// read from its entry to its return (`journal_sync`), and the step after it (`publish`) begins at its return.
+    fn append_with(
+        &self,
+        number: u64,
+        plain: &[u8],
+        steps: Option<&StepHandle>,
+    ) -> Result<(), Refusal> {
+        self.seam.alive()?;
+        let frame = frame_of(&self.key.seal(number, plain));
+        self.seam.reached(CommitStep::Sealed)?;
+        let _writing = hold(&self.writing);
+        // Part of the frame may be in the file after a failed append: the next open cuts it
+        // away, and until then nothing more may be appended after it.
+        self.wrote("append to the journal", self.files.append(JOURNAL_FILE, &frame))?;
+        self.seam.reached(CommitStep::PartWritten)?;
+        self.seam.reached(CommitStep::Written)?;
+        Step::JournalSync.begins(steps);
+        let synced = self.files.flush(JOURNAL_FILE);
+        Step::Publish.begins(steps);
+        self.wrote("flush the journal", synced)?;
+        self.log_bytes.fetch_add(frame.len() as u64, Ordering::SeqCst);
+        if let Some(tail) = hold(&self.tail).as_mut() {
+            tail.extend_from_slice(&frame);
+        }
+        self.seam.reached(CommitStep::Synced)
     }
 
     /// One call of the boundary that writes: an `Err` stops the store until it is opened again
@@ -335,21 +364,16 @@ fn remove_leftovers(files: &dyn StoreFiles, generation: u64) -> Result<(), Refus
 
 impl Engine for JournalEngine {
     fn append(&self, number: u64, plain: &[u8]) -> Result<(), Refusal> {
-        self.seam.alive()?;
-        let frame = frame_of(&self.key.seal(number, plain));
-        self.seam.reached(CommitStep::Sealed)?;
-        let _writing = hold(&self.writing);
-        // Part of the frame may be in the file after a failed append: the next open cuts it
-        // away, and until then nothing more may be appended after it.
-        self.wrote("append to the journal", self.files.append(JOURNAL_FILE, &frame))?;
-        self.seam.reached(CommitStep::PartWritten)?;
-        self.seam.reached(CommitStep::Written)?;
-        self.wrote("flush the journal", self.files.flush(JOURNAL_FILE))?;
-        self.log_bytes.fetch_add(frame.len() as u64, Ordering::SeqCst);
-        if let Some(tail) = hold(&self.tail).as_mut() {
-            tail.extend_from_slice(&frame);
-        }
-        self.seam.reached(CommitStep::Synced)
+        self.append_with(number, plain, None)
+    }
+
+    fn append_stepped(
+        &self,
+        number: u64,
+        plain: &[u8],
+        steps: Option<&StepHandle>,
+    ) -> Result<(), Refusal> {
+        self.append_with(number, plain, steps)
     }
 
     fn splits_image(&self) -> bool {

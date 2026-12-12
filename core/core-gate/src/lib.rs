@@ -216,6 +216,10 @@ pub struct Gate {
     /// The commit after which `came_in` holds every turn row that came in: the store's commit at this open, raised
     /// when the list lets its oldest go.
     pub(crate) came_in_from: u64,
+    /// The host's call now running and the step profile's handle the host armed for it ([`Gate::call`]; row
+    /// step-profile-of-notes-find-and-create): only that call's own body and commit read it, never an inner act's.
+    /// Memory of this open Gate only; `None` whenever the host hands no observer.
+    pub(crate) steps_now: Option<(types::CallId, core_rows::time::StepHandle)>,
 }
 
 /// The most turn rows [`Gate::turns_came_in`] keeps in memory.
@@ -268,7 +272,13 @@ impl Gate {
             door_waiting: None,
             came_in: Default::default(),
             came_in_from,
+            steps_now: None,
         }
+    }
+
+    /// The step profile's handle of the host's call `call`, while that call runs; `None` for any other act.
+    pub(crate) fn steps_of(&self, call: &types::CallId) -> Option<core_rows::time::StepHandle> {
+        self.steps_now.as_ref().filter(|(now, _)| now == call).map(|(_, steps)| steps.clone())
     }
 
     opened! {

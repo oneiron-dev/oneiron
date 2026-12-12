@@ -1153,7 +1153,7 @@ fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Na
 /// Only a person proved for THIS call counts. A body's call of another verb (`Carried`) is never the Owner's own act,
 /// though its first caller may be an Owner: a pack that sets a risky key inside an Owner's call would otherwise pass as
 /// the Owner switching off his own guard.
-fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
+pub fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
     let ProvedActor::Person(proved) = actor else { return false };
     proved.owner_grade && is_owner(proved.person, &read.folded.grant, &read.folded.people)
 }

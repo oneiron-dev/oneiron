@@ -513,6 +513,9 @@ fn land_with_outcomes(
     }
 
     let change = Change { expects, ops };
+    // The step profile: the write path carries the handle of the host's call this commit is for.
+    let steps = gate.steps_of(&plan.header.call);
+    gate.writer.handle.carry_steps(steps);
     match gate.writer.handle.apply_proved(change) {
         Ok(proof) => {
             // h. Only now does the live folded state move.

@@ -377,6 +377,10 @@ pub struct Host {
     /// Who each key speaks for, as the Gate's People's part stands: written when the commit moved, before each tick
     /// and each call ([`Host::speakers_now`]).
     speakers: outside::Speakers,
+    /// The step profile's observer the opener handed the Gate (`Ports::steps`; row step-profile-of-notes-find-and-create):
+    /// the door takes a handle of it for each line it reads and says each recorded call's steps
+    /// ([`door::STEP_PROFILE_VAR`]). `None` when the profile is off.
+    steps: Option<Arc<core_rows::time::StepObserver>>,
 }
 
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
@@ -475,6 +479,7 @@ impl Host {
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(UnitFrames(path.clone())));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
+        let steps = ports.steps.clone();
         let serving = Arc::new(AtomicBool::new(false));
         // The ports the opener names for it send beside the loop as well (a program that runs on this machine).
         for name in beside {
@@ -504,7 +509,30 @@ impl Host {
         let kit = kit.filter(|_| files.keep).map(|seed| kit_text(&seed));
         let (met, handed, owed, pieces, waiting) = Default::default();
         let came_in = CameInFile { file: keys.join(CAME_IN_FILE), ..CameInFile::default() };
-        let mut host = Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit, serving, speakers, came_in };
+        let mut host = Host {
+            gate,
+            clock,
+            path,
+            asked: BTreeMap::new(),
+            place_from_input,
+            linked,
+            forms,
+            carriage,
+            met,
+            handed,
+            owed,
+            pieces,
+            waiting,
+            next: 0,
+            given: None,
+            keys_stated: false,
+            keys_tried_at: None,
+            kit,
+            serving,
+            speakers,
+            came_in,
+            steps,
+        };
         host.take_back_came_in();
         Ok(host)
     }

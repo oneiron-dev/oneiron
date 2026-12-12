@@ -26,6 +26,18 @@ pub(crate) trait Engine: Send + Sync {
     /// Makes one record durable as record `number` of this store. After a crash the record is
     /// there whole or not at all.
     fn append(&self, number: u64, plain: &[u8]) -> Result<(), Refusal>;
+    /// [`Engine::append`] for the call whose step profile `steps` is: an engine whose record reaches the disk by one
+    /// sync of its own reads where that sync begins and where it returns. One that does not (in memory, LMDB) reads
+    /// nothing, and the call's chain breaks off there.
+    fn append_stepped(
+        &self,
+        number: u64,
+        plain: &[u8],
+        steps: Option<&core_rows::time::StepHandle>,
+    ) -> Result<(), Refusal> {
+        let _ = steps;
+        self.append(number, plain)
+    }
     /// Keeps `image` (the whole state, as the door encodes it) as the store's one image, and
     /// starts a fresh log after it whose first record will be `first_record`. Interrupted at any
     /// step, the store opens to the image and log before it or to the ones after it, never a mix.

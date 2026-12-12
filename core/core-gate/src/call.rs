@@ -106,6 +106,7 @@ use core_machine::MachineId;
 use core_people::Challenge;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
+use core_rows::time::{Step, StepHandle};
 use core_setting::SettingPlace;
 use core_rows::store::{Batch, Expected, Marker, RowKey, View};
 use core_vault::SignedAct;
@@ -258,11 +259,20 @@ impl Gate {
     /// ```
     // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
     pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
+        // The step profile (row step-profile-of-notes-find-and-create): the handle the host armed for this one call,
+        // taken as it enters; none when the host hands no observer, and then nothing below reads the clock for it.
+        let steps = self.ports.steps.as_ref().and_then(|observer| observer.take_armed());
+        Step::Admission.begins(steps.as_ref());
         let call = req.call;
+        self.steps_now = steps.clone().map(|steps| (call, steps));
         self.own_key.runs(call);
         let answer = run(self, req, Origin::Host, times);
         self.own_key.ran(call, matches!(&answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST));
-        as_its_caller_sees(self, answer, times)
+        self.steps_now = None;
+        Step::ReceiptView.begins(steps.as_ref());
+        let seen = as_its_caller_sees(self, answer, times);
+        Step::Reply.begins(steps.as_ref());
+        seen
     }
 
     /// [`Gate::call`] for a call whose challenge the host handed out earlier, at `asked` ([`Gate::challenge_for`]).
@@ -1577,7 +1587,7 @@ enum Ran {
 /// that a pack's body can enter `call` again through its `CoreCalls`.
 fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<Ran, Refusal> {
     f.from_outer.body_began.store(true, std::sync::atomic::Ordering::Relaxed);
-    let read = gate.read_state(times);
+    let (read, steps) = read_for_body(gate, f, times);
     let view = judged.view(&read);
     let cx = judged.context();
     let verb = &judged.verb.name;
@@ -1675,7 +1685,9 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, f.request, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
-            let answer = body.call(verb, &cx, &view, &f.input, &calls);
+            let owner = || judge::proved_owner(&read, &f.actor);
+            let called = || body.call(verb, &cx, &view, &f.input, &calls);
+            let answer = body_span(steps.as_ref(), owner, called);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
             let carried_answer = calls.read_a_carried_answer();
@@ -1721,6 +1733,31 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, work_about: answer.work_about, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in, named: made_with::Named { model: answer.served_by_model, kit: answer.handed_kit }, floor }))
         }
     }
+}
+
+/// The read state a body runs on, and the step profile's handle of the host's call when this act is that call (never an
+/// inner act's): the body's snapshot copies carry it, so a raw read in the body's span is timed.
+fn read_for_body(gate: &Gate, f: &Flight, times: Times) -> (ReadState, Option<StepHandle>) {
+    let mut read = gate.read_state(times);
+    let steps = gate.steps_of(&f.call);
+    if let Some(steps) = &steps {
+        read.snapshot.carry_steps(steps.clone());
+    }
+    (read, steps)
+}
+
+/// A pack's body run inside the step profile's span of it: the span opens for an actor the Gate proved to be the Owner
+/// (`owner`, asked only under a profile), and the body's return begins the commit's preparation. For anyone else the
+/// call's chain breaks off here and leaves no record.
+fn body_span<T>(
+    steps: Option<&StepHandle>,
+    owner: impl FnOnce() -> bool,
+    body: impl FnOnce() -> T,
+) -> T {
+    Step::PackBody.begins(steps.filter(|_| owner()));
+    let answer = body();
+    Step::CommitPrepare.begins(steps);
+    answer
 }
 
 /// The rows the judgement read, pinned as expectations of the write (GA-2, the part the Store

@@ -270,6 +270,7 @@ impl Program {
             }
         }
         let mut opening = self.opening(data, keys);
+        switch_step_profile(&mut opening.ports);
         // Code mode's guests run behind the sandbox runner's fence, admitted here only where it is proved; else (or
         // with `--code-fence none`) the host hands no runner and the Gate refuses every start by name.
         if code_fence {
@@ -380,6 +381,15 @@ fn hand_kit(host: &mut Host, written: &[&str]) {
     if written.is_empty() {
         eprintln!("recovery kit of this vault, printed once and kept in no file by this program (the way back in when this machine's keys are lost; `make <data> <keys> --recovery-kit <file>` writes it to a file instead):");
         eprint!("{}", kit.as_str());
+    }
+}
+
+/// THE STEP PROFILE ([`door::STEP_PROFILE_VAR`]): its switch, read here once as the host starts. On, the Gate is handed an
+/// observer over the host's steady clock (`core_gate::Ports::observe_steps`); off, none.
+fn switch_step_profile(ports: &mut core_gate::Ports) {
+    if std::env::var_os(door::STEP_PROFILE_VAR).is_some() {
+        ports.steady.get_or_insert_with(|| Arc::new(crate::outside::SteadyStd::started_now()));
+        ports.observe_steps();
     }
 }
 
