@@ -26,6 +26,11 @@ the expected one>`; `tools/m1/day.sh` is step 8's 24-hour loop, whose record ste
 `python3 -I tools/list_marks.py` lists every `TRIAL[...]`, `CHOICE[...]` and `OPEN[...]` mark; `tools/rust_workspace.py` is the
 module the Python tools share (members, sources, which lines are test code).
 
+`tools/law-ledger.json` is the law ledger: one row `{id, home, check}` for each of the 301 laws of the formal core (home
+`type`, `property_test`, `model_check` or `runtime`); a check is `none` or `<path>.rs::<test function>`. A law is held when
+that test function exists (nothing is run). The landing's ledger step counts them (`laws held: <n> of 301`) and refuses a
+change that takes a held law's check away. Every row starts at `none`; rows bind laws one at a time.
+
 ## The tests a change runs: the canary rule
 
 1. A change of the core, a leaf, a host or the proofs runs the tests of every changed crate and of every member that depends on it, except packs.
