@@ -13,9 +13,11 @@
 #   upgrade  builds the program of the tree it is run from as M1's grader builds it (run it after merging rebuild): ONE
 #            artefact, taken where cargo puts it and copied once; it is put beside the copy on B and on A and its sha256 read
 #            on each machine before any unit restarts (a mismatch stops the upgrade there, by name: "digest mismatch on B"),
-#            then put in place on B and then on A, restarts one unit at a time (stopped through its door), writes the commit beside
-#            each copy, and is green only when both machines answer on the new program and hold every note and turn they held
-#            before. It writes the three unit files as this tree states them. Only this verb restarts the units. Then, for each
+#            then put in place on B and then on A, restarts one unit at a time (stopped through its door), waits for each unit it
+#            restarted on one budget of 120 s that the restart begins (row upgrade-door-wait-follows-the-host: serves, below),
+#            writes the commit beside each copy, and is green only when both machines answer on the new program and hold every
+#            note and turn they held before. It writes the three unit files as this tree states them. Only this verb restarts the
+#            units. Then, for each
 #            linked pack whose declaration differs from the one in force (`status`, packs_changed), it runs the Owner's one act
 #            that takes it (`accept-upgrade <pack>` at A's door, as the vault's Owner) and prints one line per pack, "trial
 #            vault accepted: <pack> <in force> -> <linked>; added: <what the new declaration asks beyond the old>".
@@ -264,8 +266,11 @@ place() {
   digest "$1" oneiron
 }
 # runs_new <a|b> <verb>: both sides of that machine's door answer and its unit's process runs the new program; the commit is written beside the copy
-runs_new() {
-  door "$1" && seat "$1" || return 1
+runs_new() { door "$1" && new_written "$1" "$2"; }
+# new_written <a|b> <verb>: (that machine's door answered status) the seats' side answers too and its unit's process runs the
+# new program; the commit is written beside the copy
+new_written() {
+  seat "$1" || return 1
   local sha; sha=$(runs "$1")
   [ "$sha" = "$NEW_SHA" ] || { WHY="the unit on ${1^^} runs a program of sha256 ${sha:0:12}, not the new one (${NEW_SHA:0:12}, commit $COMMIT)"; return 1; }
   printf '%s\n%s\n%s\n%s\n' "$COMMIT" "$NEW_SHA" "$(date +%s)" "$2" | on "$1" "cat > \$HOME/$REL/bin/commit" \
@@ -552,6 +557,77 @@ BACK_HOLDS=""
 call_status() { if [ "$1" = a ]; then oa status; else ob status; fi; }
 
 # ---- upgrade
+# THE WAIT FOR A UNIT THE UPGRADE RESTARTED FOLLOWS THE HOST (row upgrade-door-wait-follows-the-host): a healthy program
+# opened for calls 37 s after its restart, and door's 30 s had refused it already. A unit this run restarts is waited for on
+# ONE budget of 120 s of this machine's elapsed clock, begun as its restart is issued: the restart, every remote call, every
+# status call and every gap are in it, and a call that blocks is cut where the budget ends (within). It is taken as soon as
+# a FRESH status call to its door, made after the restart returned, answers within the budget: never on an answer from
+# before the restart, an active unit or a journal line, and nothing but status is asked on that way. Else it is refused at
+# 120 s by side, unit, elapsed time, the unit's is-active and the last journal message of its invocation (unserved). door
+# stays the wait of every other door (before the restarts, a side not restarted, the final checks, roll_back, start,
+# status). Its check: tools/m2/upgrade_door_wait_follows_host.sh.
+# elapsed_ms: this machine's monotonic clock in milliseconds (no wall time, no other machine's clock)
+elapsed_ms() { python3 -I -c 'import time; print(time.monotonic_ns() // 1000000)'; }
+# secs_of <ms>: those milliseconds as seconds, as sleep and timeout take them (12.345)
+secs_of() { printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"; }
+# withheld: the text, any run of 32 or more key-like characters (a key, a token, a digest) withheld
+withheld() { sed -E 's/[A-Za-z0-9+_=-]{32,}/<withheld>/g'; }
+# within <ms> <command...>: the command (a function too) in a process group of its own, killed with all it started once
+# <ms> have passed (its exit is then 143); the lock's fd 9 is not handed to it
+within() {
+  local ms=$1 pid dog rc; shift
+  set -m; "$@" 9>&- & pid=$!
+  { sleep "$(secs_of "$ms")"; kill -TERM -- "-$pid"; } 9>&- > /dev/null 2>&1 & dog=$!; set +m
+  wait "$pid"; rc=$?
+  kill -TERM -- "-$dog" 2> /dev/null; wait "$dog" 2> /dev/null
+  return "$rc"
+}
+# restarted <a|b>: that machine's unit is restarted on the program put in place, and its door answers a fresh status (serves);
+# the budget begins as the restart is issued. M2_CUT_AFTER=b (a check's own vault, tools/m2/upgrade_resume.sh): the run is
+# killed right after B's restart, before any wait
+restarted() {
+  local t0; t0=$(elapsed_ms) && [ -n "$t0" ] || { WHY="the elapsed clock of this machine does not read (python3); no unit was restarted"; return 1; }
+  sc "$1" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${1^^} failed: $(first "$T/restart")"; return 1; }
+  [ "${M2_CUT_AFTER:-}" != "$1" ] || { rm -rf "$T"; kill -KILL $$; }
+  serves "$1" "$t0"
+}
+# serves <a|b> <elapsed_ms when the restart was issued>: the wait. A round is one fresh status call to that side's door (the
+# answer in $T/<side>.status, as door leaves it), cut where the budget ends and its own timeout no longer than what is left,
+# then a gap of half a second, as door's, no longer than what is left. The first answer within the budget ends the wait,
+# then door's check of the vault; the time taken is said on the standard error. No answer within it: unserved
+serves() {
+  local side=$1 t0=$2 ms call gap n=0 ok=no
+  ms=$(( $(elapsed_ms) - t0 ))
+  while [ "$ms" -lt 120000 ]; do
+    call=$(( 120000 - ms )); n=$((n + 1))
+    [ "$call" -lt $(( ${M1_CALL_SECS:-60} * 1000 )) ] || call=$(( ${M1_CALL_SECS:-60} * 1000 ))
+    M1_CALL_SECS=$(secs_of "$call") within "$call" call_status "$side" > "$T/$side.status" 2> "$T/$side.status.err" && ok=yes
+    ms=$(( $(elapsed_ms) - t0 ))
+    [ "$ok" = no ] || break
+    gap=$(( 120000 - ms )); [ "$gap" -le 500 ] || gap=500
+    [ "$gap" -le 0 ] || sleep "$(secs_of "$gap")"
+    ms=$(( $(elapsed_ms) - t0 ))
+  done
+  [ "$ok" = yes ] && [ "$ms" -le 120000 ] || { unserved "$side" "$ms" "$n"; return 1; }
+  [ -z "$A_VAULT" ] || [ "$side" = b ] || grep -q "$A_VAULT" "$T/a.status" || { WHY="\`status\` on A does not show the vault ${A_VAULT:0:12}: $(first "$T/a.status")"; return 1; }
+  echo "trial.sh upgrade: ${side^^} answers status at its door $((ms / 1000)).$((ms % 1000 / 100)) s after its restart was issued (fresh status call $n after the restart)" >&2
+}
+# unserved <a|b> <elapsed ms> <status calls>: WHY of a restarted side whose door answered no status within 120 s, read after
+# the wait in ONE remote call cut at 5 s (no readiness is asked there): the unit's is-active, its invocation now (the one the
+# restart began: the restart stops the old process before it starts the new one) and that invocation's last journal
+# message, at most 200 characters and withheld; or that none was available
+unserved() {
+  local side=$1 ms=$2 state inv msg said last
+  within 5000 on "$side" "systemctl --user is-active $UNIT; i=\$(systemctl --user show -p InvocationID --value $UNIT); echo \"invocation \$i\"; case \"\$i\" in ''|*[!0-9a-f]*) ;; *) journalctl --user _SYSTEMD_INVOCATION_ID=\$i -o cat -n 1 --no-pager -q ;; esac" > "$T/$side.unserved" 2> /dev/null
+  state=$(sed -n '1{s/[^a-z-]//g;p;}' "$T/$side.unserved")
+  inv=$(sed -n '2s/^invocation \([0-9a-f]\{32\}\)$/\1/p' "$T/$side.unserved")
+  msg=$(sed 1,2d "$T/$side.unserved" | withheld | tr '\t\r' '  ' | paste -sd ' ' - | head -c 200)
+  if [ -z "$inv" ]; then said="no message of this invocation was available (no invocation of the unit was read)"
+  elif [ -z "$msg" ]; then said="no message of this invocation ${inv:0:12} was available"
+  else said="the last message of this invocation ${inv:0:12}: $msg"; fi
+  last=$(first "$T/$side.status.err" | withheld | head -c 160 | sed 's/ *$//')
+  WHY="the unit $UNIT on ${side^^} does not answer status at its door within 120 s of its restart: refused $((ms / 1000)).$((ms % 1000 / 100)) s after the restart was issued, after $3 fresh status calls (the last: ${last:-cut where the budget ended}); its is-active: ${state:-not read within 5 s}; $said"
+}
 upgrade() {
   stands && commit_of_tree && build || return 1
   # ONE program on both machines: put beside each copy and its digest checked there before any unit (the path's too) restarts
@@ -593,13 +669,11 @@ upgrade() {
     else put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" || return 1; fi
     if [ "$(stands_at "$side")" = new ] && [ "$CHANGED" = "$unit_was" ]; then
       echo "trial.sh upgrade: ${side^^} runs the new program already (an earlier run put it there); not restarted" >&2
+      runs_new "$side" upgrade || return 1
     else
-      place "$side" || return 1
-      sc "$side" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${side^^} failed: $(first "$T/restart")"; return 1; }
-      # M2_CUT_AFTER=b (a check's own vault, tools/m2/upgrade_resume.sh): the run is killed right after B's restart
-      [ "${M2_CUT_AFTER:-}" != "$side" ] || { rm -rf "$T"; kill -KILL $$; }
+      # the restart, the cut and the wait on the restart's own budget (restarted, above); then what runs_new checks after door
+      place "$side" && restarted "$side" && new_written "$side" upgrade || return 1
     fi
-    runs_new "$side" upgrade || return 1
   done
   # the Owner's act for a changed pack before the read back: its verbs run only after it; B must name none either. WHOLE
   # OR NOT: when the Owner cannot take a changed declaration, the program this upgrade replaced runs again (roll_back)
