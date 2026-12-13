@@ -583,13 +583,25 @@ within() {
   return "$rc"
 }
 # restarted <a|b>: that machine's unit is restarted on the program put in place, and its door answers a fresh status (serves);
-# the budget begins as the restart is issued. M2_CUT_AFTER=b (a check's own vault, tools/m2/upgrade_resume.sh): the run is
-# killed right after B's restart, before any wait
+# the budget begins as the restart is issued, and the restart command (its ssh too) is waited for within it (row
+# upgrade-restart-within-door-budget): one that has not returned at 120 s is cut there (within; restart_failed). M2_CUT_AFTER=b
+# (a check's own vault, tools/m2/upgrade_resume.sh): the run is killed right after B's restart, before any wait
 restarted() {
   local t0; t0=$(elapsed_ms) && [ -n "$t0" ] || { WHY="the elapsed clock of this machine does not read (python3); no unit was restarted"; return 1; }
-  sc "$1" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${1^^} failed: $(first "$T/restart")"; return 1; }
+  within 120000 sc "$1" restart "$UNIT" > "$T/restart" 2>&1 || { restart_failed "$1" "$?" "$t0"; return 1; }
   [ "${M2_CUT_AFTER:-}" != "$1" ] || { rm -rf "$T"; kill -KILL $$; }
   serves "$1" "$t0"
+}
+# restart_failed <a|b> <its exit> <elapsed_ms when it was issued>: WHY of a restart command that did not return success. Cut
+# where the budget ended (exit 143, 120 s gone): the wait's own refusal (unserved) with no status call, and the restart not
+# taken as cancelled. Any other failure: the command's own error, at once
+restart_failed() {
+  local ms
+  [ "$2" = 143 ] && ms=$(( $(elapsed_ms) - $3 )) && [ "$ms" -ge 120000 ] \
+    || { WHY="\`systemctl --user restart $UNIT\` on ${1^^} failed: $(first "$T/restart")"; return 0; }
+  : > "$T/$1.status.err"   # no status call followed the restart: no answer from before it is named as the last
+  unserved "$1" "$ms" 0
+  WHY="$WHY; the restart command had not returned when the budget ended: it is no longer waited for, and this run did not cancel it (the unit may still restart, and the invocation read may be the one before it)"
 }
 # serves <a|b> <elapsed_ms when the restart was issued>: the wait. A round is one fresh status call to that side's door (the
 # answer in $T/<side>.status, as door leaves it), cut where the budget ends and its own timeout no longer than what is left,
