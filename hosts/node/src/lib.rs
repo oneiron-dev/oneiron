@@ -103,6 +103,12 @@ pub struct Opening {
     /// Who each key speaks for, kept current by the host for the ports that read it (the process port carries a
     /// key folder into a seat's run only for the person its key speaks for: row carriage-carries-own-key-only).
     pub speakers: outside::Speakers,
+    /// How long the commit of a plain read may wait for the disk ([`core_store::DEFAULT_READ_WAIT`] on this machine);
+    /// zero: no read's commit waits. The bound is kept by the turns of this host's loop ([`Host::turn`], [`Host::run`],
+    /// the door's loop, which wake for it): a host driven by `call` alone, with no turn, keeps no age bound, and its
+    /// reads' commits reach the disk with the next commit that must be durable, before anything leaves the machine,
+    /// or at `stop` and the close.
+    pub read_wait: Duration,
 }
 
 /// The first line of a recovery kit's text. The second line is the kit's seed, 64 hex characters: the seed alone
@@ -276,6 +282,7 @@ impl Opening {
             recovery_kit: Vec::new(),
             beside: Vec::new(),
             speakers: outside::Speakers::default(),
+            read_wait: core_store::DEFAULT_READ_WAIT,
         }
     }
 }
@@ -458,7 +465,10 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage, recovery_kit, beside, speakers } = opening;
+        let Opening {
+            data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network,
+            mut ports, line_raise_allowed, carriage, recovery_kit, beside, speakers, read_wait,
+        } = opening;
         let mut keystore = Keystore::open(&keys)?;
         // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
         // keys are held in memory for the rooting's proof of possession and are in no file of the keystore; its text
@@ -533,6 +543,7 @@ impl Host {
             came_in,
             steps,
         };
+        host.gate.wait_reads_for(read_wait);
         host.take_back_came_in();
         Ok(host)
     }
@@ -549,7 +560,8 @@ impl Host {
     /// The kept file written whole from the Gate's list of the turns that came in (written, then moved in place).
     fn write_came_in(&mut self) {
         let (from, list) = self.gate.came_in_after(0);
-        let through = self.gate.seq();
+        // The last commit on the disk: a plain read's commit that waits is named by no mark outside the Store.
+        let through = self.gate.durable_seq();
         let mut text = format!("from {from}\n");
         for (seq, key) in &list {
             text.push_str(&format!("{seq} {}\n", core_base::hex::encode(&key.key)));
@@ -567,7 +579,8 @@ impl Host {
     /// The Gate's list cut since, the file over [`core_gate::CAME_IN_MOST`] lines, or an append that fails: written
     /// whole again.
     fn keep_came_in(&mut self) {
-        let through = self.gate.seq();
+        // The last commit on the disk: a plain read's commit that waits is named by no mark outside the Store.
+        let through = self.gate.durable_seq();
         if through == self.came_in.through {
             return;
         }
@@ -849,8 +862,10 @@ impl Host {
         received
     }
 
-    /// Sends `peer` what the Gate says this machine may send it now; gives the number of units sent.
+    /// Sends `peer` what the Gate says this machine may send it now; gives the number of units sent. The commits of the
+    /// plain reads that wait are written first: when that write fails, nothing is sent.
     pub fn send_to(&mut self, peer: MachineId) -> Result<usize, Refusal> {
+        self.gate.drain_waiting()?;
         let units = self.gate.units_for(peer, self.clock.now());
         let sent = units.len();
         self.path.send(self.machine(), peer, units.iter().map(|unit| frame::of(frame::UNIT, unit)).collect()).map(|()| sent)
@@ -865,9 +880,8 @@ impl Host {
     fn carry_out(&mut self, passes: &mut Vec<(MachineId, Pass)>) -> Vec<(MachineId, Result<usize, Refusal>)> {
         let (me, now, commit, carriage) = (self.machine(), self.clock.now(), self.gate.seq(), self.carriage);
         let doubled = |ms: u64| ms.saturating_mul(2).clamp(carriage.first_pause_ms, carriage.longest_pause_ms);
-        let machines: Vec<MachineId> = self.met.iter().copied().filter(|machine| *machine != me).collect();
+        let (machines, mut sent) = self.machines_to_carry_to(me);
         let start = self.next % machines.len().max(1);
-        let mut sent = Vec::new();
         let mut looked = 0;
         for peer in machines.iter().cycle().skip(start).take(machines.len().min(carriage.machines_a_turn)) {
             looked += 1;
@@ -938,6 +952,34 @@ impl Host {
         sent
     }
 
+    /// The machines met, other than this one, that a turn of `carry_out` may hand something to, and what it tells the
+    /// others. Nothing leaves this machine before the commits of the plain reads that wait are on its disk
+    /// ([`Gate::drain_waiting`]): when that write fails, no machine is handed anything, each is told the refusal, and
+    /// no machine's progress moves.
+    fn machines_to_carry_to(
+        &mut self,
+        me: MachineId,
+    ) -> (Vec<MachineId>, Vec<(MachineId, Result<usize, Refusal>)>) {
+        let machines: Vec<MachineId> =
+            self.met.iter().copied().filter(|machine| *machine != me).collect();
+        if machines.is_empty() {
+            return (machines, Vec::new());
+        }
+        match self.gate.drain_waiting() {
+            Ok(()) => (machines, Vec::new()),
+            Err(refusal) => {
+                let told = machines.into_iter().map(|machine| (machine, Err(refusal.clone())));
+                (Vec::new(), told.collect())
+            }
+        }
+    }
+
+    /// How long the loop may sleep before the oldest commit of a plain read that waits reaches its bound
+    /// ([`Opening::read_wait`]): the next turn writes it. No bound while none waits.
+    fn reads_wait_left(&self) -> Duration {
+        self.gate.reads_due_in().unwrap_or(Duration::MAX)
+    }
+
     // TRIAL[cw-c-hostloop-1]: the Gate has no call that names the machines this machine exchanges with (LEAD.md, NEED-NOW `Gate::peers`); until it has one, the loop offers units to the machines met at the doors it carries: the machine a redeem on this machine paired, the machine whose offer this machine answered, and every machine a unit of which the Gate took or knew in the loop. They are kept in memory only: after a close, a machine is met again when the other's units arrive. The Gate judges every hand-over (`units_for`, `piece_for`): a machine that is not in the vault, or was removed, is handed nothing.
     /// Meets `machine`: the loop offers it this machine's units from the next turn on (the Gate judges each hand-over).
     /// The opener names the machines it set a path to (`--peer`), so that they are met after a close.
@@ -955,9 +997,12 @@ impl Host {
         }
     }
 
-    /// One turn of the loop: what arrived is handed in, one tick, then each machine is handed what it is owed.
+    /// One turn of the loop: the commits of the plain reads that wait are written when the oldest reached its bound,
+    /// what arrived is handed in, one tick, then each machine is handed what it is owed.
     pub fn turn(&mut self, budget: TickBudget) -> Turn {
         let began = Instant::now();
+        // A write that fails stops the Store: every later commit of this host is refused with its word.
+        let _ = self.gate.drain_waiting_if_due();
         let received = self.carry_in();
         let carried_in = Instant::now();
         let tick = self.tick(budget);
@@ -995,14 +1040,22 @@ impl Host {
             if !turn.tick.more && !self.gate.owes_work() {
                 let commit = self.gate.seq();
                 let retry = self.handed.values().filter_map(|handed| handed.next_try(commit)).min();
-                std::thread::sleep(self.until(turn.tick.next_wake.into_iter().chain(retry).min()).min(longest_sleep));
+                let wake = self.until(turn.tick.next_wake.into_iter().chain(retry).min());
+                std::thread::sleep(wake.min(longest_sleep).min(self.reads_wait_left()));
             }
         }
     }
 
     /// Closes the vault: the Store's writer lock and the keystore's lock are let go, and another process may open the
-    /// folders.
+    /// folders. The commits of the plain reads that wait are written once as the Store's write handle goes; a write
+    /// that fails is not said ([`Host::close_durably`] says it).
     pub fn close(self) {}
+
+    /// [`Host::close`], after the commits of the plain reads that wait are written ([`Gate::drain_waiting`]): a write
+    /// that fails is given back, and the vault is closed all the same, its Store writing nothing more.
+    pub fn close_durably(mut self) -> Result<(), Refusal> {
+        self.gate.drain_waiting()
+    }
 
     /// The declarations of the packs this program links. Linked is not installed: the Owner's `pack.install` of one
     /// brings its verbs into force.

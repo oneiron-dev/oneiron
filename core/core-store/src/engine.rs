@@ -47,6 +47,11 @@ pub(crate) trait Engine: Send + Sync {
     fn splits_image(&self) -> bool {
         false
     }
+    /// True when a plain read's commit may wait here for the next record that must be durable, and go to the disk
+    /// in one frame with it (the journal). An engine that says false (in memory, LMDB) commits every change at once.
+    fn groups(&self) -> bool {
+        false
+    }
     /// On the writer's thread, at the moment the image will hold: every record appended from here is kept for the
     /// fresh log as well, so the cut carries it after the new image.
     fn begin_image(&self) -> Result<(), Refusal> {

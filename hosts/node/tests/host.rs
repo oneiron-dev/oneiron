@@ -29,6 +29,7 @@ mod carriage;
 mod declared_job;
 mod door;
 mod outside;
+mod read_group_stop;
 mod runner;
 
 /// The Owner asks who is in the vault.

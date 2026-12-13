@@ -58,6 +58,7 @@ pub(crate) mod measurement;
 pub mod nested;
 #[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) mod nested;
+mod plain_read;
 pub(crate) mod sign;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
@@ -2118,8 +2119,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // Need G3: the used parts lie in the Store's staging, sealed beside the rows, and the commit pins each to its
     // row as it lies: no part is read back or joined to another. A commit that does not land binds none; the act's
     // end removes them (`go_on`), and a stop before that leaves files no row uses, which the Store's next open removes.
-    // A read that did not go on from a hold has no key of a call.
-    let committed = commit::commit_made_with_at(gate, plan.clone(), times, (!read_only || f.went_on_before()).then_some(f.request), made_with);
+    // A read that did not go on from a hold has no key of a call; a plain read's commit may wait for the disk.
+    let plain = plain_read::is_plain_read(f, judged, &plan, &after, !used.is_empty());
+    let committed = plain_read::commit_act(gate, plan.clone(), times, f, judged, made_with, plain);
     match committed {
         Ok(done) => {
             after_commit(gate, &done, times);

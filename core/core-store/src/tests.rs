@@ -14,6 +14,8 @@ use core_secret::FileKey;
 use std::path::Path;
 use std::sync::Arc;
 
+mod read_group;
+
 pub(crate) const T: Name = Name::new("test.thing");
 pub(crate) const K: Name = Name::new("test.kind");
 pub(crate) const UNKNOWN: Name = Name::new("gone.note");

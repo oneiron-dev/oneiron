@@ -1008,6 +1008,8 @@ fn replica_retry_exchange(gate: &mut Gate, item: &DueItem, times: Times) -> Resu
         .subject
         .map(MachineId)
         .ok_or_else(|| Refusal::new(words::MARKER_UNREADABLE, "an exchange's retry names no peer"))?;
+    // The units leave the machine: the commits of plain reads that wait go to the disk first, or the try fails.
+    gate.drain_waiting()?;
     let units = gate.units_for(peer, times);
     let from = MachineId(gate.machine);
     let path = gate

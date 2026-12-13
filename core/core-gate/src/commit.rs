@@ -23,6 +23,8 @@
 //!   same, and the key of the call is written from `request` ([`request_digest`]).
 //! - [`commit_made_with_at`]`(gate, plan, times, request, made_with)`: the same as `commit_at` or, with a request,
 //!   `commit_call_at`, and the receipt says what made the act's words (need N4).
+//! - [`commit_plain_read_at`]`(gate, plan, times, made_with)`: `commit_made_with_at` with no request, for a plain
+//!   read `call` judged: its commit may wait for the disk (`read_wait`).
 //! - [`commit_acts_at`]`(gate, plan, times)`: the same as `commit_at`, and the fold's outcome of
 //!   each of `plan.acts` is given back (`receive`);
 //! - [`verdict_word`]`(step)`: the word a fold step's verdict row carries when the act did not count.
@@ -52,6 +54,7 @@
 mod call_key;
 mod check;
 mod hook;
+mod read_wait;
 mod receipt;
 #[cfg(test)]
 mod stamp_tests;
@@ -205,7 +208,8 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
 pub struct Writer {
     pub(crate) handle: core_store::WriteHandle,
     /// `ProofOfCommit` is not `Clone` and `CommitDone` is fixed, so the proof stays here until the
-    /// next commit replaces it.
+    /// next commit replaces it. A plain read's commit that waits for the disk gives no proof and does not move it
+    /// (`read_wait`).
     last: Option<ProofOfCommit>,
 }
 
@@ -253,14 +257,25 @@ pub(crate) fn commit_call_at(gate: &mut Gate, plan: CommitPlan, times: Times, re
 /// [`commit_at`], and the fold's outcome of each act of `plan.acts`, in order (`receive`: an act
 /// that arrived may be held aside or count for nothing and still lands).
 pub(crate) fn commit_acts_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
-    land_with_outcomes(gate, plan, times, None, None)
+    land_with_outcomes(gate, plan, times, None, None, false)
 }
 
 /// [`commit_at`], or with a `request` [`commit_call_at`], for an act a body ran for: its receipt says what made
 /// the act's words (need N4), as `call` read it from the body's answer and the try the act is a step of
 /// (`call::made_with`). Every other commit's receipt says none.
 pub(crate) fn commit_made_with_at(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>, made_with: Option<core_rows::act::MadeWith>) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request, made_with).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, made_with, false).map(|(done, _)| done)
+}
+
+/// [`commit_made_with_at`] with no request, for a plain read `call` judged (`call::plain_read`): its commit waits for
+/// the disk when its final ops hold its receipt's own rows alone (`read_wait`), and lands at once otherwise.
+pub(crate) fn commit_plain_read_at(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+    made_with: Option<core_rows::act::MadeWith>,
+) -> Result<CommitDone, Refusal> {
+    land_with_outcomes(gate, plan, times, None, made_with, true).map(|(done, _)| done)
 }
 
 /// The word the verdict row of `step` carries, when the fold did not count its act
@@ -330,7 +345,7 @@ pub(crate) fn receipt_only(plan: &CommitPlan, word: Name) -> Result<CommitPlan, 
 
 /// The one function in the crate that applies a change of rows (steps a to h of the brief).
 fn land(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request, None).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, None, false).map(|(done, _)| done)
 }
 
 /// The basis the next commit of `call` that ends in `end` stamps its rows with (the id of its receipt): for a row
@@ -345,6 +360,7 @@ fn land_with_outcomes(
     times: Times,
     request: Option<Id>,
     made_with: Option<core_rows::act::MadeWith>,
+    may_wait: bool,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
     // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
     let before = gate.store.snapshot();
@@ -516,13 +532,12 @@ fn land_with_outcomes(
     // The step profile: the write path carries the handle of the host's call this commit is for.
     let steps = gate.steps_of(&plan.header.call);
     gate.writer.handle.carry_steps(steps);
-    match gate.writer.handle.apply_proved(change) {
-        Ok(proof) => {
+    // A plain read's commit may wait for the disk, checked on these final ops (`read_wait`).
+    match gate.writer.apply(change, may_wait.then_some((&receipt.id, &plan.header.call))) {
+        Ok(committed) => {
             // h. Only now does the live folded state move.
-            folded.store_seq = proof.seq();
+            folded.store_seq = committed.seq;
             gate.folded = folded;
-            let committed = proof.committed();
-            gate.writer.last = Some(proof);
             let done = CommitDone { committed, receipt };
             if changed_under(&done, &SETTING) {
                 relax_store(gate);

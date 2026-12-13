@@ -109,6 +109,7 @@ pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FOLDER_FILE_MOST, FolderFiles, LockTaken, StoreFiles};
 pub use folder::{FolderDelta, FolderEnded, FolderEntry, FolderLease};
 pub use kept::KeptValue;
+pub use door::{DEFAULT_READ_WAIT, Landed};
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle, journal_bytes_by_kind, rows_read, trace_images, write_times};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,

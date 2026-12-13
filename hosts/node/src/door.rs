@@ -303,7 +303,9 @@ impl Host {
                 // The background work waits for the door to be quiet (a line that comes in is answered at once).
                 Some(_) => line_at.map_or(Duration::ZERO, |at| DOOR_QUIET.saturating_sub(at.elapsed())),
                 None if turn.tick.more || self.gate.owes_work() => Duration::ZERO,
-                None => self.until(turn.tick.next_wake).min(LONGEST_SLEEP),
+                None => {
+                    self.until(turn.tick.next_wake).min(LONGEST_SLEEP).min(self.reads_wait_left())
+                }
             };
             waiting.store(false, Ordering::SeqCst);
             let mut next = match asked.recv_timeout(wait) {
@@ -336,6 +338,9 @@ impl Host {
                 }
                 line_at = Some(Instant::now());
                 waiting.store(false, Ordering::SeqCst);
+                // Between two lines: the commits of the plain reads that wait are written once the oldest reached
+                // its bound (a write that fails stops the Store: every later commit is refused with its word).
+                let _ = self.gate.drain_waiting_if_due();
                 next = asked.try_recv().ok();
             }
         }
@@ -394,13 +399,25 @@ impl Host {
             "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
             "prove" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it proves no machine to one".into(), None)),
             "answer_pairing" | "give" | "prove" => Err(not_the_owners_side("answer_pairing, give and prove are taken on the Owner's side of the door alone")),
-            "stop" if side == Side::Owners => return (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
+            "stop" if side == Side::Owners => return self.door_stop(id),
             "stop" => Err(not_the_owners_side("stop is taken on the Owner's side of the door alone")),
             other => Err((-32601, format!("no method {other} at the door"), None)),
         };
         match answered {
             Ok(value) => (result(id, value), false),
             Err((code, message, data)) => (error(id, code, &message, data), false),
+        }
+    }
+
+    /// The Owner's `stop`: the commits of the plain reads that wait are written before the answer. When that write
+    /// fails, `stop` is answered with the refusal, never as done, and the door stops all the same.
+    fn door_stop(&mut self, id: Value) -> (String, bool) {
+        match self.gate.drain_waiting() {
+            Ok(()) => (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
+            Err(refusal) => {
+                let (code, message, data) = refused(refusal);
+                (error(id, code, &message, data), true)
+            }
         }
     }
 
@@ -463,6 +480,9 @@ impl Host {
         // A room's turns are kept under its conversation's key (pack-talk's `conversation_of`).
         let room = Id::of(TALK_CONVERSATION, &[asked.to_stored().as_slice()]).to_stored();
         let after = params.after.unwrap_or(0);
+        // The commit this answer names is kept outside the Store (a reader's mark of the room): the commits of the
+        // plain reads that wait are written first.
+        self.gate.drain_waiting().map_err(refused)?;
         let came_in = self.gate.turns_came_in(&room, after);
         let answer = match came_in {
             None => json!({"commit": self.gate.seq(), "kept": false, "turns": []}),

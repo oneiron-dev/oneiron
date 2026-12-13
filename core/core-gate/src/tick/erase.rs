@@ -142,6 +142,11 @@ fn send_marks(gate: &mut Gate, pass: &mut Pass<'_>, asked: &RowKey, this: Machin
     if owed.is_empty() {
         return;
     }
+    // The marks leave the machine: the commits of plain reads that wait go to the disk first, or none is sent.
+    if let Err(r) = gate.drain_waiting() {
+        pass.refuse(r);
+        return;
+    }
     let encoded: Vec<Vec<u8>> = units.iter().map(core_replica::encode).collect();
     let Some(path) = gate.ports.path.as_mut() else {
         pass.refuse(Refusal::new(core_replica::words::PEER_UNREACHABLE, "an erase waits for other machines and this machine has no path to them"));

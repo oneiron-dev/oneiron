@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod read_group;
+
 const P: Purpose = Purpose::new("test.gate.call");
 
 const NOTES: Name = Name::new("notes");

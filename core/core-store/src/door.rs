@@ -21,11 +21,17 @@ use crate::engine::CompactionStep;
 use std::sync::{Arc, Mutex};
 
 pub use crate::state::FeedPage;
+pub use group::DEFAULT_READ_WAIT;
+use group::Tail;
 
-/// What a store and its write handle share: the moment readers see, and the engine.
+mod group;
+
+/// What a store and its write handle share: the moment readers see, the engine, and the journal's tail with the
+/// commits that wait for it ([`group`]). A writer takes the tail before the moment, never the other way.
 struct Inner {
     state: Mutex<State>,
     engine: Box<dyn Engine>,
+    tail: Mutex<Tail>,
 }
 
 impl Drop for Inner {
@@ -64,8 +70,6 @@ pub enum OpenedAs {
 /// that is the Gate.
 pub struct WriteHandle {
     inner: Arc<Inner>,
-    /// The number of the next record of the journal (its piece number when sealed).
-    next_record: u64,
     /// The plain bytes of the last image this handle wrote or its store opened from (0: none yet). The tick's
     /// compaction waits until the log after the image holds at least as many bytes as the image itself, so the
     /// bytes a compaction writes for each byte of log stay flat however large the vault grows.
@@ -90,8 +94,11 @@ pub struct WriteHandle {
 }
 
 impl Drop for WriteHandle {
-    /// A stop waits for the image written beside: it ends whole with its cut, or the old image keeps its whole log.
+    /// The commits that wait are written, one try, by a store that still writes (one stopped by a failed write or a
+    /// cut writes nothing more). A stop waits for the image written beside: it ends whole with its cut, or the old
+    /// image keeps its whole log.
     fn drop(&mut self) {
+        let _ = self.drain_waiting();
         let _ = self.finish_beside();
     }
 }
@@ -435,10 +442,10 @@ impl Snapshot {
 
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
-        let inner = Arc::new(Inner { state: Mutex::new(state), engine });
+        let tail = Mutex::new(Tail::new(next_record));
+        let inner = Arc::new(Inner { state: Mutex::new(state), engine, tail });
         let handle = WriteHandle {
             inner: inner.clone(),
-            next_record,
             image_bytes: 0,
             witness: None,
             relaxed: Relaxed::default(),
@@ -709,7 +716,7 @@ impl WriteHandle {
     /// [`words::STOPPED`] after a write failed.
     pub fn apply(&mut self, change: Change) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
-        self.apply_change(change, false, None).map(|(committed, _)| committed)
+        self.apply_change(change, false, None, false).map(|(committed, _, _)| committed)
     }
 
     /// Applies a change whose deletes are ERASES (the Gate's erase, need G38), as [`Self::apply`]
@@ -749,7 +756,7 @@ impl WriteHandle {
     pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
-        self.apply_change(change, false, None).map(|(committed, _)| committed)
+        self.apply_change(change, false, None, false).map(|(committed, _, _)| committed)
     }
 
     /// The held writer of [`WriteHandle::apply_judged`], answering with the [`ProofOfCommit`] of
@@ -801,9 +808,8 @@ impl WriteHandle {
         change: Change,
         steps: Option<&StepHandle>,
     ) -> Result<ProofOfCommit, Refusal> {
-        let (committed, bodies) = self.apply_change(change, true, steps)?;
-        let witness = self.witness.as_ref().map(|k| k.witness(committed.seq, &bodies));
-        Ok(ProofOfCommit { committed, bodies, witness })
+        let (committed, bodies, _) = self.apply_change(change, true, steps, false)?;
+        Ok(self.proof_of(committed, bodies))
     }
 
     /// Takes the keystore's witness key for this store (Secret's `Keystore::commit_witness_key`,
@@ -835,13 +841,15 @@ impl WriteHandle {
     }
 
     /// One change, under the guard of the public call that holds it (one guard per call: the
-    /// store's files hear of its end once).
+    /// store's files hear of its end once). With `may_wait`, its record may wait ([`WriteHandle::apply_or_wait`]):
+    /// the last of the three says it does.
     fn apply_change(
         &mut self,
         change: Change,
         prove: bool,
         steps: Option<&StepHandle>,
-    ) -> Result<(Committed, BTreeSet<Id>), Refusal> {
+        may_wait: bool,
+    ) -> Result<(Committed, BTreeSet<Id>, bool), Refusal> {
         let inner = self.inner.clone();
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
@@ -869,7 +877,8 @@ impl WriteHandle {
         // change puts back is not erased.
         self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains_key(*key)).cloned().collect())?;
         let any_token = self.relaxed.token_used_twice;
-        self.commit(&Record::Commit { seq, ops: change.ops, any_token }, built.next, steps)?;
+        let commit = crate::state::Grouped { seq, ops: change.ops, any_token };
+        let waits = self.commit_change(commit, built.next, steps, may_wait)?;
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays, and so does
         // the hold of a folder's save, which its lease's next save or end gives back.
         for hash in &bound {
@@ -890,7 +899,7 @@ impl WriteHandle {
             let _ = self.reach_folders();
         }
         inner.engine.seam().reached(CommitStep::BlobsFreed)?;
-        Ok((Committed { seq }, bodies))
+        Ok((Committed { seq }, bodies, waits))
     }
 
     /// The bytes of the records kept after the last image: what the next open replays one by
@@ -911,11 +920,14 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         // TRIAL[store-16]: step 3's table has no move for compaction; it is the added row "open, compact, open".
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+        // The commits that wait go to the disk before the image captures the moment that holds them.
+        let mut tail = hold(&self.inner.tail);
+        self.inner.write_waiting(&mut tail)?;
         let current = hold(&self.inner.state).clone();
         let log_bytes_before = self.inner.engine.log_bytes();
         let image = timed_part(3, || {
             let image = current.image();
-            self.inner.engine.compact(self.next_record, &image).map(|()| image)
+            self.inner.engine.compact(tail.next_record, &image).map(|()| image)
         })?;
         self.image_bytes = image.len() as u64;
         Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: image.len() as u64 })
@@ -994,9 +1006,14 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
         let taking = std::time::Instant::now();
+        // The commits that wait go to the disk before the image captures the moment that holds them.
+        let mut tail = hold(&self.inner.tail);
+        self.inner.write_waiting(&mut tail)?;
         let current = hold(&self.inner.state).clone();
         self.inner.engine.begin_image()?;
-        let (inner, first_record, began) = (self.inner.clone(), self.next_record, std::time::Instant::now());
+        let first_record = tail.next_record;
+        let (inner, began) = (self.inner.clone(), std::time::Instant::now());
+        drop(tail);
         image_trace(format_args!("began {} {}", current.seq, taking.elapsed().as_micros()));
         let spawned = std::thread::Builder::new().name("store-image".into()).spawn(move || {
             let seq = current.seq;
@@ -1188,7 +1205,8 @@ impl WriteHandle {
         self.inner.engine.remove_blob(hash)
     }
 
-    /// Makes one record durable, then shows its moment to readers. `steps`: the step profile's handle of the call the
+    /// Makes one record of the Store's own (a table of kinds, a prune) durable, then shows its moment to readers. The
+    /// commits that wait go first, as their own record ([`group`]). `steps`: the step profile's handle of the call the
     /// record is for, read where the journal's append is called.
     fn commit(
         &mut self,
@@ -1196,15 +1214,32 @@ impl WriteHandle {
         next: State,
         steps: Option<&StepHandle>,
     ) -> Result<(), Refusal> {
-        let plain = core_rows::form::encode(record).map_err(|e| Refusal::new(words::IO, format!("a record could not be encoded: {e}")))?;
-        Step::JournalAppend.begins(steps);
-        timed_part(1, || self.inner.engine.append_stepped(self.next_record, &plain, steps))?;
-        if let Record::Commit { ops, .. } = record {
-            count_journal(ops);
+        let inner = self.inner.clone();
+        let mut tail = hold(&inner.tail);
+        inner.write_waiting(&mut tail)?;
+        inner.append(&mut tail, record, steps)?;
+        timed_part(2, || *hold(&inner.state) = next);
+        drop(tail);
+        inner.engine.seam().reached(CommitStep::Published)
+    }
+}
+
+/// What [`WriteHandle::apply_or_wait`] gives.
+#[derive(Debug)]
+pub enum Landed {
+    /// The change is on the disk and published: the proof [`WriteHandle::apply_proved`] gives.
+    Proved(ProofOfCommit),
+    /// The change is published and its record waits for the next record that must be durable: no proof.
+    Waiting(Committed),
+}
+
+impl Landed {
+    /// The answer [`WriteHandle::apply`] gives for the same change.
+    pub fn committed(&self) -> Committed {
+        match self {
+            Landed::Proved(proof) => proof.committed(),
+            Landed::Waiting(committed) => *committed,
         }
-        self.next_record += 1;
-        timed_part(2, || *hold(&self.inner.state) = next);
-        self.inner.engine.seam().reached(CommitStep::Published)
     }
 }
 

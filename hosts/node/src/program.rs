@@ -305,9 +305,7 @@ impl Program {
             eprintln!("host.door: {e}");
             return ExitCode::from(1);
         }
-        println!("closed at commit {}", host.gate().seq());
-        host.close();
-        ExitCode::SUCCESS
+        closed(host)
     }
 
     /// The Owner's `pack.install` of the linked pack `pack`, through the door: its arguments are the declaration's
@@ -390,6 +388,22 @@ fn switch_step_profile(ports: &mut core_gate::Ports) {
     if std::env::var_os(door::STEP_PROFILE_VAR).is_some() {
         ports.steady.get_or_insert_with(|| Arc::new(crate::outside::SteadyStd::started_now()));
         ports.observe_steps();
+    }
+}
+
+/// The close of a host that served its door, which can say it failed: the commits of the plain reads that wait are
+/// written first ([`Host::close_durably`]); a write that fails is said, and the program ends with 1.
+fn closed(host: Host) -> ExitCode {
+    let commit = host.gate().seq();
+    match host.close_durably() {
+        Ok(()) => {
+            println!("closed at commit {commit}");
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("host.close: {refusal}");
+            ExitCode::from(1)
+        }
     }
 }
 

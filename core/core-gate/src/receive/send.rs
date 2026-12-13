@@ -33,6 +33,14 @@ pub struct Handing {
     pub left_out: usize,
 }
 
+impl Handing {
+    /// A hand-over of no unit, the whole vault passed over for `why`.
+    pub(super) fn nothing(why: &'static str) -> Handing {
+        let wants = core_base::fingerprint::Id::of(core_replica::PURPOSE_WANTS_MARK, &[]);
+        Handing { units: Vec::new(), wants, pass: Pass::Full { why, looked: 0 }, left_out: 0 }
+    }
+}
+
 /// How a hand-over was found, with the rows passed over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pass {

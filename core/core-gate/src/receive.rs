@@ -137,8 +137,16 @@ impl Gate {
     /// `peer` as it proves the machine it sends units to; nothing here does.
     /// VA-4: a vault that is deleted, gone or erased serves nothing.
     pub fn piece_for(&self, peer: MachineId, ask: &[u8], times: Times) -> Result<Vec<u8>, Refusal> {
-        self.serves()?;
+        self.hands_out()?;
         send::piece_for(self, peer, ask, times)
+    }
+
+    /// What a hand-over to another machine checks first: the vault serves, and the commits of plain reads that wait
+    /// for the disk are written (row read-receipts-reach-disk-as-one-group), so nothing leaves the machine after a
+    /// commit a crash could take back. A write of them that fails sends nothing.
+    fn hands_out(&self) -> Result<(), Refusal> {
+        self.serves()?;
+        self.store.drain_waiting()
     }
 
     fn receive_through(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: &mut Option<AskSender<'_>>) -> ReceiveReport {
@@ -208,7 +216,7 @@ impl Gate {
     /// residence level admit, never what was erased (RP-4, RP-6).
     /// VA-4: a vault that is deleted, gone or erased sends nothing.
     pub fn units_for(&self, peer: MachineId, times: Times) -> Vec<Vec<u8>> {
-        if self.serves().is_err() {
+        if self.hands_out().is_err() {
             return Vec::new();
         }
         send::units_for(self, peer, times)
@@ -230,7 +238,10 @@ impl Gate {
     /// vault is passed over once. [`Handing::left_out`] says what this hand-over leaves owed.
     pub fn units_owed(&self, peer: MachineId, times: Times, base: Option<(u64, Id)>, owes: Option<&'static str>) -> Handing {
         if self.serves().is_err() {
-            return Handing { units: Vec::new(), wants: Id::of(core_replica::PURPOSE_WANTS_MARK, &[]), pass: Pass::Full { why: "the vault serves nothing", looked: 0 }, left_out: 0 };
+            return Handing::nothing("the vault serves nothing");
+        }
+        if self.store.drain_waiting().is_err() {
+            return Handing::nothing("the commits of plain reads that wait could not be written");
         }
         send::units_since(self, peer, times, base, owes)
     }

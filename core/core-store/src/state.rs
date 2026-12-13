@@ -91,6 +91,19 @@ pub(crate) enum Record {
     Kinds { seq: u64, table: Vec<KindDecl> },
     /// The feed no longer keeps the entries of commits up to `through`.
     Prune { through: u64 },
+    /// Two or more commits written as one frame with one sync, in commit order: plain reads that waited for the next
+    /// record that had to be durable, then that record when it is a commit (the door's waiting commits). Each is
+    /// replayed as a [`Record::Commit`] is; none is nested.
+    Group { commits: Vec<Grouped> },
+}
+
+/// One commit of a [`Record::Group`], holding what a [`Record::Commit`] holds.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Grouped {
+    pub seq: u64,
+    pub ops: Vec<Op>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_token: bool,
 }
 
 /// The whole moment as one image, as a compaction keeps it in place of every record before it.
@@ -426,15 +439,9 @@ impl State {
         let damaged = |why: String| Refusal::new(words::DAMAGED, format!("record {number} of the journal {why}"));
         let record: Record = core_rows::form::decode(plain).map_err(|_| damaged("cannot be read".into()))?;
         match record {
-            Record::Commit { seq, ops, any_token } => {
-                if seq != self.seq + 1 {
-                    return Err(damaged(format!("is commit {seq}, after commit {}", self.seq)));
-                }
-                let change = Change { expects: Vec::new(), ops };
-                State::steps(self, &change, &|_| true, any_token)
-                    .map(|b| b.next)
-                    .map_err(|r| damaged(format!("does not apply again ({})", r.word)))
-            }
+            Record::Commit { seq, ops, any_token } => self.replay_commit(Grouped { seq, ops, any_token }, &damaged),
+            Record::Group { commits } if commits.len() < 2 => Err(damaged(format!("is a group of {} commits", commits.len()))),
+            Record::Group { commits } => commits.into_iter().try_fold(self, |state, commit| state.replay_commit(commit, &damaged)),
             Record::Kinds { seq, table } => {
                 let next = self.with_kinds(table.into_iter().map(|k| (k.name.clone(), k)).collect());
                 if next.seq != seq {
@@ -449,6 +456,17 @@ impl State {
                 Ok(self.pruned(through))
             }
         }
+    }
+
+    /// One commit of a record applied again: it follows this moment's commit, and applies as it did when written.
+    fn replay_commit(self, commit: Grouped, damaged: &dyn Fn(String) -> Refusal) -> Result<State, Refusal> {
+        if commit.seq != self.seq + 1 {
+            return Err(damaged(format!("is commit {}, after commit {}", commit.seq, self.seq)));
+        }
+        let change = Change { expects: Vec::new(), ops: commit.ops };
+        State::steps(self, &change, &|_| true, commit.any_token)
+            .map(|b| b.next)
+            .map_err(|r| damaged(format!("does not apply again ({})", r.word)))
     }
 
     /// The whole moment as the plain bytes of one image. The maps are ordered, so the same

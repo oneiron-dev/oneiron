@@ -36,8 +36,10 @@ const IMAGE_PREFIX: &str = "oneiron.image.";
 /// The format of this engine's files. It is part of the stamp: a store written by another
 /// engine format is refused like one of another build (ST-4). Version 5: records and the image are
 /// in the stored form (`core_rows::form`, version 1), and the feed of card T8 (a table of kinds
-/// takes no commit number), so a folder of version 4 is refused, never read anew.
-pub(crate) const ENGINE_FORMAT: &str = "core-store journal 5";
+/// takes no commit number), so a folder of version 4 is refused, never read anew. Version 6: a
+/// record may be a group of commits (plain reads that waited, then the record that had to be
+/// durable), one frame and one sync; a folder of version 5 is refused with `store.format_mismatch`.
+pub(crate) const ENGINE_FORMAT: &str = "core-store journal 6";
 /// The length (u32 LE), the first 4 bytes of the BLAKE3 hash of those 4 bytes, and the BLAKE3
 /// hash of the sealed bytes. The length has its own check, so a damaged length is never read as
 /// a frame cut short (which would drop every record after it).
@@ -374,6 +376,10 @@ impl Engine for JournalEngine {
         steps: Option<&StepHandle>,
     ) -> Result<(), Refusal> {
         self.append_with(number, plain, steps)
+    }
+
+    fn groups(&self) -> bool {
+        true
     }
 
     fn splits_image(&self) -> bool {
