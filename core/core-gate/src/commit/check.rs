@@ -554,7 +554,7 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
     let strictest = read().map(|s| s.level).max();
     // The places of every room's and thread's roster, read once and only for an act that puts a kept row.
     let rosters = std::cell::OnceCell::new();
-    let rosters = || -> &Vec<Place> { rosters.get_or_init(|| [core_scope::TABLE_ROOM, core_scope::TABLE_THREAD].iter().flat_map(|table| view.scan(table, b"")).map(|(_, r)| r.place).collect()) };
+    let rosters = || -> &Vec<Place> { rosters.get_or_init(|| roster_places(view)) };
     let put_here = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key));
     let owner_alone = std::cell::OnceCell::new();
     let owner_alone = || owner_alone.get_or_init(|| served.iter().find(|key| core_memory::kept_readers::given_to_the_owner_alone(view, key)).map(|key| key.table.clone())).as_ref();
@@ -598,6 +598,31 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
         }
     }
     Ok(())
+}
+
+/// The places of every room's and private thread's roster row `view` holds, the rooms first and each table in key
+/// order: what [`check_kept_rows_over`] judges a kept put's place by. They are a function of those two tables alone,
+/// so they are kept beside the store (`View::kept_from`) until a row of either is put or removed (row
+/// m3-go-post-finds-its-room-by-key: each post's commit read every room and thread of the vault again); a view that
+/// keeps nothing, or a moment at which either table changed since, reads both tables as before.
+fn roster_places(view: &dyn View) -> Vec<Place> {
+    const WHAT: &[u8] = b"gate.commit.roster_places";
+    let tables = [core_scope::TABLE_ROOM, core_scope::TABLE_THREAD];
+    if let Some(kept) = view
+        .kept_from(WHAT, &tables)
+        .and_then(|bytes| postcard::from_bytes::<Vec<Place>>(&bytes).ok())
+    {
+        return kept;
+    }
+    let places: Vec<Place> = tables
+        .iter()
+        .flat_map(|table| view.scan(table, b""))
+        .map(|(_, row)| row.place)
+        .collect();
+    if let Ok(bytes) = postcard::to_allocvec(&places) {
+        view.keep_from(WHAT, &tables, &bytes);
+    }
+    places
 }
 
 fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
@@ -994,3 +1019,7 @@ mod tests {
 #[cfg(test)]
 #[path = "kept_floor_tests.rs"]
 mod kept_floor_tests;
+
+#[cfg(test)]
+#[path = "roster_places_tests.rs"]
+mod roster_places_tests;

@@ -59,7 +59,7 @@ use core_rows::scope::level;
 use core_scope::{Member, ParentChain, Roster, ScopeValue, Sight};
 use core_decls::setting::Value;
 use core_setting::{ReadAt, value_in_force};
-use core_rows::store::{RowKey, View};
+use core_rows::store::{Row, RowIndex, RowKey, View};
 use core_vault::{RootedBy, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -979,14 +979,62 @@ pub struct Audience {
     pub route: Option<Route>,
 }
 
+/// The rooms by the place their roster stands at (row m3-go-post-finds-its-room-by-key): a room's row is filed under
+/// the place its roster decodes to ([`place_key`]) and a row that does not decode under none, so the rows filed under
+/// a place are the rooms [`destination_roster`] takes there, in the key order a scan of the table gives them. The
+/// store the Gate opens keeps it in memory beside the rooms (`core_store::WriteHandle::keep_index`); no row, stored
+/// form or peer's copy carries it.
+pub const ROOMS_BY_PLACE: RowIndex = RowIndex {
+    name: Name::new("gate.rooms_by_place"),
+    table: core_scope::TABLE_ROOM,
+    keys: room_filed_at,
+};
+
+/// The private threads by the place their audience stands at, filed as [`ROOMS_BY_PLACE`] files the rooms.
+pub const THREADS_BY_PLACE: RowIndex = RowIndex {
+    name: Name::new("gate.threads_by_place"),
+    table: core_scope::TABLE_THREAD,
+    keys: thread_filed_at,
+};
+
+/// The key [`ROOMS_BY_PLACE`] and [`THREADS_BY_PLACE`] file a place under: its encoded form, one key a place.
+fn place_key(place: &Place) -> Vec<u8> {
+    postcard::to_allocvec(place).expect("a place encodes: every field is plain data")
+}
+
+fn room_filed_at(row: &Row) -> BTreeSet<Vec<u8>> {
+    RoomRoster::from_bytes(&row.body)
+        .map(|room| place_key(room.place()))
+        .into_iter()
+        .collect()
+}
+
+fn thread_filed_at(row: &Row) -> BTreeSet<Vec<u8>> {
+    PrivateThread::from_bytes(&row.body)
+        .map(|thread| place_key(thread.place()))
+        .into_iter()
+        .collect()
+}
+
+/// The rows of `index`'s table that may stand at `place`: those `index` files there where `view` keeps it, else every
+/// row of the table. Its caller keeps of them those at exactly `place`, so either gives it the same rows, in key order.
+fn rows_filed_at(view: &dyn View, index: &RowIndex, place: &Place) -> Vec<(Vec<u8>, Row)> {
+    view.indexed(index, &place_key(place)).unwrap_or_else(|| view.scan(&index.table, b""))
+}
+
 /// The roster of the destination at `place`: a private thread or a room whose place it is, from
-/// Scope's own rows; else an empty roster.
+/// Scope's own rows; else an empty roster. They are found by the place's key where `view` keeps
+/// [`THREADS_BY_PLACE`] and [`ROOMS_BY_PLACE`], and by a scan of each table where it does not.
 // TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place. Where several private threads sit at that place, Scope's rule gives the roster of them all (`core_scope::thread::destination_at`).
-fn destination_roster(read: &ReadState, place: &Place) -> Roster {
-    if let Some(roster) = core_scope::thread::destination_at(&private_threads(read), place) {
+fn destination_roster(view: &dyn View, place: &Place) -> Roster {
+    let threads: Vec<PrivateThread> = rows_filed_at(view, &THREADS_BY_PLACE, place)
+        .into_iter()
+        .filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok())
+        .collect();
+    if let Some(roster) = core_scope::thread::destination_at(&threads, place) {
         return roster;
     }
-    for (_, row) in read.snapshot.scan(&core_scope::TABLE_ROOM, b"") {
+    for (_, row) in rows_filed_at(view, &ROOMS_BY_PLACE, place) {
         if let Ok(room) = RoomRoster::from_bytes(&row.body)
             && room.place() == place
         {
@@ -1020,7 +1068,7 @@ pub fn audience_and_route(
         return Ok(Audience { destination: nobody_at(&input.place), contacts: Vec::new(), readers: Vec::new(), route });
     }
     let now = read.times.authority;
-    let mut destination = destination_roster(read, &input.place);
+    let mut destination = destination_roster(&read.snapshot, &input.place);
     let mut contacts = Vec::new();
     for named in &input.audience {
         match named {
@@ -2701,3 +2749,7 @@ mod tests {
         assert!(w.iter().all(|x| x.is_under(&n("gate"))));
     }
 }
+
+#[cfg(test)]
+#[path = "destination_by_place_tests.rs"]
+mod destination_by_place_tests;

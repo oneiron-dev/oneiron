@@ -243,6 +243,10 @@ impl Gate {
         // Check-in's open asks are read by the people they reach (row m3-go-open-asks-read-by-person): from here the
         // store keeps that index in memory, made from the asks it holds now and kept by each commit after.
         handle.keep_index(core_checkin::ASKS_BY_PERSON);
+        // A post's room is found by the act's place (row m3-go-post-finds-its-room-by-key): the rooms and the private
+        // threads by place, kept the same way.
+        handle.keep_index(core_gate_read::judge::ROOMS_BY_PLACE);
+        handle.keep_index(core_gate_read::judge::THREADS_BY_PLACE);
         let came_in_from = core_rows::store::View::seq(&store.snapshot());
         Gate {
             store,

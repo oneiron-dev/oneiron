@@ -7,8 +7,10 @@ M3_PA, M3_DOOR_A, M3_M2) and M3_LOG (host A's log, its trace on: ONEIRON_TURN_TR
                           of the 3), printed and kept in stages.jsonl
   judge                   every talk.read.room a hook makes within 5 rows of its stage of 3 at every later stage; each
                           checkin.open_asks a hook makes (the hook start makes at least one) measured at all four stages
-                          and the same at each (row m3-go-open-asks-read-by-person); every other read flat by the bound
-                          or ONE LACKS line with its rise and its cause; the last line
+                          and the same at each (row m3-go-open-asks-read-by-person); each talk.turn.post a hook makes
+                          (the hook start and the hook end each make at least one) measured at all four stages and the
+                          same at each, the start's and the end's apart (row m3-go-post-finds-its-room-by-key); every
+                          other read flat by the bound or ONE LACKS line with its rise and its cause; the last line
 """
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,6 +21,9 @@ T, LOG = tc.T, os.environ["M3_LOG"]
 BOUND = 5  # pre-registered by the row: at most 5 rows above the stage of 3
 STAGES = ("3 companies", "6 companies", "12 companies", "12 companies and 30 bare seats")  # as the script runs them
 ASKS = "checkin.open_asks"  # read by the person (row m3-go-open-asks-read-by-person): the same rows at every stage
+POST = "talk.turn.post"  # its room found by the place's key (row m3-go-post-finds-its-room-by-key): the same rows at every stage
+# The calls judged by equality, each with the hooks that must make it at least once.
+EQUAL = {ASKS: ("start",), POST: ("start", "end")}
 TRIES = 3
 
 
@@ -103,29 +108,29 @@ def stage(label):
 # a read of every row of a table the core keys by no place, room, person or parent. Each needs a key the store does not
 # hold today (a new index family: the store's work after the GO, q162, q173, q174) and keeps its LACKS line. The asks a
 # person may answer are read by an index of the waiting asks by person (checkin.asks_by_person), so checkin.open_asks has
-# no cause here: it is judged by equality (asks_judged).
+# no cause here: it is judged by equality (equal_judged). A post's room is found by an index of the rooms and threads by
+# place and the commit's kept check keeps its fold of every room and thread beside the store until either changes, so
+# talk.turn.post has no cause here either: it is judged by equality too (equal_judged).
 CAUSE = {
     "notes.find": "Memory's order by time and the words' postings span every place (memory.index.order, memory.entity): a later company's"
                   " notes that hold the task's words are walked and left out by the act's place; a company's content, not a bare seat",
     "notes.list": "Memory's order by time spans every place (memory.index.order): the person's newest notes of a kind are found by"
                   " walking it newest first, past the notes later companies wrote since; a company's content, not a bare seat",
-    "talk.turn.post": "the Gate finds a post's destination by a scan of every room (destination_roster) and the commit's kept check folds"
-                      " every room and thread (commit/check.rs): how the Gate finds a destination is not this row's",
 }
 
 
-def asks_judged(st):
-    """What keeps checkin.open_asks from passing, as lines (none: it passes): the four stages, in order; for each hook,
-    each of its calls (`checkin.open_asks`, `checkin.open_asks#2`, ... each alone) measured at every stage with the same
-    count at each; the hook start with at least one."""
+def equal_judged(st):
+    """What keeps a call of EQUAL from passing, as lines (none: they pass): the four stages, in order; for each call of
+    EQUAL and each hook, each of its calls there (`checkin.open_asks`, `checkin.open_asks#2`, ... each alone) measured at
+    every stage with the same count at each, the start's and the end's apart; each hook EQUAL names with at least one."""
     got = [s.get("stage") for s in st]
     if got != list(STAGES):
         return [f"the stages measured are {got}, not the four of the check {list(STAGES)}"]
     bad = []
-    for hook in ("start", "end"):
-        labels = sorted({lab for s in st for lab in s[hook] if lab.split("#")[0] == ASKS})
-        if hook == "start" and not labels:
-            bad.append(f"the hook start's {ASKS} was not measured at any stage")
+    for call, hook in ((call, hook) for call in EQUAL for hook in ("start", "end")):
+        labels = sorted({lab for s in st for lab in s[hook] if lab.split("#")[0] == call})
+        if hook in EQUAL[call] and not labels:
+            bad.append(f"the hook {hook}'s {call} was not measured at any stage")
         for lab in labels:
             counts = [s[hook].get(lab) for s in st]
             nums = ", ".join(f"{'none' if v is None else v} at {s['stage']}" for s, v in zip(st, counts))
@@ -137,10 +142,10 @@ def asks_judged(st):
 def judge():
     st = [json.loads(l) for l in open(f"{T}/stages.jsonl")]
     base, later = st[0], st[1:]
-    bad, lacks = asks_judged(st), []
+    bad, lacks = equal_judged(st), []
     for hook in ("start", "end"):
         for lab, b in base[hook].items():
-            if lab.split("#")[0] == ASKS:
+            if lab.split("#")[0] in EQUAL:
                 continue
             rises = [(s["stage"], s[hook].get(lab)) for s in later]
             over = [(sg, v) for sg, v in rises if v is not None and v > b + BOUND]
