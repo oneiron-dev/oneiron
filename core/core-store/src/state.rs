@@ -9,6 +9,7 @@ use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMov
 use crate::constraints::{self, Relaxed};
 use crate::shared::{SharedList, SharedMap, TableMap};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
+use core_rows::store::RowIndex;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
@@ -71,7 +72,15 @@ pub(crate) struct State {
     pub changed: SharedMap<Name, u64>,
     /// What readers keep beside the rows ([`crate::kept`]). In memory only; a new table of kinds starts it empty.
     pub kept: Arc<crate::kept::Kept>,
+    /// The indexes handed to the store ([`crate::WriteHandle::keep_index`]). In memory only.
+    pub indexes: Arc<Vec<RowIndex>>,
+    /// Their entries, `(index, key, the row's key in the index's table)`, kept at every put and delete of a row of an
+    /// indexed table by the same code live and at replay. In memory only, never in the image or a record.
+    pub filed: SharedMap<Filed, ()>,
 }
+
+/// One entry of an index: the index's name, the key it files the row under, the row's key in its table.
+pub(crate) type Filed = (Name, Vec<u8>, Vec<u8>);
 
 /// One record of the journal: what the engine on disk keeps, one per commit. Its body is read
 /// at replay without knowing any kind: a row's body is bytes the Store does not read.
@@ -228,11 +237,13 @@ impl State {
                         place: row.place,
                         written: row.stamp.when,
                     });
+                    next.refile(key, Some(row));
                     next.rows.insert(key.clone(), row.clone());
                     next.commit_of_row.insert(key.clone(), seq);
                     next.changed.insert(key.table.clone(), mark);
                 }
                 Op::Delete { key } => {
+                    next.refile(key, None);
                     if next.rows.contains_key(key)
                         && let Some(old) = next.rows.remove(key)
                     {
@@ -397,6 +408,38 @@ impl State {
         }
     }
 
+    /// Files the row at `key` again in each index of its table, before the step changes it: out from under the keys
+    /// its row there now gives, in under those `new` gives (a delete gives none).
+    fn refile(&mut self, key: &RowKey, new: Option<&Row>) {
+        for index in self.indexes.iter().filter(|index| index.table == key.table) {
+            let was = self.rows.get(key).map(index.keys).unwrap_or_default();
+            let now = new.map(index.keys).unwrap_or_default();
+            for gone in was.difference(&now) {
+                self.filed.remove(&(index.name.clone(), gone.clone(), key.key.clone()));
+            }
+            for came in now.difference(&was) {
+                self.filed.insert((index.name.clone(), came.clone(), key.key.clone()), ());
+            }
+        }
+    }
+
+    /// The moment with `index` kept, its entries made from the rows of its table this moment holds. An index already
+    /// kept under its name stays as it is.
+    pub fn with_index(&self, index: RowIndex) -> State {
+        if self.indexes.iter().any(|kept| kept.name == index.name) {
+            return self.clone();
+        }
+        let mut next = self.clone();
+        let first = RowKey { table: index.table.clone(), key: Vec::new() };
+        for (key, row) in self.rows.range_from(&first).take_while(|(key, _)| key.table == index.table) {
+            for filed in (index.keys)(row) {
+                next.filed.insert((index.name.clone(), filed, key.key.clone()), ());
+            }
+        }
+        Arc::make_mut(&mut next.indexes).push(index);
+        next
+    }
+
     /// The moment with a new table of kinds (ST-7). The table changes which rows a shown view
     /// holds; it moves no reader and takes no commit number (card T8: installing or removing a
     /// pack moves no reader; the feed tells every change of every key, whatever its kind).
@@ -510,6 +553,8 @@ impl State {
             commit_of_row: image.commit_of_row.into(),
             changed: SharedMap::default(),
             kept: Arc::default(),
+            indexes: Arc::default(),
+            filed: SharedMap::default(),
         })
     }
 

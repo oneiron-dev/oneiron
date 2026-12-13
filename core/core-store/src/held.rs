@@ -1,10 +1,10 @@
 //! What one moment of the store holds in memory, by holder (row m3-an-act-is-small-in-memory): the rows of each table
 //! (each entry's own size in its chunk, its key, kind, body and readers), the commit of each row, the kept feed, the
-//! markers, the cursors and the blobs' uses, each with the capacity its chunks hold beyond their entries. Counted by
-//! the structures themselves, at the call; nothing is kept for it.
+//! markers, the cursors, the blobs' uses and the entries of the indexes kept in memory, each with the capacity its
+//! chunks hold beyond their entries. Counted by the structures themselves, at the call; nothing is kept for it.
 
 use crate::shared::Held;
-use crate::state::State;
+use crate::state::{Filed, State};
 use crate::{Row, RowKey};
 use core_base::register::Name;
 use core_rows::readers::Term;
@@ -51,5 +51,7 @@ pub(crate) fn census(state: &State) -> Vec<(String, Held)> {
     out.push(("blob uses".into(), state.blob_uses.held(|_, _| 0)));
     out.push(("blob rows".into(), state.blob_rows.held(|k, s| key_heap(k) + s.len() * 48)));
     out.push(("changed marks".into(), state.changed.held(|n, _| name_heap(n))));
+    let entry = |(n, k, r): &Filed, _: &()| name_heap(n) + k.capacity() + r.capacity();
+    out.push(("index entries".into(), state.filed.held(entry)));
     out
 }

@@ -126,6 +126,15 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("pack.admit_agent_of_act", Hands::InstallersKey, Step::AdmitAgentOfAct, false, "pack_tap::act_admission", "nothing: the admission and the give signed by the key of the person whose act it is, appended and folded in the act's commit"),
 ];
 
+/// The held act an open ask is about: the row at the id its act names (`core_checkin::Act::held_act`, the id the
+/// Gate holds the act under), when that row holds this ask. Read by that key alone, not by a scan of every held act,
+/// so a person's list costs their own asks (row m3-go-open-asks-read-by-person).
+fn held_of_ask(view: &dyn View, ask: core_checkin::AskId) -> Option<super::HeldAct> {
+    let (row, _) = core_checkin::read_ask(view, ask).ok()?;
+    let (held, _) = super::read_held(view, &crate::types::HeldId(row.act.held_act))?;
+    (held.ask == ask).then_some(held)
+}
+
 /// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.
 pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> {
     ROUTES.iter().find(|r| &r.verb == verb && (rooted || !r.rooted_only))
@@ -658,9 +667,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // Each open ask shows the rows its held call names, as its caller was shown them (need BOUND-KEYS).
         Step::OpenAsks => {
             let mut seen = part_b::checkin::open_asks_seen(&cx, &view)?;
-            let held: Vec<super::HeldAct> = read.snapshot.scan(&crate::kinds::TABLE_HELD, b"").into_iter().filter_map(|(_, row)| row.read()).collect();
             for ask in &mut seen {
-                let Some(held) = held.iter().find(|h| h.ask == ask.ask) else { continue };
+                let Some(held) = held_of_ask(&read.snapshot, ask.ask) else { continue };
                 // Need ADEF-NEW-6: a held admission inside a person's act shows what its yes admits.
                 ask.admits = (held.verb == core_pack_api::ADMIT_AGENT_OF_ACT).then(|| postcard::from_bytes::<core_pack_api::ActInput>(&held.input).ok().and_then(|frame| postcard::from_bytes(&frame.args).ok())).flatten();
                 let origin = &held.origin;

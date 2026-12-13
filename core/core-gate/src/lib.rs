@@ -231,7 +231,7 @@ impl Gate {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_parts(
         store: core_store::Store,
-        handle: core_store::WriteHandle,
+        mut handle: core_store::WriteHandle,
         keystore: core_secret::Keystore,
         folded: folded::Folded,
         tables: Arc<core_pack::Tables>,
@@ -240,6 +240,9 @@ impl Gate {
         copy: core_rows::replica::CopyState,
         ports: Ports,
     ) -> Gate {
+        // Check-in's open asks are read by the people they reach (row m3-go-open-asks-read-by-person): from here the
+        // store keeps that index in memory, made from the asks it holds now and kept by each commit after.
+        handle.keep_index(core_checkin::ASKS_BY_PERSON);
         let came_in_from = core_rows::store::View::seq(&store.snapshot());
         Gate {
             store,

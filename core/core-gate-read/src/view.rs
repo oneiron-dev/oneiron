@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::scope::level;
 use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Batch, Draft, Expectation, ReaderRule, Row, RowKey, View, Want};
+use core_rows::store::{Batch, Draft, Expectation, ReaderRule, Row, RowIndex, RowKey, View, Want};
 use core_store::Snapshot;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -877,6 +877,19 @@ impl NarrowedView {
         }
         worlds
     }
+
+    /// The rows of `table` read from the base that this view gives, each recorded and handed as a get's is: a scan's
+    /// rows and an index's (row m3-go-open-asks-read-by-person) are narrowed alike.
+    fn narrowed(&self, table: &Name, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
+        let out: Vec<(Vec<u8>, Row)> = rows
+            .into_iter()
+            .filter(|(k, row)| self.in_kept_bound(table, row) && self.gives(&RowKey::new(table.clone(), k.clone()), row))
+            .collect();
+        for (k, row) in &out {
+            self.record(&RowKey::new(table.clone(), k.clone()), row);
+        }
+        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
+    }
 }
 
 impl View for NarrowedView {
@@ -930,17 +943,15 @@ impl View for NarrowedView {
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let out: Vec<(Vec<u8>, Row)> = self
-            .base
-            .borrow()
-            .scan(table, prefix)
-            .into_iter()
-            .filter(|(k, row)| self.in_kept_bound(table, row) && self.gives(&RowKey::new(table.clone(), k.clone()), row))
-            .collect();
-        for (k, row) in &out {
-            self.record(&RowKey::new(table.clone(), k.clone()), row);
-        }
-        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
+        let rows = self.base.borrow().scan(table, prefix);
+        self.narrowed(table, rows)
+    }
+
+    /// The rows the base's index files under `key`, narrowed as a scan's are; `None` where the base keeps no such
+    /// index (row m3-go-open-asks-read-by-person).
+    fn indexed(&self, index: &RowIndex, key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+        let rows = self.base.borrow().indexed(index, key)?;
+        Some(self.narrowed(&index.table, rows))
     }
 
     /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never

@@ -5,8 +5,10 @@ M3_PA, M3_DOOR_A, M3_M2) and M3_LOG (host A's log, its trace on: ONEIRON_TURN_TR
   fill <company> <turns>  the company's lead posts into its own room through its kit's MCP server until it holds <turns>
   stage <label>           c01's hook start and hook end, 3 tries: the rows host A read for each read of each hook (the least
                           of the 3), printed and kept in stages.jsonl
-  judge                   every talk.read.room a hook makes within 5 rows of its stage of 3 at every later stage; every
-                          other read flat by the same bound or ONE LACKS line with its rise and its cause; the last line
+  judge                   every talk.read.room a hook makes within 5 rows of its stage of 3 at every later stage; each
+                          checkin.open_asks a hook makes (the hook start makes at least one) measured at all four stages
+                          and the same at each (row m3-go-open-asks-read-by-person); every other read flat by the bound
+                          or ONE LACKS line with its rise and its cause; the last line
 """
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -15,6 +17,8 @@ from ten_companies import Kit, Red  # noqa: E402
 
 T, LOG = tc.T, os.environ["M3_LOG"]
 BOUND = 5  # pre-registered by the row: at most 5 rows above the stage of 3
+STAGES = ("3 companies", "6 companies", "12 companies", "12 companies and 30 bare seats")  # as the script runs them
+ASKS = "checkin.open_asks"  # read by the person (row m3-go-open-asks-read-by-person): the same rows at every stage
 TRIES = 3
 
 
@@ -97,25 +101,47 @@ def stage(label):
 
 # The cause of each read that still rises, as this row measured it (rows by table at each stage): a company's content or
 # a read of every row of a table the core keys by no place, room, person or parent. Each needs a key the store does not
-# hold today (a new index family: the store's work after the GO, q162, q173, q174) and keeps its LACKS line.
+# hold today (a new index family: the store's work after the GO, q162, q173, q174) and keeps its LACKS line. The asks a
+# person may answer are read by an index of the waiting asks by person (checkin.asks_by_person), so checkin.open_asks has
+# no cause here: it is judged by equality (asks_judged).
 CAUSE = {
     "notes.find": "Memory's order by time and the words' postings span every place (memory.index.order, memory.entity): a later company's"
                   " notes that hold the task's words are walked and left out by the act's place; a company's content, not a bare seat",
     "notes.list": "Memory's order by time spans every place (memory.index.order): the person's newest notes of a kind are found by"
                   " walking it newest first, past the notes later companies wrote since; a company's content, not a bare seat",
-    "checkin.open_asks": "it reads every ask of the vault (checkin.ask) and keeps the person's: each seat's attach opens one (its key's"
-                         " enrolment), so it rises with every seat, bare or not; asks read by the person need an index of asks by person",
     "talk.turn.post": "the Gate finds a post's destination by a scan of every room (destination_roster) and the commit's kept check folds"
                       " every room and thread (commit/check.rs): how the Gate finds a destination is not this row's",
 }
 
 
+def asks_judged(st):
+    """What keeps checkin.open_asks from passing, as lines (none: it passes): the four stages, in order; for each hook,
+    each of its calls (`checkin.open_asks`, `checkin.open_asks#2`, ... each alone) measured at every stage with the same
+    count at each; the hook start with at least one."""
+    got = [s.get("stage") for s in st]
+    if got != list(STAGES):
+        return [f"the stages measured are {got}, not the four of the check {list(STAGES)}"]
+    bad = []
+    for hook in ("start", "end"):
+        labels = sorted({lab for s in st for lab in s[hook] if lab.split("#")[0] == ASKS})
+        if hook == "start" and not labels:
+            bad.append(f"the hook start's {ASKS} was not measured at any stage")
+        for lab in labels:
+            counts = [s[hook].get(lab) for s in st]
+            nums = ", ".join(f"{'none' if v is None else v} at {s['stage']}" for s, v in zip(st, counts))
+            if None in counts or len(set(counts)) != 1:
+                bad.append(f"the hook {hook}'s {lab} is not the same rows at every stage: {nums}")
+    return bad
+
+
 def judge():
     st = [json.loads(l) for l in open(f"{T}/stages.jsonl")]
     base, later = st[0], st[1:]
-    bad, lacks = [], []
+    bad, lacks = asks_judged(st), []
     for hook in ("start", "end"):
         for lab, b in base[hook].items():
+            if lab.split("#")[0] == ASKS:
+                continue
             rises = [(s["stage"], s[hook].get(lab)) for s in later]
             over = [(sg, v) for sg, v in rises if v is not None and v > b + BOUND]
             nums = f"{b} at {base['stage']}, " + ", ".join(f"{v} at {sg}" for sg, v in rises)
@@ -132,7 +158,8 @@ def judge():
         raise Red("; ".join(bad))
     print(f"hook reads flat with the companies: green: every talk.read.room of c01's hook start and hook end within {BOUND} rows of its stage of 3 at "
           + ", ".join(s["stage"] for s in later) + f"; hook start in all {base['start_total']} rows at 3, " + ", ".join(f"{s['start_total']} at {s['stage']}" for s in later)
-          + f"; hook end {base['end_total']} at 3, " + ", ".join(f"{s['end_total']} at {s['stage']}" for s in later) + f"; {len(lacks)} LACKS line{'' if len(lacks) == 1 else 's'}")
+          + f"; hook end {base['end_total']} at 3, " + ", ".join(f"{s['end_total']} at {s['stage']}" for s in later) + f"; {len(lacks)} LACKS line{'' if len(lacks) == 1 else 's'}"
+          + f"; each {ASKS} of the hook start the same at every stage: " + ", ".join(f"{k} {v}" for k, v in base["start"].items() if k.split("#")[0] == ASKS))
 
 
 if __name__ == "__main__":

@@ -137,6 +137,8 @@ mod room_add_cases;
 mod gate_stand_in;
 #[path = "tests_open_asks.rs"]
 mod open_asks_list;
+#[path = "tests_asks_by_person.rs"]
+mod asks_by_person;
 #[path = "tests_notice.rs"]
 mod notice_to_whom;
 #[path = "tests_erase_wait.rs"]

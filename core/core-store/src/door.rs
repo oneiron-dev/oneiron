@@ -6,10 +6,11 @@ use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::shared::{SharedMap, TableMap};
-use crate::state::{Cursor, MarkerKey, Record, State};
+use crate::state::{Cursor, Filed, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
 use crate::constraints::Relaxed;
 use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, WholeView, words};
+use core_rows::store::RowIndex;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
@@ -153,6 +154,8 @@ pub struct Snapshot {
     commit_of_row: TableMap<u64>,
     changed: SharedMap<Name, u64>,
     kept: Arc<crate::kept::Kept>,
+    indexes: Arc<Vec<RowIndex>>,
+    filed: SharedMap<Filed, ()>,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
     reads: Option<Arc<Mutex<crate::kept::Reads>>>,
     /// The step profile's handle of the call whose body reads this copy ([`Snapshot::carry_steps`]); `None`: no
@@ -173,6 +176,8 @@ impl Snapshot {
             commit_of_row: state.commit_of_row.clone(),
             changed: state.changed.clone(),
             kept: state.kept.clone(),
+            indexes: state.indexes.clone(),
+            filed: state.filed.clone(),
             reads: None,
             steps: None,
         }
@@ -410,6 +415,27 @@ impl View for Snapshot {
         self.note(table);
         let start = RowKey { table: table.clone(), key: from.to_vec() };
         counted(self.rows.range_from(&start).take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to)).filter(|(_, r)| self.admits(r)).take(limit).map(|(k, r)| (k.key.clone(), r.clone())).collect())
+    }
+    /// The rows an index kept at this moment ([`WriteHandle::keep_index`]) files under `key`, in key order: only those
+    /// are read, each by its key, and each row given counts as read, as a scan's do.
+    fn indexed(&self, index: &RowIndex, key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+        let kept = |kept: &RowIndex| kept.name == index.name && kept.table == index.table;
+        if !self.indexes.iter().any(kept) {
+            return None;
+        }
+        let _span = self.read_span();
+        self.note(&index.table);
+        let first: Filed = (index.name.clone(), key.to_vec(), Vec::new());
+        let ours = |(name, filed, _): &&Filed| *name == index.name && filed.as_slice() == key;
+        let filed = self.filed.range_from(&first).map(|(entry, _)| entry).take_while(ours);
+        let mut rows = Vec::new();
+        for (_, _, at) in filed {
+            let row = self.rows.get(&RowKey::new(index.table.clone(), at.clone()));
+            if let Some(row) = row.filter(|row| self.admits(row)) {
+                rows.push((at.clone(), row.clone()));
+            }
+        }
+        Some(counted(rows))
     }
     fn seq(&self) -> u64 {
         self.seq
@@ -1089,6 +1115,16 @@ impl WriteHandle {
         self.inner.engine.seam().reached(CommitStep::Checked)?;
         self.commit(&Record::Kinds { seq, table: listed }, next, None)?;
         Ok(Committed { seq })
+    }
+
+    /// Keeps `index` beside the rows of its table, in memory alone (row m3-go-open-asks-read-by-person): built now
+    /// from the rows the store holds, then kept by every commit, so each snapshot taken from here reads by it
+    /// ([`View::indexed`]) and one taken before reads as it did. It writes nothing to the disk and takes no commit
+    /// number; a store opened again holds it once it is handed it again. An index already kept under its name stays.
+    pub fn keep_index(&mut self, index: RowIndex) {
+        let mut state = hold(&self.inner.state);
+        let next = state.with_index(index);
+        *state = next;
     }
 
     /// Drops the feed that no reader needs any more (ST-8). `retention` is the Setting

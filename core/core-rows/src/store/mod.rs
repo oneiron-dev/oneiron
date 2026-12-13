@@ -398,6 +398,18 @@ impl Batch {
     }
 }
 
+/// An index of one table's rows that a store may keep in memory beside them, never in them (row
+/// m3-go-open-asks-read-by-person): no row, no commit, no stored form and nothing a peer is sent carries it. `keys`
+/// says under which keys a row is filed (none: it is not filed) and reads that row alone, so the index of a moment
+/// is a function of that moment's rows. A store keeps one index by name.
+#[derive(Clone, Debug)]
+pub struct RowIndex {
+    pub name: Name,
+    /// The one table it files.
+    pub table: Name,
+    pub keys: fn(&Row) -> std::collections::BTreeSet<Vec<u8>>,
+}
+
 /// One moment of the vault, for reading. A reader keeps one moment (ST-5).
 ///
 /// The Gate hands a body a view that is already narrowed to what the caller may see; such a
@@ -441,6 +453,13 @@ pub trait View {
     }
     /// Takes a value computed from the rows of `tables` alone, for [`View::kept_from`].
     fn keep_from(&self, _what: &[u8], _tables: &[Name], _value: &[u8]) {}
+    /// The rows of `index.table` that `index` files under `key`, in key order, each read by its own key, where this
+    /// view keeps that index for every row it gives (row m3-go-open-asks-read-by-person). `None`: it keeps none, and
+    /// the caller reads the table. A view that adds rows of its own (an overlay) keeps none; a view that narrows
+    /// another narrows what it gives here as it narrows a scan.
+    fn indexed(&self, _index: &RowIndex, _key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+        None
+    }
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).

@@ -22,7 +22,7 @@ use core_decls::schedule::{JobDecl, When};
 use core_decls::schedule::Trigger;
 use core_schedule::{Arming, DueKey, DueRow, state_of};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, Row, RowIndex, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1119,10 +1119,32 @@ pub struct OpenAsk {
     pub may_object: bool,
 }
 
+/// The waiting asks by the people they reach (row m3-go-open-asks-read-by-person): an ask's row is filed under each
+/// person [`AskRow::reached`] names while its state waits, and under no one once it does not, so the rows filed under
+/// a person are the asks [`open_asks`] keeps for that person, and no other. The store the Gate opens keeps it in
+/// memory beside the asks (`core_store::WriteHandle::keep_index`); no row, stored form or peer's copy carries it.
+pub const ASKS_BY_PERSON: RowIndex = RowIndex {
+    name: Name::new("checkin.asks_by_person"),
+    table: TABLE_ASK,
+    keys: waiting_for,
+};
+
+/// The keys [`ASKS_BY_PERSON`] files an ask's row under: the stored id of each person it reaches while it waits.
+fn waiting_for(row: &Row) -> BTreeSet<Vec<u8>> {
+    let Some(ask) = row.read::<AskRow>().filter(|a| a.state.is_waiting()) else {
+        return BTreeSet::new();
+    };
+    ask.reached().into_iter().map(|person| person.0.to_stored().to_vec()).collect()
+}
+
 /// The open asks that `for_whom` may answer or object to, in id order. This is the empty
-/// notifier's form: a host lists them and takes the answer with its proof.
+/// notifier's form: a host lists them and takes the answer with its proof. Where the view keeps
+/// [`ASKS_BY_PERSON`] only the asks filed under `for_whom` are read; elsewhere every ask is, and
+/// the same are kept.
 pub fn open_asks(view: &dyn View, for_whom: PersonId) -> Vec<OpenAsk> {
-    view.scan(&TABLE_ASK, &[])
+    let filed = view.indexed(&ASKS_BY_PERSON, &for_whom.0.to_stored());
+    filed
+        .unwrap_or_else(|| view.scan(&TABLE_ASK, &[]))
         .into_iter()
         .filter_map(|(_, stored)| stored.read::<AskRow>())
         .filter(|a| a.state.is_waiting() && a.reached().contains(&for_whom))
