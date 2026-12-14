@@ -330,6 +330,19 @@ impl StepHandle {
     /// end closed it; `None` for a chain that broke off (a body that never ran for the proved Owner, a repeat, a
     /// commit that never reached the journal's sync).
     pub fn times(&self) -> Option<StepTimes> {
+        let [start, end] = &self.0.whole;
+        self.times_between(start, end)
+    }
+
+    /// The host log measures just the chain: from the queue's mark to the reply's end.
+    /// Unlike [`Self::times`], this excludes any time between those marks and the
+    /// observer's surrounding readings.
+    pub fn profile_times(&self) -> Option<StepTimes> {
+        let began = &self.0.began;
+        self.times_between(&began[Step::Queue as usize], &began[END])
+    }
+
+    fn times_between(&self, start: &AtomicU64, end: &AtomicU64) -> Option<StepTimes> {
         let marks = &self.0;
         let read = |mark: &AtomicU64| Some(mark.load(Ordering::Relaxed)).filter(|at| *at != UNREAD);
         let mut steps = [0u64; 12];
@@ -341,7 +354,7 @@ impl StepHandle {
         let memory = marks.read_us.load(Ordering::Relaxed).min(body);
         steps[Step::MemoryReads as usize] = memory;
         steps[Step::PackBody as usize] = body - memory;
-        let whole = read(&marks.whole[1])?.checked_sub(read(&marks.whole[0])?)?;
+        let whole = read(end)?.checked_sub(read(start)?)?;
         Some(StepTimes {
             whole,
             steps,
@@ -365,8 +378,9 @@ impl Drop for ReadSpan<'_> {
     }
 }
 
-/// What a profile records of one call: the length of each step in [`Step::ALL`]'s order and of the whole span (by
-/// its own pair of readings), in microseconds, and how many raw reads `memory_reads` holds (a miss counted too).
+/// The lengths of the steps in [`Step::ALL`]'s order and their enclosing span, in microseconds,
+/// and how many raw reads `memory_reads` holds (a miss counted too). The span uses the observer's
+/// own readings for [`StepHandle::times`] and the step boundaries for [`StepHandle::profile_times`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepTimes {
     pub whole: u64,

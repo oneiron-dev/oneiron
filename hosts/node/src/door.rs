@@ -121,7 +121,7 @@ pub const TURN_TRACE_VAR: &str = "ONEIRON_TURN_TRACE";
 /// next line of that connection is read: `host.steps: <verb> whole=<us> queue=<us> parse=<us> admission=<us>
 /// pack_body=<us> memory_reads=<us> commit_prepare=<us> store_build=<us> journal_append=<us> journal_sync=<us>
 /// publish=<us> receipt_view=<us> reply=<us> reads=<count>`, the twelve steps of `core_rows::time::Step` and the whole
-/// span by its own pair of readings, in whole microseconds. Numbers only: no key, no id, no place, no text. An item of
+/// span from the queue's mark to the reply's end, in microseconds. No key, id, place or text. An item of
 /// `calls` gets no record. It changes no answer and no receipt: `tools/stopwatch.sh --probes` reads it.
 pub const STEP_PROFILE_VAR: &str = "ONEIRON_STEP_PROFILE";
 
@@ -213,13 +213,26 @@ fn step_parts(before: &[(&'static str, u64)]) -> String {
     core_gate::tick::step_times().iter().zip(before).map(|((name, now), (_, was))| (name, now.saturating_sub(*was))).filter(|(_, us)| *us >= 1000).map(|(name, us)| format!(" {name}={us}us")).collect()
 }
 
-/// An answer for the conversation to write, and a token it drops once the line is written (or cannot be).
+/// A stop or a potential profile record holds a token from dispatch until the conversation
+/// finishes the line (including any record after the flush) or the write fails.
 struct Answer {
     line: String,
-    _written: mpsc::Sender<()>,
+    profile: Option<(&'static str, StepHandle)>,
+    _written: Option<mpsc::Sender<()>>,
 }
 
-/// The longest the host waits for the answer to a `stop` to be written before it ends.
+impl Asked {
+    fn answer(self, line: String, stops: bool, pending: &mpsc::Sender<()>) {
+        let profile = self.steps.and_then(|steps| Some((steps.kept()?, steps)));
+        let _ = self.reply.send(Answer {
+            line,
+            _written: (stops || profile.is_some()).then(|| pending.clone()),
+            profile,
+        });
+    }
+}
+
+/// One bound for the stop answer and all pending step records together.
 const STOP_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 impl Host {
@@ -257,6 +270,7 @@ impl Host {
             // The store's image writes in the same trace (`store.image: ...`), beside the loop's turns.
             core_store::trace_images(true);
         }
+        let (pending, written) = mpsc::channel();
         let mut stop = false;
         let mut quiet = crate::heap::Quiet::default();
         // The last turn whose tick no line cut short: a tick yields to the door only while one ran whole within
@@ -328,11 +342,8 @@ impl Host {
                     // Row m3-hook-reads-flat-with-the-companies: each line's rows read, `host.linerows: <method> <verb> <rows>`.
                     eprintln!("host.linerows: {method} {verb} {rows}");
                 }
-                let (written, wait_written) = mpsc::channel::<()>();
-                let _ = one.reply.send(Answer { line: answer, _written: written });
+                one.answer(answer, stops, &pending);
                 if stops {
-                    // The process may end right after the stop: its answer leaves first.
-                    let _ = wait_written.recv_timeout(STOP_ANSWER_WAIT);
                     stop = true;
                     break;
                 }
@@ -344,6 +355,10 @@ impl Host {
                 next = asked.try_recv().ok();
             }
         }
+        // No further answers. Only outstanding lines hold senders, never idle connections.
+        // The last drop disconnects the channel; a blocked writer cannot extend the bound.
+        drop(pending);
+        let _ = written.recv_timeout(STOP_ANSWER_WAIT);
         self.gate.yield_to_door(None);
         // What the door's log was handed is written before the host ends (the `stop` line's open and call among it).
         log_written(STOP_ANSWER_WAIT);
@@ -1241,7 +1256,7 @@ fn conversation(
             side,
             reply,
             came: Instant::now(),
-            steps: steps.clone(),
+            steps,
         };
         if send.send(asked).is_err() {
             return;
@@ -1254,7 +1269,7 @@ fn conversation(
         if writeln!(out, "{}", answer.line).and_then(|()| out.flush()).is_err() {
             return;
         }
-        say_steps(steps.as_ref());
+        say_steps(answer.profile);
     }
 }
 
@@ -1268,11 +1283,10 @@ fn say_probe_cost(steps: Option<&StepObserver>) {
 /// The step profile's record of a line's call ([`STEP_PROFILE_VAR`]), once its reply's flush returned: said when the
 /// line has a handle, its call was kept and its chain of marks is whole; written whole before the conversation reads
 /// its next line.
-fn say_steps(steps: Option<&StepHandle>) {
-    let Some(steps) = steps else { return };
-    let Some(verb) = steps.kept() else { return };
+fn say_steps(profile: Option<(&'static str, StepHandle)>) {
+    let Some((verb, steps)) = profile else { return };
     steps.end();
-    let Some(times) = steps.times() else { return };
+    let Some(times) = steps.profile_times() else { return };
     let mut record = format!("host.steps: {verb} whole={}", times.whole);
     for step in Step::ALL {
         record.push_str(&format!(" {}={}", step.name(), times.of(step)));
