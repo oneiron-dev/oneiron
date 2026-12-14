@@ -34,14 +34,15 @@ pub const PYTHON: &str = "/usr/bin/python3";
 /// with every name it uses bound to an import of that name, so that a call of a dotted name answers its step and
 /// waits on the next one.
 const DRIVER: &str = r#"import sys, json, io, builtins
+frame_in, frame_out = sys.stdin.buffer, sys.stdout.buffer
 def ask():
-    n = int.from_bytes(sys.stdin.buffer.read(5)[:4], 'little')
-    m = sys.stdin.buffer.read(n)
+    n = int.from_bytes(frame_in.read(5)[:4], 'little')
+    m = frame_in.read(n)
     return m[:16], json.loads(m[16:].decode())
 def answer(tag, msg):
     out = json.dumps(msg).encode()
-    sys.stdout.buffer.write((len(tag) + len(out)).to_bytes(4, 'little') + b'\0' + tag + out)
-    sys.stdout.buffer.flush()
+    frame_out.write((len(tag) + len(out)).to_bytes(4, 'little') + b'\0' + tag + out)
+    frame_out.flush()
 state = {}
 class Refused(Exception):
     pass
