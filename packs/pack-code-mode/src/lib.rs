@@ -14,6 +14,7 @@ pub mod caller_surface;
 pub mod python_screen;
 pub mod reach_evidence;
 pub mod script_program;
+pub mod typed_prepare;
 
 #[cfg(test)]
 mod tests;

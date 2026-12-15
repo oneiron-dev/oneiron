@@ -19,6 +19,12 @@ tree-sitter = "0.26.10"
 tree-sitter-python = "=0.25.0"
 # The old grant prelude and the old ask's facts were encoded with it.
 serde_json = { workspace = true }
+oxc_allocator = "=0.152.0"
+oxc_parser = "=0.152.0"
+oxc_semantic = "=0.152.0"
+oxc_span = "=0.152.0"
+oxc_transformer = "=0.152.0"
+oxc_codegen = { version = "=0.152.0", default-features = false, features = ["sourcemap"] }
 
 [dev-dependencies]
 core-gate = { workspace = true }

@@ -51,8 +51,10 @@ inout = { version = "0.2.2", default-features = false, features = ["block-paddin
 libc = { version = "0.2.191", features = ["std"] }
 litemap = { version = "0.8.3", default-features = false, features = ["alloc"] }
 memchr = { version = "2.8.3", features = ["alloc", "std"] }
+miniz_oxide = { version = "0.9.1", features = ["simd", "simd-adler32", "with-alloc"] }
 num-traits = { version = "0.2.19", features = ["i128", "std"] }
 once_cell = { version = "1.21.4", features = ["alloc", "race", "std"] }
+oxc_data_structures = { version = "0.152.0", features = ["assert_unchecked", "branch_hints", "code_buffer", "fieldless_enum", "inline_string", "rope", "slice_iter", "stack", "string_ext"] }
 phf = { version = "0.13.1", features = ["macros", "phf_macros", "std"] }
 phf_shared = { version = "0.13.1", features = ["std"] }
 postcard = { version = "1.2.0", default-features = false, features = ["alloc", "use-std"] }
