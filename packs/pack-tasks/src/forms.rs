@@ -309,6 +309,8 @@ pub enum SteerArgs {
     /// open, settles on its first option with `text` as its answer, under the steering one's name and time. (Added
     /// at the end of the form after its first publication.)
     Answer { ask: Id, text: String },
+    /// A new row placed in the active order in the same act. The anchor must already stand.
+    AddAt { row: SteerRow, to: Placing },
 }
 
 /// `tasks.questions` (row m3-question-rows-inside): the questions asked at the call's place (the asks there), each

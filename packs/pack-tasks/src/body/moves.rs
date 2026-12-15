@@ -260,7 +260,7 @@ impl Act<'_> {
 
     pub fn create(&self, args: CreateArgs) -> Result<Answer, Refusal> {
         let (watch, due) = (args.watch, args.due);
-        let (created, batch) = self.made(args)?;
+        let (created, batch) = self.made(args, None)?;
         let task = created.task;
         let answer = done(&created, batch)?;
         Ok(match (watch, due) {
@@ -270,7 +270,11 @@ impl Act<'_> {
     }
 
     /// The create's writing: the task made, or the one of the caller's key that stands (nothing written).
-    fn made(&self, args: CreateArgs) -> Result<(Created, Batch), Refusal> {
+    fn made(
+        &self,
+        args: CreateArgs,
+        priority: Option<u8>,
+    ) -> Result<(Created, Batch), Refusal> {
         self.not_blank("a task's line", &args.line)?;
         self.fits("the line", args.line.len(), ceilings::LINE_BYTES)?;
         if args.due.is_some_and(|due| due <= self.cx.at) {
@@ -296,7 +300,17 @@ impl Act<'_> {
         let open_to_take = args.open_to_take.unwrap_or_else(|| self.cx.settings.get(&keys::OPEN_TO_TAKE).and_then(Value::as_bool).unwrap_or(false));
         // NEED[roster]: the partner of a task a person leads (the key `tasks.partner`: the person's companion, else
         // the project's lead) is no value a body can read, so no partner is written.
-        let meta = Meta { parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
+        let meta = Meta {
+            parent: args.parent,
+            waits_on: args.waits_on,
+            due: args.due,
+            type_ref: args.type_ref,
+            open_to_take,
+            watch: args.watch,
+            origin: args.origin,
+            priority,
+            ..Meta::of_role(args.role)
+        };
         let (task, mut batch) = match &args.caller_key {
             None => self.put_task(args.line, &meta, b"task", Some(&args.brief), args.written_from)?,
             Some(key) => self.put_task_of(self.keyed_origin(b"caller key", key), args.line, &meta, Some(&args.brief), args.written_from)?,
@@ -423,9 +437,20 @@ impl Act<'_> {
         let steered = |task: Id, state: TaskState, ordered: Vec<(Id, Option<u8>)>, batch: Batch| done(&Steered { task, state, ordered }, batch);
         match args {
             SteerArgs::Add(row) => {
-                let create = CreateArgs { brief: row.brief, waits_on: row.waits_on, open_to_take: Some(row.open_to_take), ..CreateArgs::line(&row.line) };
-                let (created, batch) = self.made(create)?;
+                let (created, batch) = self.add_row(row, None)?;
                 steered(created.task, created.state, Vec::new(), batch)
+            }
+            SteerArgs::AddAt { row, to } => {
+                let rows = self.rows_in_order(|_| true);
+                let at = Self::placement(&rows, to)?;
+                let priority = u8::try_from(at + 1).ok();
+                let (created, batch) = self.add_row(row, priority)?;
+                // Number both sides of the new row: even an earlier row may be unnumbered.
+                let mut ordered = Vec::new();
+                let batch = self.renumber(&rows[..at], 1, batch, &mut ordered)?;
+                ordered.push((created.task, priority));
+                let batch = self.renumber(&rows[at..], at + 2, batch, &mut ordered)?;
+                steered(created.task, created.state, ordered, batch)
             }
             SteerArgs::Change(change) => {
                 let task = self.load(change.task)?;
@@ -439,24 +464,10 @@ impl Act<'_> {
                     return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}: only a row that has not ended has a place in the order", target.state.word())));
                 }
                 let mut rows = self.rows_in_order(|row| row.id != target.id);
-                let at = |other: Id| rows.iter().position(|row| row.id == other).ok_or_else(|| refuse(words::INPUT_UNREADABLE, format!("the task {} is no row of this place that has not ended", other.to_hex())));
-                let at = match to {
-                    Placing::First => 0,
-                    Placing::Last => rows.len(),
-                    Placing::Before(other) => at(other)?,
-                    Placing::After(other) => at(other)? + 1,
-                };
+                let at = Self::placement(&rows, to)?;
                 rows.insert(at, target);
-                let (mut batch, mut ordered) = (Batch::new(), Vec::new());
-                for (number, row) in rows.iter().enumerate() {
-                    let priority = u8::try_from(number + 1).ok();
-                    if row.meta.priority != priority {
-                        let meta = Meta { priority, edits: row.meta.edits + 1, ..row.meta.clone() };
-                        let (_, write) = self.write_entity(row.meta.made_as.clone(), row.place, row.line.clone(), &meta, None, Vec::new())?;
-                        batch = batch.and(write);
-                        ordered.push((row.id, priority));
-                    }
-                }
+                let mut ordered = Vec::new();
+                let batch = self.renumber(&rows, 1, Batch::new(), &mut ordered)?;
                 steered(task, rows[at].state, ordered, batch)
             }
             SteerArgs::Close { task, reason } => {
@@ -511,6 +522,72 @@ impl Act<'_> {
                 Ok(self.settle(&ask, &spec, Settled::Decided { option }, vec![word], batch, answer)?.ending_in(receipts::SETTLED))
             }
         }
+    }
+
+    fn add_row(
+        &self,
+        row: crate::forms::SteerRow,
+        priority: Option<u8>,
+    ) -> Result<(Created, Batch), Refusal> {
+        let create = CreateArgs {
+            brief: row.brief,
+            waits_on: row.waits_on,
+            open_to_take: Some(row.open_to_take),
+            ..CreateArgs::line(&row.line)
+        };
+        self.made(create, priority)
+    }
+
+    fn placement(rows: &[Loaded], to: Placing) -> Result<usize, Refusal> {
+        let at = |other: Id| {
+            rows.iter().position(|row| row.id == other).ok_or_else(|| {
+                refuse(
+                    words::INPUT_UNREADABLE,
+                    format!(
+                        "the task {} is no row of this place that has not ended",
+                        other.to_hex()
+                    ),
+                )
+            })
+        };
+        Ok(match to {
+            Placing::First => 0,
+            Placing::Last => rows.len(),
+            Placing::Before(other) => at(other)?,
+            Placing::After(other) => at(other)? + 1,
+        })
+    }
+
+    /// Append just the priority changes, in table order, starting at the 1-based number `first`.
+    fn renumber(
+        &self,
+        rows: &[Loaded],
+        first: usize,
+        mut batch: Batch,
+        ordered: &mut Vec<(Id, Option<u8>)>,
+    ) -> Result<Batch, Refusal> {
+        for (number, row) in (first..).zip(rows) {
+            let priority = u8::try_from(number).ok();
+            if row.meta.priority == priority {
+                continue;
+            }
+            let meta = Meta {
+                priority,
+                edits: row.meta.edits + 1,
+                ..row.meta.clone()
+            };
+            let (_, write) = self.write_entity(
+                row.meta.made_as.clone(),
+                row.place,
+                row.line.clone(),
+                &meta,
+                None,
+                Vec::new(),
+            )?;
+            batch = batch.and(write);
+            ordered.push((row.id, priority));
+        }
+        Ok(batch)
     }
 
     /// The rows at the call's place that have not ended (no ask, no check-in, no watcher), in the order
