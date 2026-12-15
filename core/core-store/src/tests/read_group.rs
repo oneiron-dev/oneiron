@@ -230,7 +230,6 @@ fn a_read_group_reopens_whole_or_not_at_every_frame_prefix() {
     // (ii) Every prefix with zeros up to the full length, as a frame of one plain commit cut the same way reads.
     let (plain_dir, plain_begins, plain_bytes) = written(&fk, plain);
     let plain_frame = plain_bytes.len() - plain_begins;
-    let mut refused = 0;
     for k in 0..=frame {
         let as_group = reopen(dir.path(), &fk, &zeroed(&bytes, begins, k), &keys);
         let p = same_cut(k, frame, plain_frame);
@@ -244,10 +243,17 @@ fn a_read_group_reopens_whole_or_not_at_every_frame_prefix() {
             as_group, as_plain,
             "the group cut after {k} of {frame} bytes, the plain commit after {p} of {plain_frame}"
         );
-        refused += usize::from(matches!(as_group, Reopened::Refused(_)));
+        // q213, 14 Dec 19:46: "Yeah, obviously we have to be able to auto-restore the world. Your suggestion is fine."
+        // A zero-filled cut must open just like the true prefix, whole only at the end.
+        assert_eq!(
+            (as_group, as_plain),
+            (
+                Reopened::Opened(k == frame),
+                Reopened::Opened(p == plain_frame)
+            ),
+            "zero-filled group after {k} of {frame} bytes, plain commit after {p} of {plain_frame}"
+        );
     }
-    // Zeros after a cut inside the length's head read as damage with bytes after it, for one commit as for a group.
-    assert!(refused > 0, "a cut inside the length's head is refused");
 }
 
 #[test]

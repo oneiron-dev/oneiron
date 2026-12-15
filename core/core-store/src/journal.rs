@@ -94,10 +94,13 @@ fn frame_at(bytes: &[u8], at: usize) -> Frame<'_> {
     Frame::Whole { sealed, end }
 }
 
-/// True when a bad frame at `at` is the cut-off end of the journal: it ends where the file ends,
-/// or what follows is zeros (a file system that grew the file before the bytes landed).
+/// A damaged frame with a checked length must end exactly at EOF. If the length check
+/// failed, the append may have stopped inside the header, leaving only zeros after it.
 fn is_tail(bytes: &[u8], at: usize, end: Option<usize>) -> bool {
-    end == Some(bytes.len()) || bytes[at..].iter().all(|b| *b == 0)
+    match end {
+        Some(end) => end == bytes.len(),
+        None => bytes[at + LENGTH_HEAD..].iter().all(|b| *b == 0),
+    }
 }
 
 fn damaged(why: impl Into<String>) -> Refusal {
@@ -125,7 +128,7 @@ impl JournalEngine {
     /// of every record after it, in order, for the door to apply again.
     /// `beside_a_writer` is the relaxed constraint of the second open: when another store holds
     /// the lock, this one opens as a READER of the moment on disk and writes nothing (no removal
-    /// of leftovers, no sweep; a journal that needs a repair refuses the reader).
+    /// of leftovers, no sweep; a reader stops at a torn tail without cutting it away).
     pub fn open(
         files: Arc<dyn StoreFiles>,
         key: Arc<FileKey>,
