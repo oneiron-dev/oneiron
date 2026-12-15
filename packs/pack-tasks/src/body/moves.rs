@@ -440,18 +440,7 @@ impl Act<'_> {
                 let (created, batch) = self.add_row(row, None)?;
                 steered(created.task, created.state, Vec::new(), batch)
             }
-            SteerArgs::AddAt { row, to } => {
-                let rows = self.rows_in_order(|_| true);
-                let at = Self::placement(&rows, to)?;
-                let priority = u8::try_from(at + 1).ok();
-                let (created, batch) = self.add_row(row, priority)?;
-                // Number both sides of the new row: even an earlier row may be unnumbered.
-                let mut ordered = Vec::new();
-                let batch = self.renumber(&rows[..at], 1, batch, &mut ordered)?;
-                ordered.push((created.task, priority));
-                let batch = self.renumber(&rows[at..], at + 2, batch, &mut ordered)?;
-                steered(created.task, created.state, ordered, batch)
-            }
+            SteerArgs::AddAt { row, to } => self.add_at(row, to),
             SteerArgs::Change(change) => {
                 let task = self.load(change.task)?;
                 let revise = ReviseArgs { line: change.line, objective: change.objective, done_means: change.done_means, waits_on: change.waits_on, open_to_take: change.open_to_take, ..ReviseArgs::of(task.id) };
@@ -463,11 +452,11 @@ impl Act<'_> {
                 if target.state.is_end() || matches!(target.meta.role, Role::Ask | Role::Checkin) {
                     return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}: only a row that has not ended has a place in the order", target.state.word())));
                 }
-                let mut rows = self.rows_in_order(|row| row.id != target.id);
+                let mut rows = self.rows_in_order(|row| !row.meta.watch && row.id != target.id);
                 let at = Self::placement(&rows, to)?;
                 rows.insert(at, target);
                 let mut ordered = Vec::new();
-                let batch = self.renumber(&rows, 1, Batch::new(), &mut ordered)?;
+                let batch = self.renumber(&mut rows, 1, Batch::new(), &mut ordered)?;
                 steered(task, rows[at].state, ordered, batch)
             }
             SteerArgs::Close { task, reason } => {
@@ -538,6 +527,82 @@ impl Act<'_> {
         self.made(create, priority)
     }
 
+    fn add_at(&self, row: crate::forms::SteerRow, to: Placing) -> Result<Answer, Refusal> {
+        // Watchers can appear in a ready read, but steering never renumbers them.
+        let (mut rows, watchers): (Vec<_>, Vec<_>) = self
+            .rows_in_order(|_| true)
+            .into_iter()
+            .partition(|task| !task.meta.watch);
+        let at = Self::placement(&rows, to)?;
+        let priority = u8::try_from(at + 1).ok();
+        self.fits("what it waits on", row.waits_on.len(), ceilings::WAITS_ON)?;
+        if !self.ready_to_take(row.open_to_take, &row.waits_on) {
+            return Err(refuse(
+                words::INPUT_UNREADABLE,
+                "the new row is not ready to take",
+            ));
+        }
+        let (created, batch) = self.add_row(row, priority)?;
+        // Number both sides of the new row: even an earlier row may be unnumbered.
+        let mut ordered = Vec::new();
+        let batch = self.renumber(&mut rows[..at], 1, batch, &mut ordered)?;
+        ordered.push((created.task, priority));
+        let batch = self.renumber(&mut rows[at..], at + 2, batch, &mut ordered)?;
+
+        // Beyond 255 the id decides the order. Check the whole ready list, not just
+        // `ordered`: an unchanged row can end up between the new row and its anchor.
+        let mut ready: Vec<_> = rows
+            .iter()
+            .chain(&watchers)
+            .filter(|task| task.state == TaskState::Open)
+            .filter(|task| self.ready_to_take(task.meta.open_to_take, &task.meta.waits_on))
+            .map(|task| Self::order_key(task.meta.priority, task.id))
+            .collect();
+        ready.push(Self::order_key(priority, created.task));
+        ready.sort_unstable();
+        Self::verify_placement(&ready, created.task, to)?;
+        done(
+            &Steered {
+                task: created.task,
+                state: created.state,
+                ordered,
+            },
+            batch,
+        )
+    }
+
+    fn ready_to_take(&self, open_to_take: bool, waits_on: &[Id]) -> bool {
+        if !open_to_take {
+            return false;
+        }
+        let waits: Vec<_> = waits_on
+            .iter()
+            .map(|id| self.try_load(*id).map(|task| task.state))
+            .collect();
+        state::ready(&waits)
+    }
+
+    fn order_key(priority: Option<u8>, task: Id) -> (u16, Id) {
+        (priority.filter(|p| *p != 0).map_or(u16::MAX, u16::from), task)
+    }
+
+    fn verify_placement(ready: &[(u16, Id)], task: Id, to: Placing) -> Result<(), Refusal> {
+        let adjacent = |a, b| ready.windows(2).any(|pair| (pair[0].1, pair[1].1) == (a, b));
+        let placed = match to {
+            Placing::First => ready.first().is_some_and(|key| key.1 == task),
+            Placing::Last => ready.last().is_some_and(|key| key.1 == task),
+            Placing::Before(anchor) => adjacent(task, anchor),
+            Placing::After(anchor) => adjacent(anchor, task),
+        };
+        if !placed {
+            return Err(refuse(
+                words::INPUT_UNREADABLE,
+                "the requested placement cannot be represented in the ready order",
+            ));
+        }
+        Ok(())
+    }
+
     fn placement(rows: &[Loaded], to: Placing) -> Result<usize, Refusal> {
         let at = |other: Id| {
             rows.iter().position(|row| row.id == other).ok_or_else(|| {
@@ -561,7 +626,7 @@ impl Act<'_> {
     /// Append just the priority changes, in table order, starting at the 1-based number `first`.
     fn renumber(
         &self,
-        rows: &[Loaded],
+        rows: &mut [Loaded],
         first: usize,
         mut batch: Batch,
         ordered: &mut Vec<(Id, Option<u8>)>,
@@ -571,16 +636,13 @@ impl Act<'_> {
             if row.meta.priority == priority {
                 continue;
             }
-            let meta = Meta {
-                priority,
-                edits: row.meta.edits + 1,
-                ..row.meta.clone()
-            };
+            row.meta.priority = priority;
+            row.meta.edits += 1;
             let (_, write) = self.write_entity(
                 row.meta.made_as.clone(),
                 row.place,
                 row.line.clone(),
-                &meta,
+                &row.meta,
                 None,
                 Vec::new(),
             )?;
@@ -590,19 +652,23 @@ impl Act<'_> {
         Ok(batch)
     }
 
-    /// The rows at the call's place that have not ended (no ask, no check-in, no watcher), in the order
-    /// `tasks.list` gives them (the order number, 1 first, none last; then the id), except those `keep` leaves out.
+    /// The rows at the call's place that have not ended (no ask, no check-in), in the order
+    /// `tasks.list` gives them, except those `keep` leaves out.
     fn rows_in_order(&self, keep: impl Fn(&Loaded) -> bool) -> Vec<Loaded> {
         let (mut rows, mut from) = (Vec::new(), None);
         loop {
-            let walked = self.walk(from, ceilings::TASKS_READ, |row| !row.state.is_end() && !row.meta.watch && !matches!(row.meta.role, Role::Ask | Role::Checkin) && keep(row));
+            let walked = self.walk(from, ceilings::TASKS_READ, |row| {
+                !row.state.is_end()
+                    && !matches!(row.meta.role, Role::Ask | Role::Checkin)
+                    && keep(row)
+            });
             rows.extend(walked.tasks);
             match walked.next {
                 Some(next) => from = Some(next),
                 None => break,
             }
         }
-        rows.sort_by_key(|row| (row.meta.priority.filter(|priority| *priority != 0).map_or(u16::MAX, u16::from), row.id));
+        rows.sort_by_key(|row| Self::order_key(row.meta.priority, row.id));
         rows
     }
 
