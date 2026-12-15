@@ -126,12 +126,16 @@ take_turn() {
     flock -w "$left" 9 || say "failed the turn's number $f was held by another landing"
     old=$(sed -n 's/^worktree //p' "$q/$f" | head -1)
     [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; git worktree prune > /dev/null 2>&1; }
+    # The previous owner may have published while we waited for either lock.
+    resume_published
     if [ -n "$tip" ]; then rm -f "$q/$f"; exec 9>&-; continue; fi
     n=$f; break
   done
   # Only the owner may discard the caller's step or the record of a push, including on exit.
   after="$(cd "$common" && pwd -P)/oneiron-land/after/$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
   pub=$published
+  # With no matching slot, draw alone protects the claim.
+  [ -n "$n" ] || resume_published
   if [ -n "$tip" ]; then exec 8>&-; return; fi
   [ ! -f "$pub" ] || rm -f "$pub"
   if [ -n "$n" ]; then
@@ -184,14 +188,15 @@ on_remote() {
 }
 # WHAT A CUT LANDING PUSHED: its commit, head and scan line, written before each push; the remote's target holds it:
 # published, and nothing is merged or pushed again
-tip=""; pre=""
-if [ -f "$published" ]; then
+resume_published() {
+  [ -z "$tip" ] && [ -f "$published" ] || return 0
   ptip=$(sed -n 's/^tip //p' "$published" | head -1); phead=$(sed -n 's/^head //p' "$published" | head -1)
   if [ -n "$ptip" ] && [ "$phead" = "$head" ] && on_remote "$ptip"; then
     tip=$ptip; pre=$(sed -n 's/^scan //p' "$published" | head -1); [ -n "$pre" ] || pre="ran before the push"
     resumed="; sent again after its host's stop, it found $(git rev-parse --short "$tip") published on $LAND_TARGET: nothing was merged or pushed again"
   fi
-fi
+}
+tip=""; pre=""
 take_turn
 
 # THE TARGET AS IT STANDS NOW: the remote's, fetched into a worktree of the landing's own; the repository's own target
