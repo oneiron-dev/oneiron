@@ -247,6 +247,7 @@ impl Gate {
         // threads by place, kept the same way.
         handle.keep_index(core_gate_read::judge::ROOMS_BY_PLACE);
         handle.keep_index(core_gate_read::judge::THREADS_BY_PLACE);
+        handle.keep_index(core_gate_read::judge::THREADS_BY_MEMBER);
         let came_in_from = core_rows::store::View::seq(&store.snapshot());
         Gate {
             store,

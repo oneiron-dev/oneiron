@@ -832,8 +832,9 @@ pub fn setting_at_row(
 /// world below the sealed band. Everyone but an Owner gets the value from Scope's one rule (`reader_scope`).
 ///
 /// Its cost: the holder's Grants (one judgement of the read power per reach, and Project's chain
-/// for each); a scan of every room row and every private thread row, each decoded and its log
-/// folded; a scan of Project's state in force (twice: once for the links, once per project).
+/// for each); the room sights below; the holder's private threads and all threads sharing their
+/// places (a full scan without the indexes); a scan of Project's state in force (twice: once for
+/// the links, once per project).
 // TRIAL[gate-g3-10]: a Grant carries no clearance (band) for its reader, so a sight made from a Grant or a project seat sits at the highest band, as Scope's own room and thread sights do (level::RESTRICTED).
 // TRIAL[gate-g3-11]: a ScopeValue has no form for "this reach but for that place" (sights only add). A Grant with one of the narrowings that take the read power away below its reach gives NO sight, so the narrowed place is never shown through it; what it still names outside the narrowed place is not shown through it either, until a sight can say "but for".
 /// The sights the rooms give `holder`: a scan of every room row, each decoded and its log folded, kept beside the
@@ -879,7 +880,8 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         }
     }
     sights.extend(room_sights_of(read, &holder.id));
-    sights.extend(core_scope::thread::sights_of_every_thread(&private_threads(read), &holder.id));
+    let threads = private_threads(&read.snapshot, &holder.id);
+    sights.extend(core_scope::thread::sights_of_every_thread(&threads, &holder.id));
     if let Some(person) = holder.as_person() {
         for project in core_project::read::links(&read.snapshot).keys() {
             let (Some(f), Some(roster)) = (core_project::read_in_force(&read.snapshot, *project), core_project::roster(&read.snapshot, *project)) else {
@@ -912,9 +914,31 @@ fn read_narrowed_below(grant: &core_grant::GrantPart, g: &core_grant::Grant) -> 
     false
 }
 
-/// Every private thread of the vault, as Scope's own rows hold them, each with its own id.
-fn private_threads(read: &ReadState) -> Vec<PrivateThread> {
-    read.snapshot.scan(&core_scope::TABLE_THREAD, b"").into_iter().filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok()).collect()
+/// A place gives a sight only through the meet of ALL its threads, even those `who` never joined.
+/// Use the decoded places, not the row stamps, and restore scan order by the store's row keys.
+fn indexed_threads(view: &dyn View, who: &Id) -> Option<Vec<(Vec<u8>, Row)>> {
+    let mut places = BTreeSet::new();
+    for (_, row) in view.indexed(&THREADS_BY_MEMBER, &who.to_stored())? {
+        let thread = PrivateThread::from_bytes(&row.body).ok()?;
+        places.insert(place_key(thread.place()));
+    }
+    if places.is_empty() {
+        // No place encodes to the empty key. Still check that the second index is present.
+        view.indexed(&THREADS_BY_PLACE, b"")?;
+    }
+    let mut rows = BTreeMap::new();
+    for place in places {
+        rows.extend(view.indexed(&THREADS_BY_PLACE, &place)?);
+    }
+    Some(rows.into_iter().collect())
+}
+
+fn private_threads(view: &dyn View, who: &Id) -> Vec<PrivateThread> {
+    indexed_threads(view, who)
+        .unwrap_or_else(|| view.scan(&core_scope::TABLE_THREAD, b""))
+        .into_iter()
+        .filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok())
+        .collect()
 }
 
 /// [`scope_of`] for a holder at one place, under the role table in force along that place's chain: the reader a
@@ -996,6 +1020,28 @@ pub const THREADS_BY_PLACE: RowIndex = RowIndex {
     table: core_scope::TABLE_THREAD,
     keys: thread_filed_at,
 };
+
+/// The threads that can give each person a sight. An ended window still shows past moments.
+pub const THREADS_BY_MEMBER: RowIndex = RowIndex {
+    name: Name::new("gate.threads_by_member"),
+    table: core_scope::TABLE_THREAD,
+    keys: thread_members,
+};
+
+fn thread_members(row: &Row) -> BTreeSet<Vec<u8>> {
+    use core_scope::stricter::Meet;
+
+    let Ok(thread) = PrivateThread::from_bytes(&row.body) else {
+        return BTreeSet::new();
+    };
+    thread
+        .log()
+        .fold(&core_scope::log::NoRoles)
+        .into_values()
+        .filter(|member| member.windows.iter().any(|w| w.meet(&Window::ALWAYS).is_some()))
+        .map(|member| member.who.to_stored().to_vec())
+        .collect()
+}
 
 /// The key [`ROOMS_BY_PLACE`] and [`THREADS_BY_PLACE`] file a place under: its encoded form, one key a place.
 fn place_key(place: &Place) -> Vec<u8> {
