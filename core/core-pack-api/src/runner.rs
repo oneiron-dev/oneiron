@@ -86,6 +86,8 @@ pub const REPLAY_DIVERGED: Name = Name::new("gate.runner_replay_diverged");
 /// hands its in-program interpreter in under and a [`RunnerStart`] asks for. The core names no interpreter for it: a
 /// host that hands in none under this name runs nothing behind it ([`RunnerStep::Trapped`] with its word).
 pub const FENCE_IN_PROGRAM: Name = Name::new("sandbox.fence.in_program");
+/// The in-process plain JavaScript fence. A host without it refuses the start rather than substituting another interpreter.
+pub const FENCE_JS_IN_PROGRAM: Name = Name::new("sandbox.fence.js_in_program");
 /// The word of [`ImportAnswer::DoneNotAtHand`] for [`AnswerNotAtHand::NotKept`].
 pub const ANSWER_NOT_KEPT: Name = Name::new("gate.runner_answer_not_kept");
 /// The word of [`ImportAnswer::DoneNotAtHand`] for [`AnswerNotAtHand::Withheld`].

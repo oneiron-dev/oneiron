@@ -163,14 +163,26 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
     }
 }
 
-/// The runner of code mode's guests: python3 behind the Landlock fence with a run's folder of its own, beneath this
-/// machine's temporary folder; `None` where that fence is not proved here.
-fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
-    use crate::runner::{BoundedRunner, Runner, RunnerBudget};
+/// Code mode's independently admitted fences. Missing Landlock disables Python,
+/// not in-process JavaScript. A missing fence never falls back to another one.
+pub fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
+    use crate::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
+    use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
+
+    let mut fences: Vec<(Name, Arc<dyn InProgramFence>)> = vec![
+        (FENCE_JS_IN_PROGRAM, Arc::new(crate::fenced_js::FencedJavaScript)),
+    ];
     let runs = std::env::temp_dir().join("oneiron-code-runs");
-    let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable())?;
-    let runner = Runner::new(vec![(core_pack_api::runner::FENCE_IN_PROGRAM, Arc::new(python))]).ok()?;
-    let budget = RunnerBudget { fuel: u64::MAX, step: Duration::from_secs(60), setting: crate::fenced_code::GUEST_BUDGET };
+    let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable());
+    if let Some(python) = python {
+        fences.push((FENCE_IN_PROGRAM, Arc::new(python)));
+    }
+    let runner = Runner::new(fences).ok()?;
+    let budget = RunnerBudget {
+        fuel: u64::MAX,
+        step: Duration::from_secs(60),
+        setting: crate::fenced_code::GUEST_BUDGET,
+    };
     Some(Box::new(BoundedRunner { runner, budget }))
 }
 
@@ -276,7 +288,14 @@ impl Program {
         if code_fence {
             opening.ports.runner = fenced_runner();
         }
-        println!("code runner: {}", if opening.ports.runner.is_some() { "python3 behind host.fence.linux_landlock_run" } else { "none (every start is refused)" });
+        println!(
+            "code runner: {}",
+            if opening.ports.runner.is_some() {
+                "QuickJS in process; python3 only with host.fence.linux_landlock_run"
+            } else {
+                "none (every start is refused)"
+            }
+        );
         let kept: Vec<&str> = seats.into_iter().collect();
         let port = ProcessPort::of_vault(data, keys, &hidden, &kept).with_speakers(opening.speakers.clone());
         opening.ports.outside.insert(Name::new("program.process"), Arc::new(port));

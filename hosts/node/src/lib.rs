@@ -29,6 +29,7 @@ pub mod outside;
 pub mod program;
 pub mod runner;
 pub mod fenced_code;
+pub mod fenced_js;
 pub mod sandbox_run;
 
 use core_base::register::{Name, Refusal};
