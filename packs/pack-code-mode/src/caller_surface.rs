@@ -1,0 +1,279 @@
+//! A caller's view of `pack.list_verbs`. A visible name is not a Grant: the host must
+//! send each call through the Gate as the caller, even if the surface is still in use.
+
+use core_pack_api::Version;
+use core_pack_api::base::register::Name;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// The postcard fields of the Gate's `VerbListed`, in wire order. A pack depends on
+/// the pack API, not the Gate that produces this answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CatalogVerb {
+    pub name: Name,
+    pub owner: Name,
+    pub input: Name,
+    pub output: Name,
+    pub writes: bool,
+    pub power: Name,
+    pub effects: Vec<Name>,
+    pub holds_on_silence: bool,
+    pub granted: bool,
+    pub not_here: Option<NotHereListed>,
+}
+
+/// Even when all three fields are absent, the enclosing `Some` means no local body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NotHereListed {
+    pub in_force: Option<Version>,
+    pub linked: Option<Version>,
+    pub waits_on: Option<Name>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerSurface {
+    pub paths: Vec<Name>,
+    /// Run in a fresh global with a host-supplied `globalThis.__callVerb(name, input)`.
+    pub js_globals: String,
+    /// The catalogue names forms but does not describe their shapes, hence `unknown`.
+    pub declarations_dts: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SurfaceError {
+    InvalidCatalogue,
+    InvalidIdentifier(String),
+    NamespaceCollision(Name),
+}
+
+impl fmt::Display for SurfaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCatalogue => f.write_str("invalid pack.list_verbs answer"),
+            Self::InvalidIdentifier(s) => write!(f, "invalid identifier in verb path: {s}"),
+            Self::NamespaceCollision(name) => write!(f, "{name} is both a verb and a namespace"),
+        }
+    }
+}
+
+impl std::error::Error for SurfaceError {}
+
+pub fn decode_list_verbs(bytes: &[u8]) -> Result<Vec<CatalogVerb>, SurfaceError> {
+    crate::forms::read(bytes).ok_or(SurfaceError::InvalidCatalogue)
+}
+
+pub fn build_caller_surface_from_list_verbs(bytes: &[u8]) -> Result<CallerSurface, SurfaceError> {
+    build_caller_surface(&decode_list_verbs(bytes)?)
+}
+
+pub fn build_caller_surface(verbs: &[CatalogVerb]) -> Result<CallerSurface, SurfaceError> {
+    let mut paths: Vec<_> = verbs
+        .iter()
+        .filter(|v| v.granted && v.not_here.is_none())
+        .map(|v| v.name.clone())
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+
+    let mut root = Namespace::new();
+    for path in &paths {
+        insert(&mut root, path)?;
+    }
+    let mut js_globals = String::new();
+    let mut declarations_dts = String::new();
+    emit(&root, "", &mut js_globals, &mut declarations_dts);
+    Ok(CallerSurface {
+        paths,
+        js_globals,
+        declarations_dts,
+    })
+}
+
+type Namespace<'a> = BTreeMap<&'a str, Member<'a>>;
+
+enum Member<'a> {
+    Verb(&'a Name),
+    Namespace(Namespace<'a>),
+}
+
+// Name already guarantees nonempty segments of [a-z0-9_-]. A property name must
+// also be usable as a binding in the corresponding ambient declaration.
+fn identifier(s: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "arguments",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "debugger",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "enum",
+        "eval",
+        "export",
+        "extends",
+        "false",
+        "finally",
+        "for",
+        "function",
+        "if",
+        "implements",
+        "import",
+        "in",
+        "instanceof",
+        "interface",
+        "let",
+        "new",
+        "null",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "static",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typeof",
+        "var",
+        "void",
+        "while",
+        "with",
+        "yield",
+    ];
+    !s.starts_with(|c: char| c.is_ascii_digit()) && !s.contains('-') && !RESERVED.contains(&s)
+}
+
+fn insert<'a>(mut space: &mut Namespace<'a>, path: &'a Name) -> Result<(), SurfaceError> {
+    let mut parts = path.as_str().split('.');
+    if let Some(bad) = parts.clone().find(|s| !identifier(s)) {
+        return Err(SurfaceError::InvalidIdentifier(bad.into()));
+    }
+    let leaf = parts.next_back().expect("a Name has at least one segment");
+    for part in parts {
+        let member = space
+            .entry(part)
+            .or_insert_with(|| Member::Namespace(Namespace::new()));
+        space = match member {
+            Member::Namespace(child) => child,
+            Member::Verb(parent) => {
+                return Err(SurfaceError::NamespaceCollision((*parent).clone()));
+            }
+        };
+    }
+    if space.insert(leaf, Member::Verb(path)).is_some() {
+        return Err(SurfaceError::NamespaceCollision(path.clone()));
+    }
+    Ok(())
+}
+
+fn emit(space: &Namespace<'_>, indent: &str, js: &mut String, dts: &mut String) {
+    let top = indent.is_empty();
+    for (key, member) in space {
+        if top {
+            js.push_str(&format!(
+                "Object.defineProperty(globalThis, \"{key}\", {{ value: "
+            ));
+            dts.push_str("declare ");
+        } else {
+            // Computed keys also treat __proto__ as an ordinary member.
+            js.push_str(&format!("{indent}[\"{key}\"]: "));
+            dts.push_str(indent);
+        }
+        match member {
+            Member::Verb(path) => {
+                js.push_str(&format!(
+                    "async (input) => globalThis.__callVerb(\"{path}\", input)"
+                ));
+                dts.push_str(&format!(
+                    "function {key}(input: unknown): Promise<unknown>;\n"
+                ));
+            }
+            Member::Namespace(child) => {
+                js.push_str("Object.freeze({ __proto__: null,\n");
+                dts.push_str(&format!("namespace {key} {{\n"));
+                emit(child, &format!("{indent}  "), js, dts);
+                js.push_str(&format!("{indent}}})"));
+                dts.push_str(&format!("{indent}}}\n"));
+            }
+        }
+        js.push_str(if top { " });\n" } else { ",\n" });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn the_answer_must_be_one_complete_list() {
+        assert_eq!(decode_list_verbs(&[]), Err(SurfaceError::InvalidCatalogue));
+        assert_eq!(
+            decode_list_verbs(&[0, 0]),
+            Err(SurfaceError::InvalidCatalogue)
+        );
+        assert!(decode_list_verbs(&[0]).unwrap().is_empty());
+    }
+
+    fn verb(index: u8, granted: bool, here: bool) -> CatalogVerb {
+        let name = Name::parse(&format!("notes.pad.v{index}")).unwrap();
+        CatalogVerb {
+            power: name.clone(),
+            name,
+            owner: Name::new("notes"),
+            input: Name::new("notes.query"),
+            output: Name::new("notes.answer"),
+            writes: false,
+            effects: vec![],
+            holds_on_silence: false,
+            granted,
+            not_here: (!here).then_some(NotHereListed {
+                in_force: None,
+                linked: None,
+                waits_on: None,
+            }),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn each_available_grant_has_one_call_and_one_declaration(
+            rows in prop::collection::vec((0u8..16, any::<bool>(), any::<bool>()), 0..40)
+        ) {
+            let mut expected = BTreeSet::new();
+            let mut verbs = Vec::new();
+            for (index, granted, here) in rows {
+                let entry = verb(index, granted, here);
+                if here && granted {
+                    expected.insert(entry.name.clone());
+                }
+                verbs.push(entry);
+            }
+            let surface = build_caller_surface(&verbs).unwrap();
+            let paths: Vec<_> = expected.into_iter().collect();
+            prop_assert_eq!(&surface.paths, &paths);
+            prop_assert_eq!(surface.js_globals.matches("async ").count(), paths.len());
+            prop_assert_eq!(surface.declarations_dts.matches("function ").count(), paths.len());
+            for name in paths {
+                let literal = format!("\"{name}\"");
+                let leaf = name.as_str().rsplit('.').next().unwrap();
+                let declaration = format!("function {leaf}(");
+                prop_assert!(surface.js_globals.contains(&literal));
+                prop_assert!(surface.declarations_dts.contains(&declaration));
+            }
+            verbs.reverse();
+            prop_assert_eq!(surface, build_caller_surface(&verbs).unwrap());
+        }
+    }
+}
