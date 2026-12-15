@@ -1654,12 +1654,9 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
-            // The limits of the first caller and of every pack on the way travel with the call (A16).
-            let mut chain = judged.power.holders.clone();
-            let this_pack = judge::pack_holder(&judged.owner);
-            if !chain.contains(&this_pack) {
-                chain.push(this_pack);
-            }
+            // Only the declared program path uses the judgement without adding this pack.
+            let holders = judged.power.holders.as_slice();
+            let runs_caller_program = f.row.entry.runs_caller_program;
             // An inner act this act waited on and that was dropped is refused to the body with its word; one that
             // was applied is found done by the key of its call (GA-3). Neither starts a second act.
             let dropped = f.waited.as_ref().and_then(|w| {
@@ -1685,7 +1682,12 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect(), judged: judged.verb.power.clone() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, f.request, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
+            let calls = nested::GateCalls::new(
+                gate, judged.owner.clone(), f.call, f.request, holders, runs_caller_program,
+                f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports,
+            )
+            .of_act(random, f.from_outer.by_pack.clone(), run)
+            .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, &f.input, &calls);
             let answer = body_span(steps.as_ref(), owner, called);

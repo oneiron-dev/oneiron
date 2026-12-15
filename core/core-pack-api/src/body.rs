@@ -435,6 +435,16 @@ pub struct HeldAct(pub Id);
 pub trait CoreCalls {
     /// Calls a declared verb (of another pack, or of the core) through the Gate.
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall;
+    /// Runs one act of the caller's program under the holders the Gate judged for this act,
+    /// without adding this pack or passing on owner grade. Each call has its own receipt and
+    /// may be held. Direct-only verbs cannot be called this way.
+    fn call_as_caller(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        let _ = (verb, input);
+        InnerCall::Refused(Refusal::new(
+            words::NOT_CALLER_PROGRAM_VERB,
+            "this act does not run a caller's program",
+        ))
+    }
     /// Calls one operation of a port, the ONE way a body reaches a port (card T12). The answer is one of three, by
     /// the reach the operation declares: answered while the body runs (an operation inside the vault's machines, or a
     /// read outside, which the Gate sends inside the act and records as leaving before it leaves); journalled with

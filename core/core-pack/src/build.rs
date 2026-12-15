@@ -40,6 +40,8 @@ pub struct VerbEntry {
     pub holds_on_silence: bool,
     /// Need G34: no forward reaches it, nor any call nested inside one (`Declaration::is_direct_only`).
     pub direct_only: bool,
+    /// This verb may call on behalf of its caller without adding this pack to the chain.
+    pub runs_caller_program: bool,
 }
 
 /// A hook in the order the Gate runs hooks at one point: higher priority first; ties break on the
@@ -593,7 +595,16 @@ impl TablesBuilder {
             &self.verbs,
             "verb",
             owner,
-            decl.verbs.iter().map(|v| (v.name.clone(), VerbEntry { holds_on_silence: v.holds_on_silence(), direct_only: decl.is_direct_only(v) || (*owner == CORE && is_a_cores_direct_only_write(v)), decl: v.clone() })).collect(),
+            decl.verbs.iter().map(|v| {
+                let entry = VerbEntry {
+                    holds_on_silence: v.holds_on_silence(),
+                    direct_only: decl.is_direct_only(v)
+                        || (*owner == CORE && is_a_cores_direct_only_write(v)),
+                    runs_caller_program: decl.runs_caller_program(&v.name),
+                    decl: v.clone(),
+                };
+                (v.name.clone(), entry)
+            }).collect(),
             &mut verbs,
         )?;
         let mut effects = Vec::new();

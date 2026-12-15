@@ -27,6 +27,7 @@
 
 use core_gate_read::carry;
 use super::run_nested;
+use crate::judge::FirstProof;
 use crate::effect::{Carried, OutsideRequest};
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
@@ -122,6 +123,31 @@ pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> b
     gate.compiled.iter().filter(|d| d.name == *sender || Some(&d.name) == offerer).any(|d| d.never_sent_again.contains(&marked))
 }
 
+/// A program call takes its holders and the reduced grade together. A normal chain (including
+/// a fill or forward) keeps the existing proof rules.
+enum InnerCaller {
+    Chain(Vec<Holder>),
+    Program(Vec<Holder>),
+}
+
+impl InnerCaller {
+    fn with_proof(self, first: FirstProof) -> (Vec<Holder>, FirstProof) {
+        match self {
+            Self::Chain(chain) => (chain, first),
+            Self::Program(holders) => (
+                holders,
+                FirstProof { owner_grade: false, sign_in_alone: first.sign_in_alone },
+            ),
+        }
+    }
+}
+
+impl From<Vec<Holder>> for InnerCaller {
+    fn from(chain: Vec<Holder>) -> Self {
+        Self::Chain(chain)
+    }
+}
+
 /// The Gate's `CoreCalls` for one run of one pack's body.
 pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
@@ -129,8 +155,10 @@ pub(crate) struct GateCalls<'g> {
     /// The digest of the outer act's request as it was called (`Flight::request`): the inner acts' ids take it.
     outer_request: core_base::fingerprint::Id,
     chain: Vec<Holder>,
+    /// The unextended judgement, available only to a marked verb with a caller.
+    caller_program: Option<&'g [Holder]>,
     /// What the first caller's proof of the outer act hands on (`judge::ProvedActor::carries`).
-    of_first: crate::judge::FirstProof,
+    of_first: FirstProof,
     for_whom: Option<Holder>,
     place: Place,
     times: Times,
@@ -182,9 +210,38 @@ pub(crate) struct GateCalls<'g> {
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, outer_request: core_base::fingerprint::Id, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
+    pub(crate) fn new(
+        gate: &'g mut Gate,
+        pack: Name,
+        outer: CallId,
+        outer_request: core_base::fingerprint::Id,
+        holders: &'g [Holder],
+        runs_caller_program: bool,
+        of_first: FirstProof,
+        for_whom: Option<Holder>,
+        place: Place,
+        times: Times,
+        dropped: Option<(HeldId, Refusal)>,
+        handed: Option<(HeldId, super::waiting::Handed)>,
+        header: PortFacts<'g>,
+    ) -> GateCalls<'g> {
         let started = gate.ports.steady_micros();
-        GateCalls { gate: RefCell::new(gate), outer, outer_request, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None, carried_answer: Cell::new(false) }
+        let this_pack = crate::judge::pack_holder(&pack);
+        let caller_program = (runs_caller_program && !holders.is_empty() && holders != [this_pack])
+            .then_some(holders);
+        // Ordinary calls also meet this pack's Grant. Never remove a holder already on the way.
+        let mut chain = holders.to_vec();
+        if !chain.contains(&this_pack) {
+            chain.push(this_pack);
+        }
+        GateCalls { gate: RefCell::new(gate), outer, outer_request, chain, caller_program,
+            of_first, for_whom, place, times, next: Cell::new(0),
+            fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()),
+            dropped, handed, pack, bound: RefCell::new(Default::default()), header,
+            reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()),
+            staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false),
+            random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None,
+            made_with: None, carried_answer: Cell::new(false) }
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.
@@ -461,12 +518,22 @@ impl<'g> GateCalls<'g> {
     }
 
     /// One inner act of this body: a verb it called (`fills` is `None`), or the entry of the filler of a port
-    /// operation it called, with the slot that call took. `chain`: the holders the inner act is judged under.
+    /// operation it called, with the slot that call took. `caller` sets the holders and proof.
     /// `bound`: the row a fill is bound to, at the version this act's own view gave ([`Self::bound_row`]). The inner
     /// act carries it after every row THIS act is bound to, whether it is a fill or a verb this body called.
     /// `at`: the place the body named for it ([`Self::place_named`]); none: this act's own place.
     #[allow(clippy::too_many_arguments)]
-    fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>, at: Option<Place>, forward: Option<(crate::types::CarriedBy, CallId)>) -> InnerCall {
+    fn inner_act(
+        &self,
+        verb: &Name,
+        input: Vec<u8>,
+        caller: impl Into<InnerCaller>,
+        fills: Option<(PortCall, CallId)>,
+        bound: Option<(RowKey, core_base::fingerprint::Id)>,
+        at: Option<Place>,
+        forward: Option<(crate::types::CarriedBy, CallId)>,
+    ) -> InnerCall {
+        let (chain, of_first) = caller.into().with_proof(self.of_first);
         let (fills, slot) = fills.unzip();
         let (forward, forward_call) = forward.unzip();
         let forwarded = forward.is_some();
@@ -500,7 +567,7 @@ impl<'g> GateCalls<'g> {
             (Ok(origin), _) => origin,
             (Err(refusal), _) => return InnerCall::Refused(refusal),
         };
-        let ran = run_nested(&mut gate, req, origin, self.of_first, from_outer, self.times);
+        let ran = run_nested(&mut gate, req, origin, of_first, from_outer, self.times);
         // Needs BOOK-N2 and EXP-N1: the inner act committed, so this act's view reads the store as that commit left it
         // and the body is shown the rows its own inner act just wrote, through the same narrowing.
         if matches!(ran.0, CallAnswer::Done { .. }) {
@@ -782,6 +849,17 @@ impl CoreCalls for GateCalls<'_> {
         answer
     }
 
+    fn call_as_caller(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        let caller = match self.program_caller(verb) {
+            Ok(caller) => caller,
+            Err(refusal) => return InnerCall::Refused(refusal),
+        };
+        match self.placed(verb, input) {
+            Ok((input, at)) => self.inner_act(verb, input, caller, None, None, at, None),
+            Err(refusal) => InnerCall::Refused(refusal),
+        }
+    }
+
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
         // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
         // every later call of the core by this body answers that refusal and starts nothing, whatever the body did
@@ -973,6 +1051,29 @@ impl CoreCalls for GateCalls<'_> {
 }
 
 impl GateCalls<'_> {
+    fn program_caller(&self, verb: &Name) -> Result<InnerCaller, Refusal> {
+        let holders = self.caller_program.ok_or_else(|| {
+            Refusal::new(
+                core_pack_api::words::NOT_CALLER_PROGRAM_VERB,
+                "this act does not run a caller's program",
+            )
+        })?;
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        self.no_carried_answer_held()?;
+        let gate = self.gate.try_borrow().map_err(|_| {
+            Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call")
+        })?;
+        if gate.tables.verbs.get(verb).is_some_and(|entry| entry.direct_only) {
+            return Err(Refusal::new(
+                carry::words::DIRECT_ONLY,
+                format!("call {verb} yourself, not through {}", self.pack),
+            ));
+        }
+        Ok(InnerCaller::Program(holders.to_vec()))
+    }
+
     /// Need G34: the live session of the run this act is a try of; a step of no run forwards nothing.
     fn live_session(&self) -> Result<(carry::CarrySession, core_run::WorkId), Refusal> {
         let Origin::Work { work, .. } = &self.header.act.origin else {

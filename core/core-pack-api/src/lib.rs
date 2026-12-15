@@ -100,6 +100,8 @@ pub mod words {
     /// a body was handed forwards nothing (the default body, a stand-in of a test, any act that is no such step).
     /// The Gate's own word, declared once in its list of words (`core_gate_read::carry::words`), not in [`ALL`].
     pub const NOT_A_CARRY_ENTRY: Name = Name::new("gate.not_a_carry_entry");
+    /// No declared caller program with a caller to act for. Registered by the Gate, not in `ALL`.
+    pub const NOT_CALLER_PROGRAM_VERB: Name = Name::new("gate.not_caller_program_verb");
     /// Every word above, for the build's check that no word is declared twice.
     pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME, NO_INNER_OUTCOME, NO_RECEIPT_READ, PERSONS_MODELS_NOT_SHOWN, NO_SECRET_SCAN];
 }

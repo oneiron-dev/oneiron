@@ -858,6 +858,10 @@ pub struct Declaration {
     // CHOICE[G34-direct-only]: the declared flag is a list on the declaration, not a field of `VerbDecl`: 95 verb literals across the workspace, six packs among them, name every field of `VerbDecl`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct_only: Vec<Name>,
+    /// Verbs that run the caller's program. Only these may use [`crate::CoreCalls::call_as_caller`].
+    /// Omit an empty list so older declarations keep their exact bytes and pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs_caller_program: Vec<Name>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -927,6 +931,7 @@ impl Declaration {
             parent_fields: Vec::new(),
             carries: Vec::new(),
             direct_only: Vec::new(),
+            runs_caller_program: Vec::new(),
         }
     }
 
@@ -935,6 +940,11 @@ impl Declaration {
     /// call nested inside a forward: the Gate asks this at every forward and at every nested call under one.
     pub fn is_direct_only(&self, verb: &VerbDecl) -> bool {
         verb.is_direct_only() || self.direct_only.contains(&verb.name)
+    }
+
+    /// Only a pack's own verbs can be marked as running the caller's program.
+    pub fn runs_caller_program(&self, verb: &Name) -> bool {
+        self.runs_caller_program.contains(verb) && verb.is_under(&self.name)
     }
 
     /// The same declaration with every list in one order, so that two declarations that say the
@@ -957,6 +967,7 @@ impl Declaration {
         d.effects.sort_by(|a, b| a.name.cmp(&b.name));
         d.carries.sort_by(|a, b| a.entry.cmp(&b.entry));
         d.direct_only.sort();
+        d.runs_caller_program.sort();
         d.keys.sort_by(|a, b| a.name.cmp(&b.name));
         for k in &mut d.keys {
             k.places.sort();
