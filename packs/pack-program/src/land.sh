@@ -100,51 +100,79 @@ command -v flock > /dev/null 2>&1 || say "failed this machine has no flock (util
 # its host's stop cut is sent again and takes its number back: it keeps its place (THE CUT AND THE START, at the top).
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || say "failed the git folder of $PWD is not found"
 q="$common/oneiron-land/$(printf '%s' "$LAND_TARGET" | od -An -tx1 | tr -d ' \n')"
-after="$(cd "$common" && pwd -P)/oneiron-land/after/$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
-pub="$q/published-$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
+published="$q/published-$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
 mkdir -p "$q" || say "failed no folder for the turn in $q"
 secs=${LAND_TURN_SECS:-900}; until=$(( $(date +%s) + secs )); resume=${LAND_RESUME_SECS:-10}
 remote=$LAND_REMOTE; [ -d "$remote" ] && remote=$(cd "$remote" && pwd)
 resumed=""
+# A shared probe rules out a live (exclusive) owner, not other waiters. Open read-only so an owner
+# finishing between the listing and the probe cannot leave us recreating its number.
+observe() { flock -s "$@" 7 2> /dev/null 7< "$q/$f"; }
+remaining() { left=$(( until - $(date +%s) )); [ "$left" -gt 0 ] || left=0; }
+lock_draw() {
+  remaining
+  flock -w "$left" 8 || say "failed no number was drawn for the turn in $secs s"
+}
 take_turn() {
   exec 8>> "$q/draw"
-  flock -w "$secs" 8 || say "failed no number was drawn for the turn in $secs s"
+  lock_draw
   n=""
   for f in $(ls "$q" | grep -E '^[0-9]+$' | sort -n); do
     grep -qxF "work $LAND_WORK" "$q/$f" 2> /dev/null || continue
-    exec 9>> "$q/$f"; if flock -n 9; then n=$f; break; fi; exec 9>&-
-  done
-  if [ -n "$n" ]; then
-    # its own number, held by this landing before its host stopped: taken back, and the worktree it merged in goes
-    mine="$q/$n"; old=$(sed -n 's/^worktree //p' "$mine" | head -1)
+    # Draw excludes both another claim and expiry. Wait out observers on this number, never draw a later one.
+    observe -n && [ -f "$q/$f" ] || say "failed the turn's number $f was held by another landing"
+    exec 9>> "$q/$f"
+    remaining
+    flock -w "$left" 9 || say "failed the turn's number $f was held by another landing"
+    old=$(sed -n 's/^worktree //p' "$q/$f" | head -1)
     [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; git worktree prune > /dev/null 2>&1; }
+    if [ -n "$tip" ]; then rm -f "$q/$f"; exec 9>&-; continue; fi
+    n=$f; break
+  done
+  # Only the owner may discard the caller's step or the record of a push, including on exit.
+  after="$(cd "$common" && pwd -P)/oneiron-land/after/$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
+  pub=$published
+  if [ -n "$tip" ]; then exec 8>&-; return; fi
+  [ ! -f "$pub" ] || rm -f "$pub"
+  if [ -n "$n" ]; then
+    mine="$q/$n"
     : > "$mine"; resumed="; sent again after its host's stop, it took back its place $n in the turn"
   else
     n=$(( $(cat "$q/next" 2> /dev/null || echo 0) + 1 )); echo "$n" > "$q/next"
     mine="$q/$n"; exec 9> "$mine"; flock -n 9 || say "failed the turn's number $n was held by another landing"
   fi
   printf 'work %s\n' "$LAND_WORK" >&9
-  flock -u 8; exec 8>&-
+  flock -u 8
   for f in $(ls "$q" | grep -E '^[0-9]+$' | sort -n); do
     [ "$f" -lt "$n" ] || break
     seen=""
-    while :; do
-      left=$(( until - $(date +%s) )); [ "$left" -gt 0 ] || left=0
-      [ -f "$q/$f" ] || break
-      if ! flock -s -w "$left" "$q/$f" true 2> /dev/null; then
+    while [ -f "$q/$f" ]; do
+      # Check and expire under the same lock as reclaim. Never wait for a live owner with draw held.
+      lock_draw
+      if ! observe -n; then
+        flock -u 8
+        seen=""
+        remaining
+        observe -w "$left" && continue
+        [ -f "$q/$f" ] || break
         who=$(sed -n 's/^work //p' "$q/$f" 2> /dev/null | head -1)
         say "failed no turn in $secs s: the landing ${who:-of number $f} held the turn on $LAND_TARGET; nothing was merged or pushed"
       fi
       # free, and still naming its work: killed, or cut by its host's stop and to be sent again (THE CUT AND THE START)
-      grep -q '^work ' "$q/$f" 2> /dev/null || break
-      [ -n "$seen" ] || seen=$(date +%s)
-      [ $(( $(date +%s) - seen )) -lt "$resume" ] && [ "$(date +%s)" -lt "$until" ] || break
-      sleep 0.2
+      now=$(date +%s); [ -n "$seen" ] || seen=$now
+      if grep -q '^work ' "$q/$f" 2> /dev/null && [ $(( now - seen )) -lt "$resume" ] && [ "$now" -lt "$until" ]; then
+        flock -u 8
+        sleep 0.2
+        continue
+      fi
+      old=$(sed -n 's/^worktree //p' "$q/$f" 2> /dev/null | head -1)
+      [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; }
+      rm -f "$q/$f"
+      flock -u 8
+      break
     done
-    old=$(sed -n 's/^worktree //p' "$q/$f" 2> /dev/null | head -1)
-    [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; }
-    rm -f "$q/$f"
   done
+  exec 8>&-
   git worktree prune > /dev/null 2>&1
 }
 # on_remote <commit>: the remote's target holds the commit (read into a ref of this landing's own, then let go)
@@ -157,21 +185,14 @@ on_remote() {
 # WHAT A CUT LANDING PUSHED: its commit, head and scan line, written before each push; the remote's target holds it:
 # published, and nothing is merged or pushed again
 tip=""; pre=""
-if [ -f "$pub" ]; then
-  ptip=$(sed -n 's/^tip //p' "$pub" | head -1); phead=$(sed -n 's/^head //p' "$pub" | head -1)
+if [ -f "$published" ]; then
+  ptip=$(sed -n 's/^tip //p' "$published" | head -1); phead=$(sed -n 's/^head //p' "$published" | head -1)
   if [ -n "$ptip" ] && [ "$phead" = "$head" ] && on_remote "$ptip"; then
-    tip=$ptip; pre=$(sed -n 's/^scan //p' "$pub" | head -1); [ -n "$pre" ] || pre="ran before the push"
+    tip=$ptip; pre=$(sed -n 's/^scan //p' "$published" | head -1); [ -n "$pre" ] || pre="ran before the push"
     resumed="; sent again after its host's stop, it found $(git rev-parse --short "$tip") published on $LAND_TARGET: nothing was merged or pushed again"
-    # a number its cut self still held goes, with its worktree: nobody waits for it
-    for f in $(ls "$q" | grep -E '^[0-9]+$'); do
-      grep -qxF "work $LAND_WORK" "$q/$f" 2> /dev/null || continue
-      old=$(sed -n 's/^worktree //p' "$q/$f" | head -1)
-      [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; git worktree prune > /dev/null 2>&1; }
-      flock -n "$q/$f" rm -f "$q/$f"
-    done
-  else rm -f "$pub"; fi
+  fi
 fi
-[ -n "$tip" ] || take_turn
+take_turn
 
 # THE TARGET AS IT STANDS NOW: the remote's, fetched into a worktree of the landing's own; the repository's own target
 # when it is ahead of the remote (its commits go with the push) or the remote has none
