@@ -31,6 +31,7 @@ pub mod runner;
 pub mod fenced_code;
 pub mod fenced_js;
 pub mod sandbox_run;
+pub mod typecheck;
 
 use core_base::register::{Name, Refusal};
 use core_gate::Gate;
