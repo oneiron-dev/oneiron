@@ -193,11 +193,14 @@ impl CodeModeBody {
     /// whatever the key was when the run was opened (the reading of code-mode-4).
     fn resume(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
         let stored = shown_run(cx, view, core, args.run)?;
-        if stored.starter != cx.actor.id {
-            return Err(Refusal::new(words::NOT_YOUR_RUN, "only the run's starter resumes it"));
-        }
         match end_of(cx, view, args.run)?.map(|end| end.state) {
             Some(state) if state.terminal() => return Err(run_ended()),
+            _ if stored.starter != cx.actor.id => {
+                return Err(Refusal::new(
+                    words::NOT_YOUR_RUN,
+                    "only the run's starter resumes it",
+                ));
+            }
             // A change of the key bears on runs opened after it: it releases no parked run. Only a reviewer's yes
             // stored on this run does, and today's core gives none (G171): the run's starter may cancel it.
             Some(RunState::AwaitingReview) => {
