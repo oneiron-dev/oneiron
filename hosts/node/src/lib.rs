@@ -352,7 +352,7 @@ pub struct Host {
     /// The declarations of the packs this program links (`Opening::compiled`): linked, not installed.
     linked: Vec<Declaration>,
     /// The forms the door reads a verb's arguments and output through, walked once at open.
-    forms: forms::Forms,
+    forms: Arc<forms::Forms>,
     carriage: Carriage,
     /// The machines the loop offers this machine's units to (the stand-in beside `meet_paired`).
     met: BTreeSet<MachineId>,
@@ -467,6 +467,14 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
+        Self::open_with_forms(opening, |_, _| {})
+    }
+
+    // Let code mode use the same forms as the door, before the Gate takes its ports.
+    fn open_with_forms(
+        opening: Opening,
+        configure: impl FnOnce(&mut Ports, Arc<forms::Forms>),
+    ) -> Result<Host, Refusal> {
         let Opening {
             data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network,
             mut ports, line_raise_allowed, carriage, recovery_kit, beside, speakers, read_wait,
@@ -487,7 +495,8 @@ impl Host {
         }
         let core = core_gate::tables::core_decl()?;
         let place_from_input = core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)).filter(|v| v.place == core_pack_api::PlaceFrom::Input).map(|v| v.name.clone()).collect();
-        let forms = forms::Forms::of(&core, &compiled, &forms);
+        let forms = Arc::new(forms::Forms::of(&core, &compiled, &forms));
+        configure(&mut ports, forms.clone());
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(UnitFrames(path.clone())));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));

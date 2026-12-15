@@ -52,7 +52,7 @@
 //! code is 1; a command line that does not read gives 2.
 
 use crate::door::{self, DOOR_VAR, OwnKey};
-use crate::forms::WalkForms;
+use crate::forms::{Forms, WalkForms};
 use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver, SharedPath};
 use crate::{Host, Opening};
 use core_base::fingerprint::Id;
@@ -166,11 +166,16 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 /// Code mode's independently admitted fences. Missing Landlock disables Python,
 /// not in-process JavaScript. A missing fence never falls back to another one.
 pub fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
+    fenced_runner_with_forms(Arc::new(Forms::default()))
+}
+
+/// Code mode with the host's text forms for JavaScript imports and answers.
+pub fn fenced_runner_with_forms(forms: Arc<Forms>) -> Option<Box<dyn core_gate::types::LocalRunner>> {
     use crate::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
     use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
 
     let mut fences: Vec<(Name, Arc<dyn InProgramFence>)> = vec![
-        (FENCE_JS_IN_PROGRAM, Arc::new(crate::fenced_js::FencedJavaScript)),
+        (FENCE_JS_IN_PROGRAM, Arc::new(crate::fenced_js::FencedJavaScript(forms))),
     ];
     let runs = std::env::temp_dir().join("oneiron-code-runs");
     let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable());
@@ -283,19 +288,6 @@ impl Program {
         }
         let mut opening = self.opening(data, keys);
         switch_step_profile(&mut opening.ports);
-        // Code mode's guests run behind the sandbox runner's fence, admitted here only where it is proved; else (or
-        // with `--code-fence none`) the host hands no runner and the Gate refuses every start by name.
-        if code_fence {
-            opening.ports.runner = fenced_runner();
-        }
-        println!(
-            "code runner: {}",
-            if opening.ports.runner.is_some() {
-                "QuickJS in process; python3 only with host.fence.linux_landlock_run"
-            } else {
-                "none (every start is refused)"
-            }
-        );
         let kept: Vec<&str> = seats.into_iter().collect();
         let port = ProcessPort::of_vault(data, keys, &hidden, &kept).with_speakers(opening.speakers.clone());
         opening.ports.outside.insert(Name::new("program.process"), Arc::new(port));
@@ -306,9 +298,23 @@ impl Program {
                 Address::ResolvedAtPort(port) => println!("reaches {name}, resolved at port {port}, over TLS"),
             }
         }
-        let mut host = match open(Opening { path: SharedPath::new(path.clone()), network, ..opening }) {
+        let configure = |ports: &mut core_gate::Ports, forms| {
+            if code_fence {
+                ports.runner = fenced_runner_with_forms(forms);
+            }
+            println!(
+                "code runner: {}",
+                if ports.runner.is_some() {
+                    "QuickJS in process; python3 only with host.fence.linux_landlock_run"
+                } else {
+                    "none (every start is refused)"
+                }
+            );
+        };
+        let opening = Opening { path: SharedPath::new(path.clone()), network, ..opening };
+        let mut host = match Host::open_with_forms(opening, configure) {
             Ok(host) => host,
-            Err(code) => return code,
+            Err(refusal) => return open_error(refusal),
         };
         hand_kit(&mut host, &[]);
         host.hear_at_door(path.given());
@@ -427,10 +433,12 @@ fn closed(host: Host) -> ExitCode {
 }
 
 fn open(opening: Opening) -> Result<Host, ExitCode> {
-    Host::open(opening).map_err(|refusal| {
-        eprintln!("{refusal}");
-        ExitCode::from(1)
-    })
+    Host::open(opening).map_err(open_error)
+}
+
+fn open_error(refusal: core_base::register::Refusal) -> ExitCode {
+    eprintln!("{refusal}");
+    ExitCode::from(1)
 }
 
 /// A machine as its id is printed (66 hex characters).

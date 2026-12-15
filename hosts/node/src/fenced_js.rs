@@ -1,18 +1,24 @@
-//! A code-mode step runs to completion inside the pinned QuickJS component. Only the
-//! compiled code and typed links are shared: no Store, heap or host state survives.
+//! One QuickJS component instance per guest. Its Wasmtime future suspends only
+//! on a verb import; dropping it drops the suspended stack and Store together.
 
 use crate::fenced_code::GUEST_TRAPPED;
+use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
 use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
-use std::sync::OnceLock;
+use serde_json::{Value, json, value::RawValue};
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll, Waker};
 use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Config, Engine, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder};
 
 wasmtime::component::bindgen!({
     path: "../../components/code-run-quickjs/artifacts/code-run.wit",
     world: "guest",
+    exports: { default: async },
 });
 
 const COMPONENT: &[u8] =
@@ -24,7 +30,7 @@ const MESSAGE: usize = 1 << 20;
 const MEMORY: usize = 32 << 20;
 const OUTPUT: usize = 24 << 20;
 
-pub(crate) struct FencedJavaScript;
+pub(crate) struct FencedJavaScript(pub Arc<Forms>);
 
 /// A component admitted only after the pin, typed links and real JS probe agree.
 pub struct QuickJs(GuestPre<Step>);
@@ -49,26 +55,45 @@ impl QuickJs {
         let component = Component::from_binary(&engine, bytes)?;
         let mut linker = Linker::new(&engine);
         Guest::add_to_linker::<_, HasSelf<_>>(&mut linker, |step| step)?;
+        // The generated imports only see &mut Step. Link verb-call with the
+        // Store context so we can settle and renew fuel across a suspension.
+        linker
+            .allow_shadowing(true)
+            .root()
+            .func_wrap_async("verb-call", |store, (name, input)| {
+                Box::new(verb_call(store, name, input))
+            })?;
         let fence = Self(GuestPre::new(linker.instantiate_pre(&component)?)?);
         let mut fuel = STEP_FUEL;
         let probe = "const inc = x => x + 1n; finish(String(inc(await Promise.resolve(41n))))";
+        let mut guest = fence.program(json!([probe, ""]).to_string(), Arc::default());
         wasmtime::ensure!(
-            fence.run(serde_json::json!([probe, ""]).to_string(), &mut fuel)? == b"42",
+            matches!(guest.step(None, &mut fuel), GuestStep::Done { output } if output == b"42"),
             "QuickJS probe failed"
         );
         Ok(fence)
     }
 
-    fn run(&self, request: String, fuel: &mut u64) -> wasmtime::Result<Vec<u8>> {
-        let mut store = Store::new(self.0.engine(), Step::new(request));
+    fn program(&self, request: String, forms: Arc<Forms>) -> Program {
+        let port = Arc::default();
+        let step = Step::new(request, forms, Arc::clone(&port));
+        Program {
+            port,
+            run: Box::pin(Self::run(self.0.clone(), step)),
+        }
+    }
+
+    async fn run(pre: GuestPre<Step>, step: Step) -> wasmtime::Result<Vec<u8>> {
+        let budget = step.port.lock().unwrap().fuel;
+        let mut store = Store::new(pre.engine(), step);
         store.limiter(|step| &mut step.limits);
-        let budget = (*fuel).min(STEP_FUEL);
         store.set_fuel(budget)?;
-        let result = self
-            .0
-            .instantiate(&mut store)
-            .and_then(|guest| guest.call_run_step(&mut store, RUN));
-        *fuel -= budget - store.get_fuel()?;
+        let result = async {
+            let guest = pre.instantiate_async(&mut store).await?;
+            guest.call_run_step(&mut store, RUN).await
+        }
+        .await;
+        store.data().port.lock().unwrap().fuel = store.get_fuel()?;
         let step = result?.map_err(wasmtime::Error::msg)?;
         wasmtime::ensure!(step.proposals.is_empty(), "unexpected guest proposals");
         Ok(store.into_data().output)
@@ -77,9 +102,22 @@ impl QuickJs {
 
 // run-step's own script limit is one message. Pass code and input as separate
 // data to this fixed loader, not as literals which could overflow that limit.
-// The sole SDK entry consumes the request once, before any user code executes.
+// runnerStart consumes the request once. runnerCall carries JSON both ways;
+// only the first slot in the reply can mark a refusal, never the value itself.
 const RUN: &str = r#"
     const [source, data] = await runnerStart();
+    globalThis.Denied = class Denied extends Error {
+        constructor(word, message) {
+            super(message);
+            this.name = "Denied";
+            this.word = word;
+        }
+    };
+    globalThis.__callVerb = async (verb, input) => {
+        const [word, value] = await runnerCall([verb, input]);
+        if (word !== null) throw new Denied(word, value);
+        return value;
+    };
     const AsyncFunction = (async () => {}).constructor;
     await new AsyncFunction("const input = arguments[0];\n" + source)(data);
 "#;
@@ -109,31 +147,126 @@ impl InProgramFence for FencedJavaScript {
             .get_or_init(|| QuickJs::from_component(COMPONENT).ok())
             .as_ref()
             .ok_or(crate::child::FENCE_NOT_PROVED)?;
-        Ok(Box::new(Program { fence, request }))
+        Ok(Box::new(fence.program(request, self.0.clone())))
     }
 }
 
+// Only Program::step polls the future. It lends the guest a step's fuel and
+// takes back the remainder at the next import or on completion. Neither side
+// holds the port lock while executing Wasm or while suspended.
+#[derive(Default)]
+struct Port {
+    fuel: u64,
+    answer: Option<ImportAnswer>,
+    import: Option<GuestStep>,
+}
+
 struct Program {
-    fence: &'static QuickJs,
-    request: String,
+    port: Arc<Mutex<Port>>,
+    run: Pin<Box<dyn Future<Output = wasmtime::Result<Vec<u8>>> + Send>>,
 }
 
 impl InProgramGuest for Program {
-    fn step(&mut self, _answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep {
-        match self.fence.run(std::mem::take(&mut self.request), fuel) {
-            Ok(output) => GuestStep::Done { output },
-            Err(e) if e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::OutOfFuel) => {
+    fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep {
+        let budget = (*fuel).min(STEP_FUEL);
+        *self.port.lock().unwrap() = Port {
+            fuel: budget,
+            answer,
+            import: None,
+        };
+        // The only wakeup is the caller's resume with an ImportAnswer.
+        let result = self
+            .run
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        let mut port = self.port.lock().unwrap();
+        *fuel -= budget - port.fuel;
+        let trapped = GuestStep::Trapped {
+            word: GUEST_TRAPPED,
+        };
+        match result {
+            Poll::Pending => port.import.take().unwrap_or(trapped),
+            Poll::Ready(Ok(output)) => GuestStep::Done { output },
+            Poll::Ready(Err(e))
+                if e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::OutOfFuel) =>
+            {
                 GuestStep::OutOfFuel
             }
-            Err(_) => GuestStep::Trapped {
-                word: GUEST_TRAPPED,
-            },
+            Poll::Ready(Err(_)) => trapped,
         }
     }
 }
 
+fn arguments(forms: &Forms, call: &str) -> Result<(Name, Vec<u8>), String> {
+    let (name, input): (String, &RawValue) =
+        serde_json::from_str(call).map_err(|_| DOOR_FRAME.to_owned())?;
+    let verb = Name::parse(&name).map_err(|_| DOOR_FRAME.to_owned())?;
+    let args = match forms.args(&verb, input.get(), None) {
+        Some(result) => result.map_err(|not| not.to_string())?,
+        None => match input.get() {
+            "null" => Vec::new(),
+            text if text.starts_with('"') => serde_json::from_str::<String>(text)
+                .map_err(|_| DOOR_FRAME.to_owned())?
+                .into_bytes(),
+            text => text.as_bytes().to_vec(),
+        },
+    };
+    Ok((verb, args))
+}
+
+fn reply(forms: &Forms, verb: &Name, answer: ImportAnswer) -> String {
+    match answer {
+        ImportAnswer::Answered { output } => {
+            let value = forms.output(verb, &output).unwrap_or_else(|| {
+                serde_json::from_slice(&output).unwrap_or_else(|_| {
+                    Value::String(String::from_utf8_lossy(&output).into_owned())
+                })
+            });
+            json!([null, value]).to_string()
+        }
+        ImportAnswer::Refused { word } | ImportAnswer::DoneNotAtHand { word } => {
+            json!([word.as_str(), word.as_str()]).to_string()
+        }
+    }
+}
+
+async fn verb_call(
+    mut store: StoreContextMut<'_, Step>,
+    name: String,
+    input: String,
+) -> wasmtime::Result<(Result<String, String>,)> {
+    if name != "runnerCall" {
+        return Ok((store.data_mut().verb_call(name, input),));
+    }
+    let (verb, args) = match arguments(&store.data().forms, &input) {
+        Ok(call) => call,
+        Err(message) => return Ok((Ok(json!([DOOR_FRAME, message]).to_string()),)),
+    };
+    let port = &store.data().port;
+    *port.lock().unwrap() = Port {
+        fuel: store.get_fuel()?,
+        import: Some(GuestStep::Import {
+            import: verb.clone(),
+            args,
+        }),
+        answer: None,
+    };
+    let (answer, budget) = poll_fn(|_| {
+        let mut port = port.lock().unwrap();
+        match port.answer.take() {
+            Some(answer) => Poll::Ready((answer, port.fuel)),
+            None => Poll::Pending,
+        }
+    })
+    .await;
+    store.set_fuel(budget)?;
+    Ok((Ok(reply(&store.data().forms, &verb, answer)),))
+}
+
 struct Step {
     request: Option<String>,
+    forms: Arc<Forms>,
+    port: Arc<Mutex<Port>>,
     limits: StoreLimits,
     seed: u64,
     output: Vec<u8>,
@@ -141,9 +274,11 @@ struct Step {
 }
 
 impl Step {
-    fn new(request: String) -> Self {
+    fn new(request: String, forms: Arc<Forms>, port: Arc<Mutex<Port>>) -> Self {
         Self {
             request: Some(request),
+            forms,
+            port,
             limits: StoreLimitsBuilder::new()
                 .memory_size(MEMORY)
                 .trap_on_grow_failure(true)
@@ -199,7 +334,7 @@ impl GuestImports for Step {
     }
 
     fn verb_names(&mut self) -> Result<Vec<String>, String> {
-        Ok(vec!["runnerStart".into()])
+        Ok(vec!["runnerStart".into(), "runnerCall".into()])
     }
 
     fn read_file(&mut self, _: String) -> Result<Vec<u8>, String> {
