@@ -1065,7 +1065,7 @@ impl GateCalls<'_> {
         let gate = self.gate.try_borrow().map_err(|_| {
             Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call")
         })?;
-        if gate.tables.verbs.get(verb).is_some_and(|entry| entry.direct_only) {
+        if gate.tables.verbs.get(verb).is_some_and(|entry| entry.direct_only_in_program) {
             return Err(Refusal::new(
                 carry::words::DIRECT_ONLY,
                 format!("call {verb} yourself, not through {}", self.pack),

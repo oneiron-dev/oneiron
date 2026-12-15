@@ -40,6 +40,8 @@ pub struct VerbEntry {
     pub holds_on_silence: bool,
     /// Need G34: no forward reaches it, nor any call nested inside one (`Declaration::is_direct_only`).
     pub direct_only: bool,
+    /// A caller's program must stop here. A guarded effect alone goes to Check-in instead.
+    pub direct_only_in_program: bool,
     /// This verb may call on behalf of its caller without adding this pack to the chain.
     pub runs_caller_program: bool,
 }
@@ -599,6 +601,9 @@ impl TablesBuilder {
                 let entry = VerbEntry {
                     holds_on_silence: v.holds_on_silence(),
                     direct_only: decl.is_direct_only(v)
+                        || (*owner == CORE && is_a_cores_direct_only_write(v)),
+                    direct_only_in_program: (!v.callers.is_holders_of_power() && v.fills.is_none())
+                        || decl.direct_only.contains(&v.name)
                         || (*owner == CORE && is_a_cores_direct_only_write(v)),
                     runs_caller_program: decl.runs_caller_program(&v.name),
                     decl: v.clone(),
