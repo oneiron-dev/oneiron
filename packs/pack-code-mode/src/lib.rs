@@ -35,7 +35,7 @@ pub mod kinds {
     pub const RUN: Name = Name::new("codemode.run");
     /// One settled call of a run (key `<run>/c/<number>`): its number, the verb, the request's identity, the answer.
     pub const CALL: Name = Name::new("codemode.call");
-    /// A run's end (key `<run>/end`): finished, failed or cancelled, and the output.
+    /// A run's end (key `<run>/end`): its state and any output.
     pub const RESULT: Name = Name::new("codemode.result");
 }
 
@@ -59,6 +59,8 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// RISKY (ruling (a)): on, code from outside the vault does not run before a reviewer's yes.
     pub const OUTSIDE_CODE_REVIEW: Name = Name::new("codemode.outside_code.review");
+    /// Monotonic budget of one whole program, including its imports, in milliseconds.
+    pub const RUN_DEADLINE_MS: Name = Name::new("codemode.run_deadline_ms");
     /// A type check gives feedback and refuses nothing (`feedback`).
     pub const TYPECHECK: Name = Name::new("codemode.typecheck");
     /// The bytes of a call's answer kept inline in its journal row.
@@ -80,7 +82,7 @@ pub mod words {
     pub const UNKNOWN_RUN: Name = Name::new("codemode.unknown_run");
     /// The run is shown, but it is not the caller's to resume or cancel.
     pub const NOT_YOUR_RUN: Name = Name::new("codemode.not_your_run");
-    /// The run has ended (finished, failed or cancelled): it has no next try.
+    /// The run has ended: it has no next try.
     pub const RUN_ENDED: Name = Name::new("codemode.run_ended");
     /// The run has not finished: it has no output to read.
     pub const NO_RESULT: Name = Name::new("codemode.no_result");

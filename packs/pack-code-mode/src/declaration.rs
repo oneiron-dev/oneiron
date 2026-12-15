@@ -12,13 +12,15 @@ use core_pack_api::runner;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// Today's values (brief code-mode, section 2; the old `code_run` constants).
 pub mod defaults {
+    /// `codemode.run_deadline_ms`: one minute for the whole execution.
+    pub const RUN_DEADLINE_MS: i64 = 60_000;
     /// `codemode.result.inline_bytes`: 512 KiB.
     pub const RESULT_INLINE_BYTES: i64 = 524_288;
     /// `codemode.result.search_context_bytes`: the old `code_run.result_search.max_context` default.
@@ -85,6 +87,7 @@ fn declared_keys() -> Vec<KeyDecl> {
             .at(&[PlaceKind::Vault, PlaceKind::Project])
             .risky(),
         KeyDecl::new(keys::TYPECHECK, Value::Name(Name::new(defaults::TYPECHECK)), Value::Name(Name::new(defaults::TYPECHECK)), CompareRule::NotComparable),
+        int(keys::RUN_DEADLINE_MS, defaults::RUN_DEADLINE_MS),
         int(keys::RESULT_INLINE_BYTES, defaults::RESULT_INLINE_BYTES),
         int(keys::RESULT_SEARCH_CONTEXT_BYTES, defaults::RESULT_SEARCH_CONTEXT_BYTES),
     ]

@@ -185,7 +185,8 @@ pub fn fenced_runner_with_forms(forms: Arc<Forms>) -> Option<Box<dyn core_gate::
     let runner = Runner::new(fences).ok()?;
     let budget = RunnerBudget {
         fuel: u64::MAX,
-        step: Duration::from_secs(60),
+        // Per-step ceiling for both fences. A live program deadline can only shorten it.
+        step: crate::fenced_code::GUEST_STEP,
         setting: crate::fenced_code::GUEST_BUDGET,
     };
     Some(Box::new(BoundedRunner { runner, budget }))

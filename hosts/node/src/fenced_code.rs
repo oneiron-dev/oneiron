@@ -26,6 +26,7 @@ use std::time::Duration;
 pub const GUEST_TRAPPED: Name = Name::new("host.code_guest_trapped");
 /// The Setting a step past the guest's bounds names.
 pub const GUEST_BUDGET: Name = Name::new("host.code_guest.budget");
+pub(crate) const GUEST_STEP: Duration = Duration::from_secs(60);
 /// The interpreter of the guests.
 pub const PYTHON: &str = "/usr/bin/python3";
 
@@ -44,6 +45,8 @@ def answer(tag, msg):
     frame_out.write((len(tag) + len(out)).to_bytes(4, 'little') + b'\0' + tag + out)
     frame_out.flush()
 state = {}
+class Held(Exception):
+    pass
 class Refused(Exception):
     pass
 class Import:
@@ -58,6 +61,8 @@ class Import:
         b = a if isinstance(a, bytes) else a.encode() if isinstance(a, str) else json.dumps(a).encode()
         answer(state['tag'], {'import': self._name, 'args': b.hex()})
         state['tag'], got = ask()
+        if 'held' in got:
+            raise Held()
         if 'answered' in got:
             return bytes.fromhex(got['answered']).decode('utf-8', 'replace')
         raise Refused(got.get('refused') or got.get('not_at_hand') or 'refused')
@@ -72,12 +77,15 @@ printed = io.StringIO()
 try:
     code = compile(first['code'], 'program.py', 'exec')
     scope = {n: Import(n) for n in names(code) if not hasattr(builtins, n)}
+    scope['Held'] = Held
     real, sys.stdout = sys.stdout, printed
     try:
         exec(code, scope)
     finally:
         sys.stdout = real
     answer(state['tag'], {'done': printed.getvalue().encode().hex()})
+except Held:
+    answer(state['tag'], {'held': True})
 except BaseException as e:
     sys.stdout = sys.__stdout__
     answer(state['tag'], {'trapped': type(e).__name__ + ': ' + str(e)})
@@ -114,7 +122,15 @@ impl FencedPython {
 }
 
 fn budget() -> ChildBudget {
-    ChildBudget { step: Duration::from_secs(60), answer_bytes: 1 << 20, frame_bytes: 1 << 16, memory_bytes: 4 << 30, processes: 16, descriptors: 64, setting: GUEST_BUDGET }
+    ChildBudget {
+        step: GUEST_STEP,
+        answer_bytes: 1 << 20,
+        frame_bytes: 1 << 16,
+        memory_bytes: 4 << 30,
+        processes: 16,
+        descriptors: 64,
+        setting: GUEST_BUDGET,
+    }
 }
 
 impl InProgramFence for FencedPython {
@@ -142,12 +158,20 @@ impl InProgramGuest for FencedGuest {
         let message = match (self.first.take(), answer) {
             (Some(first), _) => first,
             (None, Some(ImportAnswer::Answered { output })) => json!({"answered": hex(&output)}),
-            (None, Some(ImportAnswer::DoneNotAtHand { word })) => json!({"not_at_hand": word.as_str()}),
+            (None, Some(answer)) if answer == ImportAnswer::held() => json!({"held": true}),
+            (None, Some(ImportAnswer::DoneNotAtHand { word })) => {
+                json!({"not_at_hand": word.as_str()})
+            }
             (None, Some(ImportAnswer::Refused { word })) => json!({"refused": word.as_str()}),
             (None, None) => return GuestStep::Trapped { word: GUEST_TRAPPED },
         };
         let Ok(bytes) = self.lease.step(message.to_string().as_bytes()) else { return GuestStep::Trapped { word: GUEST_TRAPPED } };
         let Ok(step) = serde_json::from_slice::<Value>(&bytes) else { return GuestStep::Trapped { word: GUEST_TRAPPED } };
+        if step["held"] == true {
+            return GuestStep::Trapped {
+                word: core_pack_api::runner::IMPORT_HELD,
+            };
+        }
         let bytes_of = |field: &str| step[field].as_str().and_then(unhex);
         if let Some(output) = bytes_of("done") {
             return GuestStep::Done { output };

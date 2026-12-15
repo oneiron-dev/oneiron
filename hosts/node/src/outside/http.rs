@@ -111,10 +111,27 @@ impl Resolver {
     /// The socket addresses of `name` at `port`, in the order they are tried; none when it does not resolve.
     fn addresses(&self, name: &str, port: u16) -> Vec<SocketAddr> {
         match self {
-            Resolver::OfThisMachine => (name, port).to_socket_addrs().map(Iterator::collect).unwrap_or_default(),
+            Resolver::OfThisMachine => resolve(name, port),
             Resolver::Fixed(names) => names.get(name).into_iter().flatten().map(|address| SocketAddr::new(*address, port)).collect(),
         }
     }
+}
+
+// The system resolver has no timeout. During a program only the name lookup can
+// outlive the wait: the worker has neither the request nor a socket to dispatch it on.
+fn resolve(name: &str, port: u16) -> Vec<SocketAddr> {
+    let lookup = move |name: &str| {
+        (name, port).to_socket_addrs().map(Iterator::collect).unwrap_or_default()
+    };
+    let Some(until) = core_pack_api::runner::run_deadline() else {
+        return lookup(name);
+    };
+    let name = name.to_owned();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(lookup(&name));
+    });
+    receive.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or_default()
 }
 
 /// Where one destination's name leads on the network.
@@ -335,7 +352,8 @@ impl HttpPort {
     /// when the destination's row says so. `within_ms`, the time the Gate says an awaited send has left (MW-1),
     /// stands in place of the network's one deadline.
     fn perform(&self, destination: &str, reached: &Reached, method: &str, head: &[u8], payload: &[u8], within_ms: Option<u64>) -> Result<FarAnswer, Lost> {
-        let until = Instant::now() + within_ms.map_or(self.network.deadline, Duration::from_millis);
+        let timeout = within_ms.map_or(self.network.deadline, Duration::from_millis);
+        let until = Instant::now() + core_pack_api::runner::limit_wait(timeout);
         let before = |why: String| Lost::BeforeAnyByte(why);
         // A session that cannot be made connects nowhere.
         let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };

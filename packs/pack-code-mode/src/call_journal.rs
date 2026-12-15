@@ -39,6 +39,8 @@ pub enum CallAnswer {
     /// asked and are not at hand to a replay (the lead's ruling until G100). Added at the end, so the stored forms
     /// above stay.
     AnswerWithheld,
+    /// Still with the Gate. The act's identity is never journalled.
+    Held,
 }
 
 /// One settled call of a run (`codemode.call`): its number, its verb, its moments and its answer; nothing the args

@@ -27,11 +27,30 @@ struct Analyzer<'a> {
     allowed_calls: &'a BTreeSet<String>,
     module_bindings: &'a BTreeSet<String>,
     function_nesting: usize,
+    guest: bool,
 }
 
 /// Screens the script at `path` with `source` against the calls a pack's grant allows (`print`, `len`,
 /// `math.sqrt`, ...). `Ok` clears it; `Err` holds the reason it does not.
 pub fn screen_script(path: &str, source: &str, allowed_calls: &BTreeSet<String>) -> Result<(), String> {
+    analyze(path, source, allowed_calls, false)
+}
+
+/// Only a fenced program has verb proxies and the typed Held exception.
+pub(crate) fn screen_program(
+    path: &str,
+    source: &str,
+    imports: &BTreeSet<String>,
+) -> Result<(), String> {
+    analyze(path, source, imports, true)
+}
+
+fn analyze(
+    path: &str,
+    source: &str,
+    allowed_calls: &BTreeSet<String>,
+    guest: bool,
+) -> Result<(), String> {
     if !path.ends_with(".py") {
         return Err("unsupported script format for sandbox screening".into());
     }
@@ -61,6 +80,7 @@ pub fn screen_script(path: &str, source: &str, allowed_calls: &BTreeSet<String>)
         allowed_calls,
         module_bindings: &module_bindings,
         function_nesting: 0,
+        guest,
     };
     analyzer.statement(tree.root_node(), 0)
 }
@@ -262,8 +282,41 @@ impl Analyzer<'_> {
                     self.expression(expression, depth + 1)?;
                 }
             }
+            "try_statement" if self.guest => self.catch_held(node, depth + 1)?,
             "function_definition" => self.function(node, depth + 1)?,
             _ => return Err(format!("unsupported Python statement {}", node.kind())),
+        }
+        Ok(())
+    }
+
+    // No general exception handlers or conditional bindings. Both branches are screened,
+    // including a handler the guest might never enter.
+    fn catch_held(&mut self, node: Node<'_>, depth: usize) -> Result<(), String> {
+        let invalid = "expected try and except Held";
+        let parts = named(node);
+        let [body, handler] = parts.as_slice() else { return Err(invalid.into()) };
+        if handler.kind() != "except_clause" || self.bindings.contains_key("Held")
+            || self.module_bindings.contains("Held")
+        {
+            return Err(invalid.into());
+        }
+        let clause = named(*handler);
+        let [kind, caught] = clause.as_slice() else { return Err(invalid.into()) };
+        if kind.kind() != "identifier" || name(self.source, *kind)? != "Held" {
+            return Err(invalid.into());
+        }
+        self.branch(*body, depth)?;
+        self.branch(*caught, depth)
+    }
+
+    fn branch(&mut self, block: Node<'_>, depth: usize) -> Result<(), String> {
+        for statement in named(block) {
+            match statement.kind() {
+                "pass_statement" | "comment" | "return_statement" => {}
+                "expression_statement" if !named(statement).iter().any(|n| n.kind() == "assignment") => {}
+                _ => return Err("unsupported binding in Held handler".into()),
+            }
+            self.statement(statement, depth + 1)?;
         }
         Ok(())
     }
@@ -292,6 +345,7 @@ impl Analyzer<'_> {
             allowed_calls: self.allowed_calls,
             module_bindings: self.module_bindings,
             function_nesting: self.function_nesting + 1,
+            guest: self.guest,
         };
         for parameter in named(parameters) {
             local.bindings.insert(name(self.source, parameter)?, Binding::Data);
@@ -315,6 +369,22 @@ impl Analyzer<'_> {
         Ok(())
     }
 
+    // Resolve only a literal, declared dotted name with an unbound root. No alias,
+    // private attribute or computed receiver can become an import.
+    fn guest_import(&self, mut target: Node<'_>) -> Result<bool, String> {
+        if !self.guest || !self.allowed_calls.contains(text(self.source, target)?) {
+            return Ok(false);
+        }
+        while target.kind() == "attribute" {
+            if name(self.source, child(target, "attribute")?)?.starts_with('_') {
+                return Ok(false);
+            }
+            target = child(target, "object")?;
+        }
+        let root = name(self.source, target)?;
+        Ok(root != "Held" && !self.bindings.contains_key(&root) && !self.module_bindings.contains(&root))
+    }
+
     /// Whether the callee `node` resolves: a local function, a library call the grant allows, or `print` and `len`
     /// where the grant allows them and the module never binds their name.
     fn check_call_target(&self, node: Node<'_>) -> Result<(), String> {
@@ -331,6 +401,7 @@ impl Analyzer<'_> {
                     None => Err("call outside the sandbox".into()),
                 }
             }
+            "attribute" if self.guest_import(node)? => Ok(()),
             "attribute" => {
                 let object = child(node, "object")?;
                 if object.kind() != "identifier" {

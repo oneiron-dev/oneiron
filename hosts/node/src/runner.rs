@@ -14,8 +14,8 @@
 //! The instance is the one the Gate made for one START (its slot, the open and that slot's generation): a re-run's
 //! START is a new instance, and the Gate ends the old guest first. The Gate holds the act, the step and the imports
 //! of each guest and checks them before it calls this runner; the runner's own checks (a caller's handle, its waiting
-//! step) are a second fence for a caller that is not the Gate, which the Gate's path never trips. A held import is no
-//! answer: the caller waits on it and resumes when it is decided, never with `Refused` (`ImportAnswer::from_inner_call`).
+//! step) are a second fence for a caller that is not the Gate, which the Gate's path never trips. A held import can be
+//! delivered as `ImportAnswer::held()` or waited on, never passed as a refusal.
 //!
 //! What it can NOT do: judge an import, call a verb or reach a row (the caller answers the import inside its own act),
 //! stop an interpreter in the middle of a step (a step that returns past its time is not accepted; the interpreter
@@ -50,6 +50,12 @@ pub struct RunnerBudget {
     pub step: Duration,
     /// The Setting that would let a larger step through: [`RunnerStep::OutOfBudget`] names it.
     pub setting: Name,
+}
+
+impl RunnerBudget {
+    fn spent(&self, started: Instant) -> bool {
+        started.elapsed() > self.step || core_pack_api::runner::run_expired()
+    }
 }
 
 /// The interpreter's traits are the core's (`core_pack_api::runner`), so that a pack hands the host its interpreter.
@@ -104,7 +110,9 @@ impl Runner {
         // A load that ends past the step's time, whatever it gave, or that spent all its fuel and gave a word, is out
         // of budget: the guest it gave is never entered.
         match loaded {
-            _ if started.elapsed() > budget.step => RunnerStep::OutOfBudget { setting: budget.setting.clone() },
+            _ if budget.spent(started) => RunnerStep::OutOfBudget {
+                setting: budget.setting.clone(),
+            },
             Ok(guest) => {
                 let waiting = Waiting { caller, imports: start.imports.clone(), guest, waits: None, asked: 0 };
                 self.run(instance, waiting, None, (started, fuel), budget)
@@ -147,7 +155,7 @@ impl Runner {
     fn run(&mut self, instance: RunnerInstance, mut waiting: Waiting, answer: Option<ImportAnswer>, (started, mut fuel): (Instant, u64), budget: &RunnerBudget) -> RunnerStep {
         let step = waiting.guest.step(answer, &mut fuel);
         let out_of_budget = RunnerStep::OutOfBudget { setting: budget.setting.clone() };
-        if started.elapsed() > budget.step {
+        if budget.spent(started) {
             return out_of_budget;
         }
         match step {

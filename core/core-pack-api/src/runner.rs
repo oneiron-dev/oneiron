@@ -45,6 +45,45 @@ use crate::{AnswerNotAtHand, HeldAct, InnerCall};
 use core_base::register::Name;
 use core_rows::form;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+// The Gate runs the body, its local runner and synchronous imports on the same thread.
+// Keep this live bound out of stored forms (in particular the replay digest of START).
+thread_local! {
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+struct RestoreDeadline(Option<Instant>);
+
+impl Drop for RestoreDeadline {
+    fn drop(&mut self) {
+        DEADLINE.set(self.0);
+    }
+}
+
+/// Budget a whole execution. Nested programs can only shorten the enclosing deadline.
+/// Restore the previous scope on every exit, including an unwind.
+pub fn with_run_deadline<T>(milliseconds: u64, run: impl FnOnce() -> T) -> T {
+    let requested = Instant::now().checked_add(Duration::from_millis(milliseconds));
+    let until = run_deadline().into_iter().chain(requested).min();
+    let _restore = RestoreDeadline(DEADLINE.replace(until));
+    run()
+}
+
+/// Absolute end of this execution, if any. An ordinary host call has no such bound.
+pub fn run_deadline() -> Option<Instant> {
+    DEADLINE.get()
+}
+
+/// Limit a blocking wait without extending the host's own timeout.
+pub fn limit_wait(timeout: Duration) -> Duration {
+    run_deadline().map_or(timeout, |end| timeout.min(end.saturating_duration_since(Instant::now())))
+}
+
+pub fn run_expired() -> bool {
+    run_deadline().is_some_and(|end| Instant::now() >= end)
+}
 
 /// The runner port, filled by the Gate with the host's local runner. A call names NO filler (one that does is
 /// refused): no pack runs a guest, and a host that has no runner refuses every call.
@@ -92,6 +131,8 @@ pub const FENCE_JS_IN_PROGRAM: Name = Name::new("sandbox.fence.js_in_program");
 pub const ANSWER_NOT_KEPT: Name = Name::new("gate.runner_answer_not_kept");
 /// The word of [`ImportAnswer::DoneNotAtHand`] for [`AnswerNotAtHand::Withheld`].
 pub const ANSWER_WITHHELD: Name = Name::new("gate.runner_answer_withheld");
+/// A held import, not a refusal. A guest that lets it escape traps with this same word.
+pub const IMPORT_HELD: Name = Name::new("gate.runner_import_held");
 
 /// The core's declaration of the runner port: its three operations, each inside the vault's machines, with the
 /// forms above. The Gate offers exactly it in its tables and fills it with the host's local runner.
@@ -210,7 +251,7 @@ impl RunnerResume {
 
 /// The caller's answer to one import of a guest: the output of the verb or the read the caller made for it, that
 /// the inner act is done and its answer is not at hand, or the word it was refused with. A HELD inner act is none of
-/// them: the caller waits on it and resumes nothing ([`ImportAnswer::from_inner_call`]). It can NOT carry a
+/// them: the caller may wait on it or explicitly resume with [`ImportAnswer::held`]. It can NOT carry a
 /// refusal's detail beyond its word to the guest.
 ///
 /// ```text
@@ -224,15 +265,19 @@ pub enum ImportAnswer {
         #[serde(with = "core_rows::form::bytes")]
         output: Vec<u8>,
     },
-    /// The inner act is done and its answer is not here ([`ANSWER_NOT_KEPT`] or [`ANSWER_WITHHELD`]): NOT a refusal
-    /// and NOT an empty output.
+    /// No answer is available: done ([`ANSWER_NOT_KEPT`] or [`ANSWER_WITHHELD`]) or still
+    /// held ([`IMPORT_HELD`]). NOT a refusal and NOT an empty output.
     DoneNotAtHand { word: Name },
     Refused { word: Name },
 }
 
 impl ImportAnswer {
-    /// The ONE mapping of an inner call to an import's answer: `Err(held)` when the inner act is held, and the
-    /// caller then answers [`crate::Answer::waiting_on`] with it (never `Refused`): its re-run replays the guest.
+    /// A non-waiting caller can pass a typed hold without exposing the act id to the guest.
+    pub fn held() -> Self {
+        Self::DoneNotAtHand { word: IMPORT_HELD }
+    }
+
+    /// Returns `Err(held)` for the caller to choose whether to wait (never `Refused`).
     pub fn from_inner_call(call: InnerCall) -> Result<ImportAnswer, HeldAct> {
         Ok(match call {
             InnerCall::Done(output) => ImportAnswer::Answered { output },

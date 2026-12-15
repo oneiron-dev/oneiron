@@ -49,6 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
+use core_pack_api::runner::limit_wait;
 
 /// The call names a build this host did not declare.
 pub const CHILD_BUILD_NOT_DECLARED: Name = Name::new("host.child_build_not_declared");
@@ -631,11 +632,14 @@ impl ChildLease {
         self.running.hold(true);
         let sent = self.pipe.as_ref().is_some_and(|pipe| pipe.awaited.send(tag).is_ok() && pipe.requests.send(request).is_ok());
         let answer = match &self.pipe {
-            Some(pipe) if sent => pipe.answers.recv_timeout(self.budget.step),
+            Some(pipe) if sent => pipe.answers.recv_timeout(limit_wait(self.budget.step)),
             _ => Err(RecvTimeoutError::Disconnected),
         };
         let whole = match (&self.pipe, &answer) {
-            (Some(pipe), Ok(Ok(_))) => pipe.written.recv_timeout(self.budget.step.saturating_sub(began.elapsed())) == Ok(true),
+            (Some(pipe), Ok(Ok(_))) => {
+                let left = self.budget.step.saturating_sub(began.elapsed());
+                pipe.written.recv_timeout(limit_wait(left)) == Ok(true)
+            }
             _ => true,
         };
         self.running.hold(false);
@@ -673,7 +677,7 @@ impl ChildLease {
         // A guest whose gate was never opened ends at its gate, its program not run.
         drop(self.running.gate.lock().unwrap_or_else(PoisonError::into_inner).take());
         self.running.hold(true);
-        let until = Instant::now() + self.budget.step;
+        let until = Instant::now() + limit_wait(self.budget.step);
         loop {
             if let Some(status) = self.running.exited() {
                 self.ended = Some(Refusal::new(CHILD_ENDED, "the child was reaped"));

@@ -51,7 +51,7 @@ pub struct RunNamed {
 /// Where a run is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunState {
-    /// Started and not ended: a run whose act was stopped, or held on a call that asks.
+    /// Started and not ended: a run whose act was stopped.
     Running,
     /// Ended with its output.
     Finished,
@@ -61,6 +61,10 @@ pub enum RunState {
     Cancelled,
     /// Code from outside the vault, not run: it waits on a reviewer's yes (`codemode.outside_code.review` is on).
     AwaitingReview,
+    /// The guest let a held call escape. Only a reader of the act gets its id.
+    EndedOnHeld { held: Option<Id> },
+    /// The whole execution spent its time budget.
+    Expired,
 }
 
 /// The answer of `codemode.execute` and `codemode.resume`: the run, where it is, how many calls it settled, and

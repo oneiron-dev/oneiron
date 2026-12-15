@@ -26,7 +26,7 @@ fn the_outside_code_review_key_is_the_one_risky_key() {
     let d = declaration();
     let risky: Vec<_> = d.keys.iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name.clone()).collect();
     assert_eq!(risky, vec![keys::OUTSIDE_CODE_REVIEW]);
-    assert_eq!(d.keys.len(), 4);
+    assert_eq!(d.keys.len(), 5);
 }
 
 /// R6: the saved program has no settled home and is not declared; the pack asks for no Grant of its own (CMODE-2).
@@ -103,7 +103,10 @@ fn the_bridge_hands_a_framed_import_as_args_when_a_body_asked_for_the_act() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 068b44ea894f6b980ad611ac57194f871c8a5bcbfbf6e3219df17098ae1b824f");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 1deff8a402cbf93ea22b57ee10e87cfe1c953b4065531780474e40718c83d6a3",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
