@@ -1011,15 +1011,29 @@ impl Host {
     /// One turn of the loop: the commits of the plain reads that wait are written when the oldest reached its bound,
     /// what arrived is handed in, one tick, then each machine is handed what it is owed.
     pub fn turn(&mut self, budget: TickBudget) -> Turn {
+        self.turn_yielding(budget, || false)
+    }
+
+    // Only defer whole carriage phases. No message is taken or peer progress advanced
+    // when a phase yields; the next full turn handles the same pending work.
+    fn turn_yielding(&mut self, budget: TickBudget, waiting: impl Fn() -> bool) -> Turn {
         let began = Instant::now();
         // A write that fails stops the Store: every later commit of this host is refused with its word.
         let _ = self.gate.drain_waiting_if_due();
-        let received = self.carry_in();
+        let received = if waiting() {
+            Vec::new()
+        } else {
+            self.carry_in()
+        };
         let carried_in = Instant::now();
         let tick = self.tick(budget);
         let ticked = Instant::now();
         let mut passes = Vec::new();
-        let sent = self.carry_out(&mut passes);
+        let sent = if waiting() {
+            Vec::new()
+        } else {
+            self.carry_out(&mut passes)
+        };
         let took = [carried_in - began, ticked - carried_in, ticked.elapsed()];
         Turn { received, tick, sent, passes, took }
     }

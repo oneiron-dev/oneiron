@@ -157,7 +157,7 @@ impl MemorySide {
     /// that holds a kind the pack declared; its own kind is the store's to tell.
     // TRIAL[gate-j7c-2]: `check_batch` is handed no view, so the kind of a row already there (an archive's row) cannot be read: a row named but not put passes when its table holds one of the pack's kinds; `check_side_rows_over` reads the kind, and call.rs must call it.
     fn check(&self, owner: &Name, power: &Name, tables: &Tables) -> Result<(), Refusal> {
-        let mine = own_memory_tables(owner, power, tables);
+        let mine = std::cell::LazyCell::new(|| own_memory_tables(owner, power, tables));
         for row in self.named.iter().filter(|r| !self.own.contains(*r)) {
             if !(CONTENT_TABLES.contains(&row.table) && mine.contains(&row.table)) {
                 return refuse(NOT_YOUR_TABLE, format!("the pack {owner} writes Memory's side rows only of rows of its own kinds; {} is not", row.table));
@@ -284,6 +284,15 @@ impl Within<'_> {
     }
 }
 
+// Only a batch that takes a whole delete move needs a filtered copy.
+fn by_hand_steps<'a>(batch: &'a Batch, made: &MadeByMemory) -> std::borrow::Cow<'a, Batch> {
+    let mut steps = std::borrow::Cow::Borrowed(batch);
+    if batch.wants.iter().any(|w| made.deleted_step(w, batch)) {
+        steps.to_mut().wants.retain(|w| !made.deleted_step(w, batch));
+    }
+    steps
+}
+
 /// The same checks, and the kind of every row of Memory's content a side row names but the batch
 /// does not put, read from `view` (the store before the commit): it must be a kind the pack
 /// declared. For call.rs's `write`, in place of [`check_batch`], with the newest snapshot.
@@ -322,7 +331,7 @@ impl Within<'_> {
 pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory, written: Moment, readers: &[crate::view::Reader], own_act: bool) -> Result<(), Refusal> {
     // Needs SHARE-PIECE-PURGE, CAL-N3, CE1-N2: the steps of a delete Memory made in this act for a row of the pack's
     // kinds its reader was shown (`MemoryCalls::delete_own_kind`, taken whole) are Memory's; the rest is checked here.
-    let by_hand = &Batch { wants: batch.wants.iter().filter(|want| !made.deleted_step(want, batch)).cloned().collect(), ..batch.clone() };
+    let by_hand = &by_hand_steps(batch, made);
     check_batch(owner, verb, by_hand, tables)?;
     if owner == &CORE || !verb.is_write() {
         return Ok(());

@@ -43,6 +43,32 @@ impl<C> Default for Chunks<C> {
     }
 }
 
+// Searches yield a position directly. Keep it through the edit: flattening the position
+// and then locating it again would walk every group before the one we found.
+type Position = (usize, usize);
+
+pub(crate) trait ChunkIndex {
+    fn locate<C>(self, chunks: &Chunks<C>) -> Position;
+}
+
+impl ChunkIndex for Position {
+    fn locate<C>(self, _: &Chunks<C>) -> Position {
+        self
+    }
+}
+
+impl ChunkIndex for usize {
+    fn locate<C>(mut self, chunks: &Chunks<C>) -> Position {
+        for (g, group) in chunks.groups.iter().enumerate() {
+            if self < group.len() {
+                return (g, self);
+            }
+            self -= group.len();
+        }
+        (chunks.groups.len(), self)
+    }
+}
+
 impl<C> Chunks<C> {
     pub fn len(&self) -> usize {
         self.len
@@ -52,19 +78,8 @@ impl<C> Chunks<C> {
         self.len == 0
     }
 
-    /// The group and the place in it of the chunk at `at` (past the last group when `at` is the length).
-    fn locate(&self, mut at: usize) -> (usize, usize) {
-        for (g, group) in self.groups.iter().enumerate() {
-            if at < group.len() {
-                return (g, at);
-            }
-            at -= group.len();
-        }
-        (self.groups.len(), at)
-    }
-
-    pub fn get(&self, at: usize) -> Option<&C> {
-        let (g, i) = self.locate(at);
+    pub fn get(&self, at: impl ChunkIndex) -> Option<&C> {
+        let (g, i) = at.locate(self);
         self.groups.get(g).and_then(|group| group.get(i))
     }
 
@@ -77,23 +92,46 @@ impl<C> Chunks<C> {
     }
 
     /// The chunks from the one at `at` on.
-    pub fn iter_from(&self, at: usize) -> impl Iterator<Item = &C> {
-        let (g, i) = self.locate(at);
-        self.groups[g.min(self.groups.len())..].iter().enumerate().flat_map(move |(n, group)| group[if n == 0 { i } else { 0 }..].iter())
+    pub fn iter_from(&self, at: impl ChunkIndex) -> impl Iterator<Item = &C> {
+        let (g, i) = at.locate(self);
+        self.groups[g..].iter().enumerate().flat_map(move |(n, group)| {
+            group[if n == 0 { i } else { 0 }..].iter()
+        })
+    }
+
+    fn partition(&self, before: impl Fn(&C) -> bool) -> Position {
+        let g = self.groups.partition_point(|group| before(&group[group.len() - 1]));
+        let i = self.groups.get(g).map_or(0, |group| group.partition_point(before));
+        (g, i)
+    }
+
+    fn previous(&self, (g, i): Position) -> Option<Position> {
+        if i > 0 {
+            return Some((g, i - 1));
+        }
+        let prev = g.checked_sub(1)?;
+        Some((prev, self.groups[prev].len() - 1))
+    }
+
+    fn next(&self, (g, i): Position) -> Position {
+        if i + 1 < self.groups[g].len() {
+            (g, i + 1)
+        } else {
+            (g + 1, 0)
+        }
     }
 
     /// The place of the first chunk `before` does not hold for (`slice::partition_point`).
     pub fn partition_point(&self, before: impl Fn(&C) -> bool) -> usize {
-        let g = self.groups.partition_point(|group| before(&group[group.len() - 1]));
-        let ahead: usize = self.groups[..g].iter().map(|group| group.len()).sum();
-        ahead + self.groups.get(g).map_or(0, |group| group.partition_point(&before))
+        let (g, i) = self.partition(before);
+        self.groups[..g].iter().map(|group| group.len()).sum::<usize>() + i
     }
 }
 
 impl<C: Clone> Chunks<C> {
     /// The chunk at `at` to change: the list of groups and its group are this moment's own from here on.
-    pub fn make_mut(&mut self, at: usize) -> &mut C {
-        let (g, i) = self.locate(at);
+    pub fn make_mut(&mut self, at: impl ChunkIndex) -> &mut C {
+        let (g, i) = at.locate(self);
         &mut Arc::make_mut(&mut Arc::make_mut(&mut self.groups)[g])[i]
     }
 
@@ -110,11 +148,11 @@ impl<C: Clone> Chunks<C> {
         self.len += 1;
     }
 
-    pub fn insert(&mut self, at: usize, chunk: C) {
-        if at >= self.len {
+    pub fn insert(&mut self, at: impl ChunkIndex, chunk: C) {
+        let (g, i) = at.locate(self);
+        if g == self.groups.len() {
             return self.push(chunk);
         }
-        let (g, i) = self.locate(at);
         let groups = Arc::make_mut(&mut self.groups);
         let group = Arc::make_mut(&mut groups[g]);
         group.insert(i, chunk);
@@ -125,8 +163,8 @@ impl<C: Clone> Chunks<C> {
         self.len += 1;
     }
 
-    pub fn remove(&mut self, at: usize) -> C {
-        let (g, i) = self.locate(at);
+    pub fn remove(&mut self, at: impl ChunkIndex) -> C {
+        let (g, i) = at.locate(self);
         let groups = Arc::make_mut(&mut self.groups);
         let group = Arc::make_mut(&mut groups[g]);
         let chunk = group.remove(i);
@@ -190,9 +228,12 @@ impl<C> std::ops::Index<usize> for Chunks<C> {
     }
 }
 
+// Editing a chunk copies pointers, not all the neighbours' keys and values.
+type MapChunk<K, V> = Arc<Vec<Arc<(K, V)>>>;
+
 /// An ordered map in sorted chunks. No chunk is empty; the chunks are in key order and do not overlap.
 pub(crate) struct SharedMap<K, V> {
-    chunks: Chunks<Arc<Vec<(K, V)>>>,
+    chunks: Chunks<MapChunk<K, V>>,
     len: usize,
 }
 
@@ -224,9 +265,13 @@ fn own_for_one_more<T: Clone>(chunk: &mut Arc<Vec<T>>) -> &mut Vec<T> {
     own
 }
 
-/// The chunk that holds `key` or would take it: the last whose first key is not above it, else the first.
-fn chunk_of<K: Borrow<Q>, V, Q: Ord + ?Sized>(chunks: &Chunks<Arc<Vec<(K, V)>>>, key: &Q) -> usize {
-    chunks.partition_point(|c| c[0].0.borrow() <= key).saturating_sub(1)
+/// Last chunk whose first key is not above `key`, or the first chunk.
+fn chunk_of<K: Borrow<Q>, V, Q: Ord + ?Sized>(
+    chunks: &Chunks<MapChunk<K, V>>,
+    key: &Q,
+) -> Position {
+    let end = chunks.partition(|c| c[0].0.borrow() <= key);
+    chunks.previous(end).unwrap_or((0, 0))
 }
 
 impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
@@ -235,7 +280,7 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
     }
 
     /// The chunk and the place in it of `key`, when the map holds it.
-    fn find<Q: Ord + ?Sized>(&self, key: &Q) -> Option<(usize, usize)>
+    fn find<Q: Ord + ?Sized>(&self, key: &Q) -> Option<(Position, usize)>
     where
         K: Borrow<Q>,
     {
@@ -243,14 +288,16 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
             return None;
         }
         let c = chunk_of(&self.chunks, key);
-        self.chunks[c].binary_search_by(|(k, _)| k.borrow().cmp(key)).ok().map(|i| (c, i))
+        let pos = self.chunks.get(c)?.binary_search_by(|entry| entry.0.borrow().cmp(key));
+        pos.ok().map(|i| (c, i))
     }
 
     pub fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
     {
-        self.find(key).map(|(c, i)| &self.chunks[c][i].1)
+        let (c, i) = self.find(key)?;
+        Some(&self.chunks.get(c)?[i].1)
     }
 
     pub fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
@@ -266,7 +313,12 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         K: Borrow<Q>,
     {
         let (c, i) = self.find(key)?;
-        Some(&mut Arc::make_mut(self.chunks.make_mut(c))[i].1)
+        Some(self.value_mut(c, i))
+    }
+
+    fn value_mut(&mut self, c: Position, i: usize) -> &mut V {
+        let entries = Arc::make_mut(self.chunks.make_mut(c));
+        &mut Arc::make_mut(&mut entries[i]).1
     }
 
     /// The value at `key`, put there by `make` when the map has none.
@@ -279,25 +331,27 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
 
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         if self.chunks.is_empty() {
-            self.chunks.push(Arc::new(vec![(key, value)]));
+            self.chunks.push(Arc::new(vec![Arc::new((key, value))]));
             self.len = 1;
             return None;
         }
         let c = chunk_of(&self.chunks, &key);
-        let last = c + 1 == self.chunks.len();
-        let at = match self.chunks[c].binary_search_by(|(k, _)| k.cmp(&key)) {
-            Ok(i) => return Some(std::mem::replace(&mut Arc::make_mut(self.chunks.make_mut(c))[i].1, value)),
+        let entries = self.chunks.get(c).expect("nonempty map");
+        let at = match entries.binary_search_by(|entry| entry.0.cmp(&key)) {
+            Ok(i) => return Some(std::mem::replace(self.value_mut(c, i), value)),
             Err(i) => i,
         };
+        let next = self.chunks.next(c);
+        let last = self.chunks.get(next).is_none();
         let chunk = own_for_one_more(self.chunks.make_mut(c));
-        chunk.insert(at, (key, value));
+        chunk.insert(at, Arc::new((key, value)));
         self.len += 1;
         if chunk.len() > MOST {
             // Keys that only grow (a put after the last key) leave the full chunk full.
             let split = if last && at + 1 == chunk.len() { MOST } else { chunk.len() / 2 };
             let tail = chunk.split_off(split);
             chunk.shrink_to_fit();
-            self.chunks.insert(c + 1, Arc::new(tail));
+            self.chunks.insert(next, Arc::new(tail));
         }
         None
     }
@@ -308,26 +362,38 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
     {
         let (c, i) = self.find(key)?;
         let chunk = Arc::make_mut(self.chunks.make_mut(c));
-        let (_, value) = chunk.remove(i);
+        let (_, value) = Arc::unwrap_or_clone(chunk.remove(i));
         let left_in_chunk = chunk.len();
         self.len -= 1;
         if left_in_chunk == 0 {
             self.chunks.remove(c);
         } else if left_in_chunk < FEWEST && self.chunks.len() > 1 {
-            let left = if c + 1 < self.chunks.len() { c } else { c - 1 };
-            if self.chunks[left].len() + self.chunks[left + 1].len() <= MOST {
-                let right = self.chunks.remove(left + 1);
-                let right = Arc::try_unwrap(right).unwrap_or_else(|shared| (*shared).clone());
-                let joined = Arc::make_mut(self.chunks.make_mut(left));
-                joined.extend(right);
-                joined.shrink_to_fit();
-            }
+            self.join_neighbour(c);
         }
         Some(value)
     }
 
+    fn join_neighbour(&mut self, c: Position) {
+        let next = self.chunks.next(c);
+        let (left, right) = if self.chunks.get(next).is_some() {
+            (c, next)
+        } else {
+            (self.chunks.previous(c).expect("another chunk"), c)
+        };
+        let a = self.chunks.get(left).expect("left neighbour");
+        let b = self.chunks.get(right).expect("right neighbour");
+        if a.len() + b.len() <= MOST {
+            // Join before removing: removal can merge groups and invalidate both positions.
+            let tail = b.clone();
+            let joined = Arc::make_mut(self.chunks.make_mut(left));
+            joined.extend_from_slice(&tail);
+            joined.shrink_to_fit();
+            self.chunks.remove(right);
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.chunks.iter().flat_map(|c| c.iter().map(|(k, v)| (k, v)))
+        self.chunks.iter().flat_map(|c| c.iter().map(|entry| (&entry.0, &entry.1)))
     }
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
@@ -339,9 +405,14 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
     where
         K: Borrow<Q>,
     {
-        let c = if self.chunks.is_empty() { 0 } else { chunk_of(&self.chunks, start) };
-        let skip = self.chunks.get(c).map_or(0, |chunk| chunk.partition_point(|(k, _)| k.borrow() < start));
-        self.chunks.iter_from(c).enumerate().flat_map(move |(n, chunk)| chunk[if n == 0 { skip } else { 0 }..].iter().map(|(k, v)| (k, v)))
+        let c = chunk_of(&self.chunks, start);
+        let skip = self.chunks.get(c).map_or(0, |chunk| {
+            chunk.partition_point(|entry| entry.0.borrow() < start)
+        });
+        self.chunks.iter_from(c).enumerate().flat_map(move |(n, chunk)| {
+            let first = if n == 0 { skip } else { 0 };
+            chunk[first..].iter().map(|entry| (&entry.0, &entry.1))
+        })
     }
 }
 
@@ -381,7 +452,9 @@ fn held_chunks<T>(chunks: &Chunks<Arc<Vec<T>>>, heap: impl Fn(&T) -> usize) -> H
 impl<K, V> SharedMap<K, V> {
     /// What this map holds ([`Held`]); `heap` names the bytes an entry holds outside its chunk.
     pub fn held(&self, heap: impl Fn(&K, &V) -> usize) -> Held {
-        held_chunks(&self.chunks, |(k, v)| heap(k, v))
+        held_chunks(&self.chunks, |entry| {
+            ARC_HEADER + std::mem::size_of::<(K, V)>() + heap(&entry.0, &entry.1)
+        })
     }
 }
 
@@ -391,7 +464,7 @@ impl<K: Ord + Clone, V: Clone> From<BTreeMap<K, V>> for SharedMap<K, V> {
         let mut chunks = Vec::with_capacity(len.div_ceil(FILL));
         let mut chunk = Vec::with_capacity(FILL);
         for entry in map {
-            chunk.push(entry);
+            chunk.push(Arc::new(entry));
             if chunk.len() == FILL {
                 chunks.push(Arc::new(std::mem::replace(&mut chunk, Vec::with_capacity(FILL))));
             }
@@ -407,8 +480,8 @@ impl<K: Ord + Clone, V: Clone> From<BTreeMap<K, V>> for SharedMap<K, V> {
 impl<K: Serialize, V: Serialize> Serialize for SharedMap<K, V> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut map = s.serialize_map(Some(self.len))?;
-        for (k, v) in self.chunks.iter().flat_map(|c| c.iter()) {
-            map.serialize_entry(k, v)?;
+        for entry in self.chunks.iter().flat_map(|c| c.iter()) {
+            map.serialize_entry(&entry.0, &entry.1)?;
         }
         map.end()
     }
@@ -571,7 +644,7 @@ impl<T: Clone> SharedList<T> {
     /// The items after the first run of those `before` holds for (the list is ordered by it, as
     /// `slice::partition_point` asks).
     pub fn after(&self, before: impl Fn(&T) -> bool) -> impl Iterator<Item = &T> {
-        let c = self.chunks.partition_point(|chunk| before(&chunk[chunk.len() - 1]));
+        let c = self.chunks.partition(|chunk| before(&chunk[chunk.len() - 1]));
         let skip = self.chunks.get(c).map_or(0, |chunk| chunk.partition_point(&before));
         self.chunks.iter_from(c).enumerate().flat_map(move |(n, chunk)| chunk[if n == 0 { skip } else { 0 }..].iter())
     }
@@ -616,6 +689,9 @@ impl<T: Serialize> Serialize for SharedList<T> {
         seq.end()
     }
 }
+
+#[cfg(test)]
+mod grouped_tests;
 
 #[cfg(test)]
 mod tests {

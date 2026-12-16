@@ -71,6 +71,8 @@ mod bound_fill_tests;
 #[cfg(test)]
 mod read_rows_tests;
 #[cfg(test)]
+mod receipt_words_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_joins;
@@ -1827,14 +1829,38 @@ fn logged_read(read: &ReadState, f: &Flight, judged: &Judged, times: Times) -> R
     draft.map(|draft| Batch::new().put(draft)).map_err(|_| Refusal::new(commit::words::KIND_NOT_DECLARED, format!("a row of the kind {kind} has no stored form")))
 }
 
+// The catalogue is the authority, not the pack linked into the host. Keep only the
+// verified declaration's receipt words, scoped to the snapshot's catalogue mark.
+struct ReceiptWords(Vec<Name>);
+
+fn declares_receipt_word(
+    view: &core_store::Snapshot,
+    owner: &Name,
+    word: &Name,
+) -> Result<bool, Refusal> {
+    let key = format!("gate.receipt_words/{owner}");
+    if let Some(words) = view.kept(key.as_bytes()).and_then(|v| v.downcast::<ReceiptWords>().ok()) {
+        return Ok(words.0.contains(word));
+    }
+    let Some(declared) = core_pack::read_row(view, owner)?
+        .and_then(|(_, row)| row.declaration(&row.pin_in_force()?.hash).ok())
+    else {
+        return Ok(false);
+    };
+    let words = ReceiptWords(declared.words.receipt_words);
+    let found = words.0.contains(word);
+    let tables = BTreeSet::from([core_pack::TABLE_CATALOGUE]);
+    view.keep(key.as_bytes(), &tables, std::sync::Arc::new(words));
+    Ok(found)
+}
+
 /// The word a done act's receipt ends in (`Answer::ends_in`): one of the receipt words the declaration in force of
 /// the body's OWN pack lists (`words.receipt_words`), read from the pack's catalogue row. A word of another pack,
 /// of the core, an error word and a word nobody declared refuse the whole act; a body that names none leaves the
 /// receipt without a word, as before.
 fn receipt_word(gate: &Gate, judged: &Judged, ends_in: Option<Name>) -> Result<Option<Name>, Refusal> {
     let Some(word) = ends_in else { return Ok(None) };
-    let declared = core_pack::read_row(&gate.store.snapshot(), &judged.owner)?.and_then(|(_, row)| row.declaration(&row.pin_in_force()?.hash).ok());
-    if declared.is_some_and(|decl| decl.words.receipt_words.contains(&word)) {
+    if declares_receipt_word(&gate.store.snapshot(), &judged.owner, &word)? {
         return Ok(Some(word));
     }
     Err(Refusal::new(crate::words::RECEIPT_WORD_NOT_DECLARED, format!("{} answered that its receipt ends in {word}, which the pack {} does not declare among its words.receipt_words", judged.verb.name, judged.owner)))

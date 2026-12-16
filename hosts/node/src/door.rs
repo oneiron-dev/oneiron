@@ -236,11 +236,20 @@ impl Asked {
 const STOP_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 impl Host {
-    /// Serves the door at `door` until a `stop` comes in: between two turns of the loop, every line that came in is
-    /// answered. A socket that no host answers is taken over; one a living host answers is refused; anything else at
-    /// the door's path stays, and the error says what it is.
+    /// Serves the door until a `stop` comes in, answering lines between turns of the loop.
+    /// A socket that no host answers is taken over; one a living host answers is refused;
+    /// anything else at the door's path stays, and the error says what it is.
     pub fn serve(&mut self, door: &Path) -> io::Result<()> {
         self.serve_with_seats(door, None)
+    }
+
+    fn wait_after_turn(&self, quiet_since: Option<Instant>, turn: &crate::Turn) -> Duration {
+        let wait = match quiet_since {
+            Some(at) => DOOR_QUIET.saturating_sub(at.elapsed()),
+            None if turn.tick.more || self.gate.owes_work() => Duration::ZERO,
+            None => self.until(turn.tick.next_wake).min(LONGEST_SLEEP),
+        };
+        wait.min(self.reads_wait_left())
     }
 
     /// [`Host::serve`], with the seats' side of the door at `seats` when it is named.
@@ -286,12 +295,12 @@ impl Host {
             let parts_before = core_store::write_times();
             let steps_before = core_gate::tick::step_times();
             let yields = started && whole_at.elapsed() < WHOLE_TICK_AT_LEAST;
-            let quiet_in = line_at.map(|at| DOOR_QUIET.saturating_sub(at.elapsed())).filter(|left| yields && !left.is_zero());
-            if quiet_in.is_some() {
+            let quiet_since = line_at.filter(|at| yields && at.elapsed() < DOOR_QUIET);
+            if quiet_since.is_some() {
                 waiting.store(true, Ordering::SeqCst);
             }
             self.gate.yield_to_door(yields.then(|| waiting.clone()));
-            let turn = self.turn(budget);
+            let turn = self.turn_yielding(budget, || yields && waiting.load(Ordering::SeqCst));
             if !yields || !waiting.load(Ordering::SeqCst) {
                 whole_at = Instant::now();
             }
@@ -313,14 +322,7 @@ impl Host {
             for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
                 eprintln!("host.path: the machine {} was not reached: {}: {}", machine.0.to_hex(), refusal.word.as_str(), refusal.why);
             }
-            let wait = match quiet_in {
-                // The background work waits for the door to be quiet (a line that comes in is answered at once).
-                Some(_) => line_at.map_or(Duration::ZERO, |at| DOOR_QUIET.saturating_sub(at.elapsed())),
-                None if turn.tick.more || self.gate.owes_work() => Duration::ZERO,
-                None => {
-                    self.until(turn.tick.next_wake).min(LONGEST_SLEEP).min(self.reads_wait_left())
-                }
-            };
+            let wait = self.wait_after_turn(quiet_since, &turn);
             waiting.store(false, Ordering::SeqCst);
             let mut next = match asked.recv_timeout(wait) {
                 Ok(one) => Some(one),
@@ -352,7 +354,10 @@ impl Host {
                 // Between two lines: the commits of the plain reads that wait are written once the oldest reached
                 // its bound (a write that fails stops the Store: every later commit is refused with its word).
                 let _ = self.gate.drain_waiting_if_due();
-                next = asked.try_recv().ok();
+                // Even a continuously nonempty queue must give peers their full turn.
+                next = (whole_at.elapsed() < WHOLE_TICK_AT_LEAST)
+                    .then(|| asked.try_recv().ok())
+                    .flatten();
             }
         }
         // No further answers. Only outstanding lines hold senders, never idle connections.
@@ -654,28 +659,31 @@ impl Host {
                 Err(e) => Err((-32602, format!("the params do not read: {}", unquoted_text(&e, one.get())), None)),
             };
             answers.push(match answered {
-                Ok(value) => json!({"result": value}),
+                Ok(value) => object([("result", value)]),
                 Err((code, message, data)) => {
                     let mut error = json!({"code": code, "message": message});
                     if let Some(data) = data {
                         error["data"] = data;
                     }
-                    json!({"error": error})
+                    object([("error", error)])
                 }
             });
         }
         // THE ARRIVED IN THE SAME LINE (row hole-hook-start-time-red-on-head): a hook's start asks what came into its
         // room after its calls, in their line, so the start is three lines at the door.
-        let Some(arrived) = &params.arrived else { return Ok(json!({"answers": answers})) };
+        let answers = Value::Array(answers);
+        let Some(arrived) = &params.arrived else {
+            return Ok(object([("answers", answers)]));
+        };
         let arrived = match serde_json::from_str::<Params>(arrived.get()) {
             Ok(one) => self.door_arrived(&one, side),
             Err(e) => Err((-32602, format!("the params of arrived do not read: {}", unquoted_text(&e, arrived.get())), None)),
         };
         let arrived = match arrived {
-            Ok(value) => json!({"result": value}),
+            Ok(value) => object([("result", value)]),
             Err((code, message, data)) => json!({"error": {"code": code, "message": message, "data": data}}),
         };
-        Ok(json!({"answers": answers, "arrived": arrived}))
+        Ok(object([("answers", answers), ("arrived", arrived)]))
     }
 
     /// The frames of a call, for the key that proves it is theirs: `as` is read as `call` reads it. With no key
@@ -766,12 +774,12 @@ impl Host {
             },
         };
         match answer {
-            CallAnswer::Done { output, receipt } => Ok(json!({
-                "answer": "done",
-                "output": self.forms.output(&called, &output),
-                "output_raw": core_base::hex::encode(&output),
-                "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
-            })),
+            CallAnswer::Done { output, receipt } => Ok(object([
+                ("answer", "done".into()),
+                ("output", self.forms.output(&called, &output).unwrap_or(Value::Null)),
+                ("output_raw", core_base::hex::encode(&output).into()),
+                ("receipt", serde_json::to_value(receipt).unwrap_or(Value::Null)),
+            ])),
             CallAnswer::Held { held, receipt } => Ok(json!({
                 "answer": "held",
                 "held": serde_json::to_value(held).unwrap_or(Value::Null),
@@ -957,8 +965,14 @@ pub fn new_world_place() -> String {
     serde_json::to_string(&place).expect("a place is plain data")
 }
 
+// Move completed values into their envelopes. Passing a Value to json! rebuilds
+// the entire tree, including every entry of a verb listing, at each level.
+fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
 fn result(id: Value, result: Value) -> String {
-    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+    object([("jsonrpc", "2.0".into()), ("id", id), ("result", result)]).to_string()
 }
 
 fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> String {

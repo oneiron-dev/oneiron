@@ -103,7 +103,11 @@ pub(crate) fn with_served_floor(seen: &dyn View, kinds: &Register<KindDecl>, bat
     // its document's words, a row written from it) is no wider. Born held only at the birth: a rewrite keeps the field
     // that stands (the Owner's edit of a held row leaves its holder reading it).
     let born = batch.wants.iter().filter_map(|want| match want {
-        Want::Put(d) if !words_free(&d.key.table) && seen.get(&d.key).is_none() => kinds.get(&d.kind).and_then(|kind| kind.readers.birth_term()),
+        Want::Put(d) if !words_free(&d.key.table) => kinds
+            .get(&d.kind)?
+            .readers
+            .birth_term()
+            .filter(|_| seen.get(&d.key).is_none()),
         _ => None,
     });
     let born = born.map(|core_rows::store::BirthTerm::TheProvedWriter| Readers::named(writer)).reduce(|a, b| a.meet(&b));
@@ -386,7 +390,9 @@ fn land_with_outcomes(
     // c. The signed acts, folded as ONE run in the plan's order: each on the log and the state the
     // ones before it leave (G4's overlay), so a chain made in one commit counts whole (g5-1, g6-14).
     let arrived_acts = plan.end == ReceiptEnd::Received;
-    let mut folded = gate.folded.clone();
+    // With no signed acts only the sequence advances. Do not copy all the authority
+    // tables just to write that number.
+    let mut folded = None;
     let mut batch = core_rows::store::Batch::new();
     let mut appended = Vec::new();
     let mut outcomes = Vec::with_capacity(plan.acts.len());
@@ -414,14 +420,13 @@ fn land_with_outcomes(
                 return Err(not_counted(step, act, n, of));
             }
         }
-        if let Some(last) = steps.last() {
-            folded = last.next.clone();
-        }
-        // CHOICE[C25]: VA-3 is the commit's check of a change made on this machine, never of an act that arrived.
+        // CHOICE[C25]: only acts made here are subject to VA-3.
         if !arrived_acts {
-            crate::fold::check_ways_remain(&gate.folded, &folded)?;
+            let after = steps.last().map_or(&gate.folded, |step| &step.next);
+            crate::fold::check_ways_remain(&gate.folded, after)?;
         }
         for (step, act) in steps.into_iter().zip(&plan.acts) {
+            folded = Some(step.next);
             outcomes.push(step.outcome);
             if step.outcome != FoldOutcome::Known {
                 appended.push(act.id());
@@ -438,7 +443,7 @@ fn land_with_outcomes(
     // state as this commit leaves it (a take-back folded since the call, or in this very plan).
     // The rest of the judgement (role table, Settings, lifetimes) is `call.rs`'s, again, just before.
     if matches!(plan.end, ReceiptEnd::Applied | ReceiptEnd::IntentWritten) {
-        power_still_stands(&folded, &plan.header.under)?;
+        power_still_stands(folded.as_ref().unwrap_or(&gate.folded), &plan.header.under)?;
     }
 
     // b. The check of a row's writer against the stamp (memory-1); the checks of a body's tables
@@ -536,8 +541,10 @@ fn land_with_outcomes(
     match gate.writer.apply(change, may_wait.then_some((&receipt.id, &plan.header.call))) {
         Ok(committed) => {
             // h. Only now does the live folded state move.
-            folded.store_seq = committed.seq;
-            gate.folded = folded;
+            if let Some(next) = folded {
+                gate.folded = next;
+            }
+            gate.folded.store_seq = committed.seq;
             let done = CommitDone { committed, receipt };
             if changed_under(&done, &SETTING) {
                 relax_store(gate);

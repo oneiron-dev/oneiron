@@ -653,7 +653,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let granted = |verb: &core_pack_api::VerbDecl| judge.gives(verb);
             // A verb whose body is not here is listed with why (row hole-verbs-listed-when-passed-on): a pack this program
             // links under another declaration than the one in force waits on the Owner's pack.accept_upgrade.
-            let changed = gate.changed_packs();
+            // Only a missing body needs the catalogue comparison.
+            let changed = std::cell::LazyCell::new(|| gate.changed_packs());
             let not_here = |pack: &Name| match changed.iter().find(|c| &c.pack == pack) {
                 Some(c) => pack_verbs::NotHereListed::waits_for_upgrade(c.in_force, c.linked),
                 None => pack_verbs::NotHereListed::no_body(),
