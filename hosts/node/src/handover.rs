@@ -1,0 +1,323 @@
+//! One serving turn carries a slice of a peer's pass. Until the last slice
+//! leaves, the cursor belongs to this host alone: the path has not taken a
+//! hand-over, and no applied word for it can advance the feed.
+use crate::{Gate, Handed, MachineId, Pass, ReceiveReport, Run, Times, frame};
+use core_base::fingerprint::Id;
+use core_gate::receive::{AskSender, Outgoing};
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+// Give a newly met peer a short first turn even on a modest copy. A large
+// backlog then amortizes the door's connection and proof over bigger slices.
+const FIRST: usize = 128;
+const PER_TURN: usize = 1024;
+
+pub(super) struct Sending {
+    plan: Outgoing,
+    sent: usize,
+    began: Instant,
+}
+
+pub(super) struct Part {
+    pub(super) at: u64,
+    pub(super) began: Instant,
+    pub(super) wants: Id,
+    pub(super) left_out: usize,
+    pub(super) finished: bool,
+    pub(super) units: Vec<Vec<u8>>,
+    offset: usize,
+}
+
+impl Handed {
+    /// Only a word for a finished send can advance the base. In particular,
+    /// an answer arriving during a retry makes the rest of that retry moot.
+    pub(super) fn accept_applied(&mut self, at: u64) -> bool {
+        if self.applied >= Some(at) {
+            return false;
+        }
+        let Some(&(wants, owes)) = self.flying.get(&at) else {
+            return false;
+        };
+        (self.applied, self.applied_wants, self.applied_owes) = (Some(at), wants, owes);
+        self.flying.retain(|commit, _| *commit > at);
+        if self
+            .sending
+            .as_ref()
+            .is_some_and(|lot| lot.plan.commit() <= at)
+        {
+            self.sending = None;
+        }
+        true
+    }
+
+    pub(super) fn refused(&mut self, at: u64) {
+        if let Some((_, owes)) = self.flying.get_mut(&at) {
+            *owes = Some(crate::REFUSED_OWES);
+        } else if self.applied == Some(at) {
+            self.applied_owes = Some(crate::REFUSED_OWES);
+        }
+    }
+
+    pub(super) fn send(
+        &self,
+        path: &mut impl core_replica::path::Port,
+        from: MachineId,
+        peer: MachineId,
+        part: Option<&Part>,
+        owed: &[Vec<u8>],
+        reconnect: bool,
+    ) -> Result<(), core_base::register::Refusal> {
+        // After a refusal, check the path (including the door's proof) with no
+        // payload first. A failed reconnect does not begin another hand-over.
+        if reconnect {
+            path.send(from, peer, Vec::new())?;
+        }
+        // A retry while its applied word is in flight belongs to the same lot.
+        if let Some(first) = part
+            && first.starts_lot()
+            && !self.flying.contains_key(&first.at)
+        {
+            crate::door::trace_commit("handing", peer, first.at);
+        }
+        let mut frames = part.map_or_else(Vec::new, Part::frames);
+        frames.extend_from_slice(owed);
+        path.send(from, peer, frames)
+    }
+
+    pub(super) fn starting(&self) -> bool {
+        self.sending
+            .as_ref()
+            .is_some_and(|s| s.sent > 0 && s.sent <= FIRST)
+    }
+
+    fn note_pass(&self, peer: MachineId, pass: Pass, passes: &mut Vec<(MachineId, Pass)>) {
+        if let Pass::Full { why, looked } = &pass
+            && self.applied.is_some()
+        {
+            eprintln!(
+                "host.send: the whole vault passed over for the machine {} ({looked} rows): {why}",
+                peer.0.to_hex()
+            );
+        }
+        passes.push((peer, pass));
+    }
+
+    pub(super) fn part(
+        &mut self,
+        gate: &Gate,
+        peer: MachineId,
+        now: Times,
+        serving: bool,
+        passes: &mut Vec<(MachineId, Pass)>,
+    ) -> Option<Part> {
+        let began = Instant::now();
+        let base = self.applied.zip(self.applied_wants);
+        if !serving {
+            let all = gate.units_owed(peer, now, base, self.applied_owes);
+            self.note_pass(peer, all.pass, passes);
+            return Some(Part {
+                at: gate.seq(),
+                began,
+                wants: all.wants,
+                left_out: all.left_out,
+                finished: true,
+                units: all.units,
+                offset: 0,
+            });
+        }
+        let mut lot = match self.sending.take() {
+            Some(lot) => lot,
+            None => {
+                let plan = gate.outgoing(peer, now, base, self.applied_owes).ok()?;
+                self.note_pass(peer, plan.pass().clone(), passes);
+                Sending {
+                    plan,
+                    sent: 0,
+                    began,
+                }
+            }
+        };
+        let limit = if lot.sent == 0 && self.applied.is_none() {
+            FIRST
+        } else {
+            PER_TURN
+        };
+        // A cut invalidated between turns is dropped, not closed. Start again
+        // from the last applied base, never from an unacknowledged offset.
+        let units = lot.plan.next_part(gate, now, limit)?;
+        let part = Part {
+            at: lot.plan.commit(),
+            began: lot.began,
+            wants: lot.plan.wants(),
+            left_out: lot.plan.left_out(),
+            finished: lot.plan.finished(),
+            units,
+            offset: lot.sent,
+        };
+        if !part.finished {
+            lot.sent += part.units.len();
+            self.sending = Some(lot);
+        }
+        Some(part)
+    }
+}
+
+impl Part {
+    pub(super) fn empty_pass(&self) -> bool {
+        self.finished && self.offset == 0 && self.units.is_empty()
+    }
+
+    pub(super) fn starts_lot(&self) -> bool {
+        self.offset == 0 && !self.units.is_empty()
+    }
+
+    pub(super) fn has_frames(&self) -> bool {
+        !self.units.is_empty() || (self.offset > 0 && self.finished)
+    }
+
+    fn frames(&self) -> Vec<Vec<u8>> {
+        if self.offset == 0 {
+            if self.units.is_empty() {
+                return Vec::new();
+            }
+            if self.finished {
+                return std::iter::once(frame::commit(frame::AT, self.at))
+                    .chain(self.units.iter().map(|unit| frame::of(frame::UNIT, unit)))
+                    .collect();
+            }
+        }
+        let mut frames: Vec<_> = self
+            .units
+            .iter()
+            .enumerate()
+            .map(|(i, unit)| numbered(frame::PART, self.at, self.offset + i, unit))
+            .collect();
+        if self.finished {
+            frames.push(numbered(
+                frame::END,
+                self.at,
+                self.offset + self.units.len(),
+                &[],
+            ));
+        }
+        frames
+    }
+}
+
+// Each unit identifies its lot and position independently. A missing part,
+// a retry from zero or a different sender's frames cannot close a prefix.
+fn numbered(kind: u8, at: u64, index: usize, bytes: &[u8]) -> Vec<u8> {
+    [
+        &[kind][..],
+        &at.to_le_bytes(),
+        &(index as u64).to_le_bytes(),
+        bytes,
+    ]
+    .concat()
+}
+
+fn position(rest: &[u8]) -> Option<(u64, usize, &[u8])> {
+    let (at, rest) = rest.split_first_chunk::<8>()?;
+    let (index, bytes) = rest.split_first_chunk::<8>()?;
+    Some((
+        u64::from_le_bytes(*at),
+        usize::try_from(u64::from_le_bytes(*index)).ok()?,
+        bytes,
+    ))
+}
+
+#[derive(Default)]
+pub(super) struct Incoming(BTreeMap<MachineId, (u64, Vec<Vec<u8>>)>);
+
+impl Incoming {
+    pub(super) fn discard(&mut self, from: MachineId) {
+        self.0.remove(&from);
+    }
+
+    pub(super) fn push(&mut self, from: MachineId, rest: &[u8]) {
+        let Some((at, offset, unit)) = position(rest) else {
+            self.discard(from);
+            return;
+        };
+        if offset == 0 {
+            self.0.insert(from, (at, Vec::new()));
+        }
+        if let Some((commit, units)) = self.0.get_mut(&from)
+            && *commit == at
+            && units.len() == offset
+        {
+            units.push(unit.to_vec());
+        } else {
+            self.discard(from);
+        }
+    }
+
+    pub(super) fn end(&mut self, from: MachineId, rest: &[u8]) -> Option<Run> {
+        let (commit, units) = self.0.remove(&from)?;
+        let (at, total, []) = position(rest)? else {
+            return None;
+        };
+        (at == commit && total == units.len()).then_some(Run {
+            from,
+            at: Some(at),
+            units,
+            split: true,
+        })
+    }
+}
+
+/// Bound the receive overlay of a bulk delivery. Only the caller of this
+/// function sends the lot's word, after every group and all its receipts.
+pub(super) fn receive(gate: &mut Gate, run: &Run, now: Times, ask: AskSender<'_>) -> ReceiveReport {
+    const GROUP: usize = 2048;
+    let from = run.from;
+    let units = &run.units;
+    if !run.split || units.len() <= GROUP {
+        return gate.receive_asking(from, units.to_vec(), now, ask);
+    }
+    let mut all = ReceiveReport::default();
+    for group in units.chunks(GROUP) {
+        let report = gate.receive_asking(from, group.to_vec(), now, ask);
+        all.taken += report.taken;
+        all.known += report.known;
+        all.waiting += report.waiting;
+        all.refused.extend(report.refused);
+        all.receipts.extend(report.receipts);
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+
+    #[test]
+    fn a_gap_or_a_wrong_end_never_delivers_a_prefix() {
+        let from = MachineId(Id::of(Purpose::new("test.host.parts"), &[]));
+        let mut incoming = Incoming::default();
+        let first = numbered(frame::PART, 4, 0, b"first");
+        let second = numbered(frame::PART, 4, 1, b"second");
+        let end = numbered(frame::END, 4, 2, &[]);
+        incoming.push(from, &first[1..]);
+        assert!(incoming.end(from, &end[1..]).is_none());
+        incoming.push(from, &first[1..]);
+        incoming.push(from, &numbered(frame::PART, 4, 2, b"gap")[1..]);
+        assert!(incoming.end(from, &end[1..]).is_none());
+        incoming.push(from, &first[1..]);
+        incoming.push(from, &second[1..]);
+        assert!(
+            incoming
+                .end(from, &numbered(frame::END, 5, 2, &[])[1..])
+                .is_none()
+        );
+        incoming.push(from, &first[1..]);
+        incoming.push(from, &second[1..]);
+        let run = incoming.end(from, &end[1..]).unwrap();
+        assert_eq!(
+            (run.from, run.at, run.units),
+            (from, Some(4), vec![b"first".to_vec(), b"second".to_vec()])
+        );
+        assert!(incoming.end(from, &end[1..]).is_none());
+    }
+}

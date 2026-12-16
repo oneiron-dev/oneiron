@@ -2,6 +2,9 @@
 //! authority log first ... Then the catalogue rows. Then the rest"; RP-4, RP-6): decided here, by
 //! the machine that sends, from the peer's wants.
 
+mod outgoing;
+pub use outgoing::Outgoing;
+
 use super::handed::peer_wants;
 use crate::types::Times;
 use crate::Gate;
@@ -58,6 +61,30 @@ impl Pass {
     }
 }
 
+fn changes_after(
+    gate: &Gate,
+    snapshot: &Snapshot,
+    peer: MachineId,
+    mark: core_base::fingerprint::Id,
+    base: Option<(u64, core_base::fingerprint::Id)>,
+    owes: Option<&'static str>,
+) -> Result<u64, &'static str> {
+    let (after, was) = base.ok_or("a peer new to this open")?;
+    if let Some(why) = owes {
+        return Err(why);
+    }
+    if was != mark {
+        return Err("the peer's wants changed, or a kind started to travel");
+    }
+    if gate.store.feed_pruned_through() > after || after > core_rows::store::View::seq(snapshot) {
+        return Err("the feed no longer keeps what follows the commit the peer applied");
+    }
+    if !gate.copy.joined || peer_copy(snapshot, peer).state == StoredBehind::BehindErase {
+        return Err("the peer is behind an erase, or this copy has not joined");
+    }
+    Ok(after)
+}
+
 /// [`Gate::units_owed`](crate::Gate::units_owed): `owes` names why the peer is owed more than the feed since
 /// `base` (a hand-over left rows out, or the peer refused units of one), and then the whole vault is passed over.
 pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Option<(u64, core_base::fingerprint::Id)>, owes: Option<&'static str>) -> Handing {
@@ -68,19 +95,10 @@ pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Opti
         let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, None);
         Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Full { why, looked }, left_out }
     };
-    let Some((after, was)) = base else { return full("a peer new to this open") };
-    if let Some(why) = owes {
-        return full(why);
-    }
-    if was != mark {
-        return full("the peer's wants changed, or a kind started to travel");
-    }
-    if gate.store.feed_pruned_through() > after || after > core_rows::store::View::seq(&snapshot) {
-        return full("the feed no longer keeps what follows the commit the peer applied");
-    }
-    if !gate.copy.joined || peer_copy(&snapshot, peer).state == StoredBehind::BehindErase {
-        return full("the peer is behind an erase, or this copy has not joined");
-    }
+    let after = match changes_after(gate, &snapshot, peer, mark, base, owes) {
+        Ok(after) => after,
+        Err(why) => return full(why),
+    };
     let changed: BTreeSet<RowKey> = gate.store.feed_since(after).into_iter().map(|entry| entry.key).collect();
     let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, Some(&changed));
     Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Changes { after, looked }, left_out }

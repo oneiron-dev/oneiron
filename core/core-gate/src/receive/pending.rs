@@ -25,8 +25,8 @@ pub(crate) struct RowRun {
     base: Snapshot,
     /// What the units of the run write, by key; `None` for a delete.
     laid: BTreeMap<RowKey, Option<Row>>,
-    /// The keys the run's batch writes or deletes (stamped by the commit, after the arriving ops).
-    batch_written: BTreeSet<RowKey>,
+    /// Keys written by the stamped batch or with a blob binding changed by this run.
+    conflicts: BTreeSet<RowKey>,
     pub(crate) carried: Vec<Op>,
     pub(crate) batch: Batch,
     pub(crate) thens: Vec<Then>,
@@ -45,7 +45,7 @@ impl RowRun {
         RowRun {
             base,
             laid: BTreeMap::new(),
-            batch_written: BTreeSet::new(),
+            conflicts: BTreeSet::new(),
             carried: Vec::new(),
             batch: Batch::new(),
             thens: Vec::new(),
@@ -64,9 +64,9 @@ impl RowRun {
     /// large bytes is a write of its row's key (an answer may be only such steps, for a row held as it arrived).
     /// And a write of a key an earlier unit of the run bound bytes to: the Store's list it was judged on is stale.
     pub(crate) fn conflicts(&self, taken: &Taken) -> bool {
-        let bound_in_run = |key: &RowKey| self.carried.iter().any(|op| matches!(op, Op::UseBlobFor { key: k, .. } | Op::DropBlobFor { key: k, .. } if k == key));
         taken.carried.iter().any(|op| match op {
-            Op::Put { key, .. } | Op::Delete { key } | Op::UseBlobFor { key, .. } | Op::DropBlobFor { key, .. } => self.batch_written.contains(key) || bound_in_run(key),
+            Op::Put { key, .. } | Op::Delete { key } | Op::UseBlobFor { key, .. }
+            | Op::DropBlobFor { key, .. } => self.conflicts.contains(key),
             _ => false,
         })
     }
@@ -85,6 +85,9 @@ impl RowRun {
                 Op::Delete { key } => {
                     self.laid.insert(key.clone(), None);
                 }
+                Op::UseBlobFor { key, .. } | Op::DropBlobFor { key, .. } => {
+                    self.conflicts.insert(key.clone());
+                }
                 _ => {}
             }
         }
@@ -96,11 +99,11 @@ impl RowRun {
                     // wins and is caught by `conflicts`, and is judged again on the true row.
                     let row = Row::new(d.kind.clone(), d.place, pending_stamp(), d.body.clone()).with_readers(d.readers.clone());
                     self.laid.insert(d.key.clone(), Some(row));
-                    self.batch_written.insert(d.key.clone());
+                    self.conflicts.insert(d.key.clone());
                 }
                 Want::Delete(key) => {
                     self.laid.insert(key.clone(), None);
-                    self.batch_written.insert(key.clone());
+                    self.conflicts.insert(key.clone());
                 }
                 Want::Owe { .. } => {}
             }

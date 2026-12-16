@@ -220,15 +220,24 @@ pub fn units_for_peer_counted(snapshot: &dyn WholeView, machines: &MachinePart, 
 /// The caller sends this only while the peer's wants are the same as when it applied ([`wants_mark`]). Gives the
 /// units and the number of rows passed over.
 pub fn units_for_rows(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, changed: &BTreeSet<RowKey>) -> (Vec<Unit>, usize) {
+    let (keys, looked) = keys_for_rows(snapshot, machines, peer, catalogue_table, changed);
+    let units = units_at_keys(snapshot, machines, peer, catalogue_table, &keys);
+    (units, looked)
+}
+
+/// The keys of an incremental pass, including the rows carrying changed lists and
+/// lineage. Expand once, before taking slices: two feed keys can name the same row.
+pub fn keys_for_rows(
+    snapshot: &dyn WholeView,
+    machines: &MachinePart,
+    peer: &PeerWants,
+    catalogue_table: Option<&Name>,
+    changed: &BTreeSet<RowKey>,
+) -> (Vec<RowKey>, usize) {
     if !sends_to(snapshot, machines, peer) {
         return (Vec::new(), 0);
     }
-    let looked = std::cell::Cell::new(0usize);
-    let judge = |key: &RowKey| {
-        looked.set(looked.get() + 1);
-        let row = snapshot.get(key)?;
-        unit_for_peer(snapshot, peer, &wants_of_one_row(snapshot, peer, key), catalogue_table, key, &row)
-    };
+    let mut looked = 0;
     let mut keys: BTreeSet<RowKey> = BTreeSet::new();
     let mut lists_of_unsent: BTreeSet<RowKey> = BTreeSet::new();
     for key in changed {
@@ -237,7 +246,10 @@ pub fn units_for_rows(snapshot: &dyn WholeView, machines: &MachinePart, peer: &P
         } else if key.table == TABLE_HOLDERS {
             if let Some(about) = core_memory::row_of_holders_key(key) {
                 keys.extend(parts_of(snapshot, &about));
-                if judge(&about).is_none() {
+                looked += 1;
+                let row = units_at_keys(snapshot, machines, peer, catalogue_table,
+                    std::slice::from_ref(&about));
+                if row.is_empty() {
                     lists_of_unsent.insert(about.clone());
                 }
                 keys.insert(about);
@@ -249,15 +261,34 @@ pub fn units_for_rows(snapshot: &dyn WholeView, machines: &MachinePart, peer: &P
     if !lists_of_unsent.is_empty() {
         // A list of a row this peer is not sent rides only in the units of the rows written from it.
         for (bytes, row) in snapshot.scan(&TABLE_LINEAGE, &[]) {
-            looked.set(looked.get() + 1);
+            looked += 1;
             let from = row.read::<core_memory::lineage::Lineage>().is_some_and(|l| l.sources.keys().any(|s| lists_of_unsent.contains(s)));
             if from {
                 keys.extend(core_memory::row_of_lineage_key(&RowKey::new(TABLE_LINEAGE, bytes)));
             }
         }
     }
-    let units = keys.iter().filter_map(judge).collect();
-    (units, looked.get())
+    looked += keys.len();
+    (keys.into_iter().collect(), looked)
+}
+
+/// One slice in the caller's order. The keys are candidates only: use the same
+/// admission and row judgement as the full pass, on its original snapshot.
+pub fn units_at_keys(
+    snapshot: &dyn WholeView,
+    machines: &MachinePart,
+    peer: &PeerWants,
+    catalogue_table: Option<&Name>,
+    keys: &[RowKey],
+) -> Vec<Unit> {
+    if !sends_to(snapshot, machines, peer) {
+        return Vec::new();
+    }
+    keys.iter().filter_map(|key| {
+        let row = snapshot.get(key)?;
+        let want = wants_of_one_row(snapshot, peer, key);
+        unit_for_peer(snapshot, peer, &want, catalogue_table, key, &row)
+    }).collect()
 }
 
 /// The mark of everything the sender judges `peer` by beside each row: the Gate's [`PeerWants`] (its Grant, level,
@@ -273,7 +304,7 @@ pub fn wants_mark(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerW
 
 /// False for a peer that is sent nothing at all: this copy has not joined, the machine is out, its
 /// Grant admits nothing, or it is thin.
-fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> bool {
+pub fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> bool {
     copy_state(snapshot).joined && machines.is_in(&peer.machine) && !peer.carriage.is_nothing() && peer.level != Level::Thin
 }
 
@@ -454,13 +485,24 @@ pub fn fresh_state_for(
     peer: &PeerWants,
     catalogue_table: Option<&Name>,
 ) -> Result<Vec<Unit>, Refusal> {
+    may_send_fresh(snapshot, this, machines)?;
+    Ok(units_for_peer(snapshot, machines, peer, catalogue_table))
+}
+
+/// Admission for a fresh state, also checked between slices of a hand-over.
+pub fn may_send_fresh(
+    snapshot: &dyn WholeView,
+    this: MachineId,
+    machines: &MachinePart,
+) -> Result<(), Refusal> {
     if machines.home() != Some(this) {
-        return Err(Refusal::new(words::NOT_HOME, "only the home machine sends a fresh state of a part"));
+        return Err(Refusal::new(words::NOT_HOME,
+            "only the home machine sends a fresh state of a part"));
     }
     if !copy_state(snapshot).joined {
         return Err(Refusal::new(crate::copies::words::WAITS_FOR_JOIN, "this copy has not joined: no fresh state leaves it"));
     }
-    Ok(units_for_peer(snapshot, machines, peer, catalogue_table))
+    Ok(())
 }
 
 /// A write of this machine that gave way when a part was replaced, kept for its writer (RP-14).

@@ -138,6 +138,16 @@ const WHOLE_TICK_AT_LEAST: Duration = Duration::from_millis(500);
 /// coming, a tick does its markers only and the next line is never answered behind a heard job or a firing.
 const DOOR_QUIET: Duration = Duration::from_millis(50);
 
+/// The flag is shared with outside ports. Even an early return from bind must
+/// put the host back into synchronous, whole-turn mode.
+struct Serving(Arc<AtomicBool>);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The word of a call the seats' side does not carry: it asks for this machine's key, or for a method of the
 /// Owner's side.
 pub const NOT_THE_OWNERS_SIDE: &str = "host.door_not_the_owners_side";
@@ -246,8 +256,15 @@ impl Host {
     fn wait_after_turn(&self, quiet_since: Option<Instant>, turn: &crate::Turn) -> Duration {
         let wait = match quiet_since {
             Some(at) => DOOR_QUIET.saturating_sub(at.elapsed()),
+            // A connection made during the first send may still be on its way
+            // from accept to the loop. Give it a quiet window, not just a poll.
+            None if self.handed.values().any(crate::Handed::starting) => DOOR_QUIET,
             None if turn.tick.more || self.gate.owes_work() => Duration::ZERO,
-            None => self.until(turn.tick.next_wake).min(LONGEST_SLEEP),
+            None => {
+                let commit = self.gate.seq();
+                let retry = self.handed.values().filter_map(|h| h.next_try(commit)).min();
+                self.until(turn.tick.next_wake.into_iter().chain(retry).min()).min(LONGEST_SLEEP)
+            }
         };
         wait.min(self.reads_wait_left())
     }
@@ -259,6 +276,7 @@ impl Host {
         self.state_keys_once();
         // From here a loop serves: a model call is sent beside it, and the door answers while the model works.
         self.serving.store(true, Ordering::SeqCst);
+        let _serving = Serving(self.serving.clone());
         let listeners = [Some((door, Side::Owners)), seats.map(|at| (at, Side::Seats))].into_iter().flatten().map(|(at, side)| bind(at).map(|l| (at.to_path_buf(), l, side))).collect::<io::Result<Vec<_>>>()?;
         let stopped = Arc::new(AtomicBool::new(false));
         // Raised by a conversation when it hands the loop a line, lowered by the loop before it looks for lines: a turn's
@@ -312,11 +330,6 @@ impl Host {
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
                 eprintln!("host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={} {} took={}us{}", unix_ms(), began.elapsed().as_millis(), kept.elapsed().as_millis(), write_parts(parts_before), began.elapsed().as_micros(), step_parts(&steps_before));
-                // What the turn handed another machine (row m3-first-hook-after-a-fill-in-time: the check sees when the
-                // backlog of a machine that was away leaves).
-                for (machine, units) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().ok().map(|units| (machine, units))) {
-                    eprintln!("host.sent: {} {} units={units} out={went_out}", unix_ms(), machine.0.to_hex());
-                }
             }
             // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
             for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
@@ -365,6 +378,10 @@ impl Host {
         drop(pending);
         let _ = written.recv_timeout(STOP_ANSWER_WAIT);
         self.gate.yield_to_door(None);
+        // An unfinished lot never moved the base. A later driver starts afresh.
+        for handed in self.handed.values_mut() {
+            handed.sending = None;
+        }
         // What the door's log was handed is written before the host ends (the `stop` line's open and call among it).
         log_written(STOP_ANSWER_WAIT);
         stopped.store(true, Ordering::SeqCst);
@@ -1004,7 +1021,19 @@ fn bind(at: &Path) -> io::Result<UnixListener> {
     UnixListener::bind(at)
 }
 
-/// The call's id: from its name when the caller gives one, else fresh.
+pub(super) fn trace_commit(event: &str, peer: core_machine::MachineId, at: u64) {
+    if std::env::var_os(TURN_TRACE_VAR).is_some() {
+        eprintln!("host.{event}: {} {} at={at}", unix_ms(), peer.0.to_hex());
+    }
+}
+
+pub(super) fn trace_sent(peer: core_machine::MachineId, units: usize, took: Duration) {
+    if std::env::var_os(TURN_TRACE_VAR).is_some() {
+        let out = took.as_millis();
+        eprintln!("host.sent: {} {} units={units} out={out}", unix_ms(), peer.0.to_hex());
+    }
+}
+
 /// Now, in milliseconds since 1970 (the trace's clock, which a check compares with its own).
 fn unix_ms() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis())
@@ -1024,6 +1053,7 @@ fn method_and_verb(line: &str) -> (String, String) {
     (method, verb.filter(|verb| !verb.is_empty()).unwrap_or_else(|| "-".into()))
 }
 
+/// The call's id: from its name when the caller gives one, else fresh.
 fn call_id(params: &Params) -> CallId {
     match params.call.as_deref() {
         Some(name) => CallId::of(&[name.as_bytes()]),

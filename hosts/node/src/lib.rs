@@ -20,6 +20,7 @@
 
 pub mod child;
 pub mod door;
+mod handover;
 pub mod forms;
 pub mod shape;
 pub mod wants;
@@ -207,6 +208,10 @@ mod frame {
     /// commit number (8 bytes, little-endian) and the number refused (4 bytes, little-endian). It goes before the
     /// [`APPLIED`] of the same hand-over, and the sender owes the receiver the whole vault at a following commit.
     pub const REFUSED: u8 = 5;
+    /// A unit of a split hand-over: commit and offset (two little-endian u64s), then the unit.
+    pub const PART: u8 = 6;
+    /// Closes that lot: commit and total number of units, in the same form.
+    pub const END: u8 = 7;
 
     pub fn of(kind: u8, bytes: &[u8]) -> Vec<u8> {
         [&[kind][..], bytes].concat()
@@ -366,7 +371,9 @@ pub struct Host {
     pieces: BTreeMap<MachineId, BTreeMap<Vec<u8>, Vec<u8>>>,
     /// For each sender, its last run whose rows wait for a piece asked of it (with the sender's commit it was handed
     /// at, when named): handed in again in the turn its pieces arrive, and replaced by its next run.
-    waiting: BTreeMap<MachineId, (Option<u64>, Vec<Vec<u8>>)>,
+    waiting: BTreeMap<MachineId, Run>,
+    /// A partial lot is not an arrival. Only its matching end gives a run to the Gate.
+    incoming: handover::Incoming,
     /// Where the next turn's hand-overs start among the machines met.
     next: usize,
     /// What other machines hand to this machine's door, when the host hears them there ([`Host::hear_at_door`]).
@@ -377,8 +384,7 @@ pub struct Host {
     keys_tried_at: Option<u64>,
     /// The text of the recovery kit of the vault this open made, until the opener takes it.
     kit: Option<Zeroizing<String>>,
-    /// Set once the host's loop serves ([`Host::serve_with_seats`]): from then on the ports with an awaited send run
-    /// their sends beside it ([`outside::Beside`]).
+    /// Only while serving: slice hand-overs and send awaited effects beside the loop.
     serving: Arc<AtomicBool>,
     /// The kept file of the turns that came in ([`CAME_IN_FILE`]); with the commit it is written through, the commit
     /// its first line names, and the turn lines it holds.
@@ -394,8 +400,9 @@ pub struct Host {
 
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
 /// on the other machine's own word alone: a path that took the units says only that they left.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 struct Handed {
+    sending: Option<handover::Sending>,
     /// The commit number of this machine up to which the other machine holds what it is handed: the hand-over it
     /// said its Gate applied ([`frame::APPLIED`]), or a commit at which the Gate handed it nothing.
     applied: Option<u64>,
@@ -438,6 +445,9 @@ impl Handed {
     /// The moment the loop turns for this machine again with no new commit: the end of the pause after a refusal, or
     /// of the wait for the other machine's word at `commit`.
     fn next_try(&self, commit: u64) -> Option<Moment> {
+        if self.sending.is_some() {
+            return Some(Moment(0));
+        }
         match self.sent {
             None => (self.retry_at > 0).then_some(Moment(self.retry_at)),
             Some(sent) => (self.applied.is_none_or(|applied| applied < sent) && self.applied != Some(commit)).then_some(Moment(self.again_at)),
@@ -447,7 +457,12 @@ impl Handed {
 
 /// One run that arrived: its sender, the sender's commit number it was handed at (when the sender named one), and
 /// its units.
-type Run = (MachineId, Option<u64>, Vec<Vec<u8>>);
+struct Run {
+    from: MachineId,
+    at: Option<u64>,
+    units: Vec<Vec<u8>>,
+    split: bool,
+}
 
 /// What one turn of the loop did.
 #[derive(Clone, Debug)]
@@ -544,6 +559,7 @@ impl Host {
             owed,
             pieces,
             waiting,
+            incoming: Default::default(),
             next: 0,
             given: None,
             keys_stated: false,
@@ -718,7 +734,9 @@ impl Host {
     /// lacks waits (`ReceiveReport::waiting`), nothing of it written, until [`Host::receive_asking`] takes it.
     pub fn receive(&mut self) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived().0;
-        let received = arrived.into_iter().map(|(from, _, units)| (from, self.gate.receive(from, units, self.clock.now()))).collect();
+        let received = arrived.into_iter().map(|run| {
+            (run.from, self.gate.receive(run.from, run.units, self.clock.now()))
+        }).collect();
         self.keep_came_in();
         received
     }
@@ -729,7 +747,12 @@ impl Host {
     /// bytes only.
     pub fn receive_asking(&mut self, ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived().0;
-        let received = arrived.into_iter().map(|(from, _, units)| (from, self.gate.receive_asking(from, units, self.clock.now(), &mut |bytes| ask(from, bytes)))).collect();
+        let received = arrived.into_iter().map(|run| {
+            let from = run.from;
+            let report = self.gate.receive_asking(from, run.units, self.clock.now(),
+                &mut |bytes| ask(from, bytes));
+            (from, report)
+        }).collect();
         self.keep_came_in();
         received
     }
@@ -752,30 +775,41 @@ impl Host {
         let mut answered = BTreeSet::new();
         for (from, message) in self.path.take(self.machine()) {
             match message.split_first() {
-                Some((&frame::AT, at)) => match runs.last_mut() {
-                    Some((last, handed_at, _)) if *last == from => *handed_at = frame::commit_of(at).or(*handed_at),
-                    _ => runs.push((from, frame::commit_of(at), Vec::new())),
-                },
+                Some((&frame::PART, rest)) => {
+                    self.incoming.push(from, rest);
+                    // A returning peer need not finish its own lot before ours starts.
+                    if let Some(handed) = self.handed.get_mut(&from) {
+                        handed.retry_at = 0;
+                    }
+                }
+                Some((&frame::END, rest)) => {
+                    runs.extend(self.incoming.end(from, rest));
+                }
+                Some((&frame::AT, at)) => {
+                    self.incoming.discard(from);
+                    match runs.last_mut() {
+                        Some(last) if !last.split && last.from == from => {
+                            last.at = frame::commit_of(at).or(last.at);
+                        }
+                        _ => runs.push(Run {
+                            from, at: frame::commit_of(at), units: Vec::new(), split: false,
+                        }),
+                    }
+                }
                 Some((&frame::APPLIED, at)) => {
                     if let Some(handed) = self.handed.get_mut(&from)
                         && let Some(at) = frame::commit_of(at)
-                        && handed.applied < Some(at)
-                        && let Some(&(wants, owes)) = handed.flying.get(&at)
+                        && handed.accept_applied(at)
                     {
-                        (handed.applied, handed.applied_wants, handed.applied_owes) = (Some(at), wants, owes);
-                        handed.flying.retain(|commit, _| *commit > at);
                         self.gate.hold_feed_for(from, handed.applied, now.recording);
+                        door::trace_commit("applied", from, at);
                     }
                 }
                 Some((&frame::REFUSED, rest)) => {
                     if let Some(handed) = self.handed.get_mut(&from)
                         && let Some((at, _count)) = frame::refused_of(rest)
                     {
-                        if let Some((_, owes)) = handed.flying.get_mut(&at) {
-                            *owes = Some(REFUSED_OWES);
-                        } else if handed.applied == Some(at) {
-                            handed.applied_owes = Some(REFUSED_OWES);
-                        }
+                        handed.refused(at);
                     }
                 }
                 Some((&frame::ASK, ask)) => {
@@ -801,8 +835,8 @@ impl Host {
                         _ => message,
                     };
                     match runs.last_mut() {
-                        Some((last, _, units)) if *last == from => units.push(unit),
-                        _ => runs.push((from, None, vec![unit])),
+                        Some(last) if !last.split && last.from == from => last.units.push(unit),
+                        _ => runs.push(Run { from, at: None, units: vec![unit], split: false }),
                     }
                 }
             }
@@ -818,27 +852,30 @@ impl Host {
     /// to be applied, so a sender hands it again to a machine that stopped before its Gate had it.
     fn carry_in(&mut self) -> Vec<(MachineId, ReceiveReport)> {
         let (runs, answered) = self.arrived();
-        // A sender's newer run replaces the one held back: there is no cursor per peer yet, so every run is the
-        // whole state its sender gives this machine (`core_gate::receive::exchange_until_quiet`).
-        for (from, ..) in &runs {
-            self.waiting.remove(from);
-        }
+        // A completed hand-over supersedes the previous run waiting on this peer;
+        // its individual parts never do.
         let mut handed = runs;
-        handed.extend(answered.into_iter().filter_map(|from| self.waiting.remove(&from).map(|(at, units)| (from, at, units))));
+        for run in &handed {
+            self.waiting.remove(&run.from);
+        }
+        handed.extend(answered.into_iter().filter_map(|from| self.waiting.remove(&from)));
         let now = self.clock.now();
         let mut received = Vec::with_capacity(handed.len());
-        for (from, at, units) in handed {
+        for run in handed {
+            let (from, at) = (run.from, run.at);
             let mut missed = false;
             let (pieces, owed) = (self.pieces.entry(from).or_default(), self.owed.entry(from).or_default());
-            let mut report = self.gate.receive_asking(from, units.clone(), now, &mut |ask| match pieces.get(ask) {
-                Some(piece) => Ok(piece.clone()),
-                None => {
-                    missed = true;
-                    let ask = frame::of(frame::ASK, ask);
-                    if !owed.contains(&ask) {
-                        owed.push(ask);
+            let mut report = handover::receive(&mut self.gate, &run, now, &mut |ask| {
+                match pieces.get(ask) {
+                    Some(piece) => Ok(piece.clone()),
+                    None => {
+                        missed = true;
+                        let ask = frame::of(frame::ASK, ask);
+                        if !owed.contains(&ask) {
+                            owed.push(ask);
+                        }
+                        Err(Refusal::new(core_replica::words::PEER_UNREACHABLE, PIECE_ASKED))
                     }
-                    Err(Refusal::new(core_replica::words::PEER_UNREACHABLE, PIECE_ASKED))
                 }
             });
             // `receive_asking` has no answer "the piece comes later" (LEAD.md): the loop's own refusal above is a row
@@ -847,7 +884,7 @@ impl Host {
             report.refused.retain(|refusal| !(refusal.word == core_replica::words::PEER_UNREACHABLE && refusal.why == PIECE_ASKED));
             report.waiting += refused - report.refused.len();
             if missed {
-                self.waiting.insert(from, (at, units));
+                self.waiting.insert(from, run);
             } else {
                 self.pieces.remove(&from);
                 // The units refused beside the ones taken are named to the sender before its word that the run is
@@ -907,6 +944,7 @@ impl Host {
         let (me, now, commit, carriage) = (self.machine(), self.clock.now(), self.gate.seq(), self.carriage);
         let doubled = |ms: u64| ms.saturating_mul(2).clamp(carriage.first_pause_ms, carriage.longest_pause_ms);
         let (machines, mut sent) = self.machines_to_carry_to(me);
+        let serving = self.serving.load(std::sync::atomic::Ordering::SeqCst);
         let start = self.next % machines.len().max(1);
         let mut looked = 0;
         for peer in machines.iter().cycle().skip(start).take(machines.len().min(carriage.machines_a_turn)) {
@@ -925,50 +963,72 @@ impl Host {
             // when its wants changed or the feed no longer keeps what follows (the Gate says which).
             // What a hand-over left out, what that machine refused, and a kind that started to travel are owed again:
             // the whole vault at the next hand-over, until one is applied that owes nothing.
-            let handing_began = Instant::now();
-            let (units, wants, owes) = if due {
-                let handing = self.gate.units_owed(*peer, now, handed.applied.zip(handed.applied_wants), handed.applied_owes);
-                if let Pass::Full { why, looked } = &handing.pass
-                    && handed.applied.is_some()
-                {
-                    eprintln!("host.send: the whole vault passed over for the machine {} ({looked} rows): {why}", peer.0.to_hex());
-                }
-                passes.push((*peer, handing.pass));
-                let owes = (handing.left_out > 0).then_some(LEFT_OUT_OWES);
-                (handing.units, Some(handing.wants), owes)
+            // A direct turn after a stop starts a whole pass from the last applied base.
+            if !serving {
+                handed.sending = None;
+            }
+            let began = Instant::now();
+            let part = if due || handed.sending.is_some() {
+                handed.part(&self.gate, *peer, now, serving, passes)
             } else {
-                (Vec::new(), None, None)
+                None
             };
             let owed = self.owed.remove(peer).unwrap_or_default();
-            if due && units.is_empty() {
-                // The Gate hands that machine nothing at this commit: there is nothing for it to apply.
-                (handed.applied, handed.applied_wants, handed.applied_owes) = (Some(commit), wants, owes);
-                handed.flying.retain(|at, _| *at > commit);
-                self.gate.hold_feed_for(*peer, Some(commit), now.recording);
+            if let Some(part) = part.as_ref().filter(|part| part.empty_pass()) {
+                // Only an entirely empty pass is current, never a filtered slice.
+                handed.applied = Some(part.at);
+                handed.applied_wants = Some(part.wants);
+                handed.applied_owes = (part.left_out > 0).then_some(LEFT_OUT_OWES);
+                handed.flying.retain(|at, _| *at > part.at);
+                self.gate.hold_feed_for(*peer, handed.applied, now.recording);
+                handed.retry_at = 0;
+                if part.left_out == 0 {
+                    door::trace_commit("current", *peer, part.at);
+                }
             }
-            if units.is_empty() && owed.is_empty() {
+            let count = part.as_ref().map_or(0, |p| p.units.len());
+            if owed.is_empty() && !part.as_ref().is_some_and(handover::Part::has_frames) {
                 continue;
             }
-            let at = (!units.is_empty()).then(|| frame::commit(frame::AT, commit));
-            let frames: Vec<Vec<u8>> = at.into_iter().chain(units.iter().map(|unit| frame::of(frame::UNIT, unit))).chain(owed.iter().cloned()).collect();
-            match self.path.send(me, *peer, frames) {
+            let reconnect = serving && handed.pause_ms > 0 && count > 0;
+            let result = handed.send(&mut self.path, me, *peer, part.as_ref(), &owed, reconnect);
+            match result {
                 Ok(()) => {
                     (handed.pause_ms, handed.retry_at) = (0, 0);
-                    if !units.is_empty() {
-                        let cost = u64::try_from(handing_began.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_mul(AGAIN_PER_COST);
-                        let first = cost.clamp(carriage.first_pause_ms, carriage.longest_pause_ms.max(carriage.first_pause_ms));
-                        handed.again_ms = if unanswered { doubled(handed.again_ms).max(first) } else { first };
-                        (handed.sent, handed.again_at) = (Some(commit), now.authority.0.saturating_add(handed.again_ms));
-                        handed.flying.insert(commit, (wants, owes));
+                    door::trace_sent(*peer, count, began.elapsed());
+                    // Without an applied base after open, retain the changes
+                    // made during this lot for the next pass. This moves no
+                    // progress: only the peer's word may set `applied`.
+                    if serving && handed.applied.is_none()
+                        && let Some(first) = part.as_ref().filter(|p| p.starts_lot())
+                    {
+                        self.gate.hold_feed_for(*peer, Some(first.at), now.recording);
+                    }
+                    if let Some(end) = part.filter(|p| p.finished && !p.empty_pass()) {
+                        let cost = u64::try_from(end.began.elapsed().as_millis())
+                            .unwrap_or(u64::MAX).saturating_mul(AGAIN_PER_COST);
+                        let longest = carriage.longest_pause_ms.max(carriage.first_pause_ms);
+                        let first = cost.clamp(carriage.first_pause_ms, longest);
+                        handed.again_ms = if unanswered {
+                            doubled(handed.again_ms).max(first)
+                        } else {
+                            first
+                        };
+                        handed.sent = Some(end.at);
+                        handed.again_at = now.authority.0.saturating_add(handed.again_ms);
+                        let owes = (end.left_out > 0).then_some(LEFT_OUT_OWES);
+                        handed.flying.insert(end.at, (Some(end.wants), owes));
                         while handed.flying.len() > FLYING_KEPT {
                             handed.flying.pop_first();
                         }
                     }
-                    sent.push((*peer, Ok(units.len())));
+                    sent.push((*peer, Ok(count)));
                 }
                 Err(refusal) => {
+                    handed.sending = None;
                     handed.pause_ms = doubled(handed.pause_ms);
-                    (handed.sent, handed.retry_at) = (None, now.authority.0.saturating_add(handed.pause_ms));
+                    handed.sent = None;
+                    handed.retry_at = now.authority.0.saturating_add(handed.pause_ms);
                     self.owed.insert(*peer, owed);
                     sent.push((*peer, Err(refusal)));
                 }

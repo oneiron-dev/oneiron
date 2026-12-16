@@ -39,7 +39,7 @@
 //! that reaches the line's issuer moves the act's hold (`effect::hold_move_for_act`).
 
 pub(crate) mod handed;
-pub use send::{Handing, Pass};
+pub use send::{Handing, Outgoing, Pass};
 mod pending;
 mod send;
 #[cfg(test)]
