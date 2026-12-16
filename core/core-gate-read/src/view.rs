@@ -832,6 +832,52 @@ impl NarrowedView {
         now
     }
 
+    /// Every reader must have an unbounded sight of the row and each source.
+    /// Test each reader separately, just as for an individual index entry.
+    pub(crate) fn whole_word_facet(
+        &self,
+        base: &Snapshot,
+        facet: &core_rows::words::Facet,
+    ) -> bool {
+        let (table, place, _) = &facet.ground;
+        let mut worlds = BTreeSet::from([place.world]);
+        worlds.extend(facet.sources.iter().map(|(p, _)| p.world));
+        let sees = |r: &Reader| core_memory::index::whole_sight(&r.value_over(&worlds), facet);
+        self.readers.iter().all(sees)
+            && base.word_index().is_some_and(|index| {
+                index.kinds_at(table, *place).into_iter().all(|kind| {
+                    base.kind_of(kind) != Some(ReaderRule::Holders) || self.always_held(base, kind)
+                })
+            })
+    }
+
+    /// The proof depends on the catalogue row, not on any word count. A pin
+    /// change invalidates it in the very commit that accepts the upgrade.
+    fn always_held(&self, base: &Snapshot, kind: &Name) -> bool {
+        let Some(pack) = self.tables.kinds.owner_of(kind) else {
+            return false;
+        };
+        let what = format!("memory.holders.history/{pack}/{kind}");
+        let tables = [core_pack::TABLE_CATALOGUE];
+        if let Some(answer) = base.kept_from(what.as_bytes(), &tables) {
+            return answer == [1];
+        }
+        let Ok(Some((_, row))) = core_pack::read_row(base, pack) else {
+            return false;
+        };
+        let pins = row.was_in_force();
+        let always = !pins.is_empty()
+            && pins.iter().all(|pin| {
+                row.declaration(pin).is_ok_and(|decl| {
+                    decl.kinds
+                        .iter()
+                        .any(|k| k.name == *kind && k.readers == ReaderRule::Holders)
+                })
+            });
+        base.keep_from(what.as_bytes(), &tables, &[u8::from(always)]);
+        always
+    }
+
     /// [`IndexRowNow`] of the row at `row` on the base snapshot, kept for the act. While a sum this view will keep is
     /// computed it is read again, so the tables the sum was read from are noted whole ([`View::kept`]).
     fn index_row_now(&self, row: &RowKey) -> IndexRowNow {

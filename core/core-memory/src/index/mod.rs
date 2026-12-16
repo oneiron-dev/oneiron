@@ -34,6 +34,8 @@
 //!   and the vector.
 
 mod graph;
+mod impact;
+pub use impact::{walk_words, whole_sight};
 mod order;
 mod upkeep;
 mod vector;
@@ -81,9 +83,9 @@ pub const INDEX_PREFIX: Name = Name::new("memory.index");
 /// The per-row list of what was indexed for one row (kind of the same name).
 pub const TABLE_ROW: Name = Name::new("memory.index.row");
 /// Postings of the word index.
-pub const TABLE_POSTING: Name = Name::new("memory.index.words.posting");
+pub const TABLE_POSTING: Name = core_rows::words::TABLE_POSTING;
 /// One word document per row: its length, for the corpus of a narrowed search.
-pub const TABLE_DOCUMENT: Name = Name::new("memory.index.words.document");
+pub const TABLE_DOCUMENT: Name = core_rows::words::TABLE_DOCUMENT;
 /// The table that held one shared count row per partition until the third pass; declared, never
 /// written since the fourth (a stored name keeps its spelling).
 pub const TABLE_COUNT: Name = Name::new("memory.index.words.count");
@@ -241,6 +243,11 @@ pub fn remove_entries(view: &dyn View, row: &RowKey) -> Batch {
 // CHOICE[C71]: the core narrows before any cut, count or score; a pack ranks only what it is handed.
 // OPEN[S1-Q2]: under B this search and its narrowing leave the core; reranking, expansion and folding are a pack's under A.
 pub fn search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Hit> {
+    if query.limit > 0
+        && let Some(hits) = impact::scoped(view, scope, query)
+    {
+        return hits;
+    }
     search_by(view, Narrowing::Scope(scope), query)
 }
 
@@ -266,6 +273,14 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
     if let Some(wanted) = &query.vector {
         vector::score(view, narrowing, &tables, wanted, query.vector_space.unwrap_or_else(unnamed_space), query.limit, &mut scores);
     }
+    finish_hits(scores, written, query.limit)
+}
+
+fn finish_hits(
+    scores: BTreeMap<RowKey, f64>,
+    written: BTreeMap<RowKey, Moment>,
+    limit: usize,
+) -> Vec<Hit> {
     let mut hits: Vec<Hit> = scores
         .into_iter()
         .filter(|(_, score)| *score > 0.0 && score.is_finite())
@@ -273,7 +288,7 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
         .collect();
     let when = |hit: &Hit| written.get(&hit.row).copied();
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| when(b).cmp(&when(a))).then_with(|| a.row.cmp(&b.row)));
-    hits.truncate(query.limit);
+    hits.truncate(limit);
     hits
 }
 
@@ -320,7 +335,10 @@ pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &Index
         Narrowing::Scope(scope) => {
             let held = lineage_held(view, &of.row);
             // Need G50: an entry of a kept row or of a row written from one counts only where its row is given.
-            row_admitted_as_held(scope, of, &held) && (!crate::kept_readers::names_kept(&of.row, &held) || crate::kept_readers::roster_admits_row(view, scope, &of.row))
+            row_admitted_as_held(scope, of, &held)
+                && !crate::is_held(view, &of.row)
+                && (!crate::kept_readers::names_kept(&of.row, &held)
+                    || crate::kept_readers::roster_admits_row(view, scope, &of.row))
         }
         Narrowing::View => true,
     }

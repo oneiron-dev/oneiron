@@ -71,6 +71,9 @@ mod overlay;
 mod shared;
 mod state;
 mod step_files;
+mod sums;
+#[cfg(test)]
+mod sums_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

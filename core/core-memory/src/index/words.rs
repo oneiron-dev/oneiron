@@ -8,6 +8,10 @@
 //! the documents the reader may see. So the corpus a reader is scored against is exactly the rows
 //! it may see, derived rows included (step 2, 3.7 and 5.2 R4), and no writer has to read and
 //! expect a row that the rows of other writers share.
+//!
+//! The Store also totals these per-row contributions in memory. `impact` uses
+//! those totals only for whole facets; a full read below remains independent
+//! of that order and those counts.
 
 use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};
@@ -51,7 +55,7 @@ pub const CHANNELS: [ChannelRule; 4] = [
 ];
 
 /// A count for each channel of [`CHANNELS`].
-pub type ByChannel = [u32; 4];
+pub type ByChannel = core_rows::words::ByChannel;
 
 /// The slot of an analyzer channel in [`CHANNELS`]: the analyzer's own field number, for the channels scored here.
 fn channel_of(channel: AnalyzerChannel) -> Option<usize> {
@@ -200,13 +204,46 @@ pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables
     out
 }
 
-/// The corpus a search is scored against: the word documents its reader may see, how many of
-/// them have text in each channel, and their total length in each channel.
-#[derive(Default, Serialize, Deserialize)]
-struct Corpus {
-    documents: u64,
-    with: [u64; 4],
-    length: [u64; 4],
+use core_rows::words::{Corpus, Impact};
+
+pub(super) fn add_document(corpus: &mut Corpus, length: ByChannel) {
+    corpus.documents = corpus.documents.saturating_add(1);
+    for (c, n) in length.into_iter().enumerate() {
+        corpus.with[c] += u64::from(n > 0);
+        corpus.length[c] = corpus.length[c].saturating_add(u64::from(n));
+    }
+}
+
+pub(super) fn means(corpus: &Corpus) -> [f64; 4] {
+    std::array::from_fn(|c| {
+        if corpus.with[c] == 0 {
+            0.0
+        } else {
+            corpus.length[c] as f64 / corpus.with[c] as f64
+        }
+    })
+}
+
+pub(super) fn idf(documents: u64, df: u64) -> f64 {
+    // A missing word document may lower the weight, never make it nonpositive.
+    let n = documents.max(df) as f64;
+    let df = df as f64;
+    ((n - df + 0.5) / (df + 0.5) + 1.0).ln()
+}
+
+pub(super) fn contribution(p: Impact, idf: f64, mean: &[f64; 4]) -> f64 {
+    let weighed: f64 = (0..4)
+        .map(|c| {
+            let norm = match CHANNELS[c].b {
+                // No counted length on a normalised channel contributes nothing.
+                Some(_) if p.length[c] == 0 => return 0.0,
+                Some(b) if mean[c] > 0.0 => 1.0 - b + b * f64::from(p.length[c]) / mean[c],
+                _ => 1.0,
+            };
+            CHANNELS[c].weight * f64::from(p.frequency[c]) / norm
+        })
+        .sum();
+    idf * (BM25_K1 + 1.0) * weighed / (BM25_K1 + weighed)
 }
 
 /// The corpus the reader may see in `tables`, summed over the word documents the narrowing admits
@@ -234,11 +271,7 @@ fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) ->
         if !super::admitted_now(view, narrowing, &doc.of) {
             continue;
         }
-        corpus.documents = corpus.documents.saturating_add(1);
-        for c in 0..4 {
-            corpus.with[c] += u64::from(doc.length[c] > 0);
-            corpus.length[c] = corpus.length[c].saturating_add(u64::from(doc.length[c]));
-        }
+        add_document(&mut corpus, doc.length);
     }
     if let Some(what) = &what {
         view.keep(what, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
@@ -291,7 +324,7 @@ pub(super) fn score(
     let corpus = corpus(view, narrowing, tables);
     // A channel's mean length is over the documents that have text in it; a channel no document
     // has takes no length normalisation.
-    let mean: [f64; 4] = std::array::from_fn(|c| if corpus.with[c] == 0 { 0.0 } else { corpus.length[c] as f64 / corpus.with[c] as f64 });
+    let mean = means(&corpus);
     for term in terms.keys() {
         let postings: Vec<Posting> = scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables)
             .into_iter()
@@ -301,27 +334,16 @@ pub(super) fn score(
         if postings.is_empty() {
             continue;
         }
-        let df = postings.len() as f64;
-        // The corpus is never taken as smaller than the rows a term is found in, so a count that fell
-        // behind its postings (or is gone) gives a low weight, never one at or below zero.
-        let n = (corpus.documents as f64).max(df);
-        let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
+        let weight = idf(corpus.documents, postings.len() as u64);
         for p in postings {
-            let weighed: f64 = (0..4)
-                .map(|c| {
-                    let norm = match CHANNELS[c].b {
-                        // A channel with a length rule and no length counted for the row adds nothing: taken at
-                        // its formula it would weigh the row several times over (the old score refused such a row).
-                        Some(_) if p.length[c] == 0 => return 0.0,
-                        Some(b) if mean[c] > 0.0 => 1.0 - b + b * f64::from(p.length[c]) / mean[c],
-                        _ => 1.0,
-                    };
-                    CHANNELS[c].weight * f64::from(p.frequency[c]) / norm
-                })
-                .sum();
-            if weighed > 0.0 {
+            let impact = Impact {
+                frequency: p.frequency,
+                length: p.length,
+            };
+            let score = contribution(impact, weight, &mean);
+            if score > 0.0 {
                 written.insert(p.of.row.clone(), p.of.written);
-                *scores.entry(p.of.row).or_default() += idf * (BM25_K1 + 1.0) * weighed / (BM25_K1 + weighed);
+                *scores.entry(p.of.row).or_default() += score;
             }
         }
     }

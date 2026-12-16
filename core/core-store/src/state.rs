@@ -77,6 +77,7 @@ pub(crate) struct State {
     /// Their entries, `(index, key, the row's key in the index's table)`, kept at every put and delete of a row of an
     /// indexed table by the same code live and at replay. In memory only, never in the image or a record.
     pub filed: SharedMap<Filed, ()>,
+    pub sums: crate::sums::Sums,
 }
 
 /// One entry of an index: the index's name, the key it files the row under, the row's key in its table.
@@ -411,6 +412,7 @@ impl State {
     /// Files the row at `key` again in each index of its table, before the step changes it: out from under the keys
     /// its row there now gives, in under those `new` gives (a delete gives none).
     fn refile(&mut self, key: &RowKey, new: Option<&Row>) {
+        self.sums.refile(&self.rows, key, new);
         for index in self.indexes.iter().filter(|index| index.table == key.table) {
             let was = self.rows.get(key).map(index.keys).unwrap_or_default();
             let now = new.map(index.keys).unwrap_or_default();
@@ -540,9 +542,9 @@ impl State {
         if image.pruned_through > image.seq || !feed_fits {
             return Err(damaged("holds a feed that does not fit its commit number"));
         }
-        Ok(State {
+        let mut state = State {
             seq: image.seq,
-            rows: image.rows.into(),
+            rows: TableMap::default(),
             markers: image.markers.into(),
             feed: image.feed.into(),
             pruned_through: image.pruned_through,
@@ -555,7 +557,13 @@ impl State {
             kept: Arc::default(),
             indexes: Arc::default(),
             filed: SharedMap::default(),
-        })
+            sums: crate::sums::Sums::default(),
+        };
+        for (key, row) in image.rows {
+            state.refile(&key, Some(&row));
+            state.rows.insert(key, row);
+        }
+        Ok(state)
     }
 
     /// One reader's next page (ST-8). Every entry is told, whatever its kind (card T8): what

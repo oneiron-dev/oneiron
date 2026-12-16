@@ -21,3 +21,6 @@ pub mod crypto_policy; // the encryption switch: the one read of the policy, and
 
 pub mod fold; // G4: the fold step
 pub mod folded; // G4: the folded state as one value
+
+#[cfg(test)]
+mod word_tests;

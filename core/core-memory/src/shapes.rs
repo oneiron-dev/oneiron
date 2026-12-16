@@ -23,7 +23,7 @@ pub use core_rows::memory::{
 /// The table of an entity's text document: one row per stamped edit.
 pub const TABLE_DOCUMENT: Name = Name::new("memory.document");
 /// The table of lineage: one row per derived row, keyed by the derived row's key.
-pub const TABLE_LINEAGE: Name = Name::new("memory.lineage");
+pub const TABLE_LINEAGE: Name = core_rows::words::TABLE_LINEAGE;
 /// The table of marks that keep a row from coming back (delete, erase) or say it was redacted.
 pub const TABLE_MARK: Name = Name::new("memory.mark");
 /// The table of archive marks: local to one machine.

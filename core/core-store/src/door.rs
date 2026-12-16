@@ -156,6 +156,7 @@ pub struct Snapshot {
     kept: Arc<crate::kept::Kept>,
     indexes: Arc<Vec<RowIndex>>,
     filed: SharedMap<Filed, ()>,
+    sums: crate::sums::Sums,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
     reads: Option<Arc<Mutex<crate::kept::Reads>>>,
     /// The step profile's handle of the call whose body reads this copy ([`Snapshot::carry_steps`]); `None`: no
@@ -178,6 +179,7 @@ impl Snapshot {
             kept: state.kept.clone(),
             indexes: state.indexes.clone(),
             filed: state.filed.clone(),
+            sums: state.sums.clone(),
             reads: None,
             steps: None,
         }
@@ -390,6 +392,17 @@ fn counted<T>(rows: Vec<T>) -> Vec<T> {
 }
 
 impl View for Snapshot {
+    fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
+        use core_rows::words::{TABLE_DOCUMENT, TABLE_POSTING};
+        if matches!(self.mode, SnapshotMode::Shown)
+            && !(self.is_known(&TABLE_DOCUMENT) && self.is_known(&TABLE_POSTING))
+        {
+            return None;
+        }
+        self.note_whole();
+        self.sums.index()
+    }
+
     fn get(&self, key: &RowKey) -> Option<Row> {
         let _span = self.read_span();
         self.note(&key.table);

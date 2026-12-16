@@ -415,6 +415,12 @@ pub struct RowIndex {
 /// The Gate hands a body a view that is already narrowed to what the caller may see; such a
 /// narrowed view implements this same trait.
 pub trait View {
+    /// In-memory word counts and posting order on a whole snapshot only.
+    /// A view that filters or overlays rows must not forward this.
+    fn word_index(&self) -> Option<&dyn crate::words::WordIndex> {
+        None
+    }
+
     fn get(&self, key: &RowKey) -> Option<Row>;
     /// The rows of `table` whose key starts with `prefix`, in key order.
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)>;

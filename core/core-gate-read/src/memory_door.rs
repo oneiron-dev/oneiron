@@ -492,6 +492,24 @@ impl MemoryCalls for ActMemory<'_> {
         narrowed::plain_search(view, query)
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
+        if matches!(self.0.body(), BodyOf::Pack(_)) && std::ptr::addr_eq(view, self.0 as &dyn View)
+        {
+            let base = self.0.whole();
+            let whole = |facet: &_| self.0.whole_word_facet(&base, facet);
+            let mut remaining = if query.limit == 0 {
+                usize::MAX
+            } else {
+                query.limit
+            };
+            let mut give = |hit: core_rows::memory::Hit| {
+                remaining -= 1;
+                let found = narrowed::read_row(self.0, &hit.row).map(|row| Found { hit, row });
+                found.is_none_or(&mut *each) && remaining > 0
+            };
+            if core_memory::index::walk_words(&base, self.0, query, &whole, &mut give).is_some() {
+                return;
+            }
+        }
         narrowed::search_each(view, query, each)
     }
     fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
