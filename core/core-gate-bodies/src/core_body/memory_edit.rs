@@ -240,14 +240,19 @@ impl<'de> Deserialize<'de> for DocumentEditForm {
 type ReadBases = BTreeMap<(core_base::Id, core_decls::grant::Holder, EntityId), Version>;
 static READ_BASES: Mutex<ReadBases> = Mutex::new(BTreeMap::new());
 
-/// A read of `document` at `version` by the caller of `cx`: the base its next splice with no `at` is made on. A read of
-/// a fork is not one of the head's.
-pub(crate) fn read_seen(cx: &ActContext, facts: &CoreFacts<'_>, document: DocumentId, version: &Version) {
+/// The version `actor` read: the base of its next splice without `at`.
+/// A read of a fork is not one of the head's.
+pub(crate) fn read_seen(
+    actor: core_decls::grant::Holder,
+    machine: core_base::Id,
+    document: DocumentId,
+    version: &Version,
+) {
     if document.fork.is_some() {
         return;
     }
     if let Ok(mut bases) = READ_BASES.lock() {
-        bases.insert((facts.machine, cx.actor, document.entity), version.clone());
+        bases.insert((machine, actor, document.entity), version.clone());
     }
 }
 

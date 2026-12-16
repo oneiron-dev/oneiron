@@ -724,26 +724,71 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
 
 /// Need G37, the String door's limit: Memory's `read_document_at` through the reader's scope, with what the text
 /// leaves out named (`None`: the one answer of `MemoryCalls::read_at`).
-fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: DocumentReadForm = args(&read_document_at_decl(), cx, input)?;
-    let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
-    // A document asked as it stands now that this reader is not shown here (none of this id, or another's) is refused
-    // by Memory's one word, the same for both, not answered as none (row m3-ten-companies-one-vault).
-    if read.is_none() && a.at.is_none() {
-        return Err(Refusal::new(core_memory::words::NOT_SHOWN, "no document of this id is shown to this reader at this place"));
+fn read_document_at(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    Ok(lookup_document(cx, view, input)?.finish(facts.machine))
+}
+
+/// A lookup on the caller's view, not yet recorded as an edit base.
+pub struct DocumentLookup {
+    actor: core_decls::grant::Holder,
+    args: DocumentReadForm,
+    read: Option<core_rows::document::DocumentRead>,
+}
+
+pub fn lookup_document(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+) -> Result<DocumentLookup, Refusal> {
+    let args: DocumentReadForm = args(&read_document_at_decl(), cx, input)?;
+    let read = core_memory::read_document_at(view, &cx.scope, args.document, args.at.as_ref());
+    // A missing document and another reader's document give the same refusal.
+    if read.is_none() && args.at.is_none() {
+        return Err(Refusal::new(
+            core_memory::words::NOT_SHOWN,
+            "no document of this id is shown to this reader at this place",
+        ));
     }
-    // The version read is the base of the caller's next splice that names no pin (row hole-plan-pin-base).
-    if let Some(read) = &read {
-        super::memory_edit::read_seen(cx, facts, a.document, &read.version);
+    Ok(DocumentLookup {
+        actor: cx.actor,
+        args,
+        read,
+    })
+}
+
+impl DocumentLookup {
+    /// Finish in call order: a splice naming no pin uses the last version read.
+    pub fn finish(self, machine: core_base::Id) -> CoreAnswer {
+        let a = self.args;
+        read_answer(&self.read.map(|read| {
+            super::memory_edit::read_seen(self.actor, machine, a.document, &read.version);
+            // The length is the whole text's; the text given is the slice asked for.
+            let (chars, bytes) = lengths(&read.text);
+            let (offset, end) = a.slice.range(chars);
+            let text = if a.slice.whole() {
+                read.text
+            } else {
+                super::memory_read::sliced(&read.text, offset, end).to_string()
+            };
+            let next_offset = (end < chars).then_some(end);
+            DocumentSeen {
+                text,
+                pin: read.version.pin(),
+                version: read.version,
+                waiting: read.waiting,
+                skipped: read.skipped,
+                chars,
+                bytes,
+                offset,
+                next_offset,
+            }
+        }))
     }
-    Ok(read_answer(&read.map(|read| {
-        // The length is the whole text's; the text given is the slice asked for (row hole-doc-read-inline).
-        let (chars, bytes) = lengths(&read.text);
-        let (offset, end) = a.slice.range(chars);
-        let text = if a.slice.whole() { read.text } else { super::memory_read::sliced(&read.text, offset, end).to_string() };
-        let next_offset = (end < chars).then_some(end);
-        DocumentSeen { text, pin: read.version.pin(), version: read.version, waiting: read.waiting, skipped: read.skipped, chars, bytes, offset, next_offset }
-    })))
 }
 
 fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

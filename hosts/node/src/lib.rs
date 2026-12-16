@@ -644,6 +644,21 @@ impl Host {
         answer
     }
 
+    /// The door's adjacent, separately proved reads. No read can change the
+    /// speaking keys or redeem a pairing. Only the answered prefix consumes
+    /// challenges; the door dispatches the rest after any nested call.
+    pub fn recall_reads<F: FnOnce()>(
+        &mut self,
+        requests: &[CallReq],
+        span: &(impl Fn(CallId, &Name) -> F + Sync),
+    ) -> Option<Vec<CallAnswer>> {
+        self.speakers_now();
+        self.gate.recall_reads(requests, |call| {
+            let now = self.clock.now();
+            (self.asked.remove(&call).unwrap_or(now), now)
+        }, span)
+    }
+
     /// The acts the Gate asked the device of the caller of `call` to sign ([`core_gate::Gate::acts_to_sign`]), read by
     /// that caller alone: `presented` is its key's proof over the challenge THIS host made for `call`
     /// ([`Host::challenge`]), checked against that challenge's moment as a call's proof is.

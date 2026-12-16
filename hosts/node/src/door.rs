@@ -641,33 +641,90 @@ impl Host {
     }
 
     /// Each item of `calls` told as one `call`, in their order: what each was answered.
-    fn door_calls(&mut self, params: &Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_calls(
+        &mut self,
+        params: &Params,
+        side: Side,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         let mut answers = Vec::new();
         let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
-        for one in params.calls.iter().flatten() {
-            let (began, before) = (Instant::now(), core_store::rows_read());
+        let wrap = |answer: Result<Value, (i64, String, Option<Value>)>| match answer {
+            Ok(value) => object([("result", value)]),
+            Err((code, message, data)) => {
+                let mut error = json!({"code": code, "message": message});
+                if let Some(data) = data {
+                    error["data"] = data;
+                }
+                object([("error", error)])
+            }
+        };
+        let trace_call = |began: Instant, before, verb: &str| {
+            if trace {
+                let ms = began.elapsed().as_millis();
+                let rows = core_store::rows_read().saturating_sub(before);
+                eprintln!("host.call: {} {ms} {rows} {verb}", unix_ms());
+            }
+        };
+        // Global row counts on overlapping calls cover the shared interval. The
+        // extra body spans distinguish worker time from the serial part of that run.
+        let span = |_, verb: &Name| {
+            let start = trace.then(|| (Instant::now(), verb.clone()));
+            move || {
+                if let Some((at, verb)) = start {
+                    let us = at.elapsed().as_micros();
+                    eprintln!("host.read: {} {verb} body={us}us", unix_ms());
+                }
+            }
+        };
+        // Only a consecutive run of named calls with their own proofs. A write,
+        // malformed item or machine signature is a barrier, not a hole to skip.
+        let mut rest = params.calls.as_deref().unwrap_or_default();
+        while let Some((one, tail)) = rest.split_first() {
+            let began = Instant::now();
+            let before = core_store::rows_read();
+            let reads: Vec<_> = rest
+                .iter()
+                .take(core_gate::Gate::MAX_RECALL_READS)
+                .take_while(|_| !tail.is_empty())
+                .map_while(|raw| {
+                    let p = serde_json::from_str::<Params>(raw.get()).ok()?;
+                    p.call.as_ref()?;
+                    let (call, verb, input, place, presented) = self.call_parts(p, side).ok()?;
+                    self.gate.recall_read(&verb).then_some(CallReq {
+                        call,
+                        verb,
+                        input,
+                        place,
+                        presented: presented?,
+                        for_whom: None,
+                    })
+                })
+                .collect();
+            if reads.len() > 1 && let Some(done) = self.recall_reads(&reads, &span) {
+                rest = &rest[done.len()..];
+                for (req, answer) in reads.into_iter().zip(done) {
+                    trace_call(began, before, req.verb.as_str());
+                    answers.push(wrap(self.call_answer(req.verb, answer)));
+                }
+                continue;
+            }
+            rest = tail;
             let answered = match serde_json::from_str::<Params>(one.get()) {
                 Ok(one) => {
                     let verb = trace.then(|| one.verb.clone().unwrap_or_else(|| "-".into()));
                     let answered = self.door_call(one, side);
-                    // The loop's clock (TURN_TRACE_VAR): each call of the line, `host.call: <end> <ms> <rows read> <verb>`.
                     if let Some(verb) = verb {
-                        eprintln!("host.call: {} {} {} {verb}", unix_ms(), began.elapsed().as_millis(), core_store::rows_read().saturating_sub(before));
+                        trace_call(began, before, &verb);
                     }
                     answered
                 }
-                Err(e) => Err((-32602, format!("the params do not read: {}", unquoted_text(&e, one.get())), None)),
+                Err(e) => Err((
+                    -32602,
+                    format!("the params do not read: {}", unquoted_text(&e, one.get())),
+                    None,
+                )),
             };
-            answers.push(match answered {
-                Ok(value) => object([("result", value)]),
-                Err((code, message, data)) => {
-                    let mut error = json!({"code": code, "message": message});
-                    if let Some(data) = data {
-                        error["data"] = data;
-                    }
-                    object([("error", error)])
-                }
-            });
+            answers.push(wrap(answered));
         }
         // THE ARRIVED IN THE SAME LINE (row hole-hook-start-time-red-on-head): a hook's start asks what came into its
         // room after its calls, in their line, so the start is three lines at the door.
@@ -741,7 +798,11 @@ impl Host {
         answered
     }
 
-    fn door_call(&mut self, params: Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
+    fn call_parts(
+        &self,
+        params: Params,
+        side: Side,
+    ) -> Result<(CallId, Name, Vec<u8>, Place, Option<Presented>), (i64, String, Option<Value>)> {
         let bad = |message: String| (-32602, message, None);
         let presented = presented_of(&params)?;
         if presented.is_none() && side == Side::Seats {
@@ -765,6 +826,15 @@ impl Host {
         };
         let frame_place = self.place_from_input.contains(&verb).then_some(place);
         let input = core_pack_api::ActInput { place: frame_place, args, ..core_pack_api::ActInput::default() }.encode();
+        Ok((call, verb, input, place, presented))
+    }
+
+    fn door_call(
+        &mut self,
+        params: Params,
+        side: Side,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        let (call, verb, input, place, presented) = self.call_parts(params, side)?;
         let called = verb.clone();
         let answer = match presented {
             Some(presented) => self.call(CallReq { call, verb, input, presented, for_whom: None, place }),
@@ -773,6 +843,14 @@ impl Host {
                 None => return Err((-32001, "this machine keeps no key it signs with".into(), None)),
             },
         };
+        self.call_answer(called, answer)
+    }
+
+    fn call_answer(
+        &self,
+        called: Name,
+        answer: CallAnswer,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         match answer {
             CallAnswer::Done { output, receipt } => Ok(object([
                 ("answer", "done".into()),

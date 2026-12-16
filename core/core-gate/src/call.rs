@@ -59,6 +59,7 @@ pub mod nested;
 #[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) mod nested;
 mod plain_read;
+mod recall;
 pub(crate) mod sign;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
