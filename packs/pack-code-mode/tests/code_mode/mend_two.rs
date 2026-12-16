@@ -121,8 +121,9 @@ fn seven_zero_bytes_reach_the_verb_as_args_never_as_an_empty_frame() {
     assert!(first.starts_with("zeros answered"), "the verb read the seven bytes as its args: {first}");
 }
 
-/// Ruling 4: a core word is the Gate's whatever the called verb's prefix: `grant.missing_power` on `grant.give` (the
-/// pack holds no Grant of it) is journalled `GateRefused`, so is the core's word on `pack.switch_off`, and a resume
+/// Ruling 4: a core word is the Gate's whatever the called verb's prefix: `gate.direct_only` on
+/// `grant.give` (direct-only, before any Grant) is journalled `GateRefused`, so is the core's word
+/// on `pack.switch_off`, and a resume
 /// stops at the first. (`pack.input_frame` on a `pack.*` verb, and every other core notion, is the unit test
 /// `a_core_word_is_the_gates_whatever_verb_was_called`: the base host does not reach that word on a pack verb.)
 #[test]
@@ -136,7 +137,13 @@ fn a_core_word_on_a_core_verb_is_journalled_as_the_gates_and_stops_a_replay() {
     let rows = journal(&mut vault);
     let answers: Vec<Journalled> = rows.iter().map(|e| e.answer.clone()).collect();
     assert_eq!(answers.len(), 2, "two calls journalled: {answers:?}");
-    assert_eq!(answers[0], Journalled::GateRefused { word: "grant.missing_power".into() }, "grant.* on grant.give is the Gate's");
+    assert_eq!(
+        answers[0],
+        Journalled::GateRefused {
+            word: "gate.direct_only".into(),
+        },
+        "grant.* on grant.give is the Gate's",
+    );
     match &answers[1] {
         Journalled::GateRefused { word } => assert!(core_pack_api::rows::store::CORE_PREFIXES.iter().any(|p| Name::parse(word).is_ok_and(|w| w.is_under(p))), "a core word: {word}"),
         other => panic!("the call of pack.switch_off is the Gate's refusal, not {other:?}"),

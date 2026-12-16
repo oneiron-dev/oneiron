@@ -180,9 +180,7 @@ fn emit(space: &Namespace<'_>, indent: &str, js: &mut String, dts: &mut String) 
     let top = indent.is_empty();
     for (key, member) in space {
         if top {
-            js.push_str(&format!(
-                "Object.defineProperty(globalThis, \"{key}\", {{ value: "
-            ));
+            js.push_str(&format!("const {key} = "));
             dts.push_str("declare ");
         } else {
             // Computed keys also treat __proto__ as an ordinary member.
@@ -206,7 +204,7 @@ fn emit(space: &Namespace<'_>, indent: &str, js: &mut String, dts: &mut String) 
                 dts.push_str(&format!("{indent}}}\n"));
             }
         }
-        js.push_str(if top { " });\n" } else { ",\n" });
+        js.push_str(if top { ";\n" } else { ",\n" });
     }
 }
 

@@ -50,7 +50,7 @@ build() {
 
 PROGRAM='print("a start inside the fence")
 print("counted", len([1, 2, 3]), "inside")'
-EXECUTE=$(python3 -I -c 'import json, sys; print(json.dumps({"code": sys.argv[1], "input": [], "imports": ["print", "len"], "source": "Vault", "framed": []}))' "$PROGRAM")
+EXECUTE=$(python3 -I -c 'import json, sys; print(json.dumps({"code": sys.argv[1], "input": [], "imports": ["print", "len"], "source": "Vault", "framed": [], "language": "python"}))' "$PROGRAM")
 LAST="counted 3 inside"
 RUN_ID=""
 # py <file> <expression of d, the answer unwrapped>: one value of an answer

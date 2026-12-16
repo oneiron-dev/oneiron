@@ -5,7 +5,8 @@
 use crate::call_journal::{CallAnswer, JournalCursor, JournalEntry, ReplayStop, check_journal};
 use crate::forms::{self, CodeSource, Execute, GuestInput, ResultRead, ResultSlice, RunAnswer, RunEnd, RunNamed, RunState, RunStatus};
 use crate::reach_evidence::{GuestTier, Lane, SourceTrust, lane_for};
-use crate::{PACK, declaration, keys, kinds, purposes, verbs, words};
+use crate::typed_prepare::{self, ProgramLanguage};
+use crate::{PACK, caller_surface, declaration, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::{Id, hex};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::declaration::ContentHash;
@@ -15,8 +16,8 @@ use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, CORE_PREFIXES, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
-    PortCall, read_input,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
+    InnerCall, Pin, PortCall, read_input,
 };
 use std::collections::BTreeMap;
 
@@ -27,6 +28,7 @@ mod field {
     pub const IMPORTS: &str = "imports";
     pub const FRAMED: &str = "framed";
     pub const INPUT: &str = "input";
+    pub const LANGUAGE: &str = "language";
     pub const CLOCK: &str = "frozen_unix_ms";
     pub const SEED: &str = "seed";
 }
@@ -54,6 +56,7 @@ struct StoredRun {
     place: Place,
     starter: Id,
     code: String,
+    language: ProgramLanguage,
     /// The run's program was a record of the Owner's own hand that the body read itself (the old free lane's tier).
     /// It buys nothing while the free lane is closed (CMODE-BODY-WROTE); the record and the status say it.
     vault_own: bool,
@@ -144,7 +147,7 @@ impl CodeModeBody {
         // FIX 8276: the authored program is text.
         crate::script_program::authored_script(code.as_bytes()).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
         // Before anything is written: a script that would be refused is not kept for a review either.
-        screen(&code, &args.imports)?;
+        prepare(args.language, &code, &args.imports, &args.input)?;
         let seed = seed_of(cx.act);
         let guest_input = GuestInput { input: args.input.clone(), frozen_unix_ms: cx.at.0, seed };
         let vault_own = lane == Lane::Free;
@@ -154,6 +157,15 @@ impl CodeModeBody {
         fields.insert(field::IMPORTS.to_owned(), args.imports.iter().map(Name::as_str).collect::<Vec<_>>().join(","));
         if !args.framed.is_empty() {
             fields.insert(field::FRAMED.to_owned(), args.framed.iter().map(Name::as_str).collect::<Vec<_>>().join(","));
+        }
+        match args.language {
+            ProgramLanguage::Python => {}
+            ProgramLanguage::JavaScript => {
+                fields.insert(field::LANGUAGE.to_owned(), "javascript".to_owned());
+            }
+            ProgramLanguage::TypeScript => {
+                fields.insert(field::LANGUAGE.to_owned(), "typescript".to_owned());
+            }
         }
         fields.insert(field::INPUT.to_owned(), hex::encode(&args.input));
         fields.insert(field::CLOCK.to_owned(), cx.at.0.to_string());
@@ -169,7 +181,18 @@ impl CodeModeBody {
             origin: cx.act.to_stored().to_vec(),
         };
         let (RecordId(run), batch) = core.memory().put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
-        let stored = StoredRun { run, key: record_key(RecordId(run)), place: cx.place, starter: cx.actor.id, code, vault_own, imports: args.imports, framed: args.framed, guest_input };
+        let stored = StoredRun {
+            run,
+            key: record_key(RecordId(run)),
+            place: cx.place,
+            starter: cx.actor.id,
+            code,
+            language: args.language,
+            vault_own,
+            imports: args.imports,
+            framed: args.framed,
+            guest_input,
+        };
         // The Owner is sovereign in his own vault: a program of his own hand runs with no review (PAGE point 7).
         if !stored.vault_own && review_waits(cx) {
             return self.park_for_review(cx, view, core, &stored, 0, batch);
@@ -265,18 +288,14 @@ impl CodeModeBody {
     }
 
     /// The guest started on the stored program and run to its end. Import `n` (from 0) is answered from the journal
-    /// while it holds an entry `n`; past it, by the real nested call `core.call_verb(import, args)` under the act's
-    /// own view and Grant, and journalled.
+    /// while it holds an entry `n`; past it, by a live call under the caller's Grant, journalled.
     fn run_guest(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, journal: &[JournalEntry]) -> Result<Ran, Refusal> {
-        // The one place a guest starts: on the text the screen parsed, every time (a resume too).
-        let Screened(program) = screen(&stored.code, &stored.imports)?;
-        let guest = ContentHash(core.stage_blob(program.as_bytes())?.0);
-        let start = RunnerStart::new(
-            guest,
-            forms::encode(&stored.guest_input),
-            runner::FENCE_IN_PROGRAM,
-            stored.imports.clone(),
-        );
+        let start = match stage_guest(core, stored)? {
+            StagedGuest::Ready(start) => start,
+            StagedGuest::Held(id) => {
+                return Ok(Ran::stopped(RunState::EndedOnHeld { held: Some(id) }, vec![]));
+            }
+        };
         let mut cursor = JournalCursor::new(journal).answering_failed_calls();
         let mut calls = Vec::new();
         if runner::run_expired() {
@@ -390,22 +409,85 @@ fn review_waits_at(core: &dyn CoreCalls, place: &Place) -> bool {
     !matches!(core.setting_at(&keys::OUTSIDE_CODE_REVIEW, place), Ok(Value::Bool(false)))
 }
 
-/// The program text that cleared the screen: a guest starts on nothing else (no other constructor).
-struct Screened(String);
+/// Check before keeping even a parked program, and again on every start from storage.
+enum Screened {
+    Python(String),
+    JavaScript(String),
+}
 
-/// The language of the guest the pack asks the in-program fence to run, by the script's name the screen reads it
-/// under: Python. NEEDS[CMODE-FENCE-LANGUAGE]: the runner's fence names no language, so the pack cannot ask the
-/// runner to refuse a guest of another one; the screen refuses every body that is not Python as it parses it.
+fn prepare(
+    language: ProgramLanguage,
+    code: &str,
+    imports: &[Name],
+    input: &[u8],
+) -> Result<Screened, Refusal> {
+    match language {
+        ProgramLanguage::Python => screen(code, imports),
+        ProgramLanguage::JavaScript | ProgramLanguage::TypeScript => {
+            std::str::from_utf8(input).map_err(|_| unreadable("the JavaScript input"))?;
+            let allowed = imports
+                .iter()
+                .map(|name| name.as_str().to_owned())
+                .collect();
+            let program = typed_prepare::prepare_program(language, code, &allowed)
+                .map_err(|why| Refusal::new(words::SCRIPT_REFUSED, why.to_string()))?;
+            Ok(Screened::JavaScript(program.source))
+        }
+    }
+}
+
+enum StagedGuest {
+    Ready(RunnerStart),
+    Held(Id),
+}
+
+fn stage_guest(core: &dyn CoreCalls, stored: &StoredRun) -> Result<StagedGuest, Refusal> {
+    let input = &stored.guest_input.input;
+    let screened = prepare(stored.language, &stored.code, &stored.imports, input)?;
+    let (program, input) = match screened {
+        Screened::Python(code) => (code.into_bytes(), forms::encode(&stored.guest_input)),
+        Screened::JavaScript(source) => {
+            let list =
+                core.call_as_caller(&Name::new("pack.list_verbs"), &ActInput::default().encode());
+            let prelude = match list {
+                InnerCall::Done(bytes) => {
+                    caller_surface::build_caller_surface_from_list_verbs(&bytes)
+                        .map(|surface| surface.js_globals)
+                        .unwrap_or_default()
+                }
+                InnerCall::Held(held) => return Ok(StagedGuest::Held(held.0)),
+                InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => String::new(),
+            };
+            // The program can shadow both the caller's namespaces and the fence's input.
+            let runnable = format!("{prelude}\nawait (async () => {{\n{source}\n}})();\n");
+            if runnable.len() > typed_prepare::MAX_PREPARED_BYTES {
+                return Err(Refusal::new(
+                    words::SCRIPT_REFUSED,
+                    "the program with its caller surface exceeds the fence's size limit",
+                ));
+            }
+            (runnable.into_bytes(), input.clone())
+        }
+    };
+    let guest = ContentHash(core.stage_blob(&program)?.0);
+    Ok(StagedGuest::Ready(RunnerStart::new(
+        guest,
+        input,
+        stored.language.fence(),
+        stored.imports.clone(),
+    )))
+}
+
 const GUEST_SCRIPT: &str = "program.py";
 
-/// Every program is screened as a Python script, whoever wrote it and whatever the review key (old
+/// Every Python program is screened, whoever wrote it and whatever the review key (old
 /// `script_policy.rs`; the lead's rulings 1 and 2 of the third mend): a coding declaration, a first line naming
 /// another interpreter, eval, exec, a dynamic flow, and a call the closed profile does not resolve are refused. The
 /// calls it may resolve are the run's imports.
 fn screen(code: &str, imports: &[Name]) -> Result<Screened, Refusal> {
     let allowed = imports.iter().map(|name| name.as_str().to_owned()).collect();
     match crate::python_screen::screen_program(GUEST_SCRIPT, code, &allowed) {
-        Ok(()) => Ok(Screened(code.to_owned())),
+        Ok(()) => Ok(Screened::Python(code.to_owned())),
         Err(why) => Err(Refusal::new(words::SCRIPT_REFUSED, format!("the program does not clear the screen: {why}"))),
     }
 }
@@ -507,7 +589,8 @@ fn live_import(
     import: &Name,
     frame: &[u8],
 ) -> Result<(ImportAnswer, Option<Id>, JournalEntry), Refusal> {
-    let (answer, held, marker) = match ImportAnswer::from_inner_call(core.call_verb(import, frame)) {
+    let result = core.call_as_caller(import, frame);
+    let (answer, held, marker) = match ImportAnswer::from_inner_call(result) {
         Ok(answer) => {
             let marker = journal_marker(import, &answer);
             (answer, None, marker)
@@ -554,7 +637,27 @@ fn shown_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) ->
     let input = hex::decode_vec(&get(field::INPUT)).ok_or_else(|| unreadable("the run's input"))?;
     let frozen_unix_ms = get(field::CLOCK).parse().map_err(|_| unreadable("the run's clock"))?;
     let seed = hex::decode::<32>(&get(field::SEED)).ok_or_else(|| unreadable("the run's seed"))?;
-    Ok(StoredRun { run, key, place: row.place, starter: body.writer.id, code: body.text, vault_own, imports, framed, guest_input: GuestInput { input, frozen_unix_ms, seed } })
+    // Runs written before language selection were always Python.
+    let language = match get(field::LANGUAGE).as_str() {
+        "" => ProgramLanguage::Python,
+        name => typed_prepare::parse_language(name).map_err(|_| unreadable("the run's language"))?,
+    };
+    Ok(StoredRun {
+        run,
+        key,
+        place: row.place,
+        starter: body.writer.id,
+        code: body.text,
+        language,
+        vault_own,
+        imports,
+        framed,
+        guest_input: GuestInput {
+            input,
+            frozen_unix_ms,
+            seed,
+        },
+    })
 }
 
 fn end_of(cx: &ActContext, view: &dyn View, run: Id) -> Result<Option<RunEnd>, Refusal> {

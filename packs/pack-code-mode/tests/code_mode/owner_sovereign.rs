@@ -12,6 +12,7 @@ use core_secret::policy::KEY_CRYPTO_POLICY;
 use core_secret::{Keystore, PolicyRead, PolicyStanding, Sealing, seal_row_for_machine};
 use pack_code_history::forms::{Kept, RegisterArgs, RepositoryNamed};
 use pack_code_mode::forms::RunState;
+use pack_code_mode::typed_prepare::ProgramLanguage;
 use pack_git_bridge::forms::{OriginMoveArgs, OriginMoved, PushArgs, RefUpdate};
 
 /// A record of `text` the Owner puts at `home()` with his own key, stated by him and written from no row.
@@ -52,7 +53,14 @@ fn owner_sovereign() {
     let mut vault = vault_with(&script);
     review_on(&mut vault);
     let record = owners_record(&mut vault, "# list\n");
-    let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::LIST], source: CodeSource::Record { record }, framed: Vec::new() };
+    let named = Execute {
+        code: String::new(),
+        input: b"marker-input-kestrel".to_vec(),
+        imports: vec![notes::LIST],
+        source: CodeSource::Record { record },
+        framed: Vec::new(),
+        language: ProgramLanguage::Python,
+    };
     let answer = vault.owner_answer(verbs::EXECUTE, &named, home());
     assert!(!matches!(answer, CallAnswer::Held { .. }), "the Owner's own program is not held for a confirm: {answer:?}");
     let ran = answer_of(answer);

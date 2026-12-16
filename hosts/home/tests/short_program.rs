@@ -16,6 +16,7 @@ use core_pack_api::{
 use host_node::fenced_code::FencedPython;
 use pack_code_mode::call_journal::{CallAnswer, JournalEntry};
 use pack_code_mode::forms::{CodeSource, Execute, RunAnswer, RunNamed, RunState, RunStatus};
+use pack_code_mode::typed_prepare::ProgramLanguage;
 use pack_code_mode::{keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, done, refused};
 use std::sync::{Arc, Mutex};
@@ -133,6 +134,7 @@ fn program(code: &str) -> Execute {
             Name::new("missing.verb"),
             Name::new("print"),
         ],
+        language: ProgramLanguage::Python,
     }
 }
 

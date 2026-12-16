@@ -12,7 +12,7 @@ use core_pack_api::runner;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -39,6 +39,7 @@ pub fn declaration() -> Declaration {
     d.kinds = vec![run, from_the_run(kinds::CALL), from_the_run(kinds::RESULT)];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
+    d.runs_caller_program = vec![verbs::EXECUTE, verbs::RESUME];
     d.keys = declared_keys();
     // CHOICE[CMODE-2]: the pack asks for no Grant of its own; it adds no power to a call and takes none away (G34).
     d.words = Words {

@@ -1,6 +1,7 @@
 //! The pack's input and output forms (postcard, fields in the order written) and its stored forms. Another pack
 //! calls `codemode.execute`, `codemode.resume` and `codemode.status` with these; `NOTES.md` copies them.
 
+use crate::typed_prepare::ProgramLanguage;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::BlobHash;
@@ -40,6 +41,12 @@ pub struct Execute {
     pub imports: Vec<Name>,
     pub source: CodeSource,
     pub framed: Vec<Name>,
+    #[serde(default = "default_language")]
+    pub language: ProgramLanguage,
+}
+
+fn default_language() -> ProgramLanguage {
+    ProgramLanguage::TypeScript
 }
 
 /// `codemode.resume`, `codemode.cancel`, `codemode.status`: one run, by its id.

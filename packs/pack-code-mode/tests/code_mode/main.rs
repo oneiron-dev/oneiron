@@ -15,6 +15,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest};
 use pack_code_mode::forms::{self, CodeSource, Execute, GuestInput, RunAnswer, RunNamed};
+use pack_code_mode::typed_prepare::ProgramLanguage;
 use pack_code_mode::verbs;
 use proofs_host::{Build, Vault};
 use proofs_test_client::forms::{FindArgs, ListArgs, NoteFound, NoteSeen, PutArgs, PutOutput};
@@ -175,7 +176,14 @@ pub fn give_the_pack(vault: &mut Vault, powers: &[Name]) {
 /// passes (a Python program that does nothing); the test's interpreter reads its ops from the comments.
 pub fn program(code: &str, imports: &[Name]) -> Execute {
     let code = code.lines().map(|line| format!("# {line}")).collect::<Vec<_>>().join("\n");
-    Execute { code, input: b"marker-input-kestrel".to_vec(), imports: imports.to_vec(), source: CodeSource::Vault, framed: Vec::new() }
+    Execute {
+        code,
+        input: b"marker-input-kestrel".to_vec(),
+        imports: imports.to_vec(),
+        source: CodeSource::Vault,
+        framed: Vec::new(),
+        language: ProgramLanguage::Python,
+    }
 }
 
 pub fn reads_and_write() -> Vec<Name> {

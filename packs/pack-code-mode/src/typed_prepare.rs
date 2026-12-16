@@ -13,11 +13,13 @@ use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, LabeledSpan, SourceType};
 use oxc_transformer::{TransformOptions, Transformer};
+use serde::{Deserialize, Serialize};
 
 /// Inclusive at both the caller's input and the runner's code boundary.
 pub const MAX_PREPARED_BYTES: usize = 1 << 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ProgramLanguage {
     Python,
     JavaScript,

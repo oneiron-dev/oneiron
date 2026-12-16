@@ -2,10 +2,11 @@
 //! clause it proves; and the four every pack owes. PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER (`Script`).
 
 use super::*;
+use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use pack_code_mode::call_journal::{CallAnswer as Journalled, JournalEntry};
-use pack_code_mode::forms::{ResultRead, ResultSlice, RunState, RunStatus};
+use pack_code_mode::forms::{ResultRead, ResultSlice, RunAnswer, RunState, RunStatus};
 use pack_code_mode::{keys, kinds, words};
 
 const FOUR_CALLS: &str = "list\nfind heron\nput a second heron\ncall pack.switch_off";
@@ -36,34 +37,124 @@ fn installed_with_no_step_by_hand_a_program_runs_through_the_runner_port_to_its_
     assert_eq!((seen.state, seen.calls, seen.outside), (RunState::Finished, 1, true), "code handed in with the call is outside code, run with the key off");
 }
 
-/// G34, measured: what the Gate of today hands the program for a read and a write the CALLER may make. Each of the
-/// four imports is a real nested act, judged at that call, under the pack's own Grant, which CHOICE[CMODE-2] leaves
-/// empty: each is refused `grant.missing_power`, the program is handed that refusal at that call and goes on, the
-/// run ends, and every call is journalled as the Gate's refusal. The write wrote nothing. (Sentence 1: NOT PASSED, G34.)
+/// Piece 5b-2: the same four-call program is judged as the caller's own.
+/// `pack.switch_off` is direct-only, so every caller is refused `gate.direct_only`
+/// before an inner act. The journal marks that refusal `GateRefused` (no act of its own).
+/// An ungranted caller is refused `grant.missing_power` on the notes calls.
+/// The pack's own Grant of those verbs widens nothing.
 #[test]
-fn today_each_nested_call_is_refused_at_that_call_under_the_packs_empty_grant_and_journalled() {
+fn a_callers_own_grant_judges_the_four_calls_and_the_packs_grant_widens_nothing() {
+    let imports = [notes::LIST, notes::FIND, notes::PUT, core_pack::verbs::SWITCH_OFF];
+    let missing = "grant.missing_power";
+    let direct_only = "gate.direct_only";
+    let member_lines = [
+        format!("list refused {missing}"),
+        format!("find refused {missing}"),
+        format!("put refused {missing}"),
+        format!("call refused {direct_only}"),
+        "input marker-input-kestrel".to_owned(),
+    ];
+    let run_member = |vault: &mut Vault| {
+        vault.never_ask_for_reversible_work();
+        let member = vault.let_in("caller-no-notes-0001", None);
+        vault.give(
+            Holder::person(member.person),
+            None,
+            &[verbs::EXECUTE],
+            Reach::At(home()),
+        );
+        let args = program(FOUR_CALLS, &imports);
+        answer_of(vault.call_as(&member.key, verbs::EXECUTE, &args, home()))
+    };
+    let journal_verbs = |vault: &mut Vault| {
+        journal(vault)
+            .into_iter()
+            .map(|e| (e.number, e.verb, e.answer))
+            .collect::<Vec<_>>()
+    };
+    let expect_member = |vault: &mut Vault, answer: RunAnswer| {
+        let lines: Vec<String> = text(&answer).lines().map(str::to_owned).collect();
+        assert_eq!(
+            lines, member_lines,
+            "the program was handed each refusal and ran on"
+        );
+        assert_eq!((answer.state, answer.calls), (RunState::Finished, 4));
+        let got = journal_verbs(vault);
+        assert_eq!(got.len(), 4);
+        for (n, verb) in imports.iter().enumerate() {
+            assert_eq!((got[n].0, got[n].1.as_str()), (n as u64, verb.as_str()));
+        }
+        let refused = Journalled::GateRefused {
+            word: missing.into(),
+        };
+        assert!(got[..3].iter().all(|e| e.2 == refused), "{got:?}");
+        assert_eq!(
+            got[3].2,
+            Journalled::GateRefused {
+                word: direct_only.into()
+            }
+        );
+        let notes: Vec<NoteSeen> = vault.owner(notes::LIST, &ListArgs { count: None }, home());
+        assert!(
+            notes.is_empty(),
+            "the program's put wrote no note: {notes:?}"
+        );
+    };
+
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
-    let _: PutOutput = vault.owner(notes::PUT, &PutArgs { text: "a heron at the pond".into() }, home());
-    let imports = [notes::LIST, notes::FIND, notes::PUT, core_pack::verbs::SWITCH_OFF];
-    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &program(FOUR_CALLS, &imports), home()));
+    let member_answer = run_member(&mut vault);
+    expect_member(&mut vault, member_answer);
+
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    let answer =
+        answer_of(vault.owner_answer(verbs::EXECUTE, &program(FOUR_CALLS, &imports), home()));
     let lines: Vec<String> = text(&answer).lines().map(str::to_owned).collect();
+    assert_eq!(lines[0], "list ", "list is answered: {lines:?}");
+    assert_eq!(lines[1], "find 0", "find is answered: {lines:?}");
+    assert!(lines[2].starts_with("put "), "put is answered: {lines:?}");
+    assert_eq!(lines[3], format!("call refused {direct_only}"));
+    assert_eq!(lines[4], "input marker-input-kestrel");
     assert_eq!(
-        lines,
-        ["list refused grant.missing_power", "find refused grant.missing_power", "put refused grant.missing_power", "call refused grant.missing_power", "input marker-input-kestrel"],
-        "the program was handed the Gate's refusal at each call and ran on to its end"
+        (answer.state.clone(), answer.calls),
+        (RunState::Finished, 4)
     );
-    assert_eq!((answer.state, answer.calls), (RunState::Finished, 4));
-    let journal = journal(&mut vault);
-    assert_eq!(journal.iter().map(|e| (e.number, e.verb.clone())).collect::<Vec<_>>(), imports.iter().enumerate().map(|(n, v)| (n as u64, v.as_str().to_owned())).collect::<Vec<_>>());
-    assert!(journal.iter().all(|e| e.answer == Journalled::GateRefused { word: "grant.missing_power".into() }), "{journal:?}");
-    let notes: Vec<NoteSeen> = vault.owner(notes::LIST, &ListArgs { count: None }, home());
-    assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["a heron at the pond"], "the program's put wrote no note");
+    let got = journal_verbs(&mut vault);
+    let order: Vec<_> = imports
+        .iter()
+        .enumerate()
+        .map(|(n, v)| (n as u64, v.as_str().to_owned()))
+        .collect();
+    let seen: Vec<_> = got.iter().map(|e| (e.0, e.1.as_str().to_owned())).collect();
+    assert_eq!(seen, order);
+    assert!(
+        got[..3].iter().all(|e| e.2 == Journalled::AnswerWithheld),
+        "{got:?}"
+    );
+    assert_eq!(
+        got[3].2,
+        Journalled::GateRefused {
+            word: direct_only.into()
+        }
+    );
+    let written: Vec<NoteSeen> = vault.owner(notes::LIST, &ListArgs { count: None }, home());
+    assert_eq!(
+        written.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        ["a second heron"]
+    );
+
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    give_the_pack(&mut vault, &imports[..3]);
+    let member_answer = run_member(&mut vault);
+    expect_member(&mut vault, member_answer);
 }
 
 /// Sentence 3, PART: the order of the calls after a reopen and `codemode.diverged` (NOT PASSED: a landed write is
-/// not done again after a PROCESS stop, G34 and CMODE-NESTED-ANSWER). The Owner gives the pack a Grant of the three
-/// verbs with the core's own verb, so each call is answered. A run stopped by a GUEST TRAP after its third call (the
+/// not done again after a PROCESS stop, G34 and CMODE-NESTED-ANSWER). The Owner is the caller,
+/// so each call is answered; the pack's Grant is not why. A run stopped by a GUEST TRAP
+/// after its third call (the
 /// put among them), the vault closed, opened again and ticked, then `codemode.resume`: the three journalled calls
 /// are answered from the journal in their order, each with the marker that its answer is not at hand (the rows keep
 /// no answer bytes), no call is made again (one note put, not two), and the run goes on live from the first call

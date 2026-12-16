@@ -10,6 +10,7 @@ use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest};
 use core_secret::KeyHandle;
 use pack_code_mode::forms::{self, CodeSource, Execute, RunAnswer, RunNamed, RunState, RunStatus};
+use pack_code_mode::typed_prepare::ProgramLanguage;
 use pack_code_mode::{keys, kinds, verbs, words};
 use proofs_host::{Build, LetIn, Vault, done, refused};
 use std::collections::BTreeMap;
@@ -96,6 +97,7 @@ impl Fixture {
             imports: vec![memory::ERASE],
             framed: vec![memory::ERASE],
             source: CodeSource::Vault,
+            language: ProgramLanguage::Python,
         };
         let answer: RunAnswer =
             self.vault
