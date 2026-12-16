@@ -1,6 +1,7 @@
 //! Projections of Memory's word rows. Like `filed`, these belong to the moment,
 //! not its image or journal. No shared key, expectation or write by Memory.
 
+use crate::kinds::{KindDecl, ReaderRule};
 use crate::shared::{SharedMap, TableMap};
 use crate::{Row, RowKey};
 use core_base::fingerprint::Id;
@@ -12,7 +13,10 @@ use core_rows::words::{
     TABLE_POSTING, WordIndex,
 };
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The table of kinds of the moment (`State::kinds`).
+type Kinds = BTreeMap<Name, KindDecl>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Sums {
@@ -20,6 +24,9 @@ pub(crate) struct Sums {
     // Reverse links let a change of the indexed row or a side row move just
     // its own entries, including when the side row arrives after its words.
     links: SharedMap<RowKey, Links>,
+    // The linked rows by the kind their guard read, so that a change of a
+    // kind's reader rule moves the entries of that kind's rows and no others.
+    by_kind: SharedMap<Name, SharedMap<RowKey, ()>>,
     kinds: SharedMap<(Name, Place, Name), u64>,
     unusable: usize,
 }
@@ -152,18 +159,30 @@ struct Guard {
 }
 
 impl Guard {
-    fn read<'a>(key: &RowKey, get: impl Fn(&RowKey) -> Option<&'a Row>) -> Self {
+    fn read<'a>(
+        key: &RowKey,
+        kinds: Option<&Kinds>,
+        get: impl Fn(&RowKey) -> Option<&'a Row>,
+    ) -> Self {
         let row = get(key);
         let bytes = postcard::to_allocvec(key).expect("a row key encodes");
         let holders = get(&RowKey::new(TABLE_HOLDERS, bytes.clone()));
         let lineage = get(&RowKey::new(TABLE_LINEAGE, bytes));
+        // A row whose kind declares `Holders` is held with no list too (Memory's
+        // `is_held`): filed by its writer, as a listed row is, never open.
+        let held = holders.or(row.filter(|r| rule_of(kinds, &r.kind) == Some(ReaderRule::Holders)));
         Self {
             kind: row.map(|r| r.kind.clone()),
-            held_by: holders.map(|h| row.unwrap_or(h).stamp.who),
+            held_by: held.map(|h| row.unwrap_or(h).stamp.who),
             // Only Memory can judge a standing lineage (including kept sources).
             individual: lineage.is_some() || row.is_some_and(|r| r.readers.is_some()),
         }
     }
+}
+
+/// The reader rule the table of kinds declares for `kind`, as `View::kind_of` reads it.
+fn rule_of(kinds: Option<&Kinds>, kind: &Name) -> Option<ReaderRule> {
+    kinds?.get(kind).map(|decl| decl.readers)
 }
 
 fn change(n: &mut u64, amount: u64, add: bool) {
@@ -207,13 +226,19 @@ impl Sums {
         (self.unusable == 0).then_some(self)
     }
 
-    pub fn refile(&mut self, rows: &TableMap<Row>, key: &RowKey, new: Option<&Row>) {
+    pub fn refile(
+        &mut self,
+        rows: &TableMap<Row>,
+        kinds: Option<&Kinds>,
+        key: &RowKey,
+        new: Option<&Row>,
+    ) {
         if key.table == TABLE_DOCUMENT || key.table == TABLE_POSTING {
             if let Some(old) = rows.get(key) {
-                self.file(rows, key, old, false);
+                self.file(rows, kinds, key, old, false);
             }
             if let Some(row) = new {
-                self.file(rows, key, row, true);
+                self.file(rows, kinds, key, row, true);
             }
             return;
         }
@@ -233,9 +258,37 @@ impl Sums {
         let Some(links) = self.links.get(target) else {
             return;
         };
-        let now = Guard::read(target, |at| if at == key { new } else { rows.get(at) });
+        let now = Guard::read(
+            target,
+            kinds,
+            |at| if at == key { new } else { rows.get(at) },
+        );
         if now != links.guard {
             self.move_entries(rows, target, now);
+        }
+    }
+
+    /// The table of kinds goes from `was` to `now`: the entries of every linked row
+    /// whose kind's reader rule changed move in this same moment, and no word row
+    /// or side row is written again for it.
+    pub fn refile_kinds(&mut self, rows: &TableMap<Row>, was: Option<&Kinds>, now: &Kinds) {
+        let named: BTreeSet<&Name> = was
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .chain(now.keys())
+            .collect();
+        let targets: Vec<RowKey> = named
+            .into_iter()
+            .filter(|&kind| rule_of(was, kind) != rule_of(Some(now), kind))
+            .filter_map(|kind| self.by_kind.get(kind))
+            .flat_map(|linked| linked.iter().map(|(target, _)| target.clone()))
+            .collect();
+        for target in targets {
+            let guard = Guard::read(&target, Some(now), |at| rows.get(at));
+            let linked = self.links.get(&target).expect("a listed row is linked");
+            if linked.guard != guard {
+                self.move_entries(rows, &target, guard);
+            }
         }
     }
 
@@ -254,7 +307,14 @@ impl Sums {
         }
     }
 
-    fn file(&mut self, rows: &TableMap<Row>, key: &RowKey, row: &Row, add: bool) {
+    fn file(
+        &mut self,
+        rows: &TableMap<Row>,
+        kinds: Option<&Kinds>,
+        key: &RowKey,
+        row: &Row,
+        add: bool,
+    ) {
         let Some(entry) = Entry::read(key, row) else {
             if add {
                 self.unusable += 1
@@ -264,13 +324,10 @@ impl Sums {
             return;
         };
         let target = &entry.of.0;
-        let links = self.links.get_or_insert_with(target.clone(), || Links {
-            guard: Guard::read(target, |at| rows.get(at)),
-            entries: BTreeSet::new(),
-        });
+        let links = self.links_of(rows, kinds, target);
         let Some(facet) = entry.facet(&links.guard, row) else {
             if links.entries.is_empty() {
-                self.links.remove(target);
+                self.unlink(target);
             }
             return;
         };
@@ -279,14 +336,53 @@ impl Sums {
         } else {
             links.entries.remove(key);
             if links.entries.is_empty() {
-                self.links.remove(target);
+                self.unlink(target);
             }
         }
         self.update(facet, &entry, add);
     }
 
+    /// The links of `target`, made with the guard its rows read now when it has none.
+    fn links_of(
+        &mut self,
+        rows: &TableMap<Row>,
+        kinds: Option<&Kinds>,
+        target: &RowKey,
+    ) -> &mut Links {
+        if !self.links.contains_key(target) {
+            let guard = Guard::read(target, kinds, |at| rows.get(at));
+            let entries = BTreeSet::new();
+            self.link(target, Links { guard, entries });
+        }
+        self.links.get_mut(target).expect("a linked row")
+    }
+
+    /// Links `target`, listed under the kind its guard read.
+    fn link(&mut self, target: &RowKey, links: Links) {
+        if let Some(kind) = &links.guard.kind {
+            let listed = self
+                .by_kind
+                .get_or_insert_with(kind.clone(), SharedMap::default);
+            listed.insert(target.clone(), ());
+        }
+        self.links.insert(target.clone(), links);
+    }
+
+    /// Takes the links of `target` away, and its place under its kind.
+    fn unlink(&mut self, target: &RowKey) -> Option<Links> {
+        let links = self.links.remove(target)?;
+        if let Some(kind) = &links.guard.kind {
+            let listed = self.by_kind.get_mut(kind).expect("a linked row is listed");
+            listed.remove(target);
+            if listed.len() == 0 {
+                self.by_kind.remove(kind);
+            }
+        }
+        Some(links)
+    }
+
     fn move_entries(&mut self, rows: &TableMap<Row>, target: &RowKey, now: Guard) {
-        let mut links = self.links.remove(target).expect("filed row");
+        let mut links = self.unlink(target).expect("filed row");
         for key in &links.entries {
             let row = rows.get(key).expect("linked word entry");
             let entry = Entry::read(key, row).expect("filed entry");
@@ -295,7 +391,7 @@ impl Sums {
             self.update(facet(&now), &entry, true);
         }
         links.guard = now;
-        self.links.insert(target.clone(), links);
+        self.link(target, links);
     }
 
     fn update(&mut self, facet: Facet, entry: &Entry, add: bool) {

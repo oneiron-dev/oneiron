@@ -412,7 +412,7 @@ impl State {
     /// Files the row at `key` again in each index of its table, before the step changes it: out from under the keys
     /// its row there now gives, in under those `new` gives (a delete gives none).
     fn refile(&mut self, key: &RowKey, new: Option<&Row>) {
-        self.sums.refile(&self.rows, key, new);
+        self.sums.refile(&self.rows, self.kinds.as_deref(), key, new);
         for index in self.indexes.iter().filter(|index| index.table == key.table) {
             let was = self.rows.get(key).map(index.keys).unwrap_or_default();
             let now = new.map(index.keys).unwrap_or_default();
@@ -447,6 +447,8 @@ impl State {
     /// pack moves no reader; the feed tells every change of every key, whatever its kind).
     pub fn with_kinds(&self, table: BTreeMap<Name, KindDecl>) -> State {
         let mut next = self.clone();
+        // A kind whose reader rule changed refiles its rows' word entries in this same moment.
+        next.sums.refile_kinds(&next.rows, self.kinds.as_deref(), &table);
         next.kinds = Some(Arc::new(table));
         next.kept = Arc::default();
         next
@@ -559,6 +561,7 @@ impl State {
             filed: SharedMap::default(),
             sums: crate::sums::Sums::default(),
         };
+        // The kinds are in place before the first row: word entries file by their kind's rule.
         for (key, row) in image.rows {
             state.refile(&key, Some(&row));
             state.rows.insert(key, row);
