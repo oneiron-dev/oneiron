@@ -19,8 +19,11 @@
 //! - `<program> pair answer`: the offer `machine.show_link` gave on a machine of the vault, read from the standard
 //!   input (that call's answer as printed, or the offer's JSON, or its hex), is answered by this joining host through
 //!   its door; the answer is printed, to be redeemed there with `machine.redeem`.
-//! - `<program> [--as <folder>] call <verb> [<arguments as JSON>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>]`:
-//!   one call through the door; the answer is printed as JSON. With `--as`, the call is proved by the key in that
+//! - `<program> [--as <folder>] call <verb> [<arguments as JSON> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>]`:
+//!   one call through the door; the answer is printed as JSON. With `--args-stdin`, the whole arguments are read as
+//!   JSON from the standard input, and no word of them is on the command line (which other processes may read, and
+//!   which takes at most 128 KiB in one word): no JSON, `--stdin` or `--args-raw` beside it. They travel on one line,
+//!   as the same JSON on the command line does. With `--as`, the call is proved by the key in that
 //!   folder: it signs the Gate's challenge, and each act the Gate asks it to sign first, and the call is told again.
 //!   With `--kit <file>` in its place, the call is proved by the vault's recovery kit that `make --recovery-kit` wrote
 //!   there (its two keys, made from the seed in memory): the way back in, e.g. `people.enrol_key` of a fresh key.
@@ -195,7 +198,9 @@ pub fn fenced_runner_with_forms(forms: Arc<Forms>) -> Option<Box<dyn core_gate::
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!(
+            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>"
+        );
         ExitCode::from(2)
     }
 
@@ -565,9 +570,16 @@ fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
     params.insert("verb".into(), json!(verb));
     let mut args: Option<String> = None;
     let mut stdin_field: Option<&str> = None;
+    let mut args_stdin = false;
     let mut i = 0;
     while i < rest.len() {
         match (rest[i], rest.get(i + 1)) {
+            // A flag with no value; a second one does not read.
+            ("--args-stdin", _) if !args_stdin => {
+                args_stdin = true;
+                i += 1;
+                continue;
+            }
             ("--place", Some(place)) => match serde_json::from_str::<Value>(place) {
                 Ok(place) => drop(params.insert("place".into(), place)),
                 Err(e) => return bad(&format!("the place is no JSON: {e}")),
@@ -586,6 +598,16 @@ fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
             _ => return bad("a flag of call does not read: see the usage"),
         }
         i += 2;
+    }
+    if args_stdin {
+        // The standard input holds the whole arguments: none of them is on the line too.
+        if args.is_some() || stdin_field.is_some() || params.contains_key("args_raw") {
+            return bad("--args-stdin takes all the arguments: no JSON, --stdin or --args-raw");
+        }
+        match args_of_stdin() {
+            Ok(text) => args = Some(text),
+            Err(refused) => return refused,
+        }
     }
     if let Some(field) = stdin_field {
         let mut text = String::new();
@@ -673,6 +695,20 @@ fn prove(folder: &str, names: &[&str]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The arguments `--args-stdin` reads: the whole standard input, JSON, as the door's one-line frame carries it.
+/// JSON that reads holds a line break only between its tokens, where a space reads the same, so the order of its
+/// fields and every string in it are kept; one line as the command line gives it travels byte for byte the same.
+fn args_of_stdin() -> Result<String, ExitCode> {
+    let mut text = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+        return Err(bad(&format!("the standard input does not read: {e}")));
+    }
+    if let Err(e) = serde_json::from_str::<&serde_json::value::RawValue>(&text) {
+        return Err(bad(&format!("the arguments are no JSON: {e}")));
+    }
+    Ok(text.trim().replace(['\r', '\n'], " "))
 }
 
 /// The arguments, a JSON object, with one more text field, set to `text`, written last; `None` when they are no
