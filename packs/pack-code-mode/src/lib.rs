@@ -11,6 +11,7 @@ pub mod forms;
 
 pub mod call_journal;
 pub mod caller_surface;
+pub mod checker;
 pub mod python_screen;
 pub mod reach_evidence;
 pub mod script_program;
@@ -113,6 +114,8 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Execute>(names::EXECUTE);
     w.form::<RunNamed>(names::RUN_NAMED);
     w.form::<RunAnswer>(names::RUN_ANSWER);
+    w.form::<forms::CheckerRequest>(names::CHECKER_REQUEST);
+    w.form::<forms::TypeDiagnostics>(names::TYPE_DIAGNOSTICS);
     w.form::<RunStatus>(names::RUN_STATUS);
     w.form::<ResultRead>(names::RESULT_READ);
     w.form::<ResultSlice>(names::RESULT_SLICE);

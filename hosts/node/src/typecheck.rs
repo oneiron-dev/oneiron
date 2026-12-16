@@ -7,6 +7,7 @@ use crate::child::{
 };
 use crate::{fenced_code::PYTHON, sandbox_run};
 use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
 use core_gate::types::LocalRunner;
 use core_pack_api::runner::FENCE_JS_IN_PROGRAM;
 use core_pack_api::{ContentHash, RunnerInstance, RunnerStart, RunnerStep};
@@ -96,6 +97,118 @@ fn failed(error: impl fmt::Display) -> CheckerStatus {
 fn unavailable(error: impl fmt::Display) -> CheckerStatus {
     CheckerStatus::Unavailable {
         reason: error.to_string(),
+    }
+}
+
+/// Separate from both the guest deadline and the general-purpose checker's budget.
+pub const CHECKER_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_TYPE_DIAGNOSTICS: usize = 64;
+
+pub struct CodeModeChecker {
+    checker: FencedTsrs,
+}
+
+impl CodeModeChecker {
+    pub fn native() -> Self {
+        Self::with_binary(default_tsrs_path())
+    }
+
+    pub fn with_binary(path: impl Into<PathBuf>) -> Self {
+        Self {
+            checker: FencedTsrs::with_binary(path, CHECKER_TIMEOUT),
+        }
+    }
+}
+
+// Postcard wire order of the code mode forms. The base host links no pack.
+#[derive(serde::Deserialize)]
+struct CheckerRequest<'a> {
+    declarations_dts: &'a str,
+    program_ts: &'a str,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum TypecheckStatus {
+    Off,
+    Checked,
+    NotChecked,
+    NotCheckedOnResume,
+    Unavailable,
+    TimedOut,
+    Oversize,
+    Failed,
+}
+
+#[derive(serde::Serialize)]
+struct ProgramDiagnostic {
+    line: u32,
+    column: u32,
+    code: String,
+    message: String,
+}
+
+#[derive(serde::Serialize)]
+struct TypeDiagnostics {
+    status: TypecheckStatus,
+    diagnostics: Vec<ProgramDiagnostic>,
+    truncated: u32,
+}
+
+impl From<TypecheckFeedback> for TypeDiagnostics {
+    fn from(feedback: TypecheckFeedback) -> Self {
+        let status = match feedback.status {
+            CheckerStatus::Off => TypecheckStatus::Off,
+            CheckerStatus::Checked => TypecheckStatus::Checked,
+            CheckerStatus::Unavailable { .. } => TypecheckStatus::Unavailable,
+            CheckerStatus::TimedOut => TypecheckStatus::TimedOut,
+            CheckerStatus::Oversize { .. } => TypecheckStatus::Oversize,
+            CheckerStatus::Failed { .. } => TypecheckStatus::Failed,
+        };
+        // A position in the ambient declarations is not a position in the caller's text.
+        let mut program = feedback
+            .diagnostics
+            .into_iter()
+            .filter(|d| Path::new(&d.file).ends_with("program.ts"));
+        let diagnostics = program
+            .by_ref()
+            .take(MAX_TYPE_DIAGNOSTICS)
+            .map(|d| ProgramDiagnostic {
+                line: d.line,
+                column: d.column,
+                code: d.code,
+                message: d.message,
+            })
+            .collect();
+        // Even the entire checker output is bounded by OUTPUT_BYTES.
+        Self {
+            status,
+            diagnostics,
+            truncated: program.count() as u32,
+        }
+    }
+}
+
+impl core_gate::host::LocalPort for CodeModeChecker {
+    fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if operation.as_str() != "codemode.checker.check" {
+            return Err(Refusal::new(
+                core_gate::words::NOT_AVAILABLE_HERE,
+                format!("the local checker has no operation {operation}"),
+            ));
+        }
+        let Ok((request, [])) = postcard::take_from_bytes::<CheckerRequest>(request) else {
+            return Err(Refusal::new(
+                core_gate::words::INPUT_UNREADABLE,
+                "the checker request does not read as its form",
+            ));
+        };
+        let feedback = self.checker.check_typescript(
+            TypecheckMode::Feedback,
+            request.declarations_dts,
+            request.program_ts,
+        );
+        Ok(postcard::to_allocvec(&TypeDiagnostics::from(feedback))
+            .expect("the checker answer is plain data"))
     }
 }
 

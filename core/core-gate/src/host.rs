@@ -47,6 +47,14 @@ pub trait LocalRunner: Send {
     fn drop_guest(&mut self, act: [u8; 32], drop: &RunnerDrop);
 }
 
+/// A host-filled operation inside the vault: bytes in, bytes out or a `Refusal`, never held.
+/// It reaches no row, verb, port, key or network and keeps nothing of a request after answering.
+/// Any code other than the engine's own runs behind the host's fence or the tool returns a
+/// failure status. Never use a weaker fence or run unfenced.
+pub trait LocalPort: Send + Sync {
+    fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal>;
+}
+
 /// The ports the core works without (DESIGN.md 4.3 item 14; step 2, 5.2 R14), each with a
 /// working empty state.
 #[derive(Default)]
@@ -78,6 +86,8 @@ pub struct Ports {
     pub steps: Option<Arc<core_rows::time::StepObserver>>,
     /// The runner of guests (need G23; empty: every call of `core_pack_api::runner::PORT` is refused, no guest runs).
     pub runner: Option<Box<dyn LocalRunner>>,
+    /// Local tools, addressed only by operations explicitly marked as host-filled.
+    pub local: std::collections::BTreeMap<Name, Arc<dyn LocalPort>>,
 }
 
 impl Ports {

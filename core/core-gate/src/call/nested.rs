@@ -20,7 +20,8 @@
 //! (step 2, 4.4 item 2; `effect::journal`); a read outside is sent while the body runs
 //! (`effect::read_outside`), after the short commit that records that it leaves.
 //!
-//! An operation inside the vault's machines is filled by the ONE pack the call names (need G1): the Gate runs
+//! Apart from host-filled operations and the runner, an inside operation is filled by the
+//! ONE pack the call names (need G1): the Gate runs
 //! that pack's entry for the operation (`VerbDecl::fills`) through the same `run_nested`, so it is judged, held,
 //! committed, receipted and found again on a repeat as every inner act is. What differs from `call_verb` is who
 //! the act is judged under ([`GateCalls::fill`]) and that only this path reaches the entry (`callers_admit`).
@@ -1095,8 +1096,27 @@ impl GateCalls<'_> {
         }
     }
 
-    /// Card T12, "What a port call answers": by the reach the operation declares.
-    fn port_call(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> Result<PortAnswer, Refusal> {
+    fn local_tool(
+        &self,
+        gate: &Gate,
+        call: &PortCall,
+    ) -> Result<std::sync::Arc<dyn crate::host::LocalPort>, Refusal> {
+        if call.filler.is_some() || call.at.is_some() {
+            return Err(Refusal::new(
+                crate::words::NOT_AVAILABLE_HERE,
+                format!("the host fills {} locally: name no filler or place", call.port),
+            ));
+        }
+        self.route_through(gate, &call.port, None)?;
+        gate.ports.local.get(&call.port).cloned().ok_or_else(|| {
+            Refusal::new(
+                crate::words::NOT_AVAILABLE_HERE,
+                format!("this host does not fill the local port {}", call.port),
+            )
+        })
+    }
+
+    fn check_port_line(&self, call: &PortCall) -> Result<(), Refusal> {
         // The act was stopped by an earlier call of this body (an operation its verb did not declare, or a request
         // that carried a login): nothing more.
         if let Some(refusal) = self.stopped.borrow().clone() {
@@ -1110,6 +1130,17 @@ impl GateCalls<'_> {
             self.stopped.borrow_mut().get_or_insert_with(|| refusal.clone());
             return Err(refusal);
         }
+        Ok(())
+    }
+
+    /// Card T12, "What a port call answers": by the reach the operation declares.
+    fn port_call(
+        &self,
+        call: &PortCall,
+        request: &[u8],
+        bound: Option<&BoundEnvelope>,
+    ) -> Result<PortAnswer, Refusal> {
+        self.check_port_line(call)?;
         // Every call of a declared operation takes its number here, whether or not it is refused below: a call
         // refused at the door (its filler off, not a filler, none named) must not move the numbers of the calls
         // after it between two runs of one body, or a fill that landed would be done again under a new number.
@@ -1129,8 +1160,14 @@ impl GateCalls<'_> {
                 let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
                 return self.runner_call(&mut gate, call, slot, request);
             }
+            if operation.is_some_and(|op| op.is_host_filled()) {
+                let tool = self.local_tool(&gate, call)?;
+                drop(gate);
+                let answer = tool.call(&call.operation, request);
+                return Ok(answer.map_or_else(PortAnswer::Refused, PortAnswer::Answered));
+            }
             if reach == Reach::Inside {
-                // Need G1: the one pack the call names fills it. A host fills no port that answers inside.
+                // Need G1: the one pack the call names fills it.
                 let (filler, entry) = self.filler_entry(&gate, call)?;
                 let at = call.at.map(|place| self.place_named(&gate, place)).transpose()?;
                 drop(gate);

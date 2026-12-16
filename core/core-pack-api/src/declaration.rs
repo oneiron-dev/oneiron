@@ -598,13 +598,28 @@ pub struct PortOperation {
     /// bytes when false, so a declaration written before it keeps its hash.
     #[serde(default, skip_serializing_if = "is_false")]
     pub awaited: bool,
+    /// An operation inside the vault filled locally by the host, never by a pack.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub host_filled: bool,
 }
 
 impl PortOperation {
     /// An operation of this reach with these forms: the far side cannot be asked what became of it, and it is not
     /// declared safe to send again.
     pub fn new(name: Name, reach: Reach, request: Name, answer: Name) -> PortOperation {
-        PortOperation { name, reach, request, answer, look_up: false, safe_to_repeat: false, awaited: false }
+        PortOperation {
+            name, reach, request, answer,
+            look_up: false,
+            safe_to_repeat: false,
+            awaited: false,
+            host_filled: false,
+        }
+    }
+    pub fn host_filled(self) -> PortOperation {
+        PortOperation { host_filled: true, ..self }
+    }
+    pub fn is_host_filled(&self) -> bool {
+        self.reach == Reach::Inside && self.host_filled
     }
     /// The same operation, whose caller waits for the far side's answer (MW-1): see [`PortOperation::awaited`].
     pub fn awaited(self) -> PortOperation {

@@ -149,14 +149,21 @@ pub fn check_operation(verb: &Name, port: &PortDecl, operation: &Name) -> Result
     ))
 }
 
-/// Need G1: an operation that leaves the vault (a read or an effect outside) is filled by a host, never by a pack's
-/// verb; the entry that says it fills one is refused. `Ok` for a verb that fills nothing of this port.
+/// A pack's verb may fill only an inside operation not reserved for the host.
 pub fn check_filled_inside(verb: &core_pack_api::VerbDecl, port: &PortDecl) -> Result<(), Refusal> {
-    let leaves = verb.fills.iter().filter(|line| line.port == port.name).find(|line| port.operation(&line.operation).is_some_and(|o| o.reach != core_pack_api::Reach::Inside));
-    match leaves {
-        Some(line) => Err(Refusal::new(words::FILLER_ENTRY, format!("the verb {}: it fills the operation {} of the port {}, which leaves the vault: a host fills such an operation, never a pack's verb", verb.name, line.operation, line.port))),
-        None => Ok(()),
-    }
+    let Some(op) = verb.fills.as_ref()
+        .filter(|line| line.port == port.name)
+        .and_then(|line| port.operation(&line.operation))
+        .filter(|op| op.reach != core_pack_api::Reach::Inside || op.host_filled)
+    else {
+        return Ok(());
+    };
+    let why = if op.host_filled { "which the host fills" } else { "which leaves the vault" };
+    Err(Refusal::new(words::FILLER_ENTRY, format!(
+        "the verb {}: it fills the operation {} of the port {}, {why}: \
+         a host fills such an operation, never a pack's verb",
+        verb.name, op.name, port.name,
+    )))
 }
 
 /// What the check of the role rows against the verbs found (card T15).

@@ -152,6 +152,7 @@ fn tables_declaring(send: bool) -> Tables {
         look_up: false,
         safe_to_repeat: true,
         awaited: false,
+        host_filled: false,
     }];
     mail.ports_offered = vec![smtp];
     // The pack's table of request classes (D10): its send, and the one request it reads outside with.

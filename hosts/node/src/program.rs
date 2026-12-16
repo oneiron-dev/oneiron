@@ -302,6 +302,10 @@ impl Program {
         let configure = |ports: &mut core_gate::Ports, forms| {
             if code_fence {
                 ports.runner = fenced_runner_with_forms(forms);
+                ports.local.insert(
+                    Name::new("codemode.checker"),
+                    Arc::new(crate::typecheck::CodeModeChecker::native()),
+                );
             }
             println!(
                 "code runner: {}",

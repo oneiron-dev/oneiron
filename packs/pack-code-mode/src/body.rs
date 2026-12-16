@@ -6,7 +6,8 @@ use crate::call_journal::{CallAnswer, JournalCursor, JournalEntry, ReplayStop, c
 use crate::forms::{self, CodeSource, Execute, GuestInput, ResultRead, ResultSlice, RunAnswer, RunEnd, RunNamed, RunState, RunStatus};
 use crate::reach_evidence::{GuestTier, Lane, SourceTrust, lane_for};
 use crate::typed_prepare::{self, ProgramLanguage};
-use crate::{PACK, caller_surface, declaration, keys, kinds, purposes, verbs, words};
+use crate::{PACK, caller_surface, checker, declaration, keys, kinds, purposes, verbs, words};
+use crate::forms::TypeDiagnostics;
 use core_pack_api::base::{Id, hex};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::declaration::ContentHash;
@@ -64,6 +65,37 @@ struct StoredRun {
     /// The imports the program calls with a whole input frame of its own (`Execute::framed`).
     framed: Vec<Name>,
     guest_input: GuestInput,
+}
+
+/// A resume can have an empty journal. It still never requests a fresh type check.
+#[derive(Clone, Copy)]
+enum Attempt<'a> {
+    Execute,
+    Resume(&'a [JournalEntry]),
+}
+
+impl<'a> Attempt<'a> {
+    fn journal(self) -> &'a [JournalEntry] {
+        match self {
+            Self::Execute => &[],
+            Self::Resume(journal) => journal,
+        }
+    }
+
+    fn diagnostics(
+        self,
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        stored: &StoredRun,
+        declarations_dts: Option<String>,
+    ) -> TypeDiagnostics {
+        match self {
+            Self::Execute => checker::feedback(
+                cx, core, stored.language, &stored.code, declarations_dts,
+            ),
+            Self::Resume(_) => TypeDiagnostics::not_checked_on_resume(),
+        }
+    }
 }
 
 /// A short program always settles. A hold belongs to the inner act alone.
@@ -195,18 +227,28 @@ impl CodeModeBody {
         };
         // The Owner is sovereign in his own vault: a program of his own hand runs with no review (PAGE point 7).
         if !stored.vault_own && review_waits(cx) {
-            return self.park_for_review(cx, view, core, &stored, 0, batch);
+            return self.park_for_review(cx, view, core, &stored, Attempt::Execute, batch);
         }
-        self.run_and_record(cx, view, core, &stored, &[], batch)
+        self.run_and_record(cx, view, core, &stored, Attempt::Execute, batch)
     }
 
     /// The run kept, unrun, awaiting review: its end row says so and no guest is started. CHOICE[CMODE-4]: the yes is
     /// Check-in's ask, stored on this run (G171, G110 not built), and nothing else releases it. `calls` is the
     /// number of call rows its journal already holds.
-    fn park_for_review(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, calls: u64, batch: Batch) -> Result<Answer, Refusal> {
+    fn park_for_review(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        stored: &StoredRun,
+        attempt: Attempt<'_>,
+        batch: Batch,
+    ) -> Result<Answer, Refusal> {
         let end = RunEnd { state: RunState::AwaitingReview, output: Vec::new(), kept: None };
         let batch = self.end_rows(view, core, cx, stored, &[], &end, batch)?;
-        Ok(run_answer(stored.run, RunState::AwaitingReview, calls, Vec::new(), batch))
+        let calls = attempt.journal().len() as u64;
+        let diagnostics = attempt.diagnostics(cx, core, stored, None);
+        Ok(run_answer(stored.run, end.state, calls, end.output, diagnostics, batch))
     }
 
     /// `codemode.resume`: the stored program run again; every call the journal holds is answered from it (a read
@@ -235,17 +277,37 @@ impl CodeModeBody {
             _ => {}
         }
         let journal = journal_of(cx, view, args.run)?;
+        let attempt = Attempt::Resume(&journal);
         // No reviewer's yes can be stored on a run yet (G171), so while the key is on every resume parks the run:
         // the key in force at the call's place, or at the run's own place, which may be a narrower project.
         if !stored.vault_own && (review_waits(cx) || review_waits_at(core, &stored.place)) {
-            return self.park_for_review(cx, view, core, &stored, journal.len() as u64, Batch::new());
+            return self.park_for_review(cx, view, core, &stored, attempt, Batch::new());
         }
-        self.run_and_record(cx, view, core, &stored, &journal, Batch::new())
+        self.run_and_record(cx, view, core, &stored, attempt, Batch::new())
     }
 
-    fn run_and_record(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, journal: &[JournalEntry], batch: Batch) -> Result<Answer, Refusal> {
-        let run = || self.run_guest(cx, view, core, stored, journal);
-        let Ran { state, output, calls } = runner::with_run_deadline(deadline_ms(cx), run)?;
+    fn run_and_record(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        stored: &StoredRun,
+        attempt: Attempt<'_>,
+        batch: Batch,
+    ) -> Result<Answer, Refusal> {
+        let journal = attempt.journal();
+        let run = || match stage_guest(core, stored)? {
+            StagedGuest::Ready(start, declarations_dts) => {
+                let ran = self.run_guest(cx, view, core, stored, journal, start)?;
+                Ok::<_, Refusal>((ran, declarations_dts))
+            }
+            StagedGuest::Held(id) => {
+                let state = RunState::EndedOnHeld { held: Some(id) };
+                Ok((Ran::stopped(state, vec![]), None))
+            }
+        };
+        let (ran, declarations_dts) = runner::with_run_deadline(deadline_ms(cx), run)?;
+        let Ran { state, output, calls } = ran;
         let kept = if output.len() as u64 > inline_bytes(cx) {
             Some((core.stage_blob(&output)?, output.len() as u64))
         } else {
@@ -259,7 +321,8 @@ impl CodeModeBody {
         let total = journal.len() as u64 + calls.len() as u64;
         let batch = self.end_rows(view, core, cx, stored, &calls, &end, batch)?;
         let state = state.visible_to(cx, core);
-        Ok(run_answer(stored.run, state, total, output, batch))
+        let diagnostics = attempt.diagnostics(cx, core, stored, declarations_dts);
+        Ok(run_answer(stored.run, state, total, output, diagnostics, batch))
     }
 
     /// The new call rows and the end row, each written from the run's record (which `batch` may put).
@@ -289,13 +352,15 @@ impl CodeModeBody {
 
     /// The guest started on the stored program and run to its end. Import `n` (from 0) is answered from the journal
     /// while it holds an entry `n`; past it, by a live call under the caller's Grant, journalled.
-    fn run_guest(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, journal: &[JournalEntry]) -> Result<Ran, Refusal> {
-        let start = match stage_guest(core, stored)? {
-            StagedGuest::Ready(start) => start,
-            StagedGuest::Held(id) => {
-                return Ok(Ran::stopped(RunState::EndedOnHeld { held: Some(id) }, vec![]));
-            }
-        };
+    fn run_guest(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        stored: &StoredRun,
+        journal: &[JournalEntry],
+        start: RunnerStart,
+    ) -> Result<Ran, Refusal> {
         let mut cursor = JournalCursor::new(journal).answering_failed_calls();
         let mut calls = Vec::new();
         if runner::run_expired() {
@@ -437,27 +502,26 @@ fn prepare(
 }
 
 enum StagedGuest {
-    Ready(RunnerStart),
+    Ready(RunnerStart, Option<String>),
     Held(Id),
 }
 
 fn stage_guest(core: &dyn CoreCalls, stored: &StoredRun) -> Result<StagedGuest, Refusal> {
     let input = &stored.guest_input.input;
     let screened = prepare(stored.language, &stored.code, &stored.imports, input)?;
-    let (program, input) = match screened {
-        Screened::Python(code) => (code.into_bytes(), forms::encode(&stored.guest_input)),
+    let (program, input, declarations_dts) = match screened {
+        Screened::Python(code) => (code.into_bytes(), forms::encode(&stored.guest_input), None),
         Screened::JavaScript(source) => {
             let list =
                 core.call_as_caller(&Name::new("pack.list_verbs"), &ActInput::default().encode());
-            let prelude = match list {
-                InnerCall::Done(bytes) => {
-                    caller_surface::build_caller_surface_from_list_verbs(&bytes)
-                        .map(|surface| surface.js_globals)
-                        .unwrap_or_default()
-                }
+            let surface = match list {
+                InnerCall::Done(bytes) => caller_surface::guest_surface(&bytes).ok(),
                 InnerCall::Held(held) => return Ok(StagedGuest::Held(held.0)),
-                InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => String::new(),
+                InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => None,
             };
+            let (prelude, declarations_dts) = surface
+                .map(|s| (s.js_globals, Some(s.declarations_dts)))
+                .unwrap_or_default();
             // The program can shadow both the caller's namespaces and the fence's input.
             let runnable = format!("{prelude}\nawait (async () => {{\n{source}\n}})();\n");
             if runnable.len() > typed_prepare::MAX_PREPARED_BYTES {
@@ -466,16 +530,12 @@ fn stage_guest(core: &dyn CoreCalls, stored: &StoredRun) -> Result<StagedGuest, 
                     "the program with its caller surface exceeds the fence's size limit",
                 ));
             }
-            (runnable.into_bytes(), input.clone())
+            (runnable.into_bytes(), input.clone(), declarations_dts)
         }
     };
     let guest = ContentHash(core.stage_blob(&program)?.0);
-    Ok(StagedGuest::Ready(RunnerStart::new(
-        guest,
-        input,
-        stored.language.fence(),
-        stored.imports.clone(),
-    )))
+    let start = RunnerStart::new(guest, input, stored.language.fence(), stored.imports.clone());
+    Ok(StagedGuest::Ready(start, declarations_dts))
 }
 
 const GUEST_SCRIPT: &str = "program.py";
@@ -684,8 +744,16 @@ fn status_of(cx: &ActContext, view: &dyn View, stored: &StoredRun, end: Option<R
     Ok(RunStatus { run: stored.run, state: end.map_or(RunState::Running, |end| end.state), calls, outside: !stored.vault_own })
 }
 
-fn run_answer(run: Id, state: RunState, calls: u64, output: Vec<u8>, batch: Batch) -> Answer {
-    Answer { output: forms::encode(&RunAnswer { run, state, calls, output }), batch, ..Answer::default() }
+fn run_answer(
+    run: Id,
+    state: RunState,
+    calls: u64,
+    output: Vec<u8>,
+    type_diagnostics: TypeDiagnostics,
+    batch: Batch,
+) -> Answer {
+    let answer = RunAnswer { run, state, calls, output, type_diagnostics };
+    Answer { output: forms::encode(&answer), batch, ..Answer::default() }
 }
 
 /// The run's seed: from the act that started it, so a re-run of that act sees the same (CMODE-I4).

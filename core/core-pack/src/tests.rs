@@ -836,6 +836,7 @@ fn wire_send(safe_to_repeat: bool) -> PortDecl {
         look_up: true,
         safe_to_repeat,
         awaited: false,
+        host_filled: false,
     }];
     port
 }

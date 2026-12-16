@@ -1,7 +1,7 @@
 //! The declaration of the code mode pack: data the core carries it by.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, keys, kinds, purposes, verbs, words};
+use crate::{EFFECT_ROWS, PACK, checker, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
@@ -9,10 +9,11 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::runner;
+use core_pack_api::{PortDecl, PortOperation, Reach};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -38,6 +39,16 @@ pub fn declaration() -> Declaration {
     // R6: the saved program (`codemode.program`, OF-624) has no settled home: not declared (CHOICE[CMODE-5] waits).
     d.kinds = vec![run, from_the_run(kinds::CALL), from_the_run(kinds::RESULT)];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.ports_offered = vec![
+        PortDecl::new(checker::PORT, form::CHECKER_REQUEST, form::TYPE_DIAGNOSTICS).with(
+            PortOperation::new(
+                checker::CHECK,
+                Reach::Inside,
+                form::CHECKER_REQUEST,
+                form::TYPE_DIAGNOSTICS,
+            ).host_filled(),
+        ),
+    ];
     d.verbs = declared_verbs();
     d.runs_caller_program = vec![verbs::EXECUTE, verbs::RESUME];
     d.keys = declared_keys();
@@ -72,7 +83,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     };
     vec![
         // CHOICE[CMODE-1]: the entry is execute and resume with the caller's own code.
-        runs(verbs::EXECUTE, form::EXECUTE),
+        runs(verbs::EXECUTE, form::EXECUTE).calling(checker::PORT, checker::CHECK),
         runs(verbs::RESUME, form::RUN_NAMED),
         VerbDecl::write(verbs::CANCEL, form::RUN_NAMED, form::RUN_STATUS, REVERSIBLE_WORK, Undo::OneWay, &fx),
         VerbDecl::read(verbs::STATUS, form::RUN_NAMED, form::RUN_STATUS),

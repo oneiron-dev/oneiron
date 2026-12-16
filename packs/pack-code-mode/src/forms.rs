@@ -13,6 +13,8 @@ pub mod names {
     pub const EXECUTE: Name = Name::new("codemode.form.execute");
     pub const RUN_NAMED: Name = Name::new("codemode.form.run_named");
     pub const RUN_ANSWER: Name = Name::new("codemode.form.run_answer");
+    pub const CHECKER_REQUEST: Name = Name::new("codemode.form.checker_request");
+    pub const TYPE_DIAGNOSTICS: Name = Name::new("codemode.form.type_diagnostics");
     pub const RUN_STATUS: Name = Name::new("codemode.form.run_status");
     pub const RESULT_READ: Name = Name::new("codemode.form.result_read");
     pub const RESULT_SLICE: Name = Name::new("codemode.form.result_slice");
@@ -74,6 +76,77 @@ pub enum RunState {
     Expired,
 }
 
+/// A check uses the same caller surface as the guest, but the original TypeScript text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckerRequest {
+    pub declarations_dts: String,
+    pub program_ts: String,
+}
+
+pub const MAX_TYPE_DIAGNOSTICS: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypecheckStatus {
+    Off,
+    Checked,
+    #[default]
+    NotChecked,
+    NotCheckedOnResume,
+    Unavailable,
+    TimedOut,
+    Oversize,
+    Failed,
+}
+
+/// Line and column are one-based in the caller's handed-in program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeDiagnostic {
+    pub line: u32,
+    pub column: u32,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeDiagnostics {
+    #[serde(default)]
+    pub status: TypecheckStatus,
+    #[serde(default)]
+    pub diagnostics: Vec<TypeDiagnostic>,
+    #[serde(default)]
+    pub truncated: u32,
+}
+
+impl TypeDiagnostics {
+    fn empty(status: TypecheckStatus) -> Self {
+        Self {
+            status,
+            ..Self::default()
+        }
+    }
+
+    pub fn off() -> Self {
+        Self::empty(TypecheckStatus::Off)
+    }
+
+    pub fn not_checked() -> Self {
+        Self::default()
+    }
+
+    pub fn not_checked_on_resume() -> Self {
+        Self::empty(TypecheckStatus::NotCheckedOnResume)
+    }
+
+    pub fn unavailable() -> Self {
+        Self::empty(TypecheckStatus::Unavailable)
+    }
+
+    pub fn failed() -> Self {
+        Self::empty(TypecheckStatus::Failed)
+    }
+}
+
 /// The answer of `codemode.execute` and `codemode.resume`: the run, where it is, how many calls it settled, and
 /// the program's output when it finished (the Gate keeps no copy of this answer: `answer_not_kept`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +155,8 @@ pub struct RunAnswer {
     pub state: RunState,
     pub calls: u64,
     pub output: Vec<u8>,
+    #[serde(default)]
+    pub type_diagnostics: TypeDiagnostics,
 }
 
 /// The answer of `codemode.status` and `codemode.cancel`: where the run is, never its code or its output.

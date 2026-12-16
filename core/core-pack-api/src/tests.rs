@@ -66,6 +66,7 @@ fn wire_port() -> PortDecl {
         look_up: true,
         safe_to_repeat: false,
         awaited: false,
+        host_filled: false,
     }];
     port
 }
@@ -455,7 +456,11 @@ fn a_pack_says_in_its_declaration_which_switch_it_asks_to_have_off_and_why() {
 fn t12_a_port_operation_says_its_reach_and_only_an_effect_outside_can_be_unsafe_to_repeat() {
     // Card T12: the reach is said once, on the port's operation; "leaves the vault" and "safe to repeat" are read
     // from it, and a verb names the operations it may call, which the build resolves against the ports (card T15).
-    let op = |reach: Reach, safe_to_repeat: bool| PortOperation { name: WIRE_SEND, reach, request: n("mail.request"), answer: SENT, look_up: false, safe_to_repeat, awaited: false };
+    let op = |reach: Reach, safe_to_repeat: bool| {
+        let mut op = PortOperation::new(WIRE_SEND, reach, n("mail.request"), SENT);
+        op.safe_to_repeat = safe_to_repeat;
+        op
+    };
     assert!(op(Reach::Inside, false).repeats_safely() && !op(Reach::Inside, false).leaves_vault());
     assert!(op(Reach::ReadOutside, false).repeats_safely() && op(Reach::ReadOutside, false).leaves_vault());
     assert!(!op(Reach::EffectOutside, false).repeats_safely());

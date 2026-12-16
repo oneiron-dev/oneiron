@@ -67,6 +67,19 @@ pub fn build_caller_surface_from_list_verbs(bytes: &[u8]) -> Result<CallerSurfac
     build_caller_surface(&decode_list_verbs(bytes)?)
 }
 
+/// Keep the strict builder for callers that need the entire catalogue. A guest can still
+/// use every valid binding when an unrelated verb has a reserved or hyphenated segment.
+pub(crate) fn guest_surface(bytes: &[u8]) -> Result<CallerSurface, SurfaceError> {
+    match build_caller_surface_from_list_verbs(bytes) {
+        Err(SurfaceError::InvalidIdentifier(_)) => {
+            let mut kept = decode_list_verbs(bytes)?;
+            kept.retain(|verb| verb.name.as_str().split('.').all(identifier));
+            build_caller_surface(&kept)
+        }
+        result => result,
+    }
+}
+
 pub fn build_caller_surface(verbs: &[CatalogVerb]) -> Result<CallerSurface, SurfaceError> {
     let mut paths: Vec<_> = verbs
         .iter()

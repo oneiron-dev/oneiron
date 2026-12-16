@@ -1130,7 +1130,9 @@ mod tests {
     use core_pack_api::{PortDecl, Reach, Version};
 
     fn port(name: &'static str, reaches: &[Reach]) -> PortDecl {
-        let operation = |reach: &Reach| PortOperation { name: Name::new("p.op"), reach: *reach, request: Name::new("p.in"), answer: Name::new("p.out"), look_up: false, safe_to_repeat: false, awaited: false };
+        let operation = |reach: &Reach| {
+            PortOperation::new(Name::new("p.op"), *reach, Name::new("p.in"), Name::new("p.out"))
+        };
         PortDecl { name: Name::new(name), input: Name::new("p.in"), output: Name::new("p.out"), operations: reaches.iter().map(operation).collect() }
     }
 
