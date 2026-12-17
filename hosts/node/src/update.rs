@@ -4,11 +4,27 @@
 //! `<program> host update` sets, pins, unpins and reports that mode. An absent
 //! file means `automatic`. A damaged file is never silently read as
 //! `automatic`: only `--mode` and `--unpin` replace it.
+//!
+//! [`offer_verified`] offers this idle installation an executable already selected and trusted,
+//! as that mode says: `automatic` makes it the command `$HOME/.oneiron/bin/oneiron`, `on-press`
+//! keeps it waiting in `$HOME/.oneiron/update-waiting` until `host update --now` installs it,
+//! and a pin refuses it.
 
 use serde_json::{Map, Value, json};
-use std::io::Write;
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+const MODE_FILE: &str = "update-mode.json";
+/// The folder of the installed command, in the engine home.
+const BIN_DIR: &str = "bin";
+/// The folder of the update that waits for `--now`, in the engine home.
+const WAITING_DIR: &str = "update-waiting";
+/// The name of the command, installed in [`BIN_DIR`] and waiting in [`WAITING_DIR`].
+const COMMAND: &str = "oneiron";
+/// Beside the waiting command: `{"version": ...}`, the version it is.
+const WAITING_VERSION: &str = "version.json";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prior {
@@ -146,48 +162,55 @@ fn unpin() -> ExitCode {
 }
 
 fn status(as_json: bool) -> ExitCode {
-    let Ok(path) = mode_path() else {
+    let Ok(engine) = engine_home() else {
         return fail(home_error());
     };
+    let path = engine.join(MODE_FILE);
     let mode = match read_stored(&path) {
         Stored::Absent => Mode::Automatic,
         Stored::Valid(mode) => mode,
         Stored::Damaged(message) | Stored::ReadError(message) => return fail(message),
     };
+    let waiting = match waiting_version(&engine.join(WAITING_DIR)) {
+        Ok(waiting) => waiting,
+        Err(error) => return fail(error.to_string()),
+    };
     if as_json {
-        print_status_json(&path, &mode);
+        print_status_json(&path, &mode, waiting.as_deref());
     } else {
-        print_status(&mode);
+        print_status(&mode, waiting.as_deref());
     }
     ExitCode::SUCCESS
 }
 
 fn now() -> ExitCode {
-    let Ok(path) = mode_path() else {
+    let Ok(engine) = engine_home() else {
         return fail(home_error());
     };
-    let mode = match read_stored(&path) {
-        Stored::Absent => Mode::Automatic,
-        Stored::Valid(mode) => mode,
-        Stored::Damaged(message) | Stored::ReadError(message) => return fail(message),
-    };
-    if let Some(version) = mode.pinned_version() {
-        return fail(format!("update is pinned to version {version}"));
+    if let Err(message) = unpinned_mode(&engine.join(MODE_FILE)) {
+        return fail(message);
     }
-    println!("no waiting update is present");
+    match press(&engine) {
+        Ok(Some(version)) => println!("installed waiting update: {version}"),
+        Ok(None) => println!("no waiting update is present"),
+        Err(error) => return fail(error.to_string()),
+    }
     ExitCode::SUCCESS
 }
 
-fn print_status(mode: &Mode) {
+fn print_status(mode: &Mode, waiting: Option<&str>) {
     match mode.pinned_version() {
         Some(version) => {
             println!("update mode: pinned (pinned version {version})");
         }
         None => println!("update mode: {}", mode.name()),
     }
+    if let Some(version) = waiting {
+        println!("waiting update: {version}");
+    }
 }
 
-fn print_status_json(path: &Path, mode: &Mode) {
+fn print_status_json(path: &Path, mode: &Mode, waiting: Option<&str>) {
     let pinned = match mode.pinned_version() {
         Some(version) => Value::String(version.to_string()),
         None => Value::Null,
@@ -196,9 +219,175 @@ fn print_status_json(path: &Path, mode: &Mode) {
         "mode": mode.name(),
         "installed_version": env!("CARGO_PKG_VERSION"),
         "pinned_version": pinned,
+        "waiting_version": waiting,
         "path": path.display().to_string(),
     });
     println!("{value}");
+}
+
+/// Offers this idle installation `executable`, a release of `version` already selected and
+/// trusted, as the stored update mode says. Absent or `automatic`: it becomes the command
+/// `$HOME/.oneiron/bin/oneiron` (a whole copy staged in that folder and renamed over the
+/// command), and no update is left waiting. `on-press`: a user-only copy waits in
+/// `$HOME/.oneiron/update-waiting`, in place of any update that waited before, until
+/// `host update --now` installs it; it is not run. A pin, a damaged mode file and one that
+/// cannot be read refuse it and change nothing. The mode file is never written, and
+/// `executable` is only read.
+pub fn offer_verified(version: &str, executable: &std::path::Path) -> std::io::Result<()> {
+    let engine = engine_home().map_err(io::Error::other)?;
+    let mode = unpinned_mode(&engine.join(MODE_FILE)).map_err(io::Error::other)?;
+    let source = open_executable(executable)?;
+    match mode {
+        Prior::Automatic => {
+            install(&engine, source)?;
+            clear_waiting(&engine.join(WAITING_DIR))
+        }
+        Prior::OnPress => keep_waiting(&engine, version, source),
+    }
+}
+
+/// The stored mode when an update may go through it: an absent file is `automatic`; a pin
+/// (named in its message), a damaged file and a file that cannot be read are refused.
+fn unpinned_mode(path: &Path) -> Result<Prior, String> {
+    match read_stored(path) {
+        Stored::Absent => Ok(Prior::Automatic),
+        Stored::Valid(Mode::Pinned { version, .. }) => {
+            Err(format!("update is pinned to version {version}"))
+        }
+        Stored::Valid(mode) => Ok(mode.prior()),
+        Stored::Damaged(message) | Stored::ReadError(message) => Err(message),
+    }
+}
+
+/// `--now`: installs the update waiting in the engine home, when one is, then clears it; the
+/// version installed, or `None` when no update waits.
+fn press(engine: &Path) -> io::Result<Option<String>> {
+    let dir = engine.join(WAITING_DIR);
+    let Some(version) = waiting_version(&dir)? else {
+        return Ok(None);
+    };
+    install(engine, open_executable(&dir.join(COMMAND))?)?;
+    clear_waiting(&dir)?;
+    Ok(Some(version))
+}
+
+/// Makes `source` the command `$HOME/.oneiron/bin/oneiron`: a whole copy is staged in that
+/// folder and renamed over the command, so the command is the old one or the new one, never a
+/// part of one, and the old one stays when staging fails.
+fn install(engine: &Path, source: File) -> io::Result<()> {
+    let bin = engine.join(BIN_DIR);
+    make_dirs(engine, &bin)?;
+    let command = bin.join(COMMAND);
+    stage(&command, 0o755, source)?.rename_to(&command)
+}
+
+/// Keeps `source` waiting in `$HOME/.oneiron/update-waiting` (user-only) as a user-only copy,
+/// with its version beside it, in place of any update that waited before. Both are staged
+/// first, so a failed staging keeps what waited; then the superseded copy is removed before
+/// the new version is renamed in, and the new copy last: a waiting copy is never shown under
+/// another copy's version.
+fn keep_waiting(engine: &Path, version: &str, source: File) -> io::Result<()> {
+    let dir = engine.join(WAITING_DIR);
+    make_dirs(engine, &dir)?;
+    let (command, label) = (dir.join(COMMAND), dir.join(WAITING_VERSION));
+    let text = format!("{}\n", json!({ "version": version }));
+    let staged_label = stage(&label, 0o600, text.as_bytes())?;
+    let staged = stage(&command, 0o700, source)?;
+    remove_present(&command)?;
+    staged_label.rename_to(&label)?;
+    staged.rename_to(&command)
+}
+
+/// The version of the update waiting in `dir`, or `None` when no copy waits there. A copy
+/// whose version cannot be read or parsed is an error, never "no update waiting".
+fn waiting_version(dir: &Path) -> io::Result<Option<String>> {
+    let command = dir.join(COMMAND);
+    match std::fs::symlink_metadata(&command) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(at(&command, "cannot read waiting update", error)),
+    }
+    let path = dir.join(WAITING_VERSION);
+    let bytes = std::fs::read(&path)
+        .map_err(|error| at(&path, "cannot read waiting update version", error))?;
+    let version = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|value| value.get("version")?.as_str().map(str::to_string));
+    match version {
+        Some(version) => Ok(Some(version)),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("cannot parse waiting update version {}", path.display()),
+        )),
+    }
+}
+
+/// Clears the waiting update. Its copy goes first: a version left alone by a failure reads as
+/// no update waiting.
+fn clear_waiting(dir: &Path) -> io::Result<()> {
+    remove_present(&dir.join(COMMAND))?;
+    remove_present(&dir.join(WAITING_VERSION))
+}
+
+fn open_executable(path: &Path) -> io::Result<File> {
+    File::open(path).map_err(|error| at(path, "cannot read executable", error))
+}
+
+fn make_dirs(engine: &Path, dir: &Path) -> io::Result<()> {
+    ensure_dir(engine)
+        .and_then(|()| ensure_dir(dir))
+        .map_err(io::Error::other)
+}
+
+/// A file staged beside the file it is to replace. Dropped before it is renamed into place, it
+/// is removed; after the rename, nothing is left at its path to remove.
+struct Staged(PathBuf);
+
+impl Staged {
+    fn rename_to(self, dest: &Path) -> io::Result<()> {
+        std::fs::rename(&self.0, dest).map_err(|error| at(dest, "cannot replace", error))
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A whole copy of `source` with `mode`, synced to disk, in a new file beside `dest`; nothing
+/// is left behind when it fails.
+fn stage(dest: &Path, mode: u32, mut source: impl Read) -> io::Result<Staged> {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let staged = Staged(dest.with_file_name(format!(".{name}.staged-{}", std::process::id())));
+    let _ = std::fs::remove_file(&staged.0);
+    write_new(&staged.0, mode, &mut source)
+        .map_err(|error| at(&staged.0, "cannot stage", error))?;
+    Ok(staged)
+}
+
+fn write_new(path: &Path, mode: u32, source: &mut impl Read) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    let mut file = options.open(path)?;
+    io::copy(source, &mut file)?;
+    set_permission_bits(&file, mode)?;
+    file.sync_all()
+}
+
+fn remove_present(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(at(path, "cannot remove", error))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn at(path: &Path, what: &str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{what} {}: {error}", path.display()))
 }
 
 fn finish_write(path: &Path, mode: &Mode, message: String) -> ExitCode {
@@ -215,14 +404,16 @@ fn home_error() -> String {
     "HOME is not set or is empty; cannot find the engine home".to_string()
 }
 
-fn mode_path() -> Result<PathBuf, String> {
+/// `$HOME/.oneiron`.
+fn engine_home() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .ok_or_else(home_error)?;
-    let path = PathBuf::from(home)
-        .join(".oneiron")
-        .join("update-mode.json");
-    Ok(path)
+    Ok(PathBuf::from(home).join(".oneiron"))
+}
+
+fn mode_path() -> Result<PathBuf, String> {
+    Ok(engine_home()?.join(MODE_FILE))
 }
 
 fn read_stored(path: &Path) -> Stored {
@@ -371,5 +562,17 @@ fn set_file_mode(file: &std::fs::File) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn set_file_mode(_file: &std::fs::File) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_permission_bits(file: &File, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_permission_bits(_file: &File, _mode: u32) -> io::Result<()> {
     Ok(())
 }
