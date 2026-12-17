@@ -404,6 +404,8 @@ pub struct Host {
 #[derive(Default)]
 struct Handed {
     sending: Option<handover::Sending>,
+    /// Latest commit announced, including a partial lot the path refused.
+    handing: Option<u64>,
     /// The commit number of this machine up to which the other machine holds what it is handed: the hand-over it
     /// said its Gate applied ([`frame::APPLIED`]), or a commit at which the Gate handed it nothing.
     applied: Option<u64>,
@@ -964,11 +966,13 @@ impl Host {
             // when its wants changed or the feed no longer keeps what follows (the Gate says which).
             // What a hand-over left out, what that machine refused, and a kind that started to travel are owed again:
             // the whole vault at the next hand-over, until one is applied that owes nothing.
-            // A direct turn after a stop starts a whole pass from the last applied base.
-            if !serving {
-                handed.sending = None;
-            }
             let began = Instant::now();
+            let pause_ms = handed.pause_ms;
+            if let Err(refusal) = handed.reconnect(&mut self.path, me, *peer, serving) {
+                handed.back_off(now, doubled(pause_ms));
+                sent.push((*peer, Err(refusal)));
+                continue;
+            }
             let part = if due || handed.sending.is_some() {
                 handed.part(&self.gate, *peer, now, serving, passes)
             } else {
@@ -977,22 +981,14 @@ impl Host {
             let owed = self.owed.remove(peer).unwrap_or_default();
             if let Some(part) = part.as_ref().filter(|part| part.empty_pass()) {
                 // Only an entirely empty pass is current, never a filtered slice.
-                handed.applied = Some(part.at);
-                handed.applied_wants = Some(part.wants);
-                handed.applied_owes = (part.left_out > 0).then_some(LEFT_OUT_OWES);
-                handed.flying.retain(|at, _| *at > part.at);
+                handed.note_empty(*peer, part);
                 self.gate.hold_feed_for(*peer, handed.applied, now.recording);
-                handed.retry_at = 0;
-                if part.left_out == 0 {
-                    door::trace_commit("current", *peer, part.at);
-                }
             }
             let count = part.as_ref().map_or(0, |p| p.units.len());
             if owed.is_empty() && !part.as_ref().is_some_and(handover::Part::has_frames) {
                 continue;
             }
-            let reconnect = serving && handed.pause_ms > 0 && count > 0;
-            let result = handed.send(&mut self.path, me, *peer, part.as_ref(), &owed, reconnect);
+            let result = handed.send(&mut self.path, me, *peer, part.as_ref(), &owed);
             match result {
                 Ok(()) => {
                     (handed.pause_ms, handed.retry_at) = (0, 0);
@@ -1026,10 +1022,7 @@ impl Host {
                     sent.push((*peer, Ok(count)));
                 }
                 Err(refusal) => {
-                    handed.sending = None;
-                    handed.pause_ms = doubled(handed.pause_ms);
-                    handed.sent = None;
-                    handed.retry_at = now.authority.0.saturating_add(handed.pause_ms);
+                    handed.back_off(now, doubled(pause_ms));
                     self.owed.insert(*peer, owed);
                     sent.push((*peer, Err(refusal)));
                 }

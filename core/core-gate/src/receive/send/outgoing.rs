@@ -42,6 +42,31 @@ fn admission(gate: &Gate, snapshot: &Snapshot, peer: &PeerWants) -> (Id, bool) {
 }
 
 impl Gate {
+    // Only the first admitted unit is needed as evidence. Use the ordinary
+    // per-key judgement, including the Gate's final filters, without encoding.
+    fn owes_key(&self, snapshot: &Snapshot, peer: &PeerWants, key: &RowKey) -> bool {
+        let units = behind::units_at_keys(
+            snapshot,
+            &self.folded.machine,
+            peer,
+            Some(&TABLE_CATALOGUE),
+            std::slice::from_ref(key),
+        );
+        !filtered_counted(self, snapshot, units, None).0.is_empty()
+    }
+
+    fn owes_full_pass(&self, snapshot: &Snapshot, peer: &PeerWants) -> bool {
+        // A rooted vault has a travelling act. Seek just one even if most
+        // rows before the log are local. Otherwise stop at the first unit.
+        let first = snapshot.scan_range(&TABLE_ACT, &[], None, 1);
+        first
+            .into_iter()
+            .any(|(key, _)| self.owes_key(snapshot, peer, &RowKey::new(TABLE_ACT, key)))
+            || snapshot
+                .raw_rows()
+                .any(|(key, _)| self.owes_key(snapshot, peer, key))
+    }
+
     /// Plan the same pass as `units_owed`, without making all its units at once.
     pub fn outgoing(
         &self,
@@ -50,10 +75,24 @@ impl Gate {
         base: Option<(u64, Id)>,
         owes: Option<&'static str>,
     ) -> Result<Outgoing, Refusal> {
+        self.outgoing_with_start(machine, times, base, owes, None::<fn(u64)>)
+    }
+
+    /// Like `outgoing`, notifying the caller of a nonempty cut before a full
+    /// pass collects keys, and before either kind of pass sorts or encodes.
+    pub fn outgoing_with_start(
+        &self,
+        machine: MachineId,
+        times: Times,
+        base: Option<(u64, Id)>,
+        owes: Option<&'static str>,
+        start: Option<impl FnOnce(u64)>,
+    ) -> Result<Outgoing, Refusal> {
         self.hands_out()?;
         let snapshot = self.store.snapshot();
         let peer = peer_wants(self, &snapshot, machine, times);
         let (mark, admitted) = admission(self, &snapshot, &peer);
+        let start = start.filter(|_| admitted);
         let (keys, pass) = match changes_after(self, &snapshot, machine, mark, base, owes) {
             Ok(after) => {
                 let changed = self
@@ -69,9 +108,19 @@ impl Gate {
                     Some(&TABLE_CATALOGUE),
                     &changed,
                 );
+                if let Some(start) = start
+                    && keys.iter().any(|k| self.owes_key(&snapshot, &peer, k))
+                {
+                    start(snapshot.seq());
+                }
                 (keys, Pass::Changes { after, looked })
             }
             Err(why) => {
+                if let Some(start) = start
+                    && self.owes_full_pass(&snapshot, &peer)
+                {
+                    start(snapshot.seq());
+                }
                 let keys: Vec<_> = if admitted {
                     snapshot.raw_rows().map(|(key, _)| key.clone()).collect()
                 } else {

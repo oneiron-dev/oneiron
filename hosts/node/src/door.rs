@@ -1021,8 +1021,12 @@ fn bind(at: &Path) -> io::Result<UnixListener> {
     UnixListener::bind(at)
 }
 
+pub(super) fn tracing() -> bool {
+    std::env::var_os(TURN_TRACE_VAR).is_some()
+}
+
 pub(super) fn trace_commit(event: &str, peer: core_machine::MachineId, at: u64) {
-    if std::env::var_os(TURN_TRACE_VAR).is_some() {
+    if tracing() {
         eprintln!("host.{event}: {} {} at={at}", unix_ms(), peer.0.to_hex());
     }
 }

@@ -40,6 +40,7 @@ impl Handed {
         };
         (self.applied, self.applied_wants, self.applied_owes) = (Some(at), wants, owes);
         self.flying.retain(|commit, _| *commit > at);
+        self.clear_start(at);
         if self
             .sending
             .as_ref()
@@ -58,6 +59,60 @@ impl Handed {
         }
     }
 
+    // An unfinished send is not in flying. Its start nevertheless belongs to
+    // this commit across refusals and retries from offset zero.
+    fn announcing(&self, at: u64) -> bool {
+        self.handing < Some(at) && crate::door::tracing()
+    }
+
+    fn start(&mut self, peer: MachineId, at: u64) {
+        crate::door::trace_commit("handing", peer, at);
+        self.handing = Some(at);
+    }
+
+    fn clear_start(&mut self, at: u64) {
+        if self.handing <= Some(at) {
+            self.handing = None;
+        }
+    }
+
+    pub(super) fn note_empty(&mut self, peer: MachineId, part: &Part) {
+        self.applied = Some(part.at);
+        self.applied_wants = Some(part.wants);
+        self.applied_owes = (part.left_out > 0).then_some(crate::LEFT_OUT_OWES);
+        self.flying.retain(|at, _| *at > part.at);
+        self.retry_at = 0;
+        if part.left_out == 0 {
+            self.clear_start(part.at);
+            crate::door::trace_commit("current", peer, part.at);
+        }
+    }
+
+    pub(super) fn back_off(&mut self, now: Times, pause_ms: u64) {
+        self.sending = None;
+        self.sent = None;
+        self.pause_ms = pause_ms;
+        self.retry_at = now.authority.0.saturating_add(pause_ms);
+    }
+
+    pub(super) fn reconnect(
+        &mut self,
+        path: &mut impl core_replica::path::Port,
+        from: MachineId,
+        peer: MachineId,
+        serving: bool,
+    ) -> Result<(), core_base::register::Refusal> {
+        if !serving {
+            // A direct turn after a stop starts a whole pass at the applied base.
+            self.sending = None;
+        } else if self.pause_ms > 0 {
+            // Check the path and the door's proof before asking the Gate to plan.
+            path.send(from, peer, Vec::new())?;
+            (self.pause_ms, self.retry_at) = (0, 0);
+        }
+        Ok(())
+    }
+
     pub(super) fn send(
         &self,
         path: &mut impl core_replica::path::Port,
@@ -65,20 +120,7 @@ impl Handed {
         peer: MachineId,
         part: Option<&Part>,
         owed: &[Vec<u8>],
-        reconnect: bool,
     ) -> Result<(), core_base::register::Refusal> {
-        // After a refusal, check the path (including the door's proof) with no
-        // payload first. A failed reconnect does not begin another hand-over.
-        if reconnect {
-            path.send(from, peer, Vec::new())?;
-        }
-        // A retry while its applied word is in flight belongs to the same lot.
-        if let Some(first) = part
-            && first.starts_lot()
-            && !self.flying.contains_key(&first.at)
-        {
-            crate::door::trace_commit("handing", peer, first.at);
-        }
         let mut frames = part.map_or_else(Vec::new, Part::frames);
         frames.extend_from_slice(owed);
         path.send(from, peer, frames)
@@ -102,6 +144,40 @@ impl Handed {
         passes.push((peer, pass));
     }
 
+    fn plan(&mut self, gate: &Gate, peer: MachineId, now: Times) -> Option<Outgoing> {
+        let base = self.applied.zip(self.applied_wants);
+        let owes = self.applied_owes;
+        let start = self
+            .announcing(gate.seq())
+            .then_some(|at| self.start(peer, at));
+        gate.outgoing_with_start(peer, now, base, owes, start).ok()
+    }
+
+    fn whole(
+        &mut self,
+        gate: &Gate,
+        peer: MachineId,
+        now: Times,
+        passes: &mut Vec<(MachineId, Pass)>,
+    ) -> Part {
+        let began = Instant::now();
+        let base = self.applied.zip(self.applied_wants);
+        let all = gate.units_owed(peer, now, base, self.applied_owes);
+        if !all.units.is_empty() && self.announcing(gate.seq()) {
+            self.start(peer, gate.seq());
+        }
+        self.note_pass(peer, all.pass, passes);
+        Part {
+            at: gate.seq(),
+            began,
+            wants: all.wants,
+            left_out: all.left_out,
+            finished: true,
+            units: all.units,
+            offset: 0,
+        }
+    }
+
     pub(super) fn part(
         &mut self,
         gate: &Gate,
@@ -110,25 +186,14 @@ impl Handed {
         serving: bool,
         passes: &mut Vec<(MachineId, Pass)>,
     ) -> Option<Part> {
-        let began = Instant::now();
-        let base = self.applied.zip(self.applied_wants);
         if !serving {
-            let all = gate.units_owed(peer, now, base, self.applied_owes);
-            self.note_pass(peer, all.pass, passes);
-            return Some(Part {
-                at: gate.seq(),
-                began,
-                wants: all.wants,
-                left_out: all.left_out,
-                finished: true,
-                units: all.units,
-                offset: 0,
-            });
+            return Some(self.whole(gate, peer, now, passes));
         }
         let mut lot = match self.sending.take() {
             Some(lot) => lot,
             None => {
-                let plan = gate.outgoing(peer, now, base, self.applied_owes).ok()?;
+                let began = Instant::now();
+                let plan = self.plan(gate, peer, now)?;
                 self.note_pass(peer, plan.pass().clone(), passes);
                 Sending {
                     plan,
