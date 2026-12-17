@@ -1037,6 +1037,7 @@ dependencies = [
  "core-setting",
  "getrandom 0.4.3",
  "leaf-crypto",
+ "leaf-keystore",
  "postcard",
  "rand_core 0.10.1",
  "rmpv",

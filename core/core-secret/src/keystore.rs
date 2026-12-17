@@ -23,7 +23,13 @@
 
 pub mod file_keys;
 pub mod part_keys;
+pub mod presence;
 pub mod witness;
+
+pub use presence::{
+    LOCAL_CONFIRM_WINDOW_MINUTES, LOCAL_CONFIRM_WINDOW_SECS, LocalConfirmMethod,
+    LocalConfirmStatus, read_local_confirm_status,
+};
 
 use crate::codec::{Reader, Writer};
 use crate::envelope::{Envelope, ReceivingKey, Secret32, fill_random, open_for_machine, open_with, seal_with, wipe, wipe_vec};
@@ -34,7 +40,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
+use leaf_keystore::PresenceGate;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The purpose of a known value's fingerprint, keyed by the index key.
 pub const PURPOSE_KNOWN_VALUE: Purpose = Purpose::new("secret.known_value");
@@ -134,6 +142,8 @@ pub struct Keystore {
     part_keys: part_keys::PartKeys,
     /// The one witness key this keystore gave, in this process only (never saved): store-15.
     witness: Option<witness::WitnessHeld>,
+    /// Process-local user presence gate (never serialized to disk).
+    presence: Arc<PresenceGate>,
     disk: Option<Disk>,
     unsaved: bool,
 }
@@ -176,6 +186,7 @@ impl Keystore {
             deposits: BTreeMap::new(),
             part_keys: BTreeMap::new(),
             witness: None,
+            presence: Arc::new(PresenceGate::platform()),
             disk: None,
             unsaved: false,
         }

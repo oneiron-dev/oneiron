@@ -67,7 +67,7 @@ mod codec;
 pub mod custody;
 pub mod envelope;
 pub mod inventory;
-mod keystore;
+pub mod keystore;
 pub mod policy;
 pub mod renewal;
 pub mod rule;
@@ -88,6 +88,10 @@ pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInvento
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
+pub use keystore::presence::{
+    LOCAL_CONFIRM_WINDOW_MINUTES, LOCAL_CONFIRM_WINDOW_SECS, LocalConfirmMethod,
+    LocalConfirmStatus, read_local_confirm_status,
+};
 pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore, PurposeSigner};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
