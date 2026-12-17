@@ -18,6 +18,7 @@ pub mod cache_usage;
 pub mod cache_warmth;
 pub mod call_deadline;
 pub mod cooldown;
+pub mod job_offer;
 pub mod model_facts;
 pub mod model_pack;
 pub mod quote;
