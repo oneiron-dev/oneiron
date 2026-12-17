@@ -67,7 +67,11 @@ impl Mode {
 enum Stored {
     Absent,
     Valid(Mode),
+    /// The bytes were read but hold no valid mode: only `--mode` and `--unpin` replace them.
     Damaged(String),
+    /// Reading the file failed for a reason other than its absence: every command that reads
+    /// it fails and leaves it as it is.
+    ReadError(String),
 }
 
 /// Runs `<program> host update` on the words after `host update`.
@@ -118,7 +122,7 @@ fn pin() -> ExitCode {
     let before = match read_stored(&path) {
         Stored::Absent => Prior::Automatic,
         Stored::Valid(mode) => mode.prior(),
-        Stored::Damaged(message) => return fail(message),
+        Stored::Damaged(message) | Stored::ReadError(message) => return fail(message),
     };
     let version = env!("CARGO_PKG_VERSION").to_string();
     let message = format!("update mode pinned to version {version}");
@@ -135,6 +139,7 @@ fn unpin() -> ExitCode {
         Stored::Valid(Mode::Pinned { before, .. }) => before.mode(),
         Stored::Valid(mode) => mode,
         Stored::Damaged(_) => Mode::Automatic,
+        Stored::ReadError(message) => return fail(message),
     };
     let message = format!("update mode unpinned to {}", mode.name());
     finish_write(&path, &mode, message)
@@ -147,7 +152,7 @@ fn status(as_json: bool) -> ExitCode {
     let mode = match read_stored(&path) {
         Stored::Absent => Mode::Automatic,
         Stored::Valid(mode) => mode,
-        Stored::Damaged(message) => return fail(message),
+        Stored::Damaged(message) | Stored::ReadError(message) => return fail(message),
     };
     if as_json {
         print_status_json(&path, &mode);
@@ -164,7 +169,7 @@ fn now() -> ExitCode {
     let mode = match read_stored(&path) {
         Stored::Absent => Mode::Automatic,
         Stored::Valid(mode) => mode,
-        Stored::Damaged(message) => return fail(message),
+        Stored::Damaged(message) | Stored::ReadError(message) => return fail(message),
     };
     if let Some(version) = mode.pinned_version() {
         return fail(format!("update is pinned to version {version}"));
@@ -232,7 +237,7 @@ fn read_stored(path: &Path) -> Stored {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored::Absent,
         Err(error) => {
             let message = format!("cannot read update mode file {}: {error}", path.display());
-            Stored::Damaged(message)
+            Stored::ReadError(message)
         }
     }
 }
