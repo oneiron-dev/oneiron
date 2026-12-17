@@ -24,7 +24,7 @@ use core_scope::roles::RoomRoles;
 use core_scope::room::{Changed, RoomRoster, RoomState};
 use core_scope::thread::{PrivateThread, ThreadState};
 use core_scope::{Actor, ActorKind, ParentChain, Roster, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding};
-use core_rows::scope::Moment;
+use core_rows::scope::{Moment, Window};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,7 @@ pub const ADD_TO_THREAD: Name = Name::new("scope.add_to_thread");
 pub const REMOVE_FROM_THREAD: Name = Name::new("scope.remove_from_thread");
 pub const LEAVE_THREAD: Name = Name::new("scope.leave_thread");
 pub const GIVE_CONTACT_SCOPE: Name = Name::new("scope.give_contact_scope");
+pub const READ_ROOMS: Name = Name::new("scope.read_rooms");
 
 const F_NOTHING: Name = Name::new("scope.nothing");
 const F_ROOM_ID: Name = Name::new("scope.room_id");
@@ -64,6 +65,7 @@ const F_CONTACT_SIGHTS: Name = Name::new("scope.contact_sights");
 const F_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
 const F_ROSTER_QUERY: Name = Name::new("scope.roster_query");
 const F_ROSTER_SEEN: Name = Name::new("scope.roster_seen");
+const F_ROOMS_SEEN: Name = Name::new("scope.rooms_seen");
 
 #[cfg(test)]
 #[path = "scope_owner_tests.rs"]
@@ -85,6 +87,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: leave_thread_decl(), run: leave_thread },
         CoreVerb { decl: give_contact_scope_decl(), run: give_contact_scope },
         CoreVerb { decl: read_roster_decl(), run: read_roster },
+        CoreVerb {
+            decl: read_rooms_decl(),
+            run: read_rooms,
+        },
     ]
 }
 
@@ -170,6 +176,13 @@ fn read_roster_decl() -> VerbDecl {
     VerbDecl { power: powers::READ, ..VerbDecl::read(READ_ROSTER, F_ROSTER_QUERY, F_ROSTER_SEEN) }
 }
 
+fn read_rooms_decl() -> VerbDecl {
+    VerbDecl {
+        power: powers::READ,
+        ..VerbDecl::read(READ_ROOMS, F_NOTHING, F_ROOMS_SEEN)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The forms
 // ---------------------------------------------------------------------------------------------
@@ -177,6 +190,14 @@ fn read_roster_decl() -> VerbDecl {
 /// The input of a verb that takes nothing but its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nothing;
+
+/// A room whose roster the caller can read. An Owner need not be a member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeRoom {
+    pub room: Id,
+    pub place: core_rows::scope::Place,
+    pub in_now: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomAdd {
@@ -583,6 +604,47 @@ fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &
     Some(ScopeRoster { of: query.of, private_thread, members })
 }
 
+fn read_rooms(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let Nothing = args(&read_rooms_decl(), cx, input)?;
+    Ok(read_answer(&rooms_seen(cx, view, facts)))
+}
+
+/// List exactly the rooms for which `roster_seen` would give this reader a roster.
+fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<ScopeRoom> {
+    let Ok((person, _)) = person_of(cx, facts) else {
+        return Vec::new();
+    };
+    let reader = person.0;
+    let standing = if core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people) {
+        VaultStanding::Owner
+    } else {
+        VaultStanding::Other
+    };
+    let rooms = view
+        .scan(&TABLE_ROOM, b"")
+        .into_iter()
+        .filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok());
+    let mut out = Vec::new();
+    for room in rooms {
+        if inside_act_place(cx, room.place()).is_ok()
+            && room.read_by(&reader, standing, &Window::ALWAYS).is_some()
+        {
+            out.push(ScopeRoom {
+                room: room.room(),
+                place: *room.place(),
+                in_now: room.state_of(&reader) == RoomState::In,
+            });
+        }
+    }
+    out.sort_by_key(|r| r.room);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::{Bench, id, output, world};
@@ -773,4 +835,5 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<ScopeRosterQuery>(F_ROSTER_QUERY);
     // `None` for a roster that is not there or that the reader may not read.
     w.form::<Option<ScopeRoster>>(F_ROSTER_SEEN);
+    w.form::<Vec<ScopeRoom>>(F_ROOMS_SEEN);
 }
