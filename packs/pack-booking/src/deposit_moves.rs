@@ -5,6 +5,7 @@
 //! row, its settle job and the owner's return are the spine's. Every move goes forward; what is owed back never
 //! passes what came in (BOOK-I4).
 
+use core_pack_api::decls::setting::Value;
 use serde::{Deserialize, Serialize};
 
 use crate::deposit_terms::DepositTerms;
@@ -14,6 +15,32 @@ use crate::deposit_terms::DepositTerms;
 pub const DEPOSIT_CHECKOUT_WINDOW_SECS: u64 = 15 * 60;
 /// The longest checkout lease (today's default of `booking.checkout.max_secs`).
 pub const MAX_CHECKOUT_HOLD_TTL_SECS: u64 = 30 * 60;
+
+/// Early host-cancel deposit refund policy frozen at checkout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostCancelRefund {
+    /// Return the whole deposit automatically, by void or refund.
+    #[default]
+    Full,
+    /// Leave the deposit unchanged for the Owner to handle.
+    Manual,
+}
+
+impl HostCancelRefund {
+    /// Only the default or an explicit "full" authorises an automatic return.
+    #[must_use]
+    pub fn from_setting(value: Option<&Value>) -> Self {
+        match value {
+            None | Some(Value::Absent) => Self::Full,
+            Some(Value::Text(text)) if text == "full" => Self::Full,
+            _ => Self::Manual,
+        }
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        *self == Self::Full
+    }
+}
 
 /// Where one deposit stands. Changes only move forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +149,23 @@ pub const fn host_cancel_move(
         return None;
     }
     whole_return(state)
+}
+
+/// A host's cancel under the policy kept at checkout, never the current Setting.
+#[must_use]
+pub const fn host_cancel_move_for(
+    state: DepositState,
+    booking_already_cancelled: bool,
+    first_seen_at: u64,
+    start_utc: u64,
+    policy: HostCancelRefund,
+) -> Option<DepositState> {
+    match policy {
+        HostCancelRefund::Manual => None,
+        HostCancelRefund::Full => {
+            host_cancel_move(state, booking_already_cancelled, first_seen_at, start_utc)
+        }
+    }
 }
 
 /// A provider's end of the refund owed now with nothing paid back.

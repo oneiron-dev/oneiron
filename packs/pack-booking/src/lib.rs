@@ -204,6 +204,8 @@ pub mod keys {
     /// NOT DECLARED in this version (the port has no member that tells a test key from a live one). RISKY. Off: an
     /// event type with a deposit is published only against a test key. `// CHOICE[BOOK-Q1]`
     pub const DEPOSIT_LIVE_MONEY: Name = Name::new("booking.deposit.live_money");
+    /// Before the start, a host's cancel returns the whole deposit or leaves it for the Owner.
+    pub const DEPOSIT_HOST_CANCEL_REFUND: Name = Name::new("booking.deposit.host_cancel_refund");
     /// The settle job's cadence: a trigger, once a minute by default.
     pub const DEPOSIT_SETTLE_EVERY: Name = Name::new("booking.deposit.settle_every");
     /// Seconds before a move of money that could not be proved is tried again by the lease's own job.

@@ -8,13 +8,13 @@ use core_pack_api::decls::checkin::classes::{BILLING, OUTBOUND_SEND, REVERSIBLE_
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Sync, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's numbers, read from the old code.
 pub mod defaults {
@@ -205,6 +205,15 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::CHECKOUT_TTL_SECS, defaults::CHECKOUT_TTL_SECS),
         int(keys::CHECKOUT_MAX_SECS, defaults::CHECKOUT_MAX_SECS),
         int(keys::DEPOSIT_RETRY_SECS, defaults::DEPOSIT_RETRY_SECS),
+        KeyDecl::new(
+            keys::DEPOSIT_HOST_CANCEL_REFUND,
+            Value::Text("full".into()),
+            Value::Text("full".into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Row])
+        .rows_of(&[kinds::EVENT_TYPE])
+        .sync(Sync::Install),
         KeyDecl::new(keys::HOLD_SWEEP_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::HOLD_SWEEP], waits_cleared: Vec::new() }),
         // Off: a booking that has started is not moved (it keeps a no-show's deposit rule whole).
         KeyDecl::new(keys::RESCHEDULE_AFTER_START, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Vault]),

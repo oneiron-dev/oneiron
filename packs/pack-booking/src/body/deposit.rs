@@ -11,16 +11,22 @@
 //! what the far side says came in less what it says went back; the terms frozen at checkout are the terms kept.
 
 use super::{BookingBody, Call, MONEY_PATH_OPEN, deposit_not_offered, done, encode, hold_key, own_firing, read_row, refused, row, token_digest, unreadable};
-use crate::deposit_moves::{DepositLedger, DepositState, OwnerReturn, owner_return};
+use crate::deposit_moves::{
+    DepositLedger, DepositState, HostCancelRefund, OwnerReturn, owner_return,
+};
+use crate::deposit_terms::DepositTerms;
 use crate::forms::{CheckoutAsk, CheckoutOpened, DepositReturnAsk, DepositReturned, DepositRow, Filler, FillerRow, HoldRow, PaymentCapture, PaymentOpen, PaymentRef, PaymentRefund, PaymentSeen, PaymentState, RefundsFound};
 use crate::hold_expiry::{CheckoutLeaseFacts, checkout_hold_expires_at, is_expired};
 use crate::{jobs, keys, kinds, payment, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
-use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall, armed_about};
+use core_pack_api::{
+    ActContext, Answer, BoundEnvelope, CoreCalls, PortAnswer, PortCall, armed_about,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -52,6 +58,51 @@ fn refund_key(reference: Id, refunded_before: u64) -> Id {
 
 fn not_paid(why: &str) -> Refusal {
     Refusal::new(words::DEPOSIT_NOT_PAID, why.to_owned())
+}
+
+/// The Gate normally returns the effective value, including the vault or default when
+/// the event type has no override. A failed read is not permission to return money.
+fn host_cancel_refund_for(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    event_type: Id,
+) -> HostCancelRefund {
+    let type_key = super::entity_key(event_type);
+    let key = &keys::DEPOSIT_HOST_CANCEL_REFUND;
+    match core.setting_at_row(key, &kinds::EVENT_TYPE, &type_key, None) {
+        Ok(Value::Absent) => HostCancelRefund::from_setting(cx.settings.get(key)),
+        Ok(value) => HostCancelRefund::from_setting(Some(&value)),
+        Err(_) => HostCancelRefund::Manual,
+    }
+}
+
+impl DepositRow {
+    /// Freeze the terms and host policy together. A retry of the same payment keeps both.
+    pub fn at_checkout(
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        event_type: Id,
+        open: &PaymentOpen,
+        state: DepositState,
+        terms: DepositTerms,
+        standing: Option<Self>,
+    ) -> Self {
+        let (terms, host_cancel_refund) = match standing {
+            Some(kept) => (kept.terms, kept.host_cancel_refund),
+            None => (terms, host_cancel_refund_for(cx, core, event_type)),
+        };
+        Self {
+            reference: open.reference,
+            terms,
+            state,
+            lease_expires_at: open.expires_at,
+            start_utc: 0,
+            confirmed: false,
+            refund_cap_minor: None,
+            balance_after_refund: false,
+            host_cancel_refund,
+        }
+    }
 }
 
 impl BookingBody {
@@ -147,11 +198,17 @@ impl BookingBody {
             PaymentState::Failed => DepositState::AuthorizationFailed,
             _ => return Err(not_paid("the far side did not open the payment")),
         };
-        // The terms frozen at the first opening are the terms kept.
-        let terms = standing.map_or(terms, |kept| kept.terms);
-        let deposit = DepositRow { reference, terms: terms.clone(), state, lease_expires_at: expires_at, start_utc: 0, confirmed: false, refund_cap_minor: None, balance_after_refund: false };
+        let deposit = DepositRow::at_checkout(
+            call.cx, call.core, hold.event_type, &open, state, terms, standing,
+        );
         let batch = Batch::new().put(row(call, key.clone(), kinds::DEPOSIT, &deposit)?).put(row(call, hold_at, kinds::HOLD, &HoldRow { expires_at, ..hold })?);
-        let out = CheckoutOpened { reference, amount_minor: terms.amount_minor, currency: terms.currency, expires_at, state: seen.state };
+        let out = CheckoutOpened {
+            reference,
+            amount_minor: deposit.terms.amount_minor,
+            currency: deposit.terms.currency,
+            expires_at,
+            state: seen.state,
+        };
         Ok(done(&out, batch).arming(jobs::CHECKOUT_EXPIRE, key, Moment(expires_at.saturating_mul(1_000))))
     }
 

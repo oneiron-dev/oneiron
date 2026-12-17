@@ -41,7 +41,10 @@ fn while_the_invitation_is_closed_the_grant_asks_none_of_its_powers_and_no_verb_
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 400172ec610c57bd058205032508dc04010deb7d1dcd055929032ba93e4d857b");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 89c0d1a54c30f003cf7d52a8b749638a65255d7ea6ae0da41b975badb2c92507",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]

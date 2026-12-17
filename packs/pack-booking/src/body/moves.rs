@@ -4,7 +4,9 @@
 
 use super::deposit::deposit_key;
 use super::terms::fresh_token;
-use crate::deposit_moves::{DepositState, host_cancel_move, visitor_cancel_move, visitor_move_refund_cap};
+use crate::deposit_moves::{
+    DepositState, host_cancel_move_for, visitor_cancel_move, visitor_move_refund_cap,
+};
 use super::{BookingBody, Call, SolveAsk, invitation_goes_from, booking_key, calendar_no_answer, done, encode, entity_key, full_days_shown, hold_key, host_digest, offered_while_money_is_closed, own_firing, page_state_key, read_row, refused, row, shown, token_digest, token_key};
 use crate::calendar_forms::{AttendeeSaid, EventPut, EventPutOutput, EventRef, EventSeen, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
 use crate::civil_time::utc_wall_instant;
@@ -27,6 +29,19 @@ use serde::de::DeserializeOwned;
 
 /// The longest address of a booker, in bytes: a ceiling in code (the address rule itself is `mail`'s).
 const BOOKER_CEILING: usize = 1_024;
+
+impl DepositRow {
+    /// Only a confirmed booking gets here, whether the cancel was pressed or heard.
+    fn on_cancel(self, by_host: bool, now: u64, start_utc: u64) -> Option<Self> {
+        let state = if by_host {
+            host_cancel_move_for(self.state, false, now, start_utc, self.host_cancel_refund)?
+        } else {
+            visitor_cancel_move(self.state, &self.terms, self.refund_cap_minor, start_utc, now)?
+                .next
+        };
+        Some(Self { state, ..self })
+    }
+}
 
 impl BookingBody {
     /// `booking.slots`: derived offers only. The answer has no field of an event (BOOK-I7).
@@ -368,17 +383,16 @@ impl BookingBody {
         };
         let after = BookingSeen { state, revision, ..booking.clone() };
         let mut batch = self.cancel_status(call, call.cx.place, ask.booking, said)?.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
-        // The cancel token is the visitor's: its refund follows the deposit's frozen terms, decided in the
-        // cancel's own commit. A host's cancel before the start owes the deposit back whole.
+        // An unreadable deposit, like a manual host return, owes nothing automatically.
         let mut refund_owed_minor = 0;
-        if let Some((_, deposit)) = read_row::<DepositRow>(call, &deposit_key(ask.booking)) {
-            let next = if by_owner { host_cancel_move(deposit.state, false, call.now(), booking.start_utc) } else { visitor_cancel_move(deposit.state, &deposit.terms, deposit.refund_cap_minor, booking.start_utc, call.now()).map(|moved| moved.next) };
-            if let Some(next) = next {
-                if let DepositState::RefundDue { amount_minor } = next {
-                    refund_owed_minor = amount_minor;
-                }
-                batch = batch.put(row(call, deposit_key(ask.booking), kinds::DEPOSIT, &DepositRow { state: next, ..deposit })?);
+        let key = deposit_key(ask.booking);
+        if let Some((_, deposit)) = read_row::<DepositRow>(call, &key)
+            && let Some(next) = deposit.on_cancel(by_owner, call.now(), booking.start_utc)
+        {
+            if let DepositState::RefundDue { amount_minor } = next.state {
+                refund_owed_minor = amount_minor;
             }
+            batch = batch.put(row(call, key, kinds::DEPOSIT, &next)?);
         }
         let cancelled = done(&Cancelled { booking: ask.booking, revision, refund_owed_minor }, batch).ending_in(receipts::CANCELLED);
         // UNREACHED WHILE THE INVITATION IS CLOSED. The booker's invitation is taken back: the job is armed again (calendar sends the CANCEL only
@@ -434,14 +448,14 @@ impl BookingBody {
             };
             let after = if seen.status == StatusSaid::Cancelled {
                 batch = batch.and(self.cancel_status(call, kept.place, event, "cancelled;host")?);
-                // A host's cancel first seen before the start owes the deposit back whole.
-                if let Some(held) = call.view.get(&deposit_key(event)) {
-                    if let Ok(deposit) = held.read_in_form::<DepositRow>() {
-                        if let Some(next) = host_cancel_move(deposit.state, false, call.now(), booking.start_utc) {
-                            let draft = Draft::in_form(deposit_key(event), kinds::DEPOSIT, held.place, &DepositRow { state: next, ..deposit }).map_err(|_| super::unreadable("a row of the pack"))?;
-                            batch = batch.put(draft);
-                        }
-                    }
+                let key = deposit_key(event);
+                if let Some(held) = call.view.get(&key)
+                    && let Ok(deposit) = held.read_in_form::<DepositRow>()
+                    && let Some(next) = deposit.on_cancel(true, call.now(), booking.start_utc)
+                {
+                    let draft = Draft::in_form(key, kinds::DEPOSIT, held.place, &next)
+                        .map_err(|_| super::unreadable("a row of the pack"))?;
+                    batch = batch.put(draft);
                 }
                 BookingSeen { state: BookingState::CancelledByHost, revision: seen.revision, ..booking }
             } else {

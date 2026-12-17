@@ -541,6 +541,9 @@ pub struct DepositRow {
     /// came in is owed (old `owner_return`: the refund owed settles first, under its own key).
     #[serde(default, skip_serializing_if = "is_false")]
     pub balance_after_refund: bool,
+    /// Frozen at checkout. Omit Full so older rows retain their canonical stored bytes.
+    #[serde(default, skip_serializing_if = "crate::deposit_moves::HostCancelRefund::is_full")]
+    pub host_cancel_refund: crate::deposit_moves::HostCancelRefund,
 }
 
 fn is_false(value: &bool) -> bool {
