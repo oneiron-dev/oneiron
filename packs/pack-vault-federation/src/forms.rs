@@ -3,7 +3,8 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{PactEndKind, PactId, PactTerms};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::memory::EntityId;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -192,10 +193,33 @@ pub struct Link {
     pub changed_at: Moment,
 }
 
-/// `fed.read` (input `fed.form.nothing`, the unit `()`): the offers, invites and links at the call's place.
+/// Delivery provenance returned for one vault-resident guest actor in `fed.read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct GuestOrigin {
+    pub origin_vault: [u8; 32],
+    pub pact: [u8; 32],
+    pub grant: Id,
+    pub grant_epoch: u64,
+}
+
+/// One vault-resident guest actor and its recorded delivery provenance (`fed.read`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestActorSeen {
+    pub actor_id: EntityId,
+    pub external_name: String,
+    pub place: Place,
+    pub record: Id,
+    pub origin: GuestOrigin,
+    /// The actor id to which replicated foreign claims from this delivery are attributed.
+    pub attributed_to: EntityId,
+}
+
+/// `fed.read` (input `()`): offers, invites, links and guest actors inside the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadAnswer {
     pub offers: Vec<Offer>,
     pub invites: Vec<Invite>,
     pub links: Vec<Link>,
+    #[serde(default)]
+    pub guests: Vec<GuestActorSeen>,
 }

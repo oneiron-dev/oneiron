@@ -4,11 +4,16 @@
 mod link;
 mod offer;
 
-use crate::forms::{AcceptArgs, EndArgs, InviteRef, LinkArgs, OfferArgs, OfferRef, ReadAnswer, RedeemArgs};
+use crate::delivery_ledger::parse_guest_entity;
+use crate::forms::{
+    AcceptArgs, EndArgs, GuestActorSeen, InviteRef, LinkArgs, OfferArgs, OfferRef, ReadAnswer,
+    RedeemArgs,
+};
 use crate::pact_terms::{carries_key_record, shows_nothing};
 use crate::{verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{SourcesOf, WriteContext};
+use core_pack_api::rows::memory::{EntityBody, EntityId, SourcesOf, TABLE_ENTITY, WriteContext};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -115,10 +120,33 @@ fn closed(act: &Act, input: Result<(), Refusal>) -> Result<Answer, Refusal> {
     Err(Refusal::new(words::PACT_ACT_NOT_JOINED, "a pact is matched and ended by Grant's signed acts, which the Gate does not offer to a pack yet; nothing was written"))
 }
 
-/// `fed.read`: the offers, the invites and the links at the call's place, for the Owner's own call.
+/// `fed.read`: only the Owner's own call can see these rows.
 fn read(act: &Act, (): ()) -> Result<Answer, Refusal> {
     owner_decided(act)?;
-    Ok(done(&ReadAnswer { offers: offer::offers(act)?, invites: offer::invites(act)?, links: link::links(act)? }, Batch::new()))
+    let answer = ReadAnswer {
+        offers: offer::offers(act)?,
+        invites: offer::invites(act)?,
+        links: link::links(act)?,
+        guests: guests(act),
+    };
+    Ok(done(&answer, Batch::new()))
+}
+
+/// Read each guest from its own entity, independently of links and live pact terms.
+fn guests(act: &Act) -> Vec<GuestActorSeen> {
+    let mut guests: Vec<_> = act
+        .view
+        .scan(&TABLE_ENTITY, &[])
+        .into_iter()
+        .filter(|(_, row)| row.place.is_inside(&act.cx.place))
+        .filter_map(|(key, row)| {
+            let body = row.read::<EntityBody>()?;
+            let id = EntityId(Id::from_stored(&key)?);
+            parse_guest_entity(id, row.place, &body)
+        })
+        .collect();
+    guests.sort_by_key(|guest| (guest.origin, guest.actor_id));
+    guests
 }
 
 /// The Owner decided THIS call: the proved actor is a person among the vault's Owners, and the call was not made

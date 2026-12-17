@@ -8,8 +8,7 @@
 
 mod body;
 mod declaration;
-#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
-pub(crate) mod delivery_ledger;
+pub mod delivery_ledger;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
 pub(crate) mod diverged_copy_ask;
 pub mod forms;
@@ -20,8 +19,7 @@ pub(crate) mod inquiry_edge;
 pub(crate) mod pact_terms;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
 pub(crate) mod person_link;
-#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
-pub(crate) mod received_place;
+pub mod received_place;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
 pub(crate) mod relationship_label;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
@@ -51,6 +49,14 @@ pub mod kinds {
     /// here and written from that person's row, so an erase of the person takes it. Ids and a state. Read by `fed`'s
     /// own verbs alone: the kind declares no shared reader rule, so a pack that hears it is handed no link.
     pub const PERSON_LINK: Name = Name::new("fed.person_link");
+    /// The actor of an admitted delivery, not a member of this vault.
+    pub const GUEST_ACTOR: Name = Name::new("fed.guest_actor");
+}
+
+/// Purposes for ids derived by this pack.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    pub const GUEST_ACTOR: Purpose = Purpose::new("fed.guest_actor");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name. No role preset gives one: the Owner holds all.

@@ -8,7 +8,11 @@
 //! 4312). What this vault holds from another is known from the delivery history. The place's id,
 //! the rows and the leaving-out of a read (G96) are the core's.
 
+pub use crate::delivery_ledger::DeliveryOrigin as DeliveredOrigin;
+use crate::delivery_ledger::{Delivery, GuestActorProjection, project_delivery_origin};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::PactState;
+use core_pack_api::rows::scope::Place;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a received place stopped refreshing.
@@ -102,6 +106,21 @@ pub struct Delivered<P, R> {
     pub record: R,
     pub pact: [u8; 32],
 }
+
+/// In delivery order, only actors whose records landed inside the requested place here.
+#[must_use]
+pub fn project_received_guests(
+    deliveries: &[(Delivery<Place, Id, Id>, String)],
+    scope: &Place,
+) -> Vec<GuestActorProjection<Place, Id, Id>> {
+    deliveries
+        .iter()
+        .filter(|(delivery, _)| delivery.place.is_inside(scope))
+        .map(|(delivery, name)| project_delivery_origin(delivery, name))
+        .collect()
+}
+
+pub use project_received_guests as project_received_guest_actors;
 
 /// One place here that holds what the other vault delivered.
 #[derive(Debug, Clone, PartialEq, Eq)]

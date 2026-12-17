@@ -6,6 +6,13 @@
 //! here, or in any place the pact delivered when it names none; a place's registration alone proves
 //! no record. The rows and the digest are the core's.
 
+use crate::forms::{GuestActorSeen, GuestOrigin};
+use crate::{kinds, purposes};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::{EntityBody, EntityId};
+use core_pack_api::rows::scope::Place;
 use std::collections::BTreeSet;
 
 /// One delivery, as its row in `fed.delivered` keeps it.
@@ -22,6 +29,148 @@ pub struct Delivery<P, R, G> {
     pub digest: [u8; 32],
     /// The place here it landed in.
     pub place: P,
+}
+
+/// Immutable delivery provenance carried by a vault-resident guest actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct DeliveryOrigin<G> {
+    pub origin_vault: [u8; 32],
+    /// The federation connection / pact identifier.
+    pub pact: [u8; 32],
+    pub grant: G,
+    pub grant_epoch: u64,
+}
+
+/// One admitted record as received here. The name alone never identifies its actor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestActorProjection<P, R, G> {
+    pub actor_id: EntityId,
+    pub external_name: String,
+    pub record: R,
+    pub place: P,
+    pub origin: DeliveryOrigin<G>,
+}
+
+/// A new epoch (even for the same record) gets a new key, not a new value at the old key.
+#[must_use]
+pub fn guest_actor_id(
+    origin_vault: &[u8; 32],
+    pact: &[u8; 32],
+    grant: Id,
+    grant_epoch: u64,
+    external_name: &str,
+    record: Id,
+) -> EntityId {
+    EntityId(Id::of(
+        purposes::GUEST_ACTOR,
+        &[
+            origin_vault,
+            pact,
+            &grant.to_stored(),
+            &grant_epoch.to_le_bytes(),
+            external_name.as_bytes(),
+            &record.to_stored(),
+        ],
+    ))
+}
+
+/// Project delivery facts, never the current pact or a local person link.
+#[must_use]
+pub fn project_delivery_origin(
+    delivery: &Delivery<Place, Id, Id>,
+    external_name: &str,
+) -> GuestActorProjection<Place, Id, Id> {
+    let origin = DeliveryOrigin {
+        origin_vault: delivery.source_vault,
+        pact: delivery.pact,
+        grant: delivery.grant,
+        grant_epoch: delivery.epoch,
+    };
+    GuestActorProjection {
+        actor_id: guest_actor_id(
+            &origin.origin_vault,
+            &origin.pact,
+            origin.grant,
+            origin.grant_epoch,
+            external_name,
+            delivery.record,
+        ),
+        external_name: external_name.to_owned(),
+        record: delivery.record,
+        place: delivery.place,
+        origin,
+    }
+}
+
+/// The guest's own facts in Memory. Ids include their rule byte, not just their digest.
+#[must_use]
+pub fn guest_entity_body(proj: &GuestActorProjection<Place, Id, Id>) -> EntityBody {
+    EntityBody::new(kinds::GUEST_ACTOR, proj.external_name.clone())
+        .with("origin_vault", hex::encode(&proj.origin.origin_vault))
+        .with("pact", hex::encode(&proj.origin.pact))
+        .with("grant", proj.origin.grant.to_hex())
+        .with("grant_epoch", proj.origin.grant_epoch.to_string())
+        .with("record", proj.record.to_hex())
+}
+
+/// Only a guest whose recorded facts still name this exact key can speak for a delivery.
+#[must_use]
+pub fn parse_guest_entity(id: EntityId, place: Place, body: &EntityBody) -> Option<GuestActorSeen> {
+    if body.kind != kinds::GUEST_ACTOR {
+        return None;
+    }
+    let fields = &body.fields;
+    let stored_id = |key: &str| Id::from_stored(&hex::decode::<33>(fields.get(key)?)?);
+    let origin = GuestOrigin {
+        origin_vault: hex::decode(fields.get("origin_vault")?)?,
+        pact: hex::decode(fields.get("pact")?)?,
+        grant: stored_id("grant")?,
+        grant_epoch: fields.get("grant_epoch")?.parse().ok()?,
+    };
+    let record = stored_id("record")?;
+    let expected = guest_actor_id(
+        &origin.origin_vault,
+        &origin.pact,
+        origin.grant,
+        origin.grant_epoch,
+        &body.label,
+        record,
+    );
+    (id == expected).then(|| GuestActorSeen {
+        actor_id: id,
+        external_name: body.label.clone(),
+        place,
+        record,
+        origin,
+        attributed_to: id,
+    })
+}
+
+/// A replicated claim carries its guest and the delivery it came from, not its transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignClaimAttribution {
+    pub attributed_to: EntityId,
+    pub origin: DeliveryOrigin<Id>,
+    pub record: Id,
+    pub predicate: Name,
+    pub value: String,
+}
+
+pub use ForeignClaimAttribution as AttributedClaim;
+
+#[must_use]
+pub fn attribute_foreign_claim(
+    proj: &GuestActorProjection<Place, Id, Id>,
+    predicate: Name,
+    value: String,
+) -> ForeignClaimAttribution {
+    ForeignClaimAttribution {
+        attributed_to: proj.actor_id,
+        origin: proj.origin,
+        record: proj.record,
+        predicate,
+        value,
+    }
 }
 
 impl<P: Ord, R, G> Delivery<P, R, G> {
