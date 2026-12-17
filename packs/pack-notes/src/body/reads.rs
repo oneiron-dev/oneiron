@@ -532,7 +532,16 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
             Some(cap) => note_parts(&read.text, cap).into_iter().map(str::to_owned).collect(),
             None => vec![read.text.clone()],
         };
-        next.push(NoteForReview { note: note.id, kind: note.kind().to_owned(), title: note.body.label.clone(), mode, parts, keep: read.keep.iter().map(|range| (range.start as u64, range.end as u64)).collect(), text_read });
+        next.push(NoteForReview {
+            note: note.id,
+            kind: note.kind().to_owned(),
+            title: note.body.label.clone(),
+            mode,
+            parts,
+            keep: read.keep.iter().map(|range| (range.start as u64, range.end as u64)).collect(),
+            text_read,
+            key: note_key(note.id),
+        });
     }
     read(&next)
 }

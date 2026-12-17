@@ -158,6 +158,9 @@ pub struct NoteSeen {
     /// one head: what `memory.read_document_at` takes as `at`.
     pub version: Option<Version>,
     pub pin: Option<OpId>,
+    /// The note entity's exact row key (`RowKey::by_id(TABLE_ENTITY, note)`).
+    /// What `memory.erase` takes, so a caller need not build it by hand.
+    pub key: RowKey,
 }
 
 /// The order of `notes.list` (row hole-list-by-edit). `written` (and none named): the newest first by when each note
@@ -317,6 +320,8 @@ pub struct NoteForReview {
     pub keep: Vec<(u64, u64)>,
     /// The text as read, by the core's hash with the mode's name: hand it back to `notes.review.record`.
     pub text_read: Id,
+    /// The note entity's exact row key (`RowKey::by_id(TABLE_ENTITY, note)`).
+    pub key: RowKey,
 }
 
 /// The Dreamer's verdict on a note.
