@@ -221,6 +221,7 @@ impl From<Here> for BodyHereAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogueEntry {
     pub name: Name,
+    pub holder_id: core_base::fingerprint::Id,
     pub state: PackState,
     pub pin_in_force: Option<Pin>,
     pub upgrade: Option<Pin>,
@@ -290,6 +291,7 @@ pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> Catalogue
         .into_iter()
         .map(|row| CatalogueEntry {
             name: row.name().clone(),
+            holder_id: crate::judge::pack_holder(row.name()).id,
             state: row.state,
             pin_in_force: row.pin_in_force(),
             upgrade: row.upgrade.as_ref().map(|u| u.pin.clone()),
