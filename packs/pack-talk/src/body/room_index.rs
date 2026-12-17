@@ -692,6 +692,30 @@ pub(super) fn thread_tip(call: &Call<'_>, room: Id, anchor: Id) -> Option<Option
     Some(points.linked(THREAD, anchor).last().map(|(id, _)| *id))
 }
 
+/// The moment of the newest turn of `room` this act is shown, by the room's family newest
+/// first (row talk-rooms-give-last-visible-turn-time). Each id the family names is confirmed
+/// by a point read of its turn as the room's whole read would take it ([`Points::kept`]:
+/// given by the view, at a place that holds the act's place), so no row of the index tells a
+/// moment of a turn this act is not shown; the first confirmed is the newest. `Some(None)`:
+/// this act is shown no turn of the room. `None`: no marker this act is shown, and the room
+/// is read whole.
+pub(super) fn newest_turn_at(call: &Call<'_>, room: Id) -> Option<Option<Moment>> {
+    call.view.get(&marker_key(room))?;
+    let families = Families {
+        kind: kinds::ROOM_INDEX,
+        bases: vec![[base(room).as_slice(), b"/"].concat()],
+    };
+    let points = Points {
+        call,
+        room,
+        families,
+        turns: RefCell::default(),
+        messages: RefCell::default(),
+        sessions: RefCell::default(),
+    };
+    Some(points.walk(NEWEST, None, 1).into_iter().next().map(|(_, turn)| turn.at))
+}
+
 /// This machine's word on its line rows (`talk.line`, one machine's): `whole` when the last head move wrote the main
 /// line to its head whole (every mark under a parent it was shown), `owed` when it left a mark unwritten under a parent
 /// its mover was not shown. Of the kind of this machine's head, so it travels nowhere, as the line rows do not.

@@ -21,7 +21,9 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Sh
 // talk.wake.mark) and talk.read.place_asks.
 // 0.7.0: the verb talk.turn.carry_answer under a power of its own (the Owner's answer on one ask, carried: a turn
 // marked `Carried`, the carrier's own, confers no standing).
-pub const VERSION: Version = Version::new(0, 7, 0);
+// 0.8.0: the read talk.read.last_activity, for each room a caller names the moment of the
+// newest turn it is shown there.
+pub const VERSION: Version = Version::new(0, 8, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
@@ -137,6 +139,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         read(verbs::READ_TURN_MODELS, form::READ_TURN_MODELS_ARGS, form::TURN_MODELS),
         // Read at the frame's place across every room the reader is shown there: the view gives only those turns.
         read(verbs::READ_ASKS, form::NOTHING, form::OPEN_ASKS),
+        // Read at the call's place for each room its input names, as `talk.read.asks` is:
+        // the view gives only the turns the caller is shown there, so a room it is shown no
+        // turn of reads none.
+        read(verbs::READ_LAST_ACTIVITY, form::READ_LAST_ACTIVITY_ARGS, form::LAST_ACTIVITIES),
         // A carrier's three (row m3-carrier-reads-are-verbs-of-their-own): what is due and the open asks and requests
         // at the frame's ONE place, read inside the vault, so a carrier's Grant holds these powers and no read of a
         // room's page or a note's text. Each under a power of its own that no role preset holds. A take writes its

@@ -5,6 +5,7 @@
 
 use super::{Call, done, refuse};
 use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, RoomFrom, RoomOrder, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnHeader, TurnModel, TurnModels, TurnRead, TurnSeen};
+use crate::forms::{LastActivities, ReadLastActivityArgs, RoomLastActivity};
 use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
 use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead, WrittenOn};
 use crate::{keys, kinds, receipts, verbs, words};
@@ -738,4 +739,29 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
         .collect();
     open.sort_by_key(|ask| (ask.at, ask.turn));
     Ok(done(&OpenAsks { asks: open }, Batch::new()))
+}
+
+/// `talk.read.last_activity` (row talk-rooms-give-last-visible-turn-time): for each room
+/// asked, in the order asked and once for each id, the moment of the newest turn this act is
+/// shown in it. Only turns count; it writes nothing and gives no word of a turn. A room this
+/// act is shown no turn of (an empty room, one it cannot read, no such room) gives `None`,
+/// never a moment.
+pub(crate) fn last_activity(call: &Call<'_>, args: ReadLastActivityArgs) -> Answer {
+    let rooms = args
+        .rooms
+        .into_iter()
+        .map(|room| RoomLastActivity { room, last_activity_at: newest_shown(call, room) })
+        .collect();
+    done(&LastActivities { rooms }, Batch::new())
+}
+
+/// The moment of the newest turn of `room` this act is shown: by the room's index when this
+/// act is shown its marker ([`room_index::newest_turn_at`]); else, for a room written before
+/// the index, the greatest moment of the turns the view gives of it. Nothing is stored for
+/// it, so no room waits to be filled in.
+fn newest_shown(call: &Call<'_>, room: Id) -> Option<Moment> {
+    room_index::newest_turn_at(call, room).unwrap_or_else(|| {
+        let turns = call.view.scan(&TABLE_TURN, &conversation_prefix(room));
+        turns.iter().filter_map(|(_, row)| turn_of(row)).map(|(turn, ..)| turn.at).max()
+    })
 }

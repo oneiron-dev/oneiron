@@ -124,6 +124,11 @@ pub mod verbs {
     /// Read: the caller's open asks, in every room it is shown: each turn addressed to it that no turn answers yet,
     /// in full (its text, its room, its thread, its asker), oldest first. No arguments.
     pub const READ_ASKS: Name = Name::new("talk.read.asks");
+    /// Read: for each room the caller names, in its order, the moment of the newest turn
+    /// the caller is shown there; none when it is shown no turn of that room.
+    /// `forms::ReadLastActivityArgs` to `forms::LastActivities`. Nothing new is stored: a
+    /// room written before the index is read whole.
+    pub const READ_LAST_ACTIVITY: Name = Name::new("talk.read.last_activity");
     /// The entry that fills the context board's port `board.section`: the reader's room, its recent turns as
     /// references. Only the core calls it.
     pub const BOARD_SECTION: Name = Name::new("talk.board_section");

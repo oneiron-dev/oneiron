@@ -206,6 +206,8 @@ impl CompiledBody for TalkBody {
         } else if is(&verbs::READ_ASKS) {
             self.args::<()>(name, cx, input)?;
             kept::open_asks(&call)
+        } else if is(&verbs::READ_LAST_ACTIVITY) {
+            Ok(kept::last_activity(&call, self.args(name, cx, input)?))
         } else if is(&verbs::WAKE_READ) {
             carrier::wake(&call, self.args(name, cx, input)?, false)
         } else if is(&verbs::WAKE_TAKE) {
@@ -228,5 +230,18 @@ impl CompiledBody for TalkBody {
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_entry(hook))
+    }
+
+    /// Whether `input`, the frame `call` is handed, reads as `verb`'s input form: the Gate
+    /// asks before it holds an act. The frame of `talk.read.last_activity` is read as its
+    /// call reads it; every other verb is answered yes, as before this pack named a form.
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        if verb != &verbs::READ_LAST_ACTIVITY {
+            return true;
+        }
+        let Ok(frame) = postcard::from_bytes::<core_pack_api::ActInput>(input) else {
+            return false;
+        };
+        postcard::from_bytes::<crate::forms::ReadLastActivityArgs>(&frame.args).is_ok()
     }
 }

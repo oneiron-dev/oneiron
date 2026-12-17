@@ -562,7 +562,10 @@ fn a_job_end_is_a_named_mark_on_its_turn_and_words_alone_are_none() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.7.0 ec24760734ead31175832c94a00676622e24b0b1a122dd925d210cc3b5ebef43");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.8.0 119bb37474752042911c88e060844463899930351df417d1375625644df9fc5b",
+    );
 }
 
 /// One kind more under the same VERSION is another digest, the one the Gate pins: the pin refuses it and says to raise

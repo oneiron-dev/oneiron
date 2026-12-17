@@ -44,6 +44,8 @@ pub mod names {
     pub const PLACE_ASKS_ARGS: Name = Name::new("talk.form.place_asks_args");
     pub const PLACE_ASKS: Name = Name::new("talk.form.place_asks");
     pub const CARRY_ARGS: Name = Name::new("talk.form.carry_args");
+    pub const READ_LAST_ACTIVITY_ARGS: Name = Name::new("talk.form.read_last_activity_args");
+    pub const LAST_ACTIVITIES: Name = Name::new("talk.form.last_activities");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -783,6 +785,27 @@ pub struct PlaceAsks {
     pub items: Vec<PlaceAsk>,
 }
 
+/// `talk.read.last_activity`: the rooms to read, in the order the answer gives them back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadLastActivityArgs {
+    pub rooms: Vec<Id>,
+}
+
+/// One room of `talk.read.last_activity`'s answer: the moment of the newest turn the caller
+/// is shown in it. `None`: it is shown no turn of the room (an empty room, one it cannot
+/// read, no such room).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomLastActivity {
+    pub room: Id,
+    pub last_activity_at: Option<Moment>,
+}
+
+/// `talk.read.last_activity`'s answer: one entry for each room asked, in the order asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastActivities {
+    pub rooms: Vec<RoomLastActivity>,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The idle
 /// end's input is the core's frame of the armed row: its `args` are that row's key.
@@ -822,6 +845,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<PlaceAsksArgs>(names::PLACE_ASKS_ARGS);
     w.form::<PlaceAsks>(names::PLACE_ASKS);
     w.form::<CarryArgs>(names::CARRY_ARGS);
+    w.form::<ReadLastActivityArgs>(names::READ_LAST_ACTIVITY_ARGS);
+    w.form::<LastActivities>(names::LAST_ACTIVITIES);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }
