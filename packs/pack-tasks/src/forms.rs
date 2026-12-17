@@ -688,6 +688,18 @@ pub struct TriesSeen {
     /// and why. (Added at the end of the form after its first publication: the first form reads as none.)
     #[serde(default, deserialize_with = "tail")]
     pub results: Vec<ResultEntry>,
+    /// Every declined report written by the calling actor for this task, sorted by `(at, report)`.
+    /// (Added at the end of the form after its second publication: earlier forms read as none.)
+    #[serde(default, deserialize_with = "tail")]
+    pub declined: Vec<DeclinedReport>,
+}
+
+/// One declined report written by the calling actor for this task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclinedReport {
+    pub report: Id,
+    pub at: Moment,
+    pub text: String,
 }
 
 /// One result of a task as its history gives it: the try it came from (`None`: a close with no try, the steering

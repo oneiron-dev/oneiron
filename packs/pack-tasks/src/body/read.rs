@@ -5,6 +5,7 @@ use super::rows::{Loaded, ceilings};
 use super::{Act, done, refuse};
 use crate::facts::Fact;
 use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry, SetAsideSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
+use crate::forms::DeclinedReport;
 use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::Role;
@@ -69,9 +70,32 @@ impl Act<'_> {
             })
             .collect();
         results.sort_by_key(|entry| (entry.at, entry.result));
+        let caller = self.me();
+        let mut declined: Vec<DeclinedReport> = task
+            .reports
+            .iter()
+            .filter(|(seen, _)| seen.kind == ReportKind::Declined && seen.by == caller)
+            .map(|(seen, row)| DeclinedReport {
+                report: seen.id,
+                at: seen.at,
+                text: row.text.clone(),
+            })
+            .collect();
+        declined.sort_by_key(|entry| (entry.at, entry.report));
         // Who made it and when: the earliest Owner fact its own writer stamped (the one that proves the owner).
         let made = task.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
-        done(&TriesSeen { task: task.id, state: task.state, tries: tries.collect(), made_by: made.map(|seen| seen.written_by), made_at: made.map(|seen| seen.at), results }, Batch::new())
+        done(
+            &TriesSeen {
+                task: task.id,
+                state: task.state,
+                tries: tries.collect(),
+                made_by: made.map(|seen| seen.written_by),
+                made_at: made.map(|seen| seen.at),
+                results,
+                declined,
+            },
+            Batch::new(),
+        )
     }
 
     /// `tasks.questions` (row m3-question-rows-inside): the asks at the call's place, in the order of their ids, each
