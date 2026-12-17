@@ -92,7 +92,7 @@ pub use keystore::presence::{
     LOCAL_CONFIRM_WINDOW_MINUTES, LOCAL_CONFIRM_WINDOW_SECS, LocalConfirmMethod,
     LocalConfirmStatus, read_local_confirm_status,
 };
-pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore, PurposeSigner};
+pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore, LocalUnlockError, PurposeSigner};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
 pub use rule::{AlgorithmFacts, AlgorithmId};
@@ -300,6 +300,8 @@ pub fn purposes() -> Vec<Purpose> {
         keystore::PURPOSE_KNOWN_VALUE,
         keystore::PURPOSE_FILE_PIECE,
         keystore::PURPOSE_KEYSTORE_FILE,
+        keystore::local_unlock::PURPOSE_LOCAL_UNLOCK_AUTH,
+        keystore::local_unlock::PURPOSE_LOCAL_UNLOCK_OWNER_KEY,
         keystore::PURPOSE_KIT_AUTHORITY_KEY,
         keystore::PURPOSE_KIT_SECOND_KEY,
         FileKeyName::PURPOSE,

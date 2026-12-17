@@ -22,10 +22,12 @@
 //! so a keystore file made before them is read and written byte for byte as before.
 
 pub mod file_keys;
+pub mod local_unlock;
 pub mod part_keys;
 pub mod presence;
 pub mod witness;
 
+pub use local_unlock::LocalUnlockError;
 pub use presence::{
     LOCAL_CONFIRM_WINDOW_MINUTES, LOCAL_CONFIRM_WINDOW_SECS, LocalConfirmMethod,
     LocalConfirmStatus, read_local_confirm_status,
@@ -126,9 +128,10 @@ impl fmt::Debug for PurposeSigner {
 pub struct Keystore {
     /// Each signing key as its seed, with its public key.
     keys: BTreeMap<KeyHandle, (Secret32, PublicKey)>,
-    /// The signing keys of `keys` held for this process only (a recovery kit's two, [`Keystore::hold_kit`]): no save
-    /// writes them, so they are never in the keystore's file.
+    /// Process-only signing keys (recovery kit and unlocked local owners). No save writes them.
     held_only: BTreeSet<KeyHandle>,
+    /// Distinguish local owners so locking one cannot drop a held recovery key.
+    local_owners: BTreeSet<KeyHandle>,
     /// The seed of this machine's one key to receive what is sealed for it (card T26).
     receiving: Option<Secret32>,
     file_keys: BTreeMap<Id, Secret32>,
@@ -178,6 +181,7 @@ impl Keystore {
         Keystore {
             keys: BTreeMap::new(),
             held_only: BTreeSet::new(),
+            local_owners: BTreeSet::new(),
             receiving: None,
             file_keys: BTreeMap::new(),
             wrapping: BTreeMap::new(),
