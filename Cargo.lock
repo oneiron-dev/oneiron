@@ -2305,6 +2305,7 @@ dependencies = [
  "host-node",
  "pack-agent-definitions",
  "pack-agent-loop",
+ "pack-artifacts",
  "pack-claim-extraction",
  "pack-code-history",
  "pack-code-mode",
