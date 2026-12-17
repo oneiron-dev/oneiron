@@ -228,6 +228,9 @@ pub struct CatalogueEntry {
     pub verdict: Option<Verdict>,
     /// `None`: the body of this verb is not told which bodies this machine has (TRIAL[verbs-a-18]).
     pub here: Option<BodyHereAnswer>,
+    /// Setting classes the declaration in force asks for (`TrustAsked::setting_classes`),
+    /// sorted lexicographically; `None` when no declaration in force can be read.
+    pub setting_classes_asked: Option<Vec<Name>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,14 +292,22 @@ pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> Catalogue
     let (rows, unreadable) = core_pack::read_catalogue(view);
     let packs = rows
         .into_iter()
-        .map(|row| CatalogueEntry {
-            name: row.name().clone(),
-            holder_id: crate::judge::pack_holder(row.name()).id,
-            state: row.state,
-            pin_in_force: row.pin_in_force(),
-            upgrade: row.upgrade.as_ref().map(|u| u.pin.clone()),
-            verdict: row.verdict,
-            here: bodies.map(|b| core_pack::here(&row, b).into()),
+        .map(|row| {
+            let pin_in_force = row.pin_in_force();
+            let setting_classes_asked = pin_in_force
+                .as_ref()
+                .and_then(|pin| row.declaration(&pin.hash).ok())
+                .map(|decl| decl.trust_asked.setting_classes.into_iter().collect());
+            CatalogueEntry {
+                name: row.name().clone(),
+                holder_id: crate::judge::pack_holder(row.name()).id,
+                state: row.state,
+                pin_in_force,
+                upgrade: row.upgrade.as_ref().map(|u| u.pin.clone()),
+                verdict: row.verdict,
+                here: bodies.map(|b| core_pack::here(&row, b).into()),
+                setting_classes_asked,
+            }
         })
         .collect();
     CatalogueListing { packs, unreadable }
