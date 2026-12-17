@@ -35,6 +35,7 @@ core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 postcard = { workspace = true }
 proofs-harness = { workspace = true }
 tempfile = { workspace = true }

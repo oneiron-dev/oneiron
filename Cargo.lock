@@ -817,6 +817,7 @@ dependencies = [
  "postcard",
  "proofs-harness",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 
