@@ -14,8 +14,14 @@ use crate::{Actor, ActorKind, Member, Place, Roster, Sight, VaultStanding, level
 use crate::{Moment, decode, encode};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Life, Name, Refusal, Row};
+use core_rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// The committed association of an extra room. It grants no reach in either direction.
+pub fn linked_project(view: &dyn View, room: Id) -> Option<Id> {
+    view.get(&RowKey::by_id(crate::TABLE_ROOM_PROJECT, room))?.read()
+}
 
 /// The states of one person in one room (step 3, 1.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

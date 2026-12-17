@@ -31,7 +31,30 @@ pub const ACT_ROOM_LINE: Name = Name::new("scope.room.line");
 pub const ACT_THREAD_STARTED: Name = Name::new("scope.thread.started");
 /// One line of a private thread's audience: the payload is [`line_payload`].
 pub const ACT_THREAD_LINE: Name = Name::new("scope.thread.line");
-static ACT_KINDS: [Name; 4] = [ACT_ROOM_MADE, ACT_ROOM_LINE, ACT_THREAD_STARTED, ACT_THREAD_LINE];
+/// The vault Owner linked an extra room to a project, without changing either roster.
+pub const ACT_ROOM_LINKED: Name = Name::new("scope.room.linked");
+static ACT_KINDS: [Name; 5] = [
+    ACT_ROOM_MADE,
+    ACT_ROOM_LINE,
+    ACT_THREAD_STARTED,
+    ACT_THREAD_LINE,
+    ACT_ROOM_LINKED,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct RoomProject {
+    room: Id,
+    project: Id,
+}
+
+/// A counted link carries ancestry but no membership line. Keep even superseded links so
+/// later acts on another branch can still walk through them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Link {
+    pair: RoomProject,
+    after: Vec<Id>,
+    superseded: bool,
+}
 
 /// The payload of a line's act: the roster it is a line of, and the line.
 #[derive(Serialize, Deserialize)]
@@ -111,7 +134,9 @@ pub struct Carried {
 pub struct Rosters {
     pub rooms: BTreeMap<Id, RoomRoster>,
     pub threads: BTreeMap<Id, PrivateThread>,
-    /// By the id of each act that counted. A later act's parents name acts; this is how the fold
+    /// Links by act id, separate from the acts that carry lines.
+    links: BTreeMap<Id, Link>,
+    /// By the id of each act carrying a line. A later act's parents name acts; this is how the fold
     /// knows which lines of a roster that act was written after, whichever roster the acts
     /// between belong to.
     pub carried: BTreeMap<Id, Carried>,
@@ -121,7 +146,7 @@ impl Rosters {
     /// True when `act` is an act of Scope's kinds that counted here. The Gate stops its walk of an
     /// act's signed ancestry at such an act ([`Mover::before`]) and walks on through every other.
     pub fn counted(&self, act: &Id) -> bool {
-        self.carried.contains_key(act)
+        self.carried.contains_key(act) || self.links.contains_key(act)
     }
 
     /// The counted acts `act` was written after: those of its parents, and those handed in. An
@@ -136,19 +161,66 @@ impl Rosters {
         Ok(after)
     }
 
-    /// The lines of `roster` nearest before the acts `from`: the walk goes through the acts of
-    /// every other roster and stops at an act of this one (what that line knew is in the log, and
-    /// the fold proved it when the act counted).
-    fn after(&self, from: &[Id], roster: &Id) -> Vec<ChangeId> {
-        let (mut todo, mut seen, mut lines) = (from.to_vec(), BTreeSet::new(), Vec::new());
+    /// Follow counted ancestry, stopping each branch at its first match. A membership
+    /// change looks through links, and a link looks through membership changes.
+    fn nearest<T>(&self, from: &[Id], pick: impl Fn(&Id) -> Option<T>) -> Vec<T> {
+        let (mut todo, mut seen, mut found) = (from.to_vec(), BTreeSet::new(), Vec::new());
         while let Some(act) = todo.pop() {
-            let Some(carried) = self.carried.get(&act).filter(|_| seen.insert(act)) else { continue };
-            match carried.roster == *roster {
-                true => lines.push(carried.line),
-                false => todo.extend(&carried.after),
+            if !seen.insert(act) {
+                continue;
+            }
+            if let Some(hit) = pick(&act) {
+                found.push(hit);
+            } else if let Some(link) = self.links.get(&act) {
+                todo.extend(&link.after);
+            } else {
+                todo.extend(&self.carried[&act].after);
             }
         }
-        lines
+        found
+    }
+
+    fn after(&self, from: &[Id], roster: &Id) -> Vec<ChangeId> {
+        self.nearest(from, |id| {
+            let carried = self.carried.get(id)?;
+            (carried.roster == *roster).then_some(carried.line)
+        })
+    }
+
+    fn link_room(
+        &mut self,
+        act: &ActParts,
+        mover: &Mover<'_>,
+        after: Vec<Id>,
+    ) -> Result<(), Refusal> {
+        if mover.standing != VaultStanding::Owner || mover.kind != ActorKind::Human {
+            return Err(Refusal::new(words::NOT_THE_OWNER, "only the vault Owner links a room"));
+        }
+        let pair: RoomProject = core_rows::form::decode(&act.payload)
+            .map_err(|_| unreadable(act, "room and project"))?;
+        if !self.rooms.contains_key(&pair.room) || self.after(&after, &pair.room).is_empty() {
+            return Err(never_made(&pair.room));
+        }
+
+        // Links behind these nearest ones were already superseded. Concurrent links survive,
+        // even if one would lose the tie today: tomorrow its rival may move.
+        let prior = self.nearest(&after, |id| {
+            (self.links.get(id)?.pair.room == pair.room).then_some(*id)
+        });
+        for id in prior {
+            self.links.get_mut(&id).expect("a counted link").superseded = true;
+        }
+        self.links.entry(act.id).or_insert(Link { pair, after, superseded: false });
+        Ok(())
+    }
+
+    /// Visit the causal maxima in act id order: the greatest id for each room wins.
+    pub(crate) fn room_projects(&self) -> BTreeMap<Id, Id> {
+        let mut winners = BTreeMap::new();
+        for link in self.links.values().filter(|link| !link.superseded) {
+            winners.insert(link.pair.room, link.pair.project);
+        }
+        winners
     }
 
     /// A roster is made by an act written after no act of it: a making written after the roster
@@ -185,6 +257,9 @@ impl FoldRule for RosterActs {
     fn fold_act(&self, part: &mut Rosters, act: &ActParts, mover: &Mover<'_>) -> Result<(), Refusal> {
         let actor = Actor { who: mover.who, kind: mover.kind };
         let from = part.written_after(act, mover)?;
+        if act.kind == ACT_ROOM_LINKED {
+            return part.link_room(act, mover, from);
+        }
         let (roster, line) = if act.kind == ACT_ROOM_MADE {
             let made: RoomRoster = core_rows::form::decode(&act.payload).map_err(|_| unreadable(act, "room"))?;
             let first = made.log().lines().next().ok_or_else(|| not_as_made(act))?.clone();

@@ -265,6 +265,9 @@ pub fn words() -> Vec<Name> {
 
 /// One row per room: its place, its roles and its change log ([`room::RoomRoster`]).
 pub const TABLE_ROOM: Name = Name::new("scope.room");
+/// One opaque project id per linked extra room, keyed by the room id.
+pub const TABLE_ROOM_PROJECT: Name = Name::new("scope.room_project");
+pub const KIND_ROOM_PROJECT: Name = Name::new("scope.room_project");
 /// One row per private thread: its place, its starter and its change log ([`thread::PrivateThread`]).
 pub const TABLE_THREAD: Name = Name::new("scope.thread");
 /// The kind of a room's row in [`TABLE_ROOM`].
@@ -285,8 +288,19 @@ pub struct ScopeKind {
     pub stays_on_one_machine: Option<&'static str>,
 }
 
-/// The kinds of row Scope keeps.
+/// All Scope tables registered by the Gate, including the signed fold's projection.
 pub fn kinds() -> Vec<ScopeKind> {
+    let mut kinds = body_kinds();
+    kinds.push(ScopeKind {
+        kind: KIND_ROOM_PROJECT,
+        table: TABLE_ROOM_PROJECT,
+        stays_on_one_machine: None,
+    });
+    kinds
+}
+
+/// The tables a verb body can write directly. A link is never an unsigned body write.
+pub fn body_kinds() -> Vec<ScopeKind> {
     let kind = |kind, table| ScopeKind { kind, table, stays_on_one_machine: None };
     vec![
         kind(KIND_ROOM_ROSTER, TABLE_ROOM),

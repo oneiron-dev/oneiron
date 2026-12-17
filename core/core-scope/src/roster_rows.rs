@@ -8,6 +8,7 @@ use crate::log::ChangeWhat;
 use crate::room::RoomRoster;
 use crate::thread::PrivateThread;
 use crate::{KIND_ROOM_ROSTER, KIND_THREAD_AUDIENCE, Place, TABLE_ROOM, TABLE_THREAD, words};
+use crate::{KIND_ROOM_PROJECT, TABLE_ROOM_PROJECT};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::act::ActParts;
@@ -22,7 +23,12 @@ use std::collections::BTreeMap;
 pub fn rewrite_rows(view: &dyn View, rosters: &Rosters) -> Batch {
     let rooms = rosters.rooms.iter().map(|(id, r)| (*id, (*r.place(), r.to_bytes()))).collect();
     let threads = rosters.threads.iter().map(|(id, t)| (*id, (*t.place(), t.to_bytes()))).collect();
-    rewrite_table(view, TABLE_ROOM, KIND_ROOM_ROSTER, rooms).and(rewrite_table(view, TABLE_THREAD, KIND_THREAD_AUDIENCE, threads))
+    let links = rosters.room_projects().into_iter().map(|(room, project)| {
+        (room, (*rosters.rooms[&room].place(), crate::encode(&project)))
+    }).collect();
+    rewrite_table(view, TABLE_ROOM, KIND_ROOM_ROSTER, rooms)
+        .and(rewrite_table(view, TABLE_THREAD, KIND_THREAD_AUDIENCE, threads))
+        .and(rewrite_table(view, TABLE_ROOM_PROJECT, KIND_ROOM_PROJECT, links))
 }
 
 fn rewrite_table(view: &dyn View, table: Name, kind: Name, state: BTreeMap<Id, (Place, Vec<u8>)>) -> Batch {

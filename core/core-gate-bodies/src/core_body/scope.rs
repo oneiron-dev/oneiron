@@ -40,6 +40,7 @@ pub const PURPOSE_ROOM: Purpose = Purpose::new("gate.room_id");
 pub const PURPOSE_THREAD: Purpose = Purpose::new("gate.thread_id");
 
 pub const MAKE_ROOM: Name = Name::new("scope.make_room");
+pub const LINK_ROOM_PROJECT: Name = Name::new("scope.link_room_project");
 pub const ADD_TO_ROOM: Name = Name::new("scope.add_to_room");
 pub const SET_ROOM_ROLE: Name = Name::new("scope.set_room_role");
 pub const REMOVE_FROM_ROOM: Name = Name::new("scope.remove_from_room");
@@ -54,6 +55,7 @@ pub const READ_ROOMS: Name = Name::new("scope.read_rooms");
 const F_NOTHING: Name = Name::new("scope.nothing");
 const F_ROOM_ID: Name = Name::new("scope.room_id");
 const F_THREAD_ID: Name = Name::new("scope.thread_id");
+const F_ROOM_PROJECT_PAIR: Name = Name::new("scope.room_project_pair");
 const F_ROOM_ADD: Name = Name::new("scope.room_add");
 const F_ROOM_ROLE: Name = Name::new("scope.room_role");
 const F_ROOM_MEMBER: Name = Name::new("scope.room_member");
@@ -77,6 +79,7 @@ mod scope_one_room_tests;
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
         CoreVerb { decl: make_room_decl(), run: make_room },
+        CoreVerb { decl: link_room_project_decl(), run: link_room_project },
         CoreVerb { decl: add_to_room_decl(), run: add_to_room },
         CoreVerb { decl: set_room_role_decl(), run: set_room_role },
         CoreVerb { decl: remove_from_room_decl(), run: remove_from_room },
@@ -94,10 +97,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     ]
 }
 
-/// Scope's kinds as the Store's `KindDecl`: Scope names its kinds and tables and cannot name the
-/// Store's type. All of them travel: two machines change one roster at once and their logs merge.
+/// The kinds written by these bodies. The Gate registers the full list from
+/// `core_scope::kinds`, including the separate table written only by the signed fold.
 pub(crate) fn kinds() -> Vec<KindDecl> {
-    core_scope::kinds()
+    core_scope::body_kinds()
         .into_iter()
         .map(|k| {
             let decl = KindDecl::new(k.kind, k.table, Shape::Table);
@@ -111,7 +114,11 @@ pub(crate) fn kinds() -> Vec<KindDecl> {
 
 /// The kind of the rows of one of Scope's tables, as Scope names it.
 fn kind_of(table: &Name) -> Name {
-    core_scope::kinds().into_iter().find(|k| &k.table == table).map(|k| k.kind).expect("Scope names one kind for each of its three tables")
+    core_scope::body_kinds()
+        .into_iter()
+        .find(|k| &k.table == table)
+        .map(|k| k.kind)
+        .expect("Scope names one kind for each table")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -131,6 +138,17 @@ fn roster_move(name: Name, input: Name, class: Name, undo: Undo) -> VerbDecl {
 
 fn make_room_decl() -> VerbDecl {
     VerbDecl { output: F_ROOM_ID, ..roster_move(MAKE_ROOM, F_NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated) }
+}
+fn link_room_project_decl() -> VerbDecl {
+    VerbDecl {
+        output: F_ROOM_PROJECT_PAIR,
+        ..roster_move(
+            LINK_ROOM_PROJECT,
+            F_ROOM_PROJECT_PAIR,
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+        )
+    }
 }
 fn add_to_room_decl() -> VerbDecl {
     roster_move(ADD_TO_ROOM, F_ROOM_ADD, classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE_FROM_ROOM })
@@ -190,6 +208,13 @@ fn read_rooms_decl() -> VerbDecl {
 /// The input of a verb that takes nothing but its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nothing;
+
+/// The input and answer of an Owner's link or move of an extra room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRoomProject {
+    pub room: Id,
+    pub project: Id,
+}
 
 /// A room whose roster the caller can read. An Owner need not be a member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +458,39 @@ fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     }
     let (batch, acts) = change_of(facts, made.as_act(), room_row(None, &made.roster));
     Ok(CoreAnswer { acts, ..answer(&room, batch) })
+}
+
+fn link_room_project(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let pair: LinkRoomProject = args(&link_room_project_decl(), cx, input)?;
+    if !facts.folded.rooted
+        || owner_standing(cx, facts) != VaultStanding::Owner
+        || actor(cx, facts)?.kind != ActorKind::Human
+    {
+        return Err(Refusal::new(
+            core_scope::words::NOT_THE_OWNER,
+            "only the Owner of a rooted vault links a room",
+        ));
+    }
+    read_room(view, cx, pair.room)?;
+    if core_project::read_in_force(view, core_project::ProjectId(pair.project)).is_none() {
+        return Err(Refusal::new(
+            core_project::words::UNKNOWN_PROJECT,
+            "no state in force of this project on this machine",
+        ));
+    }
+    let mut result = answer(&pair, Batch::new());
+    if core_scope::room::linked_project(view, pair.room) != Some(pair.project) {
+        result.acts.push(ActDraft {
+            kind: core_scope::acts::ACT_ROOM_LINKED,
+            payload: core_scope::acts::head_payload(&pair),
+        });
+    }
+    Ok(result)
 }
 
 /// The room that stands at exactly this place, if any (the place `destination_roster` binds a post's readers by).
@@ -823,6 +881,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Nothing>(F_NOTHING);
     w.form::<Id>(F_ROOM_ID);
     w.form::<Id>(F_THREAD_ID);
+    w.form::<LinkRoomProject>(F_ROOM_PROJECT_PAIR);
     w.form::<RoomAdd>(F_ROOM_ADD);
     w.form::<RoomRole>(F_ROOM_ROLE);
     w.form::<RoomMember>(F_ROOM_MEMBER);
