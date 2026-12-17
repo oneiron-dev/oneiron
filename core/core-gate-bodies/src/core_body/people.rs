@@ -153,6 +153,8 @@ pub struct HoldArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoIsIn {
     pub people: Vec<(PersonId, PersonKind)>,
+    #[serde(default)]
+    pub labels: Vec<(PersonId, String)>,
 }
 
 // --- Declarations -----------------------------------------------------------------------------
@@ -494,10 +496,30 @@ fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &Cor
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
 }
 
-fn read_who_is_in(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn read_who_is_in(
+    _cx: &ActContext,
+    view: &dyn View,
+    _input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let part = &facts.folded.people;
-    let people = part.everyone_in().into_iter().filter_map(|p| part.kind(&p).map(|k| (p, k))).collect();
-    Ok(CoreAnswer { output: output(&WhoIsIn { people }), batch: Batch::new(), acts: Vec::new() })
+    let people: Vec<(PersonId, PersonKind)> =
+        part.everyone_in().into_iter().filter_map(|p| part.kind(&p).map(|k| (p, k))).collect();
+    let labels = people
+        .iter()
+        .map(|(p, _)| {
+            let label = core_people::person::read_person(view, p)
+                .map(|row| row.label)
+                .unwrap_or_default();
+            (*p, label)
+        })
+        .collect();
+    let answer = WhoIsIn { people, labels };
+    Ok(CoreAnswer {
+        output: output(&answer),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
 }
 
 #[cfg(test)]
