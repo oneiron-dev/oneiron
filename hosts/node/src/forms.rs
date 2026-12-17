@@ -127,6 +127,16 @@ impl std::fmt::Display for NotTheForm {
     }
 }
 
+/// One verb's typed call binding projected from the verb table and the walked forms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RpcFormBinding {
+    pub verb: Name,
+    pub input: Name,
+    pub output: Name,
+    pub input_schema: Value,
+    pub output_schema: Value,
+}
+
 impl Forms {
     /// The core's forms and the forms of the packs `walks` lists, each walked once, with the verbs of the core's
     /// declaration and of `compiled`.
@@ -251,6 +261,97 @@ impl Forms {
         self.open_rows(&mut value);
         Some(value)
     }
+
+    /// Typed call bindings from the verb table and the walked forms, in ascending verb name.
+    /// Emitted only when both forms were walked as typed forms and neither form is bytes.
+    pub fn rpc_bindings(&self) -> Vec<RpcFormBinding> {
+        self.verbs.keys().filter_map(|verb| self.rpc_binding(verb)).collect()
+    }
+
+    /// The projected binding of `verb`, or `None` when [`Self::rpc_bindings`] would not emit it.
+    pub fn rpc_binding(&self, verb: &Name) -> Option<RpcFormBinding> {
+        let (input, output) = self.verbs.get(verb)?;
+        if self.bytes.contains(input) || self.bytes.contains(output) {
+            return None;
+        }
+        let input_form = self.typed.get(input)?;
+        let output_form = self.typed.get(output)?;
+        Some(RpcFormBinding {
+            verb: verb.clone(),
+            input: input.clone(),
+            output: output.clone(),
+            input_schema: input_form.fields().clone(),
+            output_schema: output_form.fields().clone(),
+        })
+    }
+
+    /// Postcard bytes of `args` as `verb`'s typed input. `None`: that verb does not project.
+    /// A refused conversion or a stray field is `Some(Err)`. No bytes-field convenience.
+    pub fn rpc_request_bytes(
+        &self,
+        verb: &Name,
+        args: Value,
+    ) -> Option<Result<Vec<u8>, NotTheForm>> {
+        let binding = self.rpc_binding(verb)?;
+        let typed = self.typed.get(&binding.input)?;
+        let schema = typed.fields();
+        let taken = match (typed.to_bytes)(args.clone()) {
+            Ok(bytes) => Ok(bytes),
+            Err(first) => {
+                let why = unquoted(&first, &args);
+                let at = crate::wants::place(&first, &why, &args, schema);
+                Err(refused_form(verb, &binding.input, why, at))
+            }
+        };
+        Some(stray_or_bytes(verb, &binding.input, &args, schema, taken))
+    }
+
+    /// JSON of `verb`'s typed output for `bytes`, rows opened as [`Forms::output`] opens them.
+    /// `None`: the verb does not project, or the bytes are not that form. No hex fallback.
+    pub fn rpc_result_value(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
+        let binding = self.rpc_binding(verb)?;
+        let mut value = (self.typed.get(&binding.output)?.to_text)(bytes).ok()?;
+        self.open_rows(&mut value);
+        Some(value)
+    }
+}
+
+/// A conversion or stray-field refusal, naming the verb and the input form.
+fn refused_form(verb: &Name, form: &Name, why: String, at: (String, Value)) -> NotTheForm {
+    NotTheForm { verb: verb.clone(), form: form.clone(), why, wants: Some(at) }
+}
+
+/// The converted bytes, or the stray-field refusal [`Forms::args`] uses.
+fn stray_or_bytes(
+    verb: &Name,
+    form: &Name,
+    args: &Value,
+    schema: &Value,
+    taken: Result<Vec<u8>, NotTheForm>,
+) -> Result<Vec<u8>, NotTheForm> {
+    taken.and_then(|bytes| match crate::wants::stray(args, schema) {
+        None => Ok(bytes),
+        Some((at, name, fields)) => {
+            let within = if at.is_empty() {
+                String::new()
+            } else {
+                format!(" in {at}")
+            };
+            let expected = fields
+                .iter()
+                .map(|field| format!("`{field}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let why = format!("unknown field `{name}`{within}, expected one of {expected}");
+            let shown = crate::wants::place(
+                &format!("unknown field `{name}`"),
+                "",
+                args,
+                schema,
+            );
+            Err(refused_form(verb, form, why, shown))
+        }
+    })
 }
 
 impl OpenForms for Forms {
