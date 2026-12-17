@@ -323,6 +323,20 @@ pub(super) fn receipt_id(before: &dyn View, machine: &core_base::fingerprint::Id
     nth(n)
 }
 
+impl crate::Gate {
+    pub(crate) fn receipt_time_keys(row: &Row) -> BTreeSet<Vec<u8>> {
+        use crate::core_body::part_b::vault::ReceiptsCursor;
+        let Ok(head) = row.read_in_form::<Receipt>() else {
+            return BTreeSet::new();
+        };
+        let cursor = ReceiptsCursor {
+            at: head.at,
+            receipt: head.id,
+        };
+        BTreeSet::from([cursor.index_key()])
+    }
+}
+
 /// The key of a receipt that travels (every end but `Received`).
 pub fn receipt_key(id: &ReceiptId) -> RowKey {
     RowKey::by_id(TABLE_RECEIPT, id.0)
@@ -532,5 +546,192 @@ mod tests {
         let (key, applied) = rows(&receipt(ReceiptEnd::Applied), &[], &stamp, &kinds).remove(0);
         assert_eq!((key.table.clone(), applied.kind.clone()), (TABLE_RECEIPT, KIND_RECEIPT));
         assert!(travels(&applied.kind), "a receipt travels");
+    }
+}
+
+#[cfg(test)]
+mod receipt_pages {
+    use super::*;
+    use crate::core_body::part_b::{machine, vault};
+    use crate::open::{OpenArgs, Start, StoreAt, plan_of};
+    use crate::{CallAnswer, CallReq, Gate, Origin, Times};
+    use core_decls::grant::Holder;
+    use core_pack_api::ActInput;
+    use core_people::Presented;
+    use core_rows::scope::Moment;
+    use core_rows::store::Batch;
+    use vault::{ReceiptsCursor, ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
+
+    fn times(n: u64) -> Times {
+        Times {
+            recording: Moment(n),
+            authority: Moment(n),
+        }
+    }
+
+    fn owner(gate: &mut Gate, n: u64, verb: Name, args: &impl Serialize) -> Vec<u8> {
+        let call = CallId::of(&[verb.as_str().as_bytes(), &n.to_be_bytes()]);
+        let key = gate.signing_key.unwrap();
+        let challenge = gate.challenge_for(call, times(n)).message();
+        let presented = Presented::Key {
+            key: gate.keystore.public(&key).unwrap(),
+            signature: gate
+                .keystore
+                .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge)
+                .unwrap(),
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(args).unwrap(),
+            ..Default::default()
+        };
+        let request = CallReq {
+            call,
+            verb,
+            input: input.encode(),
+            presented,
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        };
+        match gate.call(request, times(n)) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("Owner call: {other:?}"),
+        }
+    }
+
+    fn commit_head(gate: &mut Gate, n: u64) -> ReceiptsCursor {
+        let plan = plan_of(
+            CallId::of(&[b"read", &n.to_be_bytes()]),
+            vault::READ,
+            Holder::person(gate.first_person().unwrap()),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            Batch::new(),
+        );
+        let head = crate::commit::commit_at(gate, plan, times(n))
+            .unwrap()
+            .receipt;
+        ReceiptsCursor {
+            at: head.at,
+            receipt: head.id,
+        }
+    }
+
+    fn page(gate: &mut Gate, n: u64, ask: &ReceiptsRecordAsk) -> ReceiptsPage {
+        let bytes = owner(gate, n, vault::RECEIPTS, ask);
+        postcard::from_bytes(&bytes).unwrap()
+    }
+
+    fn cursors(page: &ReceiptsPage) -> Vec<ReceiptsCursor> {
+        page.receipts
+            .iter()
+            .map(|r| ReceiptsCursor {
+                at: r.at,
+                receipt: r.receipt,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn owner_pages_on_a_reopened_gate_include_a_late_peer_head() {
+        let data = tempfile::tempdir().unwrap();
+        let keys = tempfile::tempdir().unwrap();
+        let open = |n| {
+            let store = StoreAt::Folder(data.path().join("vault"));
+            OpenArgs::new(store, Keystore::open(keys.path()).unwrap(), times(n))
+                .start(Start::OwnersKey)
+                .open()
+                .unwrap()
+        };
+        let mut gate = open(1);
+        let mut peer = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), times(2))
+            .start(Start::Joining)
+            .open()
+            .unwrap();
+        let link = machine::ShowLinkArgs {
+            reach: core_grant::Reach::Vault,
+            answer: None,
+            temporary: None,
+        };
+        let bytes = owner(&mut gate, 10, machine::SHOW_LINK, &link);
+        let offer = postcard::from_bytes(&bytes).unwrap();
+        let answer = peer.answer_pairing(&offer, times(11)).unwrap();
+        owner(&mut gate, 12, machine::REDEEM, &answer);
+        crate::receive::exchange_until_quiet(&mut gate, &mut peer, times(20), 8);
+        let first = commit_head(&mut gate, 100);
+        let last = commit_head(&mut gate, 300);
+        let mut ask = ReceiptsRecordAsk {
+            from: Moment(100),
+            to: Moment(300),
+            after: None,
+            under: None,
+            order: ReceiptsOrder::Oldest,
+            size: Some(1),
+        };
+        let initial = page(&mut gate, 400, &ask);
+        assert_eq!(initial.next, Some(first));
+        drop(gate);
+        let mut gate = open(500);
+        let before = gate.store.snapshot();
+        let name = &crate::kinds::RECEIPT_BY_TIME.name;
+        let held = before
+            .indexed_range(name, &first.index_key(), None, 2, false)
+            .unwrap();
+        assert_eq!(held[1].0, last.index_key());
+        let middle = commit_head(&mut peer, 200);
+        crate::receive::exchange_until_quiet(&mut gate, &mut peer, times(600), 8);
+        assert!(before.get(&receipt_key(&middle.receipt)).is_none());
+        ask.after = initial.next;
+        ask.size = Some(10);
+        let mut expected: Vec<_> = gate
+            .store
+            .snapshot()
+            .scan(&TABLE_RECEIPT, b"")
+            .into_iter()
+            .map(|(_, row)| row.read_in_form::<Receipt>().unwrap())
+            .map(|r| ReceiptsCursor {
+                at: r.at,
+                receipt: r.id,
+            })
+            .filter(|c| *c > first && c.at <= ask.to)
+            .collect();
+        expected.sort();
+        assert_eq!(expected, [middle, last]);
+        let rest = page(&mut gate, 700, &ask);
+        assert_eq!(cursors(&rest), expected);
+        assert_eq!(rest.next, None);
+    }
+
+    // Run this test alone with --test-threads=1 to measure the complete Owner call. The
+    // process counter cannot be asserted here when other Gate tests run concurrently.
+    #[test]
+    fn owner_seeks_in_fifty_thousand_committed_heads() {
+        let mut gate = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), times(1))
+            .start(Start::OwnersKey)
+            .open()
+            .unwrap();
+        let mut heads: Vec<_> = (100..50_100).map(|n| commit_head(&mut gate, n)).collect();
+        for (i, order) in [ReceiptsOrder::Oldest, ReceiptsOrder::Newest]
+            .into_iter()
+            .enumerate()
+        {
+            for offset in [0_usize, 49_000] {
+                let ask = ReceiptsRecordAsk {
+                    from: Moment(100),
+                    to: Moment(50_099),
+                    after: offset.checked_sub(1).map(|n| heads[n]),
+                    under: None,
+                    order,
+                    size: Some(10),
+                };
+                let at = 60_000 + (i * 50_000 + offset) as u64;
+                let before = core_store::rows_read();
+                let got = page(&mut gate, at, &ask);
+                let reads = core_store::rows_read() - before;
+                eprintln!("Owner {order:?} offset {offset}: {reads} rows");
+                assert_eq!(cursors(&got), heads[offset..offset + 10]);
+                assert_eq!(got.next, Some(heads[offset + 9]));
+            }
+            heads.reverse();
+        }
     }
 }

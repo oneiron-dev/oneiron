@@ -391,6 +391,85 @@ fn counted<T>(rows: Vec<T>) -> Vec<T> {
     rows
 }
 
+// A byte string strictly between two bounds. At the first differing byte, bisect the gap.
+// If there is no room there, continue along the low key, now free of the upper bound.
+fn between_bytes(low: &[u8], mut high: Option<&[u8]>) -> Option<Vec<u8>> {
+    for i in 0..=low.len() {
+        let min = low.get(i).map_or(0, |b| u16::from(*b) + 1);
+        let max = match high {
+            Some(bytes) => u16::from(*bytes.get(i)?),
+            None => 256,
+        };
+        if min < max || (min == max && high.is_some_and(|h| h.len() > i + 1)) {
+            let mut mid = low[..i].to_vec();
+            mid.push(((min + max) / 2) as u8);
+            return Some(mid);
+        }
+        if min == max {
+            high = None;
+        }
+    }
+    None
+}
+
+// If the filed keys are equal or adjacent, split on the row key instead. The caller
+// already found another entry after `low` and before `high`, so a split exists.
+fn filed_split(low: &Filed, high: Option<&Filed>) -> Filed {
+    let upper = high.map(|entry| entry.1.as_slice());
+    if let Some(mid) = between_bytes(&low.1, upper) {
+        return (low.0.clone(), mid, Vec::new());
+    }
+    let upper = high.filter(|e| e.1 == low.1).map(|e| e.2.as_slice());
+    let mid = between_bytes(&low.2, upper).expect("another row in this interval");
+    (low.0.clone(), low.1.clone(), mid)
+}
+
+impl Snapshot {
+    fn filed_between<'a>(
+        &'a self,
+        start: &Filed,
+        end: Option<&Filed>,
+    ) -> impl Iterator<Item = &'a Filed> {
+        self.filed
+            .range_from(start)
+            .map(|(entry, _)| entry)
+            .take_while(move |entry| entry.0 == start.0 && end.is_none_or(|stop| *entry < stop))
+    }
+
+    // SharedMap seeks forward only. Bisect to find the last `limit` entries, probing at
+    // most one page plus one key at a time, never loading rows for probes. An overfull
+    // probe leaves a known lower bound; a fitting suffix is consumed backwards.
+    fn filed_tail<'a>(
+        &'a self,
+        start: &Filed,
+        end: Option<&Filed>,
+        limit: usize,
+    ) -> Vec<&'a Filed> {
+        let mut tail = Vec::new();
+        let mut low = None;
+        let mut probe = start.clone();
+        let mut high = end.cloned();
+        while tail.len() < limit {
+            let needed = limit - tail.len();
+            let block: Vec<_> = self
+                .filed_between(&probe, high.as_ref())
+                .take(needed.saturating_add(1))
+                .collect();
+            if block.len() > needed {
+                low = Some(block[0]);
+            } else {
+                tail.extend(block.into_iter().rev());
+                high = Some(probe);
+            }
+            match low {
+                Some(first) if tail.len() < limit => probe = filed_split(first, high.as_ref()),
+                _ => break,
+            }
+        }
+        tail
+    }
+}
+
 impl View for Snapshot {
     fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
         use core_rows::words::{TABLE_DOCUMENT, TABLE_POSTING};
@@ -447,6 +526,37 @@ impl View for Snapshot {
             if let Some(row) = row.filter(|row| self.admits(row)) {
                 rows.push((at.clone(), row.clone()));
             }
+        }
+        Some(counted(rows))
+    }
+    fn indexed_range(
+        &self,
+        name: &Name,
+        lo: &[u8],
+        hi: Option<&[u8]>,
+        limit: usize,
+        newest: bool,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        let index = self.indexes.iter().find(|index| &index.name == name)?;
+        let _span = self.read_span();
+        self.note(&index.table);
+        let bound = |key: &[u8]| (name.clone(), key.to_vec(), Vec::new());
+        let first = bound(lo);
+        let mut end = hi.map(bound);
+        let read = |(_, key, at): &Filed| {
+            let row = self.rows.get(&RowKey::new(index.table.clone(), at.clone()))?;
+            self.admits(row).then(|| (key.clone(), row.clone()))
+        };
+        if !newest {
+            let entries = self.filed_between(&first, end.as_ref());
+            return Some(counted(entries.filter_map(read).take(limit).collect()));
+        }
+        let mut rows = Vec::new();
+        while rows.len() < limit {
+            let tail = self.filed_tail(&first, end.as_ref(), limit - rows.len());
+            let Some(last) = tail.last() else { break };
+            end = Some((*last).clone());
+            rows.extend(tail.into_iter().filter_map(read));
         }
         Some(counted(rows))
     }
@@ -1403,5 +1513,52 @@ impl WriteHandle {
     /// The plain bytes of a blob this store keeps, checked against their hash.
     pub(crate) fn inner_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
         self.inner.engine.read_blob(hash)
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    use crate::tests::{K, T, commit, place};
+    use crate::{Batch, Draft};
+    use proofs_harness::proptest::prelude::*;
+
+    // Short, often adjacent prefixes exercise ties and splits on the row key.
+    fn bytes() -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(prop_oneof![Just(0), Just(255), any::<u8>()], 0..5)
+    }
+
+    proptest! {
+        #[test]
+        fn indexed_ranges_agree_with_sorted_rows(
+            entries in prop::collection::btree_map(bytes(), bytes(), 1..50),
+            lo in bytes(),
+            hi in prop::option::of(bytes()),
+            limit in 0usize..15,
+        ) {
+            let (store, mut writer) = Store::open_in_memory();
+            let index = RowIndex {
+                name: Name::new("test.by_body"),
+                table: T,
+                keys: |row| [row.body.clone()].into(),
+            };
+            writer.keep_index(index.clone());
+            let mut batch = Batch::new();
+            for (key, value) in entries {
+                batch = batch.put(Draft::new(RowKey::new(T, key), K, place(), value));
+            }
+            commit(&mut writer, batch);
+            let view = store.snapshot();
+            let mut want: Vec<_> = view.scan(&T, b"").into_iter()
+                .map(|(_, r)| (r.body.clone(), r))
+                .filter(|(k, _)| *k >= lo && hi.as_ref().is_none_or(|h| k < h))
+                .collect();
+            want.sort_by(|a, b| a.0.cmp(&b.0));
+            for newest in [false, true] {
+                let got = view.indexed_range(&index.name, &lo, hi.as_deref(), limit, newest);
+                prop_assert_eq!(got.unwrap(), &want[..limit.min(want.len())]);
+                want.reverse();
+            }
+        }
     }
 }

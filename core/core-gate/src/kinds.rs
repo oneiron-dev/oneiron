@@ -2,10 +2,16 @@
 //! already made"), their tables and the markers of work the Gate owes itself.
 
 use core_base::register::Name;
-use core_rows::store::{KindDecl, Shape};
+use core_rows::store::{KindDecl, RowIndex, Shape};
 
 /// Receipts. They travel: proof is the vault's, not one machine's.
 pub const TABLE_RECEIPT: Name = Name::new("gate.receipt");
+/// The Owner's time-ordered list, in memory only. The head itself stays keyed by id.
+pub const RECEIPT_BY_TIME: RowIndex = RowIndex {
+    name: crate::core_body::part_b::vault::RECEIPT_BY_TIME,
+    table: TABLE_RECEIPT,
+    keys: crate::Gate::receipt_time_keys,
+};
 pub const KIND_RECEIPT: Name = Name::new("gate.receipt");
 /// The receipt of an arrival (card T21): what a `receive` leaves in its own commit, the same form as a receipt.
 /// It never travels: sent, it would be taken in with a receipt of its own, for ever. Replica's compare of two

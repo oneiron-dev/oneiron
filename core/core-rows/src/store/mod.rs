@@ -466,6 +466,19 @@ pub trait View {
     fn indexed(&self, _index: &RowIndex, _key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
         None
     }
+    /// At most `limit` (filed key, visible row) pairs from the named index, ordered by filed
+    /// key, reversed for `newest`. Includes `lo`, excludes `hi` (`None`: no upper bound).
+    /// Only the store needs the key function. A view without this index returns `None`.
+    fn indexed_range(
+        &self,
+        _index: &Name,
+        _lo: &[u8],
+        _hi: Option<&[u8]>,
+        _limit: usize,
+        _newest: bool,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        None
+    }
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).

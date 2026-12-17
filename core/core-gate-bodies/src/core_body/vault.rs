@@ -30,6 +30,8 @@ pub const RECEIPTS_PAGE: usize = 500;
 /// The Gate's tables of receipts as `core-gate` names them (`core_gate::kinds`): the heads that travel, and the lines
 /// (that travel, and that stay on this machine), each keyed under its receipt's id. This crate never names `core-gate`.
 const TABLE_RECEIPT: Name = Name::new("gate.receipt");
+/// The time index kept over these heads by the Gate.
+pub const RECEIPT_BY_TIME: Name = Name::new("gate.receipt_by_time");
 const TABLE_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
 const TABLE_RECEIPT_LINE_HERE: Name = Name::new("gate.receipt_line_here");
 
@@ -130,6 +132,15 @@ pub struct ReceiptsRecordAsk {
 pub struct ReceiptsCursor {
     pub at: Moment,
     pub receipt: ReceiptId,
+}
+
+impl ReceiptsCursor {
+    /// The Gate files heads in exactly the order in which a cursor compares them.
+    pub fn index_key(self) -> Vec<u8> {
+        let mut key = self.at.0.to_be_bytes().to_vec();
+        key.extend(self.receipt.0.to_stored());
+        key
+    }
 }
 
 /// An act (it wrote: its commit changed a row or appended a signed act) or a read (it changed nothing).
@@ -248,20 +259,111 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
 /// machine of the vault; this machine's receipts of arrivals are no call and are not listed) and gives NO content
 /// of any row and no key, so no holder's term is skipped. The Owner's only: anyone else is given an empty page before
 /// a receipt is read, the same bytes as a stretch with no receipt (as `memory.owner_access` gives others an empty
-/// list), so no one else learns that a call was made. Like every read of his it leaves its own receipt. The Gate runs it over the whole snapshot (`core-gate`,
-/// `call.rs`), so the thousands of heads it reads are not each recorded as served. As built every page reads every
-/// head; a receipt that arrives later from another machine with an earlier moment sorts before a page already read.
+/// list), so no one else learns that a call was made. Like every read it leaves its own
+/// receipt. The Gate seeks the page on the whole snapshot without marking heads as served.
+/// A view without that index still scans the heads it shows and sorts them here.
 ///
 /// The ask is read in its fullest form, [`ReceiptsRecordAsk`]: `order` lists the newest first (a
 /// receipt that arrives with a later moment then sorts before a page already read), and `size`
 /// asks a smaller page. An older form ([`ReceiptsByGrantAsk`], [`ReceiptsAsk`]) answers as before.
-pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+pub fn receipts(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let ask = record_ask(input)?;
     let size = page_size(ask.size)?;
-    let owner = cx.actor.as_person().is_some_and(|person| core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people));
+    let owner = cx.actor.as_person().is_some_and(|person| {
+        core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people)
+    });
     if !owner {
-        return Ok(CoreAnswer { output: output(&ReceiptsPage { receipts: Vec::new(), next: None }), batch: Batch::new(), acts: Vec::new() });
+        return Ok(CoreAnswer {
+            output: output(&ReceiptsPage {
+                receipts: Vec::new(),
+                next: None,
+            }),
+            batch: Batch::new(),
+            acts: Vec::new(),
+        });
     }
+    let mut heads = indexed_heads(view, &ask, size + 1).unwrap_or_else(|| scan_heads(view, &ask));
+    let more = heads.len() > size;
+    heads.truncate(size);
+    let wrote = |r: &Receipt| {
+        !r.acts.is_empty()
+            || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE]
+                .iter()
+                .any(|table| !view.scan(table, &r.id.0.to_stored()).is_empty())
+    };
+    let receipts: Vec<ReceiptListed> = heads
+        .iter()
+        .map(|r| ReceiptListed {
+            at: r.at,
+            did: if wrote(r) { Did::Act } else { Did::Read },
+            verb: r.verb.clone(),
+            actor: r.actor,
+            call: r.call,
+            outer: r.outer,
+            end: r.end,
+            receipt: r.id,
+        })
+        .collect();
+    let next = more
+        .then(|| {
+            receipts.last().map(|r| ReceiptsCursor {
+                at: r.at,
+                receipt: r.receipt,
+            })
+        })
+        .flatten();
+    Ok(CoreAnswer {
+        output: output(&ReceiptsPage { receipts, next }),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
+}
+
+/// Move a half-open range past a cursor or the last key of a filtered fetch.
+/// Appending zero gives the first byte string strictly greater than a key.
+fn advance(lo: &mut Vec<u8>, hi: &mut Option<Vec<u8>>, mut key: Vec<u8>, newest: bool) {
+    if newest {
+        if hi.as_ref().is_none_or(|end| key < *end) {
+            *hi = Some(key);
+        }
+    } else {
+        key.push(0);
+        if key > *lo {
+            *lo = key;
+        }
+    }
+}
+
+fn indexed_heads(view: &dyn View, ask: &ReceiptsRecordAsk, want: usize) -> Option<Vec<Receipt>> {
+    let newest = ask.order == ReceiptsOrder::Newest;
+    let mut lo = ask.from.0.to_be_bytes().to_vec();
+    let mut hi = ask.to.0.checked_add(1).map(|t| t.to_be_bytes().to_vec());
+    if let Some(cursor) = ask.after {
+        advance(&mut lo, &mut hi, cursor.index_key(), newest);
+    }
+    let mut heads = Vec::new();
+    loop {
+        let rows = view.indexed_range(&RECEIPT_BY_TIME, &lo, hi.as_deref(), want, newest)?;
+        let full = rows.len() == want;
+        let matching = rows
+            .iter()
+            .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
+            .filter(|r| ask.under.is_none_or(|grant| r.under.contains(&grant)));
+        heads.extend(matching.take(want - heads.len()));
+        if heads.len() == want || !full || ask.under.is_none() {
+            return Some(heads);
+        }
+        let (last, _) = rows.last()?;
+        advance(&mut lo, &mut hi, last.clone(), newest);
+    }
+}
+
+fn scan_heads(view: &dyn View, ask: &ReceiptsRecordAsk) -> Vec<Receipt> {
     let after = ask.after.map(|c| (c.at, c.receipt));
     let mut heads: Vec<Receipt> = view
         .scan(&TABLE_RECEIPT, b"")
@@ -272,15 +374,7 @@ pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
         .filter(|r| ask.under.is_none_or(|grant| r.under.contains(&grant)))
         .collect();
     heads.sort_by(|a, b| ask.order.compare((a.at, a.id), (b.at, b.id)));
-    let more = heads.len() > size;
-    heads.truncate(size);
-    let wrote = |r: &Receipt| !r.acts.is_empty() || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].iter().any(|table| !view.scan(table, &r.id.0.to_stored()).is_empty());
-    let receipts: Vec<ReceiptListed> = heads
-        .iter()
-        .map(|r| ReceiptListed { at: r.at, did: if wrote(r) { Did::Act } else { Did::Read }, verb: r.verb.clone(), actor: r.actor, call: r.call, outer: r.outer, end: r.end, receipt: r.id })
-        .collect();
-    let next = more.then(|| receipts.last().map(|r| ReceiptsCursor { at: r.at, receipt: r.receipt })).flatten();
-    Ok(CoreAnswer { output: output(&ReceiptsPage { receipts, next }), batch: Batch::new(), acts: Vec::new() })
+    heads
 }
 
 /// The ask of `vault.receipts`, read as a [`ReceiptsRecordAsk`], else as a [`ReceiptsByGrantAsk`],

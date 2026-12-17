@@ -1638,7 +1638,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 // "no live capsule names the record" is a fact of the whole inventory.
                 crate::core_body::part_b::machine::retire_key_record(&cx, &read.snapshot, &f.input, &facts)?
             } else if *verb == crate::core_body::part_b::vault::RECEIPTS {
-                // The Owner's list of receipts reads every head of the vault: the view would record each as served.
+                // Seek the Owner's page by index without marking receipt heads as served.
                 crate::core_body::part_b::vault::receipts(&cx, &read.snapshot, &f.input, &facts)?
             } else {
                 body(&cx, &view, &f.input, &facts)?

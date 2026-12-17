@@ -248,6 +248,7 @@ impl Gate {
         handle.keep_index(core_gate_read::judge::ROOMS_BY_PLACE);
         handle.keep_index(core_gate_read::judge::THREADS_BY_PLACE);
         handle.keep_index(core_gate_read::judge::THREADS_BY_MEMBER);
+        handle.keep_index(kinds::RECEIPT_BY_TIME);
         let came_in_from = core_rows::store::View::seq(&store.snapshot());
         Gate {
             store,
