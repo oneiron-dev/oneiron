@@ -420,3 +420,47 @@ pub struct LiveRequest {
 pub struct LiveAnswer {
     pub version: Option<Id>,
 }
+
+/// Walks every form the declaration names, once each, with the Rust
+/// type its bytes are (the FormWalker seam): an input is the `args`
+/// inside the core's frame, an output the answer's bytes.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<RenderArgs>(names::RENDER_ARGS);
+    w.form::<Rendered>(names::RENDERED);
+    w.form::<ActionArgs>(names::ACTION_ARGS);
+    w.form::<Action>(names::ACTION);
+    w.form::<RefMakeArgs>(names::REF_MAKE_ARGS);
+    w.form::<LensRef>(names::REF);
+    w.form::<RefResolved>(names::REF_RESOLVED);
+    w.form::<LensFile>(names::FILE);
+    w.form::<Checked>(names::CHECKED);
+    w.form::<ListArgs>(names::LIST_ARGS);
+    w.form::<Listed>(names::LISTED);
+    w.form::<VersionArgs>(names::VERSION_ARGS);
+    w.form::<ExportArgs>(names::EXPORT_ARGS);
+    w.form::<Exported>(names::EXPORTED);
+    w.form::<Proposed>(names::PROPOSED);
+    w.form::<Withdrawn>(names::WITHDRAWN);
+    w.form::<CardEmitArgs>(names::CARD_EMIT_ARGS);
+    w.form::<CardPatchArgs>(names::CARD_PATCH_ARGS);
+    w.form::<CardRespondArgs>(names::CARD_RESPOND_ARGS);
+    w.form::<CardArgs>(names::CARD_ARGS);
+    w.form::<CardReadArgs>(names::CARD_READ_ARGS);
+    w.form::<CardState>(names::CARD_STATE);
+    w.form::<CardRead>(names::CARD_READ);
+    w.form::<LiveRequest>(names::LIVE_REQUEST);
+    w.form::<LiveAnswer>(names::LIVE_ANSWER);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form
+    /// its declaration names: every form the declaration names is
+    /// walked, none twice, and nothing else is walked.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        assert!(walked.against(&crate::declaration()).is_ok());
+    }
+}

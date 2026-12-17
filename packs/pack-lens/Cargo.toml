@@ -32,6 +32,7 @@ core-secret = { workspace = true }
 core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
+host-node = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 # The rows the tests draw and refer to are notes: the small pack that has landed.

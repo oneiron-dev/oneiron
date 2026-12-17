@@ -23,6 +23,12 @@ pub use body::LensBody;
 pub use declaration::{VERSION, declaration};
 pub use error::{Error, Result};
 
+/// Every form this pack's declaration names, once each, with its
+/// Rust type (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::base::register::Name;
 

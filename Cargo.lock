@@ -4714,6 +4714,7 @@ dependencies = [
  "core-setting",
  "core-store",
  "core-vault",
+ "host-node",
  "jsonschema",
  "postcard",
  "proofs-host",
