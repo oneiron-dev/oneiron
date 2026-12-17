@@ -2,7 +2,10 @@
 //! the pin, and an erase of the row takes the pin with it.
 
 use super::{Call, unreadable};
-use crate::forms::{PinArgs, PinRef, Pinned, RoomPin, RoomPinPutArgs, RoomPinReadArgs, RoomPins};
+use crate::forms::{
+    PinArgs, PinRef, Pinned, RoomPin, RoomPinPolicy, RoomPinPolicyReadArgs, RoomPinPolicySetArgs,
+    RoomPinPutArgs, RoomPinReadArgs, RoomPins,
+};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -81,7 +84,14 @@ fn read_scope<T: DeserializeOwned>(
     }
 }
 
-fn room_place(call: &Call<'_>, room: Id) -> Result<Place, Refusal> {
+/// The current membership of `for_whom` at the room's exact place, not the agent's role.
+struct RoomMember {
+    room: Id,
+    place: Place,
+    manager: bool,
+}
+
+fn room_member(call: &Call<'_>, room: Id) -> Result<RoomMember, Refusal> {
     let query = ScopeRosterQuery {
         of: room,
         within: Window::ALWAYS,
@@ -92,22 +102,91 @@ fn room_place(call: &Call<'_>, room: Id) -> Result<Place, Refusal> {
     let roster = roster
         .filter(|r| r.of == room && !r.private_thread)
         .ok_or_else(not_in_room)?;
-    let member = call.cx.for_whom.person_id().ok_or_else(not_in_room)?;
-    if !roster.member(&member).is_some_and(|m| m.in_now) {
-        return Err(not_in_room());
-    }
+    let principal = call.cx.for_whom.person_id().ok_or_else(not_in_room)?;
+    let member = roster
+        .member(&principal)
+        .filter(|m| m.in_now)
+        .ok_or_else(not_in_room)?;
     // The Gate checks both grants. A different actor must actually be an agent.
     let actor = call.cx.actor.id;
-    if actor != member && !roster.member(&actor).is_some_and(|m| m.agent) {
+    if actor != principal && !roster.member(&actor).is_some_and(|m| m.agent) {
         return Err(not_in_room());
     }
     // Scope also allows a read from a wider place. Never write the pin there.
     let rooms: Vec<ScopeRoom> = read_scope(call, &READ_ROOMS, Vec::new())?;
-    rooms
+    let place = rooms
         .into_iter()
         .find(|r| r.room == room && r.place == call.cx.place)
         .map(|r| r.place)
-        .ok_or_else(not_in_room)
+        .ok_or_else(not_in_room)?;
+    Ok(RoomMember {
+        room,
+        place,
+        manager: matches!(
+            member.role.as_ref().map(Name::as_str),
+            Some("scope.room_role.owner" | "scope.room_role.admin")
+        ),
+    })
+}
+
+impl RoomMember {
+    fn require_manager(&self) -> Result<(), Refusal> {
+        if self.manager {
+            Ok(())
+        } else {
+            Err(Refusal::new(
+                words::NOT_ROOM_MANAGER,
+                "only the room's owner or an admin may do this",
+            ))
+        }
+    }
+
+    fn policy_key(&self) -> RowKey {
+        RowKey::by_id(kinds::ROOM_PIN_POLICY, self.room)
+    }
+
+    fn policy(&self, call: &Call<'_>) -> Result<RoomPinPolicy, Refusal> {
+        let Some(row) = call.own_row(&self.policy_key()) else {
+            return Ok(RoomPinPolicy {
+                room: self.room,
+                managers_only: false,
+            });
+        };
+        let policy = row
+            .read_in_form::<RoomPinPolicy>()
+            .map_err(|_| unreadable("the room pin policy"))?;
+        if row.place != self.place || policy.room != self.room {
+            return Err(not_in_room());
+        }
+        Ok(policy)
+    }
+}
+
+pub(crate) fn read_policy(
+    call: &Call<'_>,
+    args: RoomPinPolicyReadArgs,
+) -> Result<RoomPinPolicy, Refusal> {
+    room_member(call, args.room)?.policy(call)
+}
+
+pub(crate) fn set_policy(
+    call: &Call<'_>,
+    args: RoomPinPolicySetArgs,
+) -> Result<(RoomPinPolicy, Batch), Refusal> {
+    let member = room_member(call, args.room)?;
+    member.require_manager()?;
+    let policy = RoomPinPolicy {
+        room: args.room,
+        managers_only: args.managers_only,
+    };
+    let draft = Draft::in_form(
+        member.policy_key(),
+        kinds::ROOM_PIN_POLICY,
+        member.place,
+        &policy,
+    )
+    .map_err(|_| unreadable("the room pin policy"))?;
+    Ok((policy, Batch::new().put(draft)))
 }
 
 fn room_key(room: Id, row: &RowKey) -> RowKey {
@@ -123,7 +202,10 @@ pub(crate) fn put_room_pin(
     if args.reason.len() > REASON_MAX_BYTES {
         return Err(unreadable("a pin's reason of more than 512 bytes"));
     }
-    let place = room_place(call, args.room)?;
+    let member = room_member(call, args.room)?;
+    if member.policy(call)?.managers_only {
+        member.require_manager()?;
+    }
     let pinned_by = call.cx.for_whom.id;
     let actor = call.cx.actor.id;
     let pin = RoomPin {
@@ -135,7 +217,7 @@ pub(crate) fn put_room_pin(
         pinned_at: call.cx.at,
     };
     let key = room_key(pin.room, &pin.row);
-    let draft = Draft::in_form(key, kinds::ROOM_PIN, place, &pin)
+    let draft = Draft::in_form(key, kinds::ROOM_PIN, member.place, &pin)
         .map_err(|_| unreadable("the room pin"))?;
     let batch = call.core.memory().put_table_row(
         call.view,
@@ -151,7 +233,7 @@ pub(crate) fn put_room_pin(
 /// shown only while this reader's view gives its pinned row; any other is left out whole (no row,
 /// reason or byline). Reading the list grants no access to a pinned row.
 pub(crate) fn read_room(call: &Call<'_>, args: RoomPinReadArgs) -> Result<RoomPins, Refusal> {
-    room_place(call, args.room)?;
+    room_member(call, args.room)?;
     let prefix = [args.room.to_stored().as_slice(), b"/"].concat();
     let mut pins: Vec<RoomPin> = call
         .own_rows(&kinds::ROOM_PIN, &prefix)

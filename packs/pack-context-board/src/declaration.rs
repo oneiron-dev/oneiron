@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version};
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -35,6 +35,8 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table).goes_with(&person),
         shown_to_readers_of_sources(kinds::PIN).goes_with(&person),
         shown_to_readers_of_sources(kinds::ROOM_PIN).goes_with(&[Name::new("scope.room_roster")]),
+        KindDecl::new(kinds::ROOM_PIN_POLICY, kinds::ROOM_PIN_POLICY, Shape::Table)
+            .goes_with(&[Name::new("scope.room_roster")]),
     ];
     d.effects = [effects::FRAME_ROWS, effects::LAYOUT_ROWS, effects::PIN_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.ports_offered = vec![PortDecl::new(port::SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).with(PortOperation::new(port::FILL, Reach::Inside, form::SECTION_REQUEST, form::SECTION_ANSWER))];
@@ -84,6 +86,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
             &pin_rows,
         ),
         VerbDecl::read(verbs::ROOM_PIN_READ, form::ROOM_PIN_READ_ARGS, form::ROOM_PINS),
+        VerbDecl::write(
+            verbs::ROOM_PIN_POLICY_SET,
+            form::ROOM_PIN_POLICY_SET_ARGS,
+            form::ROOM_PIN_POLICY,
+            classes::REVERSIBLE_WORK,
+            Undo::ByVerb {
+                verb: verbs::ROOM_PIN_POLICY_SET,
+            },
+            &pin_rows,
+        ),
+        VerbDecl::read(
+            verbs::ROOM_PIN_POLICY_READ,
+            form::ROOM_PIN_POLICY_READ_ARGS,
+            form::ROOM_PIN_POLICY,
+        ),
     ]
 }
 

@@ -28,6 +28,9 @@ pub mod names {
     pub const ROOM_PIN: Name = Name::new("board.form.room_pin");
     pub const ROOM_PIN_READ_ARGS: Name = Name::new("board.form.room_pin_read_args");
     pub const ROOM_PINS: Name = Name::new("board.form.room_pins");
+    pub const ROOM_PIN_POLICY_SET_ARGS: Name = Name::new("board.form.room_pin_policy_set_args");
+    pub const ROOM_PIN_POLICY_READ_ARGS: Name = Name::new("board.form.room_pin_policy_read_args");
+    pub const ROOM_PIN_POLICY: Name = Name::new("board.form.room_pin_policy");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -417,6 +420,26 @@ pub struct RoomPins {
     pub pins: Vec<RoomPin>,
 }
 
+/// The arguments of `board.room_pin_policy.set`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPinPolicySetArgs {
+    pub room: Id,
+    pub managers_only: bool,
+}
+
+/// The arguments of `board.room_pin_policy.read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPinPolicyReadArgs {
+    pub room: Id,
+}
+
+/// Both policy verbs answer this. By default every current member can pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPinPolicy {
+    pub room: Id,
+    pub managers_only: bool,
+}
+
 /// Walks every form the declaration names, once each, with its Rust type.
 /// An input is the args inside the core's frame; an output is the answer.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
@@ -437,6 +460,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RoomPin>(names::ROOM_PIN);
     w.form::<RoomPinReadArgs>(names::ROOM_PIN_READ_ARGS);
     w.form::<RoomPins>(names::ROOM_PINS);
+    w.form::<RoomPinPolicySetArgs>(names::ROOM_PIN_POLICY_SET_ARGS);
+    w.form::<RoomPinPolicyReadArgs>(names::ROOM_PIN_POLICY_READ_ARGS);
+    w.form::<RoomPinPolicy>(names::ROOM_PIN_POLICY);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }

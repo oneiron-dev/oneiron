@@ -7,8 +7,8 @@ mod layout_rows;
 mod pins;
 
 use crate::forms::{
-    BuildArgs, ExpandArgs, FoldArgs, FrameRef, LayoutEdits, PinArgs, PinRef, RoomPinPutArgs,
-    RoomPinReadArgs,
+    BuildArgs, ExpandArgs, FoldArgs, FrameRef, LayoutEdits, PinArgs, PinRef, RoomPinPolicyReadArgs,
+    RoomPinPolicySetArgs, RoomPinPutArgs, RoomPinReadArgs,
 };
 use crate::{declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -122,6 +122,13 @@ fn pin_call(call: &Call<'_>, name: &Name, bytes: &[u8]) -> Result<Answer, Refusa
     } else if name == &verbs::ROOM_PIN_READ {
         let asked = args::<RoomPinReadArgs>(bytes, "the room asked for")?;
         done(&pins::read_room(call, asked)?, Batch::new())
+    } else if name == &verbs::ROOM_PIN_POLICY_SET {
+        let args = args::<RoomPinPolicySetArgs>(bytes, "the room pin policy")?;
+        let (policy, batch) = pins::set_policy(call, args)?;
+        done(&policy, batch)
+    } else if name == &verbs::ROOM_PIN_POLICY_READ {
+        let asked = args::<RoomPinPolicyReadArgs>(bytes, "the room asked for")?;
+        done(&pins::read_policy(call, asked)?, Batch::new())
     } else {
         Err(Refusal::new(
             words::NO_SUCH_ENTRY,

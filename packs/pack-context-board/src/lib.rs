@@ -39,6 +39,8 @@ pub mod kinds {
     pub const PIN: Name = Name::new("board.pin");
     /// A room's shared pin, with the reason and the member who pinned it.
     pub const ROOM_PIN: Name = Name::new("board.room_pin");
+    /// A room's restriction on who can put shared pins.
+    pub const ROOM_PIN_POLICY: Name = Name::new("board.room_pin_policy");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -55,6 +57,8 @@ pub mod verbs {
     pub const PIN_DROP: Name = Name::new("board.pin.drop");
     pub const ROOM_PIN_PUT: Name = Name::new("board.room_pin.put");
     pub const ROOM_PIN_READ: Name = Name::new("board.room_pin.read");
+    pub const ROOM_PIN_POLICY_SET: Name = Name::new("board.room_pin_policy.set");
+    pub const ROOM_PIN_POLICY_READ: Name = Name::new("board.room_pin_policy.read");
 }
 
 /// The port other packs fill with a section of the frame, and its one operation.
@@ -114,6 +118,8 @@ pub mod words {
     pub const LAYOUT_REFUSED: Name = Name::new("board.layout_refused");
     /// No current room membership at this place for the requested pin.
     pub const NOT_IN_ROOM: Name = Name::new("board.not_in_room");
+    /// Only the room's owner or an admin may make this change.
+    pub const NOT_ROOM_MANAGER: Name = Name::new("board.not_room_manager");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("board.no_such_entry");
 
@@ -125,6 +131,7 @@ pub mod words {
         INPUT_UNREADABLE,
         LAYOUT_REFUSED,
         NOT_IN_ROOM,
+        NOT_ROOM_MANAGER,
         NO_SUCH_ENTRY,
     ];
 }
