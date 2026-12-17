@@ -178,6 +178,14 @@ pub fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
 
 /// Code mode with the host's text forms for JavaScript imports and answers.
 pub fn fenced_runner_with_forms(forms: Arc<Forms>) -> Option<Box<dyn core_gate::types::LocalRunner>> {
+    fenced_runner_admitting(forms).0
+}
+
+/// The runner of [`fenced_runner_with_forms`], and whether python3 was admitted behind
+/// host.fence.linux_landlock_run beside QuickJS (the host's startup line says which).
+fn fenced_runner_admitting(
+    forms: Arc<Forms>,
+) -> (Option<Box<dyn core_gate::types::LocalRunner>>, bool) {
     use crate::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
     use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
 
@@ -186,17 +194,31 @@ pub fn fenced_runner_with_forms(forms: Arc<Forms>) -> Option<Box<dyn core_gate::
     ];
     let runs = std::env::temp_dir().join("oneiron-code-runs");
     let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable());
+    let admitted = python.is_some();
     if let Some(python) = python {
         fences.push((FENCE_IN_PROGRAM, Arc::new(python)));
     }
-    let runner = Runner::new(fences).ok()?;
     let budget = RunnerBudget {
         fuel: u64::MAX,
         // Per-step ceiling for both fences. A live program deadline can only shorten it.
         step: crate::fenced_code::GUEST_STEP,
         setting: crate::fenced_code::GUEST_BUDGET,
     };
-    Some(Box::new(BoundedRunner { runner, budget }))
+    let runner = Runner::new(fences).ok().map(|runner| {
+        Box::new(BoundedRunner { runner, budget }) as Box<dyn core_gate::types::LocalRunner>
+    });
+    (runner, admitted)
+}
+
+/// The host's startup line of code mode's runner: the fences it holds, or none.
+fn runner_line(runner: bool, python: bool) -> &'static str {
+    match (runner, python) {
+        (false, _) => "none (every start is refused)",
+        (true, true) => "python3 behind host.fence.linux_landlock_run; QuickJS in process",
+        (true, false) => {
+            "QuickJS in process (python3 unavailable without host.fence.linux_landlock_run)"
+        }
+    }
 }
 
 impl Program {
@@ -311,8 +333,9 @@ impl Program {
             }
         }
         let configure = |ports: &mut core_gate::Ports, forms| {
+            let mut python = false;
             if code_fence {
-                ports.runner = fenced_runner_with_forms(forms);
+                (ports.runner, python) = fenced_runner_admitting(forms);
                 ports.local.insert(
                     Name::new("codemode.checker"),
                     Arc::new(crate::typecheck::CodeModeChecker::native()),
@@ -320,11 +343,7 @@ impl Program {
             }
             println!(
                 "code runner: {}",
-                if ports.runner.is_some() {
-                    "QuickJS in process; python3 only with host.fence.linux_landlock_run"
-                } else {
-                    "none (every start is refused)"
-                }
+                runner_line(ports.runner.is_some(), python)
             );
         };
         let opening = Opening { path: SharedPath::new(path.clone()), network, ..opening };

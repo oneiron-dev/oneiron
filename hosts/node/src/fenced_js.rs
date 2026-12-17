@@ -6,6 +6,7 @@ use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
+use core_pack_api::runner::IMPORT_HELD;
 use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
 use serde_json::{Value, json, value::RawValue};
 use std::future::poll_fn;
@@ -103,7 +104,11 @@ impl QuickJs {
 // run-step's own script limit is one message. Pass code and input as separate
 // data to this fixed loader, not as literals which could overflow that limit.
 // runnerStart consumes the request once. runnerCall carries JSON both ways;
-// only the first slot in the reply can mark a refusal, never the value itself.
+// only the first slot in the reply can mark a refusal, never the value itself,
+// and only a third slot marks a hold. A hold is no refusal: it throws Held,
+// which is not a Denied. The Held thrown for the host's hold is kept in a
+// block the program cannot reach; only that one escaping is told to the host
+// (runnerHeld), which ends the guest on the hold only if it gave one.
 const RUN: &str = r#"
     const [source, data] = await runnerStart();
     globalThis.Denied = class Denied extends Error {
@@ -113,13 +118,29 @@ const RUN: &str = r#"
             this.word = word;
         }
     };
-    globalThis.__callVerb = async (verb, input) => {
-        const [word, value] = await runnerCall([verb, input]);
-        if (word !== null) throw new Denied(word, value);
-        return value;
+    globalThis.Held = class Held extends Error {
+        constructor(word, message) {
+            super(message);
+            this.name = "Held";
+            this.word = word;
+        }
     };
-    const AsyncFunction = (async () => {}).constructor;
-    await new AsyncFunction("const input = arguments[0];\n" + source)(data);
+    {
+        let held = null;
+        globalThis.__callVerb = async (verb, input) => {
+            const [word, value, hold] = await runnerCall([verb, input]);
+            if (hold === true) throw (held = new Held(word, value));
+            if (word !== null) throw new Denied(word, value);
+            return value;
+        };
+        const AsyncFunction = (async () => {}).constructor;
+        try {
+            await new AsyncFunction("const input = arguments[0];\n" + source)(data);
+        } catch (e) {
+            if (held !== null && e === held) await runnerHeld();
+            throw e;
+        }
+    }
 "#;
 
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
@@ -185,14 +206,15 @@ impl InProgramGuest for Program {
             word: GUEST_TRAPPED,
         };
         match result {
-            Poll::Pending => port.import.take().unwrap_or(trapped),
             Poll::Ready(Ok(output)) => GuestStep::Done { output },
             Poll::Ready(Err(e))
                 if e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::OutOfFuel) =>
             {
                 GuestStep::OutOfFuel
             }
-            Poll::Ready(Err(_)) => trapped,
+            // Waiting on its import, or ended on the hold the host gave it
+            // (runnerHeld); any other end is a trap.
+            Poll::Pending | Poll::Ready(Err(_)) => port.import.take().unwrap_or(trapped),
         }
     }
 }
@@ -223,6 +245,9 @@ fn reply(forms: &Forms, verb: &Name, answer: ImportAnswer) -> String {
                 })
             });
             json!([null, value]).to_string()
+        }
+        ImportAnswer::DoneNotAtHand { word } if word == IMPORT_HELD => {
+            json!([word.as_str(), word.as_str(), true]).to_string()
         }
         ImportAnswer::Refused { word } | ImportAnswer::DoneNotAtHand { word } => {
             json!([word.as_str(), word.as_str()]).to_string()
@@ -260,7 +285,9 @@ async fn verb_call(
     })
     .await;
     store.set_fuel(budget)?;
-    Ok((Ok(reply(&store.data().forms, &verb, answer)),))
+    let step = store.data_mut();
+    step.held |= answer == ImportAnswer::held();
+    Ok((Ok(reply(&step.forms, &verb, answer)),))
 }
 
 struct Step {
@@ -271,6 +298,8 @@ struct Step {
     seed: u64,
     output: Vec<u8>,
     finished: bool,
+    /// The host has handed this guest a hold: only then may it end on one.
+    held: bool,
 }
 
 impl Step {
@@ -286,6 +315,7 @@ impl Step {
             seed: 0x4f6e_6569_726f_6e31,
             output: Vec::new(),
             finished: false,
+            held: false,
         }
     }
 
@@ -334,7 +364,11 @@ impl GuestImports for Step {
     }
 
     fn verb_names(&mut self) -> Result<Vec<String>, String> {
-        Ok(vec!["runnerStart".into(), "runnerCall".into()])
+        Ok(vec![
+            "runnerStart".into(),
+            "runnerCall".into(),
+            "runnerHeld".into(),
+        ])
     }
 
     fn read_file(&mut self, _: String) -> Result<Vec<u8>, String> {
@@ -374,10 +408,17 @@ impl GuestImports for Step {
     }
 
     fn verb_call(&mut self, name: String, _: String) -> Result<String, String> {
-        if name != "runnerStart" {
-            return denied();
+        match name.as_str() {
+            "runnerStart" => self.request.take().ok_or_else(|| "denied".into()),
+            // The Held thrown for a hold escaped the program. A guest the host
+            // gave no hold cannot end on one: it traps as any guest error does.
+            "runnerHeld" if self.held => {
+                let ended = GuestStep::Trapped { word: IMPORT_HELD };
+                self.port.lock().unwrap().import = Some(ended);
+                Ok("null".into())
+            }
+            _ => denied(),
         }
-        self.request.take().ok_or_else(|| "denied".into())
     }
 
     fn report_blocked(&mut self, _: String, _: String) -> Result<BlockedOutput, String> {
