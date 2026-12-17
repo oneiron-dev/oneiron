@@ -36,6 +36,7 @@ pub fn linked() -> Linked {
             pack_context_board::forms,
         )
         .pack(pack_lens::declaration(), pack_lens::body(), pack_lens::forms)
+        .pack(pack_vault_views::declaration(), pack_vault_views::body(), pack_vault_views::forms)
 }
 
 /// `code` is linked for the names `workspace` declares against it (the undo of a save is `code.change.withdraw`); its

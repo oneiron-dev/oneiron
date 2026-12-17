@@ -2304,6 +2304,7 @@ dependencies = [
  "pack-recall-ranking",
  "pack-talk",
  "pack-tasks",
+ "pack-vault-views",
  "postcard",
  "proofs-host",
  "proofs-outside-service",
