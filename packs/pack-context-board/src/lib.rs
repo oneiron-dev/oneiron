@@ -39,7 +39,7 @@ pub mod kinds {
     pub const PIN: Name = Name::new("board.pin");
     /// A room's shared pin, with the reason and the member who pinned it.
     pub const ROOM_PIN: Name = Name::new("board.room_pin");
-    /// A room's restriction on who can put shared pins.
+    /// A room's restriction on who can change shared pins.
     pub const ROOM_PIN_POLICY: Name = Name::new("board.room_pin_policy");
 }
 
@@ -56,6 +56,7 @@ pub mod verbs {
     pub const PIN_PUT: Name = Name::new("board.pin.put");
     pub const PIN_DROP: Name = Name::new("board.pin.drop");
     pub const ROOM_PIN_PUT: Name = Name::new("board.room_pin.put");
+    pub const ROOM_PIN_DROP: Name = Name::new("board.room_pin.drop");
     pub const ROOM_PIN_READ: Name = Name::new("board.room_pin.read");
     pub const ROOM_PIN_POLICY_SET: Name = Name::new("board.room_pin_policy.set");
     pub const ROOM_PIN_POLICY_READ: Name = Name::new("board.room_pin_policy.read");

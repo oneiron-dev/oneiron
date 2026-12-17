@@ -3,8 +3,8 @@
 
 use super::{Call, unreadable};
 use crate::forms::{
-    PinArgs, PinRef, Pinned, RoomPin, RoomPinPolicy, RoomPinPolicyReadArgs, RoomPinPolicySetArgs,
-    RoomPinPutArgs, RoomPinReadArgs, RoomPins,
+    PinArgs, PinRef, Pinned, RoomPin, RoomPinDropArgs, RoomPinDropped, RoomPinPolicy,
+    RoomPinPolicyReadArgs, RoomPinPolicySetArgs, RoomPinPutArgs, RoomPinReadArgs, RoomPins,
 };
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -195,6 +195,14 @@ fn room_key(room: Id, row: &RowKey) -> RowKey {
     RowKey::new(kinds::ROOM_PIN, key)
 }
 
+fn room_pin_editor(call: &Call<'_>, room: Id) -> Result<RoomMember, Refusal> {
+    let member = room_member(call, room)?;
+    if member.policy(call)?.managers_only {
+        member.require_manager()?;
+    }
+    Ok(member)
+}
+
 pub(crate) fn put_room_pin(
     call: &Call<'_>,
     args: RoomPinPutArgs,
@@ -202,10 +210,7 @@ pub(crate) fn put_room_pin(
     if args.reason.len() > REASON_MAX_BYTES {
         return Err(unreadable("a pin's reason of more than 512 bytes"));
     }
-    let member = room_member(call, args.room)?;
-    if member.policy(call)?.managers_only {
-        member.require_manager()?;
-    }
+    let member = room_pin_editor(call, args.room)?;
     let pinned_by = call.cx.for_whom.id;
     let actor = call.cx.actor.id;
     let pin = RoomPin {
@@ -227,6 +232,26 @@ pub(crate) fn put_room_pin(
         std::slice::from_ref(&pin.row),
     )?;
     Ok((pin, batch))
+}
+
+pub(crate) fn drop_room_pin(
+    call: &Call<'_>,
+    args: RoomPinDropArgs,
+) -> Result<(RoomPinDropped, Batch), Refusal> {
+    room_pin_editor(call, args.room)?;
+    let key = room_key(args.room, &args.row);
+    let was_there = call.own_row(&key).is_some();
+    let batch = if was_there {
+        Batch::new().delete(key)
+    } else {
+        Batch::new()
+    };
+    let dropped = RoomPinDropped {
+        room: args.room,
+        row: args.row,
+        was_there,
+    };
+    Ok((dropped, batch))
 }
 
 /// `board.room_pin.read`: the room's own list, for a current member at the room's place. A pin is

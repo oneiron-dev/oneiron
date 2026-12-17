@@ -26,6 +26,8 @@ pub mod names {
     pub const PINNED: Name = Name::new("board.form.pinned");
     pub const ROOM_PIN_PUT_ARGS: Name = Name::new("board.form.room_pin_put_args");
     pub const ROOM_PIN: Name = Name::new("board.form.room_pin");
+    pub const ROOM_PIN_DROP_ARGS: Name = Name::new("board.form.room_pin_drop_args");
+    pub const ROOM_PIN_DROPPED: Name = Name::new("board.form.room_pin_dropped");
     pub const ROOM_PIN_READ_ARGS: Name = Name::new("board.form.room_pin_read_args");
     pub const ROOM_PINS: Name = Name::new("board.form.room_pins");
     pub const ROOM_PIN_POLICY_SET_ARGS: Name = Name::new("board.form.room_pin_policy_set_args");
@@ -406,6 +408,21 @@ pub struct RoomPin {
     pub pinned_at: Moment,
 }
 
+/// The arguments of `board.room_pin.drop`: the room and the target of its shared pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPinDropArgs {
+    pub room: Id,
+    pub row: RowKey,
+}
+
+/// What `board.room_pin.drop` answers, even if the pin was already absent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPinDropped {
+    pub room: Id,
+    pub row: RowKey,
+    pub was_there: bool,
+}
+
 /// The arguments of `board.room_pin.read`: the room whose shared pins a current member reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomPinReadArgs {
@@ -458,6 +475,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Pinned>(names::PINNED);
     w.form::<RoomPinPutArgs>(names::ROOM_PIN_PUT_ARGS);
     w.form::<RoomPin>(names::ROOM_PIN);
+    w.form::<RoomPinDropArgs>(names::ROOM_PIN_DROP_ARGS);
+    w.form::<RoomPinDropped>(names::ROOM_PIN_DROPPED);
     w.form::<RoomPinReadArgs>(names::ROOM_PIN_READ_ARGS);
     w.form::<RoomPins>(names::ROOM_PINS);
     w.form::<RoomPinPolicySetArgs>(names::ROOM_PIN_POLICY_SET_ARGS);
