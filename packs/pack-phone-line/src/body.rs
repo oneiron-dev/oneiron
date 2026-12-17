@@ -2,6 +2,7 @@
 //! keeps one row per call and nothing else; the reach is read in one place (`crate::reach`).
 
 use crate::call;
+use crate::forms;
 use crate::forms::identity::{AddressSeen, ReadAnswer, ReadArgs, StateSeen};
 use crate::forms::platform::Described as PlatformDescribed;
 use crate::forms::provider::{self, AddressShape, Described as ProviderDescribed, ProveRequest, Proved, ProvisionRequest};
@@ -11,7 +12,7 @@ use crate::reach;
 use crate::{call_id, call_key, declaration, entries, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::setting::{Value, ValueInForce};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, Audience, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
@@ -48,6 +49,21 @@ fn args_of<T: DeserializeOwned>(declared: &Declaration, verb: &Name, cx: &ActCon
 
 fn setting_is_on(cx: &ActContext, key: &Name) -> bool {
     matches!(cx.settings.get(key), Some(Value::Bool(true)))
+}
+
+fn line_reach(core: &dyn CoreCalls, line: Id) -> Name {
+    let key = forms::setting::ItemKey { key: keys::REACH, item: line };
+    let frame = ActInput {
+        args: postcard::to_allocvec(&key).expect("a setting item key is plain data"),
+        ..ActInput::default()
+    };
+    let InnerCall::Done(bytes) = core.call_verb(&forms::setting::READ_ITEM, &frame.encode()) else {
+        return reach::CALLER_HISTORY;
+    };
+    match postcard::take_from_bytes::<ValueInForce>(&bytes) {
+        Ok((found, [])) if found.key == keys::REACH => reach::for_line(Some(&found), line),
+        _ => reach::CALLER_HISTORY,
+    }
 }
 
 /// The row of a call this act may see: of this pack's table, given by the view, inside the act's place. A row out of
@@ -148,7 +164,8 @@ fn answer_call(declared: &Declaration, cx: &ActContext, view: &dyn View, input: 
         return Err(refuse(words::NO_SUCH_LINE, "the line is no longer bound to this call's agent and bridge"));
     }
     // The reach in force at the answer is kept; the narrowing during the call is Scope's (G31).
-    let next = call::on_answer(&row, setting_is_on(cx, &keys::LINE_ON), reach::name_of(cx.settings.get(&keys::REACH)), cx.at)?;
+    let reach = line_reach(core, row.line);
+    let next = call::on_answer(&row, setting_is_on(cx, &keys::LINE_ON), reach, cx.at)?;
     let start = CallStart { sample_rate: asked.sample_rate, channels: asked.channels, language: asked.language.clone(), thread: None, voice: None };
     let part = SessionPart { state: None, at_ms: 0, part: PartIn::Start(start) };
     // The chief's rule of landing 61: a call that may be held names in `binds` the row its request is made from (the

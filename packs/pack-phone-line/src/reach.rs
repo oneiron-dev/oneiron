@@ -7,13 +7,22 @@
 // CHOICE[phone-2]: the caller's reach is Scope's, not a filter here. Design choice 3: the old filter's 256 documents,
 // depth 4 and 64 steps are not carried: `phone.reach` is a name.
 
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::setting::{SettingPlace, Source, Value, ValueInForce};
 
 /// The default: the caller's own history with this line (old `PhoneReach::Default`).
 pub const CALLER_HISTORY: Name = Name::new("caller_history");
 /// Everything the line's agent reads (old `PhoneReach::WholeVault`).
 pub const WHOLE_VAULT: Name = Name::new("whole_vault");
+
+/// An item read can fall back to a wider place. Only this line's own row can widen its reach.
+pub fn for_line(found: Option<&ValueInForce>, line: Id) -> Name {
+    match found {
+        Some(v) if v.source == Source::Row(SettingPlace::Item(line)) => name_of(Some(&v.value)),
+        _ => CALLER_HISTORY,
+    }
+}
 
 /// The scope half of a reach (old `CallReach::scope`): every row, a named scope of the Owner's, or none.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

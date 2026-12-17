@@ -4,11 +4,12 @@ use crate::forms::{names as form, platform, provider};
 use crate::{PACK, effects, entries, keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, ShownTo, Undo, VerbDecl, Version, Words};
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -34,9 +35,15 @@ pub fn declaration() -> Declaration {
     d.keys = line_keys();
     d.ports_offered = vec![bridge_port()];
     d.ports_filled = vec![platform::PORT, provider::PORT, port::BRIDGE];
-    // The Grant it asks for itself (the brief, section 2): its own arrival and answer, the line's read and the start
-    // of the session. `channels.land` is not declared by `channels` yet: not asked (NOTES.md, "not done").
-    let own = [verbs::ARRIVE, verbs::ANSWER, called::IDENTITY_READ, called::IDENTITY_READ_OWN, called::VOICE_SESSION];
+    // The line's address and reach are read before the voice session starts.
+    let own = [
+        verbs::ARRIVE,
+        verbs::ANSWER,
+        called::IDENTITY_READ,
+        called::IDENTITY_READ_OWN,
+        powers::READ,
+        called::VOICE_SESSION,
+    ];
     let filled = [entries::PLATFORM_DESCRIBE, entries::PROVIDER_DESCRIBE, entries::PROVIDER_PROVISION, entries::PROVIDER_PROVE, entries::PROVIDER_RELEASE, entries::PROVIDER_SIGNALS];
     d.grant_asked = GrantAsked { powers: own.into_iter().chain(filled).collect() };
     d.words = Words {
@@ -95,13 +102,20 @@ fn port_entries() -> Vec<VerbDecl> {
 /// Three keys of the brief's four (section 2; ruling (a)): the line's switch and its reach are RISKY, the recording's
 /// announcement NORMAL. `phone.transcript` is not declared until its reader is built: `voice.session`'s start has no
 /// field that says "keep no turns" (NAMES-GAP[voice]; `voice` reads its own `voice.transcripts.keep`).
-/// They sit at the places the act of a call is judged at (the line's place; a key at one identity is G80).
+/// Reach also admits an item slot for each phone line's identity.
 fn line_keys() -> Vec<KeyDecl> {
     let places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
     let caller_history = Value::Name(crate::reach::CALLER_HISTORY);
     vec![
         KeyDecl::new(keys::LINE_ON, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&places).risky(),
-        KeyDecl::new(keys::REACH, caller_history.clone(), caller_history, CompareRule::NotComparable).at(&places).risky(),
+        KeyDecl::new(
+            keys::REACH,
+            caller_history.clone(),
+            caller_history,
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person, PlaceKind::Item])
+        .risky(),
         KeyDecl::new(keys::RECORDING, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&places),
     ]
 }

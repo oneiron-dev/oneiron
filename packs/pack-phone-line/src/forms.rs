@@ -317,6 +317,18 @@ pub mod identity {
     }
 }
 
+/// The core's item read, keyed by the answering line's identity.
+pub mod setting {
+    use super::*;
+    pub const READ_ITEM: Name = Name::new("setting.read_item");
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ItemKey {
+        pub key: Name,
+        pub item: Id,
+    }
+}
+
 /// The forms of `voice.session` this pack hands in and reads (the names page of `voice`, part 1).
 // NAMES[voice]: `voice` has not landed; spelt from `shared/names/voice.md` as of bd81f25e.
 pub mod voice {
