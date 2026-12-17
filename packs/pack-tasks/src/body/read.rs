@@ -3,9 +3,9 @@
 
 use super::rows::{Loaded, ceilings};
 use super::{Act, done, refuse};
-use crate::facts::Fact;
+use crate::facts::{Fact, TryDisposition};
 use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry, SetAsideSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
-use crate::forms::DeclinedReport;
+use crate::forms::{DeclinedReport, TryDispositionSeen};
 use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::Role;
@@ -93,6 +93,7 @@ impl Act<'_> {
                 made_at: made.map(|seen| seen.at),
                 results,
                 declined,
+                dispositions: dispositions_of(&task),
             },
             Batch::new(),
         )
@@ -263,4 +264,41 @@ impl Act<'_> {
         // whose parent was in an earlier part hangs at the top of its own part.
         done(&TasksSeen { tasks: out, more: next.is_some(), unreadable, next }, Batch::new())
     }
+}
+
+/// Try dispositions a read gives. A fact counts only when `by` is the proved writer. A refused
+/// start and a continuation fold to the earliest `(at, id)` of that `(attempt, kind)`. Each
+/// receipt is kept by its own id. The list is ordered by `(at, id)`.
+fn dispositions_of(task: &Loaded) -> Vec<TryDispositionSeen> {
+    let mut folded: BTreeMap<(Id, TryDisposition), TryDispositionSeen> = BTreeMap::new();
+    let mut receipts: BTreeMap<Id, TryDispositionSeen> = BTreeMap::new();
+    for seen in &task.facts {
+        let Fact::TryDisposed { by, attempt, kind, reason } = &seen.fact else { continue };
+        if *by != seen.written_by {
+            continue;
+        }
+        let entry = TryDispositionSeen {
+            id: seen.id,
+            attempt: *attempt,
+            kind: *kind,
+            by: *by,
+            at: seen.at,
+            reason: reason.clone(),
+        };
+        if *kind == TryDisposition::RowReceipt {
+            receipts.entry(seen.id).or_insert(entry);
+            continue;
+        }
+        let key = (*attempt, *kind);
+        let earlier = match folded.get(&key) {
+            Some(prior) => (entry.at, entry.id) < (prior.at, prior.id),
+            None => true,
+        };
+        if earlier {
+            folded.insert(key, entry);
+        }
+    }
+    let mut dispositions: Vec<_> = folded.into_values().chain(receipts.into_values()).collect();
+    dispositions.sort_by_key(|entry| (entry.at, entry.id));
+    dispositions
 }

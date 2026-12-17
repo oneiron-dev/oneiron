@@ -4,7 +4,7 @@
 //! declaration are [`names`].
 
 pub use crate::ask_rule::{AskOption, AskSpec, AskSpecFirst, Decide, DefaultBranch, Rec, Settled};
-pub use crate::facts::Fact;
+pub use crate::facts::{Fact, TryDisposition};
 pub use crate::state::{Outcome, ReportKind, TaskState};
 pub use crate::tree::{Role, Streak};
 use core_pack_api::base::fingerprint::Id;
@@ -311,6 +311,8 @@ pub enum SteerArgs {
     Answer { ask: Id, text: String },
     /// A new row placed in the active order in the same act. The anchor must already stand.
     AddAt { row: SteerRow, to: Placing },
+    /// A disposition of one counted try. Added at the end so the tags of the variants above stay.
+    DisposeTry { task: Id, attempt: Id, kind: TryDisposition, reason: String },
 }
 
 /// `tasks.questions` (row m3-question-rows-inside): the questions asked at the call's place (the asks there), each
@@ -692,6 +694,11 @@ pub struct TriesSeen {
     /// (Added at the end of the form after its second publication: earlier forms read as none.)
     #[serde(default, deserialize_with = "tail")]
     pub declined: Vec<DeclinedReport>,
+    /// Every try disposition of this task. A refused start and a continuation are one each per
+    /// try; each row receipt is kept. Ordered by `(at, id)`. (Added at the end of the form after
+    /// its third publication: earlier forms read as none.)
+    #[serde(default, deserialize_with = "tail")]
+    pub dispositions: Vec<TryDispositionSeen>,
 }
 
 /// One declined report written by the calling actor for this task.
@@ -700,6 +707,18 @@ pub struct DeclinedReport {
     pub report: Id,
     pub at: Moment,
     pub text: String,
+}
+
+/// One try disposition as `tasks.tries` gives it: the fact, the try, how it was disposed, who wrote
+/// it and when, and the reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TryDispositionSeen {
+    pub id: Id,
+    pub attempt: Id,
+    pub kind: TryDisposition,
+    pub by: Id,
+    pub at: Moment,
+    pub reason: String,
 }
 
 /// One result of a task as its history gives it: the try it came from (`None`: a close with no try, the steering

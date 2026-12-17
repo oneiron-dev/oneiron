@@ -7,7 +7,7 @@
 
 use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, set_aside, streak_key, task_key, task_of_key};
 use super::{Act, done, refuse};
-use crate::facts::{self, Fact, FactSeen, Holder};
+use crate::facts::{self, Fact, FactSeen, Holder, TryDisposition};
 use crate::ask_rule::Settled;
 use crate::forms::{AnswerRow, AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Placing, SteerArgs, Steered, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
@@ -510,7 +510,79 @@ impl Act<'_> {
                 let answer = steered(ask.id, TaskState::Settled, Vec::new(), Batch::new())?;
                 Ok(self.settle(&ask, &spec, Settled::Decided { option }, vec![word], batch, answer)?.ending_in(receipts::SETTLED))
             }
+            // A fact about one counted try, never a new state. A refused start of the open try
+            // gives that try back in the same act. A late one, a continuation and a receipt do not.
+            SteerArgs::DisposeTry { task, attempt, kind, reason } => {
+                self.dispose_try(task, attempt, kind, reason)
+            }
         }
+    }
+
+    /// Records a disposition of one counted try. A blank reason is refused. A try that is not a
+    /// counted Accepted try is refused `tasks.closed_try`. The same refused start or continuation,
+    /// and the same receipt reason, writes nothing again.
+    fn dispose_try(
+        &self,
+        task: Id,
+        attempt: Id,
+        kind: TryDisposition,
+        reason: String,
+    ) -> Result<Answer, Refusal> {
+        self.not_blank("the reason of a try disposition", &reason)?;
+        let task = self.load(task)?;
+        if !task.standing.tries.iter().any(|holder| holder.attempt == attempt) {
+            return Err(refuse(
+                words::CLOSED_TRY,
+                "the try named is not a counted try of this task",
+            ));
+        }
+        if Self::disposition_stands(&task, attempt, kind, &reason) {
+            return done(
+                &Steered { task: task.id, state: task.state, ordered: Vec::new() },
+                Batch::new(),
+            );
+        }
+        let disposed = Fact::TryDisposed { by: self.me(), attempt, kind, reason: reason.clone() };
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, disposed)?);
+        let open_now = task.standing.holder.is_some_and(|holder| holder.attempt == attempt);
+        if kind == TryDisposition::RefusedStart && open_now {
+            let back = self.report(
+                &task,
+                Some(attempt),
+                ReportKind::GivenBack,
+                reason,
+                Vec::new(),
+            )?;
+            batch = batch.put(back);
+            let state = Self::given_back_reads(&task);
+            return done(&Steered { task: task.id, state, ordered: Vec::new() }, batch);
+        }
+        done(&Steered { task: task.id, state: task.state, ordered: Vec::new() }, batch)
+    }
+
+    /// A valid disposition already stored for this try. A refused start or a continuation matches
+    /// on `(attempt, kind)` alone. A receipt also matches its reason, so a different reason is new.
+    fn disposition_stands(task: &Loaded, attempt: Id, kind: TryDisposition, reason: &str) -> bool {
+        task.facts.iter().any(|seen| {
+            let Fact::TryDisposed {
+                by,
+                attempt: prior,
+                kind: prior_kind,
+                reason: prior_reason,
+            } = &seen.fact
+            else {
+                return false;
+            };
+            if *by != seen.written_by || *prior != attempt {
+                return false;
+            }
+            match kind {
+                TryDisposition::RowReceipt => {
+                    *prior_kind == TryDisposition::RowReceipt && prior_reason == reason
+                }
+                TryDisposition::RefusedStart | TryDisposition::Continued => *prior_kind == kind,
+            }
+        })
     }
 
     fn add_row(

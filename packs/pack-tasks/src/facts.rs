@@ -7,6 +7,17 @@ use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// How one try was disposed. A fact about the try, never a state of the task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum TryDisposition {
+    /// The start was refused: the try did not go on as a model's start.
+    RefusedStart,
+    /// The try went on. Recording it does not release an open try.
+    Continued,
+    /// A receipt of a row for this try. A different reason is a different receipt.
+    RowReceipt,
+}
+
 /// One fact of a task. A fact is never changed and never taken back; there is no fact for "done", for a give-back
 /// or for a lapse (a result or a report closes a try).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,6 +52,10 @@ pub enum Fact {
     /// The task is opened again by `by`: the result `sets_aside` closes it no more (`tasks.steer`'s reopen).
     /// (Added at the end of the form after its first publication.)
     Reopened { by: Id, sets_aside: Id },
+    /// A disposition of the try `attempt`, written by `by`: a refused start, a continuation, or a
+    /// row receipt. It is a fact about the try, never a state of the task. (Added at the end of
+    /// the form after its first publication.)
+    TryDisposed { by: Id, attempt: Id, kind: TryDisposition, reason: String },
 }
 
 /// A fact as it is stored: its row's own id, who the Gate stamped as its writer, and when.
