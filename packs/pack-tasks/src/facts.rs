@@ -56,6 +56,16 @@ pub enum Fact {
     /// row receipt. It is a fact about the try, never a state of the task. (Added at the end of
     /// the form after its first publication.)
     TryDisposed { by: Id, attempt: Id, kind: TryDisposition, reason: String },
+    Paused {
+        by: Id,
+        attempt: Id,
+        reason: String,
+        head: String,
+        session: String,
+        session_id: String,
+        via: String,
+    },
+    Resumed { by: Id, pause: Id },
 }
 
 /// A fact as it is stored: its row's own id, who the Gate stamped as its writer, and when.

@@ -634,7 +634,10 @@ fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.4.0 2a6d4fc04544236b18507089fa0ee9a3f821f7c42b137174cf5161995fb139a9");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.5.0 130750b0f09543a03126e5f558cca6c4bf0795e55daa446c95c0f83760e768e6",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]

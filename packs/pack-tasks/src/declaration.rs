@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Sh
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 4, 0);
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 /// The text for models: what a task, a brief and an ask are.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -101,6 +101,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::DECLINE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
         write(verbs::REPORT, form::REPORT_ARGS, form::MOVED, Undo::OneWay),
         write(verbs::GIVE_BACK, form::NOTE_ARGS, form::MOVED, by(verbs::ACCEPT)),
+        VerbDecl {
+            power: verbs::GIVE_BACK,
+            ..write(verbs::PAUSE, form::PAUSE_ARGS, form::MOVED, by(verbs::STEER))
+        },
         write(verbs::REFUSE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
         write(verbs::FINISH, form::FINISH_ARGS, form::MOVED, by(verbs::REDO)),
         write(verbs::REDO, form::NOTE_ARGS, form::MOVED, by(verbs::FINISH)),

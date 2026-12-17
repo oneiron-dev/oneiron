@@ -76,6 +76,7 @@ pub mod verbs {
     pub const DECLINE: Name = Name::new("tasks.decline");
     pub const REPORT: Name = Name::new("tasks.report");
     pub const GIVE_BACK: Name = Name::new("tasks.give_back");
+    pub const PAUSE: Name = Name::new("tasks.pause");
     pub const REFUSE: Name = Name::new("tasks.refuse");
     pub const FINISH: Name = Name::new("tasks.finish");
     pub const REDO: Name = Name::new("tasks.redo");

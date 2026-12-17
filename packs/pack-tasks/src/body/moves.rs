@@ -9,6 +9,7 @@ use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, set_aside
 use super::{Act, done, refuse};
 use crate::facts::{self, Fact, FactSeen, Holder, TryDisposition};
 use crate::ask_rule::Settled;
+use crate::forms::PauseArgs;
 use crate::forms::{AnswerRow, AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Placing, SteerArgs, Steered, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{self, Outcome, ReportKind, TaskState};
@@ -81,15 +82,23 @@ impl Act<'_> {
     // CHOICE[TASK-G5]: the task's owner alone, until a power over one's own rows exists (the project's lead with
     // him when the roster can be read: TASK-ROSTER).
     pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
-        let (revised, batch) = self.revised(args, false)?;
+        let task = self.load(args.task)?;
+        let (revised, batch) = self.revised(&task, args, false)?;
         done(&revised, batch)
     }
 
     /// The revise's writing. `steering`: by the one who steers the table (`tasks.steer`, whose power the Gate judged
     /// at the act), who need not own the task.
-    fn revised(&self, args: ReviseArgs, steering: bool) -> Result<(Revised, Batch), Refusal> {
-        let task = self.load(args.task)?;
-        let by_the_tracker = if steering { false } else { self.owner_or_tracker(&task)? };
+    fn revised(
+        &self,
+        task: &Loaded,
+        args: ReviseArgs,
+        steering: bool,
+    ) -> Result<(Revised, Batch), Refusal> {
+        let by_the_tracker = if steering { false } else { self.owner_or_tracker(task)? };
+        if !by_the_tracker && args.open_to_take == Some(true) {
+            task.unpaused()?;
+        }
         // The old inbound edit was refused when the task had moved since the tracker read it (old
         // `task_verb/linear_store.rs`, `Conflict { expected_revision, found }`): the tracker names what it read.
         if (by_the_tracker || args.expected.is_some()) && args.expected != Some(task.meta.edits) {
@@ -105,13 +114,30 @@ impl Act<'_> {
         if matches!(task.meta.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
         }
-        let line = args.line.unwrap_or_else(|| task.line.clone());
-        self.not_blank("a task's line", &line)?;
+        let line = args.line.as_deref().unwrap_or(&task.line);
+        self.not_blank("a task's line", line)?;
         self.fits("the line", line.len(), ceilings::LINE_BYTES)?;
-        let before = self.briefs(&task);
+        self.write_revision(task, args, self.checked_briefs(task)?)
+    }
+
+    fn checked_briefs(&self, task: &Loaded) -> Result<Vec<Brief>, Refusal> {
+        let before = self.briefs(task);
         if before.len() != task.meta.revision as usize {
-            return Err(refuse(words::ROW_UNREADABLE, "the brief's document does not hold the revisions the task counts: it is not shown whole to this act"));
+            return Err(refuse(
+                words::ROW_UNREADABLE,
+                "the brief's document does not hold the revisions the task counts",
+            ));
         }
+        Ok(before)
+    }
+
+    fn write_revision(
+        &self,
+        task: &Loaded,
+        args: ReviseArgs,
+        before: Vec<Brief>,
+    ) -> Result<(Revised, Batch), Refusal> {
+        let line = args.line.unwrap_or_else(|| task.line.clone());
         let held = before.last().cloned().unwrap_or_default();
         let brief = Brief {
             objective: args.objective.unwrap_or_else(|| held.objective.clone()),
@@ -353,6 +379,7 @@ impl Act<'_> {
     pub fn assign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
+        task.unpaused()?;
         self.no_watcher(&task, verb)?;
         if task.state == TaskState::Forked {
             return self.resolve_fork(&task, args.to);
@@ -381,6 +408,7 @@ impl Act<'_> {
     pub fn reassign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
+        task.unpaused()?;
         if task.state == TaskState::Forked {
             return self.resolve_fork(&task, args.to);
         }
@@ -410,6 +438,7 @@ impl Act<'_> {
                 return Err(refuse(words::INPUT_UNREADABLE, format!("a dispatch names the task {} twice", give.task.to_hex())));
             }
             let task = self.load(give.task)?;
+            task.unpaused()?;
             self.no_watcher(&task, verb)?;
             if task.meta.role == Role::Ask {
                 return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task {} is an ask: it is given to no one, and {verb} is no move of it", task.id.to_hex())));
@@ -444,7 +473,7 @@ impl Act<'_> {
             SteerArgs::Change(change) => {
                 let task = self.load(change.task)?;
                 let revise = ReviseArgs { line: change.line, objective: change.objective, done_means: change.done_means, waits_on: change.waits_on, open_to_take: change.open_to_take, ..ReviseArgs::of(task.id) };
-                let (_, batch) = self.revised(revise, true)?;
+                let (_, batch) = self.revised(&task, revise, true)?;
                 steered(task.id, task.state, Vec::new(), batch)
             }
             SteerArgs::Order { task, to } => {
@@ -467,9 +496,7 @@ impl Act<'_> {
                     return Err(refuse(words::NOT_IN_THAT_STATE, "an ask settles and a check-in is done at once: neither is a row to close"));
                 }
                 self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked, TaskState::Unconfirmed])?;
-                let (own, draft) = self.result(task.id, task.place, None, Outcome::Done, reason, None)?;
-                let batch = Batch::new().put(draft).put(self.fact(task.id, task.place, Fact::Closed { by: self.me(), result: own })?);
-                steered(task.id, TaskState::Done, Vec::new(), batch)
+                self.close(&task, reason, Batch::new())
             }
             SteerArgs::Reopen { task, left } => {
                 self.not_blank("what is left", &left)?;
@@ -515,7 +542,62 @@ impl Act<'_> {
             SteerArgs::DisposeTry { task, attempt, kind, reason } => {
                 self.dispose_try(task, attempt, kind, reason)
             }
+            SteerArgs::Resume { task, pause } => self.resume(task, pause),
+            SteerArgs::CloseWithDone { task, reason, done_means } => {
+                self.close_with_done(task, reason, done_means)
+            }
         }
+    }
+
+    /// These moves apply only to ordinary tasks, never asks, watchers or other roles.
+    fn ordinary_task(&self, id: Id) -> Result<Loaded, Refusal> {
+        let task = self.load(id)?;
+        self.not_forked(&task)?;
+        if task.meta.role != Role::Task || task.meta.watch {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "expected a non-watcher task"));
+        }
+        Ok(task)
+    }
+
+    /// Append the ordinary steering close to any revision made in the same act.
+    fn close(&self, task: &Loaded, reason: String, batch: Batch) -> Result<Answer, Refusal> {
+        let (result, draft) = self.result(task.id, task.place, None, Outcome::Done, reason, None)?;
+        let closed = Fact::Closed { by: self.me(), result };
+        done(
+            &Steered { task: task.id, state: TaskState::Done, ordered: Vec::new() },
+            batch.put(draft).put(self.fact(task.id, task.place, closed)?),
+        )
+    }
+
+    fn close_with_done(
+        &self,
+        id: Id,
+        reason: String,
+        done_means: Vec<String>,
+    ) -> Result<Answer, Refusal> {
+        self.not_blank("the reason of a close", &reason)?;
+        let [default, answer] = done_means.as_slice() else {
+            return Err(refuse(words::INPUT_UNREADABLE, "expected a default and an answer"));
+        };
+        self.not_blank("the answer", answer)?;
+        let task = self.ordinary_task(id)?;
+        task.unpaused()?;
+        if task.state != TaskState::Open || task.meta.open_to_take
+            || task.standing.holder.is_some() || task.standing.assignee.is_some()
+        {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "not an open question task"));
+        }
+        let before = self.checked_briefs(&task)?;
+        let current = before.last().map(|brief| brief.done_means.as_slice());
+        if !matches!(current, Some([first, _]) if first == default) {
+            return Err(refuse(words::MOVED_SINCE_READ, "the default no longer matches"));
+        }
+        if reason != format!("answered: {answer}") {
+            return Err(refuse(words::INPUT_UNREADABLE, "the reason must name this answer"));
+        }
+        let args = ReviseArgs { done_means: Some(done_means), ..ReviseArgs::of(id) };
+        let (_, batch) = self.write_revision(&task, args, before)?;
+        self.close(&task, reason, batch)
     }
 
     /// Records a disposition of one counted try. A blank reason is refused. A try that is not a
@@ -748,6 +830,7 @@ impl Act<'_> {
     /// try, which follows the try before it.
     pub fn accept(&self, verb: &Name, args: TaskRef, take: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
+        task.unpaused()?;
         self.not_forked(&task)?;
         self.no_watcher(&task, verb)?;
         // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended is taken by nobody, held or not
@@ -822,6 +905,81 @@ impl Act<'_> {
             return Err(refuse(words::INPUT_UNREADABLE, "a wait names what it waits on"));
         }
         self.report_progress(ReportArgs { task: args.task, text: String::new(), blocked_on: args.on })
+    }
+
+    fn validate_pause(&self, args: &PauseArgs) -> Result<(), Refusal> {
+        self.fits("the reason", args.reason.len(), ceilings::TEXT_BYTES)?;
+        self.fits("the session", args.session.len(), ceilings::LINE_BYTES)?;
+        self.fits("the session id", args.session_id.len(), ceilings::LINE_BYTES)?;
+        for text in [&args.reason, &args.session, &args.session_id] {
+            if text.trim().is_empty() || text.chars().any(char::is_control) {
+                return Err(refuse(words::INPUT_UNREADABLE, "blank or control in a pause label"));
+            }
+        }
+        let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        if !matches!(args.head.len(), 40 | 64) || !args.head.bytes().all(hex) {
+            return Err(refuse(words::INPUT_UNREADABLE, "expected a lowercase hex head"));
+        }
+        if args.via != "kit/pause" || args.hand_in_seq.is_some() {
+            return Err(refuse(words::INPUT_UNREADABLE, "only a holder's kit pause is supported"));
+        }
+        Ok(())
+    }
+
+    /// The holder can close the gate, not revise the entity's other fields or document.
+    fn toggle_gate(&self, task: &Loaded, open_to_take: bool) -> Result<Batch, Refusal> {
+        let meta = Meta { open_to_take, edits: task.meta.edits + 1, ..task.meta.clone() };
+        let (id, batch) = self.write_entity(
+            meta.made_as.clone(), task.place, task.line.clone(), &meta, None, Vec::new(),
+        )?;
+        if id != task.id {
+            return Err(refuse(words::ROW_UNREADABLE, "the origin does not identify this task"));
+        }
+        Ok(batch)
+    }
+
+    pub fn pause(&self, args: PauseArgs) -> Result<Answer, Refusal> {
+        self.validate_pause(&args)?;
+        let task = self.ordinary_task(args.task)?;
+        task.unpaused()?;
+        if task.state.is_end() {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "the task has ended"));
+        }
+        let holder = self.holder_only(&task)?;
+        let attempt = args.attempt;
+        self.written_for_the_try_that_stands(&task, holder, Some(attempt))?;
+        self.in_state(&task, &verbs::PAUSE, &[TaskState::Taken, TaskState::Blocked])?;
+        if !task.meta.open_to_take || !task.live_tries().eq([&holder]) {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "expected an open gate and one live try"));
+        }
+        let state = task.after_release(attempt)?;
+        let back = self.report(
+            &task, Some(attempt), ReportKind::GivenBack, args.reason.clone(), Vec::new(),
+        )?;
+        let paused = Fact::Paused {
+            by: self.me(), attempt, reason: args.reason, head: args.head,
+            session: args.session, session_id: args.session_id, via: args.via,
+        };
+        let batch = self.toggle_gate(&task, false)?
+            .put(back)
+            .put(self.fact(task.id, task.place, paused)?);
+        self.moved(task.id, state, Some(attempt), batch)
+    }
+
+    fn resume(&self, id: Id, pause: Id) -> Result<Answer, Refusal> {
+        let task = self.ordinary_task(id)?;
+        self.in_state(&task, &verbs::STEER, &[TaskState::Open, TaskState::Assigned])?;
+        if task.meta.open_to_take || task.live_tries().next().is_some()
+            || task.pauses.active.len() != 1
+        {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "expected one pause and no live try"));
+        }
+        if !task.pauses.active.contains(&pause) {
+            return Err(refuse(words::MOVED_SINCE_READ, "a different pause stands"));
+        }
+        let resumed = Fact::Resumed { by: self.me(), pause };
+        let batch = self.toggle_gate(&task, true)?.put(self.fact(id, task.place, resumed)?);
+        done(&Steered { task: id, state: task.state, ordered: Vec::new() }, batch)
     }
 
     pub fn give_back(&self, args: NoteArgs) -> Result<Answer, Refusal> {

@@ -1,6 +1,7 @@
 //! The pack's rows: how a key is made, how a task is read with everything its state is worked out from, and how a
 //! row is drafted. One place for each.
 
+use super::pauses::Pauses;
 use super::{Act, refuse};
 use crate::facts::{self, Fact, FactSeen, FoldRules, Standing};
 use crate::forms::{AnswerRow, AskSeen, AskSpec, Brief, FactRow, ReportRow, ResultRow, ResultSeen, SettlementRow, TaskSeen, WordSeen};
@@ -181,6 +182,7 @@ pub struct Loaded {
     pub line: String,
     pub meta: Meta,
     pub facts: Vec<FactSeen>,
+    pub(super) pauses: Pauses,
     pub results: Vec<(state::ResultSeen, ResultRow)>,
     pub reports: Vec<(state::ReportSeen, ReportRow)>,
     pub answers: Vec<(ask_rule::WordSeen, AnswerRow)>,
@@ -310,15 +312,25 @@ impl Act<'_> {
         let (results_seen, reports_seen): (Vec<_>, Vec<_>) = (results.iter().map(|(seen, _)| seen.clone()).collect(), reports.iter().map(|(seen, _)| seen.clone()).collect());
         let closed = state::closed_tries(&results_seen, &reports_seen);
         // NEED[roster]: the project's lead is no value a body can read, so nobody assigns beside the owner.
-        let rules = FoldRules { lead: None, open_to_take: meta.open_to_take, is_ask: meta.role == Role::Ask };
+        // A pause closes admission, not the historical right to have taken the task.
+        // Only the fold sees that earlier eligibility; every move reads the actual gate.
+        let pauses = Pauses::read(task, &facts, &reports)?;
+        let rules = FoldRules {
+            lead: None,
+            open_to_take: meta.open_to_take || !pauses.history.is_empty(),
+            is_ask: meta.role == Role::Ask,
+        };
         let standing = facts::fold(&facts, &closed, &state::given_back_tries(&reports_seen), &rules);
+        if !pauses.counted(&standing) || (meta.open_to_take && !pauses.active.is_empty()) {
+            return None;
+        }
         // Who may answer a consult is what the asker's ConsultAssignee fact proves; the entity's own field is
         // display and never admission (the old `task_authority/mod.rs`, the note on `ConsultAssignee`).
         if let Some(spec) = meta.ask.as_mut().filter(|spec| spec.consult) {
             spec.who = standing.consult.and_then(|(_, assignee)| assignee).into_iter().collect();
         }
         let state = state::state_of(meta.role, &standing, &results_seen, &reports_seen, &set_aside(&facts), settled.is_some());
-        Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, results, reports, answers, settled, closed, rules, standing, state })
+        Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, pauses, results, reports, answers, settled, closed, rules, standing, state })
     }
 
     /// The tasks at the call's place that this act's view gives, in the order of their keys, from the row after

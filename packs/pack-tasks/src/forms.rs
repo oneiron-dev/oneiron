@@ -28,6 +28,7 @@ pub mod names {
     pub const TASK_REF: Name = Name::new("tasks.form.task_ref");
     pub const ASSIGN_ARGS: Name = Name::new("tasks.form.assign_args");
     pub const NOTE_ARGS: Name = Name::new("tasks.form.note_args");
+    pub const PAUSE_ARGS: Name = Name::new("tasks.form.pause_args");
     pub const REPORT_ARGS: Name = Name::new("tasks.form.report_args");
     pub const FINISH_ARGS: Name = Name::new("tasks.form.finish_args");
     pub const MOVED: Name = Name::new("tasks.form.moved");
@@ -313,6 +314,8 @@ pub enum SteerArgs {
     AddAt { row: SteerRow, to: Placing },
     /// A disposition of one counted try. Added at the end so the tags of the variants above stay.
     DisposeTry { task: Id, attempt: Id, kind: TryDisposition, reason: String },
+    Resume { task: Id, pause: Id },
+    CloseWithDone { task: Id, reason: String, done_means: Vec<String> },
 }
 
 /// `tasks.questions` (row m3-question-rows-inside): the questions asked at the call's place (the asks there), each
@@ -389,6 +392,34 @@ pub struct Steered {
     pub task: Id,
     pub state: TaskState,
     pub ordered: Vec<(Id, Option<u8>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PauseArgs {
+    pub task: Id,
+    pub attempt: Id,
+    pub reason: String,
+    pub head: String,
+    pub session: String,
+    pub session_id: String,
+    pub via: String,
+    pub hand_in_seq: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseSeen {
+    pub id: Id,
+    pub task: Id,
+    pub attempt: Id,
+    pub by: Id,
+    pub at: Moment,
+    pub reason: String,
+    pub head: String,
+    pub session: String,
+    pub session_id: String,
+    pub via: String,
+    pub resumes: Option<Id>,
 }
 
 /// `tasks.decline`, `tasks.give_back`, `tasks.refuse`, `tasks.redo`, `tasks.fail`, `tasks.cancel`: the task and one
@@ -699,6 +730,8 @@ pub struct TriesSeen {
     /// its third publication: earlier forms read as none.)
     #[serde(default, deserialize_with = "tail")]
     pub dispositions: Vec<TryDispositionSeen>,
+    #[serde(default, deserialize_with = "tail")]
+    pub pauses: Vec<PauseSeen>,
 }
 
 /// One declined report written by the calling actor for this task.
@@ -937,6 +970,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<TaskRef>(names::TASK_REF);
     w.form::<AssignArgs>(names::ASSIGN_ARGS);
     w.form::<NoteArgs>(names::NOTE_ARGS);
+    w.form::<PauseArgs>(names::PAUSE_ARGS);
     w.form::<ReportArgs>(names::REPORT_ARGS);
     w.form::<FinishArgs>(names::FINISH_ARGS);
     w.form::<Moved>(names::MOVED);

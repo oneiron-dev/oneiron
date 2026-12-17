@@ -94,6 +94,7 @@ impl Act<'_> {
                 results,
                 declined,
                 dispositions: dispositions_of(&task),
+                pauses: task.pauses.history,
             },
             Batch::new(),
         )

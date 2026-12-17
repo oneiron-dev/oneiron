@@ -3,6 +3,7 @@
 
 mod ask;
 mod moves;
+mod pauses;
 mod read;
 mod rows;
 mod tracker;
@@ -53,7 +54,18 @@ impl TasksBody {
 
     fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let decl = self.declaration.verbs.iter().find(|decl| &decl.name == verb).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the tasks pack has no verb {verb}")))?;
-        postcard::from_bytes(&read_input(decl, &cx.place, input)?.args).map_err(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+        let args = read_input(decl, &cx.place, input)?.args;
+        let unreadable = || refuse(
+            words::INPUT_UNREADABLE,
+            format!("the arguments of {verb} do not read as its input form"),
+        );
+        if verb == &verbs::PAUSE {
+            return match postcard::take_from_bytes(&args) {
+                Ok((value, [])) => Ok(value),
+                _ => Err(unreadable()),
+            };
+        }
+        postcard::from_bytes(&args).map_err(|_| unreadable())
     }
 }
 
@@ -131,6 +143,7 @@ impl TasksBody {
             v if v == &verbs::REPORT => act.report_progress(args!()),
             v if v == &verbs::WAIT => act.wait(args!()),
             v if v == &verbs::GIVE_BACK => act.give_back(args!()),
+            v if v == &verbs::PAUSE => act.pause(args!()),
             v if v == &verbs::REFUSE => act.refuse_task(args!()),
             v if v == &verbs::FINISH => act.finish(args!()),
             v if v == &verbs::REDO => act.redo(v, args!()),

@@ -124,6 +124,9 @@ impl Act<'_> {
             TaskState::Forked if owner => vec![verbs::ASSIGN, verbs::REASSIGN],
             _ => Vec::new(),
         };
+        if !task.pauses.active.is_empty() {
+            names.retain(|verb| verb != &verbs::TAKE && verb != &verbs::ACCEPT);
+        }
         if owner && !task.state.is_end() {
             names.push(if task.meta.role == Role::Ask { verbs::ASK_WITHDRAW } else { verbs::CANCEL });
         }
