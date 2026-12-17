@@ -1,0 +1,18 @@
+//! Client for the host's Unix door. Each request and answer is one line of JSON-RPC.
+//!
+//! The client API is also available through `host_node::door`, with the kit header at
+//! `host_node::RECOVERY_KIT_HEAD`. In particular, `host_node::door::OwnKey` re-exports
+//! [`keys::OwnKey`], whose [`OwnKey::enrol_args`] returns [`core_people::acts::EnrolKeyArgs`].
+
+pub mod answers;
+pub mod arrivals;
+pub mod connection;
+pub mod keys;
+
+pub use answers::{call_as, fresh_proofs_as, proofs_as};
+pub use arrivals::{arrived, calls_with_arrivals};
+pub use connection::{
+    BEAT, DOOR_VAR, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask, ask_calls, ask_calls_with,
+    ask_raw, ask_waiting, door_in, found_door, fresh_bytes, fresh_name, plain_bytes,
+};
+pub use keys::{Caller, OWN_KEY_FILE, OwnKey, RECOVERY_KIT_HEAD};

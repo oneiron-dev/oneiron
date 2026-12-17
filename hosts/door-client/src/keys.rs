@@ -1,0 +1,211 @@
+//! A caller's key folder, recovery kit and signatures.
+
+use core_people::acts::{EnrolKeyArgs, KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
+use core_vault::{ActBody, SignedAct};
+use serde_json::Value;
+use std::path::Path;
+
+/// The first line of a recovery kit's text. The second line is the kit's seed, 64 hex characters:
+/// the seed alone gives the authority key and the second key of the recovery root
+/// (`core_secret::Keystore::hold_kit`).
+pub const RECOVERY_KIT_HEAD: &str = "oneiron recovery kit 1";
+
+/// A caller proved by its own key: the key, and its signature over the challenge of the call. With
+/// `second`, the caller is a recovery kit: `key` is its authority key, and `second` the kit's
+/// second key's signature over the same challenge.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Caller {
+    pub key: PublicKey,
+    pub signature: Signature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<Signature>,
+}
+
+/// The file beside a caller's keystore that names its key (the public half: no secret).
+pub const OWN_KEY_FILE: &str = "key.public";
+
+/// A caller's own key: one signing key in a sealed keystore of its own folder (Secret's keystore:
+/// the key file at 0600 in a folder at 0700), with the public half named in [`OWN_KEY_FILE`]. An
+/// agent's seat holds one; the Owner enrols its public half for the agent with `people.enrol_key`,
+/// and the agent's calls are proved by it.
+pub struct OwnKey {
+    keystore: Keystore,
+    handle: KeyHandle,
+    public: PublicKey,
+    /// The kit's second key, when this is a recovery kit's authority key ([`OwnKey::of_kit`]).
+    second: Option<KeyHandle>,
+}
+
+impl OwnKey {
+    /// Makes the key in `folder`. A folder that names a key already keeps it: nothing is made over
+    /// it.
+    pub fn make(folder: &Path) -> Result<OwnKey, String> {
+        if folder.join(OWN_KEY_FILE).exists() {
+            return Err(format!(
+                "host.key_here: {} holds a key already",
+                folder.display()
+            ));
+        }
+        std::fs::create_dir_all(folder)
+            .map_err(|e| format!("host.key_folder: {}: {e}", folder.display()))?;
+        let mut keystore = Keystore::open(folder).map_err(|r| r.to_string())?;
+        let handle = keystore.try_generate().map_err(|r| r.to_string())?;
+        let public = keystore
+            .public(&handle)
+            .ok_or("host.key_folder: the keystore keeps no key it made")?;
+        let named = serde_json::to_string(&public).map_err(|e| e.to_string())?;
+        std::fs::write(folder.join(OWN_KEY_FILE), named + "\n")
+            .map_err(|e| format!("host.key_folder: {}: {e}", folder.display()))?;
+        // The folder's lock is held for this write and no longer: the key is read back as every
+        // later use reads it.
+        drop(keystore);
+        OwnKey::open(folder)
+    }
+
+    /// Opens the key `make` made in `folder`, to sign with it. The folder is read and nothing of
+    /// it is held (`Keystore::read`): the hooks, the MCP server and every call of one seat sign
+    /// with its key at the same time.
+    pub fn open(folder: &Path) -> Result<OwnKey, String> {
+        let named = std::fs::read_to_string(folder.join(OWN_KEY_FILE)).map_err(|e| {
+            format!(
+                "host.no_key: {} names no key ({e}); `key new` makes one",
+                folder.display()
+            )
+        })?;
+        let public: PublicKey = serde_json::from_str(named.trim())
+            .map_err(|e| format!("host.no_key: {OWN_KEY_FILE} does not read: {e}"))?;
+        let keystore = Keystore::read(folder).map_err(|r| r.to_string())?;
+        let handle = KeyHandle(public.id());
+        if keystore.public(&handle) != Some(public) {
+            return Err(format!(
+                "host.no_key: the keystore in {} does not keep the key it names",
+                folder.display()
+            ));
+        }
+        Ok(OwnKey {
+            keystore,
+            handle,
+            public,
+            second: None,
+        })
+    }
+
+    /// The recovery kit in the file `at`, as `make --recovery-kit` wrote it (its first line
+    /// [`RECOVERY_KIT_HEAD`], its second the seed): the kit's two keys, made from the seed in
+    /// memory alone and kept in no file. A call proved by it presents the kit (both keys sign the
+    /// challenge: People's `Presented::Kit`), and each act the Gate asks of it carries the kit's
+    /// second signature. The way back in when every key of the Owner's own is lost: the kit enrols
+    /// a fresh key (`people.enrol_key`). No word of the file's text is ever in an error.
+    pub fn of_kit(at: &Path) -> Result<OwnKey, String> {
+        let text =
+            zeroize::Zeroizing::new(std::fs::read_to_string(at).map_err(|e| {
+                format!("host.no_kit: {} does not read: {}", at.display(), e.kind())
+            })?);
+        let mut lines = text.lines();
+        if lines.next() != Some(RECOVERY_KIT_HEAD) {
+            return Err(format!(
+                "host.no_kit: {} is no recovery kit (its first line is not \"{}\")",
+                at.display(),
+                RECOVERY_KIT_HEAD
+            ));
+        }
+        let seed = zeroize::Zeroizing::new(
+            lines
+                .next()
+                .and_then(|hex| core_base::hex::decode_vec_any_case(hex.trim()))
+                .unwrap_or_default(),
+        );
+        let Ok(seed) = <&[u8; 32]>::try_from(seed.as_slice()) else {
+            return Err(format!(
+                "host.no_kit: the second line of {} is no seed of 64 hex characters",
+                at.display()
+            ));
+        };
+        let mut keystore = Keystore::in_memory();
+        let (handle, second) = keystore.hold_kit(seed);
+        let public = keystore
+            .public(&handle)
+            .ok_or("host.no_kit: the kit's keys were not made")?;
+        Ok(OwnKey {
+            keystore,
+            handle,
+            public,
+            second: Some(second),
+        })
+    }
+
+    pub fn public(&self) -> PublicKey {
+        self.public
+    }
+
+    /// The arguments of `people.enrol_key` that bind this key to `person` in the vault `vault`,
+    /// with this key's proof that it is held (People's possession statement).
+    pub fn enrol_args(
+        &self,
+        vault: Option<core_vault::VaultId>,
+        person: core_people::PersonId,
+    ) -> EnrolKeyArgs {
+        let possession = self.keystore.sign(
+            &self.handle,
+            PURPOSE_KEY_POSSESSION,
+            &possession_message(vault, person, self.public, KeyClass::Device),
+        );
+        EnrolKeyArgs {
+            person,
+            key: self.public,
+            class: KeyClass::Device,
+            possession,
+        }
+    }
+
+    /// This key's proof for a call: its signature over the challenge the door handed out
+    /// (`challenge` as the door gave it), under People's caller-proof purpose. The message is made
+    /// here from the challenge, never taken as bytes from the door.
+    pub(crate) fn prove(&self, challenge: &Value) -> Result<Value, String> {
+        let challenge: core_people::Challenge = serde_json::from_value(challenge.clone())
+            .map_err(|e| format!("host.door: the challenge does not read: {e}"))?;
+        let message = challenge.message();
+        let signature = self
+            .keystore
+            .sign(
+                &self.handle,
+                core_people::proof::PURPOSE_CALLER_PROOF,
+                &message,
+            )
+            .ok_or("host.no_key: the keystore does not sign with the key")?;
+        let second = match self.second {
+            None => None,
+            Some(second) => Some(
+                self.keystore
+                    .sign(&second, core_people::proof::PURPOSE_KIT_CALLER, &message)
+                    .ok_or("host.no_kit: the kit's second key does not sign")?,
+            ),
+        };
+        serde_json::to_value(Caller {
+            key: self.public,
+            signature,
+            second,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// Another key's act is not ours to sign: the Gate's answer stands as it came.
+    pub(crate) fn sign_act(&self, mut body: ActBody) -> Result<Option<SignedAct>, String> {
+        if body.signer != self.public {
+            return Ok(None);
+        }
+        if let Some(second) = self.second {
+            // The kit's second key signs the frame and payload before the authority key signs.
+            let message = core_people::acts::kit_message(&body, &body.payload);
+            let by_kit = self
+                .keystore
+                .sign(&second, core_people::acts::PURPOSE_KIT_SECOND, &message)
+                .ok_or("the kit's second key does not sign")?;
+            core_people::acts::kit_add_second(&mut body, &by_kit);
+        }
+        let act = SignedAct::sign(body, &self.keystore, &self.handle)
+            .ok_or("the keystore does not sign with the key")?;
+        Ok(Some(act))
+    }
+}

@@ -115,9 +115,7 @@ pub struct Opening {
     pub read_wait: Duration,
 }
 
-/// The first line of a recovery kit's text. The second line is the kit's seed, 64 hex characters: the seed alone
-/// gives the authority key and the second key of the recovery root (`core_secret::Keystore::hold_kit`).
-pub const RECOVERY_KIT_HEAD: &str = "oneiron recovery kit 1";
+pub use host_door_client::RECOVERY_KIT_HEAD;
 
 /// The host's word when a file the Owner named for the recovery kit was not written; nothing was made.
 pub const RECOVERY_KIT_NOT_WRITTEN: Name = Name::new("host.recovery_kit_not_written");

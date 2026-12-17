@@ -71,13 +71,7 @@ pub struct LetBackInArgs {
     pub role: Name,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrolKeyArgs {
-    pub person: PersonId,
-    pub key: PublicKey,
-    pub class: KeyClass,
-    pub possession: Option<Signature>,
-}
+pub use core_people::acts::EnrolKeyArgs;
 
 /// `people.enrol_key` for a key this machine does NOT keep (a key vouched by a key of the person's own, on another
 /// device): [`EnrolKeyArgs`]'s fields, then the new key's own proof of its post-quantum keys, made where it is kept

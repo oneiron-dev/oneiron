@@ -340,6 +340,15 @@ pub enum KeyClass {
     RecoveryRoot,
 }
 
+/// The arguments of `people.enrol_key`, including the key's proof of possession.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrolKeyArgs {
+    pub person: PersonId,
+    pub key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Option<Signature>,
+}
+
 /// `people.key_enrolled`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEnrolment {

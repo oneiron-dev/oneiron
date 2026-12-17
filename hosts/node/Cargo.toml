@@ -14,6 +14,10 @@ layer = "host"
 name = "host-node"
 test = false
 
+[[test]]
+name = "door"
+path = "tests/door/mod.rs"
+
 [dependencies]
 anyhow = "1"
 core-base = { workspace = true }
@@ -30,6 +34,7 @@ core-secret = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
 getrandom = { workspace = true }
+host-door-client = { workspace = true }
 postcard = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }

@@ -43,6 +43,7 @@ proofs-harness = { path = "proofs/proofs-harness" }
 proofs-gate = { path = "proofs/proofs-gate" }
 proofs-outside-service = { path = "proofs/proofs-outside-service" }
 proofs-host = { path = "proofs/proofs-host" }
+host-door-client = { path = "hosts/door-client" }
 host-node = { path = "hosts/node" }
 blake3 = { version = "1.8", features = ["zeroize"] }
 serde = { version = "1", features = ["derive"] }

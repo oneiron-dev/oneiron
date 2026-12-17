@@ -2279,6 +2279,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5286b48a73829e3541cd9f533359c01150f7879e2716796eda0631ad5fe7e668"
 
 [[package]]
+name = "host-door-client"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-people",
+ "core-secret",
+ "core-vault",
+ "getrandom 0.2.17",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "host-home"
 version = "0.0.1"
 dependencies = [
@@ -2318,6 +2334,7 @@ dependencies = [
 name = "host-mcp"
 version = "0.0.1"
 dependencies = [
+ "host-door-client",
  "host-node",
  "serde",
  "serde_json",
@@ -2345,6 +2362,7 @@ dependencies = [
  "core-store",
  "core-vault",
  "getrandom 0.2.17",
+ "host-door-client",
  "postcard",
  "proofs-harness",
  "proofs-host",

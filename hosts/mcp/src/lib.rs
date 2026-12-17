@@ -62,7 +62,7 @@
 //! SIGINT or SIGHUP) it ends the turn its own start opened in the seat's room by `hook end`, as a harness's hook end
 //! does; a server killed without an end leaves that turn open.
 
-use host_node::door::{self, OwnKey};
+use host_door_client::{self as door, OwnKey};
 use host_node::forms::{Forms, WalkForms};
 use host_node::hook::{AS_VAR, DOOR_SESSION, MAP_TOOL, PLACE_VAR, SESSION_VAR, START_MAP};
 use serde::Deserialize;
