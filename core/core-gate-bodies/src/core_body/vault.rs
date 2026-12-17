@@ -82,6 +82,49 @@ pub struct ReceiptsByGrantAsk {
     pub under: Option<core_base::fingerprint::Id>,
 }
 
+/// The order of a page of `vault.receipts` by (time, receipt): the oldest first, as every
+/// older form of the ask lists, or the newest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReceiptsOrder {
+    #[default]
+    Oldest,
+    Newest,
+}
+
+impl ReceiptsOrder {
+    /// How two receipts, each by (time, receipt), stand in this order. A page is sorted by it
+    /// and a cursor keeps only what comes after it, so no receipt is on two pages of one walk,
+    /// whatever arrives between them.
+    fn compare(self, a: (Moment, ReceiptId), b: (Moment, ReceiptId)) -> std::cmp::Ordering {
+        match self {
+            Self::Oldest => a.cmp(&b),
+            Self::Newest => b.cmp(&a),
+        }
+    }
+}
+
+/// `vault.receipts` as [`ReceiptsByGrantAsk`] with the order and the size of its page. An ask
+/// of an older form answers as before: the oldest first, a page of [`RECEIPTS_PAGE`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptsRecordAsk {
+    pub from: Moment,
+    pub to: Moment,
+    /// The `next` of the page before; `None` for the first page.
+    #[serde(default)]
+    pub after: Option<ReceiptsCursor>,
+    /// Optional Grant id filter; `None` returns every receipt in the time stretch.
+    #[serde(default)]
+    pub under: Option<core_base::fingerprint::Id>,
+    /// The oldest first (the default) or the newest first.
+    #[serde(default)]
+    pub order: ReceiptsOrder,
+    /// The receipts one page holds: `1` to [`RECEIPTS_PAGE`], a larger one cut to it; `None` is
+    /// [`RECEIPTS_PAGE`]; `0` is refused as a bad form.
+    #[serde(default)]
+    pub size: Option<usize>,
+}
+
 /// Where a page of `vault.receipts` ended: the time and the id of its last receipt (the list's order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ReceiptsCursor {
@@ -208,14 +251,13 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
 /// list), so no one else learns that a call was made. Like every read of his it leaves its own receipt. The Gate runs it over the whole snapshot (`core-gate`,
 /// `call.rs`), so the thousands of heads it reads are not each recorded as served. As built every page reads every
 /// head; a receipt that arrives later from another machine with an earlier moment sorts before a page already read.
+///
+/// The ask is read in its fullest form, [`ReceiptsRecordAsk`]: `order` lists the newest first (a
+/// receipt that arrives with a later moment then sorts before a page already read), and `size`
+/// asks a smaller page. An older form ([`ReceiptsByGrantAsk`], [`ReceiptsAsk`]) answers as before.
 pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let ask: ReceiptsByGrantAsk = match super::args::<ReceiptsByGrantAsk>(&RECEIPTS, input) {
-        Ok(ask) => ask,
-        Err(_) => {
-            let old: ReceiptsAsk = super::args::<ReceiptsAsk>(&RECEIPTS, input)?;
-            ReceiptsByGrantAsk { from: old.from, to: old.to, after: old.after, under: None }
-        }
-    };
+    let ask = record_ask(input)?;
+    let size = page_size(ask.size)?;
     let owner = cx.actor.as_person().is_some_and(|person| core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people));
     if !owner {
         return Ok(CoreAnswer { output: output(&ReceiptsPage { receipts: Vec::new(), next: None }), batch: Batch::new(), acts: Vec::new() });
@@ -225,12 +267,13 @@ pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
         .scan(&TABLE_RECEIPT, b"")
         .into_iter()
         .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
-        .filter(|r| ask.from <= r.at && r.at <= ask.to && after.is_none_or(|after| (r.at, r.id) > after))
+        .filter(|r| ask.from <= r.at && r.at <= ask.to)
+        .filter(|r| after.is_none_or(|after| ask.order.compare((r.at, r.id), after).is_gt()))
         .filter(|r| ask.under.is_none_or(|grant| r.under.contains(&grant)))
         .collect();
-    heads.sort_by_key(|r| (r.at, r.id));
-    let more = heads.len() > RECEIPTS_PAGE;
-    heads.truncate(RECEIPTS_PAGE);
+    heads.sort_by(|a, b| ask.order.compare((a.at, a.id), (b.at, b.id)));
+    let more = heads.len() > size;
+    heads.truncate(size);
     let wrote = |r: &Receipt| !r.acts.is_empty() || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].iter().any(|table| !view.scan(table, &r.id.0.to_stored()).is_empty());
     let receipts: Vec<ReceiptListed> = heads
         .iter()
@@ -238,6 +281,35 @@ pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
         .collect();
     let next = more.then(|| receipts.last().map(|r| ReceiptsCursor { at: r.at, receipt: r.receipt })).flatten();
     Ok(CoreAnswer { output: output(&ReceiptsPage { receipts, next }), batch: Batch::new(), acts: Vec::new() })
+}
+
+/// The ask of `vault.receipts`, read as a [`ReceiptsRecordAsk`], else as a [`ReceiptsByGrantAsk`],
+/// else as a [`ReceiptsAsk`]. Postcard fills in no field a shorter form leaves off, so an older
+/// ask reads only as its own form and asks what it asked before: the oldest first, a whole page.
+fn record_ask(input: &[u8]) -> Result<ReceiptsRecordAsk, Refusal> {
+    if let Ok(ask) = super::args::<ReceiptsRecordAsk>(&RECEIPTS, input) {
+        return Ok(ask);
+    }
+    let ask: ReceiptsByGrantAsk = match super::args::<ReceiptsByGrantAsk>(&RECEIPTS, input) {
+        Ok(ask) => ask,
+        Err(_) => {
+            let old: ReceiptsAsk = super::args::<ReceiptsAsk>(&RECEIPTS, input)?;
+            ReceiptsByGrantAsk { from: old.from, to: old.to, after: old.after, under: None }
+        }
+    };
+    let ReceiptsByGrantAsk { from, to, after, under } = ask;
+    Ok(ReceiptsRecordAsk { from, to, after, under, order: ReceiptsOrder::Oldest, size: None })
+}
+
+/// The receipts one page holds: the `size` asked, cut to [`RECEIPTS_PAGE`]; none asked is a
+/// whole page. A page of no receipt is no page: `0` is refused as a bad form, before the Owner is
+/// looked for and before any receipt is read.
+fn page_size(size: Option<usize>) -> Result<usize, Refusal> {
+    if size == Some(0) {
+        let why = format!("a page of {RECEIPTS} holds 1 to {RECEIPTS_PAGE} receipts, not 0");
+        return Err(Refusal::new(super::words::INPUT_UNREADABLE, why));
+    }
+    Ok(size.unwrap_or(RECEIPTS_PAGE).min(RECEIPTS_PAGE))
 }
 
 #[cfg(test)]
