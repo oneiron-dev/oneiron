@@ -80,4 +80,11 @@ impl InForce<'_> {
     pub fn transcripts_keep(&self) -> bool {
         self.0.get(&keys::TRANSCRIPTS_KEEP).and_then(|v| v.as_bool()).unwrap_or(false)
     }
+
+    /// `voice.transcripts.announce`: on, the start of a transcribed call that others hear tells
+    /// them so. A value that does not read tells nothing, as `transcripts_keep` reads its key; a
+    /// Setting that cannot be read arrives here as the key's strictest value, which is off.
+    pub fn transcripts_announce(&self) -> bool {
+        self.0.get(&keys::TRANSCRIPTS_ANNOUNCE).and_then(|v| v.as_bool()).unwrap_or(false)
+    }
 }

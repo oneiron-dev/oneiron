@@ -127,6 +127,10 @@ pub enum PartOut {
     /// (the words are kept in the state and answered then); after `Ended`, a `HangUp` (the turns still owed are
     /// written then); else the same part.
     NotDone { word: Name, why: String },
+    /// The call is transcribed and someone other than the caller hears it: tell them so. Handed
+    /// out once, by the start of such a call while `voice.transcripts.announce` is on; no later
+    /// part hands it out.
+    TranscriptionAnnounced,
 }
 
 /// What `voice.session` answers: the parts that follow from the part handed in, and the state for the next part.

@@ -101,6 +101,11 @@ pub mod keys {
     /// can hear and speak without keeping an answer such a call is refused. Off is the stricter value: it is what
     /// the body is handed where the Setting cannot be read.
     pub const TRANSCRIPTS_KEEP: Name = Name::new("voice.transcripts.keep");
+    /// On (the default): the start of a transcribed call that anyone but the caller hears tells
+    /// them so, once ([`crate::forms::PartOut::TranscriptionAnnounced`]). Off: no notice, and
+    /// nothing else changes: `voice.transcripts.keep` alone still decides whether a call is
+    /// served. Off is the stricter value, as the declaration names it.
+    pub const TRANSCRIPTS_ANNOUNCE: Name = Name::new("voice.transcripts.announce");
     /// The marks that end a clause of a reply on its way to speech.
     pub const CLAUSE_PUNCTUATION: Name = Name::new("voice.clause.punctuation");
     /// How many words end a clause at white space.

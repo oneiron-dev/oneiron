@@ -15,7 +15,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Rol
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -102,6 +102,16 @@ fn declared_keys() -> Vec<KeyDecl> {
         // is what the body is handed where the Setting cannot be read (a lost default, a row that does not read),
         // and where the vault and a project differ, off holds (the old record: "the choice did not read" kept none).
         KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).at(&vault_and_project),
+        // The notice a call others hear opens with: on by default, independent of the keeping
+        // above. OFF is the stricter value: it is what the body is handed where the Setting cannot
+        // be read, and where the vault and a project differ, off holds.
+        KeyDecl::new(
+            keys::TRANSCRIPTS_ANNOUNCE,
+            Value::Bool(true),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .at(&vault_and_project),
         // The cadence of the old voice chunker: a clause of a reply ends at one of these marks, or at white space
         // once it holds this many words.
         KeyDecl::new(keys::CLAUSE_PUNCTUATION, Value::Text(DEFAULT_PUNCTUATION.to_string()), Value::Text(DEFAULT_PUNCTUATION.to_string()), CompareRule::NotComparable),

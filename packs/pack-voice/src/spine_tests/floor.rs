@@ -162,6 +162,7 @@ proptest! {
                     PartOut::Heard { .. } => {}
                     PartOut::Ended => prop_assert!(false, "nobody hung up"),
                     PartOut::NotDone { word, why } => prop_assert!(false, "no nested call is refused here: {word} {why}"),
+                    PartOut::TranscriptionAnnounced => prop_assert!(false, "announced later"),
                 }
             }
             // The state carries the sound of an utterance that has not ended (the caller chose to hand it in before

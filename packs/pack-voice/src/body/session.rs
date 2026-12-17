@@ -325,7 +325,8 @@ impl At<'_> {
             self.served_only_while_kept()?;
         }
         match part {
-            PartIn::Start(_) | PartIn::Roster => {}
+            PartIn::Start(_) => self.announce_transcription(state, run),
+            PartIn::Roster => {}
             PartIn::Sound { pcm, stopped } => self.sound(state, &pcm, stopped, at_ms, run)?,
             PartIn::Speaking { speaking, words } => self.speaking(state, speaking, &words, at_ms, run)?,
             PartIn::Played { epoch, samples } => {
@@ -770,6 +771,18 @@ impl At<'_> {
     /// switch is read for every call, until a host proves who is present (the core's need G119).
     fn keeps_turns(&self) -> bool {
         self.settings().transcripts_keep()
+    }
+
+    /// The notice a transcribed call opens with, told once by its start after the keeping let
+    /// the call through (`served_only_while_kept`): when the frame's audience, which the Gate
+    /// judged, names anyone but the caller and `voice.transcripts.announce` is on. A call that
+    /// only its caller hears opens with no notice.
+    fn announce_transcription(&self, state: &CallState, run: &mut Run) {
+        let caller = Audience::Person(self.cx.actor.id);
+        let includes_others = state.roster.iter().any(|listener| *listener != caller);
+        if includes_others && self.settings().transcripts_announce() {
+            run.out.push(PartOut::TranscriptionAnnounced);
+        }
     }
 
     /// Writes the turns owed through the pack `talk`, oldest first. `voice.transcripts.keep` is read again at each

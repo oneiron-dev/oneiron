@@ -78,7 +78,10 @@ fn the_body_reads_its_own_forms_before_an_act_is_held() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 23d4fb4c12c2ef130cd7073f10d1af359acb0759d6e514c104a1cd1050d60624");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 9b3dc6b29dffcef6cd5b390d76148dc01c457c4b52ea357fb999dda2cf5038e0",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
