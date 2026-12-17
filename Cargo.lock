@@ -5520,6 +5520,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "host-node",
  "pack-context-board",
  "pack-lens",
  "postcard",

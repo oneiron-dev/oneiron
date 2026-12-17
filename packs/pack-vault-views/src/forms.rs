@@ -243,3 +243,32 @@ pub struct SectionAnswer {
     pub total: u64,
     pub counts: Vec<Count>,
 }
+
+/// Walks every form the declaration names, once each, with the
+/// Rust type its bytes are (the FormWalker seam).
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<NeedsYouArgs>(names::NEEDS_YOU_ARGS);
+    w.form::<ViewPage>(names::NEEDS_YOU);
+    w.form::<ActivityArgs>(names::ACTIVITY_ARGS);
+    w.form::<ViewPage>(names::ACTIVITY);
+    w.form::<AgentInboxArgs>(names::AGENT_INBOX_ARGS);
+    w.form::<ViewPage>(names::AGENT_INBOX);
+    w.form::<ActivityAddArgs>(names::ACTIVITY_ADD_ARGS);
+    w.form::<ActivityAdded>(names::ACTIVITY_ADDED);
+    w.form::<MarkArgs>(names::MARK_ARGS);
+    w.form::<Marked>(names::MARKED);
+    w.form::<SectionRequest>(names::SECTION_REQUEST);
+    w.form::<SectionAnswer>(names::SECTION_ANSWER);
+}
+
+#[cfg(test)]
+mod walked {
+    /// Every form the declaration names is walked once, and
+    /// nothing the declaration does not name is walked.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        assert!(walked.against(&crate::declaration()).is_ok());
+    }
+}

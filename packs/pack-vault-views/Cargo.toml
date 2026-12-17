@@ -24,6 +24,7 @@ proofs-test-client = { path = "../../proofs/proofs-test-client" }
 pack-context-board = { path = "../pack-context-board" }
 pack-lens = { path = "../pack-lens" }
 serde_json = { workspace = true }
+host-node = { workspace = true }
 
 [[test]]
 name = "vault_views"
