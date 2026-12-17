@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The rules that come with the pack (version 1): shipped by hash, bytes unchanged. Its rows quote laws.
 pub const RULES_SEED: &[u8] = include_bytes!("../rules_seed_v1.json");
@@ -139,6 +139,12 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The rules a request is drafted under, kept in the request from then on. A smaller window is stricter.
         KeyDecl::new(keys::WINDOW, Value::Int(WINDOW_DAYS), Value::Int(1), CompareRule::SmallerIsStricter),
         KeyDecl::new(keys::REMIND_STEPS, steps.clone(), steps, CompareRule::NotComparable),
+        KeyDecl::new(
+            keys::REMIND_ON,
+            Value::Bool(true),
+            Value::Bool(true),
+            CompareRule::NotComparable,
+        ),
         // Who may bind the owner: closed, an automated sign act goes to a human.
         KeyDecl::new(keys::AGENT_MAY_SIGN, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
     ]

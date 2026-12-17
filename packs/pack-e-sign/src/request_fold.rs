@@ -260,6 +260,9 @@ impl EsignState {
         let Some(rules) = &self.document.lifecycle else {
             return Ok(None);
         };
+        if !rules.notices.reminders {
+            return Ok(None);
+        }
         let progress = self
             .recipients
             .get(recipient)

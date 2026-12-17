@@ -18,7 +18,11 @@ fn the_declaration_validates_and_every_name_it_uses_resolves() {
     put_together(&core, &[d.clone()]).expect("it joins the core's own declaration");
     // The pin, written down: a change of the declaration (a verb, a kind, a word, a shipped file) moves it, and
     // whoever makes that change writes the new value here and says the change in the notes.
-    assert_eq!(d.pin().hash.short(), "0749762a1dc3", "the declaration changed: its pin is no longer the one written down");
+    assert_eq!(
+        d.pin().hash.short(),
+        "cba59004e8e6",
+        "the declaration changed: its pin is no longer the one written down",
+    );
 }
 
 #[test]
@@ -262,7 +266,10 @@ fn the_expirys_job_is_tried_again_after_a_failed_try() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 0749762a1dc34720c247266cff948604ddefe16af977540eba4ff5425079f032");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 cba59004e8e6feae68b8c126803f638110e21dc49f0c0a841437459342a86b20",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]

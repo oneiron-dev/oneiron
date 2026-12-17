@@ -188,6 +188,10 @@ pub struct EsignSigningEvidence {
     pub intent: EsignSigningIntent,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// The notices a request sends; all on unless a row turns one off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EsignNoticeSwitches {
@@ -197,6 +201,8 @@ pub struct EsignNoticeSwitches {
     pub rejection: bool,
     pub void: bool,
     pub expiry: bool,
+    #[serde(default = "default_true")]
+    pub reminders: bool,
 }
 
 impl Default for EsignNoticeSwitches {
@@ -208,6 +214,7 @@ impl Default for EsignNoticeSwitches {
             rejection: true,
             void: true,
             expiry: true,
+            reminders: true,
         }
     }
 }

@@ -126,6 +126,8 @@ pub mod keys {
     pub const WINDOW: Name = Name::new("esign.window");
     /// The reminder steps a request is drafted under, in days: the first after, then every, none after.
     pub const REMIND_STEPS: Name = Name::new("esign.remind.steps");
+    /// Whether signature reminders are sent for a request drafted under it.
+    pub const REMIND_ON: Name = Name::new("esign.remind.on");
     /// Whether an automated sign act may sign: closed sends it to a human. RISKY.
     pub const AGENT_MAY_SIGN: Name = Name::new("esign.agent_may_sign");
 }

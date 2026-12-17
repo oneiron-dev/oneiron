@@ -477,12 +477,13 @@ impl EsignBody {
         // draft is refused for them (the steps refuse nothing).
         let window = self.window_seconds(cx);
         let cap = step(2).min(window);
+        let reminders = cx.settings.get(&keys::REMIND_ON).and_then(|v| v.as_bool()).unwrap_or(true);
         EsignLifecycleRules {
             expiry_after_seconds: window,
             first_reminder_after_seconds: step(0).min(cap),
             repeat_reminder_every_seconds: step(1),
             reminder_cap_seconds: cap,
-            notices: EsignNoticeSwitches::default(),
+            notices: EsignNoticeSwitches { reminders, ..EsignNoticeSwitches::default() },
             token_cap_seconds: None,
         }
     }
