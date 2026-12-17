@@ -9,6 +9,7 @@
 //! (`judge::effect_of`). The digest of the request as called stays too (GA-3).
 
 use super::{Flight, Stage, refuse};
+use crate::core_body::part_b::checkin::OwnHeldActSeen;
 use crate::judge::{self, Judged, ProvedActor};
 use crate::kinds::{KIND_HELD, TABLE_HELD};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -565,6 +566,30 @@ pub fn held_key(id: &HeldId) -> RowKey {
 pub fn read_held(view: &dyn View, id: &HeldId) -> Option<(HeldAct, Id)> {
     let row = view.get(&held_key(id))?;
     Some((row.read()?, row.version()))
+}
+
+/// What `checkin.own_held_acts` answers `who`: each held act whose stored actor is `who` while its
+/// ask still waits (`AskState::is_waiting`), with the moment that ask opened; the oldest first,
+/// then by the ask's id. Only `who`'s own: an Owner is shown no one else's (the asks put to an
+/// Owner are `checkin.open_asks`), and an act whose ask ended, by any end, is not shown.
+pub(crate) fn own_waiting(view: &dyn View, who: &Holder) -> Vec<OwnHeldActSeen> {
+    let mut seen: Vec<OwnHeldActSeen> = view
+        .scan(&TABLE_HELD, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<HeldAct>())
+        .filter(|held| held.actor.thaw().holder() == *who)
+        .filter_map(|held| {
+            let (row, _) = core_checkin::read_ask(view, held.ask).ok()?;
+            row.state.is_waiting().then_some(OwnHeldActSeen {
+                verb: held.verb,
+                place: held.place,
+                since: row.opened_at,
+                ask: held.ask,
+            })
+        })
+        .collect();
+    seen.sort_by(|a, b| a.since.cmp(&b.since).then_with(|| a.ask.cmp(&b.ask)));
+    seen
 }
 
 /// "Does it wait": ONE commit writes the held act and its ask (Check-in's `open` with the ladder,

@@ -28,6 +28,8 @@ pub const WITHDRAW: Name = Name::new("checkin.withdraw");
 pub const GIVE_MORE_TIME: Name = Name::new("checkin.give_more_time");
 pub const OBJECT: Name = Name::new("checkin.object");
 pub const OPEN_ASKS: Name = Name::new("checkin.open_asks");
+/// The proved caller's own held acts whose asks still wait, and no one else's ([`OwnHeldActSeen`]).
+pub const OWN_HELD_ACTS: Name = Name::new("checkin.own_held_acts");
 pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
 /// Card T23-FIRST-KEY: the caller opens their own sudo mode, by a fresh login our host attests (a signed moment, never
 /// the caller's word) or by a key of their own (a passkey is one).
@@ -113,6 +115,15 @@ pub struct NamedRowShown {
     pub through: Option<Name>,
 }
 
+/// One of the proved caller's own waiting held acts (`checkin.own_held_acts`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnHeldActSeen {
+    pub verb: Name,
+    pub place: core_rows::scope::Place,
+    pub since: core_rows::scope::Moment,
+    pub ask: AskId,
+}
+
 /// `checkin.write_mode_row`: put a row, or clear one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModeChange {
@@ -155,6 +166,16 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             run: object,
         },
         CoreVerb { decl: read(OPEN_ASKS, "checkin.nothing", "checkin.open_asks_seen", powers::READ), run: open_asks },
+        // The Gate's step answers it from its own table of held acts (`call::hands`).
+        CoreVerb {
+            decl: read(
+                OWN_HELD_ACTS,
+                "checkin.nothing",
+                "checkin.own_held_acts_seen",
+                powers::READ,
+            ),
+            run: own_held_acts,
+        },
         CoreVerb { decl: read(ERASE_ENTRIES, "checkin.nothing", "checkin.erase_entries", powers::READ), run: erase_entries },
         // The mode lapses by itself after its idle length; nothing undoes an opening.
         CoreVerb { decl: write(OPEN_SUDO, "checkin.open_sudo_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], OPEN_SUDO), run: open_sudo },
@@ -290,6 +311,19 @@ pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSee
             answer_kinds: a.answer_kinds,
         })
         .collect())
+}
+
+/// `checkin.own_held_acts` as a body: the held acts are rows of the Gate's own table, which a
+/// body is not handed, so it is refused here and never answered with an empty list. The Gate's
+/// step (`call::hands`, `Step::OwnHeldActs`) answers the verb.
+fn own_held_acts(
+    _cx: &ActContext,
+    _view: &dyn View,
+    _input: &[u8],
+    _facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let instead = "its own step (call::hands, Step::OwnHeldActs)";
+    Err(super::needs_handle(&OWN_HELD_ACTS, "the Gate's table of held acts", instead))
 }
 
 /// `checkin.open_sudo` with the strength of the proof the Gate took from the caller (People's `Proved::strength`): the
@@ -517,6 +551,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<WithdrawArgs>(Name::new("checkin.withdraw_args"));
     w.form::<GiveMoreTimeArgs>(Name::new("checkin.give_more_time_args"));
     w.form::<Vec<OpenAskSeen>>(Name::new("checkin.open_asks_seen"));
+    w.form::<Vec<OwnHeldActSeen>>(Name::new("checkin.own_held_acts_seen"));
     w.form::<Vec<core_checkin::EraseEntry>>(Name::new("checkin.erase_entries"));
     w.form::<OpenSudoArgs>(Name::new("checkin.open_sudo_args"));
     w.form::<ModeChange>(Name::new("checkin.mode_change"));

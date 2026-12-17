@@ -78,6 +78,7 @@ pub(crate) enum Step {
     AdmitAgent,
     AdmitAgentOfAct,
     OpenAsks,
+    OwnHeldActs,
 }
 
 /// One verb's route.
@@ -122,6 +123,14 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("pack.list_verbs", Hands::VerbTable, Step::ListVerbs, false, "pack::verbs_here", "nothing: a read"),
     route("pack.list_catalogue", Hands::VerbTable, Step::ListCatalogue, false, "pack::listing_here", "nothing: a read"),
     route("checkin.open_asks", Hands::HeldActs, Step::OpenAsks, false, "checkin::open_asks_seen", "nothing: a read"),
+    route(
+        "checkin.own_held_acts",
+        Hands::HeldActs,
+        Step::OwnHeldActs,
+        false,
+        "held::own_waiting (its body refuses: it is not handed the held acts)",
+        "nothing: a read",
+    ),
     route("pack.admit_agent", Hands::InstallersKey, Step::AdmitAgent, false, "pack_tap::tapped_admission", "nothing: the admission and the give signed by the installer's key, appended and folded in the act's commit"),
     route("pack.admit_agent_of_act", Hands::InstallersKey, Step::AdmitAgentOfAct, false, "pack_tap::act_admission", "nothing: the admission and the give signed by the key of the person whose act it is, appended and folded in the act's commit"),
 ];
@@ -680,6 +689,13 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
                 let theirs = origin.callee_rows().map(|(pack, rows)| rows.iter().map(|(key, _)| part_b::checkin::NamedRowShown { key: key.clone(), shown: None, through: Some(pack.clone()) }).collect()).unwrap_or_else(Vec::new);
                 ask.named = callers.chain(theirs).collect();
             }
+            Ok(plain(part_b::output(&seen), Batch::new(), &view))
+        }
+        // The proved caller's own held acts whose asks still wait and no one else's, for an Owner
+        // as for anyone; a machine or a pack is no person, refused as `checkin.open_asks` is.
+        Step::OwnHeldActs => {
+            let me = core_decls::grant::Holder::person(part_b::person_of(&cx)?);
+            let seen = super::held::own_waiting(&read.snapshot, &me);
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }
         // The pack tap: the admission the installer's act named, signed with the installer's key kept here; and (need
