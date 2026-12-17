@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version};
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -83,6 +83,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
             Undo::Unstated,
             &pin_rows,
         ),
+        VerbDecl::read(verbs::ROOM_PIN_READ, form::ROOM_PIN_READ_ARGS, form::ROOM_PINS),
     ]
 }
 

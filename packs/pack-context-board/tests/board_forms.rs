@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The pin line `declaration_pin` holds. A change of the declaration moves it.
-const PIN_LINE: &str = "0.2.0 883e8acc209e75ad86ef6e41c3282d539dd95311cf9ffb0f0c51f06aa320442a";
+const PIN_LINE: &str = "0.3.0 9f7accfc395c09f8b6c5736e1555d4894121f3e8dfd394e5c9d6cef2fc43edcd";
 
 const PLACE: Purpose = Purpose::new("board.forms.door");
 

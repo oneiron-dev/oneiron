@@ -2,11 +2,11 @@
 //! the pin, and an erase of the row takes the pin with it.
 
 use super::{Call, unreadable};
-use crate::forms::{PinArgs, PinRef, Pinned, RoomPin, RoomPinPutArgs};
+use crate::forms::{PinArgs, PinRef, Pinned, RoomPin, RoomPinPutArgs, RoomPinReadArgs, RoomPins};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::{Place, Window};
+use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 use core_pack_api::{ActInput, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use serde::de::DeserializeOwned;
@@ -145,6 +145,30 @@ pub(crate) fn put_room_pin(
         std::slice::from_ref(&pin.row),
     )?;
     Ok((pin, batch))
+}
+
+/// `board.room_pin.read`: the room's own list, for a current member at the room's place. A pin is
+/// shown only while this reader's view gives its pinned row; any other is left out whole (no row,
+/// reason or byline). Reading the list grants no access to a pinned row.
+pub(crate) fn read_room(call: &Call<'_>, args: RoomPinReadArgs) -> Result<RoomPins, Refusal> {
+    room_place(call, args.room)?;
+    let prefix = [args.room.to_stored().as_slice(), b"/"].concat();
+    let mut pins: Vec<RoomPin> = call
+        .own_rows(&kinds::ROOM_PIN, &prefix)
+        .into_iter()
+        .filter_map(|(_, row)| row.read_in_form::<RoomPin>().ok())
+        .filter(|pin| pin.room == args.room && call.view.get(&pin.row).is_some())
+        .collect();
+    pins.sort_by(|a, b| pin_order(a).cmp(&pin_order(b)));
+    Ok(RoomPins {
+        room: args.room,
+        pins,
+    })
+}
+
+/// The order of a room's list: the oldest pin first, then by the pinned row's table and key.
+fn pin_order(pin: &RoomPin) -> (Moment, &str, &[u8]) {
+    (pin.pinned_at, pin.row.table.as_str(), &pin.row.key)
 }
 
 /// The Gate filters pins by source visibility. Also keep the shared list in its room:

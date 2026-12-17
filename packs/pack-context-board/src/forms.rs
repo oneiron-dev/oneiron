@@ -26,6 +26,8 @@ pub mod names {
     pub const PINNED: Name = Name::new("board.form.pinned");
     pub const ROOM_PIN_PUT_ARGS: Name = Name::new("board.form.room_pin_put_args");
     pub const ROOM_PIN: Name = Name::new("board.form.room_pin");
+    pub const ROOM_PIN_READ_ARGS: Name = Name::new("board.form.room_pin_read_args");
+    pub const ROOM_PINS: Name = Name::new("board.form.room_pins");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -401,6 +403,20 @@ pub struct RoomPin {
     pub pinned_at: Moment,
 }
 
+/// The arguments of `board.room_pin.read`: the room whose shared pins a current member reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPinReadArgs {
+    pub room: Id,
+}
+
+/// What `board.room_pin.read` answers: the room's shared pins, each with its byline, oldest first.
+/// A pin whose pinned row the reader may not read now is left out whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPins {
+    pub room: Id,
+    pub pins: Vec<RoomPin>,
+}
+
 /// Walks every form the declaration names, once each, with its Rust type.
 /// An input is the args inside the core's frame; an output is the answer.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
@@ -419,6 +435,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Pinned>(names::PINNED);
     w.form::<RoomPinPutArgs>(names::ROOM_PIN_PUT_ARGS);
     w.form::<RoomPin>(names::ROOM_PIN);
+    w.form::<RoomPinReadArgs>(names::ROOM_PIN_READ_ARGS);
+    w.form::<RoomPins>(names::ROOM_PINS);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }

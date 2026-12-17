@@ -54,6 +54,7 @@ pub mod verbs {
     pub const PIN_PUT: Name = Name::new("board.pin.put");
     pub const PIN_DROP: Name = Name::new("board.pin.drop");
     pub const ROOM_PIN_PUT: Name = Name::new("board.room_pin.put");
+    pub const ROOM_PIN_READ: Name = Name::new("board.room_pin.read");
 }
 
 /// The port other packs fill with a section of the frame, and its one operation.
