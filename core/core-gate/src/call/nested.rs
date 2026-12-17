@@ -1019,6 +1019,29 @@ impl CoreCalls for GateCalls<'_> {
         model_reads::made_with_of_receipt(&gate.store.snapshot(), shown.stamp.basis)
     }
 
+    fn turn_making_model(&self, row: &RowKey) -> Option<String> {
+        use core_rows::conversation::{PORT_CONVERSATION_KEEPER, TABLE_TURN};
+
+        if row.table != TABLE_TURN || self.stopped.borrow().is_some() {
+            return None;
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        if !gate
+            .tables
+            .keeper_of(&PORT_CONVERSATION_KEEPER)
+            .is_some_and(|pin| pin.name == self.pack)
+        {
+            return None;
+        }
+        let view = self.header.memory.act_view();
+        let stored = view.get(row)?;
+        if stored.kind != TABLE_TURN {
+            return None;
+        }
+        model_reads::made_with_of_receipt(&view.whole(), stored.stamp.basis)
+            .map(|m| m.answered.unwrap_or(m.model))
+    }
+
     // Need PERSONA-N5-RECEIPT-READ: judged on the act's proved actor, the packs the Gate proved and the folded state it holds, never on the input.
     fn models_of_persons_acts(&self, person: core_base::fingerprint::Id, after: Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>) -> Result<Vec<core_pack_api::ModelOfAct>, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {

@@ -648,7 +648,14 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
                 Ok(cut) => cut,
                 Err(refused) => return Some(Err(page_refused(refused))),
             };
-            done(&crate::forms::TurnModels { turns: list[cut.start..cut.end].iter().map(|(id, _)| crate::forms::TurnModel { turn: *id, model: None }).collect(), next_after: cut.next_after }, Batch::new())
+            let turns = list[cut.start..cut.end]
+                .iter()
+                .map(|(id, _)| crate::forms::TurnModel {
+                    turn: *id,
+                    model: call.core.turn_making_model(&turn_row_key(room, *id)),
+                })
+                .collect();
+            done(&crate::forms::TurnModels { turns, next_after: cut.next_after }, Batch::new())
         }
     };
     Some(Ok(answer))

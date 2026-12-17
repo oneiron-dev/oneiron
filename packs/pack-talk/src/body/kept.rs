@@ -237,9 +237,6 @@ fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
 }
 
 /// The rows of a conversation, read and written.
-// NEED[MADE-WITH]: `talk.read.turn_models` names the model of each TURN. The core writes the model on the receipt
-// of the act (`Receipt::made_with`), and a row names its act (`Stamp::basis`), but the contract hands a body no
-// read of a receipt (need TALK-N4): until then `model: None`. It reads no row of another pack for it.
 pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
     match ask {
         Ask::Post { ask, stream, stated } => {
@@ -356,7 +353,8 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             if !matches!(read_ask, ReadAsk::Room(_)) && read.standing.turns.iter().all(|t| read.standing.unseen.contains(&t.id)) && roster_out_of_sight(call, read_ask.room()) {
                 return Err(refuse(words::NOT_IN_ROOM, format!("room {} is not a room this reader is in at this place: it reads no turn and no roster of it here", read_ask.room())));
             }
-            answer_read(&read, read_ask, rows, Freshness { now: call.cx.at, fresh_for_ms })
+            let fresh = Freshness { now: call.cx.at, fresh_for_ms };
+            answer_read(call, &read, read_ask, rows, fresh)
         }
     }
 }
@@ -591,7 +589,13 @@ struct Freshness {
 }
 
 /// The six reads, cut from what the act's view gave.
-fn answer_read(read: &Read, ask: ReadAsk, rows: usize, fresh: Freshness) -> Result<Answer, Refusal> {
+fn answer_read(
+    call: &Call<'_>,
+    read: &Read,
+    ask: ReadAsk,
+    rows: usize,
+    fresh: Freshness,
+) -> Result<Answer, Refusal> {
     let mut by_time: Vec<&StandingTurn> = read.standing.turns.iter().filter(|t| !read.standing.unseen.contains(&t.id)).collect();
     by_time.sort_by_key(|t| (t.row.at, t.id));
     // A read's subject this act is not shown names nothing: its replies, its thread and a span from it answer as for
@@ -648,7 +652,14 @@ fn answer_read(read: &Read, ask: ReadAsk, rows: usize, fresh: Freshness) -> Resu
         ReadAsk::TurnModels(args) => {
             let list: Vec<&StandingTurn> = by_time.iter().copied().filter(|t| args.thread.is_none_or(shown) && t.row.thread == args.thread).collect();
             let cut = crate::room_pages::cut_page_after(&list, |t| t.id, args.after, rows).map_err(page_refused)?;
-            done(&TurnModels { turns: list[cut.start..cut.end].iter().map(|t| TurnModel { turn: t.id, model: None }).collect(), next_after: cut.next_after }, Batch::new())
+            let turns = list[cut.start..cut.end]
+                .iter()
+                .map(|t| TurnModel {
+                    turn: t.id,
+                    model: call.core.turn_making_model(&turn_row_key(args.room, t.id)),
+                })
+                .collect();
+            done(&TurnModels { turns, next_after: cut.next_after }, Batch::new())
         }
     };
     Ok(answer)

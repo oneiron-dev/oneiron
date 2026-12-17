@@ -705,6 +705,15 @@ pub trait CoreCalls {
         let _ = (view, row, version);
         None
     }
+    /// Resolves ONLY the model name from the making receipt (`Receipt::made_with`) of a
+    /// `conversation.turn` row held by the calling pack and readable through this act's own
+    /// narrowed view. Returns `None` for any non-turn row, any calling pack that is not the
+    /// installed `memory.conversation_keeper`, any row unseen by the caller, or any turn
+    /// whose making receipt has no model attribution (such as a human-authored turn).
+    fn turn_making_model(&self, row: &RowKey) -> Option<String> {
+        let _ = row;
+        None
+    }
     /// Need PERSONA-N5-RECEIPT-READ of the core wave: the acts of `person` (the proved actor, or the one the act
     /// was for) whose receipts name a model, oldest first by (moment, receipt), strictly after `after` (a page's last
     /// `(at, receipt)`; `None` from the first), at most [`MODELS_OF_ACTS_PAGE`] of them. Judged as the person's
