@@ -55,6 +55,21 @@ pub struct PassArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shown {
     pub grants: Vec<(core_grant::Grant, GrantState)>,
+    /// How each ended Grant of `grants` ended, one entry each, in the same order: of a Grant not
+    /// shown, nothing.
+    #[serde(default)]
+    pub ends: Vec<GrantEndSeen>,
+}
+
+/// Ending details for one visible ended Grant in `grant.show`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantEndSeen {
+    pub grant: core_grant::GrantId,
+    pub cause: core_grant::EndCause,
+    /// The authority clock of the act that ended it, as the log holds that act.
+    pub ended_at: Option<Moment>,
+    /// The person that act's signer speaks for: nobody for a Grant that ran out by its own end.
+    pub ended_by: Option<PersonId>,
 }
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
@@ -227,11 +242,40 @@ fn take_back(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 }
 
 /// A Grant given at a place beyond the caller's reach is not shown: the list is the one a vault without it gives
-/// (`WithinReach`, by the reach the Grant was given at).
+/// (`WithinReach`, by the reach the Grant was given at). The ends are read from that list alone.
 fn show(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
-    let grants = facts.folded.grant.all().filter(|(g, _)| reach.covers_reach(&g.reach)).map(|(g, s)| (g.clone(), s)).collect();
-    Ok(CoreAnswer { output: output(&Shown { grants }), batch: Batch::new(), acts: Vec::new() })
+    let within = facts.folded.grant.all().filter(|(g, _)| reach.covers_reach(&g.reach));
+    let grants: Vec<_> = within.map(|(g, s)| (g.clone(), s)).collect();
+    let ended = grants.iter().filter(|(_, s)| *s == GrantState::Ended);
+    let ends = ended.filter_map(|(g, _)| end_seen(view, facts, g.id)).collect();
+    let shown = Shown { grants, ends };
+    Ok(CoreAnswer { output: output(&shown), batch: Batch::new(), acts: Vec::new() })
+}
+
+/// How one shown Grant ended: Grant's cause, and the moment and the person of the act that ended
+/// it, read from that act as the log holds it. No such act here (one machine with no root, or an
+/// act this log lacks): no moment and nobody. Never a stand-in: not an Owner, not the giver.
+fn end_seen(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    grant: core_grant::GrantId,
+) -> Option<GrantEndSeen> {
+    let ended = facts.folded.grant.end_of(&grant)?;
+    let act = ended.by.and_then(|by| core_vault::log::act(view, &by));
+    let ended_at = act.as_ref().map(|a| a.body.at);
+    // A lapse is the core's own upkeep, signed by the key of the machine that saw the end pass:
+    // a Grant that ran out by its own end was taken by nobody.
+    let taken = act.filter(|_| ended.cause != core_grant::EndCause::RanOut);
+    let ended_by = taken.and_then(|a| signer_person(&facts.folded.people, &a.body));
+    Some(GrantEndSeen { grant, cause: ended.cause, ended_at, ended_by })
+}
+
+/// The person an act's signer speaks for, as People holds the key, when the act names no other
+/// actor (People's first rule of `whom_signer_proves`). A key that speaks for nobody: `None`.
+fn signer_person(people: &core_people::PeoplePart, act: &core_vault::ActBody) -> Option<PersonId> {
+    let person = people.person_of_key(&act.signer)?;
+    act.actor.is_none_or(|actor| actor == person.0).then_some(person)
 }
 
 /// `grant.resume`: the Owner's one act that resumes a paused Grant of an app or agent (S19): the Grant's last use is
