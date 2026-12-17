@@ -440,3 +440,35 @@ impl HeadMoveRow {
         HeadMoveSeen { head_move: self.head_move, before: self.before.clone(), after: self.after.clone(), how: self.how, fork: self.fork, at: self.at, undone: self.undone }
     }
 }
+
+/// Walks every form the declaration names, once each, with the
+/// Rust type its bytes are (the FormWalker seam).
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<EditArgs>(names::EDIT_ARGS);
+    w.form::<Edited>(names::EDITED);
+    w.form::<WriteWholeArgs>(names::WRITE_WHOLE_ARGS);
+    w.form::<WholeWritten>(names::WHOLE_WRITTEN);
+    w.form::<ForkArgs>(names::FORK_ARGS);
+    w.form::<RewriteArgs>(names::REWRITE_ARGS);
+    w.form::<Forked>(names::FORKED);
+    w.form::<AcceptArgs>(names::ACCEPT_ARGS);
+    w.form::<UndoAcceptArgs>(names::UNDO_ACCEPT_ARGS);
+    w.form::<ForkRef>(names::FORK_REF);
+    w.form::<Settled>(names::SETTLED);
+    w.form::<ReadArgs>(names::READ_ARGS);
+    w.form::<DocumentSeen>(names::DOCUMENT_SEEN);
+    w.form::<AnchorArgs>(names::ANCHOR_ARGS);
+    w.form::<AnchorSeen>(names::ANCHOR_SEEN);
+}
+
+#[cfg(test)]
+mod walked {
+    /// Every form the declaration names is walked once, and
+    /// nothing the declaration does not name is walked.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        assert!(walked.against(&crate::declaration()).is_ok());
+    }
+}
