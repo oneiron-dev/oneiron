@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 pub const ANSWER: Name = Name::new("checkin.answer");
 pub const LET_GO: Name = Name::new("checkin.let_go");
 pub const WITHDRAW: Name = Name::new("checkin.withdraw");
+pub const GIVE_MORE_TIME: Name = Name::new("checkin.give_more_time");
+pub const OBJECT: Name = Name::new("checkin.object");
 pub const OPEN_ASKS: Name = Name::new("checkin.open_asks");
 pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
 /// Card T23-FIRST-KEY: the caller opens their own sudo mode, by a fresh login our host attests (a signed moment, never
@@ -54,6 +56,12 @@ pub struct AnswerArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskArgs {
     pub ask: AskId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiveMoreTimeArgs {
+    pub ask: AskId,
+    pub until: core_rows::scope::Moment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +128,32 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         // TRIAL[verbs-b-21]: step 3 1.15 has "let go" and "withdraw" as moves of the core (at the asker's cutoff, at `tick`; when a run is cancelled, a fork ends, a pack is switched off), not of a person. Built as verbs over `on_due` (only once the cutoff has come) and `withdraw` (with the core's reason), for the host and for Run.
         CoreVerb { decl: write(LET_GO, "checkin.ask_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], LET_GO), run: let_go },
         CoreVerb { decl: write(WITHDRAW, "checkin.withdraw_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], WITHDRAW), run: withdraw },
+        CoreVerb {
+            decl: write(
+                GIVE_MORE_TIME,
+                "checkin.give_more_time_args",
+                "checkin.nothing",
+                classes::REVERSIBLE_WORK,
+                Undo::OneWay,
+                &asks,
+                &[],
+                GIVE_MORE_TIME,
+            ),
+            run: give_more_time,
+        },
+        CoreVerb {
+            decl: write(
+                OBJECT,
+                "checkin.ask_args",
+                "checkin.nothing",
+                classes::REVERSIBLE_WORK,
+                Undo::OneWay,
+                &asks,
+                &[],
+                OBJECT,
+            ),
+            run: object,
+        },
         CoreVerb { decl: read(OPEN_ASKS, "checkin.nothing", "checkin.open_asks_seen", powers::READ), run: open_asks },
         CoreVerb { decl: read(ERASE_ENTRIES, "checkin.nothing", "checkin.erase_entries", powers::READ), run: erase_entries },
         // The mode lapses by itself after its idle length; nothing undoes an opening.
@@ -198,6 +232,34 @@ fn let_go(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
 fn withdraw(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: WithdrawArgs = args(&WITHDRAW, input)?;
     let batch = core_checkin::withdraw(view, a.ask, a.why, &here(cx, facts))?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+fn give_more_time(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: GiveMoreTimeArgs = args(&GIVE_MORE_TIME, input)?;
+    let by = person_of(cx)?;
+    let batch =
+        core_checkin::give_more_time(view, a.ask, by, a.until, &here(cx, facts))?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+fn object(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: AskArgs = args(&OBJECT, input)?;
+    let by = person_of(cx)?;
+    let by_is_owner =
+        core_grant::is_owner(by, &facts.folded.grant, &facts.folded.people);
+    let batch =
+        core_checkin::object(view, a.ask, by, by_is_owner, &here(cx, facts))?;
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
@@ -453,6 +515,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Option<core_checkin::ask::Settlement>>(Name::new("checkin.settlement"));
     w.form::<AskArgs>(Name::new("checkin.ask_args"));
     w.form::<WithdrawArgs>(Name::new("checkin.withdraw_args"));
+    w.form::<GiveMoreTimeArgs>(Name::new("checkin.give_more_time_args"));
     w.form::<Vec<OpenAskSeen>>(Name::new("checkin.open_asks_seen"));
     w.form::<Vec<core_checkin::EraseEntry>>(Name::new("checkin.erase_entries"));
     w.form::<OpenSudoArgs>(Name::new("checkin.open_sudo_args"));
