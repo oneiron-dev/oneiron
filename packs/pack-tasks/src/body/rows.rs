@@ -401,6 +401,10 @@ impl Act<'_> {
             brief: with_brief.then(|| self.briefs(task).pop().unwrap_or_default()),
             result,
             ask,
+            key: task_key(task.id),
+            done_at: (task.state == TaskState::Done)
+                .then(|| task.closing().map(|(seen, _)| seen.at))
+                .flatten(),
         }
     }
 

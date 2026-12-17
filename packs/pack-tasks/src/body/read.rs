@@ -104,6 +104,7 @@ impl Act<'_> {
                     meanwhile: spec.default,
                     state: ask.state,
                     answer,
+                    until: (ask.state == TaskState::Asked).then_some(spec.until).flatten(),
                 });
             }
             match walked.next {

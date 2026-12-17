@@ -342,6 +342,7 @@ pub struct QuestionSeen {
     pub meanwhile: DefaultBranch,
     pub state: TaskState,
     pub answer: Option<QuestionAnswer>,
+    pub until: Option<Moment>,
 }
 
 /// What `tasks.questions` answers, in the order of the asks' ids.
@@ -635,6 +636,8 @@ pub struct TaskSeen {
     pub result: Option<ResultSeen>,
     /// For the role `Ask`.
     pub ask: Option<AskSeen>,
+    pub key: RowKey,
+    pub done_at: Option<Moment>,
 }
 
 /// How a try ended.
