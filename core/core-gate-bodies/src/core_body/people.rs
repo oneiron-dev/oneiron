@@ -43,6 +43,8 @@ pub const SET_RECOVERY_ROOT: Name = Name::new("people.set_recovery_root");
 pub const START_WAY_BACK: Name = Name::new("people.start_way_back");
 pub const CANCEL_WAY_BACK: Name = Name::new("people.cancel_way_back");
 pub const READ: Name = Name::new("people.read");
+/// The caller's own person, as the Gate proved it for this call (`read_own_person`).
+pub const READ_OWN: Name = Name::new("people.read_own");
 
 /// The recovery wait when no Setting is handed in: 24 hours, the identity hub's default.
 // TRIAL[verbs-b-4]: no notion declares the owner Setting of the recovery wait (0, 1 h, 24 h, 72 h) that `start_way_back_by_sign_in` is handed; read from `people.recovery_wait_ms` when the Gate hands it, else 24 h.
@@ -212,6 +214,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         },
         CoreVerb { decl: write(CANCEL_WAY_BACK, "people.hold_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, CANCEL_WAY_BACK), run: cancel_way_back },
         CoreVerb { decl: read(READ, "people.nothing", "people.who_is_in", powers::READ), run: read_who_is_in },
+        CoreVerb {
+            decl: read(READ_OWN, "people.nothing", "people.person", powers::READ),
+            run: read_own_person,
+        },
     ]
 }
 
@@ -517,6 +523,25 @@ fn read_who_is_in(
     let answer = WhoIsIn { people, labels };
     Ok(CoreAnswer {
         output: output(&answer),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
+}
+
+/// `people.read_own`: the `PersonId` the Gate proved for this call, the person the key that
+/// signed its challenge speaks for (`person_of`). Never the first person, an id the input or
+/// `for_whom` names, nor the people list: a machine or a pack is refused as no person. It
+/// reads no row, writes none and appends no act.
+fn read_own_person(
+    cx: &ActContext,
+    _view: &dyn View,
+    input: &[u8],
+    _facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let (): () = args(&READ_OWN, input)?;
+    let me = person_of(cx)?;
+    Ok(CoreAnswer {
+        output: output(&me),
         batch: Batch::new(),
         acts: Vec::new(),
     })
