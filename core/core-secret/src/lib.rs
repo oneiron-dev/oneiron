@@ -87,6 +87,7 @@ pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
 pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, KeyRecordsToOpen, NO_KEY_RECORD_HANDED, KeyCommitment, NamedRecord, OpenContext, Protects, Registered, Registration, StoredKind, capsule_id, declared_class, in_inventory, key_record_reference, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
+pub use keystore::owner_confirm::{ConfirmedOwnerSignature, OwnerActClass, OwnerConfirmError};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
 pub use keystore::presence::{
     LOCAL_CONFIRM_WINDOW_MINUTES, LOCAL_CONFIRM_WINDOW_SECS, LocalConfirmMethod,

@@ -23,11 +23,13 @@
 
 pub mod file_keys;
 pub mod local_unlock;
+pub mod owner_confirm;
 pub mod part_keys;
 pub mod presence;
 pub mod witness;
 
 pub use local_unlock::LocalUnlockError;
+pub use owner_confirm::{ConfirmedOwnerSignature, OwnerActClass, OwnerConfirmError};
 pub use presence::{
     LOCAL_CONFIRM_WINDOW_MINUTES, LOCAL_CONFIRM_WINDOW_SECS, LocalConfirmMethod,
     LocalConfirmStatus, read_local_confirm_status,
