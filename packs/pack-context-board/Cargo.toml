@@ -24,6 +24,9 @@ core-vault = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The forms test opens a vault through the base host and calls one verb.
+host-node = { workspace = true }
+serde_json = { workspace = true }
 
 [[test]]
 name = "board"

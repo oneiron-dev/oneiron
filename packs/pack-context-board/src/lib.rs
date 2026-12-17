@@ -17,6 +17,12 @@ mod tests;
 pub use body::{BoardBody, count_tokens};
 pub use declaration::{VERSION, declaration};
 
+/// Every form this pack's declaration names, once each, with its Rust type
+/// (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.
@@ -105,7 +111,15 @@ pub mod words {
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("board.no_such_entry");
 
-    pub const ERRORS: &[Name] = &[FRAME_GONE, SOURCE_HIDDEN, STALE_FRAME, BEYOND_FOLD, INPUT_UNREADABLE, LAYOUT_REFUSED, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[
+        FRAME_GONE,
+        SOURCE_HIDDEN,
+        STALE_FRAME,
+        BEYOND_FOLD,
+        INPUT_UNREADABLE,
+        LAYOUT_REFUSED,
+        NO_SUCH_ENTRY,
+    ];
 }
 
 /// The compiled body a host adds beside [`declaration`].

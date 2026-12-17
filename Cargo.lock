@@ -4356,11 +4356,13 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "host-node",
  "postcard",
  "proofs-host",
  "proofs-test-client",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

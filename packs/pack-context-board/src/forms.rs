@@ -330,14 +330,29 @@ pub struct LayoutEdits {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayoutEdit {
     /// The section's share of the cap, in percent; `None` takes the share away.
-    Share { section: String, percent: Option<u8> },
+    Share {
+        section: String,
+        percent: Option<u8>,
+    },
     /// Fold the section to one line, with a note of the agent's own and the rows to keep open.
-    Fold { section: String, note: Option<String>, keep: Vec<RowKey> },
-    Unfold { section: String },
+    Fold {
+        section: String,
+        note: Option<String>,
+        keep: Vec<RowKey>,
+    },
+    Unfold {
+        section: String,
+    },
     /// Show only these people's rows and rows in these states; `None` and empty take the filter away.
-    Filter { section: String, who: Option<WhoFilter>, status: Vec<String> },
+    Filter {
+        section: String,
+        who: Option<WhoFilter>,
+        status: Vec<String>,
+    },
     /// Take every setting of the section away.
-    Reset { section: String },
+    Reset {
+        section: String,
+    },
 }
 
 /// What `board.layout.set` answers: how many edits now wait for the next turn.
@@ -363,4 +378,37 @@ pub struct PinRef {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pinned {
     pub row: RowKey,
+}
+
+/// Walks every form the declaration names, once each, with its Rust type.
+/// An input is the args inside the core's frame; an output is the answer.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<BuildArgs>(names::BUILD_ARGS);
+    w.form::<Frame>(names::FRAME);
+    w.form::<FrameRef>(names::FRAME_REF);
+    w.form::<FoldArgs>(names::FOLD_ARGS);
+    w.form::<Folded>(names::FOLDED);
+    w.form::<Dropped>(names::DROPPED);
+    w.form::<ExpandArgs>(names::EXPAND_ARGS);
+    w.form::<Expanded>(names::EXPANDED);
+    w.form::<LayoutEdits>(names::LAYOUT_EDITS);
+    w.form::<LayoutStaged>(names::LAYOUT_STAGED);
+    w.form::<PinArgs>(names::PIN_ARGS);
+    w.form::<PinRef>(names::PIN_REF);
+    w.form::<Pinned>(names::PINNED);
+    w.form::<SectionRequest>(names::SECTION_REQUEST);
+    w.form::<SectionAnswer>(names::SECTION_ANSWER);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb through the form its declaration names: every
+    /// form is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let check = walked.against(&crate::declaration());
+        assert!(check.is_ok(), "{check:?}");
+    }
 }
