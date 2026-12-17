@@ -738,6 +738,41 @@ fn with_kept_kinds(in_force: &Register<KindDecl>, kept: Vec<(Name, KindDecl)>) -
     b.close()
 }
 
+/// True for a compiled pack the catalogue has installed (active, switched off or removed): its
+/// kinds in force are those its row puts in force. A candidate's are the build's until then.
+fn installed_compiled(compiled: &[Declaration], row: &core_pack::catalogue::CatalogueRow) -> bool {
+    let installed = matches!(
+        row.state,
+        PackState::Active | PackState::Off | PackState::Removed
+    );
+    installed && compiled.iter().any(|c| &c.name == row.name())
+}
+
+/// The table of kinds with the kinds of each compiled pack of `by_pack` taken from its catalogue
+/// row instead of the build: those of its pin in force, or those a removed pack leaves (PK-1);
+/// none when the row puts none in force (pins that stand apart, C76; a declaration that does not
+/// read or is not the pin, told in `left_out`). The build may link another declaration than the
+/// one in force (an upgrade the Owner has not accepted, or the older one after his
+/// `pack.accept_upgrade` on a running Gate): its kinds would refile the rows' words without his
+/// act. A compiled pack the build leaves out (`compiled` holds those in use) gets no kind here.
+fn with_catalogue_kinds(
+    kinds: &Register<KindDecl>,
+    compiled: &[Declaration],
+    mut by_pack: BTreeMap<Name, Vec<KindDecl>>,
+) -> Register<KindDecl> {
+    by_pack.retain(|pack, _| compiled.iter().any(|c| &c.name == pack));
+    let mut b = RegisterBuilder::new("kind");
+    for d in kinds.iter().filter(|d| !by_pack.contains_key(&d.owner)) {
+        let _ = b.declare(&d.owner, d.name.clone(), d.what.clone());
+    }
+    for (pack, in_force) in by_pack {
+        for kind in in_force {
+            let _ = b.declare(&pack, kind.name.clone(), kind);
+        }
+    }
+    b.close()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Purposes and kinds of signed act
 // ---------------------------------------------------------------------------------------------
@@ -899,7 +934,9 @@ pub fn build_tables(core: &Declaration, compiled: &[Declaration], catalogue: &dy
 /// 2. the catalogue's declarations in force: the pin in force of each pack that is active,
 ///    switched off or removed (its rows outlive it, PK-1, so its kinds stay in the table of
 ///    kinds); a candidate is not in force; a compiled pack's row stands for the build's
-///    declaration, which is taken instead;
+///    declaration, which is taken instead, but for its kinds: once the catalogue has installed
+///    the pack, its kinds are those its row puts in force (`with_catalogue_kinds`), so a build
+///    that links another declaration of it changes no kind before the Owner accepts that one;
 /// 3. each of them that fits is taken, in name order, until no more fits; one that clashes or
 ///    names what nobody declares is left out with its refusal and the vault still opens (PK-5).
 pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue: &dyn View) -> Result<OpenedTables, Refusal> {
@@ -912,14 +949,17 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     let mut left_out: Vec<(Pin, Refusal)> = Vec::new();
     let mut no_pin_in_force = Vec::new();
     let mut kept_kinds: Vec<(Name, KindDecl)> = Vec::new();
+    // Each compiled pack the catalogue has installed, with the kinds its row puts in force.
+    let mut catalogue_kinds: BTreeMap<Name, Vec<KindDecl>> = BTreeMap::new();
     for row in rows {
         let name = row.name().clone();
         if name == CORE {
             core_row = if row.choice.pin == core.pin() { CoreRow::Same } else { CoreRow::Other(row.choice.pin.clone()) };
             continue;
         }
-        if compiled.iter().any(|c| c.name == name) {
-            continue;
+        if installed_compiled(compiled, &row) {
+            // Its kinds: none but those its row puts in force below, never the build's.
+            catalogue_kinds.insert(name.clone(), Vec::new());
         }
         // CHOICE[C61]: a pack switched off or removed keeps its declaration in the tables while its rows may remain.
         if row.state == PackState::Removed {
@@ -953,6 +993,11 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
             Err(refusal) => left_out.push((pin, refusal)),
         }
     }
+    // A compiled pack's declaration in force gives its kinds alone; the rest of it is the build's.
+    let (of_compiled, mut pending): (Vec<Declaration>, Vec<Declaration>) = pending
+        .into_iter()
+        .partition(|d| catalogue_kinds.contains_key(&d.name));
+    catalogue_kinds.extend(of_compiled.into_iter().map(|d| (d.name, d.kinds)));
     pending.sort_by(|a, b| a.name.cmp(&b.name));
     let keeper_ports: Vec<&Name> = core.kinds.iter().filter_map(|k| k.keeper_port.as_ref().map(|p| &p.port)).collect();
     for port in &keeper_ports {
@@ -989,7 +1034,8 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
 
     let (mut tables, more) = core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?;
     left_out.extend(more);
-    tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
+    let in_force = with_catalogue_kinds(&tables.kinds, compiled, catalogue_kinds);
+    tables.kinds = with_kept_kinds(&in_force, kept_kinds);
     left_out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
 }
@@ -1591,6 +1637,63 @@ pub(crate) mod tests {
         apply(&mut w, b);
         let t = build_tables(&core(), &[], &store.snapshot()).expect("opens");
         assert!(!t.kinds.contains(&n("mail.message")));
+    }
+
+    /// A compiled pack the catalogue has installed has the kinds its row puts in force, whatever
+    /// declaration the build links: those of the pin in force (not a newer build's before the
+    /// Owner accepts it, not an older build's after he did), those of an older declaration it
+    /// still holds rows of (PK-1), and once it is removed, what it leaves.
+    #[test]
+    fn a_compiled_pack_installed_has_the_kinds_its_catalogue_row_puts_in_force() {
+        let (store, mut w) = store_with_core();
+        let first = words_pack("notes");
+        install_active(&store, &mut w, &first);
+        let old_kind = n("notes.note");
+        let row = RowKey::new(old_kind.clone(), b"one".to_vec());
+        let note = core_rows::store::Draft::of(row, old_kind.clone(), place(), &"a note");
+        apply(&mut w, Batch::new().put(note));
+        let version = |major, kind: &'static str| {
+            let mut d = first.clone();
+            d.version = Version::new(major, 0, 0);
+            d.kinds = vec![KindDecl::new(n(kind), n(kind), Shape::Table)];
+            d
+        };
+        let (second, third) = (version(2, "notes.page"), version(3, "notes.sheet"));
+        let upgrade = core_pack::catalogue::upgrade(&store.snapshot(), &second, place());
+        apply(&mut w, upgrade.expect("an upgrade beside the pin").1);
+        let accepted =
+            core_pack::catalogue::accept_upgrade(&store.snapshot(), &n("notes"), true, place());
+        apply(&mut w, accepted.expect("the upgrade is accepted"));
+        let kinds_under = |build: &Declaration| {
+            let opened = open_tables_from(&core(), std::slice::from_ref(build), &store.snapshot());
+            let opened = opened.expect("the vault opens");
+            assert!(opened.left_out.is_empty(), "{:?}", opened.left_out);
+            opened.tables.kinds
+        };
+        for build in [&first, &second, &third] {
+            let kinds = kinds_under(build);
+            assert!(
+                kinds.contains(&n("notes.page")),
+                "the pin in force: {}",
+                build.version
+            );
+            assert!(
+                !kinds.contains(&n("notes.sheet")),
+                "none the Owner has not accepted"
+            );
+            assert_eq!(
+                kinds.owner_of(&old_kind),
+                Some(&n("notes")),
+                "PK-1: rows remain"
+            );
+        }
+        let removed = core_pack::remove(&store.snapshot(), &n("notes"), place());
+        apply(&mut w, removed.expect("removed"));
+        let kinds = kinds_under(&second);
+        assert!(
+            kinds.contains(&n("notes.page")) && kinds.contains(&old_kind),
+            "what it leaves"
+        );
     }
 
     #[test]
