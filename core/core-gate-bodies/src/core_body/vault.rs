@@ -68,6 +68,20 @@ pub struct ReceiptsAsk {
     pub after: Option<ReceiptsCursor>,
 }
 
+/// `vault.receipts` with an optional Grant filter (`under`): narrows the answer to
+/// receipts whose `under` list includes that Grant id; `None` matches [`ReceiptsAsk`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptsByGrantAsk {
+    pub from: Moment,
+    pub to: Moment,
+    /// The `next` of the page before; `None` for the first page.
+    #[serde(default)]
+    pub after: Option<ReceiptsCursor>,
+    /// Optional Grant id filter; `None` returns every receipt in the time stretch.
+    #[serde(default)]
+    pub under: Option<core_base::fingerprint::Id>,
+}
+
 /// Where a page of `vault.receipts` ended: the time and the id of its last receipt (the list's order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ReceiptsCursor {
@@ -195,7 +209,13 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
 /// `call.rs`), so the thousands of heads it reads are not each recorded as served. As built every page reads every
 /// head; a receipt that arrives later from another machine with an earlier moment sorts before a page already read.
 pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let ask: ReceiptsAsk = super::args(&RECEIPTS, input)?;
+    let ask: ReceiptsByGrantAsk = match super::args::<ReceiptsByGrantAsk>(&RECEIPTS, input) {
+        Ok(ask) => ask,
+        Err(_) => {
+            let old: ReceiptsAsk = super::args::<ReceiptsAsk>(&RECEIPTS, input)?;
+            ReceiptsByGrantAsk { from: old.from, to: old.to, after: old.after, under: None }
+        }
+    };
     let owner = cx.actor.as_person().is_some_and(|person| core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people));
     if !owner {
         return Ok(CoreAnswer { output: output(&ReceiptsPage { receipts: Vec::new(), next: None }), batch: Batch::new(), acts: Vec::new() });
@@ -206,6 +226,7 @@ pub fn receipts(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
         .into_iter()
         .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
         .filter(|r| ask.from <= r.at && r.at <= ask.to && after.is_none_or(|after| (r.at, r.id) > after))
+        .filter(|r| ask.under.is_none_or(|grant| r.under.contains(&grant)))
         .collect();
     heads.sort_by_key(|r| (r.at, r.id));
     let more = heads.len() > RECEIPTS_PAGE;
@@ -330,6 +351,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // `HandRootOnArgs` is read for a vault rooted before pins.
     w.form::<HandPinnedRootOnArgs>(Name::new("vault.hand_root_on_args"));
     w.form::<VaultSeen>(Name::new("vault.vault_seen"));
-    w.form::<ReceiptsAsk>(Name::new("vault.receipts_ask"));
+    w.form::<ReceiptsByGrantAsk>(Name::new("vault.receipts_ask"));
     w.form::<ReceiptsPage>(Name::new("vault.receipts_page"));
 }
