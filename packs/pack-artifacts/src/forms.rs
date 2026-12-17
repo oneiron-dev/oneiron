@@ -499,3 +499,58 @@ pub struct NumberingRow {
     /// The greatest number ever given to a version of the file.
     pub high_water: u64,
 }
+
+/// Walks every form the declaration names, once each, with the Rust type
+/// its bytes are (the FormWalker seam, `core_pack_api::forms`): an input
+/// is the `args` inside the core's frame, an output the answer's bytes.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<ArtifactAsked>(names::ARTIFACT_ASKED);
+    w.form::<VersionAsked>(names::VERSION_ASKED);
+    w.form::<Vec<VersionSeen>>(names::VERSIONS);
+    w.form::<Vec<Unit>>(names::UNITS);
+    w.form::<CarryAsked>(names::CARRY_ASKED);
+    w.form::<Carried>(names::CARRIED);
+    w.form::<FileMade>(names::FILE_MADE);
+    w.form::<Pinned>(names::PINNED);
+    w.form::<ListAsked>(names::LIST_ASKED);
+    w.form::<Vec<FileSeen>>(names::FILES);
+    w.form::<ReadAsked>(names::READ_ASKED);
+    w.form::<BytesRead>(names::BYTES_READ);
+    w.form::<Vec<ThreadSeen>>(names::THREADS);
+    w.form::<Upload>(names::UPLOAD);
+    w.form::<Uploaded>(names::UPLOADED);
+    w.form::<FileVersion>(names::FILE_VERSION);
+    w.form::<CommentAsked>(names::COMMENT_ASKED);
+    w.form::<Commented>(names::COMMENTED);
+    w.form::<ThreadNamed>(names::THREAD_NAMED);
+    w.form::<ThreadState>(names::THREAD_STATE);
+    w.form::<Assign>(names::ASSIGN);
+    w.form::<Assigned>(names::ASSIGNED);
+    w.form::<CarryThread>(names::CARRY_THREAD);
+    w.form::<ThreadCarried>(names::THREAD_CARRIED);
+    w.form::<String>(names::BRIEFING);
+    w.form::<Publish>(names::PUBLISH);
+    w.form::<Repoint>(names::REPOINT);
+    w.form::<PointerNamed>(names::POINTER_NAMED);
+    w.form::<Pointed>(names::POINTED);
+    w.form::<Serve>(names::SERVE);
+    w.form::<EntryAsked>(names::ENTRY_ASKED);
+    w.form::<EntryMade>(names::ENTRY_MADE);
+    w.form::<TreeReadAsked>(names::TREE_READ_ASKED);
+    w.form::<EntryRead>(names::ENTRY_READ);
+    w.form::<Admission>(names::ADMISSION);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its
+    /// declaration names: every form the declaration names is walked,
+    /// none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let against = walked.against(&crate::declaration());
+        assert!(against.is_ok(), "{against:?}");
+    }
+}

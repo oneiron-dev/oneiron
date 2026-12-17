@@ -3999,10 +3999,12 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "host-node",
  "postcard",
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
  "similar",
 ]
 

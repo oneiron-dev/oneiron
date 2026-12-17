@@ -26,6 +26,12 @@ pub use body::pointers::pointer_key;
 pub use body::{ArtifactsBody, file_key, version_key};
 pub use declaration::{VERSION, declaration};
 
+/// Every form this pack's declaration names, once each, with its Rust type
+/// (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::base::register::Name;
 
