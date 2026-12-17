@@ -62,7 +62,20 @@ pub fn on_report(kept: Option<&CallRow>, report: &Report, agent: Id, bridge: Nam
     match (kept, report.what) {
         (None, Reported::Rang) => {
             let (state, why) = if line_on { (CallState::Rang, None) } else { (CallState::Missed, Some(words::LINE_OFF)) };
-            let row = CallRow { line: report.line, agent, bridge: Some(bridge), rang_digest: offered, caller: report.caller.clone(), state, why, reviewed: false, rang_at: at, changed_at: at, reach_at_answer: None };
+            let row = CallRow {
+                line: report.line,
+                agent,
+                bridge: Some(bridge),
+                rang_digest: offered,
+                caller: report.caller.clone(),
+                state,
+                why,
+                reviewed: false,
+                rang_at: at,
+                changed_at: at,
+                reach_at_answer: None,
+                picked_documents_at_answer: Vec::new(),
+            };
             Ok(Step { receipt: receipt_of(state), row, write: true })
         }
         (None, Reported::Ended) => Err(Refusal::new(words::NO_SUCH_CALL, "an end was reported of a call that never rang here")),
@@ -94,5 +107,11 @@ pub fn on_answer(row: &CallRow, line_on: bool, reach: Name, at: Moment) -> Resul
     if !line_on {
         return Err(Refusal::new(words::LINE_OFF, "the line is off: `phone.line.on` lets a call be answered"));
     }
-    Ok(CallRow { state: CallState::Answered, changed_at: at, reach_at_answer: Some(reach), ..row.clone() })
+    Ok(CallRow {
+        state: CallState::Answered,
+        changed_at: at,
+        reach_at_answer: Some(reach),
+        picked_documents_at_answer: Vec::new(),
+        ..row.clone()
+    })
 }

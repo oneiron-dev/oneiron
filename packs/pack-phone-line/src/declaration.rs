@@ -9,7 +9,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, ShownTo, Undo, VerbDecl, Version, Words};
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -99,23 +99,45 @@ fn port_entries() -> Vec<VerbDecl> {
     ]
 }
 
-/// Three keys of the brief's four (section 2; ruling (a)): the line's switch and its reach are RISKY, the recording's
-/// announcement NORMAL. `phone.transcript` is not declared until its reader is built: `voice.session`'s start has no
-/// field that says "keep no turns" (NAMES-GAP[voice]; `voice` reads its own `voice.transcripts.keep`).
-/// Reach also admits an item slot for each phone line's identity.
+/// The switch, reach and picked documents are risky; the recording announcement is normal.
+/// Only the two reach keys also admit an item slot for each phone line's identity.
+/// `phone.transcript` waits for a reader: `voice.session` has no "keep no turns" field
+/// (NAMES-GAP[voice]; `voice` reads its own `voice.transcripts.keep`).
 fn line_keys() -> Vec<KeyDecl> {
-    let places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
+    let general = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
+    let places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person, PlaceKind::Item];
     let caller_history = Value::Name(crate::reach::CALLER_HISTORY);
     vec![
-        KeyDecl::new(keys::LINE_ON, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&places).risky(),
+        KeyDecl::new(
+            keys::LINE_ON,
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .at(&general)
+        .risky(),
         KeyDecl::new(
             keys::REACH,
             caller_history.clone(),
             caller_history,
             CompareRule::NotComparable,
         )
-        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person, PlaceKind::Item])
+        .at(&places)
         .risky(),
-        KeyDecl::new(keys::RECORDING, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&places),
+        KeyDecl::new(
+            keys::REACH_DOCUMENTS,
+            Value::List(Vec::new()),
+            Value::List(Vec::new()),
+            CompareRule::NotComparable,
+        )
+        .at(&places)
+        .risky(),
+        KeyDecl::new(
+            keys::RECORDING,
+            Value::Bool(true),
+            Value::Bool(true),
+            CompareRule::NotComparable,
+        )
+        .at(&general),
     ]
 }

@@ -65,7 +65,20 @@ fn report(caller: Option<&str>, what: Reported) -> Report {
 
 fn row(state: CallState) -> CallRow {
     let rang = report(Some("+15550199"), Reported::Rang);
-    CallRow { line: rang.line, agent: id("agent"), bridge: Some(BRIDGE), rang_digest: call::digest(&rang), caller: rang.caller, state, why: None, reviewed: false, rang_at: Moment(1), changed_at: Moment(1), reach_at_answer: None }
+    CallRow {
+        line: rang.line,
+        agent: id("agent"),
+        bridge: Some(BRIDGE),
+        rang_digest: call::digest(&rang),
+        caller: rang.caller,
+        state,
+        why: None,
+        reviewed: false,
+        rang_at: Moment(1),
+        changed_at: Moment(1),
+        reach_at_answer: None,
+        picked_documents_at_answer: Vec::new(),
+    }
 }
 
 fn any_state() -> impl Strategy<Value = CallState> {
@@ -180,7 +193,7 @@ fn a_value_that_is_no_name_reads_as_the_callers_history_and_the_other_reaches_ar
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 d88dcadcabfc884015d9f5a009ef0fc01862991bdf4535e616266ee3edc533a3",
+        "0.3.0 fa6bcb27d18d90ad6d2cc706a270081746148f537321a9693f6468873d674df3",
     );
 }
 

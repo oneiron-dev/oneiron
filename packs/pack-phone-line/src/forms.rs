@@ -129,6 +129,9 @@ pub struct CallRow {
     /// The reach in force when the call was answered (old `voice_call/reach.rs`: the meet with the reach of now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach_at_answer: Option<Name>,
+    /// The line's picked references at answer, only for caller history. Not read authority.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked_documents_at_answer: Vec<String>,
 }
 
 /// The forms of the port `channels.platform` (the names page of `channels`): `describe` only.

@@ -9,7 +9,8 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::setting::{SettingPlace, Source, Value, ValueInForce};
+use core_pack_api::decls::setting::{SettingPlace, SlotStanding, Source, Value, ValueInForce};
+use std::collections::BTreeSet;
 
 /// The default: the caller's own history with this line (old `PhoneReach::Default`).
 pub const CALLER_HISTORY: Name = Name::new("caller_history");
@@ -22,6 +23,32 @@ pub fn for_line(found: Option<&ValueInForce>, line: Id) -> Name {
         Some(v) if v.source == Source::Row(SettingPlace::Item(line)) => name_of(Some(&v.value)),
         _ => CALLER_HISTORY,
     }
+}
+
+/// References only, never authority to read. Lists may contain other kinds of values.
+pub fn picked_documents_of(value: Option<&Value>) -> Vec<String> {
+    let Some(Value::List(items)) = value else {
+        return Vec::new();
+    };
+    let picked: BTreeSet<_> = items
+        .iter()
+        .filter_map(Value::as_text)
+        .filter(|text| !text.is_empty())
+        .collect();
+    picked.into_iter().map(str::to_owned).collect()
+}
+
+/// Never inherit another place's picks, even when the item read falls back to it.
+pub fn picked_for_line(found: Option<&ValueInForce>, line: Id) -> Vec<String> {
+    let Some(found) = found else {
+        return Vec::new();
+    };
+    if found.source != Source::Row(SettingPlace::Item(line))
+        || matches!(found.standing, SlotStanding::Conflict | SlotStanding::Unreadable)
+    {
+        return Vec::new();
+    }
+    picked_documents_of(Some(&found.value))
 }
 
 /// The scope half of a reach (old `CallReach::scope`): every row, a named scope of the Owner's, or none.
@@ -41,6 +68,7 @@ pub struct CallReach {
     pub scope: Scope,
     pub caller_rule: bool,
     pub confined: bool,
+    pub picked_documents: Vec<String>,
 }
 
 impl CallReach {
@@ -49,11 +77,24 @@ impl CallReach {
     /// `include_other_callers` has no place in a name: the narrower reading, REACH-CUSTOM-CALLER-RULE = A).
     /// A value that does not read as a name is the default, never a wider reach.
     pub fn of(value: Option<&Value>) -> CallReach {
-        match value {
-            Some(Value::Name(name)) if name == &WHOLE_VAULT => CallReach { scope: Scope::Whole, caller_rule: false, confined: false },
-            Some(Value::Name(name)) if name != &CALLER_HISTORY => CallReach { scope: Scope::Named(name.clone()), caller_rule: true, confined: false },
-            _ => CallReach { scope: Scope::Whole, caller_rule: true, confined: true },
+        let (scope, caller_rule, confined) = match value {
+            Some(Value::Name(name)) if name == &WHOLE_VAULT => (Scope::Whole, false, false),
+            Some(Value::Name(name)) if name != &CALLER_HISTORY => {
+                (Scope::Named(name.clone()), true, false)
+            }
+            _ => (Scope::Whole, true, true),
+        };
+        CallReach { scope, caller_rule, confined, picked_documents: Vec::new() }
+    }
+
+    /// Only caller history uses the Owner's picks.
+    pub fn of_with_picked(value: Option<&Value>, picked: Vec<String>) -> CallReach {
+        let mut reach = Self::of(value);
+        if reach.confined {
+            let unique: BTreeSet<_> = picked.into_iter().filter(|doc| !doc.is_empty()).collect();
+            reach.picked_documents = unique.into_iter().collect();
         }
+        reach
     }
 
     /// The narrower of two reaches (old `CallReach::meet`): the met scope, either caller rule, either confinement.
@@ -64,7 +105,22 @@ impl CallReach {
             (Scope::Named(a), Scope::Named(b)) if a == b => Scope::Named(a.clone()),
             _ => Scope::Nothing,
         };
-        CallReach { scope, caller_rule: self.caller_rule || other.caller_rule, confined: self.confined || other.confined }
+        let picked_documents = match (self.confined, other.confined) {
+            (true, true) => {
+                let left: BTreeSet<_> = self.picked_documents.iter().collect();
+                let right: BTreeSet<_> = other.picked_documents.iter().collect();
+                left.intersection(&right).map(|&doc| doc.clone()).collect()
+            }
+            (true, false) => self.picked_documents.clone(),
+            (false, true) => other.picked_documents.clone(),
+            (false, false) => Vec::new(),
+        };
+        CallReach {
+            scope,
+            caller_rule: self.caller_rule || other.caller_rule,
+            confined: self.confined || other.confined,
+            picked_documents,
+        }
     }
 
     /// No wider than `other`: every row this reach gives, `other` gives too.

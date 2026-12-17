@@ -73,6 +73,8 @@ pub mod keys {
     pub const LINE_ON: Name = Name::new("phone.line.on");
     /// What a caller may be told: `caller_history` (default), `whole_vault`, or the name of a custom scope. RISKY.
     pub const REACH: Name = Name::new("phone.reach");
+    /// Document references the Owner picked for a line's caller history. RISKY.
+    pub const REACH_DOCUMENTS: Name = Name::new("phone.reach.documents");
     /// A recording is announced to the caller. NORMAL.
     pub const RECORDING: Name = Name::new("phone.recording");
 }

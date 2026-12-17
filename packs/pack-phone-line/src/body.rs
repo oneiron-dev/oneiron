@@ -51,19 +51,24 @@ fn setting_is_on(cx: &ActContext, key: &Name) -> bool {
     matches!(cx.settings.get(key), Some(Value::Bool(true)))
 }
 
-fn line_reach(core: &dyn CoreCalls, line: Id) -> Name {
-    let key = forms::setting::ItemKey { key: keys::REACH, item: line };
+fn read_line_setting(core: &dyn CoreCalls, line: Id, key: Name) -> Option<ValueInForce> {
+    let item = forms::setting::ItemKey { key, item: line };
     let frame = ActInput {
-        args: postcard::to_allocvec(&key).expect("a setting item key is plain data"),
+        args: postcard::to_allocvec(&item).expect("a setting item key is plain data"),
         ..ActInput::default()
     };
     let InnerCall::Done(bytes) = core.call_verb(&forms::setting::READ_ITEM, &frame.encode()) else {
-        return reach::CALLER_HISTORY;
+        return None;
     };
     match postcard::take_from_bytes::<ValueInForce>(&bytes) {
-        Ok((found, [])) if found.key == keys::REACH => reach::for_line(Some(&found), line),
-        _ => reach::CALLER_HISTORY,
+        Ok((found, [])) if found.key == item.key => Some(found),
+        _ => None,
     }
+}
+
+fn line_reach(core: &dyn CoreCalls, line: Id) -> Name {
+    let found = read_line_setting(core, line, keys::REACH);
+    reach::for_line(found.as_ref(), line)
 }
 
 /// The row of a call this act may see: of this pack's table, given by the view, inside the act's place. A row out of
@@ -164,8 +169,13 @@ fn answer_call(declared: &Declaration, cx: &ActContext, view: &dyn View, input: 
         return Err(refuse(words::NO_SUCH_LINE, "the line is no longer bound to this call's agent and bridge"));
     }
     // The reach in force at the answer is kept; the narrowing during the call is Scope's (G31).
-    let reach = line_reach(core, row.line);
-    let next = call::on_answer(&row, setting_is_on(cx, &keys::LINE_ON), reach, cx.at)?;
+    let line_reach = line_reach(core, row.line);
+    let line_on = setting_is_on(cx, &keys::LINE_ON);
+    let mut next = call::on_answer(&row, line_on, line_reach.clone(), cx.at)?;
+    if line_reach == reach::CALLER_HISTORY {
+        let picked = read_line_setting(core, row.line, keys::REACH_DOCUMENTS);
+        next.picked_documents_at_answer = reach::picked_for_line(picked.as_ref(), row.line);
+    }
     let start = CallStart { sample_rate: asked.sample_rate, channels: asked.channels, language: asked.language.clone(), thread: None, voice: None };
     let part = SessionPart { state: None, at_ms: 0, part: PartIn::Start(start) };
     // The chief's rule of landing 61: a call that may be held names in `binds` the row its request is made from (the
