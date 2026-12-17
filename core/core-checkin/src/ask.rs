@@ -1117,6 +1117,11 @@ pub struct OpenAsk {
     pub state: AskState,
     /// "objector": the person may object inside the window, not answer.
     pub may_object: bool,
+    pub opened_at: Moment,
+    pub rung_ends: Option<Moment>,
+    pub cutoff: Option<Moment>,
+    pub silence_end: crate::SilenceEnd,
+    pub answer_kinds: BTreeSet<ProofKind>,
 }
 
 /// The waiting asks by the people they reach (row m3-go-open-asks-read-by-person): an ask's row is filed under each
@@ -1157,6 +1162,11 @@ pub fn open_asks(view: &dyn View, for_whom: PersonId) -> Vec<OpenAsk> {
             state: a.state,
             may_object: a.to == AskTo::OtherOwners
                 || (matches!(a.to, AskTo::OwnProof(actor) if actor != for_whom) && a.proof.window_ms.is_some() && !a.window_passed),
+            opened_at: a.opened_at,
+            rung_ends: a.rung_ends,
+            cutoff: a.cutoff,
+            silence_end: end_of_silence(&a),
+            answer_kinds: a.proof.answer.clone().unwrap_or_default(),
         })
         .collect()
 }

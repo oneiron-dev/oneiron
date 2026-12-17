@@ -670,6 +670,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let mut seen = part_b::checkin::open_asks_seen(&cx, &view)?;
             for ask in &mut seen {
                 let Some(held) = held_of_ask(&read.snapshot, ask.ask) else { continue };
+                ask.verb = Some(held.verb.clone());
+                ask.place = Some(held.place);
                 // Need ADEF-NEW-6: a held admission inside a person's act shows what its yes admits.
                 ask.admits = (held.verb == core_pack_api::ADMIT_AGENT_OF_ACT).then(|| postcard::from_bytes::<core_pack_api::ActInput>(&held.input).ok().and_then(|frame| postcard::from_bytes(&frame.args).ok())).flatten();
                 let origin = &held.origin;

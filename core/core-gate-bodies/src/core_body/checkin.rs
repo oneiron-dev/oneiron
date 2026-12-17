@@ -80,6 +80,16 @@ pub struct OpenAskSeen {
     /// yes admits: the agent, the digest of the version, its label and its Grant. Filled by the Gate's step, as
     /// `named` is; `None` for every other ask. It can NOT show the definition's text: only what the admission names.
     pub admits: Option<core_pack_api::AdmitOfActArgs>,
+    /// The held act's verb, filled by the Gate's step as `named` is; `None` when the
+    /// held act is gone.
+    pub verb: Option<Name>,
+    /// The place the held act was called at, filled with `verb`; `None` with it.
+    pub place: Option<core_rows::scope::Place>,
+    pub opened_at: core_rows::scope::Moment,
+    pub rung_ends: Option<core_rows::scope::Moment>,
+    pub cutoff: Option<core_rows::scope::Moment>,
+    pub silence_end: core_checkin::SilenceEnd,
+    pub answer_kinds: BTreeSet<ProofKind>,
 }
 
 /// One row a held call names, as its ask shows it ([`OpenAskSeen::named`]).
@@ -200,7 +210,23 @@ pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSee
     let for_whom = person_of(cx)?;
     Ok(core_checkin::open_asks(view, for_whom)
         .into_iter()
-        .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object, named: Vec::new(), admits: None })
+        .map(|a| OpenAskSeen {
+            ask: a.id,
+            class: a.class,
+            effect: a.effect,
+            asker: a.asker,
+            rung: a.rung,
+            may_object: a.may_object,
+            named: Vec::new(),
+            admits: None,
+            verb: None,
+            place: None,
+            opened_at: a.opened_at,
+            rung_ends: a.rung_ends,
+            cutoff: a.cutoff,
+            silence_end: a.silence_end,
+            answer_kinds: a.answer_kinds,
+        })
         .collect())
 }
 
