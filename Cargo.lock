@@ -2295,6 +2295,7 @@ dependencies = [
  "pack-context-board",
  "pack-dreamer",
  "pack-git-bridge",
+ "pack-lens",
  "pack-memory-consolidation",
  "pack-model-routing",
  "pack-model-wire",
