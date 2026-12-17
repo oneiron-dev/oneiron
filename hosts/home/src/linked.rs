@@ -30,6 +30,11 @@ pub fn linked() -> Linked {
         .pack(pack_code_mode::declaration(), pack_code_mode::body(), pack_code_mode::forms)
         .pack(pack_code_history::declaration(), pack_code_history::body(), code_forms)
         .pack(pack_code_workspace::declaration(), pack_code_workspace::body(), pack_code_workspace::forms)
+        .pack(
+            pack_context_board::declaration(),
+            pack_context_board::body(),
+            pack_context_board::forms,
+        )
 }
 
 /// `code` is linked for the names `workspace` declares against it (the undo of a save is `code.change.withdraw`); its

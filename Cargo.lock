@@ -2291,6 +2291,7 @@ dependencies = [
  "pack-code-history",
  "pack-code-mode",
  "pack-code-workspace",
+ "pack-context-board",
  "pack-dreamer",
  "pack-git-bridge",
  "pack-memory-consolidation",
