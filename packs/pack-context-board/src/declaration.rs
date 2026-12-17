@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version};
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -24,13 +24,18 @@ pub const FOLD_ATTENTION_ROWS: i64 = 3;
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    // A frame and a pin name the rows they show as their sources: each is given only to a reader of all of them,
-    // and an erase of a source reaches it. A layout holds keys, shares and state tokens and no word of content.
-    // All three are keyed by the person or agent they belong to, and go with the erase of that one: a frame holds
-    // what its reader was served.
-    let shown_to_readers_of_sources = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    // Frames and pins go with their sources. Personal rows also go with the reader,
+    // and shared pins with the room.
+    let shown_to_readers_of_sources = |kind: Name| {
+        KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)
+    };
     let person = [Name::new("people.person")];
-    d.kinds = vec![shown_to_readers_of_sources(kinds::FRAME).goes_with(&person), KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table).goes_with(&person), shown_to_readers_of_sources(kinds::PIN).goes_with(&person)];
+    d.kinds = vec![
+        shown_to_readers_of_sources(kinds::FRAME).goes_with(&person),
+        KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table).goes_with(&person),
+        shown_to_readers_of_sources(kinds::PIN).goes_with(&person),
+        shown_to_readers_of_sources(kinds::ROOM_PIN).goes_with(&[Name::new("scope.room_roster")]),
+    ];
     d.effects = [effects::FRAME_ROWS, effects::LAYOUT_ROWS, effects::PIN_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.ports_offered = vec![PortDecl::new(port::SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).with(PortOperation::new(port::FILL, Reach::Inside, form::SECTION_REQUEST, form::SECTION_ANSWER))];
     d.verbs = declared_verbs();
@@ -70,6 +75,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::LAYOUT_SET, form::LAYOUT_EDITS, form::LAYOUT_STAGED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::LAYOUT_SET }, &[effects::LAYOUT_ROWS]),
         VerbDecl::write(verbs::PIN_PUT, form::PIN_ARGS, form::PINNED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::PIN_DROP }, &pin_rows),
         VerbDecl::write(verbs::PIN_DROP, form::PIN_REF, form::PINNED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::PIN_PUT }, &pin_rows),
+        VerbDecl::write(
+            verbs::ROOM_PIN_PUT,
+            form::ROOM_PIN_PUT_ARGS,
+            form::ROOM_PIN,
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &pin_rows,
+        ),
     ]
 }
 

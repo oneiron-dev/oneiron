@@ -35,8 +35,10 @@ pub mod kinds {
     pub const FRAME: Name = Name::new("board.frame");
     /// One agent's own layout: shares, folded sections, filters, and the edits that wait for the next turn.
     pub const LAYOUT: Name = Name::new("board.layout");
-    /// A row an agent or a room pinned, with the reason.
+    /// A reader's personal pin.
     pub const PIN: Name = Name::new("board.pin");
+    /// A room's shared pin, with the reason and the member who pinned it.
+    pub const ROOM_PIN: Name = Name::new("board.room_pin");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -51,6 +53,7 @@ pub mod verbs {
     pub const LAYOUT_SET: Name = Name::new("board.layout.set");
     pub const PIN_PUT: Name = Name::new("board.pin.put");
     pub const PIN_DROP: Name = Name::new("board.pin.drop");
+    pub const ROOM_PIN_PUT: Name = Name::new("board.room_pin.put");
 }
 
 /// The port other packs fill with a section of the frame, and its one operation.
@@ -83,7 +86,7 @@ pub mod keys {
     pub const OUTSIDE_TEXT_FENCED_AS_DATA: Name = Name::new("board.outside_text.fenced_as_data");
 }
 
-/// The effects its writes reach: rows of its own three kinds. Unguarded.
+/// The effects its writes reach: rows of its own kinds. Unguarded.
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const FRAME_ROWS: Name = Name::new("board.frame_rows");
@@ -108,6 +111,8 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("board.input_unreadable");
     /// A layout edit breaks a rule of the layout (a key, a share, a bound).
     pub const LAYOUT_REFUSED: Name = Name::new("board.layout_refused");
+    /// No current room membership at this place for the requested pin.
+    pub const NOT_IN_ROOM: Name = Name::new("board.not_in_room");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("board.no_such_entry");
 
@@ -118,6 +123,7 @@ pub mod words {
         BEYOND_FOLD,
         INPUT_UNREADABLE,
         LAYOUT_REFUSED,
+        NOT_IN_ROOM,
         NO_SUCH_ENTRY,
     ];
 }

@@ -6,7 +6,9 @@ mod kept;
 mod layout_rows;
 mod pins;
 
-use crate::forms::{BuildArgs, ExpandArgs, FoldArgs, FrameRef, LayoutEdits, PinArgs, PinRef};
+use crate::forms::{
+    BuildArgs, ExpandArgs, FoldArgs, FrameRef, LayoutEdits, PinArgs, PinRef, RoomPinPutArgs,
+};
 use crate::{declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
@@ -95,16 +97,31 @@ impl CompiledBody for BoardBody {
         } else if name == &verbs::LAYOUT_SET {
             let (staged, batch) = layout_rows::stage(&call, args::<LayoutEdits>(&bytes, "the layout's edits")?)?;
             done(&staged, batch)
-        } else if name == &verbs::PIN_PUT {
-            let (pinned, batch) = pins::put(&call, args::<PinArgs>(&bytes, "the pin")?)?;
-            done(&pinned, batch)
         } else {
-            let (pinned, batch) = pins::drop(&call, args::<PinRef>(&bytes, "the pin to drop")?);
-            done(&pinned, batch)
+            pin_call(&call, name, &bytes)
         }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
+    }
+}
+
+fn pin_call(call: &Call<'_>, name: &Name, bytes: &[u8]) -> Result<Answer, Refusal> {
+    if name == &verbs::PIN_PUT {
+        let (pinned, batch) = pins::put(call, args::<PinArgs>(bytes, "the pin")?)?;
+        done(&pinned, batch)
+    } else if name == &verbs::PIN_DROP {
+        let (pinned, batch) = pins::drop(call, args::<PinRef>(bytes, "the pin to drop")?);
+        done(&pinned, batch)
+    } else if name == &verbs::ROOM_PIN_PUT {
+        let pin = args::<RoomPinPutArgs>(bytes, "the room pin")?;
+        let (pinned, batch) = pins::put_room_pin(call, pin)?;
+        done(&pinned, batch)
+    } else {
+        Err(Refusal::new(
+            words::NO_SUCH_ENTRY,
+            format!("unknown pin verb {name}"),
+        ))
     }
 }

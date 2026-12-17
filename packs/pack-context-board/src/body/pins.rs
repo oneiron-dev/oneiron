@@ -1,12 +1,15 @@
-//! Pins: a row an agent pinned to its board, with the reason. A pin names its row as its source, so it is shown
-//! only to a reader of that row and goes with it on an erase: a pin admits nothing.
+//! Personal and room pins name the pinned row as their source. Only readers of that row see
+//! the pin, and an erase of the row takes the pin with it.
 
 use super::{Call, unreadable};
-use crate::forms::{PinArgs, PinRef, Pinned};
-use crate::kinds;
+use crate::forms::{PinArgs, PinRef, Pinned, RoomPin, RoomPinPutArgs};
+use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::{Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
+use core_pack_api::{ActInput, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The most bytes of a pin's reason: a ceiling in code.
@@ -15,6 +18,8 @@ pub const REASON_MAX_BYTES: usize = 512;
 pub const PINS_SHOWN_MAX: usize = 64;
 
 const PURPOSE_PIN: Purpose = Purpose::new("board.pin");
+const PURPOSE_ROOM_PIN: Purpose = Purpose::new("board.room_pin");
+const READ_ROOMS: Name = Name::new("scope.read_rooms");
 
 /// The stored form of a `board.pin` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,8 +53,123 @@ pub(crate) fn drop(call: &Call<'_>, pin: PinRef) -> (Pinned, Batch) {
     (Pinned { row: pin.row }, batch)
 }
 
-/// The reader's pins at the call's place whose rows today's view gives, in key order: the pin and its row.
+/// One entry of `scope.read_rooms`. The roster itself does not carry the room's place.
+#[derive(Deserialize)]
+struct ScopeRoom {
+    room: Id,
+    place: Place,
+    in_now: bool,
+}
+
+fn not_in_room() -> Refusal {
+    Refusal::new(words::NOT_IN_ROOM, "no current room membership at this place")
+}
+
+fn read_scope<T: DeserializeOwned>(
+    call: &Call<'_>,
+    verb: &Name,
+    args: Vec<u8>,
+) -> Result<T, Refusal> {
+    let input = ActInput {
+        args,
+        ..ActInput::default()
+    };
+    match call.core.call_verb(verb, &input.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| not_in_room()),
+        InnerCall::Refused(refusal) => Err(refusal),
+        _ => Err(not_in_room()),
+    }
+}
+
+fn room_place(call: &Call<'_>, room: Id) -> Result<Place, Refusal> {
+    let query = ScopeRosterQuery {
+        of: room,
+        within: Window::ALWAYS,
+        labels: false,
+    };
+    let args = postcard::to_allocvec(&query).expect("plain data");
+    let roster: Option<ScopeRoster> = read_scope(call, &READ_ROSTER, args)?;
+    let roster = roster
+        .filter(|r| r.of == room && !r.private_thread)
+        .ok_or_else(not_in_room)?;
+    let member = call.cx.for_whom.person_id().ok_or_else(not_in_room)?;
+    if !roster.member(&member).is_some_and(|m| m.in_now) {
+        return Err(not_in_room());
+    }
+    // The Gate checks both grants. A different actor must actually be an agent.
+    let actor = call.cx.actor.id;
+    if actor != member && !roster.member(&actor).is_some_and(|m| m.agent) {
+        return Err(not_in_room());
+    }
+    // Scope also allows a read from a wider place. Never write the pin there.
+    let rooms: Vec<ScopeRoom> = read_scope(call, &READ_ROOMS, Vec::new())?;
+    rooms
+        .into_iter()
+        .find(|r| r.room == room && r.place == call.cx.place)
+        .map(|r| r.place)
+        .ok_or_else(not_in_room)
+}
+
+fn room_key(room: Id, row: &RowKey) -> RowKey {
+    let target = Id::of(PURPOSE_ROOM_PIN, &[row.table.as_str().as_bytes(), &row.key]);
+    let key = [room.to_stored().as_slice(), b"/", target.to_stored().as_slice()].concat();
+    RowKey::new(kinds::ROOM_PIN, key)
+}
+
+pub(crate) fn put_room_pin(
+    call: &Call<'_>,
+    args: RoomPinPutArgs,
+) -> Result<(RoomPin, Batch), Refusal> {
+    if args.reason.len() > REASON_MAX_BYTES {
+        return Err(unreadable("a pin's reason of more than 512 bytes"));
+    }
+    let place = room_place(call, args.room)?;
+    let pinned_by = call.cx.for_whom.id;
+    let actor = call.cx.actor.id;
+    let pin = RoomPin {
+        room: args.room,
+        row: args.row,
+        reason: args.reason,
+        pinned_by,
+        via_agent: (actor != pinned_by).then_some(actor),
+        pinned_at: call.cx.at,
+    };
+    let key = room_key(pin.room, &pin.row);
+    let draft = Draft::in_form(key, kinds::ROOM_PIN, place, &pin)
+        .map_err(|_| unreadable("the room pin"))?;
+    let batch = call.core.memory().put_table_row(
+        call.view,
+        call.kind(&kinds::ROOM_PIN),
+        &call.writer(),
+        draft,
+        std::slice::from_ref(&pin.row),
+    )?;
+    Ok((pin, batch))
+}
+
+/// The Gate filters pins by source visibility. Also keep the shared list in its room:
+/// a grant reaching the whole place does not itself make the reader a room member.
+fn shared(call: &Call<'_>) -> impl Iterator<Item = PinRow> {
+    let rooms: Vec<ScopeRoom> = read_scope(call, &READ_ROOMS, Vec::new()).unwrap_or_default();
+    rooms
+        .into_iter()
+        .filter(|room| room.in_now)
+        .flat_map(move |room| call.own_rows(&kinds::ROOM_PIN, &room.room.to_stored()))
+        .filter_map(|(_, row)| row.read_in_form::<RoomPin>().ok())
+        .map(|pin| PinRow {
+            row: pin.row,
+            reason: pin.reason,
+        })
+}
+
+/// Personal pins first, then room pins, in key order under the same frame ceiling.
 pub(crate) fn shown(call: &Call<'_>) -> Vec<(PinRow, Row)> {
     let prefix = [call.cx.for_whom.id.to_stored().as_slice(), b"/"].concat();
-    call.own_rows(&kinds::PIN, &prefix).into_iter().filter_map(|(_, row)| row.read_in_form::<PinRow>().ok()).filter_map(|pin| call.view.get(&pin.row).map(|row| (pin, row))).take(PINS_SHOWN_MAX).collect()
+    call.own_rows(&kinds::PIN, &prefix)
+        .into_iter()
+        .filter_map(|(_, row)| row.read_in_form::<PinRow>().ok())
+        .chain(shared(call))
+        .filter_map(|pin| call.view.get(&pin.row).map(|row| (pin, row)))
+        .take(PINS_SHOWN_MAX)
+        .collect()
 }

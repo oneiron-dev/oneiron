@@ -24,6 +24,8 @@ pub mod names {
     pub const PIN_ARGS: Name = Name::new("board.form.pin_args");
     pub const PIN_REF: Name = Name::new("board.form.pin_ref");
     pub const PINNED: Name = Name::new("board.form.pinned");
+    pub const ROOM_PIN_PUT_ARGS: Name = Name::new("board.form.room_pin_put_args");
+    pub const ROOM_PIN: Name = Name::new("board.form.room_pin");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -380,6 +382,25 @@ pub struct Pinned {
     pub row: RowKey,
 }
 
+/// The arguments of `board.room_pin.put`. The Gate supplies the pinner, not the request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPinPutArgs {
+    pub room: Id,
+    pub row: RowKey,
+    pub reason: String,
+}
+
+/// The pin shared by the room, as stored and returned by `board.room_pin.put`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPin {
+    pub room: Id,
+    pub row: RowKey,
+    pub reason: String,
+    pub pinned_by: Id,
+    pub via_agent: Option<Id>,
+    pub pinned_at: Moment,
+}
+
 /// Walks every form the declaration names, once each, with its Rust type.
 /// An input is the args inside the core's frame; an output is the answer.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
@@ -396,6 +417,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<PinArgs>(names::PIN_ARGS);
     w.form::<PinRef>(names::PIN_REF);
     w.form::<Pinned>(names::PINNED);
+    w.form::<RoomPinPutArgs>(names::ROOM_PIN_PUT_ARGS);
+    w.form::<RoomPin>(names::ROOM_PIN);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }
