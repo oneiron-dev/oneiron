@@ -560,7 +560,7 @@ pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach:
 pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_the_way: &crate::types::OnTheWay, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
     let mut power = judge_power_asking(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place, Some(filler))?;
     let way = judge_on_the_way(read, actor, on_the_way, &power.role_table, &power.chain)?;
-    power.allowed = with_way(power.allowed, way);
+    power.allowed = way.merged_with(power.allowed);
     power.on_the_way = Some(on_the_way.clone());
     Ok(power)
 }
@@ -590,20 +590,6 @@ fn packs_on_the_way_reach(read: &ReadState, holders: &[Holder], filler: &Holder,
         }
     }
     Ok(())
-}
-
-/// The yes of a filler's entry with the yes of the holders on the way before it: every Grant on the way is cited,
-/// and on each line the lowest maximum holds.
-fn with_way(own: Allowed, mut way: Allowed) -> Allowed {
-    for under in own.under {
-        if !way.under.contains(&under) {
-            way.under.push(under);
-        }
-    }
-    for (line, most) in own.line_maxima {
-        way.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
-    }
-    way
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2019,7 +2005,7 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     }
     match &judged.power.on_the_way {
         // A fill: the holders on the way hold, at the write too, the power they called the port under.
-        Some(way) => judge_on_the_way(read, &judged.actor, way, &role_table, &chain).map(|way| with_way(allowed, way)).map_err(|r| ended(format!("the power of a holder on the way was not live at the write ({}): {}", r.word, r.why))),
+        Some(way) => judge_on_the_way(read, &judged.actor, way, &role_table, &chain).map(|way| way.merged_with(allowed)).map_err(|r| ended(format!("the power of a holder on the way was not live at the write ({}): {}", r.word, r.why))),
         None => Ok(allowed),
     }
 }
