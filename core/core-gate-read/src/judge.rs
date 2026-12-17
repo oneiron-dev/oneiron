@@ -2005,7 +2005,12 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     }
     match &judged.power.on_the_way {
         // A fill: the holders on the way hold, at the write too, the power they called the port under.
-        Some(way) => judge_on_the_way(read, &judged.actor, way, &role_table, &chain).map(|way| way.merged_with(allowed)).map_err(|r| ended(format!("the power of a holder on the way was not live at the write ({}): {}", r.word, r.why))),
+        Some(way) => judge_on_the_way(read, &judged.actor, way, &role_table, &chain)
+            .map(|way| way.merged_with(allowed))
+            .map_err(|r| ended(format!(
+                "the power of a holder on the way was not live at the write ({}): {}",
+                r.word, r.why
+            ))),
         None => Ok(allowed),
     }
 }
