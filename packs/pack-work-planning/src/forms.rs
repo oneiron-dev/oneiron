@@ -754,3 +754,50 @@ pub mod dispatch {
         pub child: Id,
     }
 }
+
+/// Walks every form the declaration names, once each, with the Rust type
+/// its bytes are (the FormWalker seam, `core_pack_api::forms`): an input
+/// is the `args` inside the core's frame, an output the answer's bytes.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<ShapeArgs>(names::SHAPE_ARGS);
+    w.form::<Shapes>(names::SHAPES);
+    w.form::<CutArgs>(names::CUT_ARGS);
+    w.form::<Cut>(names::CUT);
+    w.form::<PlanRef>(names::PLAN_REF);
+    w.form::<Withdrawn>(names::WITHDRAWN);
+    w.form::<Applied>(names::APPLIED);
+    w.form::<PlanSeen>(names::PLAN_SEEN);
+    w.form::<ForecastArgs>(names::FORECAST_ARGS);
+    w.form::<ForecastSeen>(names::FORECAST_SEEN);
+    w.form::<LaunchArgs>(names::LAUNCH_ARGS);
+    w.form::<Launched>(names::LAUNCHED);
+    w.form::<TeamStartArgs>(names::TEAM_START_ARGS);
+    w.form::<TeamStarted>(names::TEAM_STARTED);
+    w.form::<VoteArgs>(names::VOTE_ARGS);
+    w.form::<SubmitArgs>(names::SUBMIT_ARGS);
+    w.form::<BallotPut>(names::BALLOT_PUT);
+    w.form::<RecordArgs>(names::RECORD_ARGS);
+    w.form::<Recorded>(names::RECORDED);
+    w.form::<TeamRef>(names::TEAM_REF);
+    w.form::<TeamSeen>(names::TEAM_SEEN);
+    w.form::<WorkflowSaveArgs>(names::WORKFLOW_SAVE_ARGS);
+    w.form::<WorkflowSaved>(names::WORKFLOW_SAVED);
+    w.form::<WorkflowRef>(names::WORKFLOW_REF);
+    w.form::<WorkflowSeen>(names::WORKFLOW_SEEN);
+    w.form::<WorkflowRunArgs>(names::WORKFLOW_RUN_ARGS);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its
+    /// declaration names: every form the declaration names is walked,
+    /// none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let against = walked.against(&crate::declaration());
+        assert!(against.is_ok(), "{against:?}");
+        println!("forms walked: {}", against.unwrap());
+    }
+}

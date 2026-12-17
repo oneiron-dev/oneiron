@@ -5586,12 +5586,14 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "host-node",
  "pack-agent-definitions",
  "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
