@@ -287,6 +287,8 @@ fn the_receipts_ask_form_is_walked_as_receipts_by_grant_ask() {
         .map(|(_, form)| form)
         .collect();
     assert_eq!(found.len(), 1);
-    let want = Walked::Form(std::any::type_name::<ReceiptsByGrantAsk>());
+    let want = Walked::Form(std::any::type_name::<
+        core_gate_bodies::core_body::part_b::vault::ReceiptsFilterAsk,
+    >());
     assert_eq!(found[0], &want);
 }

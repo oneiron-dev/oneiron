@@ -4,7 +4,7 @@
 //! identity and how it is rooted.
 
 use super::{draft, effects, needs_root, output, read, write};
-use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, Receipt, ReceiptEnd, ReceiptId};
+use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, ReceiptEnd, ReceiptId};
 use core_decls::grant::Holder;
 use core_grant::HolderPerson;
 use core_rows::scope::Moment;
@@ -172,6 +172,10 @@ pub struct ReceiptsPage {
     pub next: Option<ReceiptsCursor>,
 }
 
+#[path = "record_filter.rs"]
+mod record_filter;
+pub use record_filter::{ReceiptsCountedPage, ReceiptsFilterAsk};
+
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     let gone = [Loss::DataWithNoCopy];
     vec![
@@ -263,136 +267,32 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
 /// receipt. The Gate seeks the page on the whole snapshot without marking heads as served.
 /// A view without that index still scans the heads it shows and sorts them here.
 ///
-/// The ask is read in its fullest form, [`ReceiptsRecordAsk`]: `order` lists the newest first (a
-/// receipt that arrives with a later moment then sorts before a page already read), and `size`
-/// asks a smaller page. An older form ([`ReceiptsByGrantAsk`], [`ReceiptsAsk`]) answers as before.
+/// The ask is read in its fullest form, [`ReceiptsFilterAsk`]: `order` lists the newest first (a
+/// receipt that arrives with a later moment then sorts before a page already read), `size` asks a
+/// smaller page, and `acts_only`, `actor`, and `non_applied` opt into counted Record mode with
+/// per-page `upkeep` counts. Older forms ([`ReceiptsRecordAsk`], [`ReceiptsByGrantAsk`],
+/// [`ReceiptsAsk`]) and asks with no new selector answer with the legacy [`ReceiptsPage`] bytes.
 pub fn receipts(
     cx: &ActContext,
     view: &dyn View,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let ask = record_ask(input)?;
+    let ask = record_filter::decode_ask(input)?;
     let size = page_size(ask.size)?;
     let owner = cx.actor.as_person().is_some_and(|person| {
         core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people)
     });
-    if !owner {
-        return Ok(CoreAnswer {
-            output: output(&ReceiptsPage {
-                receipts: Vec::new(),
-                next: None,
-            }),
-            batch: Batch::new(),
-            acts: Vec::new(),
-        });
-    }
-    let mut heads = indexed_heads(view, &ask, size + 1).unwrap_or_else(|| scan_heads(view, &ask));
-    let more = heads.len() > size;
-    heads.truncate(size);
-    let wrote = |r: &Receipt| {
-        !r.acts.is_empty()
-            || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE]
-                .iter()
-                .any(|table| !view.scan(table, &r.id.0.to_stored()).is_empty())
+    let page = if owner {
+        record_filter::collect_page(view, &ask, size)
+    } else {
+        ReceiptsCountedPage::empty(ask.is_counted())
     };
-    let receipts: Vec<ReceiptListed> = heads
-        .iter()
-        .map(|r| ReceiptListed {
-            at: r.at,
-            did: if wrote(r) { Did::Act } else { Did::Read },
-            verb: r.verb.clone(),
-            actor: r.actor,
-            call: r.call,
-            outer: r.outer,
-            end: r.end,
-            receipt: r.id,
-        })
-        .collect();
-    let next = more
-        .then(|| {
-            receipts.last().map(|r| ReceiptsCursor {
-                at: r.at,
-                receipt: r.receipt,
-            })
-        })
-        .flatten();
     Ok(CoreAnswer {
-        output: output(&ReceiptsPage { receipts, next }),
+        output: output(&page),
         batch: Batch::new(),
         acts: Vec::new(),
     })
-}
-
-/// Move a half-open range past a cursor or the last key of a filtered fetch.
-/// Appending zero gives the first byte string strictly greater than a key.
-fn advance(lo: &mut Vec<u8>, hi: &mut Option<Vec<u8>>, mut key: Vec<u8>, newest: bool) {
-    if newest {
-        if hi.as_ref().is_none_or(|end| key < *end) {
-            *hi = Some(key);
-        }
-    } else {
-        key.push(0);
-        if key > *lo {
-            *lo = key;
-        }
-    }
-}
-
-fn indexed_heads(view: &dyn View, ask: &ReceiptsRecordAsk, want: usize) -> Option<Vec<Receipt>> {
-    let newest = ask.order == ReceiptsOrder::Newest;
-    let mut lo = ask.from.0.to_be_bytes().to_vec();
-    let mut hi = ask.to.0.checked_add(1).map(|t| t.to_be_bytes().to_vec());
-    if let Some(cursor) = ask.after {
-        advance(&mut lo, &mut hi, cursor.index_key(), newest);
-    }
-    let mut heads = Vec::new();
-    loop {
-        let rows = view.indexed_range(&RECEIPT_BY_TIME, &lo, hi.as_deref(), want, newest)?;
-        let full = rows.len() == want;
-        let matching = rows
-            .iter()
-            .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
-            .filter(|r| ask.under.is_none_or(|grant| r.under.contains(&grant)));
-        heads.extend(matching.take(want - heads.len()));
-        if heads.len() == want || !full || ask.under.is_none() {
-            return Some(heads);
-        }
-        let (last, _) = rows.last()?;
-        advance(&mut lo, &mut hi, last.clone(), newest);
-    }
-}
-
-fn scan_heads(view: &dyn View, ask: &ReceiptsRecordAsk) -> Vec<Receipt> {
-    let after = ask.after.map(|c| (c.at, c.receipt));
-    let mut heads: Vec<Receipt> = view
-        .scan(&TABLE_RECEIPT, b"")
-        .into_iter()
-        .filter_map(|(_, row)| row.read_in_form::<Receipt>().ok())
-        .filter(|r| ask.from <= r.at && r.at <= ask.to)
-        .filter(|r| after.is_none_or(|after| ask.order.compare((r.at, r.id), after).is_gt()))
-        .filter(|r| ask.under.is_none_or(|grant| r.under.contains(&grant)))
-        .collect();
-    heads.sort_by(|a, b| ask.order.compare((a.at, a.id), (b.at, b.id)));
-    heads
-}
-
-/// The ask of `vault.receipts`, read as a [`ReceiptsRecordAsk`], else as a [`ReceiptsByGrantAsk`],
-/// else as a [`ReceiptsAsk`]. Postcard fills in no field a shorter form leaves off, so an older
-/// ask reads only as its own form and asks what it asked before: the oldest first, a whole page.
-fn record_ask(input: &[u8]) -> Result<ReceiptsRecordAsk, Refusal> {
-    if let Ok(ask) = super::args::<ReceiptsRecordAsk>(&RECEIPTS, input) {
-        return Ok(ask);
-    }
-    let ask: ReceiptsByGrantAsk = match super::args::<ReceiptsByGrantAsk>(&RECEIPTS, input) {
-        Ok(ask) => ask,
-        Err(_) => {
-            let old: ReceiptsAsk = super::args::<ReceiptsAsk>(&RECEIPTS, input)?;
-            ReceiptsByGrantAsk { from: old.from, to: old.to, after: old.after, under: None }
-        }
-    };
-    let ReceiptsByGrantAsk { from, to, after, under } = ask;
-    Ok(ReceiptsRecordAsk { from, to, after, under, order: ReceiptsOrder::Oldest, size: None })
 }
 
 /// The receipts one page holds: the `size` asked, cut to [`RECEIPTS_PAGE`]; none asked is a
@@ -410,6 +310,7 @@ fn page_size(size: Option<usize>) -> Result<usize, Refusal> {
 mod tests {
     use super::super::testing::*;
     use super::*;
+    use crate::types::Receipt;
 
     #[test]
     fn deleting_and_erasing_ask_the_end_of_the_vault_once() {
@@ -517,6 +418,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // `HandRootOnArgs` is read for a vault rooted before pins.
     w.form::<HandPinnedRootOnArgs>(Name::new("vault.hand_root_on_args"));
     w.form::<VaultSeen>(Name::new("vault.vault_seen"));
-    w.form::<ReceiptsByGrantAsk>(Name::new("vault.receipts_ask"));
-    w.form::<ReceiptsPage>(Name::new("vault.receipts_page"));
+    w.form::<ReceiptsFilterAsk>(Name::new("vault.receipts_ask"));
+    w.form::<ReceiptsCountedPage>(Name::new("vault.receipts_page"));
 }
