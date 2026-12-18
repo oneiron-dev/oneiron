@@ -27,6 +27,7 @@ pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
         .filter(|tr| tr.machine() == me)
         .filter(|tr| tr.closed_as() == Some(&ClosedAs::Ended(EndHow::Done)))
         .filter_map(|tr| tr.record().hold)
+        .filter(|h| !crate::meter::metered_hold(&view, h))
         .filter(|h| core_line::read_hold_row(&view, h).is_some_and(|row| row.stage == HoldStage::Held))
         .collect();
     drop(view);

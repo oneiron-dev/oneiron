@@ -437,7 +437,8 @@ fn land_with_outcomes(
     // The plan's own batch after the fold's rows: what it writes is made on the state the acts
     // leave (the rooting's seal of a project over the fold's views of it), and every expectation is
     // checked against the store before the commit whatever the order of the ops.
-    let mut batch = batch.and(plan.batch);
+    let links = crate::meter::transition(gate, &before, &plan, receipt_id, times.authority)?;
+    let mut batch = batch.and(plan.batch).and(links);
 
     // GA-2, the part this door can carry: the Grants the act runs under still stand in the folded
     // state as this commit leaves it (a take-back folded since the call, or in this very plan).

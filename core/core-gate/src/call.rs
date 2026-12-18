@@ -743,6 +743,7 @@ impl From<CallAnswer> for Turned {
 /// caller's proof of the outer act hands on; read for no other origin.
 fn admit(gate: &Gate, req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
     let read = gate.read_state(times);
+    crate::meter::at_entry(gate, &read.snapshot, req.call).map_err(unstored)?;
     let flight = flight_of(gate, &read, req, origin, of_first, times)?;
     if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
         return Err(repeat(gate, &read, &kept, &flight));
@@ -763,6 +764,29 @@ pub(crate) fn kept_fill_now(gate: &Gate, req: CallReq, origin: Origin, of_first:
     let (answer, sources) = kept_answer_now(gate, &read, &kept, &flight)?;
     let served = read_measurement(&read.snapshot, &call).map(|m| m.served).unwrap_or_default();
     Ok((answer, InnerRead { served, sources, read_bytes: false, floor: None }))
+}
+
+/// Judge the original host request without running a body, spending a proof, or opening an ask.
+pub(crate) fn for_meter(
+    gate: &Gate,
+    read: &ReadState,
+    req: &CallReq,
+    times: Times,
+) -> Result<(ActHeader, Id, Judged), Refusal> {
+    use crate::meter::conflict;
+    if commit::find_call(&read.snapshot, &req.call).is_some() {
+        return Err(conflict());
+    }
+    let f = flight_of(gate, read, req.clone(), Origin::Host, FirstProof::default(), times)
+        .map_err(|turned| match turned.answer {
+            CallAnswer::Refused { refusal, .. } => refusal,
+            _ => conflict(),
+        })?;
+    let judged = judge_flight(gate, read, &f, false)?;
+    if !judged.verb.is_write() {
+        return Err(conflict());
+    }
+    Ok((f.header(judged.input.place, judged.under()), f.request, judged))
 }
 
 /// The flight of a call: the verb, the proof, the request; whether the call was made before is [`admit`]'s.
@@ -1321,7 +1345,13 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
     // Need G3: the act gives back its hold on each part its body staged at its end, done, held or refused; a part a
     // row uses stays, and so does one another open act still holds (`Gate::staged_parts`, the Store's holds).
     let staged_before = gate.staged_parts.len();
+    let previous = gate.metered;
+    gate.metered = match crate::meter::continuation(gate, &f) {
+        Ok(binding) => binding,
+        Err(r) => return unstored(r),
+    };
     let answer = to_the_end(gate, f, times, asked);
+    gate.metered = previous;
     for part in gate.staged_parts.split_off(staged_before) {
         commit::unstage_blob(gate, &part);
     }
@@ -1465,6 +1495,10 @@ fn here(gate: &Gate, times: Times) -> Here {
 /// found, as an earlier run of the act left it (`false`; also when the act holds nothing).
 // CHOICE[C37]: one hold per act, written before the act.
 fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times) -> Result<bool, Refusal> {
+    if let Some(effect) = gate.metered {
+        f.hold = Some(crate::meter::attach(gate, &read.snapshot, effect, judged)?);
+        return Ok(false);
+    }
     let Money::Hold { line, amount, unit, cap, person } = &judged.money else { return Ok(false) };
     let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
     let request = HoldRequest {
@@ -2090,7 +2124,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // LN-3, GA-7: a paid act whose effect lands inside the Store is confirmed by this very commit,
     // so its hold is settled in it (Line: "settle in the commit of the outcome"); an effect that
     // leaves has its hold settled with the outcome the journal records.
-    if out.outside.is_empty()
+    if out.outside.is_empty() && gate.metered.is_none()
         && let Some(hold) = &f.hold
     {
         let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
@@ -2309,7 +2343,7 @@ fn drop_waiting(gate: &mut Gate, inner: HeldId, row: WaitingAct, version: Id, cl
 /// The hold of a refused act, given back in the refusal's commit (the effect is known not to have
 /// happened). A hold that cannot be given back stays held; Line's `tick` settles it late.
 fn give_back(gate: &Gate, f: &Flight, times: Times) -> Batch {
-    let Some(hold) = f.hold else { return Batch::new() };
+    let Some(hold) = f.hold.filter(|_| gate.metered.is_none()) else { return Batch::new() };
     let read = gate.read_state(times);
     let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
     core_line::give_back(&read.snapshot, &here, &hold, NotHappened::RefusedBeforeSent).unwrap_or_default()

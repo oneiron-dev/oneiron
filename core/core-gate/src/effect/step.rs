@@ -283,6 +283,9 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
     }
 
     let Some(open) = work.open_try() else {
+        if row.tries > 0 && is_metered(gate, &row) {
+            return wait_for_proof(gate, row, times, report);
+        }
         // The last try is closed and the intent is "intent written": a look-up said it is not
         // there, or the verb is idempotent, or the owner said "send again". A send may go again.
         if *sent_now {
@@ -381,6 +384,11 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
 
 // TRIAL[gate-g7-15]: mended for a first send by Run's `enqueue_and_start` (one commit before the send, one after); a ready next try still costs a claim and a start.
 fn new_work(gate: &Gate, row: &IntentRow) -> core_run::NewWork {
+    // A fill's sender works under the paying act (or try), not a new bill for the fill.
+    let view = gate.store.snapshot();
+    let act = row.hold.filter(|h| crate::meter::metered_hold(&view, h))
+        .and_then(|h| core_line::read_hold(&view, &h))
+        .map_or(row.key.call.0, |h| h.held_for);
     core_run::NewWork {
         work: row.work,
         // The page's default, "Effect-tasks keep manual takeover": Run never makes a next try of a
@@ -390,7 +398,7 @@ fn new_work(gate: &Gate, row: &IntentRow) -> core_run::NewWork {
         paid: row.hold.is_some(),
         named: [MachineId(gate.machine)].into_iter().collect(),
         root: None,
-        started_under: core_run::StartedUnder { act: row.key.call.0, grant: row.under.first().copied() },
+        started_under: core_run::StartedUnder { act, grant: row.under.first().copied() },
         parent: None,
     }
 }
@@ -464,6 +472,9 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     // starts at or past its end, and the port is handed the time left to give a request in flight up at it.
     // Need MW-16: a send whose caller stated a later deadline (`PortCall::until`) is waited for to that deadline,
     // so the Setting's wait does not give up a pass that is still inside the deadline it was told with.
+    if !left && let Err(refusal) = crate::meter::before_send(gate, &view, &row, times) {
+        return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+    }
     let awaited = awaited_since(&view, &row.key);
     let mut within_ms = None;
     if let Some(since) = awaited {
@@ -607,6 +618,9 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
             }
         }
     };
+    if !matches!(found, LookUp::Sent { .. }) && is_metered(gate, &row) {
+        return wait_for_proof(gate, row, times, report);
+    }
     match found {
         LookUp::Sent { answer } => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Sent)?;
@@ -893,6 +907,9 @@ pub(super) fn record(
 /// (LN-5); all failed give it back (LN-3: once).
 // CHOICE[C43]: only the line's issuer writes the hold; on another machine the move is refused here and the issuer makes it when the intent arrives.
 pub(super) fn hold_move(gate: &Gate, view: &dyn View, hold: &HoldId, outcomes: &[(u16, IntentOutcome)]) -> Result<Batch, Refusal> {
+    if crate::meter::metered_hold(view, hold) {
+        return Ok(Batch::new());
+    }
     let here = this_machine(gate);
     if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::Sent { .. })) {
         return core_line::settle(view, &here, hold, None);
@@ -986,4 +1003,50 @@ pub(super) fn settled_go(view: &dyn View, ask: &core_checkin::AskId) -> Result<O
         return Ok(None);
     }
     Ok(Some(holds_go(&row)))
+}
+
+fn is_metered(gate: &Gate, row: &IntentRow) -> bool {
+    row.hold.is_some_and(|h| crate::meter::metered_hold(&gate.store.snapshot(), &h))
+}
+
+// A lookup miss cannot prove that the first send did not reach the biller.
+fn wait_for_proof(
+    gate: &mut Gate,
+    mut row: IntentRow,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
+    let view = gate.store.snapshot();
+    if read_intent(&view, &row.key)?.is_some_and(|old| old.state != IntentState::Unknown) {
+        row.state = IntentState::Unknown;
+        let batch = put_intent(gate, &row)?;
+        let receipt = land(
+            gate,
+            &row,
+            ReceiptEnd::Held,
+            Some(words::SEND_OUTCOME_UNKNOWN),
+            batch,
+            Vec::new(),
+            None,
+            times,
+        )?;
+        report.receipts.push(receipt);
+    }
+    report.waiting.push(row.key);
+    Ok(Next::Stop)
+}
+
+pub(crate) fn proved_unsent(
+    gate: &mut Gate,
+    row: IntentRow,
+    batch: Batch,
+    times: Times,
+) -> Result<Receipt, Refusal> {
+    let at = current_try(gate, &gate.store.snapshot(), &row);
+    let outcome = IntentOutcome::Failed {
+        word: words::SEND_NOT_THERE,
+        why: "issuer proved non-send".into(),
+        before_send: true,
+    };
+    record(gate, row, at, outcome, batch, Vec::new(), times, &mut EffectReport::default())
 }

@@ -104,6 +104,8 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_RECEIPT_LINE, TABLE_RECEIPT_LINE, Shape::Table),
         KindDecl::new(KIND_RECEIPT_LINE_HERE, TABLE_RECEIPT_LINE_HERE, Shape::Table)
             .stays_on_one_machine("a line stays where the row it names stays, and with the receipt of an arrival (card T21)"),
+        KindDecl::new(crate::meter::TABLE, crate::meter::TABLE, Shape::Table)
+            .stays_on_one_machine("only the issuer executes a metered call and links its receipts"),
         KindDecl::new(KIND_HELD, TABLE_HELD, Shape::Table)
             .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
         KindDecl::new(KIND_WAITING, TABLE_WAITING, Shape::Table)

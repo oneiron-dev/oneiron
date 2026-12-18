@@ -40,6 +40,7 @@ macro_rules! opened {
 
 pub mod kinds;
 pub mod life;
+pub mod meter;
 pub mod host; // the answer of a call, the ports of a host and its clock
 
 pub mod tables; // G2: the core's own declaration; the tables of declarations
@@ -180,6 +181,7 @@ pub struct Gate {
     pub(crate) read_inside: Option<call::InnerRead>,
     /// The host's call now running whose challenge was handed out before its dispatch, and the moment that
     /// challenge was made for ([`Gate::call_asked_at`]). Only the proof reads it. Memory of this open Gate only.
+    pub(crate) metered: Option<core_base::Id>,
     pub(crate) asked_at: Option<(types::CallId, core_rows::scope::Moment)>,
     /// The acts whose body was told, in this run, that an inner act of theirs is held: when such an act ends without
     /// waiting, its held inner acts end with it (`call::end_inner_acts_of`).
@@ -271,6 +273,7 @@ impl Gate {
             signing_key: None,
             nested: 0,
             read_inside: None,
+            metered: None,
             asked_at: None,
             staged_parts: Vec::new(),
             told_held: Default::default(),
