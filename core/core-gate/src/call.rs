@@ -37,6 +37,7 @@
 //! verb the job's own name, its actor the pack under its own Grant.
 
 pub(crate) mod arming;
+pub mod connection;
 mod hands;
 pub(crate) mod heard;
 mod held;
@@ -80,6 +81,7 @@ mod tests_joins;
 #[cfg(test)]
 mod tests_round3;
 
+pub use connection::BoundKey;
 pub use hands::HandedValue;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 pub(crate) use held::owed_by_a_redaction;
@@ -263,20 +265,7 @@ impl Gate {
     /// ```
     // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
     pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
-        // The step profile (row step-profile-of-notes-find-and-create): the handle the host armed for this one call,
-        // taken as it enters; none when the host hands no observer, and then nothing below reads the clock for it.
-        let steps = self.ports.steps.as_ref().and_then(|observer| observer.take_armed());
-        Step::Admission.begins(steps.as_ref());
-        let call = req.call;
-        self.steps_now = steps.clone().map(|steps| (call, steps));
-        self.own_key.runs(call);
-        let answer = run(self, req, Origin::Host, times);
-        self.own_key.ran(call, matches!(&answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == crate::words::SIGN_THIS_FIRST));
-        self.steps_now = None;
-        Step::ReceiptView.begins(steps.as_ref());
-        let seen = as_its_caller_sees(self, answer, times);
-        Step::Reply.begins(steps.as_ref());
-        seen
+        connection::dispatch_host_call(self, req, None, times)
     }
 
     /// [`Gate::call`] for a call whose challenge the host handed out earlier, at `asked` ([`Gate::challenge_for`]).
@@ -741,10 +730,27 @@ impl From<CallAnswer> for Turned {
 
 /// The verb, the proof, the repeat. An `Err` is the whole answer. `of_first`: for a body's call, what its first
 /// caller's proof of the outer act hands on; read for no other origin.
-fn admit(gate: &Gate, req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
+fn admit(
+    gate: &Gate,
+    req: CallReq,
+    origin: Origin,
+    of_first: FirstProof,
+    times: Times,
+) -> Result<Flight, Turned> {
+    admit_with(gate, req, origin, of_first, None, times)
+}
+
+fn admit_with(
+    gate: &Gate,
+    req: CallReq,
+    origin: Origin,
+    of_first: FirstProof,
+    bound: Option<&BoundKey>,
+    times: Times,
+) -> Result<Flight, Turned> {
     let read = gate.read_state(times);
     crate::meter::at_entry(gate, &read.snapshot, req.call).map_err(unstored)?;
-    let flight = flight_of(gate, &read, req, origin, of_first, times)?;
+    let flight = flight_of_with(gate, &read, req, origin, of_first, bound, times)?;
     if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
         return Err(repeat(gate, &read, &kept, &flight));
     }
@@ -790,38 +796,57 @@ pub(crate) fn for_meter(
 }
 
 /// The flight of a call: the verb, the proof, the request; whether the call was made before is [`admit`]'s.
-fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
+fn flight_of(
+    gate: &Gate,
+    read: &ReadState,
+    req: CallReq,
+    origin: Origin,
+    of_first: FirstProof,
+    times: Times,
+) -> Result<Flight, Turned> {
+    flight_of_with(gate, read, req, origin, of_first, None, times)
+}
+
+fn flight_of_with(
+    gate: &Gate,
+    read: &ReadState,
+    mut req: CallReq,
+    origin: Origin,
+    of_first: FirstProof,
+    bound: Option<&BoundKey>,
+    times: Times,
+) -> Result<Flight, Turned> {
     let returns = matches!(origin, Origin::Host) && req.verb == RETURN_DELETED;
     vault_serves_verb(read, returns).map_err(unstored)?;
     if let Origin::Job { job, .. } = &origin {
-        // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`), or the verb its declaration calls (need G22).
-        req.verb = read.tables.jobs.get(job).map_or_else(|| job.clone(), |d| d.verb_called().clone());
+        // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`),
+        // or the verb its declaration calls (need G22).
+        req.verb = read
+            .tables
+            .jobs
+            .get(job)
+            .map_or_else(|| job.clone(), |d| d.verb_called().clone());
     }
     let Some(row) = read.verbs.get(&req.verb).cloned() else {
         if let Origin::Job { pack, job, .. } = &origin {
             return Err(unstored(job_not_a_verb(pack, job)).into());
         }
-        return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("no verb {} is in the table of verbs", req.verb))).into());
+        let why = format!("no verb {} is in the table of verbs", req.verb);
+        return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, why)).into());
     };
     if let Origin::Job { pack, job, .. } = &origin {
         job_is_the_packs(read, &row, pack, job).map_err(unstored)?;
     }
-    let work_entry = read.tables.work.get(&req.verb).is_some_and(|(owner, _)| owner == &row.owner);
-    callers_admit_at(&row.entry.decl, &row.owner, &origin, heard::is_hearing(&read.tables, &origin), work_entry).map_err(unstored)?;
-    // The proof of a host's call is over the challenge handed out for it, which may be older than the dispatch
-    // (`Gate::call_asked_at`); nothing but the proof reads that moment.
-    let asked = gate.asked_at.filter(|(call, _)| *call == req.call && matches!(origin, Origin::Host));
-    let challenge = gate.challenge_for(req.call, asked.map_or(times, |(_, at)| Times { authority: at, ..times }));
-    let actor = match &origin {
-        // The core's own job acts as this machine (tick-2); the core declares no job that is a
-        // verb today, so this is reached by no job `tick` fires.
-        Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
-        // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
-        // Need G34: a forward, and every act under it, keeps what the session proved: `of_first` never puts owner
-        // grade back or clears the sign-in mark on it (DESIGN-READING line 5).
-        Origin::Nested { carried: Some(_), .. } => judge::prove_actor(read, &req, &origin, &challenge).map_err(unstored)?,
-        _ => judge::prove_actor(read, &req, &origin, &challenge).map_err(unstored)?.carrying(of_first),
-    };
+    let work_entry = read
+        .tables
+        .work
+        .get(&req.verb)
+        .is_some_and(|(owner, _)| owner == &row.owner);
+    let hearing = heard::is_hearing(&read.tables, &origin);
+    callers_admit_at(&row.entry.decl, &row.owner, &origin, hearing, work_entry)
+        .map_err(unstored)?;
+    let actor = prove_flight_actor(gate, read, &req, &origin, of_first, bound, times)
+        .map_err(unstored)?;
     let request = commit::request_digest(&req, &actor.holder());
     let flight = Flight {
         call: req.call,
@@ -842,6 +867,45 @@ fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of
         hooks_floor: None,
     };
     Ok(flight)
+}
+
+fn prove_flight_actor(
+    gate: &Gate,
+    read: &ReadState,
+    req: &CallReq,
+    origin: &Origin,
+    of_first: FirstProof,
+    bound: Option<&BoundKey>,
+    times: Times,
+) -> Result<ProvedActor, Refusal> {
+    if let Some(bound) = bound {
+        if !matches!(origin, Origin::Host) {
+            return Err(Refusal::new(
+                core_people::words::BAD_PROOF,
+                "a bound connection key may only be used for host calls",
+            ));
+        }
+        return bound.resolve_for(gate, read);
+    }
+    // The proof of a host's call is over the challenge handed out for it, which may be older
+    // than the dispatch (`Gate::call_asked_at`); nothing but the proof reads that moment.
+    let asked = gate
+        .asked_at
+        .filter(|(call, _)| *call == req.call && matches!(origin, Origin::Host));
+    let at = asked.map_or(times, |(_, at)| Times { authority: at, ..times });
+    let challenge = gate.challenge_for(req.call, at);
+    match origin {
+        // The core's own job acts as this machine (tick-2); the core declares no job that is a
+        // verb today, so this is reached by no job `tick` fires.
+        Origin::Job { pack, .. } if *pack == core_pack::CORE => {
+            Ok(ProvedActor::Machine(MachineId(gate.machine)))
+        }
+        // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
+        // Need G34: a forward, and every act under it, keeps what the session proved: `of_first`
+        // never puts owner grade back or clears the sign-in mark on it (DESIGN-READING line 5).
+        Origin::Nested { carried: Some(_), .. } => judge::prove_actor(read, req, origin, &challenge),
+        _ => judge::prove_actor(read, req, origin, &challenge).map(|actor| actor.carrying(of_first)),
+    }
 }
 
 /// VA4: a deleted, gone or erased vault serves no act, and an end row that does not read fails

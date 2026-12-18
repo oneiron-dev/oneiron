@@ -174,6 +174,33 @@ impl Proved {
     }
 }
 
+/// Resolves a verified caller key's current standing against People's part as the Gate holds it now.
+pub fn resolve_key(part: &PeoplePart, key: &PublicKey) -> Result<Proved, Refusal> {
+    let person = part.person_of_key(key).ok_or_else(|| {
+        Refusal::new(words::KEY_NOT_BOUND, "the key speaks for nobody who is in")
+    })?;
+    let rec = part.key_record(key);
+    let class = rec.map_or(KeyClass::Device, |r| r.class);
+    let limited = rec.is_some_and(|r| r.limited);
+    // Card T24: one signature by a recovery root's authority key is what the recovery box
+    // released after the sign-in and the PIN. The data and ordinary use come back at once;
+    // it never counts for owning, and never where a key of the person's own is asked for.
+    if part.recovery_root_holder(key).is_some() {
+        return Ok(Proved {
+            person,
+            kind: ProofKind::Key { key: *key, class },
+            strength: Strength::HostWord,
+            owner_grade: false,
+        });
+    }
+    Ok(Proved {
+        person,
+        kind: ProofKind::Key { key: *key, class },
+        strength: if limited { Strength::LimitedKey } else { Strength::Key },
+        owner_grade: rec.is_some_and(|r| r.owner_grade),
+    })
+}
+
 /// Proves a caller against People's part as the Gate holds it now.
 pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presented: &Presented) -> Result<Proved, Refusal> {
     match presented {
@@ -181,24 +208,7 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
             if !core_secret::verify(key, PURPOSE_CALLER_PROOF, &challenge.message(), signature) {
                 return Err(Refusal::new(words::BAD_PROOF, "the signature over the challenge does not verify"));
             }
-            let person = part
-                .person_of_key(key)
-                .ok_or_else(|| Refusal::new(words::KEY_NOT_BOUND, "the key speaks for nobody who is in"))?;
-            let rec = part.key_record(key);
-            let class = rec.map_or(KeyClass::Device, |r| r.class);
-            let limited = rec.is_some_and(|r| r.limited);
-            // Card T24: one signature by a recovery root's authority key is what the recovery box
-            // released after the sign-in and the PIN. The data and ordinary use come back at once;
-            // it never counts for owning, and never where a key of the person's own is asked for.
-            if part.recovery_root_holder(key).is_some() {
-                return Ok(Proved { person, kind: ProofKind::Key { key: *key, class }, strength: Strength::HostWord, owner_grade: false });
-            }
-            Ok(Proved {
-                person,
-                kind: ProofKind::Key { key: *key, class },
-                strength: if limited { Strength::LimitedKey } else { Strength::Key },
-                owner_grade: rec.is_some_and(|r| r.owner_grade),
-            })
+            resolve_key(part, key)
         }
         Presented::Kit { key, signature, second } => {
             // The kit proves its owner as an owner key does: it lands at once (card T24). Both
