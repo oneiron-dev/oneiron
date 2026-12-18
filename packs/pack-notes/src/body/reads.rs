@@ -308,7 +308,12 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         if asked.is_empty() || !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
             continue;
         }
-        let has = words_of(&format!("{}\n{}", note.body.label, act.text_of(note.id).unwrap_or_default()));
+        let has = words_of(&format!(
+            "{}\n{}\n{}",
+            note.body.label,
+            note.tags().join("\n"),
+            act.text_of(note.id).unwrap_or_default()
+        ));
         let hits = asked.iter().filter(|word| has.contains(*word)).count();
         if hits > 0 {
             held.push(NoteFound { note: note.seen(act.status(note.id)), score: hits as f32 / asked.len() as f32 });
