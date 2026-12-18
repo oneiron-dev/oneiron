@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models that says what the wires are for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

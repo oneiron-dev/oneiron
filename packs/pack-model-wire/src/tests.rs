@@ -579,7 +579,10 @@ mod forms_sent {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&crate::declarations(), "0.1.0 163d0ff4fb1c44c4a1fce16fa29271c130969db6ca814e3c344b9aa3f3fa249f");
+    declaration_pin::holds(
+        &crate::declarations(),
+        "0.2.0 d4ad83620992a7113e94786bd531f8cc5c03331529668e7f9edb78c60363cb61",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
