@@ -17,6 +17,9 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "owner_words.rs"]
+pub(crate) mod owner_words;
+
 /// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
 #[path = "room_index.rs"]
 mod room_index;
@@ -588,6 +591,25 @@ struct Freshness {
     fresh_for_ms: u64,
 }
 
+/// Both the indexed read and the whole-room read have now cut the page to the
+/// reader's view. Judge its sources before discarding any of the bodies.
+fn room_page(
+    call: &Call<'_>,
+    args: &ReadRoomArgs,
+    turns: Vec<TurnSeen>,
+    next_after: Option<RoomAfter>,
+    head: Option<Id>,
+    read_on: Option<RoomAfter>,
+) -> Answer {
+    let word_sources = owner_words::sources(call, call.cx.actor.id, &turns);
+    let (turns, turn_headers) = match args.limit {
+        Some(limit) => (Vec::new(), turns.iter().map(|t| TurnHeader::of(t, limit)).collect()),
+        None => (turns, Vec::new()),
+    };
+    let page = RoomPage { turns, next_after, head, read_on, turn_headers };
+    done(&crate::forms::RoomPageWithSources { page, word_sources }, Batch::new())
+}
+
 /// The six reads, cut from what the act's view gave.
 fn answer_read(
     call: &Call<'_>,
@@ -622,12 +644,7 @@ fn answer_read(
             // The head's id only when its turn is shown to this act: a reader not shown it posts and moves the head
             // with none (the plan takes this machine's head), and learns no id and no turn's standing.
             let head = read.standing.head_shown();
-            // With a limit the page's turns come as headers, each body cut to it; none: the turns whole, as always.
-            let (turns, turn_headers) = match args.limit {
-                Some(limit) => (Vec::new(), turns.iter().map(|t| TurnHeader::of(t, limit)).collect()),
-                None => (turns, Vec::new()),
-            };
-            done(&RoomPage { turns, next_after, head, read_on, turn_headers }, Batch::new())
+            room_page(call, &args, turns, next_after, head, read_on)
         }
         ReadAsk::Thread(args) => {
             let list: Vec<&StandingTurn> = by_time.iter().copied().filter(|t| shown(args.thread) && t.row.thread == Some(args.thread)).collect();

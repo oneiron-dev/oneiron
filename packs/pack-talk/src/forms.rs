@@ -586,6 +586,115 @@ impl Serialize for RoomPage {
     }
 }
 
+/// A turn on this page that carries the Owner's words for the reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordSource {
+    pub turn: Id,
+    pub relayed: bool,
+}
+
+/// The registered room answer. Its postcard prefix is exactly `RoomPage`, which old
+/// callers can still construct and read. In JSON the new field sits beside `turns`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomPageWithSources {
+    pub page: RoomPage,
+    pub word_sources: Vec<WordSource>,
+}
+
+impl Serialize for RoomPageWithSources {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if !to.is_human_readable() {
+            return (&self.page, &self.word_sources).serialize(to);
+        }
+        #[derive(Serialize)]
+        struct Text<'a> {
+            #[serde(flatten)]
+            page: &'a RoomPage,
+            word_sources: &'a [WordSource],
+        }
+        Text {
+            page: &self.page,
+            word_sources: &self.word_sources,
+        }
+        .serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomPageWithSources {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        // Name the fields explicitly for the door's schema walker.
+        #[derive(Deserialize)]
+        struct Fields {
+            turns: Vec<TurnSeen>,
+            next_after: Option<RoomAfter>,
+            head: Option<Id>,
+            #[serde(default)]
+            read_on: Option<RoomAfter>,
+            #[serde(default)]
+            turn_headers: Vec<TurnHeader>,
+            #[serde(default, deserialize_with = "read_sources")]
+            word_sources: Vec<WordSource>,
+        }
+        let Fields {
+            turns,
+            next_after,
+            head,
+            read_on,
+            turn_headers,
+            word_sources,
+        } = Fields::deserialize(from)?;
+        let page = RoomPage {
+            turns,
+            next_after,
+            head,
+            read_on,
+            turn_headers,
+        };
+        let mut ids = page
+            .turns
+            .iter()
+            .map(|t| t.turn)
+            .chain(page.turn_headers.iter().map(|h| h.turn));
+        let mut seen = std::collections::BTreeSet::new();
+        for source in &word_sources {
+            if source.relayed || !seen.insert(source.turn) || !ids.any(|id| id == source.turn) {
+                return Err(serde::de::Error::custom(
+                    "expected distinct direct word sources in page order",
+                ));
+            }
+        }
+        Ok(Self { page, word_sources })
+    }
+}
+
+/// Postcard does not apply `serde(default)` at EOF. Ask for one trailing field:
+/// its slice reader gives no size hint for a tuple with fewer bytes left than
+/// fields. For one field that is exactly zero bytes. Even one byte present must
+/// decode as a complete list, never a partial attribution.
+fn read_sources<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<WordSource>, D::Error> {
+    if from.is_human_readable() {
+        return Vec::deserialize(from);
+    }
+    struct Tail;
+    impl<'de> serde::de::Visitor<'de> for Tail {
+        type Value = Vec<WordSource>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a room page's word sources")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            if seq.size_hint().is_none() {
+                return Ok(Vec::new());
+            }
+            seq.next_element()?
+                .ok_or_else(|| serde::de::Error::missing_field("word_sources"))
+        }
+    }
+    from.deserialize_tuple(1, Tail)
+}
+
 /// `talk.read.thread`: the thread of the trunk turn `thread`, root first, with no forks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadThreadArgs {
@@ -841,7 +950,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<LinkOriginArgs>(names::LINK_ORIGIN_ARGS);
     w.form::<Linked>(names::LINKED);
     w.form::<ReadRoomArgs>(names::READ_ROOM_ARGS);
-    w.form::<RoomPage>(names::ROOM_PAGE);
+    w.form::<RoomPageWithSources>(names::ROOM_PAGE);
     w.form::<ReadThreadArgs>(names::READ_THREAD_ARGS);
     w.form::<ThreadPage>(names::THREAD_PAGE);
     w.form::<ReadRepliesArgs>(names::READ_REPLIES_ARGS);

@@ -17,7 +17,7 @@
 
 use super::{Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
 use crate::body::{Call, done};
-use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, RoomPage, Turn, TurnHeader, TurnRead};
+use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, Turn, TurnRead};
 use crate::kept_forms::{conversation_row_key, message_of, message_row_key, turn_of, turn_row_key};
 use crate::kinds;
 use crate::turn_plan::WrittenOn;
@@ -573,11 +573,7 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
             // The head by the turns that follow it (row m3-room-page-stops-at-the-room-head), so the page a hook start
             // reads costs its own turns however old the head row's turn is or however long a thread at the room's end.
             let head = points.head_for_read().filter(|head| points.turn_shown(head));
-            let (turns, turn_headers) = match args.limit {
-                Some(limit) => (Vec::new(), turns.iter().map(|t| TurnHeader::of(t, limit)).collect()),
-                None => (turns, Vec::new()),
-            };
-            done(&RoomPage { turns, next_after, head, read_on, turn_headers }, Batch::new())
+            super::room_page(call, args, turns, next_after, head, read_on)
         }
         ReadAsk::Span(args) => {
             // A span of the trunk by the index (row m3-talk-other-verbs-flat-in-old-vault): the main line read up from
