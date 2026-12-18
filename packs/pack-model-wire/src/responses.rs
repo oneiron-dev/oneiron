@@ -51,6 +51,39 @@ pub struct ResponsesTurn {
     pub stored: bool,
 }
 
+impl ResponsesTurn {
+    /// Encode one `response.create` event. A full replay sends even the items covered by
+    /// the previous response, without naming that response.
+    pub fn socket_create(&self, full: bool) -> WireResult<Vec<u8>> {
+        use serde_json::value::{RawValue, to_raw_value};
+
+        // build_turn already fixed store, previous_response_id and input. Borrow the checked
+        // fields verbatim so a continuation need not rebuild any items.
+        let invalid = |_| failure(FailureClass::InvalidRequest);
+        let mut event: BTreeMap<String, &RawValue> =
+            serde_json::from_slice(&self.request.body).map_err(invalid)?;
+        for key in [
+            "stream",
+            "stream_options",
+            "background",
+            "conversation",
+            "generate",
+            "response",
+        ] {
+            event.remove(key);
+        }
+        let kind = to_raw_value("response.create").map_err(invalid)?;
+        event.insert("type".into(), &kind);
+        let input;
+        if full && self.chained {
+            event.remove("previous_response_id");
+            input = to_raw_value(&self.items).map_err(invalid)?;
+            event.insert("input".into(), &input);
+        }
+        serde_json::to_vec(&event).map_err(invalid)
+    }
+}
+
 /// Where a chain stands in memory while one call is served (old `OpenAiResponsesChain`): the earlier answer's id
 /// and the digests of the items it covered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
