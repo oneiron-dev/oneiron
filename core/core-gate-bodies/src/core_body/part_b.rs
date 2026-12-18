@@ -39,11 +39,34 @@ use core_scope::ParentChain;
 use core_decls::setting::Loss;
 use serde::Serialize;
 
+// Each slice lists its verbs and only the forms it introduces ("name" => Rust type).
+macro_rules! grant_group {
+    ([$($verb:expr),* $(,)?], [$($name:literal => $ty:ty),* $(,)?]) => {
+        pub(crate) fn verbs() -> Vec<super::CoreVerb> {
+            vec![$($verb),*]
+        }
+
+        pub(crate) fn forms(_w: &mut impl core_pack_api::forms::FormWalker) {
+            $(
+                _w.form::<$ty>(super::Name::new($name));
+            )*
+        }
+    };
+}
+
 // The notions' files sit beside this one in `core_body/`.
 #[path = "checkin.rs"]
 pub mod checkin;
 #[path = "grant.rs"]
 pub mod grant;
+#[path = "grant_pact_resign.rs"]
+pub mod grant_pact_resign;
+#[path = "grant_pact_scoped.rs"]
+pub mod grant_pact_scoped;
+#[path = "grant_hosted_guests.rs"]
+pub mod grant_hosted_guests;
+#[path = "grant_pact_disconnect.rs"]
+pub mod grant_pact_disconnect;
 #[path = "line.rs"]
 pub mod line;
 #[path = "machine.rs"]
@@ -64,6 +87,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     let mut all = Vec::new();
     all.extend(people::verbs());
     all.extend(grant::verbs());
+    all.extend(grant_pact_resign::verbs());
+    all.extend(grant_pact_scoped::verbs());
+    all.extend(grant_hosted_guests::verbs());
+    all.extend(grant_pact_disconnect::verbs());
     all.extend(machine::verbs());
     all.extend(secret::verbs());
     all.extend(line::verbs());
@@ -202,6 +229,22 @@ pub fn person_of(cx: &ActContext) -> Result<PersonId, Refusal> {
     cx.actor
         .as_person()
         .ok_or_else(|| Refusal::new(words::ACTOR_NOT_A_PERSON, "this verb is a person's act, and the actor is a machine or a pack"))
+}
+
+/// Pact and guest decisions require the Owner's own call as well as the verb's power.
+fn pact_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
+    let person = person_of(cx)?;
+    if cx.actor == cx.for_whom
+        && facts.called_by.is_none()
+        && core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people)
+    {
+        Ok(())
+    } else {
+        Err(Refusal::new(
+            words::OWNERS_ONLY,
+            "only a vault Owner acting directly for themself may decide a pact or guest change",
+        ))
+    }
 }
 
 /// Refuses an act that is only a signed act when the vault has no root (step 2, 4.5 start C: with
@@ -396,6 +439,50 @@ pub(crate) mod testing {
 
     pub fn word<T: std::fmt::Debug>(r: Result<T, Refusal>) -> Name {
         r.expect_err("a refusal").word
+    }
+}
+
+#[cfg(test)]
+mod pact_owner_tests {
+    use super::testing::*;
+    use super::{pact_owner, words};
+    use core_base::register::Name;
+    use core_decls::grant::Holder;
+    use core_people::PersonKind;
+
+    #[test]
+    fn only_a_live_owner_can_decide() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.people.admit(person("bob"), PersonKind::Human);
+        let ann = bed.cx(person("ann"), "pact");
+        let bob = bed.cx(person("bob"), "pact");
+        pact_owner(&ann, &bed.facts()).expect("the Owner acting for self");
+        assert_eq!(word(pact_owner(&bob, &bed.facts())), words::OWNERS_ONLY);
+
+        bed.folded.people.put_out(&person("ann"));
+        assert_eq!(word(pact_owner(&ann, &bed.facts())), words::OWNERS_ONLY);
+    }
+
+    #[test]
+    fn the_owner_must_act_in_person_and_for_self() {
+        let bed = Bed::with_owner("ann");
+        let mut cx = bed.cx(person("ann"), "pact");
+        cx.for_whom = Holder::person(person("bob"));
+        assert_eq!(word(pact_owner(&cx, &bed.facts())), words::OWNERS_ONLY);
+
+        cx.actor = Holder::machine(cx.actor.id);
+        cx.for_whom = cx.actor;
+        assert_eq!(word(pact_owner(&cx, &bed.facts())), words::ACTOR_NOT_A_PERSON);
+    }
+
+    #[test]
+    fn a_pack_body_cannot_decide_inside_an_owners_call() {
+        let bed = Bed::with_owner("ann");
+        let cx = bed.cx(person("ann"), "pact");
+        let pack = Name::new("test.pack");
+        let mut facts = bed.facts();
+        facts.called_by = Some(&pack);
+        assert_eq!(word(pact_owner(&cx, &facts)), words::OWNERS_ONLY);
     }
 }
 
