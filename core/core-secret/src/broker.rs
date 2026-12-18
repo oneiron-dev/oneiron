@@ -20,6 +20,9 @@ pub use core_decls::secret::{RequestClass, RequestShape, RequestTable};
 
 pub use core_decls::secret::Destination;
 
+mod release_prefix;
+pub use release_prefix::ReleasePrefix;
+
 /// True when a request to `host` goes where `destination` says: the host itself, or one of its subdomains when the
 /// destination keeps the subdomain match (ARCH-0069 `#door-reads-model`). The value is `core-decls`'; the rule is here.
 pub fn destination_admits(destination: &Destination, host: &str) -> bool {

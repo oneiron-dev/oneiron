@@ -80,6 +80,46 @@ pub(crate) struct KnownValue {
     pub(crate) holders: BTreeMap<SecretId, u32>,
 }
 
+/// The keyed fingerprints of every proper beginning of each value remembered in this process, by
+/// the entry of the index of known values it begins: what lets a reply that arrives in parts hold
+/// back an end that could still begin a known value, and no more (`broker::ReleasePrefix`). In
+/// this process only: no save writes them, so the form on disk is as it was, and an entry read
+/// from disk has none. They go with their entry (SE-6), and are wiped when they go or drop.
+#[derive(Default)]
+struct KnownPrefixes(BTreeMap<Id, Vec<[u8; 32]>>);
+
+impl KnownPrefixes {
+    /// Drops, wiped, the beginnings of an entry that left the index.
+    fn forget(&mut self, fp: &Id) {
+        if let Some(mut prefixes) = self.0.remove(fp) {
+            zeroize::Zeroize::zeroize(&mut prefixes);
+        }
+    }
+
+    /// Keeps the beginnings of the entries `known` still holds only; the others go wiped.
+    fn keep_only(&mut self, known: &BTreeMap<Id, KnownValue>) {
+        self.0.retain(|fp, prefixes| {
+            let kept = known.contains_key(fp);
+            if !kept {
+                zeroize::Zeroize::zeroize(prefixes);
+            }
+            kept
+        });
+    }
+
+    /// True when `fp` is the fingerprint of a proper beginning of a remembered value.
+    fn holds(&self, fp: &[u8; 32]) -> bool {
+        self.0.values().any(|p| p.binary_search(fp).is_ok())
+    }
+}
+
+impl Drop for KnownPrefixes {
+    fn drop(&mut self) {
+        for prefixes in self.0.values_mut() {
+            zeroize::Zeroize::zeroize(prefixes);
+        }
+    }
+}
 
 /// A pending deposit: the kept value it is for, its sealed bytes, and the entry of the known-value
 /// index it holds a reference to.
@@ -140,6 +180,8 @@ pub struct Keystore {
     wrapping: BTreeMap<WrapKeyHandle, Secret32>,
     index_key: Option<Secret32>,
     known: BTreeMap<Id, KnownValue>,
+    /// Process-only: the beginnings of the known values this process remembered (never saved).
+    prefixes: KnownPrefixes,
     /// What was deposited and is not yet seen named by a committed record (card T27), by the
     /// handle of its wrapping key.
     deposits: BTreeMap<WrapKeyHandle, Deposited>,
@@ -189,6 +231,7 @@ impl Keystore {
             wrapping: BTreeMap::new(),
             index_key: None,
             known: BTreeMap::new(),
+            prefixes: KnownPrefixes::default(),
             deposits: BTreeMap::new(),
             part_keys: BTreeMap::new(),
             witness: None,
@@ -630,7 +673,70 @@ impl Keystore {
         let refs = entry.holders.entry(secret).or_insert(0);
         *refs = refs.saturating_add(1);
         self.unsaved = true;
+        self.remember_prefixes(fp, value);
         Some(fp)
+    }
+
+    /// The keyed fingerprint of a beginning of a known value, under the index key and framed apart
+    /// from the fingerprint of a whole value ([`KnownPrefixes`]).
+    fn prefix_fingerprint(&self, part: &[u8]) -> Option<[u8; 32]> {
+        let key = self.index_key.as_ref()?;
+        Some(*Id::of_secret(PURPOSE_KNOWN_VALUE, &[&key.0, b"proper beginning", part]).as_bytes())
+    }
+
+    /// Remembers, in this process only, the fingerprints of the proper beginnings of the value of
+    /// the entry `fp`, where they are not remembered yet (the entry may come from disk).
+    fn remember_prefixes(&mut self, fp: Id, value: &[u8]) {
+        if self.prefixes.0.contains_key(&fp) {
+            return;
+        }
+        // Sized once: a buffer that grows leaves an unwiped copy behind.
+        let mut prefixes = Vec::with_capacity(value.len());
+        prefixes.extend((1..value.len()).filter_map(|n| self.prefix_fingerprint(&value[..n])));
+        prefixes.sort_unstable();
+        self.prefixes.0.insert(fp, prefixes);
+    }
+
+    /// The first place of `bytes` from which the rest is a proper beginning of a value this process
+    /// remembered, by the fingerprints of its beginnings ([`KnownPrefixes`]): `bytes.len()` where
+    /// none is. A value read from disk has no beginnings here; the release reads ahead for it
+    /// ([`Keystore::lengths_known_whole_only`]). It can NOT reach a value: it compares keyed
+    /// fingerprints.
+    pub(crate) fn known_prefix_from(&self, bytes: &[u8]) -> usize {
+        let seen = self
+            .known
+            .iter()
+            .filter(|(fp, _)| self.prefixes.0.contains_key(fp));
+        let longest = seen.map(|(_, k)| k.len as usize).max().unwrap_or(0);
+        let end = bytes.len();
+        let from = end.saturating_sub(longest.saturating_sub(1));
+        // The first byte is hashed before the whole rest: most places begin no known value.
+        let may_begin =
+            |i: usize| self.begins_known(&bytes[i..=i]) && self.begins_known(&bytes[i..]);
+        (from..end).find(|&i| may_begin(i)).unwrap_or(end)
+    }
+
+    /// The lengths of the values this keystore knows whole only: read from disk, their beginnings
+    /// were never seen in this process ([`KnownPrefixes`]). None where each was remembered here.
+    pub(crate) fn lengths_known_whole_only(&self) -> BTreeSet<usize> {
+        let unseen = self
+            .known
+            .iter()
+            .filter(|(fp, _)| !self.prefixes.0.contains_key(fp));
+        unseen.map(|(_, k)| k.len as usize).collect()
+    }
+
+    /// True when `bytes` are, whole, a value this keystore knows. It can NOT reach a value: it
+    /// compares keyed fingerprints.
+    pub(crate) fn is_known_value(&self, bytes: &[u8]) -> bool {
+        self.fingerprint(bytes)
+            .is_some_and(|fp| self.known.contains_key(&fp))
+    }
+
+    /// True when `part` is a proper beginning of a value this process remembered.
+    fn begins_known(&self, part: &[u8]) -> bool {
+        let fp = self.prefix_fingerprint(part);
+        fp.is_some_and(|fp| self.prefixes.holds(&fp))
     }
 
     /// Gives back one reference of `secret` to an entry of the index; the id leaves the entry with
@@ -646,6 +752,7 @@ impl Keystore {
         }
         if k.holders.is_empty() {
             self.known.remove(fp);
+            self.prefixes.forget(fp);
         }
     }
 
@@ -692,6 +799,7 @@ impl Keystore {
             left_by_it |= k.holders.remove(secret).is_some();
             !k.holders.is_empty()
         });
+        self.prefixes.keep_only(&self.known);
         let dropped: Vec<WrapKeyHandle> = self.deposits.iter().filter(|(_, d)| &d.secret == secret).map(|(w, _)| *w).collect();
         for wrap in &dropped {
             if let Some(mut d) = self.deposits.remove(wrap) {
