@@ -1,0 +1,376 @@
+//! Open one native turn. Authority, the winning reason, the brief and the choice of
+//! extracts come from the caller; neither a model nor a closing hook runs here.
+use host_node::{
+    door::{self, OwnKey},
+    hook,
+};
+use pack_talk::forms::{End, RoomPage, TurnRead, TurnSeen};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Command;
+
+pub struct Input<'a> {
+    pub program: &'a Path,
+    pub door: &'a Path,
+    pub key: &'a Path,
+    pub builder: &'a str,
+    pub place: &'a str,
+    pub room: &'a str,
+    pub table: &'a str,
+    pub session: &'a str,
+    pub instructions: &'a str,
+    pub contract: &'a str,
+    pub entries: &'a str,
+    pub notice: Option<&'a str>,
+    pub reason: &'a str,
+    pub brief: &'a str,
+    pub extracts: &'a [&'a str],
+    pub window: usize,
+    pub reserve: usize,
+    pub measure: fn(&str, &str) -> usize,
+}
+
+pub struct First {
+    pub turn: String,
+    pub system: String,
+    pub data: String,
+}
+
+pub fn open(i: &Input<'_>) -> Result<First, String> {
+    let seat = Seat::new(i)?;
+    if seat.binding()?.is_some() {
+        return Err("session already used in this room".into());
+    }
+    let start = start(i)?;
+    // A hook can print the entire recall and exit zero even when its post failed.
+    let turn = seat
+        .binding()?
+        .ok_or("no new opening for the builder's session")?;
+    let system = format!("{}\n{}", i.instructions, i.contract);
+    let mut data = seat.recall(&start)?;
+    let fields = [i.entries]
+        .into_iter()
+        .chain(i.notice)
+        .chain([i.reason, i.brief]);
+    for field in fields.chain(i.extracts.iter().copied()) {
+        data.push('\n');
+        data.push_str(field);
+    }
+    let used = (i.measure)(&system, &data);
+    if used.checked_add(i.reserve).is_none_or(|n| n > i.window) {
+        return Err("opening and reserved output exceed the live window".into());
+    }
+    Ok(First { turn, system, data })
+}
+
+fn start(i: &Input<'_>) -> Result<String, String> {
+    let output = Command::new(i.program)
+        .env_clear()
+        .env(door::DOOR_VAR, i.door)
+        .arg("--as")
+        .arg(i.key)
+        .args([
+            "hook",
+            "start",
+            "--place",
+            i.place,
+            "--room",
+            i.room,
+            "--table",
+            i.table,
+            "--session",
+            i.session,
+            "--query",
+            i.reason,
+        ])
+        .output()
+        .map_err(|e| format!("hook start: {e}"))?;
+    if !output.status.success() {
+        return Err("hook start failed".into());
+    }
+    String::from_utf8(output.stdout).map_err(|_| "unreadable hook start".into())
+}
+
+struct Seat<'a> {
+    i: &'a Input<'a>,
+    key: OwnKey,
+    place: Value,
+    table: Value,
+}
+
+impl<'a> Seat<'a> {
+    fn new(i: &'a Input<'a>) -> Result<Self, String> {
+        let required = [
+            i.builder,
+            i.room,
+            i.session,
+            i.instructions,
+            i.contract,
+            i.entries,
+            i.reason,
+            i.brief,
+        ];
+        if required.iter().any(|s| s.trim().is_empty()) {
+            return Err("missing opening context".into());
+        }
+        // The hook folds whitespace and bounds session names. Never open under an alias.
+        if i.session.chars().count() > 200
+            || i.session.split_whitespace().collect::<Vec<_>>().join(" ") != i.session
+        {
+            return Err("session would change at hook start".into());
+        }
+        let place = |s| {
+            serde_json::from_str::<Value>(s)
+                .ok()
+                .filter(|v| !v.is_null())
+                .ok_or("missing place or table")
+        };
+        Ok(Self {
+            i,
+            key: OwnKey::open(i.key)?,
+            place: place(i.place)?,
+            table: place(i.table)?,
+        })
+    }
+
+    fn read(&self, place: &Value, verb: &str, args: Value) -> Result<Value, String> {
+        let params = json!({"verb":verb,"args":args,"place":place});
+        let (mut reply, _) = door::call_as(self.i.door, &self.key, &params.to_string())
+            .map_err(|e| format!("{verb}: {e}"))?;
+        let result = &mut reply["result"];
+        if result["answer"] != "done" || result["receipt"]["actor"]["id"] != self.i.builder {
+            return Err(format!("{verb} not answered for the builder"));
+        }
+        Ok(result["output"].take())
+    }
+
+    // A room has branches. Page the read, not just the head's chain. Check the end
+    // on the last message (TurnSeen.end), not the immutable end on its first row.
+    fn binding(&self) -> Result<Option<String>, String> {
+        let mut found = None;
+        let mut after = None;
+        loop {
+            let args = json!({"room":self.i.room,"order":"NewestFirst","after":after,"rows":null});
+            let page: RoomPage =
+                serde_json::from_value(self.read(&self.place, "talk.read.room", args)?)
+                    .map_err(|_| "invalid room page")?;
+            for turn in page.turns {
+                if let Some(id) = self.opening(&turn)?
+                    && found.replace(id).is_some()
+                {
+                    return Err("ambiguous opening".into());
+                }
+            }
+            let Some(next) = page.next_after else {
+                return Ok(found);
+            };
+            if after == Some(next) {
+                return Err("room read did not advance".into());
+            }
+            after = Some(next);
+        }
+    }
+
+    fn opening(&self, t: &TurnSeen) -> Result<Option<String>, String> {
+        if t.row.author.to_hex() != self.i.builder || t.row.room.to_hex() != self.i.room {
+            return Ok(None);
+        }
+        let text = whole(t)?;
+        // Only the marker just below the opening header counts. The literal query
+        // can itself contain lines that look like session markers.
+        let mut lines = text.lines();
+        let first = lines.next().unwrap_or_default();
+        let session = lines.next().and_then(|s| s.strip_prefix(hook::SESSION));
+        if !first
+            .strip_prefix(hook::OPENED)
+            .is_some_and(|s| s.starts_with(": "))
+            || session != Some(self.i.session)
+        {
+            return Ok(None);
+        }
+        let asked = text.split_once("\nasked: ").map(|(_, q)| q);
+        if t.end != End::Incomplete || asked != Some(self.i.reason) {
+            return Err("session's turn is closed or has a different query".into());
+        }
+        Ok(Some(t.turn.to_hex()))
+    }
+
+    fn check_recall(&self, start: &str) -> Result<(), String> {
+        let heading = format!("the vault recalls for {} (", self.i.builder);
+        let mut lines = start.lines();
+        let count = lines
+            .find_map(|l| l.strip_prefix(&heading))
+            .and_then(|s| s.strip_suffix(" lines):"))
+            .and_then(|n| n.parse::<usize>().ok())
+            .ok_or("missing builder recall")?;
+        let shown = lines
+            .take_while(|l| !l.starts_with(hook::START_END))
+            .count();
+        if count == 0 || count != shown || start.lines().any(|l| l.starts_with(hook::PARTIAL)) {
+            return Err("incomplete builder recall".into());
+        }
+        Ok(())
+    }
+
+    fn recall(&self, start: &str) -> Result<String, String> {
+        self.check_recall(start)?;
+        let map = self.start_map(start)?;
+        let mut out = String::new();
+        let mut lines = start.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            out.push_str(line);
+            let head = line.trim_end_matches('\n');
+            if let Some(read) = self.more(head)? {
+                // Direction and charter heads can be followed by a multi-line preview.
+                while let Some(body) = lines.next_if(|s| s.starts_with("  | ")) {
+                    out.push_str(body);
+                }
+                out.push_str(&read);
+                out.push('\n');
+            }
+        }
+        out.push_str(&map);
+        Ok(out)
+    }
+
+    // The pipe sees the entire start, even above the harness preview limit. Only
+    // its map may be abbreviated. Follow the one read the heading names, never
+    // dispatch arbitrary calls found in the recalled words.
+    fn start_map(&self, start: &str) -> Result<String, String> {
+        let start = match start.split_once('\n') {
+            Some((line, rest)) if line.starts_with(hook::ENDED_WITHOUT_END) => rest,
+            _ => start,
+        };
+        let Some(head) = start
+            .lines()
+            .next()
+            .filter(|l| l.starts_with(hook::START_HEAD))
+        else {
+            return Ok(String::new());
+        };
+        let total = start.chars().count();
+        if !start.ends_with(&format!("{}{total} characters in all\n", hook::START_END)) {
+            return Err("incomplete long start".into());
+        }
+        let Some((_, call)) = head.split_once(hook::READ_AGAIN) else {
+            return Ok(String::new());
+        };
+        let map = if call == format!("{} {{}}", hook::MAP_TOOL) {
+            std::fs::read_to_string(self.i.key.join(hook::START_MAP))
+                .map_err(|_| "start map unavailable")?
+        } else {
+            self.link(
+                call.strip_prefix("memory.read_document_at ")
+                    .ok_or("unknown map read")?,
+            )?
+        };
+        let shape = |s: &str| {
+            s.lines()
+                .skip(1)
+                .take_while(|l| l.starts_with(hook::START_PART))
+                .map(|l| l.split_once(':').map(|p| p.0.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        if !map.starts_with(&format!("{}{total} characters", hook::START_HEAD))
+            || shape(&map) != shape(start)
+        {
+            return Err("wrong start map".into());
+        }
+        Ok(map)
+    }
+
+    fn document(&self, place: &Value, args: Value) -> Result<String, String> {
+        let read = self.read(place, "memory.read_document_at", args)?;
+        if !read["next_offset"].is_null() {
+            return Err("incomplete document".into());
+        }
+        read["text"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "missing document".into())
+    }
+
+    fn link(&self, args: &str) -> Result<String, String> {
+        self.document(
+            &self.place,
+            serde_json::from_str(args).map_err(|_| "invalid document read")?,
+        )
+    }
+
+    fn more(&self, line: &str) -> Result<Option<String>, String> {
+        if (line.starts_with("- the charter at this place, ")
+            || line.starts_with("- the charter is shown to ")
+            || line.starts_with("- the handover is shown to "))
+            && let Some((_, args)) = line.rsplit_once(": memory.read_document_at ")
+        {
+            return self.link(args).map(Some);
+        }
+        if let Some(note) = line.strip_prefix("- the direction at the table, note ")
+            && let Some((head, rest)) = note.split_once("; more of it from character ")
+        {
+            let offset = rest
+                .split(',')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .ok_or("invalid direction offset")?;
+            let (id, pin) = head
+                .split_once(" at its version ")
+                .ok_or("missing direction version")?;
+            return self.pinned(&self.table, id, pin, offset).map(Some);
+        }
+        if line.ends_with("...") {
+            return self.preview(line);
+        }
+        Ok(None)
+    }
+
+    fn pinned(&self, place: &Value, id: &str, rest: &str, offset: u64) -> Result<String, String> {
+        let pin = rest.split([',', ')']).next().unwrap_or_default();
+        self.document(
+            place,
+            json!({"document":{"entity":id,"fork":null},"at":pin,"offset":offset}),
+        )
+    }
+
+    fn preview(&self, line: &str) -> Result<Option<String>, String> {
+        if let Some(note) = line.strip_prefix("- note ")
+            && let Some((_, pin)) = note.split_once("; your newest plan, at its version ")
+        {
+            let id = note.split_once(':').ok_or("missing plan id")?.0;
+            return self.pinned(&self.place, id, pin, 0).map(Some);
+        }
+        if let Some(rest) = line.strip_prefix("- turn ") {
+            let id = rest.split_once(" in room ").ok_or("missing turn id")?.0;
+            let args = json!({"room":self.i.room,"turn":id});
+            let read: TurnRead =
+                serde_json::from_value(self.read(&self.place, "talk.read.turn", args)?)
+                    .map_err(|_| "invalid turn read")?;
+            let turn = read.turn.ok_or("missing recalled turn")?;
+            // Like hook start's scored_text, omit earlier opening messages.
+            let mut text = String::new();
+            for message in turn.messages {
+                let body = message.text.ok_or("recalled turn not visible in full")?;
+                if !body.starts_with(hook::OPENED) {
+                    text.push_str(&body);
+                }
+            }
+            return Ok(Some(text));
+        }
+        if let Some(rest) = line.strip_prefix("- task ") {
+            let id = rest.split_once(' ').ok_or("missing task id")?.0;
+            let task = self.read(&self.table, "tasks.get", json!({"task":id}))?;
+            return Ok(Some(
+                task["line"].as_str().ok_or("missing task line")?.to_owned(),
+            ));
+        }
+        Ok(None)
+    }
+}
+
+fn whole(t: &TurnSeen) -> Result<String, String> {
+    t.messages
+        .iter()
+        .map(|m| m.text.as_deref())
+        .collect::<Option<String>>()
+        .ok_or_else(|| "turn not visible in full".into())
+}
