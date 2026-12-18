@@ -272,6 +272,25 @@ pub struct TaskRef {
     pub task: Id,
 }
 
+/// Opt in to a length-delimited dispatch projection after the normal `tasks.get` answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchQuery {
+    pub task: Id,
+    pub dispatch_view: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchSeen {
+    pub task: Id,
+    pub place: Place,
+    pub given: Id,
+    pub by: Id,
+    pub to: Id,
+    pub attempt: Option<Id>,
+    pub revision: u32,
+    pub digest: [u8; 32],
+    pub versions: Vec<(RowKey, Id)>,
+}
+
 /// `tasks.assign` and `tasks.reassign`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssignArgs {

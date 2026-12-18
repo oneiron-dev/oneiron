@@ -1,7 +1,9 @@
 //! The reads: `tasks.get`, `tasks.list`, `tasks.tree`. "Ready" and the state are worked out here, from the rows
 //! this act's view gives; a task the reader is not shown is no task.
 
-use super::rows::{Loaded, ceilings};
+use super::rows::{Loaded, ceilings, part_key, task_key};
+use crate::forms::DispatchSeen;
+use crate::kinds;
 use super::{Act, done, refuse};
 use crate::facts::{Fact, TryDisposition};
 use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry, SetAsideSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
@@ -13,13 +15,100 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::Batch;
+use core_pack_api::rows::store::{Batch, RowKey};
 use std::collections::BTreeMap;
+
+fn current_gift(task: &Loaded) -> Option<(Id, Id, Id)> {
+    if !matches!(
+        task.state,
+        TaskState::Assigned | TaskState::Taken | TaskState::Blocked
+    ) {
+        return None;
+    }
+    let given = task.standing.assignment?;
+    let assignee = task.standing.assignee?;
+    let mut gifts = task.facts.iter().filter_map(|seen| {
+        let Fact::Given { by, to } = seen.fact else {
+            return None;
+        };
+        let current = task.standing.reopened_at.is_none_or(|at| seen.at > at);
+        (current && by == seen.written_by).then_some((seen.id, by, to))
+    });
+    let (id, by, to) = gifts.next()?;
+    (id == given && to == assignee && gifts.next().is_none()).then_some((id, by, to))
+}
 
 impl Act<'_> {
     pub fn get(&self, args: TaskRef) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         done(&self.seen(&task, true, &BTreeMap::new()), Batch::new())
+    }
+
+    /// Consume the optional suffix here, not in the shared prefix decoder. Plain
+    /// calls (including unrecognised suffixes) stay on the TaskRef read.
+    pub fn get_query(&self, raw: &[u8]) -> Result<Answer, Refusal> {
+        let (args, tail) = postcard::take_from_bytes::<TaskRef>(raw).map_err(|_| {
+            refuse(
+                words::INPUT_UNREADABLE,
+                "the arguments of tasks.get do not read as its input form",
+            )
+        })?;
+        if tail != [1] {
+            return self.get(args);
+        }
+        let task = self.load(args.task)?;
+        let mut answer = done(&self.seen(&task, true, &BTreeMap::new()), Batch::new())?;
+        let view = postcard::to_allocvec(&self.dispatch_view(&task)).expect("plain dispatch data");
+        let length = u32::try_from(view.len())
+            .map_err(|_| refuse(words::ROW_UNREADABLE, "dispatch projection too large"))?;
+        answer.output.extend(view);
+        answer.output.extend(length.to_le_bytes());
+        Ok(answer)
+    }
+
+    /// A historical gift, an ordinary assignment (even to the same person), and a fork
+    /// are not proof. Use the fold's effective slot and the writer from the row stamp.
+    fn dispatch_view(&self, task: &Loaded) -> Option<DispatchSeen> {
+        let (given, by, to) = current_gift(task)?;
+        let mut briefs = self.briefs(task);
+        let revision = task.meta.revision;
+        if briefs.len() != revision as usize {
+            return None;
+        }
+        let brief = postcard::to_allocvec(&briefs.pop()?).ok()?;
+        Some(DispatchSeen {
+            task: task.id,
+            place: task.place,
+            given,
+            by,
+            to,
+            attempt: task.standing.holder.map(|h| h.attempt),
+            revision,
+            digest: core_pack_api::base::fingerprint::file_hash(&brief),
+            versions: self.dispatch_versions(task)?,
+        })
+    }
+
+    /// Include the inputs to the assignment/try fold as well as the entity (revision
+    /// counter) and its document edits. Different readers must see the same evidence.
+    fn dispatch_versions(&self, task: &Loaded) -> Option<Vec<(RowKey, Id)>> {
+        let entity = task_key(task.id);
+        let mut versions = BTreeMap::new();
+        versions.insert(entity.clone(), self.view.get(&entity)?.version());
+        let parts =
+            [kinds::FACT, kinds::REPORT, kinds::RESULT].map(|kind| part_key(&kind, task.id, b""));
+        let document = RowKey::by_id(
+            core_pack_api::base::register::Name::new("memory.document"),
+            task.id,
+        );
+        for prefix in parts.into_iter().chain([document]) {
+            for (key, row) in self.view.scan(&prefix.table, &prefix.key) {
+                if row.place == task.place {
+                    versions.insert(RowKey::new(prefix.table.clone(), key), row.version());
+                }
+            }
+        }
+        Some(versions.into_iter().collect())
     }
 
     /// `tasks.tries`: every try of a task and how each ended. A try ends in its holder's newest result, else in the

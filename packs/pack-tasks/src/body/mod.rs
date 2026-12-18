@@ -53,9 +53,18 @@ impl TasksBody {
         self.declaration.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
     }
 
-    fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+    fn raw_args(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         let decl = self.declaration.verbs.iter().find(|decl| &decl.name == verb).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the tasks pack has no verb {verb}")))?;
-        let args = read_input(decl, &cx.place, input)?.args;
+        Ok(read_input(decl, &cx.place, input)?.args)
+    }
+
+    fn args<T: DeserializeOwned>(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<T, Refusal> {
+        let args = self.raw_args(verb, cx, input)?;
         let unreadable = || refuse(
             words::INPUT_UNREADABLE,
             format!("the arguments of {verb} do not read as its input form"),
@@ -156,7 +165,7 @@ impl TasksBody {
             v if v == &verbs::CONSULT => act.consult(args!()),
             v if v == &verbs::ANSWER => act.answer(args!()),
             v if v == &verbs::ASK_WITHDRAW => act.withdraw(args!()),
-            v if v == &verbs::GET => act.get(args!()),
+            v if v == &verbs::GET => act.get_query(&self.raw_args(name, cx, input)?),
             v if v == &verbs::LIST => act.list(args!()),
             v if v == &verbs::TREE => act.tree(args!()),
             v if v == &verbs::REVISE => act.revise(args!()),

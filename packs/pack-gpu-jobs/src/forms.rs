@@ -6,8 +6,8 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::BlobHash;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -18,6 +18,10 @@ pub mod names {
     pub const WORKLOAD_PIN: Name = Name::new("gpu.form.workload_pin");
     pub const WORKLOAD_REF: Name = Name::new("gpu.form.workload_ref");
     pub const WORKLOAD_SEEN: Name = Name::new("gpu.form.workload_seen");
+    pub const JOB_TICKET: Name = Name::new("gpu.form.job_ticket");
+    pub const TICKET_ID: Name = Name::new("gpu.form.ticket_id");
+    pub const REDEMPTION: Name = Name::new("gpu.form.redemption");
+    pub const BOUND_ORDER: Name = Name::new("gpu.form.bound_order");
     pub const PLACE_ARGS: Name = Name::new("gpu.form.place_args");
     pub const ORDER_REF: Name = Name::new("gpu.form.order_ref");
     pub const ORDER_SEEN: Name = Name::new("gpu.form.order_seen");
@@ -194,6 +198,83 @@ pub struct PlaceArgs {
     pub after: Option<Id>,
     /// What the asking pack binds the outputs to; this pack keeps it and reads nothing from it.
     pub output_to: Option<Id>,
+}
+
+/// Opt-in suffix to `tasks.get`, mirrored here to keep packs independent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchQuery {
+    pub task: Id,
+    pub dispatch_view: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchSeen {
+    pub task: Id,
+    pub place: Place,
+    pub given: Id,
+    pub by: Id,
+    pub to: Id,
+    pub attempt: Option<Id>,
+    pub revision: u32,
+    pub digest: [u8; 32],
+    pub versions: Vec<(RowKey, Id)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnPath {
+    pub place: Place,
+    pub lead: Id,
+    pub carrier: Id,
+    pub room: Id,
+    pub request: Id,
+    pub task: Id,
+    pub dispatch: Id,
+    pub attempt: Option<Id>,
+    pub grant: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Difficulty {
+    Easy,
+    Medium,
+    Hard,
+    Hardest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobTicket {
+    pub ticket: Id,
+    pub target: ReturnPath,
+    pub assignment: DispatchSeen,
+    pub need: String,
+    pub prompt: String,
+    pub difficulty: Difficulty,
+    pub deliverable: String,
+    pub budget: u64,
+    pub unit: String,
+    pub deadline: Moment,
+    pub entry: String,
+    pub inputs: Vec<(String, [u8; 32])>,
+    pub model: String,
+    pub revision: String,
+    pub rule: String,
+    pub verdict_file: String,
+    pub recipient: Id,
+    pub order: PlaceArgs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redemption {
+    pub ticket: Id,
+    pub request: Id,
+    pub expected: Option<JobTicket>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundOrder {
+    pub order: OrderSeen,
+    pub ticket: JobTicket,
+    pub authorised_by: Id,
 }
 
 /// A `gpu.order` row. Written once.
@@ -841,6 +922,10 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<WorkloadPin>(names::WORKLOAD_PIN);
     w.form::<WorkloadRef>(names::WORKLOAD_REF);
     w.form::<WorkloadSeen>(names::WORKLOAD_SEEN);
+    w.form::<JobTicket>(names::JOB_TICKET);
+    w.form::<Id>(names::TICKET_ID);
+    w.form::<Redemption>(names::REDEMPTION);
+    w.form::<BoundOrder>(names::BOUND_ORDER);
     w.form::<PlaceAtDoor>(names::PLACE_ARGS);
     w.form::<OrderRef>(names::ORDER_REF);
     w.form::<OrderSeen>(names::ORDER_SEEN);

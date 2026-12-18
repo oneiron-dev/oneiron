@@ -52,6 +52,10 @@ pub mod kinds {
     pub const WORKLOAD: Name = Name::new("gpu.workload");
     /// An order, keyed by the order's id (made from the placing act's id). Written once.
     pub const ORDER: Name = Name::new("gpu.order");
+    /// Ticket at one place -> order key reserved by the lead.
+    pub const TICKET: Name = Name::new("gpu.ticket");
+    /// The frozen authority and whether it has been exercised, beside the order.
+    pub const BINDING: Name = Name::new("gpu.binding");
     /// That an order is open, keyed by the order's id.
     pub const OPEN: Name = Name::new("gpu.open");
     /// Why an order was cancelled, keyed by the order's id.
@@ -76,11 +80,15 @@ pub mod kinds {
     pub const UNKNOWN_BOX: Name = Name::new("gpu.unknown_box");
     /// Beside a box (`<box id>/`): a request to take the box down is held for an ask. It goes with the box's erase.
     pub const BOX_DOWN: Name = Name::new("gpu.box_down");
-    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN];
+    pub const ALL: &[Name] = &[
+        WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX,
+        DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN, TICKET, BINDING,
+    ];
     /// The rows that go with a box's erase.
     pub const OF_A_BOX: &[Name] = &[BOX_DOWN];
     /// The rows that go with an order's erase.
-    pub const OF_AN_ORDER: &[Name] = &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT];
+    pub const OF_AN_ORDER: &[Name] =
+        &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, BINDING];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -96,6 +104,9 @@ pub mod verbs {
     pub const WORKLOAD_PIN: Name = Name::new("gpu.workload.pin");
     pub const WORKLOAD_WITHDRAW: Name = Name::new("gpu.workload.withdraw");
     pub const ORDER_PLACE: Name = Name::new("gpu.order.place");
+    pub const ORDER_AUTHORIZE: Name = Name::new("gpu.order.authorize");
+    pub const ORDER_PLACE_BOUND: Name = Name::new("gpu.order.place_bound");
+    pub const ORDER_BOUND: Name = Name::new("gpu.order.bound");
     /// The same body as `place`, for a workload that opens a network: a send, which asks.
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
@@ -306,6 +317,7 @@ pub mod words {
     pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
     /// A caller's key of `gpu.order.place` names an order that stands with another workload, request or limits.
     pub const KEY_OF_ANOTHER_ORDER: Name = Name::new("gpu.key_of_another_order");
+    pub const INVALID_BINDING: Name = Name::new("gpu.invalid_binding");
     /// A cancel by a caller's key found no order standing under it: nothing was cancelled and nothing was placed.
     pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
     /// The port's word for a filler of `gpu.rent`: it no longer gives the terms a rent was handed (its price list
@@ -350,6 +362,7 @@ pub mod words {
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
         NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, RENT_LABEL_MALFORMED, RENT_DELETE_FAILED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
+        INVALID_BINDING,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE, PORT_ROW_NOT_SHOWN,
     ];
 }

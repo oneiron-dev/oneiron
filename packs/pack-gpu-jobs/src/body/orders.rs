@@ -2,6 +2,16 @@
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
 use crate::forms::{CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
+use crate::forms::{BoundOrder, DispatchQuery, DispatchSeen, JobTicket, Redemption, ReturnPath};
+use core_pack_api::base::fingerprint::file_hash;
+use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{GrantKind, Holder, Reach};
+use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::{ActInput, InnerCall};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeSet;
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
 use crate::{kinds, purposes, verbs, words};
 use core_pack_api::Answer;
@@ -38,7 +48,14 @@ fn order_id_by_key(call: &Call, key: &[u8]) -> Result<Id, Refusal> {
     if key.is_empty() || key.len() > CALLER_KEY_BYTES_CEILING {
         return Err(refuse(words::INPUT_UNREADABLE, format!("a caller's key holds 1 to {CALLER_KEY_BYTES_CEILING} bytes")));
     }
-    Ok(Id::of(purposes::ORDER_BY_KEY, &[&encode(&call.cx.place), call.cx.for_whom.id.as_bytes(), key]))
+    Ok(keyed_order(&call.cx.place, call.cx.for_whom.id, key))
+}
+
+fn keyed_order(place: &Place, person: Id, key: &[u8]) -> Id {
+    Id::of(
+        purposes::ORDER_BY_KEY,
+        &[&encode(place), person.as_bytes(), key],
+    )
 }
 
 fn workload(call: &Call, id: Id) -> Result<WorkloadRow, Refusal> {
@@ -77,6 +94,25 @@ pub(super) fn workload_read(call: &Call) -> Result<Answer, Refusal> {
     Ok(answer(&WorkloadSeen { workload: id, row: workload(call, id)? }))
 }
 
+pub(super) fn order_verb(call: &Call, name: &Name) -> Result<Answer, Refusal> {
+    match name {
+        n if n == &verbs::ORDER_PLACE || n == &verbs::ORDER_PLACE_OPEN => {
+            place(call, n == &verbs::ORDER_PLACE_OPEN)
+        }
+        n if n == &verbs::ORDER_AUTHORIZE => authorize(call),
+        n if n == &verbs::ORDER_PLACE_BOUND => place_bound(call),
+        n if n == &verbs::ORDER_BOUND => bound(call),
+        n if n == &verbs::ORDER_CANCEL => cancel(call),
+        n if n == &verbs::ORDER_READ => order_read(call),
+        n if n == &verbs::ORDER_LIST => order_list(call),
+        n if n == &verbs::ORDER_BY_KEY => order_by_key(call),
+        _ => Err(refuse(
+            words::NO_SUCH_ENTRY,
+            format!("no order entry {name}"),
+        )),
+    }
+}
+
 /// `gpu.order.place` and `gpu.order.place_open`: one order for one placing act. The order holds no device and no
 /// money while it waits: the row says what it asks, and the placing loop decides.
 pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> {
@@ -87,6 +123,10 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
         Some(key) => order_id_by_key(call, key)?,
         None => Id::of(purposes::ORDER, &[call.cx.act.as_bytes()]),
     };
+    let binding = binding_key(id);
+    if call.view.get(&binding).is_some() {
+        return Err(conflict());
+    }
     // The same act again, or the same caller's key again, answers the order that stands, as it is now, whatever
     // changed since (a withdraw, its `Until` moment, a cancel): nothing is written.
     if let Some(state) = call.state(id) {
@@ -99,6 +139,16 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
         return Ok(answer(&OrderOutcome { order: id, state: state.state }));
     }
     let pinned = workload(call, args.workload)?;
+    let row = prepare_order(call, args, pinned, open_network)?;
+    place_new(call, id, row, Batch::new().expect(binding, Expected::Absent))
+}
+
+fn prepare_order(
+    call: &Call,
+    args: PlaceArgs,
+    pinned: WorkloadRow,
+    open_network: bool,
+) -> Result<OrderRow, Refusal> {
     if pinned.withdrawn {
         return Err(refuse(words::WORKLOAD_WITHDRAWN, "the workload was withdrawn: no new order of it is placed"));
     }
@@ -120,8 +170,7 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     if matches!(args.wait, Wait::Until(until) if until <= call.cx.at) {
         return Err(refuse(words::WAIT_OVER, "an order that waits until a moment names one after now"));
     }
-    let key = RowKey::by_id(kinds::ORDER, id);
-    let row = OrderRow {
+    Ok(OrderRow {
         workload: args.workload,
         request,
         cutoff_ms: args.cutoff_ms,
@@ -135,14 +184,514 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
         output_to: args.output_to,
         network: pinned.pin.network,
         placed_at: call.cx.at,
+    })
+}
+
+/// Both entrances publish the same order, open marker and initial state in one commit.
+fn place_new(call: &Call, id: Id, row: OrderRow, batch: Batch) -> Result<Answer, Refusal> {
+    let key = RowKey::by_id(kinds::ORDER, id);
+    let state = OrderState::Open {
+        blocked: Vec::new(),
+        earliest: None,
     };
-    let state = OrderState::Open { blocked: Vec::new(), earliest: None };
-    let batch = Batch::new()
+    let batch = batch
         .expect(key.clone(), Expected::Absent)
         .put(call.draft(key, &row)?)
         .put(call.draft(part(kinds::OPEN, id, &[]), &OpenRow { since: call.cx.at })?)
         .put(call.draft(part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: state.clone(), tries_by_cause: BTreeMap::new(), retry_not_before: None })?);
     Ok(Answer { batch, ..answer(&OrderOutcome { order: id, state }) })
+}
+
+// ---- Lead-authorised orders ----
+
+#[derive(Serialize, Deserialize)]
+struct Binding {
+    ticket: JobTicket,
+    authorised_by: Id,
+    placed: bool,
+}
+
+fn invalid() -> Refusal {
+    refuse(
+        words::INVALID_BINDING,
+        "no valid job binding here for this caller",
+    )
+}
+
+fn conflict() -> Refusal {
+    refuse(
+        words::KEY_OF_ANOTHER_ORDER,
+        "this ticket or request already names another order",
+    )
+}
+
+fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+    match postcard::take_from_bytes(bytes) {
+        Ok((value, [])) => Ok(value),
+        _ => Err(invalid()),
+    }
+}
+
+fn person(call: &Call) -> Result<Id, Refusal> {
+    if call.cx.actor != call.cx.for_whom {
+        return Err(invalid());
+    }
+    call.cx.actor.person_id().ok_or_else(invalid)
+}
+
+fn ticket_key(call: &Call, ticket: Id) -> RowKey {
+    RowKey::new(kinds::TICKET, encode(&(call.cx.place, ticket)))
+}
+
+fn binding_key(order: Id) -> RowKey {
+    part(kinds::BINDING, order, &[])
+}
+
+fn ticket_order(ticket: &JobTicket) -> Id {
+    let path = &ticket.target;
+    keyed_order(&path.place, path.lead, &path.request.to_stored())
+}
+
+fn binding(call: &Call, id: Id) -> Result<Binding, Refusal> {
+    let bound: Binding = call.row(&binding_key(id)).ok_or_else(invalid)?;
+    if bound.ticket.target.place != call.cx.place || ticket_order(&bound.ticket) != id {
+        return Err(invalid());
+    }
+    Ok(bound)
+}
+
+/// Grant.show's grants prefix, in the order Grant considers them. This is evidence
+/// for the ticket's reference only: Gate judges the actual call and pins its Grant.
+#[derive(Deserialize)]
+enum Giver {
+    Root,
+    Build { _table: [u8; 32] },
+    Person { _person: Id },
+}
+#[derive(Deserialize, PartialEq)]
+enum GrantState {
+    None,
+    Standing,
+    Ended,
+}
+#[derive(Deserialize)]
+struct GrantSeen {
+    id: Id,
+    holder: Holder,
+    _role: Option<Name>,
+    powers: BTreeSet<Name>,
+    reach: Reach,
+    _giver: Giver,
+    _parent: Option<Id>,
+    kind: GrantKind,
+    _maxima: BTreeMap<Id, u64>,
+    narrowings: Vec<(Reach, BTreeSet<Name>)>,
+}
+
+fn covers(reach: Reach, place: &Place) -> bool {
+    match reach {
+        Reach::Vault => true,
+        Reach::At(at) => place.is_inside(&at),
+    }
+}
+
+impl GrantSeen {
+    fn names_authority(&self, call: &Call) -> bool {
+        let power = &verbs::ORDER_AUTHORIZE;
+        self.holder == call.cx.actor
+            && self.powers.contains(power)
+            && covers(self.reach, &call.cx.place)
+            && self.kind.ends().is_none_or(|at| at > call.cx.at)
+            && !self
+                .narrowings
+                .iter()
+                .any(|(at, removed)| covers(*at, &call.cx.place) && removed.contains(power))
+    }
+}
+
+fn authorising_grant(call: &Call, bytes: &[u8]) -> Option<Id> {
+    let (grants, _) = postcard::take_from_bytes::<Vec<(GrantSeen, GrantState)>>(bytes).ok()?;
+    let (grant, _) = grants
+        .into_iter()
+        .find(|(grant, state)| *state == GrantState::Standing && grant.names_authority(call))?;
+    // A direct, scoped Grant, not a vault-wide role or a delegate's claim.
+    (grant.kind.is_ordinary() && matches!(grant.reach, Reach::At(_))).then_some(grant.id)
+}
+
+fn dispatch(bytes: &[u8]) -> Option<DispatchSeen> {
+    let (body, len) = bytes.split_last_chunk::<4>()?;
+    let start = body.len().checked_sub(u32::from_le_bytes(*len) as usize)?;
+    exact::<Option<DispatchSeen>>(&body[start..]).ok()?
+}
+
+// The fields of tasks.brief in postcard order. Hash only the brief, not the
+// task, revision numbers or priority surrounding it.
+#[derive(Deserialize, Serialize)]
+struct Brief {
+    objective: String,
+    intent: String,
+    limits: Vec<String>,
+    read_first: Vec<String>,
+    done_means: Vec<String>,
+    ask_when: Vec<String>,
+}
+
+fn current_brief(bytes: &[u8], seen: &DispatchSeen) -> bool {
+    let Ok((task, revision, newest, brief, _)) = exact::<(Id, u32, u32, Brief, Option<u8>)>(bytes)
+    else {
+        return false;
+    };
+    task == seen.task
+        && revision == seen.revision
+        && newest == revision
+        && file_hash(&encode(&brief)) == seen.digest
+}
+
+/// One nested read under the real caller and this pack's Grant, on the encoded frame.
+fn ask(call: &Call, verb: &Name, args: Vec<u8>) -> InnerCall {
+    let frame = ActInput {
+        args,
+        ..Default::default()
+    }
+    .encode();
+    call.core.call_verb(verb, &frame)
+}
+
+/// A held proof suspends intake. It never writes a reservation or an order.
+fn confirm(
+    call: &Call,
+    verb: Name,
+    args: Vec<u8>,
+    agrees: impl FnOnce(&[u8]) -> bool,
+) -> Result<Option<Answer>, Refusal> {
+    match ask(call, &verb, args) {
+        InnerCall::Done(bytes) if agrees(&bytes) => Ok(None),
+        InnerCall::Held(held) => Ok(Some(Answer::waiting_on(held))),
+        InnerCall::Refused(r) if !r.word.is_under(&Name::new("tasks")) => Err(r),
+        _ => Err(invalid()),
+    }
+}
+
+/// A room as `scope.read_rooms` answers it, mirrored by field order.
+#[derive(Deserialize)]
+struct RoomSeen {
+    room: Id,
+    place: Place,
+    in_now: bool,
+}
+
+/// The return room is one `scope.make_room` made at the ticket's place, and the lead
+/// is in it now, as the lead's own `scope.read_rooms` shows; never an axis of a place.
+fn confirm_room(call: &Call, path: &ReturnPath) -> Result<Option<Answer>, Refusal> {
+    match ask(call, &Name::new("scope.read_rooms"), encode(&())) {
+        InnerCall::Done(bytes) if room_stands(&bytes, path) => Ok(None),
+        InnerCall::Held(held) => Ok(Some(Answer::waiting_on(held))),
+        _ => Err(invalid()),
+    }
+}
+
+fn room_stands(bytes: &[u8], path: &ReturnPath) -> bool {
+    exact::<Vec<RoomSeen>>(bytes).is_ok_and(|rooms| {
+        rooms
+            .iter()
+            .any(|seen| seen.room == path.room && seen.place == path.place && seen.in_now)
+    })
+}
+
+fn confirm_task(call: &Call, seen: &DispatchSeen) -> Result<Option<Answer>, Refusal> {
+    let query = DispatchQuery {
+        task: seen.task,
+        dispatch_view: true,
+    };
+    if let Some(wait) = confirm(call, Name::new("tasks.get"), encode(&query), |bytes| {
+        dispatch(bytes).as_ref() == Some(seen)
+    })? {
+        return Ok(Some(wait));
+    }
+    confirm(
+        call,
+        Name::new("tasks.brief"),
+        encode(&(seen.task, 0u32)),
+        |bytes| current_brief(bytes, seen),
+    )
+}
+
+fn matches_dispatch(ticket: &JobTicket) -> bool {
+    let path = &ticket.target;
+    let seen = &ticket.assignment;
+    path.place == seen.place
+        && path.task == seen.task
+        && path.dispatch == seen.given
+        && path.lead == seen.by
+        && path.attempt == seen.attempt
+}
+
+fn well_addressed(ticket: &JobTicket) -> bool {
+    let path = &ticket.target;
+    ticket.recipient == path.lead
+        && ticket.order.output_to == Some(path.request)
+        && matches_dispatch(ticket)
+}
+
+fn within_budget(ticket: &JobTicket, now: Moment) -> bool {
+    let order = &ticket.order;
+    let Some(cutoff) = order.cutoff_ms else {
+        return false;
+    };
+    let latest = match order.wait {
+        Wait::No => now,
+        Wait::Until(until) => until,
+        Wait::Open => return false,
+    };
+    ticket.budget > 0
+        && cutoff > 0
+        && order.rent_from.is_none()
+        && ticket.deadline.0.saturating_sub(latest.0) >= cutoff
+}
+
+fn specified(ticket: &JobTicket) -> bool {
+    let text = [
+        &ticket.need,
+        &ticket.prompt,
+        &ticket.deliverable,
+        &ticket.unit,
+        &ticket.entry,
+        &ticket.model,
+        &ticket.revision,
+        &ticket.rule,
+        &ticket.verdict_file,
+    ];
+    let mut names = BTreeSet::new();
+    text.iter().all(|value| !value.trim().is_empty())
+        && ticket.need.trim() != ticket.prompt.trim()
+        && !ticket.inputs.is_empty()
+        && ticket
+            .inputs
+            .iter()
+            .all(|(name, _)| !name.trim().is_empty() && names.insert(name))
+}
+
+/// The ticket agrees with its pinned workload: `entry`, `model`, `revision` and `rule` are each
+/// one whole element of the pin's `args`, every input is its name directly followed by its hash
+/// in lower-case hex, and `verdict_file` is one of the pin's outputs. `spec` is the scope's own.
+fn pin_agrees(call: &Call, ticket: &JobTicket, pin: &WorkloadPin) -> bool {
+    let args = &pin.args;
+    let named = [&ticket.entry, &ticket.model, &ticket.revision, &ticket.rule];
+    let input_pinned = |(name, hash): &(String, [u8; 32])| {
+        let hash = hex::encode(hash);
+        args.windows(2).any(|pair| pair[0] == *name && pair[1] == hash)
+    };
+    named.into_iter().all(|part| args.contains(part))
+        && ticket.inputs.iter().all(input_pinned)
+        && pin.outputs.contains(&ticket.verdict_file)
+        && pin.network == NETWORK_NONE
+        && workload_id_at(&call.cx.place, pin) == ticket.order.workload
+}
+
+fn request_note(call: &Call, ticket: &JobTicket) -> Result<Batch, Refusal> {
+    let path = &ticket.target;
+    let key = RowKey::by_id(TABLE_ENTITY, path.request);
+    let memory = call.core.memory();
+    let note = memory.read_row(call.view, &key).ok_or_else(invalid)?;
+    if note.kind.as_str() != "notes.note" || note.place != path.place || note.stamp.who != path.lead
+    {
+        return Err(invalid());
+    }
+    let body = note.read::<EntityBody>().ok_or_else(invalid)?;
+    let reference = format!("ticket:{}", ticket.ticket.to_hex());
+    let text = memory
+        .read_document(call.view, EntityId(path.request))
+        .ok_or_else(invalid)?;
+    if text != reference || !request_label(&body, &reference) {
+        return Err(invalid());
+    }
+    let mut batch = Batch::new().expect(key, Expected::Version(note.version()));
+    let table = Name::new("memory.document");
+    for (key, row) in call.view.scan(&table, &path.request.to_stored()) {
+        batch = batch.expect(
+            RowKey::new(table.clone(), key),
+            Expected::Version(row.version()),
+        );
+    }
+    Ok(batch)
+}
+
+fn request_label(body: &EntityBody, reference: &str) -> bool {
+    let Some(tags) = body.fields.get("tags") else {
+        return false;
+    };
+    body.label == format!("request job: {reference}")
+        && body
+            .fields
+            .get("kind")
+            .is_some_and(|kind| kind == "observation")
+        && ["request", "request-job"]
+            .iter()
+            .all(|want| tags.lines().any(|tag| tag == *want))
+}
+
+/// Facts append rather than replacing their predecessors. Compare membership too,
+/// so even an earlier inner answer cannot hide a new assignment or try. The Gate
+/// is the single writer through this act; pin each row in its commit as well.
+fn guard_task(call: &Call, seen: &DispatchSeen, mut batch: Batch) -> Result<Batch, Refusal> {
+    let mut keys = BTreeSet::from([RowKey::by_id(TABLE_ENTITY, seen.task)]);
+    for table in [
+        "tasks.fact",
+        "tasks.result",
+        "tasks.report",
+        "memory.document",
+    ]
+    .map(Name::new)
+    {
+        let rows = call.view.scan(&table, &seen.task.to_stored());
+        keys.extend(
+            rows.into_iter()
+                .map(|(key, _)| RowKey::new(table.clone(), key)),
+        );
+    }
+    if keys.iter().ne(seen.versions.iter().map(|(key, _)| key)) {
+        return Err(invalid());
+    }
+    for (key, version) in &seen.versions {
+        let row = call.view.get(key).ok_or_else(invalid)?;
+        if row.version() != *version {
+            return Err(invalid());
+        }
+        batch = batch.expect(key.clone(), Expected::Version(*version));
+    }
+    Ok(batch)
+}
+
+fn prepare_bound(call: &Call, ticket: &JobTicket) -> Result<(OrderRow, Batch), Refusal> {
+    if !well_addressed(ticket) || !specified(ticket) || !within_budget(ticket, call.cx.at) {
+        return Err(invalid());
+    }
+    let batch = request_note(call, ticket)?;
+    let batch = guard_task(call, &ticket.assignment, batch)?;
+    let key = RowKey::by_id(kinds::WORKLOAD, ticket.order.workload);
+    let pinned = call.view.get(&key).ok_or_else(invalid)?;
+    let workload: WorkloadRow = pinned.read_in_form().map_err(|_| invalid())?;
+    if pinned.place != call.cx.place || !pin_agrees(call, ticket, &workload.pin) {
+        return Err(invalid());
+    }
+    let row = prepare_order(call, ticket.order.clone(), workload, false).map_err(|_| invalid())?;
+    Ok((row, batch.expect(key, Expected::Version(pinned.version()))))
+}
+
+/// A direct call always has to stand under the ticket's Grant, even when the
+/// task no longer has to stand. Gate uses an Owner's vault Grant in preference
+/// to any named power, so that cannot prove a scoped lead Grant.
+fn direct_lead(call: &Call, ticket: &JobTicket) -> Result<(), Refusal> {
+    let path = &ticket.target;
+    if person(call)? != path.lead
+        || path.place != call.cx.place
+        || call.core.called_by_a_body()
+        || call.cx.actor_is_owner(&call.core.owners()?)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn authorize(call: &Call) -> Result<Answer, Refusal> {
+    let ticket: JobTicket = exact(&call.input.args)?;
+    direct_lead(call, &ticket)?;
+    let key = ticket_key(call, ticket.ticket);
+    let existing = call.row::<Id>(&key);
+    if let Some(id) = existing
+        && binding(call, id)?.ticket != ticket
+    {
+        return Err(conflict());
+    }
+    if let Some(wait) = confirm(call, Name::new("grant.show"), encode(&()), |bytes| {
+        authorising_grant(call, bytes) == Some(ticket.target.grant)
+    })? {
+        return Ok(wait);
+    }
+    if let Some(wait) = confirm_room(call, &ticket.target)? {
+        return Ok(wait);
+    }
+    if existing.is_some() {
+        return Ok(answer(&ticket.ticket));
+    }
+    reserve(call, key, ticket)
+}
+
+fn reserve(call: &Call, key: RowKey, ticket: JobTicket) -> Result<Answer, Refusal> {
+    let mut done = answer(&ticket.ticket);
+    let id = ticket_order(&ticket);
+    let order = RowKey::by_id(kinds::ORDER, id);
+    let reserved = binding_key(id);
+    if call.view.get(&reserved).is_some() || call.view.get(&order).is_some() {
+        return Err(conflict());
+    }
+    if let Some(wait) = confirm_task(call, &ticket.assignment)? {
+        return Ok(wait);
+    }
+    let (_, batch) = prepare_bound(call, &ticket)?;
+    let authority = Binding {
+        ticket,
+        authorised_by: call.cx.act,
+        placed: false,
+    };
+    done.batch = batch
+        .expect(order, Expected::Absent)
+        .expect(key.clone(), Expected::Absent)
+        .expect(reserved.clone(), Expected::Absent)
+        .put(call.draft(key, &id)?)
+        .put(call.draft(reserved, &authority)?);
+    Ok(done)
+}
+
+fn redeemable(call: &Call, redemption: &Redemption) -> Result<(Id, Binding), Refusal> {
+    let key = ticket_key(call, redemption.ticket);
+    let id = call.row::<Id>(&key).ok_or_else(invalid)?;
+    let authority = binding(call, id)?;
+    let ticket = &authority.ticket;
+    if person(call)? != ticket.target.carrier
+        || ticket.ticket != redemption.ticket
+        || redemption.request != ticket.target.request
+    {
+        return Err(invalid());
+    }
+    // While no order stands at the lead's request key every fault is an invalid binding;
+    // once one stands, a different expected ticket names another order at that key.
+    if redemption.expected.as_ref().is_some_and(|expected| expected != ticket) {
+        let stands = call.view.get(&RowKey::by_id(kinds::ORDER, id)).is_some();
+        return Err(if stands { conflict() } else { invalid() });
+    }
+    Ok((id, authority))
+}
+
+fn place_bound(call: &Call) -> Result<Answer, Refusal> {
+    let (id, mut authority) = redeemable(call, &exact(&call.input.args)?)?;
+    if authority.placed {
+        let state = call.state(id).ok_or_else(invalid)?.state;
+        return Ok(answer(&OrderOutcome { order: id, state }));
+    }
+    if call.view.get(&RowKey::by_id(kinds::ORDER, id)).is_some() {
+        return Err(conflict());
+    }
+    if let Some(wait) = confirm_task(call, &authority.ticket.assignment)? {
+        return Ok(wait);
+    }
+    let (row, batch) = prepare_bound(call, &authority.ticket)?;
+    authority.placed = true;
+    let batch = call.put_as_read(batch, call.draft(binding_key(id), &authority)?);
+    place_new(call, id, row, batch)
+}
+
+fn bound(call: &Call) -> Result<Answer, Refusal> {
+    let OrderRef { order: id } = exact(&call.input.args)?;
+    let authority = binding(call, id)?;
+    if !authority.placed || person(call)? != authority.ticket.target.lead {
+        return Err(invalid());
+    }
+    Ok(answer(&BoundOrder {
+        order: order_seen(call, id)?,
+        ticket: authority.ticket,
+        authorised_by: authority.authorised_by,
+    }))
 }
 
 /// `gpu.order.cancel`: an order with no open attempt is closed in this write. While an attempt of it is open (or

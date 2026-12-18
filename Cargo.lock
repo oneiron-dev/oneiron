@@ -4683,6 +4683,8 @@ dependencies = [
  "core-pack-api",
  "core-store",
  "core-vault",
+ "pack-notes",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",

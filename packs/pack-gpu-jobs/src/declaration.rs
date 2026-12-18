@@ -52,6 +52,13 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = effects::ALL.iter().cloned().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
+    d.direct_only = vec![verbs::ORDER_AUTHORIZE];
+    // These shared tables let the outer act expect the versions returned by tasks.get.
+    // The owner grants the pack tasks.get, tasks.brief and memory.read at the intake
+    // place. A standalone installation needs no Tasks pack or extra powers.
+    d.hears = ["tasks.fact", "tasks.report", "tasks.result"]
+        .map(Name::new)
+        .to_vec();
     d.keys = declared_keys();
     d.jobs = vec![
         JobDecl::new(jobs::LOOP_PLACE, When::Setting(keys::LOOP_PLACE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::LOOP_PLACE),
@@ -73,7 +80,7 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds, and a
+/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its related kinds, and a
 /// box's erase the row of its held request to take it down.
 fn declared_kinds() -> Vec<KindDecl> {
     kinds::ALL
@@ -159,6 +166,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::WORKLOAD_PIN, form::WORKLOAD_PIN, form::WORKLOAD_REF, by(verbs::WORKLOAD_WITHDRAW), &rows),
         write(verbs::WORKLOAD_WITHDRAW, form::WORKLOAD_REF, form::WORKLOAD_REF, by(verbs::WORKLOAD_PIN), &rows),
         write(verbs::ORDER_PLACE, form::PLACE_ARGS, form::ORDER_OUTCOME, by(verbs::ORDER_CANCEL), &rows),
+        write(
+            verbs::ORDER_AUTHORIZE,
+            form::JOB_TICKET,
+            form::TICKET_ID,
+            Undo::Unstated,
+            &rows,
+        ),
+        write(
+            verbs::ORDER_PLACE_BOUND,
+            form::REDEMPTION,
+            form::ORDER_OUTCOME,
+            by(verbs::ORDER_CANCEL),
+            &rows,
+        ),
+        VerbDecl::read(verbs::ORDER_BOUND, form::ORDER_REF, form::BOUND_ORDER),
         // The same body for a workload that opens a network: a send, which asks.
         VerbDecl::write(verbs::ORDER_PLACE_OPEN, form::PLACE_ARGS, form::ORDER_OUTCOME, OUTBOUND_SEND, by(verbs::ORDER_CANCEL), &rows),
         // A cancelled order is not opened again: a new order is placed.
