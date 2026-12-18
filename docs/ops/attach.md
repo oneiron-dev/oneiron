@@ -120,6 +120,37 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
 
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.
+
+### Native Claude Code: install once in an approved seat copy
+
+From the distribution root, use the saved **company** file (`attach-<company>.txt`, not the
+Owner's file or a shell script). Review the program, key folder, seat door and host first.
+With `HOME` set to the intended seat user's home, choose **one** form:
+
+    python3 -I kits/claude/install.py --kit "$KIT" --seat "$COPY" --mode local
+    python3 -I kits/claude/install.py --kit "$KIT" --seat "$COPY" --mode far
+
+Use `local` on A. Use `far` where `ssh` on `PATH` can reach A in BatchMode. Both hooks and
+MCP then run on A; the key stays there. A supplied `ONEIRON_SESSION` goes through to the far
+server; use the harness session ID if supplying one. Don't set a constant ID. Locally the
+hook and the keyed server join the open turn in the kit's room without a preset session.
+
+The installer copies the `oneiron` user skill to `~/.claude/skills/oneiron/SKILL.md` and
+merges the project's `oneiron` stdio server into `COPY/.mcp.json` and three synchronous
+commands into `COPY/.claude/settings.json`. Review and approve the project hooks and MCP
+server in Claude Code. Reinstalling the same kit is safe. Resolve conflicting registrations
+before changing seats or modes. Do not combine native capture with the loop examples below
+or a bridge. `ONEIRON_CAPTURE_MODE=loop` or `bridge` in the installer environment or Claude
+settings `env` prevents installation.
+
+`UserPromptSubmit` passes the event to `hook start` on stdin. Its stdout puts recall in the
+prompt context, not in `recall.txt`. `Stop` passes the event to `hook end`, including
+`last_assistant_message`. Both carry Claude's `session_id`. `StopFailure` sends only the
+session ID and a fixed `unread` reason to `hook end`, not the provider's diagnostic. If no
+end event arrives, do not infer success or synthesize a Stop.
+
+### Manual examples (not additional capture)
+
 Claude Code, in `.claude/settings.json` (the hooks inherit `env`):
 
     {"env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_AS": "<the person's key folder>",

@@ -358,6 +358,10 @@ table_export = [] if exports == "-" else [
     ("none is set yet: the Owner names it in the record table-export beside the vault, and this kit is printed again)" if not exports else "its destination)") + ":",
     f"export M2_TABLE_EXPORT={q(exports)}",
 ]
+if harness == "claude-code":
+    company[-2:-2] = [
+        "Native Claude (instead of loop or bridge capture): from the kit distribution run python3 -I kits/claude/install.py --kit KIT --seat COPY --mode local (or --mode far). KIT is this saved kit; COPY is the seat directory. Installs the skill, MCP and prompt/stop hooks. Do not enable both paths.",
+    ]
 company = company[:-2] + table_export + company[-2:]
 # THE SSH FORM OF THE WRAPPER HARNESSES' KITS (row m3-kits-ssh-form-for-wrapper-harnesses; checked by
 # tools/m3/kits_ssh_form.sh): ONE parameter, VAULT_HOST (attach.sh --vault-host), names the vault's host as the seat's
