@@ -17,7 +17,7 @@
 //! JSON>}`, and the schema of `args` is the fields of that form with their types and which are required, read off
 //! the form's own type (`host_node::forms::Forms::schema`; the program hands its linked packs' forms). A done call
 //! comes back as its answer, output and receipt; a held one as its hold; a refused one as the tool's error in the
-//! Gate's own words. The surface keeps no list, session or rule of its own and adds no refusal, confirm or cap:
+//! Gate's own words. The surface keeps no authority of its own and adds no refusal, confirm or cap:
 //! every refusal is the Gate's (or the door's, for arguments that are not the verb's form).
 //!
 //! THE REPLY BUDGET (row hole-reply-budget): a harness shows a tool reply inline only up to a size (Antigravity with
@@ -63,6 +63,7 @@
 //! SIGINT or SIGHUP) it ends the turn its own start opened in the seat's room by `hook end`, as a harness's hook end
 //! does; a server killed without an end leaves that turn open.
 
+mod board;
 mod projection;
 
 use host_door_client::{self as door, OwnKey};
@@ -205,10 +206,17 @@ pub struct Server {
 pub struct Replies {
     pub budget: usize,
     stamp: String,
-    held: RefCell<(u64, VecDeque<(String, String)>)>,
+    held: RefCell<(u64, VecDeque<Held>)>,
+    board: RefCell<board::Stream>,
     start: RefCell<DoorStart>,
     at_initialize: bool,
     full: bool,
+}
+
+struct Held {
+    id: String,
+    text: String,
+    board: Option<Value>,
 }
 
 /// The start at the door in a session: not given by this server (`Off`, as a server made in code is), not yet asked,
@@ -242,6 +250,7 @@ impl Replies {
             budget,
             stamp,
             held: RefCell::new((0, VecDeque::new())),
+            board: RefCell::new(board::Stream::new()),
             start: RefCell::new(DoorStart::Off),
             at_initialize: false,
             full: false,
@@ -339,7 +348,8 @@ impl Replies {
                 json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
             }
         };
-        held.1.push_back((id, text));
+        let board = result.pointer("/structuredContent/board").cloned();
+        held.1.push_back(Held { id, text, board });
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
@@ -359,7 +369,7 @@ impl Replies {
             return refused(format!("reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a part names (as r1-{}@12000)", self.stamp));
         };
         let held = self.held.borrow();
-        match held.1.iter().find(|(own, _)| own == id) {
+        match held.1.iter().find(|h| h.id == id).map(|h| (&h.id, &h.text)) {
             None => refused(format!(
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
             )),
@@ -462,7 +472,12 @@ pub fn start_on_one_line(start: &str, room: usize) -> String {
 /// when not even one does), and the rest of it held as a long reply of its own in `held` (the server's held replies,
 /// `stamp` its cursors' mark): the line names the cursor at which `reply_more` gives that rest, in parts, until 0
 /// bytes are left. The lines shown and the rest joined are the start after its first line, byte for byte.
-fn start_carried(held: &mut (u64, VecDeque<(String, String)>), stamp: &str, start: &str, room: usize) -> String {
+fn start_carried(
+    held: &mut (u64, VecDeque<Held>),
+    stamp: &str,
+    start: &str,
+    room: usize,
+) -> String {
     let whole = start_on_one_line(start, usize::MAX);
     let (head, rest) = start.split_once('\n').unwrap_or((start, ""));
     if rest.is_empty() || sent_len(&whole) <= room {
@@ -490,7 +505,11 @@ fn start_carried(held: &mut (u64, VecDeque<(String, String)>), stamp: &str, star
         if sent_len(&said(edges[mid])) <= room { lo = mid } else { hi = mid - 1 }
     }
     let line = said(edges[lo]);
-    held.1.push_back((id, rest.to_string()));
+    held.1.push_back(Held {
+        id,
+        text: rest.to_string(),
+        board: None,
+    });
     line
 }
 
@@ -587,9 +606,14 @@ impl Server {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Some(answer) = self.answer_within(replies, &line) {
-                writeln!(output, "{answer}")?;
-                output.flush()?;
+            // answer_within hands its caller a whole line. On stdio the handoff can still fail,
+            // including on the last page. Keep the prior base and cursor for a retry.
+            let before = replies.board.borrow().clone();
+            if let Some(answer) = self.answer_within(replies, &line)
+                && let Err(e) = writeln!(output, "{answer}").and_then(|()| output.flush())
+            {
+                replies.board.replace(before);
+                return Err(e);
             }
         }
         Ok(())
@@ -623,12 +647,14 @@ impl Server {
                 let start = self.start_for_instructions(replies);
                 self.take_hook_start(replies);
                 let init = serde_json::from_str::<InitializeParams>(params).unwrap_or_default();
-                Ok(initialized(
+                let mut result = initialized(
                     init.protocol_version.as_deref(),
                     replies.budget,
                     self.setup(replies.full),
                     start.as_deref(),
-                ))
+                );
+                replies.board.borrow_mut().setup(self, &mut result);
+                Ok(result)
             }
             Some("ping") => Ok(json!({})),
             Some("tools/list") => self.verbs().map(|verbs| {
@@ -641,13 +667,14 @@ impl Server {
                 json!({"tools": tools.into_values().collect::<Vec<_>>()})
             }),
             Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
-                Ok(call) if call.name == MORE_TOOL => Ok(replies.more(&id, &cursor_of(call.arguments.as_deref()))),
+                Ok(call) if call.name == MORE_TOOL => {
+                    let cursor = cursor_of(call.arguments.as_deref());
+                    Ok(self.more(replies, &id, &cursor))
+                }
                 Ok(call) if call.name == MAP_TOOL => Ok(replies.budgeted_with(&id, self.start_map(), None)),
-                // the start the instructions gave rides beside the first reply's own text, a start given here alone inside it
-                Ok(call) => self.call_tool(&call).map(|result| match self.start_for_reply(replies) {
-                    Some((start, true)) => replies.budgeted_beside(&id, result, &start),
-                    start => replies.budgeted_with(&id, result, start.as_ref().map(|(start, _)| start.as_str())),
-                }),
+                Ok(call) => self
+                    .call_tool(&call)
+                    .map(|result| self.tool_reply(replies, &id, result)),
                 Err(why) => Err((-32602, why)),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
@@ -659,6 +686,42 @@ impl Server {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             Err(failed) => error(id, failed),
         })
+    }
+
+    fn more(&self, replies: &Replies, id: &Value, cursor: &str) -> Value {
+        let held = replies.held.borrow();
+        if let Some((name, _)) = cursor.rsplit_once('@')
+            && let Some(reply) = held.1.iter().find(|h| h.id == name)
+            && let Some(board) = &reply.board
+            && !board::readable(self, board)
+        {
+            let why = "reply_more.refused: board no longer readable; call the tool again";
+            return refused_result(why, json!({"word": "reply_more.refused", "message": why}));
+        }
+        let reply = replies.more(id, cursor);
+        replies.board.borrow_mut().page(cursor, &reply);
+        reply
+    }
+
+    fn tool_reply(&self, replies: &Replies, id: &Value, mut result: Value) -> Value {
+        let mut board = replies.board.borrow_mut();
+        let update = match result["isError"] {
+            Value::Bool(false) => board.build(self),
+            _ => None,
+        };
+        if let Some(update) = &update {
+            update.attach(&mut result);
+        }
+        // The start given in instructions rides beside the first reply, otherwise inside it.
+        let reply = match self.start_for_reply(replies) {
+            Some((start, true)) => replies.budgeted_beside(id, result, &start),
+            Some((start, false)) => replies.budgeted_with(id, result, Some(&start)),
+            None => replies.budgeted(id, result),
+        };
+        if let Some(update) = update {
+            board.sent(update, &reply);
+        }
+        reply
     }
 
     /// THE START AT THE DOOR for `initialize`'s instructions: the start as the door gives it when this session gives one

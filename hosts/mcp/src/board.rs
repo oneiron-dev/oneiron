@@ -1,0 +1,249 @@
+//! One Board run at the connection's place. The pack owns the snapshot, its budget and the
+//! ordering of changes. Here we retain only the base actually handed over and its shown task IDs.
+
+use super::{Server, door};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Clone)]
+pub(super) struct Stream {
+    run: String,
+    delivered: Delivered,
+    pending: Option<(String, Delivered)>,
+}
+
+#[derive(Clone, Default)]
+struct Delivered {
+    epoch: Option<String>,
+    frame: Option<String>,
+    tasks: BTreeSet<String>,
+    none: bool,
+}
+
+pub(super) struct Update(Value, Delivered);
+
+impl Update {
+    /// Put the same object in both projections before the reply budget is applied.
+    pub fn attach(&self, result: &mut Value) {
+        let copy = &mut result["structuredContent"];
+        copy["board"] = self.0.clone();
+        let text = copy.to_string();
+        result["content"][0]["text"] = Value::String(text);
+    }
+}
+
+// A stored Id is the rule byte followed by 32 bytes, all in hex at the door.
+fn fresh_id() -> String {
+    format!("01{}", door::fresh_name())
+}
+
+/// The same explicit compact signal as hook/standing.rs. The Board pack handles its
+/// own epoch; a named harness can lose its copy without changing any Board rows.
+fn epoch(server: &Server) -> Option<String> {
+    let folder = server.folder.as_ref()?;
+    let session = std::env::var(host_node::hook::SESSION_VAR).ok()?;
+    if session.is_empty()
+        || session.len() > 127
+        || session.starts_with(host_node::hook::DOOR_SESSION)
+    {
+        return None;
+    }
+    let name = hex(session.as_bytes());
+    std::fs::read_to_string(folder.join("start-epochs").join(name)).ok()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn ask(server: &Server, verb: &str, args: Value) -> Option<Value> {
+    let place: Value = serde_json::from_str(server.place.as_deref()?).ok()?;
+    if place.is_null() {
+        return None;
+    }
+    let request = json!({"verb": verb, "args": args, "place": place});
+    server.ask(&request.to_string()).ok()
+}
+
+fn output(mut reply: Value) -> Option<Value> {
+    let result = reply.get_mut("result")?;
+    (result["answer"] == "done").then(|| result["output"].take())
+}
+
+/// A refusal (including a hidden or erased task) discloses nothing. If the door didn't
+/// answer, keep the old base so that we can try the transition again on the next turn.
+fn completed(server: &Server, id: &str) -> Option<bool> {
+    let reply = ask(server, "tasks.get", json!({"task": id}))?;
+    if reply.get("error").is_some() {
+        return Some(false);
+    }
+    let task = output(reply)?;
+    Some(task["task"] == id && task["state"] == "Done")
+}
+
+/// Only addressed lines in the tasks section count. In particular neither a pin nor a
+/// task name written inside a line of data identifies a task shown by the filler.
+fn shown(sections: &[Value]) -> BTreeSet<String> {
+    sections
+        .iter()
+        .filter(|s| s["key"] == "tasks")
+        .filter_map(|s| s["lines"].as_array())
+        .flatten()
+        .filter_map(|line| task_id(&line["row"]))
+        .collect()
+}
+
+fn task_id(row: &Value) -> Option<String> {
+    if row["table"] != "memory.entity" {
+        return None;
+    }
+    let bytes: Vec<u8> = serde_json::from_value(row["key"].clone()).ok()?;
+    (bytes.len() == 33).then(|| hex(&bytes))
+}
+
+#[derive(Deserialize)]
+struct Frame {
+    frame: Option<String>,
+    none: bool,
+    state_text: String,
+    sections: Vec<Value>,
+    delta: Option<Value>,
+    cut: Value,
+}
+
+impl Stream {
+    pub fn new() -> Self {
+        Self {
+            run: fresh_id(),
+            delivered: Delivered::default(),
+            pending: None,
+        }
+    }
+
+    pub fn setup(&mut self, server: &Server, result: &mut Value) {
+        // An explicit re-initialize forgets the old reader context, including unfinished pages.
+        self.delivered = Delivered::default();
+        self.pending = None;
+        let Some(Update(board, delivered)) = self.build(server) else {
+            return;
+        };
+        let instructions = result["instructions"].as_str().unwrap_or_default();
+        let text = board["keyframe"].as_str().unwrap_or_default();
+        result["instructions"] = Value::String(format!("{instructions}\n\n{text}"));
+        result["board"] = board;
+        self.delivered = delivered;
+    }
+
+    pub fn build(&self, server: &Server) -> Option<Update> {
+        let epoch = epoch(server);
+        let same_context = self.delivered.epoch == epoch;
+        let base = self.delivered.frame.as_ref().filter(|_| same_context);
+        let args = json!({
+            "run": self.run, "step": fresh_id(), "turn": null, "part": "State",
+            "message": null, "budget_tokens": null, "base": base, "filler": "tasks"
+        });
+        let reply = ask(server, "board.frame.build", args)?;
+        let frame: Frame = serde_json::from_value(output(reply)?).ok()?;
+        let left_out = frame.cut["sections_left_out"].as_array()?;
+        if left_out.iter().any(|key| key == "tasks")
+            || frame.none && self.delivered.none && same_context
+        {
+            return None;
+        }
+        let next = Delivered {
+            epoch,
+            tasks: shown(&frame.sections),
+            frame: frame.frame,
+            none: frame.none,
+        };
+        let mut board = json!({"run": self.run, "frame": next.frame});
+        // Board gives no delta across an epoch change, fold, missing base or removed line.
+        if let Some(delta) = frame.delta
+            && same_context
+            && self.delivered.matches(&delta, &next)
+        {
+            if delta["lines"].as_array()?.is_empty() {
+                return None;
+            }
+            board["delta"] = delta;
+        } else {
+            board["keyframe"] = Value::String(frame.state_text);
+            board["changes"] = self.delivered.completions(server, &next)?;
+        }
+        Some(Update(board, next))
+    }
+
+    pub fn sent(&mut self, update: Update, reply: &Value) {
+        if reply["isError"] == false {
+            self.advance(update.1, reply);
+        }
+    }
+
+    /// Only a contiguous chain of pages can finish an update. Re-reading an earlier page,
+    /// guessing an offset or finishing a superseded reply cannot move the base.
+    pub fn page(&mut self, asked: &str, reply: &Value) {
+        if reply["isError"] == false
+            && let Some((_, next)) = self.pending.take_if(|(cursor, _)| cursor == asked)
+        {
+            self.advance(next, reply);
+        }
+    }
+
+    fn advance(&mut self, next: Delivered, reply: &Value) {
+        let text = reply["content"][0]["text"].as_str().unwrap_or_default();
+        let cursor = text
+            .strip_prefix("[reply_more: ")
+            .and_then(|line| line.split_once(", cursor "))
+            .and_then(|(_, rest)| rest.split_once(':'));
+        match cursor {
+            Some((id, _)) if id != "none" => self.pending = Some((id.to_owned(), next)),
+            _ => {
+                self.pending = None;
+                self.delivered = next;
+            }
+        }
+    }
+}
+
+impl Delivered {
+    fn matches(&self, delta: &Value, next: &Delivered) -> bool {
+        self.frame.is_some()
+            && delta["base"].as_str() == self.frame.as_deref()
+            && next.frame.is_some()
+            && self.tasks.is_subset(&next.tasks)
+    }
+
+    fn completions(&self, server: &Server, next: &Delivered) -> Option<Value> {
+        let mut changes = Vec::new();
+        for id in self.tasks.difference(&next.tasks) {
+            if completed(server, id)? {
+                changes.push(json!({"key": format!("tasks:{id}"), "line": "Done"}));
+            }
+        }
+        Some(Value::Array(changes))
+    }
+}
+
+/// A cursor must not bypass a loss of access since the reply was cut. Read the kept
+/// snapshot through today's view (never build on a page); completions aren't in that row.
+pub(super) fn readable(server: &Server, board: &Value) -> bool {
+    if let Some(frame) = board["frame"].as_str() {
+        let args = json!({"run": board["run"], "frame": frame});
+        let seen = ask(server, "board.frame.read", args).and_then(output);
+        if !seen.is_some_and(|out| out["frame"] == frame) {
+            return false;
+        }
+    }
+    board["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .all(|change| {
+            change["key"]
+                .as_str()
+                .and_then(|key| key.strip_prefix("tasks:"))
+                .and_then(|id| completed(server, id))
+                == Some(true)
+        })
+}

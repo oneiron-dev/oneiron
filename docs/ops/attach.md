@@ -69,6 +69,26 @@ id). With no `call`, each call is its own (tools/m2/write_retry_once.sh). Claude
     {"mcpServers": {"oneiron": {"command": "<path of oneiron>", "args": ["--as", "<key folder>", "mcp"],
       "env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_PLACE": "<place JSON>", "ONEIRON_REPLY_BUDGET": "8000"}}}}
 
+THE TASK BOARD: When the Owner has installed `board` and `tasks`, give the server the reader's key
+and `--place` or `ONEIRON_PLACE`. The server uses that key and place for the whole connection, even
+if a tool names a different place. It asks `board.frame.build` for State with the `tasks` filler at
+`initialize` and after ordinary tool results. There is no installation, timer or background refresh.
+
+- `initialize` returns `board` and includes the rendered keyframe in `instructions` beside any start.
+  A new connection gets its own run. With `ONEIRON_SESSION`, `hook compact` for that session
+  forces a fresh keyframe on the next ordinary call. Otherwise initialize again after a reset.
+- On a change, read `board` in `structuredContent` or in the JSON of the first text. Keep its `run`
+  and `frame`. Apply `delta.lines` in order only when `delta.base` matches the frame you have for
+  this run. A `keyframe` **replaces** the old display, even if empty (`frame: null` means no kept
+  base). A lost, folded or no longer visible base calls for a keyframe, not a patch.
+- Ended tasks leave the display. Only a `tasks.get` that still shows the reader `Done` adds
+  `{"key":"tasks:<id>","line":"Done"}` to the reset's `changes`, in task-ID order. Absence alone
+  says nothing about completion. An unchanged board or unavailable build leaves the tool answer alone.
+- The Board's frame budget and the tool reply budget below both apply. Finish the `reply_more`
+  chain before applying an update. Pages do not build another frame. Access to a paged frame is
+  checked again with `board.frame.read`, and to completions with `tasks.get`. If access is lost,
+  the cursor is refused; an incomplete reply never becomes the next base.
+
 THE REPLY BUDGET (tools/m2/reply_budget.sh): a harness shows a tool reply inline only up to a size (Antigravity with the
 sandbox on writes a longer one to a file the seat may not read). The budget counts every byte of the reply as the
 harness receives it: the whole JSON-RPC line, its text as escaped there and the structured copy beside it (row
