@@ -84,9 +84,9 @@ use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -136,6 +136,11 @@ const WHOLE_TICK_AT_LEAST: Duration = Duration::from_millis(500);
 /// coming, a tick does its markers only and the next line is never answered behind a heard job or a firing.
 const DOOR_QUIET: Duration = Duration::from_millis(50);
 
+/// How long an acceptor pauses before it looks again at a listener that had no connection for it.
+/// A supplied listener is looked at without blocking, so that the stop is seen with no knock at the
+/// supplier's path ([`supplied`]); the pause keeps that acceptor from spinning.
+const ACCEPT_LOOK: Duration = Duration::from_millis(10);
+
 /// The flag is shared with outside ports. Even an early return from bind must
 /// put the host back into synchronous, whole-turn mode.
 struct Serving(Arc<AtomicBool>);
@@ -158,6 +163,10 @@ enum Side {
     /// The socket the opener named for seats: a caller proves itself with its own key.
     Seats,
 }
+
+/// A listener of the door and its side, with the path the host bound it at itself (its socket is
+/// removed at the stop), or none when the trusted host supplied it ([`supplied`]).
+type Listening = (Option<PathBuf>, UnixListener, Side);
 
 /// One line that came in at the door, the side it came in at, and where its answer goes.
 struct Asked {
@@ -250,13 +259,46 @@ impl Host {
 
     /// [`Host::serve`], with the seats' side of the door at `seats` when it is named.
     pub fn serve_with_seats(&mut self, door: &Path, seats: Option<&Path>) -> io::Result<()> {
+        let sides = door_sides(door, seats);
+        // The host binds each path itself once it serves, and removes at the stop what it bound.
+        self.serve_on(|| {
+            sides
+                .into_iter()
+                .map(|(at, side)| Ok((Some(at.to_path_buf()), bind(at)?, side)))
+                .collect()
+        })
+    }
+
+    /// [`Host::serve_with_seats`] on Unix sockets the trusted host already bound and listens on,
+    /// handed over by value in any order: the Owner's side at `owner` (`<keys>/door`), the seats'
+    /// side at `seats` when it is named. Each listener goes to the side whose path its own address
+    /// names, and the whole set is checked before anything is served ([`supplied`]): a set that is
+    /// not one listener at each path, each path absolute and a socket of mode 0600, is refused
+    /// (`InvalidInput`) and the host stays as it was. The supplier owns the paths: the host never
+    /// binds, connects to, changes or removes them, at the stop or on an error, and lets the
+    /// listeners go when it stops.
+    pub fn serve_listeners(
+        &mut self,
+        owner: &Path,
+        seats: Option<&Path>,
+        listeners: Vec<UnixListener>,
+    ) -> io::Result<()> {
+        let supplied = supplied(owner, seats, listeners)?;
+        self.serve_on(|| Ok(supplied))
+    }
+
+    /// The door's one loop, whoever made the listeners: `listening` gives them once it serves.
+    fn serve_on(
+        &mut self,
+        listening: impl FnOnce() -> io::Result<Vec<Listening>>,
+    ) -> io::Result<()> {
         say_probe_cost(self.steps.as_deref());
         // Before the door opens: what a caller reads at the door is never changed under it by this statement.
         self.state_keys_once();
         // From here a loop serves: a model call is sent beside it, and the door answers while the model works.
         self.serving.store(true, Ordering::SeqCst);
         let _serving = Serving(self.serving.clone());
-        let listeners = [Some((door, Side::Owners)), seats.map(|at| (at, Side::Seats))].into_iter().flatten().map(|(at, side)| bind(at).map(|l| (at.to_path_buf(), l, side))).collect::<io::Result<Vec<_>>>()?;
+        let listeners = listening()?;
         let stopped = Arc::new(AtomicBool::new(false));
         // Raised by a conversation when it hands the loop a line, lowered by the loop before it looks for lines: a turn's
         // tick that sees it raised leaves its background work for the next turn (row m3-write-cost-flat-in-a-big-store).
@@ -365,13 +407,7 @@ impl Host {
         log_written(STOP_ANSWER_WAIT);
         stopped.store(true, Ordering::SeqCst);
         for (at, thread) in accepting {
-            // The acceptor waits in `accept`: one knock lets it see the stop.
-            let _ = UnixStream::connect(&at);
-            let _ = thread.join();
-            // The host removes the socket it bound, and nothing that came to stand at the path since.
-            if std::fs::symlink_metadata(&at).is_ok_and(|found| found.file_type().is_socket()) {
-                let _ = std::fs::remove_file(&at);
-            }
+            end_accepting(at.as_deref(), thread);
         }
         Ok(())
     }
@@ -990,6 +1026,87 @@ fn bind(at: &Path) -> io::Result<UnixListener> {
     UnixListener::bind(at)
 }
 
+/// The listeners the trusted host supplied ([`Host::serve_listeners`]), each on the side of the
+/// configured path its own address names, byte for byte: never by its place in the list, its last
+/// name, its number or where its descriptor came from. The set is checked whole before anything
+/// serves, and nothing at a path is bound, connected to, changed or removed. `InvalidInput`: a
+/// configured path that is not absolute or is the other side's; a listener with no path, at no
+/// configured path, or at one another listener is at; a configured path no listener is at; an
+/// entry there that is a link, no socket or not of mode 0600. What the system refuses to show is
+/// its own error. Each is then looked at without blocking ([`accept`]).
+fn supplied(
+    owner: &Path,
+    seats: Option<&Path>,
+    listeners: Vec<UnixListener>,
+) -> io::Result<Vec<Listening>> {
+    let sides = door_sides(owner, seats);
+    if let Some((at, _)) = sides.iter().find(|(at, _)| !at.is_absolute()) {
+        return Err(not_supplied(at.display(), "is no absolute path"));
+    }
+    if seats.is_some_and(|seats| seats.as_os_str() == owner.as_os_str()) {
+        return Err(not_supplied(owner.display(), "is the path of both sides"));
+    }
+    let mut taken: Vec<Option<UnixListener>> = sides.iter().map(|_| None).collect();
+    for listener in listeners {
+        let address = listener.local_addr()?;
+        let Some(name) = address.as_pathname() else {
+            return Err(not_supplied("a listener", "has no path"));
+        };
+        let named = |(at, _): &(&Path, Side)| at.as_os_str() == name.as_os_str();
+        let Some(n) = sides.iter().position(named) else {
+            return Err(not_supplied(name.display(), "is no path of this door"));
+        };
+        if taken[n].replace(listener).is_some() {
+            return Err(not_supplied(name.display(), "has two listeners"));
+        }
+    }
+    let mut found = Vec::new();
+    for ((at, side), listener) in sides.into_iter().zip(taken) {
+        let Some(listener) = listener else {
+            return Err(not_supplied(at.display(), "has no listener"));
+        };
+        let entry = socket_entry(at)?;
+        let same = (entry.dev(), entry.ino());
+        if found.iter().any(|(was, _, _)| *was == same) {
+            return Err(not_supplied(at.display(), "is the other side's socket too"));
+        }
+        found.push((same, listener, side));
+    }
+    let looked_at = |(_, listener, side): (_, UnixListener, Side)| {
+        listener.set_nonblocking(true)?;
+        Ok((None, listener, side))
+    };
+    found.into_iter().map(looked_at).collect()
+}
+
+/// The door's configured paths with their sides: the Owner's, then the seats' when it is named.
+fn door_sides<'a>(owner: &'a Path, seats: Option<&'a Path>) -> Vec<(&'a Path, Side)> {
+    let mut sides = vec![(owner, Side::Owners)];
+    sides.extend(seats.map(|at| (at, Side::Seats)));
+    sides
+}
+
+/// The entry at a supplied path, when it is a socket of mode 0600 itself (not a link to one).
+fn socket_entry(at: &Path) -> io::Result<std::fs::Metadata> {
+    // The entry itself: a link stands there as a link, which is no socket.
+    let entry = std::fs::symlink_metadata(at)?;
+    if !entry.file_type().is_socket() {
+        return Err(not_supplied(at.display(), "is a link or no socket"));
+    }
+    let mode = entry.mode() & 0o7777;
+    if mode != 0o600 {
+        let why = format!("is of mode {mode:o}, not 600");
+        return Err(not_supplied(at.display(), &why));
+    }
+    Ok(entry)
+}
+
+/// The refusal of a supplied set: nothing was served, and the host is as it was.
+fn not_supplied(what: impl std::fmt::Display, why: &str) -> io::Error {
+    let why = format!("the supplied listeners are refused, nothing was served: {what} {why}");
+    io::Error::new(io::ErrorKind::InvalidInput, why)
+}
+
 pub(super) fn tracing() -> bool {
     std::env::var_os(TURN_TRACE_VAR).is_some()
 }
@@ -1132,6 +1249,20 @@ fn log_written(wait: Duration) {
     }
 }
 
+/// Ends the acceptor of one side once the door stopped. The acceptor of a socket the host bound at
+/// `at` waits in `accept`: one knock lets it see the stop. A supplied listener's acceptor (no `at`)
+/// sees it at its next look and lets the listener go: no knock at the supplier's path, no removal.
+fn end_accepting(at: Option<&Path>, acceptor: std::thread::JoinHandle<()>) {
+    let _ = at.map(UnixStream::connect);
+    let _ = acceptor.join();
+    // The host removes the socket it bound, and nothing that came to stand at the path since.
+    if let Some(at) = at
+        && std::fs::symlink_metadata(at).is_ok_and(|found| found.file_type().is_socket())
+    {
+        let _ = std::fs::remove_file(at);
+    }
+}
+
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
 fn accept(
     listener: UnixListener,
@@ -1146,7 +1277,13 @@ fn accept(
         if stopped.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(stream) = stream else { continue };
+        // A listener looked at without blocking hands on that mode where it is inherited (macOS):
+        // a conversation reads its lines blocking. Nothing for it yet: a pause, never a spin.
+        let stream = stream.and_then(|stream| stream.set_nonblocking(false).map(|()| stream));
+        let Ok(stream) = stream else {
+            std::thread::sleep(ACCEPT_LOOK);
+            continue;
+        };
         let (send, given, waiting) = (send.clone(), given.clone(), waiting.clone());
         let steps = steps.clone();
         let accepted = unix_ms();
