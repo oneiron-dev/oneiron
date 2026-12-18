@@ -18,6 +18,8 @@ const SESSION_PREFIX: &str = "session: ";
 const ASKED_PREFIX: &str = "asked: ";
 const DONE_PREFIX: &str = "done and said: ";
 const WROTE_PREFIX: &str = "\nwrote: ";
+const SEAT_END_PREFIX: &str = "\nseat end: ";
+const EXCHANGE_HEADER: &str = "[oneiron.exchange/1]\n";
 const UNREAD_PREFIX: &str = "the end of this turn is not kept: ";
 const DOOR_SESSION: &str = "door-start-";
 const HOOK_SESSION: &str = "hook-start-";
@@ -925,16 +927,127 @@ fn record_unread(
     Ok(())
 }
 
-fn verify_answer_text(added: &str, answer: &str) -> bool {
-    let want = format!("{DONE_PREFIX}{}", answer.trim());
-    let rest = if let Some(r) = added.strip_prefix(&want) {
-        Some(r)
+fn is_nonempty_single_line(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+fn is_valid_completion_trailer(rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let after_wrote = match rest.strip_prefix(WROTE_PREFIX) {
+        Some(tail) => {
+            let (line, next) = tail.find('\n').map_or((tail, ""), |i| tail.split_at(i));
+            if !is_nonempty_single_line(line) {
+                return false;
+            }
+            if next.is_empty() {
+                return true;
+            }
+            next
+        }
+        None => rest,
+    };
+    after_wrote
+        .strip_prefix(SEAT_END_PREFIX)
+        .is_some_and(is_nonempty_single_line)
+}
+
+fn take_decimal_len(input: &mut &str) -> Option<usize> {
+    let (digits, rest) = input.split_once(':')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let len = digits.parse::<usize>().ok()?;
+    *input = rest;
+    Some(len)
+}
+
+fn take_field<'a>(input: &mut &'a str) -> Option<&'a str> {
+    let len = take_decimal_len(input)?;
+    let (value, rest) = input.split_at_checked(len)?;
+    *input = rest;
+    Some(value)
+}
+
+fn parse_exchange_source(input: &mut &str) -> Option<()> {
+    if let Some(rest) = input.strip_prefix("external opened ") {
+        *input = rest;
+        let _ = take_decimal_len(input)?;
+    } else if let Some(rest) = input.strip_prefix("external text ") {
+        *input = rest;
+        let _ = take_field(input)?;
+    } else {
+        return None;
+    }
+    while let Some(rest) = input.strip_prefix("\nexternal image_ref ") {
+        *input = rest;
+        let _ = take_field(input)?;
+    }
+    Some(())
+}
+
+fn parse_exchange_lead_part<'a>(input: &mut &'a str, spoken: &mut Vec<&'a str>) -> Option<()> {
+    let (kind, rest) = input.split_once(' ')?;
+    *input = rest;
+    match kind {
+        "text" => spoken.push(take_field(input)?),
+        "image_ref" => {
+            let _ = take_field(input)?;
+        }
+        "tool_call" => {
+            let _ = take_field(input)?;
+            let _ = take_field(input)?;
+            let _ = take_field(input)?;
+        }
+        "tool_result" => {
+            let _ = take_field(input)?;
+            let _ = take_field(input)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn parse_exchange_spoken<'a>(mut input: &'a str) -> Option<Vec<&'a str>> {
+    parse_exchange_source(&mut input)?;
+    let mut spoken = Vec::new();
+    while let Some(rest) = input.strip_prefix("\nlead ") {
+        input = rest;
+        parse_exchange_lead_part(&mut input, &mut spoken)?;
+    }
+    input = input.strip_prefix("\nend ")?;
+    let trailer = take_field(&mut input)?;
+    if !input.is_empty() || !is_valid_completion_trailer(trailer) || spoken.is_empty() {
+        return None;
+    }
+    Some(spoken)
+}
+
+fn verify_legacy_answer_text(added: &str, answer: &str) -> bool {
+    let after_done = if let Some(rest) = added.strip_prefix(DONE_PREFIX) {
+        Some(rest)
     } else if added.starts_with(ASKED_PREFIX) {
-        added.split_once(&format!("\n{want}")).map(|(_, r)| r)
+        added
+            .split_once(&format!("\n{DONE_PREFIX}"))
+            .map(|(_, rest)| rest)
     } else {
         None
     };
-    rest.is_some_and(|r| r.is_empty() || r.starts_with(WROTE_PREFIX))
+    after_done
+        .and_then(|rest| rest.strip_prefix(answer.trim()))
+        .is_some_and(is_valid_completion_trailer)
+}
+
+pub(crate) fn verify_answer_text(added: &str, answer: &str) -> bool {
+    if let Some(body) = added.strip_prefix(EXCHANGE_HEADER) {
+        return parse_exchange_spoken(body)
+            .is_some_and(|spoken| spoken.join("\n").trim() == answer.trim());
+    }
+    verify_legacy_answer_text(added, answer)
 }
 
 fn verify_completed_opening(

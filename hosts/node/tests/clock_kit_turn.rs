@@ -206,7 +206,7 @@ if mode == "break_opening":
     cfg = json.loads(pathlib.Path(".mcp.json").read_text(encoding="utf-8"))
     program = cfg["mcpServers"]["oneiron"]["command"]
     unread_json = json.dumps({
-        "asked": "early tamper",
+        "asked": "verify exact opening completion check",
         "unread": "closed prematurely inside stand-in",
         "session": os.environ["ONEIRON_SESSION"],
     })
