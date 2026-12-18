@@ -33,7 +33,7 @@ def load(path):
 def digest(value):
     data = json.dumps(value, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=True, allow_nan=False)
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+    return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
 def fields(obj, names):
@@ -167,4 +167,6 @@ def main(paths):
 
 
 if __name__ == "__main__":
+    # The protocol places no decimal digit limit on integer fields.
+    sys.set_int_max_str_digits(0)
     sys.exit(main(sys.argv[1:]))
