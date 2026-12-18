@@ -807,6 +807,8 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::RESTORE_LANDING => self.restore_landing(cx, view, input),
             _ if name == &verbs::SECOND_READING => self.second_reading(cx, view, input, core),
             _ if name == &verbs::READING => self.reading(view, input),
+            _ if name == &verbs::REVIEW => crate::review::write(cx, view, input),
+            _ if name == &verbs::REVIEW_READ => crate::review::read(cx, view, input),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, "not a verb of program")),
         }
     }

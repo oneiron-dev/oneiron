@@ -49,6 +49,7 @@
 mod body;
 pub mod forms;
 pub mod reading;
+mod review;
 
 pub use body::ProgramBody;
 
@@ -89,6 +90,10 @@ pub const EFFECT_ROWS: Name = Name::new("program.rows");
 /// by work id, a zero byte, and the finding's number (four bytes, big end first).
 pub const READING_ROW: Name = Name::new("program.reading_kept");
 pub const FINDING_ROW: Name = Name::new("program.finding");
+/// Outside questions, the caller's replay keys, and each question's ordered filings.
+pub const REVIEW_ROW: Name = Name::new("program.review_kept");
+pub const REVIEW_KEY_ROW: Name = Name::new("program.review_key");
+pub const FILING_ROW: Name = Name::new("program.filing");
 
 /// The host's port a program is started through, and its two operations: a run, and a landing.
 pub const PORT: Name = Name::new("program.process");
@@ -129,6 +134,8 @@ pub mod keys {
     /// The second route (M3 piece 7): the role in `model.roles` a second reading is dispatched on when the ask names
     /// none. Empty by default: no second route is set. Which model sits on it is set in `model.roles`.
     pub const READING_ROUTE: Name = Name::new("program.reading.route");
+    /// Owner's JSON list of outside referees by place, phase and policy.
+    pub const REVIEW_POLICY: Name = Name::new("program.review.policy");
 }
 
 /// The name a landing is refused by when the Owner's scan hits: written at the head of the row's `why`.
@@ -167,6 +174,8 @@ pub mod verbs {
     pub const SECOND_READING: Name = Name::new("program.second_reading");
     /// Read: the reading kept under a hand-in's work id, how many findings it left, and its finding rows.
     pub const READING: Name = Name::new("program.reading");
+    pub const REVIEW: Name = Name::new("program.review");
+    pub const REVIEW_READ: Name = Name::new("program.review_read");
 }
 
 /// What the hand-in reads of `tasks` (TEAM-21), inside the caller's act, and the words that say the work id names no
@@ -213,6 +222,7 @@ pub mod words {
     pub const NOT_THE_REQUIRED_TEST: Name = Name::new("program.not_the_required_test");
     /// The work id names a task whose brief `tasks.get` did not give the landing: nothing was merged or pushed.
     pub const REQUIRED_TEST_UNREAD: Name = Name::new("program.required_test_unread");
+    pub const REVIEW_REFUSED: Name = Name::new("program.review_refused");
     pub const ERRORS: &[Name] = &[
         INPUT_UNREADABLE,
         NO_SUCH_RUN,
@@ -227,6 +237,7 @@ pub mod words {
         RUN_NOT_FENCED,
         NOT_THE_REQUIRED_TEST,
         REQUIRED_TEST_UNREAD,
+        REVIEW_REFUSED,
     ];
 }
 
@@ -242,6 +253,9 @@ pub fn declaration() -> Declaration {
         KindDecl::new(RECEIPT_ROW, RECEIPT_ROW, Shape::Table),
         KindDecl::new(READING_ROW, READING_ROW, Shape::Table),
         KindDecl::new(FINDING_ROW, FINDING_ROW, Shape::Table),
+        KindDecl::new(REVIEW_ROW, REVIEW_ROW, Shape::Table),
+        KindDecl::new(REVIEW_KEY_ROW, REVIEW_KEY_ROW, Shape::Table),
+        KindDecl::new(FILING_ROW, FILING_ROW, Shape::Table),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let command = |key| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky();
@@ -251,6 +265,7 @@ pub fn declaration() -> Declaration {
         command(keys::LAND_AFTER),
         command(keys::LAND_GRADE),
         command(keys::RUN_ADMIT),
+        command(keys::REVIEW_POLICY),
         KeyDecl::new(keys::READING_ROUTE, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
     ];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
@@ -279,6 +294,15 @@ pub fn declaration() -> Declaration {
         restore_landing,
         VerbDecl::write(verbs::SECOND_READING, form::READING_ARGS, form::READING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]),
         VerbDecl::read(verbs::READING, form::WORK, form::READING_SEEN),
+        VerbDecl::write(
+            verbs::REVIEW,
+            form::REVIEW_ARGS,
+            form::REVIEW_RECEIPT,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[EFFECT_ROWS],
+        ),
+        VerbDecl::read(verbs::REVIEW_READ, form::REVIEW_READ, form::REVIEW_SEEN),
     ];
     d.grant_asked.powers.insert(verbs::OUTCOME);
     // The hand-in reads the claim of the task its work id names (TEAM-21): every holder on the way of that inner read

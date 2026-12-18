@@ -20,6 +20,10 @@ pub mod names {
     pub const RESTORE_LANDING_ARGS: Name = Name::new("program.form.restore_landing_args");
     pub const READING_ARGS: Name = Name::new("program.form.reading_args");
     pub const READING_SEEN: Name = Name::new("program.form.reading_seen");
+    pub const REVIEW_ARGS: Name = Name::new("program.form.review_args");
+    pub const REVIEW_RECEIPT: Name = Name::new("program.form.review_receipt");
+    pub const REVIEW_READ: Name = Name::new("program.form.review_read");
+    pub const REVIEW_SEEN: Name = Name::new("program.form.review_seen");
 }
 
 /// `program.run`: the caller's plain work id, the worktree (a folder on the machine whose door is asked), the command
@@ -541,6 +545,100 @@ impl From<LandingBefore> for LandingSeen {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewPhase {
+    PacketGo,
+    Proof,
+    Ahead,
+    Hand,
+    Clearance,
+    Audit,
+    Count,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRule {
+    pub place: core_pack_api::rows::scope::Place,
+    pub phase: ReviewPhase,
+    pub policy: Id,
+    pub referee: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewSubject {
+    pub work: String,
+    pub phase: ReviewPhase,
+    pub place: core_pack_api::rows::scope::Place,
+    pub task: Id,
+    pub attempt: Id,
+    pub base: String,
+    pub hand_in: String,
+    pub manifest: Vec<Id>,
+    pub checker: Id,
+    pub policy: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewDecision {
+    Approve,
+    Reject,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ReviewArgs {
+    Request {
+        key: Id,
+        subject: ReviewSubject,
+    },
+    File {
+        key: Id,
+        request: Id,
+        issuer: Id,
+        subject: ReviewSubject,
+        decision: ReviewDecision,
+        supersedes: Option<Id>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewReceipt {
+    pub id: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRead {
+    pub request: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filing {
+    pub id: Id,
+    pub reviewer: Id,
+    pub decision: ReviewDecision,
+    pub supersedes: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewStatus {
+    Pending,
+    Cleared,
+    Dissent,
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSeen {
+    pub request: Id,
+    pub issuer: Id,
+    pub subject: ReviewSubject,
+    pub status: ReviewStatus,
+    pub history: Vec<Filing>,
+    pub effective: Option<Id>,
+}
+
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RunArgs>(names::RUN_ARGS);
     w.form::<Started>(names::STARTED);
@@ -557,4 +655,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RestoreLandingArgs>(names::RESTORE_LANDING_ARGS);
     w.form::<ReadingArgs>(names::READING_ARGS);
     w.form::<ReadingSeen>(names::READING_SEEN);
+    w.form::<ReviewArgs>(names::REVIEW_ARGS);
+    w.form::<ReviewReceipt>(names::REVIEW_RECEIPT);
+    w.form::<ReviewRead>(names::REVIEW_READ);
+    w.form::<ReviewSeen>(names::REVIEW_SEEN);
 }
