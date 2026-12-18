@@ -232,7 +232,7 @@ pub fn parse_response(body: &Value, refusal_message_max_bytes: usize) -> WireRes
     if parts.is_empty() {
         return Err(Failure::of(if finish == Finish::ContentFiltered { FailureClass::ContentFiltered } else { FailureClass::Empty }));
     }
-    let usage = body.get("usage").map(parse_usage);
+    let usage = reported_usage(body);
     let model_answered = body.get("model").and_then(Value::as_str).map(str::to_owned);
     Ok((parts, Terminal { finish, usage, model_answered, partial: None }))
 }
@@ -254,6 +254,12 @@ pub fn audio_format(media_type: &str) -> Option<&'static str> {
         "audio/mpeg" | "audio/mp3" => Some("mp3"),
         _ => None,
     }
+}
+
+fn reported_usage(body: &Value) -> Option<Usage> {
+    body.get("usage")
+        .filter(|usage| !usage.is_null())
+        .map(parse_usage)
 }
 
 /// Old `parse_openai_usage`: cached prompt tokens are reads; reasoning tokens come out of the text.
@@ -296,6 +302,7 @@ pub struct ChatStream {
     assembly: Assembly,
     tools: std::collections::BTreeMap<u64, (String, String)>,
     usage: Option<Usage>,
+    model_answered: Option<String>,
     pending_finish: Option<Finish>,
 }
 
@@ -306,7 +313,7 @@ impl ChatStream {
     /// Old `push_chunk`: an error inside the stream is classed by the status it stands for; choices, a choice, a
     /// delta or tool calls of a shape this reader cannot walk, a choice other than the first, or a legacy
     /// `function_call` fail the decode.
-    pub fn push_chunk(&mut self, chunk: Value) -> WireResult<Vec<StreamEvent>> {
+    pub fn push_chunk(&mut self, mut chunk: Value) -> WireResult<Vec<StreamEvent>> {
         if self.assembly.is_done() {
             return Ok(Vec::new());
         }
@@ -315,8 +322,9 @@ impl ChatStream {
             let body = serde_json::to_vec(&chunk).expect("JSON values encode");
             return Err(classify_status(WireReply { status: stream_error_status(&chunk), headers: &[], body: &body }));
         }
-        if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
-            self.usage = Some(parse_usage(usage));
+        self.usage = reported_usage(&chunk).or(self.usage);
+        if let Some(Value::String(model)) = chunk.get_mut("model") {
+            self.model_answered = Some(std::mem::take(model));
         }
         let mut events = Vec::new();
         let choice = match chunk.get("choices") {
@@ -387,6 +395,15 @@ impl ChatStream {
         }
         // The port reports no usage the provider did not (the old code counted a missing one as zero).
         events.extend(self.assembly.finish(self.usage, finish)?);
+        if let Some(StreamEvent::Done { message, terminal }) = events.last_mut() {
+            terminal.model_answered = self.model_answered.take();
+            // Deltas can open reasoning first. Match parse_response without reordering tools.
+            message.parts.sort_by_key(|part| match part {
+                Part::Text { .. } => 0,
+                Part::Reasoning { .. } => 1,
+                _ => 2,
+            });
+        }
         Ok(events)
     }
     /// Old `abort_with_usage`.
