@@ -33,6 +33,7 @@ pub mod fenced_code;
 pub mod fenced_js;
 pub mod sandbox_run;
 pub mod typecheck;
+mod host_install;
 pub mod update;
 mod init_zsh_path;
 
