@@ -27,6 +27,7 @@ pub mod wants;
 pub mod heap;
 pub mod hook;
 pub mod outside;
+pub mod pool_io;
 pub mod program;
 pub mod runner;
 pub mod fenced_code;
