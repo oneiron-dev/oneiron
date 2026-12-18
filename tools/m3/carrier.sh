@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# carrier.sh: A COMPANY'S CARRIER HAS A SEAT OF ITS OWN THAT READS WHAT IS DUE AND TAKES A WAKE, AND NOTHING ELSE (row
+# carrier.sh: A COMPANY OR RESIDENT CARRIER HAS A SEAT OF ITS OWN THAT READS WHAT IS DUE AND TAKES A WAKE, AND NOTHING ELSE (row
 # m3-carrier-seat-reads-what-is-due; q79 (2)): the loop outside the vault reads the company's wake and pause with a key of its
 # own, not with the Owner's, so it holds no held row and reaches no other company.
-#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/carrier.sh make|remove <company>
+#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/carrier.sh make|remove <company-or-resident>
 # The vault is the standing vault of tools/m3/move_company_in.sh (M2_VAULT; ja-ocr-trial when unset), and the company is
-# one that moved in there (its record lead-<company>.made beside the vault). With the Owner's key at A's door:
+# one that moved in there. A resident moved by tools/m3/move_resident_in.sh uses the same commands:
+# give its resident name for <company> throughout (same lead-<name>.made, its place and room).
+# With the Owner's key at A's door:
 #   make     the carrier: a person of the kind agent named carrier-<company>; ONE Grant with no role that reaches the
 #            company's place alone, with the powers of the carrier's three verbs that the read-outs of
 #            tools/m3/company_wake.sh read|take and tools/m3/company_asks.sh read call (talk.wake.read, talk.wake.take,
