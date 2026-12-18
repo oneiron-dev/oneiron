@@ -3,7 +3,7 @@
 //! and what it is for (the owner's answer given later, a change of its role, the settling of two
 //! answers); remove a machine (with the take-backs of its Grants in the same act); pick the home
 //! machine; set a machine's residence level (in a rooted vault a signed Setting act, so that it
-//! travels); name a machine for an agent; read the machines.
+//! travels); set its display name; name a machine for an agent; read the machines.
 //!
 //! A machine joins only on the owner's yes, and pairing alone never makes it run work (DESIGN.md
 //! part 5): `redeem` gives `machine.hold` and nothing else (MA-4, Machine's `PAIRING_GIVES`).
@@ -14,6 +14,8 @@ use core_checkin::classes;
 use core_decls::grant::powers as grant_powers;
 use core_grant::Reach;
 use core_machine::acts::{AgentNamed, HomePick, KIND_AGENT_NAMED, KIND_HOME_PICKED, KIND_PROFILE, ProfileAnswer, RemovalReason};
+use core_machine::acts::{KIND_NAME_SET, NameSet};
+use core_machine::{DeviceClass, DisplayName};
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer, TemporaryUse};
 use core_gate_read::crypto_policy::Inventory;
 use core_machine::{KeyRecordRef, KeyStated, MachineClass, MachineId, ResidenceLevel, powers};
@@ -32,6 +34,7 @@ pub const ANSWER: Name = Name::new("machine.answer");
 pub const REMOVE: Name = Name::new("machine.remove");
 pub const PICK_HOME: Name = Name::new("machine.pick_home");
 pub const SET_RESIDENCE: Name = Name::new("machine.set_residence");
+pub const SET_NAME: Name = Name::new("machine.set_name");
 pub const NAME_AGENT: Name = Name::new("machine.name_agent");
 pub const READ: Name = Name::new("machine.read");
 /// The three verbs of a recipient's key record (the encryption switch's piece 6; `core_machine::key_records`).
@@ -66,13 +69,40 @@ pub struct ResidenceArgs {
     pub level: ResidenceLevel,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameArgs {
+    pub machine: MachineId,
+    pub name: String,
+}
+
 /// One machine as `machine.read` gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct MachineSeen {
     pub machine: MachineId,
     /// The class in force: only an answered machine has one (MA-3).
     pub class: Option<MachineClass>,
     pub home: bool,
+    pub device: DeviceClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Serialize for MachineSeen {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            return Self::serialize(self, s);
+        }
+        // Postcard is positional: retain the Option tag even for an unnamed machine,
+        // or the decoder would read the start of the next machine as this one's name.
+        (self.machine, self.class, self.home, self.device, &self.name).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for MachineSeen {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::deserialize(d)
+    }
 }
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
@@ -105,6 +135,19 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: write(SET_RESIDENCE, "machine.residence_args", "machine.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_RESIDENCE }, &machines, &[Loss::DataWithNoCopy], SET_RESIDENCE),
             run: set_residence,
+        },
+        CoreVerb {
+            decl: write(
+                SET_NAME,
+                "machine.name_args",
+                "machine.nothing",
+                classes::REVERSIBLE_WORK,
+                Undo::ByVerb { verb: SET_NAME },
+                &machines,
+                &[Loss::DataWithNoCopy],
+                SET_NAME,
+            ),
+            run: set_name,
         },
         // An agent acts on a machine only when that machine is named for it (GR-8).
         CoreVerb {
@@ -248,6 +291,32 @@ fn set_residence(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
 }
 
+fn set_name(
+    cx: &ActContext,
+    _view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    needs_root(&SET_NAME, facts)?;
+    if !facts.folded.owners().contains(&super::person_of(cx)?) {
+        return Err(Refusal::new(words::OWNERS_ONLY, "only an Owner may name a machine"));
+    }
+    let NameArgs { machine, name } = args(&SET_NAME, input)?;
+    if !facts.folded.machine.is_in(&machine) {
+        return Err(Refusal::new(
+            words::MACHINE_NOT_IN,
+            "the machine is not a machine of the vault",
+        ));
+    }
+    let name = DisplayName::try_from(name)
+        .map_err(|why| Refusal::new(words::INPUT_UNREADABLE, why))?;
+    Ok(CoreAnswer {
+        output: Vec::new(),
+        batch: Batch::new(),
+        acts: vec![draft(KIND_NAME_SET, &NameSet { machine, name })],
+    })
+}
+
 fn name_agent(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&NAME_AGENT, facts)?;
     let a: AgentNamed = args(&NAME_AGENT, input)?;
@@ -306,8 +375,17 @@ fn read_machines(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &Core
     let part = &facts.folded.machine;
     // Card T13: the home in force (the pick; with none, the machine that made the vault while it is in).
     let home = part.effective_home();
-    let seen: Vec<MachineSeen> =
-        part.everyone_in().into_iter().map(|m| MachineSeen { machine: m, class: part.class_in_force(&m), home: home == Some(m) }).collect();
+    let seen: Vec<MachineSeen> = part
+        .everyone_in()
+        .into_iter()
+        .map(|m| MachineSeen {
+            machine: m,
+            class: part.class_in_force(&m),
+            home: home == Some(m),
+            device: part.device_class(&m).unwrap_or_default(),
+            name: part.display_name(&m).map(str::to_owned),
+        })
+        .collect();
     Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
 }
 
@@ -481,6 +559,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<AnswerArgs>(Name::new("machine.answer_args"));
     w.form::<MachineArgs>(Name::new("machine.machine_args"));
     w.form::<ResidenceArgs>(Name::new("machine.residence_args"));
+    w.form::<NameArgs>(Name::new("machine.name_args"));
     w.form::<AgentNamed>(Name::new("machine.agent_named"));
     w.form::<Vec<MachineSeen>>(Name::new("machine.machines_seen"));
     w.form::<KeyStated>(Name::new("machine.key_record_published"));

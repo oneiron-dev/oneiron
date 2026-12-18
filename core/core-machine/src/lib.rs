@@ -33,7 +33,106 @@
 //! run work (pairing never makes a machine run work, MA-4); it reads no clock and writes nothing
 //! itself: a move answers with a `core_rows::store::Batch` and drafts of signed acts for the Gate.
 
-pub mod acts;
+/// Both entry points fold the Owner's display-name act beside the profile acts. Keep the
+/// original rules together: no display name is a profile field or a profile revision.
+pub mod acts {
+    use crate::rows::acts as profile;
+    pub use profile::*;
+    use crate::{DisplayName, MachineId, MachinePart, words};
+    use core_base::register::{Name, Refusal};
+    use core_rows::act::{ActParts, FoldRule};
+    use core_vault::SignedAct;
+    use serde::{Deserialize, Serialize};
+
+    pub const KIND_NAME_SET: Name = Name::new("machine.name_set");
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NameSet {
+        pub machine: MachineId,
+        pub name: DisplayName,
+    }
+
+    pub const ACT_KINDS: &[Name] = &[
+        KIND_FIRST_MACHINE,
+        KIND_PAIRED,
+        KIND_PROFILE,
+        KIND_ANSWER_CONFIRMED,
+        KIND_ANSWER_DROPPED,
+        KIND_REMOVED,
+        KIND_HOME_PICKED,
+        KIND_RESTORED_COPY_JOINED,
+        KIND_AGENT_NAMED,
+        KIND_JOB_ENDED,
+        KIND_RECEIVING_KEY,
+        KIND_KEY_RECORD_PUBLISHED,
+        KIND_KEY_RECORD_ACTIVATED,
+        KIND_KEY_RECORD_RETIRED,
+        KIND_KEY_RECORDS_NAMED,
+        KIND_KEY_RECORDS_RELEASED,
+        KIND_SIGNING_KEY_PINNED,
+        KIND_NAME_SET,
+    ];
+    const _: () = assert!(ACT_KINDS.len() == profile::ACT_KINDS.len() + 1);
+
+    fn set_name(part: &mut MachinePart, bytes: &[u8], h: &Handed<'_>) -> Result<(), Refusal> {
+        if h.rooting == core_people::Rooting::None {
+            return refuse(words::NO_ROOT, "a signed machine name needs a root");
+        }
+        if !h.signer_acts_as_owner {
+            return refuse(words::NOT_AN_OWNER, "only an Owner may name a machine");
+        }
+        let set: NameSet = postcard::from_bytes(bytes).map_err(|_| {
+            Refusal::new(words::PAYLOAD_UNREADABLE, "the machine name does not read")
+        })?;
+        if !part.is_in(&set.machine) {
+            return refuse(words::UNKNOWN_MACHINE, "the machine is not in the vault");
+        }
+        part.display_names.insert(set.machine, set.name);
+        Ok(())
+    }
+
+    pub fn fold_act(
+        part: &mut MachinePart,
+        act: &SignedAct,
+        handed: &Handed<'_>,
+    ) -> Result<(), Refusal> {
+        if act.body.kind == KIND_NAME_SET {
+            return set_name(part, &act.body.payload, handed);
+        }
+        profile::fold_act(part, act, handed)
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct MachineFold;
+
+    impl FoldRule for MachineFold {
+        type Part = MachinePart;
+        type Handed<'a> = Handed<'a>;
+
+        fn kinds(&self) -> &[Name] {
+            ACT_KINDS
+        }
+
+        fn fold_act(
+            &self,
+            part: &mut MachinePart,
+            act: &ActParts,
+            handed: &Handed<'_>,
+        ) -> Result<(), Refusal> {
+            if act.kind != KIND_NAME_SET {
+                return profile::MachineFold.fold_act(part, act, handed);
+            }
+            if handed.signer_key.is_none_or(|key| key.id() != act.signer) {
+                return refuse(words::SIGNER_NOT_ALLOWED, "the signer's key does not match");
+            }
+            set_name(part, &act.payload, handed)
+        }
+
+        fn ends(&self, kind: &Name) -> Option<Name> {
+            profile::MachineFold.ends(kind)
+        }
+    }
+}
 pub mod answers;
 pub mod hand_over;
 pub mod key_records;
@@ -42,7 +141,11 @@ pub mod merge;
 pub mod naming;
 pub mod pairing;
 pub mod removal;
-pub mod rows;
+// The row projection and its original act rules are sibling files. The public `acts`
+// module above exports their types and the combined fold, also re-exported at the root.
+pub mod rows {
+    include!("rows.rs");
+}
 pub mod settings;
 pub mod signature;
 
@@ -121,6 +224,23 @@ impl MachineId {
     /// for good, and a removed key can never pair again (MA-2).
     pub fn of_key(key: &PublicKey) -> MachineId {
         MachineId::of(&[&key.id().to_stored()])
+    }
+}
+
+/// Display text, checked both at the verb and when a signed name arrives from another copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct DisplayName(String);
+
+impl TryFrom<String> for DisplayName {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let name = text.trim();
+        if !(1..=64).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+            return Err("a machine name is 1 to 64 characters with no control characters");
+        }
+        Ok(Self(name.to_owned()))
     }
 }
 
@@ -311,6 +431,9 @@ impl Facts {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MachinePart {
     machines: BTreeMap<MachineId, MachineRecord>,
+    /// Last Owner label in Vault order, separate from the profile and agent namings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    display_names: BTreeMap<MachineId, DisplayName>,
     home: Option<MachineId>,
     /// Beside the fixed fields: the acts behind each record.
     facts: BTreeMap<MachineId, Facts>,
@@ -479,6 +602,12 @@ impl MachinePart {
         // As stored, a receiving key is its ML-KEM-1024 part and then its X25519 part (`ReceivingKey::parts`).
         let whole = part(core_secret::AlgorithmId::ML_KEM_1024).zip(part(core_secret::AlgorithmId::X25519)).and_then(|(ml_kem, x25519)| ReceivingKey::from_bytes(&[ml_kem, x25519].concat()));
         whole.ok_or(stated)
+    }
+
+    /// Only machines still in the vault have a display-name row.
+    pub fn display_name(&self, machine: &MachineId) -> Option<&str> {
+        let name = self.display_names.get(machine)?;
+        self.is_in(machine).then_some(name.0.as_str())
     }
 
     /// The device class in a machine's profile, in or removed: what its first act recorded.
@@ -866,7 +995,7 @@ pub fn purposes() -> Vec<(&'static str, Purpose)> {
     ]
 }
 
-/// Machine's kinds of row: the profile rows (a view of the fold) and the pairing links.
+/// The profile and display-name views of the fold, and the pairing links.
 pub fn kinds() -> Vec<KindDecl> {
-    vec![rows::profile_kind(), rows::link_kind()]
+    vec![rows::profile_kind(), rows::link_kind(), rows::display_name_kind()]
 }

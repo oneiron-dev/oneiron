@@ -1,11 +1,13 @@
-//! Machine's rows. A machine profile row is a VIEW of the part (step 2, 4.3: "machine profiles, as
-//! a view of its part"): what proves a machine's standing is the signed acts, so the Gate rewrites
-//! these rows from the part in the commit that folds an act (VA-10). With no root there is no
-//! profile: the vault is one machine and its storage id names it (step 2, 4.5 start C), so no part
-//! is ever made from these rows.
-//!
-//! The pairing link's waiting row is the one row Machine's moves write directly; it stays on the
-//! machine that showed it (MA-5).
+// Machine's rows. A machine profile row is a VIEW of the part (step 2, 4.3: "machine profiles, as
+// a view of its part"): what proves a machine's standing is the signed acts, so the Gate rewrites
+// these rows from the part in the commit that folds an act (VA-10). With no root there is no
+// profile: the vault is one machine and its storage id names it (step 2, 4.5 start C), so no part
+// is ever made from these rows.
+//
+// The pairing link's waiting row is the one row Machine's moves write directly; it stays on the
+// machine that showed it (MA-5).
+
+pub(super) mod acts;
 
 use crate::{DeviceClass, MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
 use core_people::PersonId;
@@ -19,6 +21,9 @@ use serde::{Deserialize, Serialize};
 /// `#my-network`, item 01).
 pub const TABLE_MACHINE: Name = Name::new("machine.machine");
 pub const KIND_MACHINE: Name = Name::new("machine.machine");
+/// Owner-set display text, keyed by the machine id, never by the text.
+pub const TABLE_DISPLAY_NAME: Name = Name::new("machine.display_name");
+pub const KIND_DISPLAY_NAME: Name = Name::new("machine.display_name");
 /// The waiting rows of pairing links.
 pub const TABLE_LINK: Name = Name::new("machine.pairing_link");
 pub const KIND_LINK: Name = Name::new("machine.pairing_link");
@@ -58,6 +63,13 @@ pub(crate) fn profile_kind() -> KindDecl {
     k
 }
 
+pub(crate) fn display_name_kind() -> KindDecl {
+    let mut k = KindDecl::new(KIND_DISPLAY_NAME, TABLE_DISPLAY_NAME, Shape::Table)
+        .stays_on_one_machine("a view of the signed Owner name acts, which travel in the log");
+    k.over_live = OverLive::NotImaged;
+    k
+}
+
 pub(crate) fn link_kind() -> KindDecl {
     let mut k = KindDecl::new(KIND_LINK, TABLE_LINK, Shape::Table)
         .stays_on_one_machine("a pairing link works once, on the machine that showed it (MA-5)");
@@ -89,11 +101,44 @@ pub fn rewrite_rows(view: &dyn View, part: &MachinePart, vault_place: &Place) ->
     for machine in part.all_machines() {
         let Some(row) = machine_row(part, &machine) else { continue };
         let key = RowKey::by_id(TABLE_MACHINE, machine.0);
-        let draft = Draft::in_form(key.clone(), KIND_MACHINE, *vault_place, &row).expect("a machine row is plain data: ids, a key, names and numbers");
-        match view.get(&key) {
-            None => batch = batch.expect(key, Expected::Absent).put(draft),
-            Some(old) if old.kind == draft.kind && old.place == draft.place && old.body == draft.body => {}
-            Some(old) => batch = batch.expect(key, Expected::Version(old.version())).put(draft),
+        let draft = Draft::in_form(key, KIND_MACHINE, *vault_place, &row)
+            .expect("a machine row is plain data: ids, a key, names and numbers");
+        batch = put_changed(batch, view, draft);
+    }
+    batch.and(display_name_rows(view, part, vault_place))
+}
+
+fn put_changed(batch: Batch, view: &dyn View, draft: Draft) -> Batch {
+    let key = draft.key.clone();
+    let expected = match view.get(&key) {
+        None => Expected::Absent,
+        Some(old)
+            if old.kind == draft.kind && old.place == draft.place && old.body == draft.body =>
+        {
+            return batch;
+        }
+        Some(old) => Expected::Version(old.version()),
+    };
+    batch.expect(key, expected).put(draft)
+}
+
+/// A removal drops the name in the same commit. A fresh fold may also lose a name act
+/// altogether, so reconcile with the rows on disk rather than just the latest removal.
+fn display_name_rows(view: &dyn View, part: &MachinePart, place: &Place) -> Batch {
+    let mut wanted = std::collections::BTreeSet::new();
+    let mut batch = Batch::new();
+    for id in part.display_names.keys() {
+        let Some(name) = part.display_name(id) else { continue };
+        let key = RowKey::by_id(TABLE_DISPLAY_NAME, id.0);
+        wanted.insert(key.clone());
+        let draft = Draft::in_form(key, KIND_DISPLAY_NAME, *place, &name)
+            .expect("a display name is plain text");
+        batch = put_changed(batch, view, draft);
+    }
+    for (key, old) in view.scan(&TABLE_DISPLAY_NAME, b"") {
+        let key = RowKey::new(TABLE_DISPLAY_NAME, key);
+        if !wanted.contains(&key) {
+            batch = batch.expect(key.clone(), Expected::Version(old.version())).delete(key);
         }
     }
     batch
