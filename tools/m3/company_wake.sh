@@ -4,7 +4,7 @@
 # and nothing here starts or stops a lead. Everything is notes at the company's place and the turns of its room, through
 # the door of ONEIRON_DOOR with the program of ONEIRON_PROGRAM (else M1_PROGRAM), the key the door or ONEIRON_AS gives:
 #   set <place> <unix seconds> <reason>   the lead (its own key): its next wake, not before that time; the newest set counts
-#                                          (a note of kind plan tagged wake). "-" for the time: a wake on the next turn in the
+#                                          (a note of kind observation tagged wake). "-" for the time: a wake on the next turn in the
 #                                          room, with no time of its own (the move-in carries a LOOP-STATE.json with no until so)
 #   pause <place> | resume <place>         the Owner: the lead is paused, or not (a note tagged wake-pause; the newest counts)
 #   end <place> <room> <text>              whoever ran the job (the carrier's key, tools/m3/carrier.sh make; or the Owner's):
@@ -46,7 +46,7 @@ def call(name, args):
         why = out.get("refusal") or out.get("error") or (out.get("data") or {}).get("refusal") or (out.get("data") or {}).get("reason") or out.get("message")
         print(f"company wake: {name} {'held' if out.get('answer') == 'held' else 'refused'}: {json.dumps(why)[:300] if why else said[-300:]}", file=sys.stderr); sys.exit(1)
     return out["output"]
-def note(tag, title, text, kind="plan"):
+def note(tag, title, text, kind="observation"):
     return call("notes.create", {"kind": kind, "title": title, "text": text, "tags": [tag], "about": [],
         "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None})["note"]
 PAGE = int(os.environ.get("ONEIRON_WAKE_PAGE") or 64)   # the rows one page of a read takes
