@@ -137,7 +137,9 @@
 //! as one of its own with one post, or says it is not kept.
 
 mod exchange;
+mod resumed;
 mod standing;
+pub use resumed::INTERRUPTED_TURNS;
 
 use crate::door::{self, OwnKey};
 use core_memory::index::channel_terms;
@@ -700,51 +702,16 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 compact || standing::compact_event(&input),
             );
             let session = session_named(id);
-            // THE KILLED START IS CLOSED AT THE NEXT (row m3-killed-start-is-closed-at-the-next): the door's starts of
-            // this seat whose server is gone are closed first, and the start says so in ONE line, its first.
-            if let Some(folder) = &hook.folder
-                && let Some(line) = close_killed_starts(&hook, folder, session.as_deref())
-            {
-                println!("{line}");
-            }
-            // ONE START (row m3-hooked-seat-gets-one-start): the door's MCP server gave this harness session its start
-            // before this hook ran, so the hook gives none; the door's mark is taken, so a later start gives its own.
-            let door_gave = hook
-                .folder
-                .as_deref()
-                .filter(|_| {
-                    !session
-                        .as_deref()
-                        .is_some_and(|s| s.starts_with(DOOR_SESSION))
-                })
-                .and_then(|folder| door_gave_start(folder, hook.room.as_deref()));
-            // The turn of a named session is marked open in the key folder, for the kit's MCP server (no session); a
-            // start that names none marks it under a session of the mark's own (row m3-hook-start-no-session-is-one-start).
-            let mark = session.clone().unwrap_or_else(|| sessionless_mark(&words));
-            if let Some(folder) = &hook.folder {
-                mark_open(folder, &mark);
-            }
-            // THE DOOR'S TURN IS THE SEAT'S (row m3-door-start-joins-the-seats-open-turn): the hook takes the turn the
-            // door's start opened as this session's own; its mark says so, and its end goes on with that turn: ONE turn
-            if let (Some(folder), Some(door)) = (&hook.folder, door_gave) {
-                mark_line(folder, &mark, &format!("{TOOK}{door}"));
-                mark_closed(folder, &door);
-                println!("{GIVEN_AT_DOOR}{door}): the hook gives it no second time; the next start gives its own");
-                return ExitCode::SUCCESS;
-            }
-            hook.start(&words, count, session.as_deref(), Some(&mark), epoch)
+            resumed::run_start(&hook, &words, count, session.as_deref(), epoch)
         }
         "end" => {
             let handed = Handed::of(&stdin());
-            let session = session_named(session.or_else(|| handed.session.clone()).or_else(env_session));
-            let took = hook.folder.as_deref().map(|folder| doors_taken(folder, session.as_deref(), handed.asked.as_deref())).unwrap_or_default();
-            let ended = hook.end(&handed, session.as_deref(), &took);
-            match (&hook.folder, &session) {
-                (Some(folder), Some(session)) => mark_closed(folder, session),
-                (Some(folder), None) => close_sessionless(folder, handed.asked.as_deref()),
-                _ => {}
-            }
-            ended
+            let session = session_named(
+                session
+                    .or_else(|| handed.session.clone())
+                    .or_else(env_session),
+            );
+            resumed::run_end(&hook, &handed, session.as_deref())
         }
         _ => usage(),
     }
@@ -824,6 +791,7 @@ const ROOM_LINE: &str = "room ";
 const TOOK: &str = "took ";
 
 /// One line more under the open mark of `session`, once; nothing when the mark is gone or it cannot be written.
+#[cfg(test)]
 fn mark_line(folder: &std::path::Path, session: &str, line: &str) {
     use std::io::Write;
     let file = open_file(folder, session);
@@ -952,26 +920,52 @@ fn sessionless_mark(asked: &str) -> String {
 /// m3-hook-start-no-session-is-one-start): of the marks of its asks, those whose start shares its harness (a parent or
 /// a grandparent of each), else the newest of them; with no mark of its asks (or no asks handed), those whose start
 /// shares its harness by a parent ([`same_harness`] either way round). Nothing is said when none is found.
+#[cfg(test)]
 fn close_sessionless(folder: &std::path::Path, asked: Option<&str>) {
-    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else { return };
+    close_sessionless_in(folder, asked, None);
+}
+
+fn close_sessionless_in(
+    folder: &std::path::Path,
+    asked: Option<&str>,
+    room: Option<&str>,
+) {
+    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
+        return;
+    };
     let mine = lineage();
     let ours: Vec<&str> = mine.iter().skip(1).take(2).map(String::as_str).collect();
     let digest = asked.map(|a| format!("{HOOK_SESSION}{}-", asks_digest(a)));
-    // (session, moment, its start's processes) of each session-less start's mark
     let mut marks: Vec<(String, u128, Vec<String>)> = Vec::new();
     for file in files.flatten().filter(|f| f.path().extension().is_none()) {
-        let Ok(text) = std::fs::read_to_string(file.path()) else { continue };
+        let Ok(text) = std::fs::read_to_string(file.path()) else {
+            continue;
+        };
+        if let (Some(end_room), Some(mark)) = (room, resumed::OpenMark::parse(&text))
+            && mark.room.as_deref().is_some_and(|r| r != end_room)
+        {
+            continue;
+        }
         let mut lines = text.lines().map(str::trim);
-        let (Some(theirs), Some(at)) = (lines.next().filter(|s| s.starts_with(HOOK_SESSION)), lines.next().and_then(|a| a.parse::<u128>().ok())) else { continue };
-        marks.push((theirs.to_string(), at, lines.filter(|l| !l.is_empty() && !l.starts_with(MACHINE) && !l.starts_with(HARNESS) && !l.starts_with(KEPT_BY)).map(str::to_string).collect()));
+        let (Some(theirs), Some(at)) = (
+            lines.next().filter(|s| s.starts_with(HOOK_SESSION)),
+            lines.next().and_then(|a| a.parse::<u128>().ok()),
+        ) else {
+            continue;
+        };
+        let processes = lines
+            .filter(|l| {
+                !l.is_empty()
+                    && !l.starts_with(MACHINE)
+                    && !l.starts_with(HARNESS)
+                    && !l.starts_with(KEPT_BY)
+                    && !resumed::is_mark_meta(l)
+            })
+            .map(str::to_string)
+            .collect();
+        marks.push((theirs.to_string(), at, processes));
     }
-    let of_asks: Vec<&(String, u128, Vec<String>)> = marks.iter().filter(|(s, _, _)| digest.as_deref().is_some_and(|d| s.starts_with(d))).collect();
-    let closing: Vec<&String> = if of_asks.is_empty() {
-        marks.iter().filter(|(_, _, started)| same_harness(&mine, started) || same_harness(started, &mine)).map(|(s, _, _)| s).collect()
-    } else {
-        let near: Vec<&String> = of_asks.iter().filter(|(_, _, started)| started.iter().skip(1).take(2).any(|p| ours.contains(&p.as_str()))).map(|(s, _, _)| s).collect();
-        if near.is_empty() { of_asks.iter().max_by_key(|(_, at, _)| *at).map(|(s, _, _)| s).into_iter().collect() } else { near }
-    };
+    let closing = resumed::closing_sessionless_marks(&marks, digest.as_deref(), &mine, &ours);
     for session in closing {
         mark_closed(folder, session);
     }
@@ -1207,6 +1201,7 @@ fn over_ssh() -> bool {
 /// THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a hook start told the seat's room (`room`)
 /// takes an open mark of the door's whose turn stands open in that room ([`ROOM_LINE`]), whatever the kinship; a door
 /// whose server is gone was closed before ([`close_killed_starts`]).
+#[cfg(test)]
 fn door_gave_start(folder: &std::path::Path, room: Option<&str>) -> Option<String> {
     let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
     let mine = lineage();
@@ -1663,7 +1658,9 @@ fn own_turn(session: Option<&str>, asked: Option<&str>, opened: &str) -> bool {
         return false;
     }
     match (session, opened_of(opened)) {
-        (Some(mine), (Some(theirs), _)) => mine == theirs,
+        (Some(mine), (Some(theirs), their_ask)) => {
+            resumed::same_session_and_ask(mine, &theirs, asked, their_ask.as_deref())
+        }
         // the session of a hook start's mark that named none ([`HOOK_SESSION`]): the turn opened with no session whose
         // asks have its digest (row m3-killed-hook-start-is-closed-at-next: its killed harness's turn is closed so)
         (Some(mine), (None, Some(theirs))) => mine.strip_prefix(HOOK_SESSION).is_some_and(|rest| rest.split('-').next() == Some(asks_digest(&theirs).as_str())),
@@ -2332,6 +2329,17 @@ impl Hook {
         result_of(verb, &self.call_raw(verb, args)?)
     }
 
+    /// One call at the door at an explicit place (for reconciling a prior opening in another room).
+    fn call_at(&self, place: Option<&str>, verb: &str, args: &str) -> Result<Value, String> {
+        let request = self.params_at(place, verb, args, None);
+        let raw = match &self.key {
+            None => door::ask_raw(&self.door, "call", &request),
+            Some(key) => door::call_as(&self.door, key, &request).map(|(answer, _)| answer),
+        }
+        .map_err(|e| format!("{verb}: {e}"))?;
+        result_of(verb, &raw)
+    }
+
     /// One call at the door, as the hook's person: the door's answer as it came (`result` or `error`).
     fn call_raw(&self, verb: &str, args: &str) -> Result<Value, String> {
         let request = self.params(verb, args, None);
@@ -2657,6 +2665,19 @@ impl Hook {
         posted_done(self.call(POST, &parts_args(room, head, continues, texts, end)))
     }
 
+    fn post_at(
+        &self,
+        place: Option<&str>,
+        room: &str,
+        head: &Value,
+        continues: &Value,
+        texts: &[String],
+        end: &str,
+    ) -> Result<Value, String> {
+        let args = parts_args(room, head, continues, texts, end);
+        posted_done(self.call_at(place, POST, &args))
+    }
+
     /// The plan's text as a start shows it, from `read`, the first slice of it (row t24-start-hook-plan-bytes): the
     /// next slices are read, at the version the first was read at, only while what was read shows no more than
     /// [`PLAN_SHOWN`] characters and text is left (a text of long whitespace). What is shown is what the whole text
@@ -2939,6 +2960,7 @@ impl Hook {
         session: Option<&str>,
         mark: Option<&str>,
         epoch: Option<standing::Epoch>,
+        reconciled: &[resumed::ReconciledNotice],
     ) -> ExitCode {
         if exchange::sensitive(asked) {
             return said(&format!("{NOT_KEPT_WHOLE}: the prompt contains private material"));
@@ -3163,7 +3185,15 @@ impl Hook {
         recalled.extend(turns.recalled);
         parts.extend(turns.parts);
         unread.extend(turns.unread);
-        let RoomRecall { head, sign, last_turns, answers, unkept_lines, .. } = turns;
+        let RoomRecall {
+            head,
+            sign,
+            last_turns,
+            answers,
+            mut unkept_lines,
+            ..
+        } = turns;
+        resumed::merge_reconciled(reconciled, room, &mut unkept_lines, &mut recalled, &mut parts);
         // The answers' block, and the turns it shows among what the opening names as recalled.
         let answer_lines_shown = match room {
             Some(room) if !answers.is_empty() => answer_block(&answers, room),
@@ -3527,21 +3557,8 @@ impl Hook {
             }
             _ => None,
         };
-        if let (Some((room, _, text)), Some(first)) = (&opening, posted_now.or_else(|| last_answers.remove(POST))) {
-            let (posted, tries) = self.post_after_head(room, first, |head| post_args(room, head, &Value::Null, text, "Incomplete"));
-            match posted {
-                Err(e) => eprintln!("oneiron hook: the turn is not opened in the room: {e} (told {tries} times)"),
-                Ok(_) => {
-                    if let (Some(folder), Some(session)) = (self.folder.as_deref(), session) {
-                        mark_opened(folder, session, room);
-                    }
-                    // the mark names the room its turn stands open in (row m3-door-start-joins-the-seats-open-turn)
-                    if let (Some(folder), Some(mark)) = (self.folder.as_deref(), mark) {
-                        mark_line(folder, mark, &format!("{ROOM_LINE}{room}"));
-                    }
-                }
-            }
-        }
+        let first = posted_now.or_else(|| last_answers.remove(POST));
+        resumed::finish_opening(self, session, mark, room, asked, &opening, first);
         ExitCode::SUCCESS
     }
 
@@ -3778,50 +3795,64 @@ impl Hook {
         }
     }
 
-    fn end(&self, handed: &Handed, session: Option<&str>, took: &[String]) -> ExitCode {
-        let Some(room) = &self.room else { return said(&format!("no room: give --room <id> or set {ROOM_VAR}")) };
+    fn end(&self, handed: &Handed, session: Option<&str>, took: &[String]) -> (ExitCode, bool) {
+        let Some(room) = &self.room else {
+            return (
+                said(&format!("no room: give --room <id> or set {ROOM_VAR}")),
+                false,
+            );
+        };
         if self.place.is_none() {
-            return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
+            return (
+                said(&format!(
+                    "no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"
+                )),
+                false,
+            );
         }
         if handed.restricted() {
-            return said(&format!("{NOT_KEPT_WHOLE}: the turn contains private material"));
+            return (
+                said(&format!(
+                    "{NOT_KEPT_WHOLE}: the turn contains private material"
+                )),
+                false,
+            );
         }
         if handed.empty() {
-            return said("the turn is empty: nothing kept");
+            return (said("the turn is empty: nothing kept"), false);
         }
-        // The turn the last start of the end's OWN session opened, when it is still open: the end goes on with it and
-        // completes it. A session is its harness's id; with none, what was asked, of a turn opened with no session.
-        // The open turn's whole text: a long start is kept in several messages, each the next piece of it.
-        // A turn whose end an end could not keep (its transcript was not read) is no open turn: it stays as it is.
         let whole_of = |t: &Value| -> String { whole_text(t) };
         let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
-        let own_open = |t: &Value, person: &Value| {
-            let whole = whole_of(t);
-            // or the turn of a door's start this session took as its own (row m3-door-start-joins-the-seats-open-turn)
-            t["end"] == "Incomplete"
-                && t["row"]["author"] == *person
-                && unkept(t).is_none()
-                && (own_turn(session, asked.as_deref(), &whole) || took.iter().any(|door| own_turn(Some(door), None, &whole)))
-        };
-        // The room is read from its newest turn back to that open turn, not from its first: the start opened it as
-        // the room's newest, so the end reads the pages posted since, not the room's history.
-        // The room's read REFUSED (talk not available here, a Grant without it): the end says so first, in ONE line,
-        // and keeps the turn as one of its own with one post (no read is told again). The room not reached, or the
-        // caller refused at the door (a `host.` word: the key not taken), fails as ever.
+        let matcher = resumed::EndMatcher::new(
+            self.folder.as_deref(),
+            session,
+            handed,
+            asked.as_deref(),
+            took,
+            room,
+        );
+        let own_open = |t: &Value, person: &Value| matcher.stops_scan(t, person);
         let mut room_refused = false;
         let (turns, head, person) = match self.room_turns(room, own_open) {
             Ok(read) => read,
             Err(e) if refusal_code(&e).is_some_and(|code| !code.starts_with("host.")) => {
-                println!("{}", partial_line(&[Unread::of("the room's turns, so no open turn of this session is gone on with", &e)]));
+                println!(
+                    "{}",
+                    partial_line(&[Unread::of(
+                        "the room's turns, so no open turn of this session is gone on with",
+                        &e,
+                    )])
+                );
                 room_refused = true;
                 (Vec::new(), Value::Null, Value::Null)
             }
-            Err(e) => return said(&e),
+            Err(e) => return (said(&e), false),
         };
         let open_of = |t: &Value| -> Option<String> {
-            (t["end"] == "Incomplete" && t["row"]["author"] == person && unkept(t).is_none()).then(|| whole_of(t))
+            (t["end"] == "Incomplete" && t["row"]["author"] == person && unkept(t).is_none())
+                .then(|| whole_of(t))
         };
-        let open = turns.iter().find(|t| own_open(t, &person));
+        let open = matcher.pick_open(&turns, &person);
         // An open turn of another session is left as it is; the end says so by its own session's name. With no open
         // turn at all the end is a turn of its own, as ever, and says nothing.
         let left_open = turns.iter().any(|t| open_of(t).is_some_and(|whole| whole.starts_with(OPENED)));
@@ -3848,8 +3879,9 @@ impl Hook {
             if let Err(e) = &posted {
                 // Only losing the open turn is a reason to post separately. A refusal
                 // of the work itself must not be retried as a smaller recording.
-                if !refusal_code(e).is_some_and(|c| RACED.contains(&c) || c == "talk.link_refused") {
-                    return said(&format!("{NOT_KEPT_WHOLE}: {e}"));
+                if !refusal_code(e).is_some_and(|c| RACED.contains(&c) || c == "talk.link_refused")
+                {
+                    return (said(&format!("{NOT_KEPT_WHOLE}: {e}")), false);
                 }
                 eprintln!("oneiron hook: lost the open turn; trying a separate turn: {e}");
             }
@@ -3878,23 +3910,36 @@ impl Hook {
             posted
         });
         match posted {
-            Ok(posted) if handed.unread.is_some() => said(&format!(
-                "{TRANSCRIPT_UNREAD}: turn {} in room {room} is kept NOT Complete, its end is not known: {}; the person's next start tells it so",
-                text_of(&posted["output"]["turn"]),
-                handed.unread.as_deref().unwrap_or_default()
-            )),
-            Ok(_) if room_refused => said(&format!(
-                "{NOT_KEPT_WHOLE}: the room read was refused; the turn is NOT Complete"
-            )),
+            Ok(posted) if handed.unread.is_some() => (
+                said(&format!(
+                    "{TRANSCRIPT_UNREAD}: turn {} in room {room} is kept NOT Complete, \
+                     its end is not known: {}; the person's next start tells it so",
+                    text_of(&posted["output"]["turn"]),
+                    handed.unread.as_deref().unwrap_or_default()
+                )),
+                true,
+            ),
+            Ok(_) if room_refused => (
+                said(&format!(
+                    "{NOT_KEPT_WHOLE}: the room read was refused; the turn is NOT Complete"
+                )),
+                true,
+            ),
             Ok(posted) => {
-                println!("kept turn {} in room {room}", text_of(&posted["output"]["turn"]));
-                ExitCode::SUCCESS
+                println!(
+                    "kept turn {} in room {room}",
+                    text_of(&posted["output"]["turn"])
+                );
+                (ExitCode::SUCCESS, true)
             }
-            // Nothing of the end is kept: no turn is marked Complete for it (the open turn stays Incomplete).
-            Err(e) => said(&format!(
-                "{NOT_KEPT_WHOLE}: the turn's {bytes} bytes are not kept in room {room}, \
-                 and no turn is marked Complete for them: {e}{told}"
-            )),
+            // Nothing of the end is kept: no turn is marked Complete for it.
+            Err(e) => (
+                said(&format!(
+                    "{NOT_KEPT_WHOLE}: the turn's {bytes} bytes are not kept in room {room}, \
+                     and no turn is marked Complete for them: {e}{told}"
+                )),
+                false,
+            ),
         }
     }
 }
@@ -3943,7 +3988,7 @@ impl Handed {
     fn of(input: &str) -> Handed {
         let plain = input.trim();
         if let Ok(Value::Object(event)) = serde_json::from_str(plain) {
-            return Self::event(event);
+            return resumed::handed_from_event(event);
         }
         let mut end = Self::default();
         if let Some((asked, said)) = plain.strip_prefix(ASKED.trim_end())
