@@ -1,0 +1,13 @@
+01	tiers	tools/m3/dispatch_many.sh	dispatch many: green (	LACKS lead appoints sub-lead; scoped assistants propose, never direct
+02	chats	tools/m3/wake_and_pause.sh	wake and pause: green:	LACKS Loom sub-lead read/write, queued words and stop that survives resume
+03	decisions	tools/m3/question_inside.sh	question inside: green (	LACKS options, recommendation, verbatim timed comment and later word in force
+04	design	tools/m3/asks_and_requests.sh	asks and requests: green:	LACKS small tasks do not wake designers; two private drafts, one list; no Astra management
+05	jobs	tools/m3/dispatch_to_seat.sh	dispatch to seat: green (	LACKS detached order by difficulty/place, single lead-only result and capped overflow after home
+06	referee	tools/m2/team4_receipt_bound_to_required_test.sh	case 2 required: green (	LACKS private verdict, hand check and audit bound to the exact hand-in at both levels
+07	memory	tools/m3/resident_moves_in.sh	resident move-in: green:	LACKS dated verbatim rulings, board shape and budget, save before compaction and lossless restart
+08	index	tools/m3/notes_find_flat.sh	notes find flat: green:	LACKS one shared revision for all readers and proposals only to the named lead
+09	money	tools/m3/carrier_seat.sh	carrier seat: green:	LACKS Owner assent, provider/person caps, ledger, scoped key access (TALK-N10) and wake class stop
+10	wakes	tools/m3/wake_since.sh	wake since: green:	LACKS stacked notes, jobs and bus events, Owner first, bounded starts and one exception digest
+11	publish	tools/m2/inside_landing_scan.sh	inside landing scan: green (	LACKS required parts and checker verdict bound to the exact release and held act
+12	views	tools/m3/views_inside.sh	views inside: green (	LACKS lead states plus machines, jobs and account use, including stale leads and idle machines
+13	models	tools/m3/resident_carries_over.sh	resident carries over: green:	LACKS one-lead run by allowed entry, actual kit switch and return with memory
