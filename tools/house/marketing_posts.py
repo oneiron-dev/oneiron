@@ -10,7 +10,7 @@ def _digest(value):
 
 
 def _common(route, kind, record):
-    if record["route"] != route:
+    if type(record["route"]) is not type(route) or record["route"] != route:
         raise ValueError("wrong Posts route")
     if not isinstance(record["id"], str) or not record["id"]:
         raise ValueError("invalid source id")
@@ -24,13 +24,13 @@ def _common(route, kind, record):
 def _proposal(route, record):
     data = _common(route, "proposal", record)
     state, review = record["state"], record["review"]
+    data.update(proposal=record["proposal"], sender=record["sender"], state=state, review=review)
     if state not in ("sent", "unconfirmed"):
-        raise ValueError("proposal not terminal")
+        return None
     if review == "withheld":
         data["text"] = None
     elif review != "clean":
         raise ValueError("proposal review unavailable")
-    data.update(proposal=record["proposal"], sender=record["sender"], state=state, review=review)
     return data
 
 
@@ -54,7 +54,9 @@ def _owner_words(route, record):
 def _records(route, proposals, words):
     try:
         for record in proposals:
-            yield _proposal(route, record)
+            data = _proposal(route, record)
+            if data is not None:
+                yield data
         for record in words:
             yield _owner_words(route, record)
     except (KeyError, TypeError) as error:
