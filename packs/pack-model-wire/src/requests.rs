@@ -72,7 +72,34 @@ pub fn requests(wire: Wire) -> RequestTable {
         // A session held by the broker (need G25): no request frame, so no row.
         Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori => &[],
     };
-    RequestTable { shapes: rows.iter().map(|(host, method, path, class)| RequestShape { host: host.to_string(), method: method.to_string(), path: path.to_string(), class: *class }).collect() }
+    let fixed = rows.iter().map(|(host, method, path, class)| RequestShape {
+        host: host.to_string(),
+        method: method.to_string(),
+        path: path.to_string(),
+        class: *class,
+    });
+    // A generation to a server the Owner's own map `<pack>.servers` names, at its codec's own path.
+    let servers = generation_path(wire).map(|path| {
+        RequestShape::at_the_host_a_setting_names(&wire.name(SERVERS), "POST", path, Send)
+    });
+    RequestTable { shapes: fixed.chain(servers).collect() }
+}
+
+/// The last segment of the risky Setting `<pack>.servers` of a wire with a [`generation_path`]:
+/// the Owner's own servers, a map, empty by default (no such server). The Gate puts a text alone
+/// in as a row's host, so the row at the host this Setting names covers nothing while it is a map.
+pub const SERVERS: &str = "servers";
+
+/// The path a wire's codec builds a generation at, below the route's base path (the codec's own
+/// `PATH`), for the three wires whose generation a server the Owner names may serve: Chat,
+/// Responses and Messages. `None` for the others.
+pub fn generation_path(wire: Wire) -> Option<&'static str> {
+    match wire {
+        Wire::Chat => Some(crate::chat::PATH),
+        Wire::Responses => Some(crate::responses::PATH),
+        Wire::Messages => Some(crate::messages::PATH),
+        _ => None,
+    }
 }
 
 /// The classes of a wire's table that need an operation of each reach: a READ row leaves through the read

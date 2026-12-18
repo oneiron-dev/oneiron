@@ -1,7 +1,7 @@
 //! The declarations of the wires, item by item: one for each protocol. Data only.
 
 use crate::forms::names as form;
-use crate::requests::{awaits_answer, has_class, requests};
+use crate::requests::{SERVERS, awaits_answer, generation_path, has_class, requests};
 use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
@@ -54,6 +54,10 @@ pub fn declaration(wire: Wire) -> Declaration {
     if leaves && has_class(wire, RequestClass::Read) {
         serve = serve.calling(wire.provider_port(), operation(wire, ports::OP_READ));
     }
+    // A generation to a server the Owner names in `<pack>.servers` leaves by its own awaited send.
+    if leaves && generation_path(wire).is_some() {
+        serve = serve.calling(wire.provider_port(), operation(wire, OP_NAMED_SEND));
+    }
     // `describe` answers what this wire serves from its own declaration: it reads nothing outside.
     let describe = VerbDecl::read(wire.describe(), form::NOTHING, form::SLOT_DESCRIBED).filling(ports::SLOT, ports::DESCRIBE);
     d.verbs = vec![describe, serve];
@@ -95,6 +99,10 @@ pub fn operation(wire: Wire, last: &str) -> Name {
     wire.name(&format!("provider.{last}"))
 }
 
+/// The last segment of the operation that sends a generation to a server the Owner names in
+/// `<pack>.servers`.
+const OP_NAMED_SEND: &str = "named_send";
+
 /// The port a wire's requests leave through: a read sent inside the act, a send and a delete journalled with it. The
 /// send of a wire that awaits its answer is journalled with the commit that keeps the act waiting, and the act runs
 /// again with the far side's answer (MW-1).
@@ -111,6 +119,10 @@ fn provider_port(wire: Wire) -> PortDecl {
     }
     if has_class(wire, RequestClass::Destructive) {
         port = port.with(op(ports::OP_DELETE, Reach::EffectOutside));
+    }
+    // The send of a generation to a server the Owner names: awaited, not declared safe to repeat.
+    if generation_path(wire).is_some() {
+        port = port.with(op(OP_NAMED_SEND, Reach::EffectOutside).awaited());
     }
     port
 }
@@ -164,11 +176,11 @@ pub mod defaults {
 }
 
 /// The keys of one wire, each at the vault (one at a project too), all NORMAL (ruling (a)) but the chat wire's own
-/// server, RISKY (MW-1).
+/// server (MW-1) and the map `<pack>.servers` of a wire with a [`generation_path`], RISKY.
 fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
     use defaults::*;
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
-    match wire {
+    let mut declared = match wire {
         Wire::Responses => vec![
             KeyDecl::new(keys::RESPONSES_SOCKET, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
             // Off: the chain lives only on the socket; on, the provider keeps the answers.
@@ -196,5 +208,17 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
         Wire::SpeechSoniox => vec![int(keys::SONIOX_KEEP_ALIVE_SECS, SONIOX_KEEP_ALIVE_SECS), int(keys::SONIOX_CONNECT_WAIT_MAX_SECS, SONIOX_CONNECT_WAIT_MAX_SECS)],
         Wire::SpeechHosted => vec![int(keys::CLONE_LOOK_PAGES_MAX, CLONE_LOOK_PAGES_MAX)],
         Wire::Gemini | Wire::Embed | Wire::ImageOpenai | Wire::ImageGemini | Wire::ImageOpenrouter => Vec::new(),
-    }
+    };
+    declared.extend(generation_path(wire).map(|_| servers_key(wire)));
+    declared
+}
+
+/// `<pack>.servers`: the Owner's own servers of a wire, a map at the vault alone, empty by default
+/// and at its strictest (no such server). No value is stricter than another, and it is RISKY: only
+/// the Owner, or one under a Grant of his that names it, changes it.
+fn servers_key(wire: Wire) -> KeyDecl {
+    let (default, strictest) = (Value::Map(Default::default()), Value::Map(Default::default()));
+    KeyDecl::new(wire.name(SERVERS), default, strictest, CompareRule::NotComparable)
+        .at(&[PlaceKind::Vault])
+        .risky()
 }
