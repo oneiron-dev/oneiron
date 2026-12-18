@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MODE_FILE: &str = "update-mode.json";
 /// The folder of the installed command, in the engine home.
@@ -25,6 +26,10 @@ const WAITING_DIR: &str = "update-waiting";
 const COMMAND: &str = "oneiron";
 /// Beside the waiting command: `{"version": ...}`, the version it is.
 const WAITING_VERSION: &str = "version.json";
+/// Number of distinct exclusive staging paths tried before failing on `AlreadyExists`.
+const STAGE_ATTEMPTS: usize = 128;
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prior {
@@ -238,10 +243,7 @@ pub fn offer_verified(version: &str, executable: &std::path::Path) -> std::io::R
     let mode = unpinned_mode(&engine.join(MODE_FILE)).map_err(io::Error::other)?;
     let source = open_executable(executable)?;
     match mode {
-        Prior::Automatic => {
-            install(&engine, source)?;
-            clear_waiting(&engine.join(WAITING_DIR))
-        }
+        Prior::Automatic => install_automatic(&engine, source),
         Prior::OnPress => keep_waiting(&engine, version, source),
     }
 }
@@ -259,26 +261,38 @@ fn unpinned_mode(path: &Path) -> Result<Prior, String> {
     }
 }
 
-/// `--now`: installs the update waiting in the engine home, when one is, then clears it; the
-/// version installed, or `None` when no update waits.
+/// `--now`: installs the update waiting in the engine home, when one is, retiring the waiting
+/// copy before committing the installed command; the version installed, or `None` when none waits.
 fn press(engine: &Path) -> io::Result<Option<String>> {
     let dir = engine.join(WAITING_DIR);
     let Some(version) = waiting_version(&dir)? else {
         return Ok(None);
     };
-    install(engine, open_executable(&dir.join(COMMAND))?)?;
-    clear_waiting(&dir)?;
+    let source = open_executable(&dir.join(COMMAND))?;
+    install_automatic(engine, source)?;
     Ok(Some(version))
 }
 
-/// Makes `source` the command `$HOME/.oneiron/bin/oneiron`: a whole copy is staged in that
-/// folder and renamed over the command, so the command is the old one or the new one, never a
-/// part of one, and the old one stays when staging fails.
-fn install(engine: &Path, source: File) -> io::Result<()> {
+/// Makes `source` the command `$HOME/.oneiron/bin/oneiron` and retires any waiting update before
+/// committing the rename. Symlinks or non-directories at the engine home, `bin` or
+/// `update-waiting` are refused before modifying the installed command.
+fn install_automatic(engine: &Path, source: File) -> io::Result<()> {
+    let waiting = engine.join(WAITING_DIR);
+    inspect_dir(engine)?;
+    inspect_dir(&waiting)?;
+    let (command, staged) = stage_install(engine, source)?;
+    clear_waiting(&waiting)?;
+    staged.rename_to(&command)
+}
+
+/// Stages `source` beside `$HOME/.oneiron/bin/oneiron`, leaving the current command untouched
+/// until the caller commits the rename.
+fn stage_install(engine: &Path, source: File) -> io::Result<(PathBuf, Staged)> {
     let bin = engine.join(BIN_DIR);
     make_dirs(engine, &bin)?;
     let command = bin.join(COMMAND);
-    stage(&command, 0o755, source)?.rename_to(&command)
+    let staged = stage(&command, 0o755, source)?;
+    Ok((command, staged))
 }
 
 /// Keeps `source` waiting in `$HOME/.oneiron/update-waiting` (user-only) as a user-only copy,
@@ -298,9 +312,13 @@ fn keep_waiting(engine: &Path, version: &str, source: File) -> io::Result<()> {
     staged.rename_to(&command)
 }
 
-/// The version of the update waiting in `dir`, or `None` when no copy waits there. A copy
-/// whose version cannot be read or parsed is an error, never "no update waiting".
+/// The version of the update waiting in `dir`, or `None` when no copy waits there. A symlink or
+/// non-directory at `dir`, or a copy whose version cannot be read or parsed, is an error, never
+/// "no update waiting".
 fn waiting_version(dir: &Path) -> io::Result<Option<String>> {
+    if !inspect_dir(dir)? {
+        return Ok(None);
+    }
     let command = dir.join(COMMAND);
     match std::fs::symlink_metadata(&command) {
         Ok(_) => {}
@@ -322,11 +340,32 @@ fn waiting_version(dir: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Clears the waiting update. Its copy goes first: a version left alone by a failure reads as
-/// no update waiting.
+/// Clears the waiting update without traversing a symlink at `dir`. Its copy goes first: a
+/// version left alone by a failure reads as no update waiting.
 fn clear_waiting(dir: &Path) -> io::Result<()> {
+    if !inspect_dir(dir)? {
+        return Ok(());
+    }
     remove_present(&dir.join(COMMAND))?;
     remove_present(&dir.join(WAITING_VERSION))
+}
+
+/// Checks `dir` with `symlink_metadata`: `Ok(true)` when it is a real directory, `Ok(false)` when
+/// absent, and `Err` when it is a symlink, a non-directory, or cannot be inspected.
+fn inspect_dir(dir: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing symlink directory {}", dir.display()),
+        )),
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a directory {}", dir.display()),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(at(dir, "cannot inspect directory", error)),
+    }
 }
 
 fn open_executable(path: &Path) -> io::Result<File> {
@@ -334,46 +373,83 @@ fn open_executable(path: &Path) -> io::Result<File> {
 }
 
 fn make_dirs(engine: &Path, dir: &Path) -> io::Result<()> {
-    ensure_dir(engine)
-        .and_then(|()| ensure_dir(dir))
-        .map_err(io::Error::other)
+    ensure_dir(engine)?;
+    ensure_dir(dir)
 }
 
-/// A file staged beside the file it is to replace. Dropped before it is renamed into place, it
-/// is removed; after the rename, nothing is left at its path to remove.
-struct Staged(PathBuf);
+/// A file created exclusively beside the file it is to replace. Dropped before it is renamed into
+/// place, it is removed; after the rename succeeds, cleanup is disarmed.
+struct Staged {
+    path: PathBuf,
+    armed: bool,
+}
 
 impl Staged {
-    fn rename_to(self, dest: &Path) -> io::Result<()> {
-        std::fs::rename(&self.0, dest).map_err(|error| at(dest, "cannot replace", error))
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn rename_to(mut self, dest: &Path) -> io::Result<()> {
+        std::fs::rename(&self.path, dest).map_err(|error| at(dest, "cannot replace", error))?;
+        self.armed = false;
+        Ok(())
     }
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
-/// A whole copy of `source` with `mode`, synced to disk, in a new file beside `dest`; nothing
-/// is left behind when it fails.
+/// A whole copy of `source` with `mode`, synced to disk, in a brand-new exclusive file beside
+/// `dest`; nothing is left behind when it fails, and no pre-existing path is unlinked.
 fn stage(dest: &Path, mode: u32, mut source: impl Read) -> io::Result<Staged> {
-    let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    let staged = Staged(dest.with_file_name(format!(".{name}.staged-{}", std::process::id())));
-    let _ = std::fs::remove_file(&staged.0);
-    write_new(&staged.0, mode, &mut source)
-        .map_err(|error| at(&staged.0, "cannot stage", error))?;
+    let (staged, mut file) = create_exclusive(dest, mode)?;
+    write_staged(&mut file, mode, &mut source)
+        .map_err(|error| at(&staged.path, "cannot stage", error))?;
     Ok(staged)
 }
 
-fn write_new(path: &Path, mode: u32, source: &mut impl Read) -> io::Result<()> {
+fn create_exclusive(dest: &Path, mode: u32) -> io::Result<(Staged, File)> {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let pid = std::process::id();
+    for _ in 0..STAGE_ATTEMPTS {
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nonce = random_nonce()?;
+        let path = dest.with_file_name(format!(".{name}.staged-{pid}-{seq}-{nonce:016x}"));
+        match open_new(&path, mode) {
+            Ok(file) => return Ok((Staged::new(path), file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(at(&path, "cannot stage", error)),
+        }
+    }
+    Err(at(
+        dest,
+        "cannot stage",
+        io::Error::new(io::ErrorKind::AlreadyExists, "no free staging name"),
+    ))
+}
+
+fn open_new(path: &Path, mode: u32) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    let mut file = options.open(path)?;
-    io::copy(source, &mut file)?;
-    set_permission_bits(&file, mode)?;
+    options.open(path)
+}
+
+fn random_nonce() -> io::Result<u64> {
+    let mut bytes = [0u8; 8];
+    getrandom::getrandom(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn write_staged(file: &mut File, mode: u32, source: &mut impl Read) -> io::Result<()> {
+    io::copy(source, file)?;
+    set_permission_bits(file, mode)?;
     file.sync_all()
 }
 
@@ -495,7 +571,7 @@ fn write_mode(path: &Path, mode: &Mode) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| "update mode file has no parent folder".to_string())?;
-    ensure_dir(dir)?;
+    ensure_dir(dir).map_err(|error| error.to_string())?;
     let temp_name = format!(".update-mode.json.tmp-{}", std::process::id());
     let temp = dir.join(temp_name);
     if let Err(message) = write_temp(&temp, &mode_json(mode)) {
@@ -515,24 +591,31 @@ fn write_mode(path: &Path, mode: &Mode) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn ensure_dir(dir: &Path) -> Result<(), String> {
+fn ensure_dir(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    builder.mode(0o700);
-    builder
-        .create(dir)
-        .map_err(|error| format!("cannot create engine home {}: {error}", dir.display()))?;
+    if !inspect_dir(dir)? {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        builder.mode(0o700);
+        builder
+            .create(dir)
+            .map_err(|error| at(dir, "cannot create engine home", error))?;
+        inspect_dir(dir)?;
+    }
     let permissions = std::fs::Permissions::from_mode(0o700);
     std::fs::set_permissions(dir, permissions)
-        .map_err(|error| format!("cannot set engine home mode {}: {error}", dir.display()))
+        .map_err(|error| at(dir, "cannot set engine home mode", error))
 }
 
 #[cfg(not(unix))]
-fn ensure_dir(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|error| format!("cannot create engine home {}: {error}", dir.display()))
+fn ensure_dir(dir: &Path) -> io::Result<()> {
+    if !inspect_dir(dir)? {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| at(dir, "cannot create engine home", error))?;
+        inspect_dir(dir)?;
+    }
+    Ok(())
 }
 
 fn write_temp(path: &Path, text: &str) -> Result<(), String> {
