@@ -4,15 +4,41 @@
 
 mod linked;
 
+use std::os::unix::fs::FileTypeExt;
+use std::path::Path;
+use std::process::ExitCode;
+
 /// Every allocation counted, so the door's status names the heap (row m3-an-act-is-small-in-memory).
 #[global_allocator]
 static HEAP: host_node::heap::Counting = host_node::heap::Counting;
 
-fn main() -> std::process::ExitCode {
+fn main() -> ExitCode {
     host_node::heap::hold_large_apart();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [prefix @ .., vault, flag, wanted] = args.as_slice()
+        && prefix == ["host", "init", "--attach"]
+        && flag == "--vault-id"
+    {
+        return attach(vault, wanted);
+    }
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {
         return code;
     }
     host_node::program::main("oneiron", linked::linked)
+}
+
+fn attach(vault: &str, wanted: &str) -> ExitCode {
+    let endpoint = Path::new(vault).join("seats-door");
+    if endpoint.is_absolute()
+        && let Ok(metadata) = endpoint.symlink_metadata()
+        && metadata.file_type().is_socket()
+        && let Ok(status) = host_node::door::ask_raw(&endpoint, "status", "{}")
+        && status.get("error").is_none()
+        && status.pointer("/result/vault").and_then(|v| v.as_str()) == Some(wanted)
+    {
+        println!("{}", endpoint.display());
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("no matching serving vault");
+    ExitCode::from(1)
 }
