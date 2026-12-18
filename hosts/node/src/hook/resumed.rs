@@ -7,8 +7,8 @@ use super::{
     UNREAD, asks_digest, close_killed_starts, close_sessionless_in, closing_text, doors_taken,
     exchange, flat, harness_of, kept_by_live, lineage, mark_closed, mark_open, mark_opened,
     newest_room_args, one_line, open_file, open_in_room, opened_of, over_ssh, own_turn,
-    pause_before, post_args, refusal_code, same_harness, session_of, sessionless_mark, standing,
-    text_of, this_machine, turn_args, unkept, whole_text, words_of,
+    pause_before, post_args, refusal_code, same_harness, server_gone, session_of, sessionless_mark,
+    standing, text_of, this_machine, turn_args, unkept, whole_text, words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -709,42 +709,94 @@ fn is_promptless_opening(turn: &Value) -> bool {
     opened_of(&whole).1.is_none_or(|a| a.is_empty())
 }
 
-/// Finds the newest adoptable (promptless or old-format) door opening mark matching this room or
-/// harness.
-fn find_adoptable_door(folder: &Path, session: Option<&str>, room: Option<&str>) -> Option<String> {
+/// THE ONE DOOR CHOOSER (row hook-resume-one-door-chooser): the door's own start whose turn a hook
+/// start of `session`, told `room`, adopts as its session's ([`adopt_door_mark`]): of the door's
+/// open marks ([`DOOR_SESSION`]) it may adopt ([`DoorReach::adoptable`]), the newest; none for a
+/// door's own session, and none when there is none. `run_start` and the hook's tests choose by this
+/// one function. Its rules are those of rows m3-hooked-seat-gets-one-start (one start, the other
+/// way) and m3-door-start-joins-the-seats-open-turn (the join key is the room).
+pub(super) fn find_adoptable_door(
+    folder: &Path,
+    session: Option<&str>,
+    room: Option<&str>,
+) -> Option<String> {
     if session.is_some_and(|s| s.starts_with(DOOR_SESSION)) {
         return None;
     }
     let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
-    let mine = lineage();
-    let far = over_ssh();
-    let mut best: Option<(u128, String)> = None;
-    for file in files.flatten().filter(|f| f.path().extension().is_none()) {
-        let Ok(text) = std::fs::read_to_string(file.path()) else {
-            continue;
-        };
+    let reach = DoorReach::here(room);
+    // of equally new marks, the last read, as before
+    files
+        .flatten()
+        .filter(|f| f.path().extension().is_none())
+        .filter_map(|file| reach.adoptable(&file))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, door)| door)
+}
+
+/// A hook start that may adopt a door's start: its processes, whether it runs at the far end of an
+/// ssh ([`over_ssh`]), the room it was told, and the moment it looks (to age a mark's beat).
+struct DoorReach<'a> {
+    mine: Vec<String>,
+    far: bool,
+    room: Option<&'a str>,
+    now: SystemTime,
+}
+
+impl<'a> DoorReach<'a> {
+    fn here(room: Option<&'a str>) -> Self {
+        Self {
+            mine: lineage(),
+            far: over_ssh(),
+            room,
+            now: SystemTime::now(),
+        }
+    }
+
+    /// The moment and the session of the door's mark `file` when this start may adopt it: the mark
+    /// binds no named ask (it is promptless, or of the old format with no asks line), it is in this
+    /// start's reach ([`Self::reaches`]), and its server is not gone ([`server_gone`]: on this
+    /// machine its process ended or its pid names a process started at another time, or the
+    /// machine started again; on another machine, its beat is older than the bound).
+    fn adoptable(&self, file: &std::fs::DirEntry) -> Option<(u128, String)> {
+        let text = std::fs::read_to_string(file.path()).ok()?;
         let mut lines = text.lines().map(str::trim);
-        let Some(theirs) = lines.next().filter(|s| s.starts_with(DOOR_SESSION)) else {
-            continue;
-        };
+        let theirs = lines.next().filter(|s| s.starts_with(DOOR_SESSION))?;
         let at = lines
             .next()
             .and_then(|l| l.parse::<u128>().ok())
             .unwrap_or(0);
+        // after the door's hook start: the server that ran it, then the server's ancestors
         let server: Vec<&str> = lines.skip(1).collect();
-        let eligible =
-            far || room.is_some_and(|r| open_in_room(&text, r)) || same_harness(&server, &mine);
-        if !eligible {
-            continue;
-        }
-        let adoptable = OpenMark::parse(&text)
+        let promptless = OpenMark::parse(&text)
             .and_then(|m| m.asks)
             .is_none_or(|b| matches!(b, BoundAsk::Promptless));
-        if adoptable && best.as_ref().is_none_or(|(best_at, _)| at >= *best_at) {
-            best = Some((at, theirs.to_string()));
+        let adoptable = promptless
+            && self.reaches(&text, &server)
+            && server_gone(&text, beat_age(file, self.now)).is_none();
+        adoptable.then(|| (at, theirs.to_string()))
+    }
+
+    /// ROOM ISOLATION: a mark that names a room is in reach only of a start told that room, and only
+    /// when it names no other, whatever the kinship and the ssh; a mark of the old format, which
+    /// names no room, by its server's kinship with this start's harness ([`same_harness`]) or at
+    /// the far end of an ssh.
+    fn reaches(&self, text: &str, server: &[&str]) -> bool {
+        let mut named = text
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(ROOM_LINE));
+        match (named.next(), self.room) {
+            (None, _) => self.far || same_harness(server, &self.mine),
+            (Some(first), Some(room)) => open_in_room(text, room) && named.all(|r| r == first),
+            (Some(_), None) => false,
         }
     }
-    best.map(|(_, door)| door)
+}
+
+/// How many seconds ago the mark `file` was last beaten (its time of change); none when not read.
+fn beat_age(file: &std::fs::DirEntry, now: SystemTime) -> Option<u64> {
+    let beaten = file.metadata().and_then(|m| m.modified()).ok()?;
+    now.duration_since(beaten).ok().map(|d| d.as_secs())
 }
 
 fn live_kept_by_lines(file: &Path) -> Vec<String> {
@@ -1278,6 +1330,77 @@ mod tests {
         assert_eq!(mark.turn.as_deref(), Some("t-door-1"));
         assert_eq!(mark.took, vec![door]);
         assert_eq!(mark.asks, Some(BoundAsk::of("adopted hook task")));
+    }
+
+    /// Row hook-resume-one-door-chooser: the one chooser takes, of the door's marks in the room
+    /// whose server lives, the newest promptless one; never one bound to a named ask, never one of
+    /// another room (whatever the kinship: these marks' servers share this test's harness), never
+    /// one whose server is gone (a pid no process has, or this process's pid with another start
+    /// time); adopting it takes that mark alone and leaves every other mark as it was.
+    #[test]
+    fn the_one_door_chooser_takes_the_rooms_newest_live_promptless_door_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let door = |n: &str| format!("{DOOR_SESSION}{n}");
+        let (older, newer, named) = (door("80-older"), door("81-newer"), door("82-named"));
+        let elsewhere = door("83-elsewhere");
+        for (mark, room, turn, ask) in [
+            (&older, "r1", "t-80", ""),
+            (&newer, "r1", "t-81", ""),
+            (&named, "r1", "t-82", "a named ask"),
+            (&elsewhere, "r2", "t-83", ""),
+        ] {
+            bind_open_mark(folder, mark, None, room, turn, ask);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // the newest marks of r1, of the old format (no machine line: their server is looked at
+        // on any machine), whose servers are gone
+        let (dead, reused) = (door("84-dead"), door("85-reused"));
+        let me = std::process::id();
+        for (mark, server) in [
+            (&dead, "999999999/1".to_string()),
+            (&reused, format!("{me}/1")),
+        ] {
+            let text = format!("{mark}\n{}\n1/1\n{server}\n{ROOM_LINE}r1\n", u128::MAX);
+            std::fs::write(open_file(folder, mark), text).unwrap();
+        }
+        let choose =
+            |session: &str, room: Option<&str>| find_adoptable_door(folder, Some(session), room);
+        assert_eq!(choose("s1", Some("r1")).as_deref(), Some(newer.as_str()));
+        assert_eq!(
+            choose("s1", Some("r2")).as_deref(),
+            Some(elsewhere.as_str())
+        );
+        assert_eq!(
+            choose("s1", Some("r3")),
+            None,
+            "no door's turn stands open in r3"
+        );
+        assert_eq!(
+            choose("s1", None),
+            None,
+            "a start told no room takes no room's turn"
+        );
+        assert_eq!(
+            choose(&older, Some("r1")),
+            None,
+            "a door's own session adopts none"
+        );
+        let others = [&older, &named, &elsewhere, &dead, &reused];
+        let read = |mark: &str| std::fs::read_to_string(open_file(folder, mark)).unwrap();
+        let before: Vec<String> = others.iter().map(|m| read(m)).collect();
+        adopt_door_mark(folder, "s1", &newer, None, Some("r1"), "adopted hook task");
+        assert!(
+            !open_file(folder, &newer).exists(),
+            "the adopted mark is taken"
+        );
+        assert_eq!(
+            OpenMark::read(folder, "s1").unwrap().took,
+            vec![newer.clone()]
+        );
+        let after: Vec<String> = others.iter().map(|m| read(m)).collect();
+        assert_eq!(after, before, "every other mark stays as it was");
+        assert_eq!(choose("s2", Some("r1")).as_deref(), Some(older.as_str()));
     }
 
     #[test]

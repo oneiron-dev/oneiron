@@ -1193,29 +1193,6 @@ fn over_ssh() -> bool {
     std::env::var_os("SSH_CONNECTION").is_some_and(|v| !v.is_empty())
 }
 
-/// ONE START, THE OTHER WAY (row m3-hooked-seat-gets-one-start): the session of the door's own start that gave this
-/// harness session its start before a hook did: an open mark of the door's ([`DOOR_SESSION`]) whose server shares this
-/// hook's parent or grandparent (the harness that started both), or in the SSH form any open mark of the door's in the
-/// seat's key folder; none when there is none.
-///
-/// THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a hook start told the seat's room (`room`)
-/// takes an open mark of the door's whose turn stands open in that room ([`ROOM_LINE`]), whatever the kinship; a door
-/// whose server is gone was closed before ([`close_killed_starts`]).
-#[cfg(test)]
-fn door_gave_start(folder: &std::path::Path, room: Option<&str>) -> Option<String> {
-    let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
-    let mine = lineage();
-    let far = over_ssh();
-    files.flatten().filter(|f| f.path().extension().is_none()).find_map(|file| {
-        let text = std::fs::read_to_string(file.path()).ok()?;
-        let mut lines = text.lines().map(str::trim);
-        let theirs = lines.next().filter(|s| s.starts_with(DOOR_SESSION))?;
-        // the mark's processes: the door's hook start, then the server that ran it and the server's ancestors
-        let server: Vec<&str> = lines.skip(2).collect();
-        (far || room.is_some_and(|room| open_in_room(&text, room)) || same_harness(&server, &mine)).then(|| theirs.to_string())
-    })
-}
-
 /// The door's own start of `session` ended with its server: its mark goes, as an end takes a hook's away.
 pub fn close_open(folder: &std::path::Path, session: &str) {
     mark_closed(folder, session);
@@ -4652,6 +4629,39 @@ mod tests {
         assert_eq!(mark_began("s\nnot a moment\n"), "not read");
     }
 
+    /// A live process of another tree than this test's (row hook-resume-one-door-chooser): a
+    /// child the test starts, which no [`lineage`] of the test names. Dropped, it is ended and
+    /// reaped, on a failed assertion too, so no test leaves it behind.
+    struct Stranger(std::process::Child);
+
+    impl Stranger {
+        fn start() -> Self {
+            let child = Command::new("sleep")
+                .arg("600")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            Self(child.expect("a process of no kinship starts"))
+        }
+
+        /// The child as [`lineage`] names a process: `<pid>/<its start time>`.
+        fn name(&self) -> String {
+            let pid = self.0.id();
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("its stat");
+            let after = &stat[stat.rfind(')').expect("its stat names its command") + 1..];
+            let started = after.split_whitespace().nth(19).expect("its start time");
+            format!("{pid}/{started}")
+        }
+    }
+
+    impl Drop for Stranger {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     /// Row m3-door-start-joins-the-seats-open-turn: the join key is the room. A server told the room joins a live hook
     /// start whose turn stands open there with no kinship; a hook told the room takes the door's turn there and its end
     /// finds the door's start it took; a killed hook start is joined by no room.
@@ -4691,11 +4701,30 @@ mod tests {
         }
         mark_closed(folder, "beta");
         // the door first: a door's mark of no kinship whose turn stands open in r-1
+        // (row hook-resume-one-door-chooser: its server lives, a process this test's lineage does
+        // not name, for the one chooser takes no door whose server is gone)
+        let stranger = Stranger::start();
+        let server = stranger.name();
+        assert!(
+            lives(&server) && !lineage().contains(&server),
+            "a live server of no kinship"
+        );
         let door = format!("{DOOR_SESSION}7-abc");
-        std::fs::write(open_file(folder, &door), format!("{door}\n1\n444444444/1\n555555555/1\n{MACHINE}{here}\n{ROOM_LINE}r-1\n")).unwrap();
-        assert!(!near || door_gave_start(folder, None).is_none(), "no room, no kinship: not taken");
-        assert!(!near || door_gave_start(folder, Some("r-2")).is_none(), "another room: not taken");
-        assert_eq!(door_gave_start(folder, Some("r-1")).as_deref(), Some(door.as_str()), "the room takes it");
+        let text = format!("{door}\n1\n444444444/1\n{server}\n{MACHINE}{here}\n{ROOM_LINE}r-1\n");
+        std::fs::write(open_file(folder, &door), text).unwrap();
+        assert!(
+            !near || resumed::find_adoptable_door(folder, None, None).is_none(),
+            "no room, no kinship: not taken"
+        );
+        assert!(
+            !near || resumed::find_adoptable_door(folder, None, Some("r-2")).is_none(),
+            "another room: not taken"
+        );
+        assert_eq!(
+            resumed::find_adoptable_door(folder, None, Some("r-1")).as_deref(),
+            Some(door.as_str()),
+            "the room takes it"
+        );
         mark_open(folder, "gamma");
         mark_line(folder, "gamma", &format!("{TOOK}{door}"));
         mark_closed(folder, &door);

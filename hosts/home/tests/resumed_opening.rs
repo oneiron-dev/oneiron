@@ -1400,6 +1400,74 @@ fn scenario_cross_room_and_failure_events(v: &LocalVault) {
     );
 }
 
+fn scenario_door_adoption_keeps_to_its_room(v: &LocalVault) {
+    // Row hook-resume-one-door-chooser: a promptless door turn open in room2, whose server shares
+    // the harness of a hook start in room1 (both run under this test), is never adopted from room1
+    // and stays intact; a start in room2 adopts it, taking that mark alone.
+    let (place2, room2) = v.make_place_and_room();
+    let door_session = format!("{DOOR_SESSION}9003-ijkl");
+    v.hook_start_at(&place2, &room2, Some(&door_session), Some(""), "");
+    let door_mark = fs::read_to_string(v.mark_path(&door_session)).expect("room2 door mark");
+    let tdoor_id = door_mark
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("turn "))
+        .expect("door turn id")
+        .to_string();
+
+    let ask_r1 = "Room one ask KAPPA-R1-911";
+    let start_r1 = v.hook_start(Some("s-room-one"), Some(ask_r1), "");
+    assert!(
+        !text(&start_r1.stdout).contains(GIVEN_AT_DOOR),
+        "a room1 start must not adopt a room2 door turn: {}",
+        text(&start_r1.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(v.mark_path(&door_session)).expect("room2 door mark kept"),
+        door_mark
+    );
+    let mark_r1 = fs::read_to_string(v.mark_path("s-room-one")).expect("room1 mark");
+    assert!(
+        !mark_r1.contains(&format!("took {door_session}"))
+            && mark_r1.contains(&format!("room {}", v.room)),
+        "{mark_r1}"
+    );
+
+    let ask_r2 = "Room two ask LAMBDA-R2-912";
+    let start_r2 = v.hook_start_at(&place2, &room2, Some("s-room-two"), Some(ask_r2), "");
+    assert!(
+        text(&start_r2.stdout).contains(GIVEN_AT_DOOR),
+        "{}",
+        text(&start_r2.stdout)
+    );
+    assert!(
+        !v.mark_path(&door_session).exists(),
+        "door mark must be consumed on adoption"
+    );
+    assert_eq!(
+        fs::read_to_string(v.mark_path("s-room-one")).expect("room1 mark kept"),
+        mark_r1
+    );
+
+    v.hook_end(
+        Some("s-room-one"),
+        &format!("asked: {ask_r1}\ndone and said: room one done\n"),
+    );
+    v.hook_end_at(
+        &place2,
+        &room2,
+        Some("s-room-two"),
+        &format!("asked: {ask_r2}\ndone and said: room two door done\n"),
+    );
+    assert!(!v.mark_path("s-room-one").exists() && !v.mark_path("s-room-two").exists());
+    let tdoor = v
+        .room_turns_at(&place2, &room2)
+        .into_iter()
+        .find(|t| turn_id(t) == tdoor_id)
+        .unwrap();
+    assert_eq!(tdoor["end"], "Complete");
+    assert!(turn_text(&tdoor).contains("room two door done"));
+}
+
 #[test]
 fn resumed_opening() {
     let mut vault = LocalVault::new();
@@ -1411,5 +1479,6 @@ fn resumed_opening() {
     scenario_offline_late_x_end(&mut vault);
     scenario_interrupted_door_adoption(&vault);
     scenario_cross_room_and_failure_events(&vault);
+    scenario_door_adoption_keeps_to_its_room(&vault);
     vault.stop_host();
 }
