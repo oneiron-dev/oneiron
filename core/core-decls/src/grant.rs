@@ -50,6 +50,54 @@ impl Holder {
     }
 }
 
+/// The single Owner-access decision carried by the Gate to a verb's body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum OwnerAccess {
+    /// Existing live Owner in their own direct call.
+    Direct,
+    /// Live person acting for self under an explicit `setting.key.<K>` Grant with strict Owner provenance.
+    Named {
+        grant: GrantId,
+        giver: crate::people::PersonId,
+    },
+    /// Effective risky Setting key `<K>` is `true` for an eligible direct caller passing ordinary checks.
+    SettingOpen,
+    /// No opening stands for this call.
+    Closed,
+}
+
+impl OwnerAccess {
+    /// True when the Owner branch is open (`Direct`, `Named`, or `SettingOpen`).
+    pub fn is_open(self) -> bool {
+        !matches!(self, OwnerAccess::Closed)
+    }
+
+    /// The opening Grant id when opened by a named Owner Grant.
+    pub fn grant(self) -> Option<GrantId> {
+        match self {
+            OwnerAccess::Named { grant, .. } => Some(grant),
+            OwnerAccess::Direct | OwnerAccess::SettingOpen | OwnerAccess::Closed => None,
+        }
+    }
+}
+
+/// The risky Setting key that opens a verb's Owner-only branch (`<first>.owner_open.<rest>`),
+/// e.g. `vault.receipts` -> `vault.owner_open.receipts`. Single constructor shared by declarations,
+/// folds, and tests. `None` when `verb` has no dot component or the key is not a valid [`Name`].
+pub fn owner_open_key(verb: &str) -> Option<Name> {
+    let (first, rest) = verb.split_once('.')?;
+    Name::parse(&format!("{first}.owner_open.{rest}")).ok()
+}
+
+/// The purpose of the receipt basis id recorded when an `owner_open` risky Setting opens a call.
+pub const PURPOSE_OWNER_OPEN_SETTING: Purpose = Purpose::new("gate.owner_open_setting");
+
+/// The deterministic receipt basis id recorded in the final basis slot when `key` opens a call via
+/// [`OwnerAccess::SettingOpen`].
+pub fn owner_open_setting_basis(key: &Name) -> Id {
+    Id::of(PURPOSE_OWNER_OPEN_SETTING, &[key.as_str().as_bytes()])
+}
+
 /// The purpose of the id of a pack as a holder of Grants.
 pub const PURPOSE_PACK_HOLDER: Purpose = Purpose::new("gate.pack_holder");
 
@@ -319,3 +367,45 @@ pub const DELEGATE_ENDS_AFTER_DEFAULT_MS: i64 = 90 * DAY_MS;
 pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS: i64 = 183 * DAY_MS;
 /// The default of [`keys::SHARE_LINK_LASTS_MS`]: seven days.
 pub const SHARE_LINK_LASTS_DEFAULT_MS: i64 = 7 * DAY_MS;
+
+#[cfg(test)]
+mod owner_access_tests {
+    use super::*;
+    use crate::people::PersonId;
+
+    #[test]
+    fn owner_open_key_inserts_owner_open_after_first_dot() {
+        assert_eq!(
+            owner_open_key("vault.receipts"),
+            Some(Name::new("vault.owner_open.receipts"))
+        );
+        assert_eq!(
+            owner_open_key("demo.read.secret"),
+            Some(Name::new("demo.owner_open.read.secret"))
+        );
+        assert_eq!(owner_open_key("nodot"), None);
+        assert_eq!(owner_open_key(".leading"), None);
+        assert_eq!(owner_open_key("trailing."), None);
+        assert_eq!(owner_open_key("vault..receipts"), None);
+    }
+
+    #[test]
+    fn owner_access_helpers_and_setting_basis() {
+        let g = GrantId::of(&[b"g"]);
+        let p = PersonId::of(&[b"p"]);
+        assert!(OwnerAccess::Direct.is_open());
+        assert_eq!(OwnerAccess::Direct.grant(), None);
+        assert!(OwnerAccess::Named { grant: g, giver: p }.is_open());
+        assert_eq!(OwnerAccess::Named { grant: g, giver: p }.grant(), Some(g));
+        assert!(OwnerAccess::SettingOpen.is_open());
+        assert_eq!(OwnerAccess::SettingOpen.grant(), None);
+        assert!(!OwnerAccess::Closed.is_open());
+        assert_eq!(OwnerAccess::Closed.grant(), None);
+
+        let k1 = owner_open_key("vault.receipts").expect("k1");
+        let k2 = owner_open_key("memory.owner_access").expect("k2");
+        assert_eq!(owner_open_setting_basis(&k1), owner_open_setting_basis(&k1));
+        assert_ne!(owner_open_setting_basis(&k1), owner_open_setting_basis(&k2));
+        assert_ne!(owner_open_setting_basis(&k1), g.0);
+    }
+}

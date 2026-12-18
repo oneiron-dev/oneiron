@@ -207,6 +207,8 @@ pub(crate) struct GateCalls<'g> {
     /// Need G34: true once a forward of this body was answered: until the answer's way back is built (run 3), the
     /// act then writes no row, enqueues no work and answers nothing (`read_a_carried_answer`).
     carried_answer: Cell<bool>,
+    /// Call-bound per-run Owner-access decision and usage tracker for this body.
+    owner_access: super::owner_access::Tracker,
 }
 
 impl<'g> GateCalls<'g> {
@@ -242,7 +244,12 @@ impl<'g> GateCalls<'g> {
             reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()),
             staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false),
             random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None,
-            made_with: None, carried_answer: Cell::new(false) }
+            made_with: None,
+            carried_answer: Cell::new(false),
+            owner_access: super::owner_access::Tracker::new(
+                core_decls::grant::OwnerAccess::Closed,
+            ),
+        }
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.
@@ -252,6 +259,16 @@ impl<'g> GateCalls<'g> {
     /// The act's own: the seed of its random bytes, the pack whose body called it and the run it belongs to.
     pub(crate) fn of_act(self, random: [u8; 32], calling: Option<Name>, run: Option<core_pack_api::ActRun>) -> GateCalls<'g> {
         GateCalls { random: (random, Cell::new(0)), calling, run, ..self }
+    }
+
+    /// Binds this run's Owner-access decision to the call-bound tracker.
+    pub(crate) fn with_owner_access(self, decision: core_decls::grant::OwnerAccess) -> GateCalls<'g> {
+        GateCalls { owner_access: super::owner_access::Tracker::new(decision), ..self }
+    }
+
+    /// The opening (`Direct`, `Named`, or `SettingOpen`) actually used by this body run, if any.
+    pub(crate) fn owner_access_used(&self) -> Option<core_decls::grant::OwnerAccess> {
+        self.owner_access.used()
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -1305,6 +1322,47 @@ impl CoreCalls for GateCalls<'_> {
     // Need CRIT-RUN-ACTOR: read by the Gate from the work's queued row, never from the input.
     fn run_of_act(&self) -> Option<core_pack_api::ActRun> {
         self.run.clone()
+    }
+
+    fn owner_access(&self) -> core_decls::grant::OwnerAccess {
+        if self.stopped.borrow().is_some() {
+            return core_decls::grant::OwnerAccess::Closed;
+        }
+        self.owner_access.check()
+    }
+
+    fn version_made_by_owner_access(
+        &self,
+        _view: &dyn View,
+        row: &RowKey,
+        version: core_base::fingerprint::Id,
+    ) -> bool {
+        if self.stopped.borrow().is_some() {
+            return false;
+        }
+        let Some(shown) = self
+            .header
+            .memory
+            .act_view()
+            .get(row)
+            .filter(|shown| shown.version() == version)
+        else {
+            return false;
+        };
+        let Ok(gate) = self.gate.try_borrow() else {
+            return false;
+        };
+        let Some(receipt) = gate
+            .store
+            .snapshot()
+            .get(&crate::commit::receipt_key(&crate::types::ReceiptId(
+                shown.stamp.basis,
+            )))
+            .and_then(|head| head.read_in_form::<crate::types::Receipt>().ok())
+        else {
+            return false;
+        };
+        super::owner_access::receipt_head_made_by_owner_access(&gate.folded.grant, &receipt)
     }
 }
 

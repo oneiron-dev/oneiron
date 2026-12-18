@@ -420,6 +420,7 @@ pub(crate) mod testing {
                 parent_fields: &[],
                 called_by: None,
                 children_in_vault: &|_, _| Vec::new(),
+                owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
             }
         }
 

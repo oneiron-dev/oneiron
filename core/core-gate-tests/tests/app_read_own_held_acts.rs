@@ -663,6 +663,7 @@ fn run_body(gate: &Gate, actor: Holder, input: &[u8]) -> Result<CoreAnswer, Refu
         called_by: None,
         parent_fields: &[],
         children_in_vault: &|key, field| core_memory::children_of(&view, key, field),
+        owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
     };
     (verb.run)(&cx, &view, input, &facts)
 }

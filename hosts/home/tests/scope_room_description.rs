@@ -276,6 +276,7 @@ fn the_unsigned_making_writes_both_rows_and_keeps_the_same_roster_head() {
         parent_fields: &[],
         called_by: None,
         children_in_vault: &|_, _| vec![],
+        owner_access_of: &|| core_pack_api::decls::grant::OwnerAccess::Closed,
     };
     let cx = ActContext {
         actor,

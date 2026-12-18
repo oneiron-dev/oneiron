@@ -59,6 +59,7 @@ pub(crate) mod measurement;
 pub mod nested;
 #[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) mod nested;
+pub(crate) mod owner_access;
 mod plain_read;
 mod recall;
 pub(crate) mod sign;
@@ -177,6 +178,8 @@ pub mod words {
     /// pack's own kind that the pack does not declare nameable by its callers (`Declaration::named_by_callers`): the
     /// act is not held with it (need MR-11).
     pub const NAMED_ROW_NOT_NAMEABLE: Name = Name::new("gate.named_row_not_nameable");
+    /// The Owner-access opening a body relied on no longer stood at commit.
+    pub const OWNER_ACCESS_CHANGED: Name = Name::new("gate.owner_access_changed");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -202,6 +205,7 @@ pub mod words {
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
             NAMED_ROW_NOT_NAMEABLE,
+            OWNER_ACCESS_CHANGED,
             core_pack_api::runner::STEP_NOT_WAITING,
             core_pack_api::runner::IMPORT_NOT_NAMED,
             core_pack_api::runner::GUEST_NOT_STAGED,
@@ -219,7 +223,12 @@ pub(crate) fn words() -> Vec<Name> {
 /// The purposes this module makes ids under: besides those declared elsewhere (`CallId`'s for a nested call, G3's
 /// for a pack's holder and an effect, G5's for a request), the one of an act's random bytes.
 pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![PURPOSE_ACT_RANDOM, nested::runner::PURPOSE_RUNNER_HANDLE, nested::runner::PURPOSE_RUNNER_ACT]
+    vec![
+        PURPOSE_ACT_RANDOM,
+        core_decls::grant::PURPOSE_OWNER_OPEN_SETTING,
+        nested::runner::PURPOSE_RUNNER_HANDLE,
+        nested::runner::PURPOSE_RUNNER_ACT,
+    ]
 }
 
 /// The purpose of an act's random bytes and of the seed of an act a body called (needs HEALTH-RANDOM, ESIGN-LINK).
@@ -1043,6 +1052,7 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
     use core_scope::reader::{Asked, Sources, kept_result};
     let withheld = AnswerNotAtHand::Withheld;
     let answer = kept.answer.clone().ok_or(AnswerNotAtHand::NotKept)?;
+    owner_access::kept_opening_stands(gate, read, kept, f)?;
     let recorded = read_measurement(&read.snapshot, &kept.call).map(|m| m.served).unwrap_or_default();
     if recorded.is_empty() {
         return Ok((answer, Sources::Proved(Vec::new())));
@@ -1248,7 +1258,22 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
     // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field), called_by: f.from_outer.by_pack.as_ref(), parent_fields: &crate::tables::parent_fields(gate, &read.tables) };
+    let owner_decision = owner_access::decide(read, f, judged);
+    let owner_access_of = || owner_decision;
+    let parent_fields = crate::tables::parent_fields(gate, &read.tables);
+    let core = CoreFacts {
+        folded: &read.folded,
+        tables: &read.tables,
+        machine: read.machine,
+        copy: read.copy,
+        times: read.times,
+        signer,
+        large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
+        children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
+        called_by: f.from_outer.by_pack.as_ref(),
+        parent_fields: &parent_fields,
+        owner_access_of: &owner_access_of,
+    };
     if route.is_some() {
         // The admission's own check (its step signs nothing here): who may admit, the agent's name, the Grant.
         return core_gate_bodies::core_body::part_b::pack_tap::act_admission(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ());
@@ -1271,7 +1296,22 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
         let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field), called_by: f.from_outer.by_pack.as_ref(), parent_fields: &crate::tables::parent_fields(gate, &read.tables) };
+        let owner_decision = owner_access::decide(read, f, judged);
+        let owner_access_of = || owner_decision;
+        let parent_fields = crate::tables::parent_fields(gate, &read.tables);
+        let core = CoreFacts {
+            folded: &read.folded,
+            tables: &read.tables,
+            machine: read.machine,
+            copy: read.copy,
+            times: read.times,
+            signer,
+            large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
+            children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
+            called_by: f.from_outer.by_pack.as_ref(),
+            parent_fields: &parent_fields,
+            owner_access_of: &owner_access_of,
+        };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
@@ -1317,9 +1357,13 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
 fn last_uses(read: &ReadState, under: &[Id], times: Times) -> Batch {
     let (grants, people) = (&read.folded.grant, &read.folded.people);
     let day = core_decls::schedule::DAY_MS;
-    under
+    let unique: BTreeSet<core_grant::GrantId> = under
         .iter()
-        .map(|g| core_grant::GrantId(*g))
+        .copied()
+        .map(core_grant::GrantId)
+        .collect();
+    unique
+        .into_iter()
         .filter(|g| grants.grant(g).is_some_and(|(grant, _)| core_grant::access::is_app_or_agent(&grant.holder, people)))
         .filter(|g| core_grant::access::last_use_of(&read.snapshot, g).is_none_or(|at| times.recording.0.saturating_sub(at.0) >= day))
         .fold(Batch::new(), |batch, g| batch.put(core_grant::access::last_use_row(g, times.recording, &core_vault::log::log_place())))
@@ -1681,6 +1725,9 @@ pub(crate) struct BodyOut {
     /// The served floor (decision D4): the meet of the readers fields of every row the body's view served, at the
     /// serve, and of every inner act's floor. Absent when nothing held was served.
     floor: Option<core_rows::readers::Readers>,
+    /// The Owner-access opening actually used by this body run (`Direct`, `Named`, or `SettingOpen`),
+    /// revalidated freshly at commit.
+    owner_access: Option<core_decls::grant::OwnerAccess>,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -1729,7 +1776,24 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
             let signer = sign::acting_key(gate, &read, &judged.actor);
-            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field), called_by: f.from_outer.by_pack.as_ref(), parent_fields: &crate::tables::parent_fields(gate, &read.tables) };
+            let owner_tracker = owner_access::Tracker::new(owner_access::decide(&read, f, judged));
+            let owner_access_of = || owner_tracker.check();
+            let parent_fields = crate::tables::parent_fields(gate, &read.tables);
+            let facts = CoreFacts {
+                folded: &read.folded,
+                tables: &read.tables,
+                machine: read.machine,
+                copy: read.copy,
+                times,
+                signer,
+                large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
+                children_in_vault: &|key, field| {
+                    core_memory::children_of(&read.snapshot, key, field)
+                },
+                called_by: f.from_outer.by_pack.as_ref(),
+                parent_fields: &parent_fields,
+                owner_access_of: &owner_access_of,
+            };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
@@ -1757,7 +1821,30 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts).and(last_uses_at_give(&read, &acts, times));
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default(), floor: view.served_floor() }))
+            Ok(Ran::Answered(BodyOut {
+                output: answer.output,
+                batch,
+                acts,
+                outside: Vec::new(),
+                bound: Batch::new(),
+                shown: view.shown(),
+                sources: view.sources(),
+                served: view.served(),
+                read_inside: Vec::new(),
+                asked: Vec::new(),
+                after: hands::After::Nothing,
+                staged: Default::default(),
+                read_bytes: false,
+                arms: Vec::new(),
+                work: Vec::new(),
+                work_about: Vec::new(),
+                next: Default::default(),
+                made: Default::default(),
+                ends_in: None,
+                named: Default::default(),
+                floor: view.served_floor(),
+                owner_access: owner_tracker.used(),
+            }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1789,18 +1876,21 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect(), judged: judged.verb.power.clone() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
+            let owner_decision = owner_access::decide(&read, f, judged);
             let calls = nested::GateCalls::new(
                 gate, judged.owner.clone(), f.call, f.request, holders, runs_caller_program,
                 f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports,
             )
             .of_act(random, f.from_outer.by_pack.clone(), run)
-            .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
+            .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f))
+            .with_owner_access(owner_decision);
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, &f.input, &calls);
             let answer = body_span(steps.as_ref(), owner, called);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
             let carried_answer = calls.read_a_carried_answer();
+            let owner_used = calls.owner_access_used();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.
@@ -1840,7 +1930,33 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return Ok(Ran::WaitsOn(held, random, awaited));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, work_about: answer.work_about, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in, named: made_with::Named { model: answer.served_by_model, kit: answer.handed_kit }, floor }))
+            Ok(Ran::Answered(BodyOut {
+                output: answer.output,
+                batch: answer.batch,
+                acts: Vec::new(),
+                outside,
+                bound,
+                shown: view.shown(),
+                sources: InnerRead::joined(view.sources(), &inside),
+                served: view.served(),
+                read_inside,
+                asked: answer.asked,
+                after: hands::After::Nothing,
+                staged,
+                read_bytes,
+                arms: answer.arms,
+                work: answer.work,
+                work_about: answer.work_about,
+                next: answer.next,
+                made: view.made_by_memory(),
+                ends_in: answer.ends_in,
+                named: made_with::Named {
+                    model: answer.served_by_model,
+                    kit: answer.handed_kit,
+                },
+                floor,
+                owner_access: owner_used,
+            }))
         }
     }
 }
@@ -2063,10 +2179,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // GA-2: a NEW read state, judged again; nothing can land between it and the commit, because
     // every entry holds `&mut Gate` and the commit door is the one writer.
     let read = gate.read_state(times);
-    let allowed = match judge::judge_again(&read, judged) {
-        Ok(a) => a,
-        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
-    };
+    let (allowed, under, owner_pins) =
+        match owner_access::judge_again_for_commit(&read, f, judged, out.owner_access) {
+            Ok(checked) => checked,
+            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+        };
     let allowed_pattern = pattern_scan_allows(&read);
     // THE SERVED FLOOR, until run 3 stamps the carriers of words between acts (decision D6): an act served a held row
     // carries nothing of it into a later act. Each carrier refuses by the one word, naming the carrier alone.
@@ -2092,7 +2209,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Ok(named) => named,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
-    let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
+
     let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
     // What is armed about a row this commit takes away is disarmed by the commit door (`arming::disarmed_with`).
@@ -2172,7 +2289,26 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
     let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
-    let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, allowed_pattern.as_ref(), &out.served, &out.read_inside, keeps));
+    let measured = measurement::row(
+        f,
+        place,
+        &notes,
+        allowed_pattern.as_ref(),
+        &out.served,
+        &out.read_inside,
+        keeps,
+    );
+    let mut batch = body
+        .and(grants_used)
+        .and(erased)
+        .and(armed)
+        .and(out.bound)
+        .and(spent)
+        .and(pins(&read, &allowed))
+        .and(owner_pins)
+        .and(served)
+        .and(f.ends_the_wait(&read.snapshot, None, handed.clone()))
+        .and(measured);
     // c-gate-16b's MED 13: the seed an earlier refusal kept for this call is spent with the act that lands.
     batch = batch.and(seed_spent(&read.snapshot, &f.call));
     if let Some((held, version)) = &f.resumed {

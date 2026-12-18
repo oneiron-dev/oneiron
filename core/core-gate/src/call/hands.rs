@@ -451,7 +451,30 @@ fn commit_offer_left(gate: &mut Gate, record: &core_replica::copies::rows::HandO
 }
 
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default(), floor: view.served_floor() }
+    BodyOut {
+        output,
+        batch,
+        acts: Vec::new(),
+        outside: Vec::new(),
+        bound: Batch::new(),
+        shown: view.shown(),
+        sources: view.sources(),
+        served: Vec::new(),
+        read_inside: Vec::new(),
+        asked: Vec::new(),
+        after: After::Nothing,
+        staged: Default::default(),
+        read_bytes: false,
+        arms: Vec::new(),
+        work: Vec::new(),
+        work_about: Vec::new(),
+        next: Default::default(),
+        made: Default::default(),
+        ends_in: None,
+        named: Default::default(),
+        floor: view.served_floor(),
+        owner_access: None,
+    }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
@@ -477,7 +500,23 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let view = judged.view(read);
     let cx = judged.context();
     let signer = super::sign::acting_key(gate, read, &judged.actor);
-    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field), called_by: f.from_outer.by_pack.as_ref(), parent_fields: &crate::tables::parent_fields(gate, &read.tables) };
+    let owner_decision = super::owner_access::decide(read, f, judged);
+    let owner_tracker = super::owner_access::Tracker::new(owner_decision);
+    let owner_access_of = || owner_tracker.check();
+    let parent_fields = crate::tables::parent_fields(gate, &read.tables);
+    let facts = CoreFacts {
+        folded: &read.folded,
+        tables: &read.tables,
+        machine: read.machine,
+        copy: read.copy,
+        times,
+        signer,
+        large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
+        children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
+        called_by: f.from_outer.by_pack.as_ref(),
+        parent_fields: &parent_fields,
+        owner_access_of: &owner_access_of,
+    };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.
     let out = (|| match route.step {
@@ -755,7 +794,17 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             Ok(out)
         }
     })()?;
-    Ok(BodyOut { served: view.served(), sources: view.sources(), floor: core_rows::readers::Readers::meet_fields(out.floor.as_ref(), view.served_floor().as_ref()), ..out })
+    let floor = core_rows::readers::Readers::meet_fields(
+        out.floor.as_ref(),
+        view.served_floor().as_ref(),
+    );
+    Ok(BodyOut {
+        served: view.served(),
+        sources: view.sources(),
+        floor,
+        owner_access: owner_tracker.used(),
+        ..out
+    })
 }
 
 /// An invitation by a link (People's second pass, "the calls the Gate must make", 1): the link's

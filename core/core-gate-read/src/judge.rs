@@ -432,7 +432,7 @@ pub(crate) fn holders_of(actor: &ProvedActor, for_whom: Option<Holder>) -> Vec<H
 
 /// The chain of parents of a place (Scope's value, made from Project's links): a place in a
 /// project gets the project's chain; any other place stands alone.
-pub(crate) fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentChain, Refusal> {
+pub fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentChain, Refusal> {
     #[cfg(test)]
     reads::one(reads::CHAIN);
     match place.project {

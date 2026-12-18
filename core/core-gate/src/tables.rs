@@ -22,6 +22,8 @@
 //! - the hand-down: [`kinds_for_store`] (`WriteHandle::set_kinds`), [`keys_for_setting`],
 //!   [`jobs_for_schedule`], [`requests_for_broker`].
 
+pub mod owner_open;
+
 use crate::verbs::VerbTable;
 use core_base::fingerprint::Purpose;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, Pin, PortDecl, VerbDecl, Version};
@@ -336,6 +338,7 @@ fn register_part() -> NotionPart {
 fn scope_part() -> NotionPart {
     let mut p = empty("scope");
     p.part.kinds = core_scope::kinds().into_iter().map(scope_kind).collect();
+    p.part.keys = owner_open::keys_for("scope");
     p.part.effects = vec![effect(effects::SCOPE)];
     p.part.words.error_words = core_scope::words();
     p.part.words.purposes = purpose_names(&[core_scope::log::ChangeId::PURPOSE]);
@@ -371,6 +374,7 @@ fn vault_part() -> NotionPart {
     // The encryption policy registered in a vault (the encryption switch's join line C1): the key is the vault's by
     // its name, `vault.crypto_policy`; its declaration, its order and its check are Secret's ([`supplied_rules`]).
     p.part.keys = vec![core_secret::policy::key()];
+    p.part.keys.extend(owner_open::keys_for("vault"));
     p
 }
 
@@ -378,6 +382,7 @@ fn memory_part() -> NotionPart {
     let mut p = empty("memory");
     // Memory's two builders: the rows' kinds and the index's kinds are two lists.
     p.part.kinds = core_memory::kinds(); // the index kinds are in it since Memory's second pass
+    p.part.keys = owner_open::keys_for("memory");
     p.part.jobs = vec![deadline_job(jobs::ERASE_SWEEP)];
     p.part.effects = vec![effect(effects::MEMORY)];
     // Need G50: the keeper port; the one pack that fills it writes the four kinds of a conversation.
@@ -394,7 +399,12 @@ fn memory_part() -> NotionPart {
 fn people_part() -> NotionPart {
     let mut p = empty("people");
     p.part.kinds = core_people::kinds();
-    p.part.keys = vec![recovery_wait_key(), invitation_lasts_key(), sign_in_changes_risky_settings_key()];
+    p.part.keys = vec![
+        recovery_wait_key(),
+        invitation_lasts_key(),
+        sign_in_changes_risky_settings_key(),
+    ];
+    p.part.keys.extend(owner_open::keys_for("people"));
     // The way back wakes a stopped vault: a person locked out waits for it (NOTES-J2).
     p.part.jobs = vec![deadline_job(jobs::WAY_BACK_LANDING).waking_a_stopped_vault(), deadline_job(jobs::INVITATION_END)];
     p.part.effects = vec![effect(effects::PEOPLE)];
@@ -415,7 +425,11 @@ fn setting_part() -> NotionPart {
 fn grant_part() -> NotionPart {
     let mut p = empty("grant");
     p.part.kinds = core_grant::kinds();
-    p.part.keys = [role_table_key()].into_iter().chain(core_grant::access::setting_keys()).collect();
+    p.part.keys = [role_table_key()]
+        .into_iter()
+        .chain(core_grant::access::setting_keys())
+        .chain(owner_open::keys_for("grant"))
+        .collect();
     p.part.effects = vec![effect(effects::GRANT)];
     p.part.words.error_words = core_grant::words();
     p.part.words.purposes = purpose_names(&grant_purposes());
@@ -426,6 +440,7 @@ fn machine_part() -> NotionPart {
     let mut p = empty("machine");
     p.part.kinds = core_machine::kinds();
     p.part.keys = core_machine::settings::setting_keys();
+    p.part.keys.extend(owner_open::keys_for("machine"));
     p.part.effects = vec![effect(effects::MACHINE)];
     p.part.words.error_words = core_machine::words();
     p.part.words.purposes = purpose_names(&pairs_only(core_machine::purposes()));
@@ -485,6 +500,7 @@ fn checkin_part() -> NotionPart {
     let mut p = empty("checkin");
     p.part.kinds = core_checkin::kinds();
     p.part.keys = core_checkin::setting_keys();
+    p.part.keys.extend(owner_open::keys_for("checkin"));
     p.part.jobs = core_checkin::jobs();
     // The nine guarded effects of the floor are the core's names, also the two that "arrive with
     // a pack" (signing; the protected ref): a pack cannot declare a name under `checkin`.
@@ -500,7 +516,9 @@ fn checkin_part() -> NotionPart {
 }
 
 fn pack_part() -> NotionPart {
-    NotionPart { owner: core_pack::NOTION, part: core_pack::declaration_part() }
+    let mut part = core_pack::declaration_part();
+    part.keys.extend(owner_open::keys_for("pack"));
+    NotionPart { owner: core_pack::NOTION, part }
 }
 
 fn gate_part() -> NotionPart {

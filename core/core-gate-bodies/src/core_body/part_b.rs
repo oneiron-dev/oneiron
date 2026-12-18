@@ -401,6 +401,7 @@ pub(crate) mod testing {
                 called_by: None,
                 parent_fields: &[],
                 children_in_vault: &|_, _| Vec::new(),
+                owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
             }
         }
         pub fn cx(&self, actor: PersonId, act: &str) -> ActContext {

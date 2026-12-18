@@ -178,6 +178,17 @@ pub struct CoreFacts<'a> {
     /// `children_of` on the act's snapshot), so a child the act's view does not give still makes the entity a parent.
     /// Keys only: it can NOT read a child's body, and a pack's body is never handed it.
     pub children_in_vault: &'a dyn Fn(&core_rows::store::RowKey, &str) -> Vec<core_rows::store::RowKey>,
+    /// Call-bound Owner-access decision for this act. In a body run this records an actual opening
+    /// (`Named` or `SettingOpen`) once for the act. Preflight, reaches, and tests stay closed or
+    /// non-recording.
+    pub owner_access_of: &'a dyn Fn() -> core_decls::grant::OwnerAccess,
+}
+
+impl CoreFacts<'_> {
+    /// Evaluates the call-bound Owner-access decision for this act.
+    pub fn owner_access(&self) -> core_decls::grant::OwnerAccess {
+        (self.owner_access_of)()
+    }
 }
 
 /// The body of one of the core's own verbs.

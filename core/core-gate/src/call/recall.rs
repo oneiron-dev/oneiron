@@ -225,6 +225,7 @@ fn lookup(
         ends_in: None,
         named: Default::default(),
         floor: view.served_floor(),
+        owner_access: None,
     };
     Ok(Lookup { out, document })
 }

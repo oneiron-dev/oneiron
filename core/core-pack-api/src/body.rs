@@ -14,6 +14,7 @@ use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, Por
 use crate::outside::PortAnswer;
 use crate::words;
 use core_base::fingerprint::{Id, Purpose};
+pub use core_decls::grant::OwnerAccess;
 use core_decls::grant::Holder;
 use core_base::register::{Name, Refusal};
 use core_rows::form;
@@ -761,6 +762,22 @@ pub trait CoreCalls {
     fn first_secret_pattern(&self, content: &[u8]) -> Result<Option<Name>, Refusal> {
         let _ = content;
         Err(Refusal::new(words::NO_SECRET_SCAN, "this core runs no secret scan for a body"))
+    }
+    /// The Gate's call-bound Owner-access decision for this act (`Direct`,
+    /// `Named { grant, giver }`, `SettingOpen`, or `Closed`). Calling it in a body records an
+    /// actual opening (`Named` or `SettingOpen`) once on this act's receipt; the default body
+    /// answers `Closed`.
+    fn owner_access(&self) -> core_decls::grant::OwnerAccess {
+        core_decls::grant::OwnerAccess::Closed
+    }
+    /// Narrow read-back yes/no for a shown row version's making receipt: true ONLY when `row` is
+    /// given by this act's own narrowed view at `version` (serving the row into what the act was
+    /// shown) AND its making receipt (`Row::stamp.basis`) recorded an Owner-opened act (`Direct`,
+    /// `Named`, or `SettingOpen`). False alike for absent, hidden, stale-version, or non-opened
+    /// rows; exposes no other field of the receipt. The default body answers `false`.
+    fn version_made_by_owner_access(&self, view: &dyn View, row: &RowKey, version: Id) -> bool {
+        let _ = (view, row, version);
+        false
     }
 }
 

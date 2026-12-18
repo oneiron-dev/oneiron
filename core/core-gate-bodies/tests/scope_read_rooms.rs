@@ -95,6 +95,7 @@ impl Vault {
             parent_fields: &[],
             called_by: None,
             children_in_vault: &|_, _| vec![],
+            owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
         };
         let answer = (verb.run)(&cx, &self.store.snapshot(), &frame.encode(), &facts).unwrap();
         assert!(answer.acts.is_empty());

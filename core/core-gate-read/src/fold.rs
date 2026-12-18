@@ -48,6 +48,9 @@ use core_vault::{ActId, Ancestry, SignedAct, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+mod machine_entry;
+mod person_entry;
+
 /// What the fold did with one act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldOutcome {
@@ -737,9 +740,9 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     match kind_owners().get(&act.body.kind) {
         Some(KindOwner::Vault) => fold_vault(next, act),
-        Some(KindOwner::People) => fold_people(next, proved_at, cx, act),
+        Some(KindOwner::People) => person_entry::fold_people(next, proved_at, cx, act),
         Some(KindOwner::Grant) => fold_grant(next, proved_at, cx, act),
-        Some(KindOwner::Machine) => fold_machine(next, proved_at, cx, act),
+        Some(KindOwner::Machine) => machine_entry::fold_machine(next, proved_at, cx, act),
         Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
@@ -803,7 +806,7 @@ fn signer_known(f: &Folded, key: &PublicKey) -> bool {
 /// WHOM THE SIGNER PROVES at the act's parents: People's one answer (card T23), the same value for
 /// every notion's rule. Card T2: our host's word for owning does not reach an act that the first
 /// owner key's own binding, held here proved, had not seen.
-fn signer_proves(f: &Folded, act: &SignedAct) -> Option<core_people::SignerProves> {
+pub(super) fn signer_proves(f: &Folded, act: &SignedAct) -> Option<core_people::SignerProves> {
     let seen = core_people::SignerSeen::of(&f.people, act, &f.values.ancestry).signing_people_in(signs_people_in(f, act), &f.values.ends.people);
     let proves = core_people::whom_signer_proves(&f.people, &f.rooting(), &seen)?;
     let id = act.id();
@@ -812,7 +815,7 @@ fn signer_proves(f: &Folded, act: &SignedAct) -> Option<core_people::SignerProve
 }
 
 /// The person the signer proves, for the rules that ask only whom.
-fn signer_person(f: &Folded, act: &SignedAct) -> Option<PersonId> {
+pub(super) fn signer_person(f: &Folded, act: &SignedAct) -> Option<PersonId> {
     signer_proves(f, act).map(|p| p.person)
 }
 
@@ -830,7 +833,7 @@ fn signer_proves_for_grant(f: &Folded, act: &SignedAct) -> core_grant::fold::Sig
 
 /// Card T23: the machine whose key signed, when the act names an actor and Grant says that machine
 /// held the power to sign people in as the act knew the Grants. `None` for every other signer.
-fn signs_people_in(f: &Folded, act: &SignedAct) -> Option<Id> {
+pub(super) fn signs_people_in(f: &Folded, act: &SignedAct) -> Option<Id> {
     act.body.actor?;
     let m = signer_machine(f, act)?;
     let at = act_at(f, act.id(), act);
@@ -841,7 +844,7 @@ fn signs_people_in(f: &Folded, act: &SignedAct) -> Option<Id> {
 }
 
 /// The machine the signing key is, when that machine stood for the act.
-fn signer_machine(f: &Folded, act: &SignedAct) -> Option<MachineId> {
+pub(super) fn signer_machine(f: &Folded, act: &SignedAct) -> Option<MachineId> {
     let m = f.machine.machine_of_key(&act.body.signer)?;
     f.machine.stood_for(&m, &act.id(), &act.body.parents, &f.values.ancestry).then_some(m)
 }
@@ -849,14 +852,14 @@ fn signer_machine(f: &Folded, act: &SignedAct) -> Option<MachineId> {
 /// Card T24: the machine at the vault's root as the act knew it: the machine the rooting commit
 /// names, while it stood for the act. A hold counts only when it names this machine to settle it.
 // TRIAL[join-T24-root-handed-on]: after a hand-over of the root (VA-6) the card has the new root's machine settle; Vault's part names the new root by its key and Machine's part names no machine for it, so the machine that made the vault stays the answer until Machine says which machine holds a handed-on root.
-fn root_machine_at(f: &Folded, act: &SignedAct) -> Option<MachineId> {
+pub(super) fn root_machine_at(f: &Folded, act: &SignedAct) -> Option<MachineId> {
     let m = f.machine.first_machine()?;
     f.machine.stood_for(&m, &act.id(), &act.body.parents, &f.values.ancestry).then_some(m)
 }
 
 /// Grant's judgement of the signer for `power` over the whole vault, at the act's parents, made
 /// with the role table read once for this state.
-fn signer_holds(f: &Folded, act: &SignedAct, power: &Name) -> Power {
+pub(super) fn signer_holds(f: &Folded, act: &SignedAct, power: &Name) -> Power {
     match signer_person(f, act) {
         Some(person) => person_holds(f, act, person, power),
         None => Power::Lacks,
@@ -874,7 +877,7 @@ fn act_at<'a>(f: &'a Folded, id: ActId, act: &'a SignedAct) -> ActAt<'a> {
 /// of it that had not seen the act). A give of the same moment that the fold met first does not
 /// make the signer an Owner for this act.
 // TRIAL[join-owner-at]: Grant keeps this question private (`owner_grant_at`); until it gives `is_owner_at(person, part, people, &ActAt)`, the Gate asks `is_owner` and then `stands_for` of the person's Grants of the Owner's role.
-fn owner_at(f: &Folded, act: &SignedAct, person: PersonId) -> bool {
+pub(super) fn owner_at(f: &Folded, act: &SignedAct, person: PersonId) -> bool {
     let at = act_at(f, act.id(), act);
     core_grant::is_owner(person, &f.grant, &f.people)
         && f.grant.standing_of(&Holder::person(person)).iter().any(|g| {
@@ -886,7 +889,7 @@ fn owner_at(f: &Folded, act: &SignedAct, person: PersonId) -> bool {
 /// owner grade (a bound owner key, the kit with its second signature, the first Owner's sign-in;
 /// never the box's key alone, never a limited key), and that person was an Owner as the act knew
 /// the Grants. The one question for Setting, Secret, Scope, Replica and Vault's kit.
-fn owner_grade_at(f: &Folded, act: &SignedAct, proves: &core_people::SignerProves) -> bool {
+pub(super) fn owner_grade_at(f: &Folded, act: &SignedAct, proves: &core_people::SignerProves) -> bool {
     proves.owner_grade() && owner_at(f, act, proves.person)
 }
 
@@ -917,7 +920,7 @@ pub(crate) fn policy_restated_by_an_owner(f: &Folded, view: &dyn View, join: &Ac
 // Grant's `judge_act` (card T2): a Grant counts only when its start is among the act's ancestors and
 // every proved end of it held here has the act among its own ancestors. The time is the act's own
 // stamp, never a reader's clock: a Grant that runs out later does not change the fold at a reopen.
-fn person_holds(f: &Folded, act: &SignedAct, person: PersonId, power: &Name) -> Power {
+pub(super) fn person_holds(f: &Folded, act: &SignedAct, person: PersonId, power: &Name) -> Power {
     let verdict = core_grant::judge_act(
         &Holder::person(person),
         power,
@@ -970,120 +973,6 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
-    use people_acts::*;
-    let k = &act.body.kind;
-    let h = {
-        // The state the rule's values are read from: the one folded so far, or a proved end's own branch.
-        let s: &Folded = proved_at.unwrap_or(f);
-        // People's: the person the act is about (the invitee for an accept); for a kind People names
-        // nobody for, the person the signer proves.
-        let about = core_people::acts::person_about(&s.people, act).or_else(|| signer_person(s, act));
-        let mut h = Handed::new(s.rooting(), cx.times.authority);
-        h.person_is_owner = about.is_some_and(|p| core_grant::is_owner(p, &s.grant, &s.people));
-        // d. GR-5: the last Owner is never put out; Grant answers, People's rule refuses on it.
-        h.person_is_last_owner =
-            *k == KIND_PERSON_PUT_OUT && about.is_some_and(|p| core_grant::would_leave_no_owner(p, &s.grant, &s.people));
-        let power = if [KIND_PERSON_ADMITTED, KIND_KEY_ENROLLED, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT].contains(k) {
-            Some(core_decls::grant::powers::INVITE)
-        } else if *k == KIND_PERSON_PUT_OUT || *k == KIND_KEY_REMOVED {
-            Some(core_decls::grant::powers::REMOVE)
-        } else {
-            None
-        };
-        // People's `power_judged_for`: the signer's person, but the INVITER for the invitee's accept
-        // (whose signer is a key nobody knew before it).
-        let judged_for = core_people::acts::power_judged_for(&s.people, act).or_else(|| signer_person(s, act));
-        h.power = match (power, judged_for) {
-            (Some(p), Some(person)) => person_holds(s, act, person, &p),
-            _ => Power::Lacks,
-        };
-        // Grant's half of "an Owner, with an owner key" for People's two owning acts on an Owner, read at the act's own
-        // parents: a key keeps its owner grade when its person's role as Owner is taken back, so the grade alone is
-        // not asked. This closes the plain case of the audit's H4 (a signer who never was an Owner, and a former
-        // Owner who signs at the tip). A signer at parents from before a take-back, a give or a put-out is judged
-        // as card T2 has it: which removals of one moment count waits for the owner's ruling.
-        h.signer_is_owner = Some(judged_for.is_some_and(|p| owner_at(s, act, p)));
-        // Card T24: the id of the machine whose key signed, for the settler of a hold.
-        let machine = signer_machine(s, act);
-        h.signer_is_machine = machine.is_some();
-        h.signer_machine = machine.map(|m| m.0);
-        h.root_machine = root_machine_at(s, act).map(|m| m.0);
-        h.signs_people_in = signs_people_in(s, act);
-        h.recovery_wait = recovery_wait_at(s, cx, act);
-        h
-    };
-    // Vault's notes: on a vault of start B, the owner's own binding of an owner key ends "the
-    // account alone vouches" in Vault's part too. Only that kind moves two parts, so only it keeps
-    // People's part as it was until Vault's has taken its half.
-    let binds = *k == KIND_HUMAN_BINDING && f.vault.state() == RootState::RootedNoOwnerKey;
-    // S1 of the pin line: an act that may bind a key is judged after People's rule and Vault's pins have moved, so
-    // the two parts are kept as they were until it is.
-    let binding = key_the_act_binds(act);
-    let before = (binds || binding.is_some()).then(|| (f.people.clone(), f.vault.clone()));
-    // Card T24: with the ancestry, so that a cancel counts for a landing only when it is among
-    // the landing's own ancestors. People's rule leaves its part as it was when it refuses.
-    let folded = match proved_at {
-        Some(at) => core_people::acts::fold_act_at(&mut f.people, act, &h, &at.values.ancestry),
-        None => core_people::acts::fold_act_at(&mut f.people, act, &h, &f.values.ancestry),
-    };
-    if let Err(r) = folded {
-        // S3 of the pin line: a binding refused only because the key's binding on a branch beside it came first in
-        // Vault's order still binds the key for the acts that descend from it (People's `key_bound_among`).
-        if let Some(key) = binding.filter(|_| r.word == core_people::words::KEY_NOT_FRESH)
-            && f.people.key_bound_by(&key).is_some_and(|other| f.values.ancestry.concurrent(&other, &act.id()))
-        {
-            let id = act.id();
-            f.people.note_bound_beside(key, id);
-            // Its own pins stand for the acts that descend from it (a build that keeps the raise closed takes none).
-            if cx.tables.line_raise_allowed && core_vault::keys_offered(&f.vault).contains(&key) {
-                core_vault::vouch_for_offer(&mut f.vault, &key, &act.body.signer, &act.body.parents, id);
-                core_vault::take_pins_beside(&mut f.vault, &key, id, &[id], &f.values.ancestry);
-            }
-        }
-        return Err(r);
-    }
-    if binds
-        && let Some(b) = act.read::<HumanBinding>()
-        && f.people.key_record(&b.key).is_some_and(|r| r.owner_grade)
-        && let Err(r) = f.vault.owner_key_enrolled()
-    {
-        f.people = before.map(|(people, _)| people).expect("kept for a binding");
-        return Err(r);
-    }
-    grants_end_with_a_put_out(f, act);
-    // Under a build that keeps the raise closed, no key but the root takes pins: an offer is not taken, so no such key
-    // signs a dual act whose pins one copy holds and another does not (the second key's pins are not built yet).
-    if cx.tables.line_raise_allowed {
-        pins_at_binding(f, act);
-    }
-    if let Some(key) = binding.filter(|key| f.people.key_bound_by(key) == Some(act.id()))
-        && let Err(r) = owner_key_pinned_at_binding(f, cx, act, &key)
-    {
-        (f.people, f.vault) = before.expect("kept for a binding");
-        return Err(r);
-    }
-    Ok(())
-}
-
-/// S1 of the pin line, IN THE FOLD where every act is judged, whatever flow or machine signed it: while line 2 stands
-/// among the act's ancestors, an act that binds a key of owner grade counts only when the key's pins stand from it
-/// (an offer it vouched for, [`pins_at_binding`]). The Gate's door before signing is the early refusal; this is the
-/// rule. What it can NOT reach: a key of no owner grade, a recovery root (it signs as the kit and enrols a key).
-fn owner_key_pinned_at_binding(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, key: &PublicKey) -> Result<(), Refusal> {
-    let id = act.id();
-    let owner_grade = f.people.key_record(key).is_some_and(|r| r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot);
-    if !owner_grade || f.vault.pinned_by(&key.id()) == Some(id) || f.vault.pins_among(key, &f.values.ancestry, &id).is_some() {
-        return Ok(());
-    }
-    let line = crate::crypto_policy::line_among(&f.setting, &cx.tables.keys, &f.values.ancestry, &id);
-    if line < core_secret::SIGNATURE_FORMAT_DUAL {
-        return Ok(());
-    }
-    let why = format!("line {line} stands among the act's ancestors and the owner key {} it binds holds no pins: the key offers its pins before the act that binds it", key.id());
-    Err(Refusal::new(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED, why))
-}
-
 /// S1 of the pin line for a give of the Owner's role over the vault: while line 2 stands among the give's ancestors,
 /// every live key of owner grade of the person given it, bound by an act among them, holds pins among them (a key
 /// bound beside the give is not asked: the verdict is the give's ancestry's). What it can NOT reach: a give of any
@@ -1103,68 +992,11 @@ fn owner_keys_pinned_at_give(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, 
     Err(Refusal::new(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED, why))
 }
 
-/// The pins a key offered stand from the act that BOUND it to its person (People's `key_bound_by`: an Owner's or the
-/// kit's enrolment, our host's key's own binding, a way back's landing) when an offer that an act naming the key
-/// vouched for (the offer one of its parents, signed by its own signer: Vault's `vouch_for_offer`) is among that act's
-/// ancestors (Vault's `take_pins_at_binding`). Read only while an offer waits. What it can NOT reach: a key this act
-/// does not name or bind.
-fn pins_at_binding(f: &mut Folded, act: &SignedAct) {
-    // An invitee's accept that carries its key's own pins: the accept's signer is the key it binds.
-    if act.body.kind == people_acts::KIND_INVITEE_ACCEPTED
-        && f.people.key_bound_by(&act.body.signer) == Some(act.id())
-        && let Some(own) = act.read::<people_acts::InviteeAcceptedPinned>()
-    {
-        core_vault::part::pin_at_own_binding(&mut f.vault, &act.body.signer, &own.pinned, act.id());
-    }
-    let offered = core_vault::keys_offered(&f.vault);
-    if offered.is_empty() {
-        return;
-    }
-    let id = act.id();
-    if let Some(named) = key_the_act_names(act).filter(|key| offered.contains(key)) {
-        core_vault::vouch_for_offer(&mut f.vault, &named, &act.body.signer, &act.body.parents, id);
-    }
-    for key in offered.into_iter().filter(|key| f.people.key_bound_by(key) == Some(id)) {
-        // S2 of the pin line: the vouchers are the binding itself and the act it binds for: the enrolment a hosted
-        // binding binds, the hold a way back's landing lands. No other act's vouch pins.
-        let mut vouchers = vec![id];
-        if act.body.kind == people_acts::KIND_HUMAN_BINDING {
-            vouchers.extend(f.people.key_standing_acts(&key).0);
-        }
-        if let (Some(machine), Some(person)) = (signer_machine(f, act), f.people.person_of_key(&key)) {
-            vouchers.extend(f.people.hold_landed_for(&key, &person, &act.body.parents, machine.0));
-        }
-        core_vault::take_pins_at_binding(&mut f.vault, &key, id, &vouchers, &f.values.ancestry);
-    }
-}
-
-/// The key a People act binds to its person: an enrolment's, a binding's, an invitee's accept's (its signer).
-fn key_the_act_binds(act: &SignedAct) -> Option<PublicKey> {
-    let k = &act.body.kind;
-    if *k == people_acts::KIND_KEY_ENROLLED {
-        act.read::<people_acts::KeyEnrolment>().map(|e| e.key)
-    } else if *k == people_acts::KIND_HUMAN_BINDING {
-        act.read::<people_acts::HumanBinding>().map(|b| b.key)
-    } else if *k == people_acts::KIND_INVITEE_ACCEPTED {
-        Some(act.body.signer)
-    } else {
-        None
-    }
-}
-
-/// The key a People act binds, or holds a way back for (the acts that may vouch for an offer of its pins).
-fn key_the_act_names(act: &SignedAct) -> Option<PublicKey> {
-    match act.body.kind == people_acts::KIND_WAY_BACK_HELD {
-        true => act.read::<people_acts::WayBackHeld>().map(|h| h.new_key),
-        false => key_the_act_binds(act),
-    }
-}
-
 /// The lead's ruling on a let-back-in, at both landings of a put-out that counted (this fold and a proved end's second
 /// pass): Grant ends every Grant of the person put out or who left, their yeses over others' own data too
 /// (`core_grant::fold::holder_went_out`), so a let-back-in revives none. A give folded later that had not seen the
 /// put-out is ended by Grant's own fold. It reaches no Grant of anyone else.
-fn grants_end_with_a_put_out(f: &mut Folded, act: &SignedAct) {
+pub(super) fn grants_end_with_a_put_out(f: &mut Folded, act: &SignedAct) {
     if act.body.kind != people_acts::KIND_PERSON_PUT_OUT {
         return;
     }
@@ -1174,24 +1006,73 @@ fn grants_end_with_a_put_out(f: &mut Folded, act: &SignedAct) {
     }
 }
 
-/// Card T24: the recovery wait in force for a hold, read from the Setting as it stood AT THE HOLD'S
-/// PARENTS, so that a hold's end is checked and not trusted. `None` for every other kind.
-fn recovery_wait_at(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Option<u64> {
-    if act.body.kind != people_acts::KIND_WAY_BACK_HELD {
-        return None;
-    }
-    // TRIAL[join-t24-wait]: on the trunk of a log and at the tip of a step the part folded so far IS the part at the hold's parents. After a fork it is not: Setting's part gives no reading among an act's ancestors (the call wanted: `SettingPart::read_among(slot, keys, empty, ancestors)`, as `mark_among` reads a mark), so a change of the wait of the same moment as the hold that sorts first is read there, against the card.
-    let decl = cx.tables.keys.get(&people_acts::RECOVERY_WAIT)?;
-    let slot = core_setting::SlotId { key: people_acts::RECOVERY_WAIT, place: core_setting::SettingPlace::Vault };
-    // The value set at the vault, over the key's declared default; one that does not read is the strictest.
-    let value = match f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::Value(decl.default.clone())) {
-        Some((core_setting::SlotRead::Value(v), _)) => v,
-        _ => decl.strictest.clone(),
+/// Signed-act Owner-access predicate evaluated from verified signer and parent authority alone,
+/// preserving deterministic historical replay (no wall clock, no local rows).
+#[allow(dead_code)]
+pub(crate) fn signer_owner_access(
+    f: &Folded,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+) -> core_decls::grant::OwnerAccess {
+    let Some(proves) = signer_proves(f, act) else {
+        return core_decls::grant::OwnerAccess::Closed;
     };
-    match value {
-        core_decls::setting::Value::Int(ms) => u64::try_from(ms).ok(),
-        _ => None,
+    let id = act.id();
+    let ancestors: BTreeSet<Id> = f
+        .values
+        .ancestry
+        .ancestors(&id)
+        .into_iter()
+        .map(|a| a.0)
+        .collect();
+    let at = act_at(f, id, act);
+    let setting_open = owner_open_setting_among(f, &cx.tables.keys, verb, &ancestors);
+    let input = core_grant::judge::OwnerAccessAtIn {
+        caller: Some(proves.person),
+        direct_eligible: proves.owner_grade(),
+        verb,
+        at: &Reach::Vault,
+        grants: &f.grant,
+        people: &f.people,
+        chain: &ParentChain::default(),
+        act_moment: act.body.at,
+        act: &at,
+        setting_open,
+    };
+    core_grant::judge::owner_access_at(&input)
+}
+
+#[allow(dead_code)]
+fn owner_open_setting_among(
+    f: &Folded,
+    keys: &core_setting::KeyTable,
+    verb: &Name,
+    ancestors: &BTreeSet<Id>,
+) -> bool {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Value, ValueType};
+    let Some(key) = core_decls::grant::owner_open_key(verb.as_str()) else {
+        return false;
+    };
+    let Some(decl) = keys.get(&key) else {
+        return false;
+    };
+    let valid_decl = decl.value_type == ValueType::Bool
+        && decl.default == Value::Bool(false)
+        && decl.strictest == Value::Bool(false)
+        && decl.rule == CompareRule::FalseIsStricter
+        && decl.set_by == SetBy::Risky
+        && decl.places == [PlaceKind::Vault];
+    if !valid_decl || f.setting.mark_among(&key, ancestors).unwrap_or(decl.set_by) != SetBy::Risky {
+        return false;
     }
+    let slot = core_setting::SlotId {
+        key,
+        place: core_setting::SettingPlace::Vault,
+    };
+    f.setting
+        .values_replaced(&slot, keys, &[], ancestors)
+        .is_some_and(|vals| vals == [Value::Bool(true)])
 }
 
 fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
@@ -1251,72 +1132,6 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, 
     {
         f.grant = before;
         return Err(r);
-    }
-    Ok(())
-}
-
-/// Machine's rule for one act, on values of the log alone. THE FOLD IS A FUNCTION OF THE LOG: Machine is
-/// handed NO proof of a full copy (`Handed::full_copies` stays "none proved"), because the only proof in
-/// the tree, Replica's record of a compare, is a row of this machine and no act. So on every machine the
-/// removal of the home counts for nothing with `machine.last_full_copy` unless the vault's risky Setting
-/// `machine.remove_last_full_copy` stood on at the act's parents, and the home moves by its hand-over
-/// (`machine.home_picked`). Only the home is guarded at the fold.
-// TRIAL[join-machine-full-copies]: until Replica gives its proof as a value of the log (the removal carries the id of the compare's record, or the compare is an act: a question for the design), no machine beside the home counts as a full copy at the fold, so Machine's rule for the ends of one moment finds no second full machine and no end loses its moment.
-fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
-    let (power, proves, last_copy_allowed) = {
-        let s: &Folded = proved_at.unwrap_or(f);
-        // Setting's risky `machine.remove_last_full_copy`, for Machine's one guard of a signed removal that arrives.
-        // TRIAL[join-machine-home-pick]: Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) is not handed yet: only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
-        let last_copy_allowed = core_machine::settings::allows_removing_last_full_copy(&s.setting);
-        let power = (act.body.kind == core_machine::acts::KIND_AGENT_NAMED).then(|| signer_holds(s, act, &core_machine::powers::NAME_AGENT));
-        // Card T23: People's one answer; Machine keeps no rule of its own of who a key speaks for.
-        let proves = match signer_person(s, act) {
-            Some(p) => core_machine::SignerProves::Person(p),
-            None => core_machine::SignerProves::Nobody,
-        };
-        (power, proves, last_copy_allowed)
-    };
-    // The values of the state folded so far, or of a proved end's own branch; Machine's part is
-    // folded in place (Machine's rule leaves it as it was when it refuses).
-    let (rooting, people, grant, ancestry) = match proved_at {
-        Some(at) => (at.rooting(), &at.people, &at.grant, &at.values.ancestry),
-        None => (f.rooting(), &f.people, &f.grant, &f.values.ancestry),
-    };
-    let mut h = core_machine::Handed::new(rooting, people, grant, ancestry);
-    if let Some(power) = power {
-        h.power = power;
-    }
-    // Replica's: only this machine's own copy is known to have joined (RP-15).
-    h.signer_joined = MachineId::of_key(&act.body.signer).0 == cx.machine && cx.copy.joined;
-    h.signer_proves = proves;
-    h.last_copy_allowed = last_copy_allowed;
-    // THE SAME IN EVERY ORDER OF ARRIVAL (the owner's ruling): the ends of one moment are walked in
-    // the order Vault gives, which is the order this fold walks in (the acts folded so far; the
-    // act itself comes after them all), never in the order of the acts' ids.
-    h.order = Some(f.values.order.as_slice());
-    // The encryption switch, piece 6 (card T24): the Owner's verdict for the three acts of a key record, the same
-    // reading as Setting's fold takes for a risky key: People proves the signer at owner grade and that person
-    // held an Owner's Grant as the act knew the Grants. Never our host's key alone.
-    h.signer_acts_as_owner = {
-        let s: &Folded = proved_at.unwrap_or(f);
-        signer_proves(s, act).is_some_and(|proves| owner_grade_at(s, act, &proves))
-    };
-    // The retirement's guard holds HERE, on every machine alike (the second reading of the switch's join, MED 1):
-    // the inventory's answer is a value of the log. A capsule's naming of key records and its release are signed
-    // acts of Machine's, and the answer handed is what THIS act saw: named among its ancestors, not yet released.
-    // A retirement signed apart from a naming counts, and its record still opens what names it (`KeyRecord::opens`).
-    let seen_by_the_act = (act.body.kind == core_machine::acts::KIND_KEY_RECORD_RETIRED).then(|| f.machine.live_capsules_seen_by(&act.body.parents, ancestry));
-    h.live_capsules = seen_by_the_act.as_ref();
-    let lost_before: BTreeMap<ActId, MachineId> = f.machine.ends_lost().map(|(end, (taken, _))| (*end, taken.machine)).collect();
-    core_machine::fold_act(&mut f.machine, act, &h)?;
-    // Machine's notes (second pass): each record's level follows Setting's `machine.residence`.
-    f.machine.follow_setting(&f.setting);
-    // A fold of Machine's can turn an end other than the one that arrives: every end held follows Machine's word.
-    f.follow_machine_ends(lost_before);
-    // Machine folds an end that loses its moment `Ok` and names the end because of which: the
-    // end counts for nothing with Machine's word, and Machine's part keeps it as such.
-    if f.machine.end_counts_for_nothing_because(&act.id()).is_some() {
-        return Err(Refusal::new(core_machine::words::LAST_FULL_COPY, "the ends of this moment would leave no machine that is proved to keep everything: the end later in Vault's order counts for nothing"));
     }
     Ok(())
 }

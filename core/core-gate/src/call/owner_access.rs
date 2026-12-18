@@ -1,0 +1,352 @@
+//! Call-bound Owner-access evaluation, per-run usage tracking, commit revalidation,
+//! kept-answer opening checks, and narrow receipt read-back for the Gate.
+
+use super::{Flight, judge_flight, words};
+use crate::Gate;
+use crate::commit::{self, KeptCall};
+use crate::judge::{Judged, ProvedActor};
+use crate::types::{Origin, ReadState, Receipt, ReceiptEnd};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_decls::grant::{
+    GrantId, Holder, HolderKind, OwnerAccess, owner_open_key, owner_open_setting_basis,
+};
+use core_decls::setting::{
+    CompareRule, KeyDecl, PlaceKind, SetBy, SlotStanding, Source, Value, ValueType,
+};
+use core_grant::judge::{OwnerAccessIn, is_owner, is_owner_grant, owner_access};
+use core_pack_api::AnswerNotAtHand;
+use core_people::PersonId;
+use core_rows::store::{Batch, Expected, RowKey, View};
+use core_setting::SettingPlace;
+use std::cell::Cell;
+
+/// Call-bound per-run tracker for `owner_access()` calls inside one body execution.
+/// Coalesces repeated open checks within one call to a single slot; never records `Closed`.
+pub(crate) struct Tracker {
+    decision: OwnerAccess,
+    used: Cell<Option<OwnerAccess>>,
+}
+
+impl Tracker {
+    pub(crate) fn new(decision: OwnerAccess) -> Self {
+        Self {
+            decision,
+            used: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn check(&self) -> OwnerAccess {
+        if self.decision.is_open() && self.used.get().is_none() {
+            self.used.set(Some(self.decision));
+        }
+        self.decision
+    }
+
+    pub(crate) fn used(&self) -> Option<OwnerAccess> {
+        self.used.get()
+    }
+}
+
+/// True when `decl` has the exact shape of a valid vault-level risky `owner_open` key.
+pub(crate) fn is_valid_owner_open_decl(decl: &KeyDecl) -> bool {
+    decl.value_type == ValueType::Bool
+        && decl.default == Value::Bool(false)
+        && decl.strictest == Value::Bool(false)
+        && decl.rule == CompareRule::FalseIsStricter
+        && decl.set_by == SetBy::Risky
+        && decl.places == [PlaceKind::Vault]
+}
+
+/// Evaluates the single Owner-access policy freshly on `read` for `(f, judged)`.
+pub(crate) fn decide(read: &ReadState, f: &Flight, judged: &Judged) -> OwnerAccess {
+    let Some(person) = direct_person(read, f, judged) else {
+        return OwnerAccess::Closed;
+    };
+    if is_owner(person, &read.folded.grant, &read.folded.people) {
+        return OwnerAccess::Direct;
+    }
+    let Some(key) = owner_open_key(judged.verb.name.as_str()) else {
+        return OwnerAccess::Closed;
+    };
+    if !read
+        .tables
+        .keys
+        .get(&key)
+        .is_some_and(is_valid_owner_open_decl)
+    {
+        return OwnerAccess::Closed;
+    }
+    let Ok(chain) = crate::judge::parent_chain_of(read, &judged.power.place) else {
+        return OwnerAccess::Closed;
+    };
+    let pause_after = pause_after_in_force(read, &chain);
+    let setting_open = setting_is_open(read, &key);
+    let input = OwnerAccessIn {
+        caller: Some(person),
+        direct_eligible: true,
+        verb: &judged.verb.name,
+        at: &judged.power.reach,
+        grants: &read.folded.grant,
+        people: &read.folded.people,
+        chain: &chain,
+        authority_now: read.times.authority,
+        recording_now: read.times.recording,
+        pause_after: &pause_after,
+        setting_open,
+    };
+    owner_access(&input, |id| {
+        core_grant::access::last_use_of(&read.snapshot, id)
+    })
+}
+
+/// Revalidates an opening used by a body freshly on `read` at commit time.
+/// Refuses with `gate.owner_access_changed` if the opening no longer stands.
+/// Appends the single trailing opening basis slot to `under` for `Named` or `SettingOpen`,
+/// and returns store version expectations pinning the relied-on authority rows.
+/// Runs GA-2 `judge_again` and freshly revalidates any Owner-access opening used by the body on
+/// `read`, returning `(allowed, under, owner_pins)`.
+pub(crate) fn judge_again_for_commit(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    used: Option<OwnerAccess>,
+) -> Result<(core_grant::Allowed, Vec<Id>, Batch), Refusal> {
+    let allowed = crate::judge::judge_again(read, judged)?;
+    let mut under: Vec<Id> = allowed
+        .under
+        .iter()
+        .filter_map(|u| u.basis.grant())
+        .map(|g| g.0)
+        .collect();
+    let pins = revalidate_for_commit(read, f, judged, used, &mut under)?;
+    Ok((allowed, under, pins))
+}
+
+fn revalidate_for_commit(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    used: Option<OwnerAccess>,
+    under: &mut Vec<Id>,
+) -> Result<Batch, Refusal> {
+    let Some(used) = used else {
+        return Ok(Batch::new());
+    };
+    let now = decide(read, f, judged);
+    if now != used {
+        return Err(changed_refusal(&judged.verb.name, used, now));
+    }
+    match used {
+        OwnerAccess::Direct => Ok(owner_grant_pin(read, f)),
+        OwnerAccess::Named { grant, giver } => {
+            under.push(grant.0);
+            Ok(named_pins(read, grant, giver))
+        }
+        OwnerAccess::SettingOpen => {
+            let Some(key) = owner_open_key(judged.verb.name.as_str()) else {
+                return Err(changed_refusal(
+                    &judged.verb.name,
+                    used,
+                    OwnerAccess::Closed,
+                ));
+            };
+            under.push(owner_open_setting_basis(&key));
+            Ok(setting_pins(read, &key))
+        }
+        OwnerAccess::Closed => Ok(Batch::new()),
+    }
+}
+
+/// Verifies on a repeat of a kept call (including no-sources returns) that if the original receipt
+/// relied on Owner access for an `owner_open`-keyed verb, an opening still stands for this caller.
+pub(crate) fn kept_opening_stands(
+    gate: &Gate,
+    read: &ReadState,
+    kept: &KeptCall,
+    f: &Flight,
+) -> Result<(), AnswerNotAtHand> {
+    let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
+        return Err(AnswerNotAtHand::Withheld);
+    };
+    let has_key = owner_open_key(receipt.verb.as_str())
+        .and_then(|key| read.tables.keys.get(&key))
+        .is_some_and(is_valid_owner_open_decl);
+    if !has_key || !receipt_head_made_by_owner_access(&read.folded.grant, &receipt) {
+        return Ok(());
+    }
+    let judged = judge_flight(gate, read, f, false).map_err(|_| AnswerNotAtHand::Withheld)?;
+    if !decide(read, f, &judged).is_open() {
+        return Err(AnswerNotAtHand::Withheld);
+    }
+    Ok(())
+}
+
+/// Narrow read-back predicate for whether a making receipt head recorded an Owner-opened act
+/// (`Direct`, `Named`, or `SettingOpen`), exposing no other field of the receipt.
+pub(crate) fn receipt_head_made_by_owner_access(
+    grants: &core_grant::GrantPart,
+    receipt: &Receipt,
+) -> bool {
+    if !matches!(receipt.end, ReceiptEnd::Applied | ReceiptEnd::IntentWritten) {
+        return false;
+    }
+    if receipt.outer.is_some()
+        || receipt.carried.is_some()
+        || receipt.actor != receipt.for_whom
+        || receipt.actor.kind != HolderKind::Person
+    {
+        return false;
+    }
+    if let Some(key) = owner_open_key(receipt.verb.as_str())
+        && receipt.under.last() == Some(&owner_open_setting_basis(&key))
+    {
+        return true;
+    }
+    if receipt.under.len() >= 2 {
+        return true;
+    }
+    receipt.under.iter().any(|id| {
+        grants
+            .grant(&GrantId(*id))
+            .is_some_and(|(g, _)| is_owner_grant(g))
+    })
+}
+
+fn direct_person(read: &ReadState, f: &Flight, judged: &Judged) -> Option<PersonId> {
+    if !matches!(f.origin, Origin::Host) {
+        return None;
+    }
+    let ProvedActor::Person(proved) = &f.actor else {
+        return None;
+    };
+    let holder = Holder::person(proved.person);
+    if judged.for_whom != holder || judged.power.holders != [holder] {
+        return None;
+    }
+    if let core_people::ProofKind::Key { key, .. } = proved.kind
+        && read.folded.people.person_of_key(&key) != Some(proved.person)
+    {
+        return None;
+    }
+    read.folded
+        .people
+        .is_in(&proved.person)
+        .then_some(proved.person)
+}
+
+fn pause_after_in_force(read: &ReadState, chain: &core_scope::ParentChain) -> Value {
+    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    if read.tables.keys.get(&key).is_none() {
+        return Value::Absent;
+    }
+    let at = core_setting::ReadAt {
+        chain: chain.clone(),
+        person: None,
+        machine: None,
+        item: None,
+        row: None,
+    };
+    match core_setting::value_in_force(&read.snapshot, &read.tables.keys, &key, &at) {
+        Ok(in_force) => in_force.value,
+        Err(_) => Value::Int(0),
+    }
+}
+
+fn setting_is_open(read: &ReadState, key: &Name) -> bool {
+    if crate::judge::mark_of_key(read, key).ok() != Some(SetBy::Risky) {
+        return false;
+    }
+    let Ok(in_force) = core_setting::value_in_force(
+        &read.snapshot,
+        &read.tables.keys,
+        key,
+        &core_setting::ReadAt::vault(),
+    ) else {
+        return false;
+    };
+    let row_open = in_force.value == Value::Bool(true)
+        && in_force.source == Source::Row(SettingPlace::Vault)
+        && in_force.standing == SlotStanding::Settled;
+    if !row_open {
+        return false;
+    }
+    if !read.folded.rooted {
+        return true;
+    }
+    let slot = core_setting::SlotId {
+        key: key.clone(),
+        place: SettingPlace::Vault,
+    };
+    matches!(
+        read.folded
+            .setting
+            .read(&slot, &read.tables.keys, &core_setting::SlotRead::NoRow),
+        Some((
+            core_setting::SlotRead::Value(Value::Bool(true)),
+            SlotStanding::Settled,
+        ))
+    )
+}
+
+fn changed_refusal(verb: &Name, used: OwnerAccess, now: OwnerAccess) -> Refusal {
+    Refusal::new(
+        words::OWNER_ACCESS_CHANGED,
+        format!(
+            "the Owner-access opening for {verb} changed before commit (was {used:?}, now {now:?})"
+        ),
+    )
+}
+
+fn pin_grant(read: &ReadState, id: GrantId, batch: Batch) -> Batch {
+    let key = RowKey::by_id(core_grant::rows::TABLE_GRANT, id.0);
+    match read.snapshot.get(&key) {
+        Some(row) => batch.expect(key, Expected::Version(row.version())),
+        None => batch,
+    }
+}
+
+fn owner_grant_pin(read: &ReadState, f: &Flight) -> Batch {
+    let ProvedActor::Person(proved) = &f.actor else {
+        return Batch::new();
+    };
+    let Some(own) = read
+        .folded
+        .grant
+        .standing_of(&Holder::person(proved.person))
+        .into_iter()
+        .find(|g| is_owner_grant(g))
+    else {
+        return Batch::new();
+    };
+    pin_grant(read, own.id, Batch::new())
+}
+
+fn named_pins(read: &ReadState, grant: GrantId, giver: PersonId) -> Batch {
+    let batch = pin_grant(read, grant, Batch::new());
+    let Some(own) = read
+        .folded
+        .grant
+        .standing_of(&Holder::person(giver))
+        .into_iter()
+        .find(|g| is_owner_grant(g))
+    else {
+        return batch;
+    };
+    pin_grant(read, own.id, batch)
+}
+
+fn setting_pins(read: &ReadState, key: &Name) -> Batch {
+    let mut batch = Batch::new();
+    for row_key in [
+        core_setting::value_row_key(key, &SettingPlace::Vault),
+        core_setting::mark_row_key(key),
+    ] {
+        let is = read
+            .snapshot
+            .get(&row_key)
+            .map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        batch = batch.expect(row_key, is);
+    }
+    batch
+}

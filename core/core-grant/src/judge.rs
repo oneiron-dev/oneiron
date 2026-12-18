@@ -17,6 +17,10 @@ use core_vault::{ActId, Ancestry};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+mod owner_access;
+pub use core_decls::grant::{OwnerAccess, owner_open_key};
+pub use owner_access::{OwnerAccessAtIn, OwnerAccessIn, owner_access, owner_access_at};
+
 /// The act a judgement is made for, by its parents, with the ancestry of the log this machine
 /// holds: the judgement then sees the Grants as they stood at those parents (VA-11).
 #[derive(Clone, Copy)]
@@ -159,7 +163,7 @@ impl Verdict {
 }
 
 /// True for the one role the core fixes by structure: a person who holds the whole vault, with no end.
-pub(crate) fn is_owner_grant(g: &Grant) -> bool {
+pub fn is_owner_grant(g: &Grant) -> bool {
     g.role.as_ref() == Some(&roles::OWNER)
         && g.reach == Reach::Vault
         && g.kind == GrantKind::Ordinary
