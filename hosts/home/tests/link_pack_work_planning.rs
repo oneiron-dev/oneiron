@@ -38,6 +38,8 @@ const EXPECTED_LINKED: &[&str] = &[
     "views",
     "artifacts",
     "plan",
+    "wire_responses",
+    "wire_messages",
     "gpu",
 ];
 
