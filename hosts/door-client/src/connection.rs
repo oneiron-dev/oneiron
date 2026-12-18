@@ -604,6 +604,14 @@ impl Connection {
         }
     }
 
+    /// Send separately proved reads in one `calls` request on this stream. Keep each read's
+    /// JSON fields in their original order and return every answer, including refusals, in order.
+    pub fn ask_reads(&self, reads: &[String]) -> io::Result<Vec<Value>> {
+        let params = format!(r#"{{"calls":[{}]}}"#, reads.join(","));
+        let asked = self.ask("calls", &params)?;
+        call_answers(&asked, reads.len()).map(|(answers, _)| answers)
+    }
+
     fn send_request(
         &self,
         method_json: &str,
