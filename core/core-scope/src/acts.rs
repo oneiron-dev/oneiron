@@ -8,6 +8,7 @@
 //! whatever order the acts arrive; a replay changes nothing (SC2: a repeated add moves no window).
 // CHOICE[T1]: a roster's head and each line of its change log travel as the payload of one signed act each; the fold judges every move again from values the Gate hands in.
 
+use crate::description::Description;
 use crate::log::{Change, ChangeId, ChangeWhat};
 use crate::room::{Changed, RoomRoster};
 use crate::thread::PrivateThread;
@@ -21,8 +22,8 @@ use serde::{Deserialize, Serialize};
 pub use crate::roster_rows::{erasure_in, rewrite_rows};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A room is made: the payload is the roster as [`RoomRoster::make_seeded`] gives it (the fold refuses
-/// a head of the unchecked `make`); a body gets kind and payload from [`Changed::as_act`].
+/// A room is made: the checked roster head alone, or that head and its description.
+/// Neither the head nor the room id depends on the description.
 pub const ACT_ROOM_MADE: Name = Name::new("scope.room.made");
 /// One line of a room's member list: the payload is [`line_payload`].
 pub const ACT_ROOM_LINE: Name = Name::new("scope.room.line");
@@ -73,12 +74,21 @@ pub fn line_payload(roster: Id, line: &Change) -> Vec<u8> {
     head_payload(&LineOfAct { roster, line: line.clone() })
 }
 
+/// Keep the original head bytes for a making that says nothing about the room.
+pub fn room_made(roster: &RoomRoster, description: Option<&Description>) -> (Name, Vec<u8>) {
+    let payload = match description {
+        None => head_payload(roster),
+        Some(description) => head_payload(&(roster, description)),
+    };
+    (ACT_ROOM_MADE, payload)
+}
+
 impl Changed<RoomRoster> {
     /// The kind and the payload of the signed act that carries this change: the one call a body
     /// makes after its move. A roster's first line (it knew no line) is carried by its making.
     pub fn as_act(&self) -> (Name, Vec<u8>) {
         match self.line.knew().is_empty() {
-            true => (ACT_ROOM_MADE, head_payload(&self.roster)),
+            true => room_made(&self.roster, None),
             false => (ACT_ROOM_LINE, line_payload(self.roster.room(), &self.line)),
         }
     }
@@ -133,6 +143,7 @@ pub struct Carried {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Rosters {
     pub rooms: BTreeMap<Id, RoomRoster>,
+    pub(crate) descriptions: BTreeMap<Id, Description>,
     pub threads: BTreeMap<Id, PrivateThread>,
     /// Links by act id, separate from the acts that carry lines.
     links: BTreeMap<Id, Link>,
@@ -185,6 +196,43 @@ impl Rosters {
             let carried = self.carried.get(id)?;
             (carried.roster == *roster).then_some(carried.line)
         })
+    }
+
+    fn make_room(
+        &mut self,
+        act: &ActParts,
+        actor: &Actor,
+        from: &[Id],
+    ) -> Result<(Id, ChangeId), Refusal> {
+        use core_rows::form::decode;
+        let (made, description) = decode::<RoomRoster>(&act.payload)
+            .map(|head| (head, None))
+            .or_else(|_| {
+                decode::<(RoomRoster, Description)>(&act.payload).map(|(r, d)| (r, Some(d)))
+            })
+            .map_err(|_| unreadable(act, "room"))?;
+        let first = made.log().lines().next().ok_or_else(|| not_as_made(act))?;
+        let checked = RoomRoster::make_seeded(
+            *made.place(),
+            made.roles().clone(),
+            actor,
+            first.at(),
+            made.seed(),
+        )?;
+        if checked.roster != made {
+            return Err(not_as_made(act));
+        }
+        let room = made.room();
+        self.not_made_before(act, from, &room)?;
+        // A replay must agree with the original making, including a legacy absence.
+        if self.rooms.contains_key(&room) && self.descriptions.get(&room) != description.as_ref() {
+            return Err(not_as_made(act));
+        }
+        self.rooms.entry(room).or_insert(made);
+        if let Some(description) = description {
+            self.descriptions.insert(room, description);
+        }
+        Ok((room, checked.line.id()))
     }
 
     fn link_room(
@@ -261,16 +309,7 @@ impl FoldRule for RosterActs {
             return part.link_room(act, mover, from);
         }
         let (roster, line) = if act.kind == ACT_ROOM_MADE {
-            let made: RoomRoster = core_rows::form::decode(&act.payload).map_err(|_| unreadable(act, "room"))?;
-            let first = made.log().lines().next().ok_or_else(|| not_as_made(act))?.clone();
-            // The room's id is the fingerprint of its making, so two acts that make one id make one room.
-            if RoomRoster::make_seeded(*made.place(), made.roles().clone(), &actor, first.at(), made.seed())?.roster != made {
-                return Err(not_as_made(act));
-            }
-            let room = made.room();
-            part.not_made_before(act, &from, &room)?;
-            part.rooms.entry(room).or_insert(made);
-            (room, first.id())
+            part.make_room(act, &actor, &from)?
         } else if act.kind == ACT_THREAD_STARTED {
             let made: PrivateThread = core_rows::form::decode(&act.payload).map_err(|_| unreadable(act, "private thread"))?;
             let first = made.log().lines().next().ok_or_else(|| not_as_made(act))?.clone();

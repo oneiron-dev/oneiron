@@ -38,6 +38,7 @@ pub mod addressed;
 pub mod ancestry;
 pub mod audience;
 pub mod contact;
+pub mod description;
 pub mod disclosure;
 pub mod log;
 pub mod placement;
@@ -283,12 +284,12 @@ pub const TABLE_CONTACT: Name = Name::new("scope.contact");
 pub struct ScopeKind {
     pub kind: Name,
     pub table: Name,
-    /// `None`: the rows travel to every machine of the vault. All of Scope's do: two machines change
-    /// one roster at once and their logs merge (step 3, 1.1, "Where order matters").
+    /// `None`: the rows travel to every machine of the vault. A local projection instead
+    /// travels in the signed act from which each machine builds it.
     pub stays_on_one_machine: Option<&'static str>,
 }
 
-/// All Scope tables registered by the Gate, including the signed fold's projection.
+/// All Scope tables registered by the Gate, including projections of signed acts.
 pub fn kinds() -> Vec<ScopeKind> {
     let mut kinds = body_kinds();
     kinds.push(ScopeKind {
@@ -296,10 +297,15 @@ pub fn kinds() -> Vec<ScopeKind> {
         table: TABLE_ROOM_PROJECT,
         stays_on_one_machine: None,
     });
+    kinds.push(ScopeKind {
+        kind: description::TABLE_DESCRIPTION,
+        table: description::TABLE_DESCRIPTION,
+        stays_on_one_machine: Some("each machine reads the description from the signed making"),
+    });
     kinds
 }
 
-/// The tables a verb body can write directly. A link is never an unsigned body write.
+/// Scope's primary tables. The room projections are registered separately in `kinds`.
 pub fn body_kinds() -> Vec<ScopeKind> {
     let kind = |kind, table| ScopeKind { kind, table, stays_on_one_machine: None };
     vec![

@@ -18,6 +18,7 @@ use core_pack_api::{ActContext, PlaceFrom, READ_ROSTER, ScopeRoster, ScopeRoster
 use core_base::register::{Name, Refusal};
 use core_grant::HolderPerson;
 use core_scope::contact::{ContactScope, Giver};
+use core_scope::description::{self, Description, Kind};
 /// The history an add shows the newcomer, named in `RoomAdd` and `ThreadAdd`: re-exported so a caller can fill them.
 pub use core_scope::log::History;
 use core_scope::roles::RoomRoles;
@@ -26,7 +27,8 @@ use core_scope::thread::{PrivateThread, ThreadState};
 use core_scope::{Actor, ActorKind, ParentChain, Roster, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding};
 use core_rows::scope::{Moment, Window};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The effect of a move on a room's or a thread's roster.
 pub const EFFECT_ROSTER: Name = Name::new("scope.roster");
@@ -53,6 +55,7 @@ pub const GIVE_CONTACT_SCOPE: Name = Name::new("scope.give_contact_scope");
 pub const READ_ROOMS: Name = Name::new("scope.read_rooms");
 
 const F_NOTHING: Name = Name::new("scope.nothing");
+const F_MAKE_ROOM: Name = Name::new("scope.make_room_input");
 const F_ROOM_ID: Name = Name::new("scope.room_id");
 const F_THREAD_ID: Name = Name::new("scope.thread_id");
 const F_ROOM_PROJECT_PAIR: Name = Name::new("scope.room_project_pair");
@@ -97,8 +100,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     ]
 }
 
-/// The kinds written by these bodies. The Gate registers the full list from
-/// `core_scope::kinds`, including the separate table written only by the signed fold.
+/// Scope's primary tables. The Gate registers both these and the projections
+/// through `core_scope::kinds`.
 pub(crate) fn kinds() -> Vec<KindDecl> {
     core_scope::body_kinds()
         .into_iter()
@@ -137,7 +140,10 @@ fn roster_move(name: Name, input: Name, class: Name, undo: Undo) -> VerbDecl {
 }
 
 fn make_room_decl() -> VerbDecl {
-    VerbDecl { output: F_ROOM_ID, ..roster_move(MAKE_ROOM, F_NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated) }
+    VerbDecl {
+        output: F_ROOM_ID,
+        ..roster_move(MAKE_ROOM, F_MAKE_ROOM, classes::REVERSIBLE_WORK, Undo::Unstated)
+    }
 }
 fn link_room_project_decl() -> VerbDecl {
     VerbDecl {
@@ -209,6 +215,71 @@ fn read_rooms_decl() -> VerbDecl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nothing;
 
+/// `null` and `{}` both mean the original zero-byte `Nothing`. A described making
+/// has the postcard form of `Description` (kind followed by the optional title).
+struct MakeRoomInput(Option<Description>);
+
+impl Serialize for MakeRoomInput {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            None => Nothing.serialize(s),
+            Some(d) => d.serialize(s),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MakeFields {
+    #[serde(default, deserialize_with = "present")]
+    kind: Option<Kind>,
+    #[serde(default, deserialize_with = "present")]
+    title: Option<String>,
+}
+
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl<'de> Deserialize<'de> for MakeRoomInput {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if !d.is_human_readable() {
+            return d.deserialize_tuple(2, MakeBytes);
+        }
+        match Option::<MakeFields>::deserialize(d)? {
+            Some(MakeFields {
+                kind: Some(kind),
+                title,
+            }) => Ok(Self(Some(Description { kind, title }))),
+            Some(MakeFields { title: Some(_), .. }) => Err(de::Error::missing_field("kind")),
+            _ => Ok(Self(None)),
+        }
+    }
+}
+
+struct MakeBytes;
+
+impl<'de> Visitor<'de> for MakeBytes {
+    type Value = MakeRoomInput;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("nothing or a room description")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        // In postcard only EOF can fail a single byte read. Each of the five enum
+        // indices fits one byte. Once it is present, require the rest of the form.
+        let Ok(Some(tag)) = seq.next_element::<u8>() else {
+            return Ok(MakeRoomInput(None));
+        };
+        let kind = Kind::deserialize(u32::from(tag).into_deserializer())?;
+        let title = seq
+            .next_element()?
+            .ok_or_else(|| de::Error::missing_field("title"))?;
+        Ok(MakeRoomInput(Some(Description { kind, title })))
+    }
+}
+
 /// The input and answer of an Owner's link or move of an extra room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkRoomProject {
@@ -222,6 +293,108 @@ pub struct ScopeRoom {
     pub room: Id,
     pub place: core_rows::scope::Place,
     pub in_now: bool,
+}
+
+/// The flat JSON entry. Keep `ScopeRoom` itself as the original three-field wire type.
+#[derive(Serialize, Deserialize)]
+struct RoomEntry {
+    room: Id,
+    place: core_rows::scope::Place,
+    in_now: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Kind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+}
+
+impl RoomEntry {
+    fn new(base: ScopeRoom, description: Option<Description>) -> Self {
+        Self {
+            room: base.room,
+            place: base.place,
+            in_now: base.in_now,
+            kind: description.as_ref().map(|d| d.kind),
+            title: description.and_then(|d| d.title),
+        }
+    }
+}
+
+struct RoomsSeen(Vec<RoomEntry>);
+
+// A legacy reader still reads the complete directory prefix. Only a described list
+// appends a version byte and one optional description per room, in the same order.
+const ROOMS_WITH_DESCRIPTIONS: u8 = 1;
+
+impl Serialize for RoomsSeen {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            return self.0.serialize(s);
+        }
+        let rooms: Vec<_> = self
+            .0
+            .iter()
+            .map(|r| ScopeRoom {
+                room: r.room,
+                place: r.place,
+                in_now: r.in_now,
+            })
+            .collect();
+        if self.0.iter().all(|r| r.kind.is_none()) {
+            return rooms.serialize(s);
+        }
+        let descriptions: Vec<_> = self
+            .0
+            .iter()
+            .map(|r| r.kind.map(|k| (k, &r.title)))
+            .collect();
+        (rooms, ROOMS_WITH_DESCRIPTIONS, descriptions).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomsSeen {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if d.is_human_readable() {
+            return Vec::deserialize(d).map(Self);
+        }
+        d.deserialize_tuple(3, RoomBytes)
+    }
+}
+
+struct RoomBytes;
+
+impl<'de> Visitor<'de> for RoomBytes {
+    type Value = RoomsSeen;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a room list with optional descriptions")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RoomsSeen, A::Error> {
+        let rooms: Vec<ScopeRoom> = seq
+            .next_element()?
+            .ok_or_else(|| de::Error::missing_field("rooms"))?;
+        let Ok(Some(version)) = seq.next_element::<u8>() else {
+            return Ok(RoomsSeen(
+                rooms.into_iter().map(|r| RoomEntry::new(r, None)).collect(),
+            ));
+        };
+        if version != ROOMS_WITH_DESCRIPTIONS {
+            return Err(de::Error::custom("unknown room list version"));
+        }
+        let descriptions: Vec<Option<Description>> = seq
+            .next_element()?
+            .ok_or_else(|| de::Error::missing_field("descriptions"))?;
+        if descriptions.len() != rooms.len() {
+            return Err(de::Error::custom("the room and description counts differ"));
+        }
+        Ok(RoomsSeen(
+            rooms
+                .into_iter()
+                .zip(descriptions)
+                .map(|(r, d)| RoomEntry::new(r, d))
+                .collect(),
+        ))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -439,13 +612,18 @@ fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
 /// that stands there and the way out. The Gate finds a post's audience as the roster of the room at the act's place
 /// (`core-gate-read`, `destination_roster`), so a second room there would read the first room's people as its own.
 // TRIAL[scope-1]: the room's place is the act's, handed in when it is made; no axis of a place names a room.
-fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let Nothing = args(&make_room_decl(), cx, input)?;
+fn make_room(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let bytes = super::frame_args(&make_room_decl(), cx, input)?;
+    let Ok((MakeRoomInput(description), [])) = postcard::take_from_bytes(&bytes) else {
+        return Err(Refusal::new(words::INPUT_UNREADABLE, "expected scope.make_room_input"));
+    };
     let made = RoomRoster::make_at(cx.place, RoomRoles::shipped(), &actor(cx, facts)?, cx.at)?;
     let room = made.roster.room();
-    if view.get(&room_key(room)).is_some() {
-        return Ok(answer(&room, Batch::new()));
-    }
     if let Some(standing) = room_at(view, &cx.place) {
         let place = place_text(&cx.place);
         return Err(Refusal::new(
@@ -456,7 +634,12 @@ fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
             ),
         ));
     }
-    let (batch, acts) = change_of(facts, made.as_act(), room_row(None, &made.roster));
+    let act = core_scope::acts::room_made(&made.roster, description.as_ref());
+    let mut rows = room_row(None, &made.roster);
+    if let Some(description) = &description {
+        rows = rows.and(description::put(&made.roster, description));
+    }
+    let (batch, acts) = change_of(facts, act, rows);
     Ok(CoreAnswer { acts, ..answer(&room, batch) })
 }
 
@@ -669,11 +852,11 @@ fn read_rooms(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&read_rooms_decl(), cx, input)?;
-    Ok(read_answer(&rooms_seen(cx, view, facts)))
+    Ok(read_answer(&RoomsSeen(rooms_seen(cx, view, facts))))
 }
 
 /// List exactly the rooms for which `roster_seen` would give this reader a roster.
-fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<ScopeRoom> {
+fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<RoomEntry> {
     let Ok((person, _)) = person_of(cx, facts) else {
         return Vec::new();
     };
@@ -692,11 +875,12 @@ fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Sc
         if inside_act_place(cx, room.place()).is_ok()
             && room.read_by(&reader, standing, &Window::ALWAYS).is_some()
         {
-            out.push(ScopeRoom {
+            let base = ScopeRoom {
                 room: room.room(),
                 place: *room.place(),
                 in_now: room.state_of(&reader) == RoomState::In,
-            });
+            };
+            out.push(RoomEntry::new(base, description::read(view, base.room)));
         }
     }
     out.sort_by_key(|r| r.room);
@@ -879,6 +1063,7 @@ mod tests {
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Nothing>(F_NOTHING);
+    w.form::<MakeRoomInput>(F_MAKE_ROOM);
     w.form::<Id>(F_ROOM_ID);
     w.form::<Id>(F_THREAD_ID);
     w.form::<LinkRoomProject>(F_ROOM_PROJECT_PAIR);
@@ -894,5 +1079,5 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<ScopeRosterQuery>(F_ROSTER_QUERY);
     // `None` for a roster that is not there or that the reader may not read.
     w.form::<Option<ScopeRoster>>(F_ROSTER_SEEN);
-    w.form::<Vec<ScopeRoom>>(F_ROOMS_SEEN);
+    w.form::<RoomsSeen>(F_ROOMS_SEEN);
 }

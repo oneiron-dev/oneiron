@@ -4,6 +4,7 @@
 //! signed, and [`Rosters::from_rows`] reads the rosters back from the rows a body wrote.
 
 use crate::acts::{ACT_ROOM_LINE, LineOfAct, Rosters};
+use crate::description::TABLE_DESCRIPTION;
 use crate::log::ChangeWhat;
 use crate::room::RoomRoster;
 use crate::thread::PrivateThread;
@@ -26,7 +27,13 @@ pub fn rewrite_rows(view: &dyn View, rosters: &Rosters) -> Batch {
     let links = rosters.room_projects().into_iter().map(|(room, project)| {
         (room, (*rosters.rooms[&room].place(), crate::encode(&project)))
     }).collect();
+    let descriptions = rosters
+        .descriptions
+        .iter()
+        .map(|(&id, d)| (id, (*rosters.rooms[&id].place(), crate::encode(d))))
+        .collect();
     rewrite_table(view, TABLE_ROOM, KIND_ROOM_ROSTER, rooms)
+        .and(rewrite_table(view, TABLE_DESCRIPTION, TABLE_DESCRIPTION, descriptions))
         .and(rewrite_table(view, TABLE_THREAD, KIND_THREAD_AUDIENCE, threads))
         .and(rewrite_table(view, TABLE_ROOM_PROJECT, KIND_ROOM_PROJECT, links))
 }
@@ -66,6 +73,10 @@ impl Rosters {
             let room = RoomRoster::from_bytes(&row.body)?;
             if key != RowKey::by_id(TABLE_ROOM, room.room()).key {
                 return Err(under_another_key(TABLE_ROOM, room.room()));
+            }
+            if let Some(row) = view.get(&RowKey::by_id(TABLE_DESCRIPTION, room.room())) {
+                let description = crate::decode(&row.body, "a room description")?;
+                rosters.descriptions.insert(room.room(), description);
             }
             rosters.rooms.insert(room.room(), room);
         }
