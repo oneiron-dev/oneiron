@@ -8,6 +8,7 @@
 
 pub mod carry; // need G34: the carry session's row and the one judgement of a forward
 pub mod jobs;
+pub mod opening;
 pub mod types;
 pub mod words;
 
