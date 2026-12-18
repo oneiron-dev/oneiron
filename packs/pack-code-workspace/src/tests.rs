@@ -55,8 +55,34 @@ fn a_save_that_stops_with_no_fresh_list_leaves_no_older_list_of_unsaved_paths() 
 /// The start of `tasks.get`'s answer reads as the real pack writes it: the try and its holder.
 #[test]
 fn the_start_of_tasks_get_reads_the_real_packs_try_and_holder() {
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
     use pack_tasks::forms as tasks;
-    let seen = tasks::TaskSeen { task: id("task"), line: "a line".into(), role: tasks::Role::Task, state: tasks::TaskState::Taken, ready: true, parent: None, waits_on: vec![id("dependency")], due: None, type_ref: None, owner: Some(id("owner")), assignee: Some(id("holder")), holder: Some(id("holder")), attempt: Some(id("try")), partner: None, open_to_take: true, watch: false, blocked_on: Vec::new(), fork: None, brief: None, result: None, ask: None };
+    let seen = tasks::TaskSeen {
+        task: id("task"),
+        line: "a line".into(),
+        role: tasks::Role::Task,
+        state: tasks::TaskState::Taken,
+        ready: true,
+        parent: None,
+        waits_on: vec![id("dependency")],
+        due: None,
+        type_ref: None,
+        owner: Some(id("owner")),
+        assignee: Some(id("holder")),
+        holder: Some(id("holder")),
+        attempt: Some(id("try")),
+        partner: None,
+        open_to_take: true,
+        watch: false,
+        blocked_on: Vec::new(),
+        fork: None,
+        brief: None,
+        result: None,
+        ask: None,
+        key: RowKey::by_id(TABLE_ENTITY, id("task")),
+        done_at: None,
+    };
     let bytes = postcard::to_allocvec(&seen).expect("plain data");
     let (held, _) = postcard::take_from_bytes::<leaned::TaskHeld>(&bytes).expect("the start reads");
     assert_eq!((held.holder, held.attempt), (Some(id("holder")), Some(id("try"))));
