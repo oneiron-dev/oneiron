@@ -1679,6 +1679,81 @@ fn opened_of(opened: &str) -> (Option<String>, Option<String>) {
     (head.lines().find_map(|l| l.strip_prefix(SESSION)).map(|s| s.trim().to_string()), asked)
 }
 
+const SEAT_START: &str = "seat start: ";
+const SEAT_END: &str = "seat end: ";
+
+/// Reject line breaks and controls before trimming, even at the ends of a name.
+fn seat_name(name: &str) -> Option<&str> {
+    if name.contains(char::is_control) || name.contains(['\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    let name = name.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+fn seat_pair(harness: Option<&str>, model: Option<&str>) -> String {
+    let harness = harness.and_then(seat_name).unwrap_or("unknown");
+    let model = model.and_then(seat_name).unwrap_or("unknown");
+    format!("{harness} / {model}")
+}
+
+fn current_seat() -> String {
+    seat_pair(
+        std::env::var("ONEIRON_HARNESS").ok().as_deref(),
+        std::env::var("ONEIRON_MODEL").ok().as_deref(),
+    )
+}
+
+/// Keep the seat before any carried material, within the first-start read of a long opening.
+fn opening_text(
+    total: usize,
+    recalled: &[String],
+    session: Option<&str>,
+    seat: &str,
+    named: &str,
+    asked: &str,
+) -> String {
+    let of = if recalled.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", recalled.join(", "))
+    };
+    let bound = session
+        .map(|s| format!("{SESSION}{s}\n"))
+        .unwrap_or_default();
+    format!("{OPENED}: {total} lines{of}\n{bound}{SEAT_START}{seat}\n{named}{ASKED}{asked}")
+}
+
+fn completion_text(mut text: String, wrote: &str, seat: &str) -> String {
+    text.push_str(wrote);
+    text.push('\n');
+    text.push_str(SEAT_END);
+    text.push_str(seat);
+    text
+}
+
+/// Read only the complete line after the opening's header and optional session. A cut
+/// through the pair, or a lookalike in the task of a legacy opening, tells us nothing.
+fn seat_swap(message: &Value, seat: &str) -> Option<String> {
+    let (_, rest) = message["text"].as_str()?.split_once('\n')?;
+    let (line, rest) = rest.split_once('\n')?;
+    let line = if line.starts_with(SESSION) {
+        rest.split_once('\n')?.0
+    } else {
+        line
+    };
+    let old = stamped_pair(line, SEAT_START)?;
+    (old != seat).then(|| format!("seat swap: {old} -> {seat}"))
+}
+
+fn stamped_pair<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    let pair = line.strip_prefix(prefix)?;
+    let (harness, model) = pair.split_once(" / ")?;
+    seat_name(harness)?;
+    seat_name(model)?;
+    Some(pair)
+}
+
 /// The part of a start determined by the room page, once both lists and reader are known.
 #[derive(Default)]
 struct RoomRecall {
@@ -1702,6 +1777,28 @@ enum Sign {
     Later,
     First,
     Ask { turn: Value, after: Value },
+}
+
+impl Sign {
+    /// Only the opening selected for this author and room can announce a change of seat.
+    fn first_start(
+        &self,
+        page: &Value,
+        session: Option<&str>,
+        seat: &str,
+    ) -> (bool, Option<String>) {
+        let turn = match self {
+            Self::Later => return (false, None),
+            Self::First => return (true, None),
+            Self::Ask { turn, .. } => turn,
+        };
+        let prior = &page["turns"][0];
+        let message = &prior["messages"][0];
+        if prior["turn"] != *turn || !opened_by_another_session(message, session) {
+            return (false, None);
+        }
+        (true, seat_swap(message, seat))
+    }
 }
 
 /// Whether the opening message of a turn (as a cut page gives it) was told by a start of another session than
@@ -1894,7 +1991,15 @@ fn shown_whole(turn: &Value) -> bool {
 /// The text of a turn the words are looked up in: its messages but the one that opened it at a start.
 fn scored_text(t: &Value) -> String {
     let text: Vec<&str> = t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).collect();
-    text.join(" ")
+    // A hook's new trailer is metadata, not words by which to rank this turn.
+    let mut text = text.join(" ");
+    if let Some((body, last)) = text.rsplit_once('\n')
+        && stamped_pair(last, SEAT_END).is_some()
+        && kept_by_hooks(t)
+    {
+        text.truncate(body.len());
+    }
+    text
 }
 
 /// A room's page read as headers in the shape of a page read whole: its `turn_headers` as its `turns`, each with
@@ -3089,15 +3194,10 @@ impl Hook {
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
         let read_args = plan_id.as_ref().map(|id| plan_slice(id, &Value::Null, 0));
-        // The opening's text; `named`, the line that names what was carried and shown at a session's first start (row
-        // m3-opening-names-what-was-carried), after the session's line and before what was asked.
-        let opening_text = |named: &str| {
-            let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
-            // What was asked stands whole, every byte as given: an end that finds it here carries it no second time.
-            // The turn is bound to the harness's session when it names one; else what was asked tells it apart.
-            let bound = session.map(|s| format!("{SESSION}{s}\n")).unwrap_or_default();
-            format!("{OPENED}: {total} lines{of}\n{bound}{named}{ASKED}{asked}")
-        };
+        // Rebuild the same opening with what was carried, keeping the asks whole both times.
+        let seat = current_seat();
+        let opening_text =
+            |named: &str| opening_text(total, &recalled, session, &seat, named, asked);
         let mut opening = match (room, head) {
             (Some(room), Some(head)) => Some((room, head, opening_text(""))),
             _ => None,
@@ -3180,19 +3280,14 @@ impl Hook {
                 .collect();
             last_answers = all.into_iter().map(|(label, _, answer)| (label, answer)).collect();
         }
-        // THE FIRST START OF A SESSION: the page held no turn the person opened at a start, or the newest one's opening
-        // names another session (or none, read whole). A read refused or not the turn asked for: a later start, as today.
-        let first = match &sign {
-            Sign::Later => false,
-            Sign::First => true,
-            Sign::Ask { turn, .. } => match last_answers.remove(FIRST_SIGN).map(|read| read.and_then(|read| result_of("talk.read.room", &read))) {
-                Some(Ok(read)) => {
-                    let page = headed(read.get("output").cloned().unwrap_or(Value::Null));
-                    page["turns"].as_array().and_then(|t| t.first()).filter(|t| t["turn"] == *turn).is_some_and(|t| opened_by_another_session(&t["messages"][0], session))
-                }
-                _ => false,
-            },
-        };
+        // Reuse the first-session read from before the post. A refused read gives no sign.
+        let sign_page = last_answers
+            .remove(FIRST_SIGN)
+            .and_then(Result::ok)
+            .and_then(|mut answer| take_result("talk.read.room", &mut answer).ok())
+            .map(|read| headed(read["output"].clone()))
+            .unwrap_or_default();
+        let (first, swap) = sign.first_start(&sign_page, session, &seat);
         if let Some(plan) = &plan {
             let now = match last_answers.remove("memory.read_document_at").map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
                 Some(Ok(read)) => {
@@ -3350,6 +3445,7 @@ impl Hook {
         if !unread.is_empty() {
             out.push(partial_line(&unread));
         }
+        out.extend(swap);
         // THE CARRIED ASKS FROM OUTSIDE THE VAULT: first after that line (and the head of a long start): what a harness
         // that cuts the start at its first 2,000 characters still shows.
         out.extend(outside_lines);
@@ -3705,10 +3801,13 @@ impl Hook {
         }
         // A turn whose transcript could not be read is kept, but not Complete: its end is not known.
         let end = if handed.unread.is_some() { "Incomplete" } else { "Complete" };
+        let seat = current_seat();
         let mut posted = Err(String::new());
         if let Some(open) = open {
             let going_on = handed.going_on(&whole_of(open));
-            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"], session, took)), end);
+            let wrote = self.wrote_since(&person, &open["row"]["at"], session, took);
+            let closing = completion_text(going_on, &wrote, &seat);
+            posted = self.post(room, &head, &open["turn"], &closing, end);
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
@@ -3716,10 +3815,13 @@ impl Hook {
         // A turn of its own goes after the head; when another's turn landed since it was read, after the head then.
         // With no open turn of its own, it names the writes its session noted that no turn of the room names (row
         // hole-end-without-start-books-its-writes: a start that never reached the vault leaves them in no turn else).
-        let text = match open {
-            None if !room_refused => format!("{text}{}", self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)),
-            _ => text,
+        let wrote = match open {
+            None if !room_refused => {
+                self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)
+            }
+            _ => String::new(),
         };
+        let text = completion_text(text, &wrote, &seat);
         let mut told = String::new();
         let posted = posted.or_else(|_| {
             if room_refused {
@@ -3843,6 +3945,10 @@ impl Handed {
     /// when that start wrote the same asks, ALL of them (they stand in the turn once), else the whole turn. The asks
     /// are compared whole, never cut: an ask longer than the start kept is carried whole by the end.
     fn going_on(&self, opened: &str) -> String {
+        // A seat name containing `asked: ` is not part of the task.
+        let opened = opened
+            .find(&format!("\n{ASKED}"))
+            .map_or("", |at| &opened[at..]);
         match &self.asked {
             Some(asked) if flat(opened).contains(&format!("{ASKED}{}", flat(asked))) => self.tail(),
             _ => self.whole(),
@@ -3899,6 +4005,89 @@ fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seat_names_are_independently_safe_for_one_line() {
+        assert_eq!(seat_pair(None, None), "unknown / unknown");
+        assert_eq!(seat_pair(Some("  "), Some("model")), "unknown / model");
+        assert_eq!(seat_pair(Some("runner"), Some("")), "runner / unknown");
+        assert_eq!(
+            seat_pair(Some(" runner "), Some("model A")),
+            "runner / model A"
+        );
+        for bad in ["r\nx", "r\r", "\tm", "m\u{7f}", "a\u{2028}b", "x\u{2029}"] {
+            assert_eq!(seat_pair(Some(bad), Some("m")), "unknown / m");
+            assert_eq!(seat_pair(Some("r"), Some(bad)), "r / unknown");
+        }
+    }
+
+    #[test]
+    fn seat_stamps_leave_the_asks_and_writes_in_the_same_turn() {
+        let seat = "runner / model";
+        let opened = opening_text(0, &[], Some("s"), seat, "", "read\npage 3");
+        assert_eq!(
+            opened,
+            format!(
+                "{OPENED}: 0 lines\nsession: s\nseat start: runner / model\nasked: read\npage 3"
+            )
+        );
+        assert!(own_turn(Some("s"), None, &opened));
+        let handed = Handed::of("asked: read page 3\ndone and said: filed");
+        let closing = completion_text(handed.going_on(&opened), "\nwrote: plan n", seat);
+        assert_eq!(
+            closing,
+            "done and said: filed\nwrote: plan n\nseat end: runner / model"
+        );
+        let turn = json!({"messages": [{"text": opened}, {"text": closing}]});
+        assert_eq!(scored_text(&turn), "done and said: filed\nwrote: plan n");
+        assert_eq!(
+            completion_text(handed.whole(), "", seat),
+            "asked: read page 3\ndone and said: filed\nseat end: runner / model"
+        );
+        let other = opening_text(0, &[], None, "asked: read page 3 / m", "", "other task");
+        assert_eq!(handed.going_on(&other), handed.whole());
+    }
+
+    #[test]
+    fn seat_swap_only_on_the_first_start_with_a_changed_pair() {
+        let opened = opening_text(1, &[], Some("old"), "h / a", "carried\n", "task");
+        let page = json!({"turns": [{"turn": "t", "messages": [{"text": opened}]}]});
+        let sign = Sign::Ask {
+            turn: json!("t"),
+            after: Value::Null,
+        };
+        let new = Some("new");
+        assert_eq!(
+            Sign::First.first_start(&Value::Null, new, "h / b"),
+            (true, None)
+        );
+        assert_eq!(Sign::Later.first_start(&page, new, "h / b"), (false, None));
+        assert_eq!(sign.first_start(&page, Some("old"), "h / b"), (false, None));
+        assert_eq!(sign.first_start(&page, new, "h / a"), (true, None));
+        assert_eq!(
+            sign.first_start(&page, new, "h / b"),
+            (true, Some("seat swap: h / a -> h / b".into()))
+        );
+        assert_eq!(
+            sign.first_start(&page, new, "k / a"),
+            (true, Some("seat swap: h / a -> k / a".into()))
+        );
+    }
+
+    #[test]
+    fn no_seat_swap_from_a_missing_or_cut_stamp_or_task_text() {
+        let sign = Sign::Ask {
+            turn: json!("t"),
+            after: Value::Null,
+        };
+        let start = |page: &Value| sign.first_start(page, Some("new"), "h / b");
+        assert_eq!(start(&Value::Null), (false, None));
+        for tail in ["asked: task\nseat start: fake / a\n", "seat start: h / cu"] {
+            let text = format!("{OPENED}: 0 lines\nsession: old\n{tail}");
+            let page = json!({"turns": [{"turn": "t", "messages": [{"text": text}]}]});
+            assert_eq!(start(&page), (true, None));
+        }
+    }
 
     /// Row m3-opening-names-carried-outside-asks: the turns the move carried from outside the vault are counted by kind,
     /// the asks to the seat named newest first within the block's 600 characters with how many more the ONE call reads,
