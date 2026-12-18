@@ -141,7 +141,10 @@ fn the_label_of_a_key_is_its_32_bytes_in_base32_and_reads_back_as_the_key() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 0e900c6409c336d4c4738692ad1a7fc5c9287577b9b9179d0efe0cc7e264b2f9");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 c11017a6e85658bb95ffa2950363c92baefe79d5058c2cc5004436120fa1b32a",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
