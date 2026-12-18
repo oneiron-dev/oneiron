@@ -16,6 +16,8 @@
 //!   declare, resolved at port 443, over TLS. Each `--reach <name>=<address>` adds a server of the Owner's own under
 //!   that name at that address (`host:port`), in the clear. `--deadline-secs <n>` and `--largest-answer <bytes>` are
 //!   the two bounds of every request that leaves. Each destination is printed as a line `reaches ...`.
+//! - `<program> run --unit <data> <keys> [--seats <path>]`: serve an existing rooted vault
+//!   only. Never make a vault, keys or a recovery kit on a service start.
 //! - `<program> pair answer`: the offer `machine.show_link` gave on a machine of the vault, read from the standard
 //!   input (that call's answer as printed, or the offer's JSON, or its hex), is answered by this joining host through
 //!   its door; the answer is printed, to be redeemed there with `machine.redeem`.
@@ -62,10 +64,12 @@
 //! A client finds the door by `ONEIRON_DOOR`. A refusal is printed to the standard error with its word, and the exit
 //! code is 1; a command line that does not read gives 2.
 
+mod unit;
+
 use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::{Forms, WalkForms};
 use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver, SharedPath};
-use crate::{Host, Opening};
+use crate::{Host, OpenMode, Opening};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_gate::open::Start;
@@ -141,7 +145,8 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["make", data, keys, rest @ ..] => program.make(data, keys, rest),
-        ["run", data, keys, rest @ ..] => program.run(data, keys, rest),
+        ["run", "--unit", rest @ ..] => unit::serve(&program, rest),
+        ["run", data, keys, rest @ ..] => program.run(data, keys, rest, OpenMode::MakeOnEmpty),
         ["pair", "answer"] => pair_answer(),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
@@ -235,9 +240,10 @@ impl Program {
         eprintln!(
             "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>"
         );
+        eprintln!("usage: {p} run --unit <data> <keys> [--seats <path>]");
         eprintln!(
             "usage: {p} host init launchd render --label <label> --executable <path> \
-             --data <path> --keys <path> --seats <path> [--no-run-at-load] [--to <file>]"
+             --data <path> --keys <path> --seats <path> [--unit] [--no-run-at-load] [--to <file>]"
         );
         eprintln!("usage: {p} host init zsh [--to <engine-home>] [--no-shell-changes]");
         eprintln!("usage: {p} host init --to <dest-dir> [--from <release-file>]");
@@ -300,7 +306,7 @@ impl Program {
         ExitCode::SUCCESS
     }
 
-    fn run(&self, data: &str, keys: &str, rest: &[&str]) -> ExitCode {
+    fn run(&self, data: &str, keys: &str, rest: &[&str], mode: OpenMode) -> ExitCode {
         let path = DoorPath::new();
         let mut peers = Vec::new();
         let mut seats = None;
@@ -361,11 +367,13 @@ impl Program {
             );
         };
         let opening = Opening { path: SharedPath::new(path.clone()), network, ..opening };
-        let mut host = match Host::open_with_forms(opening, configure) {
+        let mut host = match Host::open_with_forms(opening, mode, configure) {
             Ok(host) => host,
             Err(refusal) => return open_error(refusal),
         };
-        hand_kit(&mut host, &[]);
+        if mode == OpenMode::MakeOnEmpty {
+            hand_kit(&mut host, &[]);
+        }
         host.hear_at_door(path.given());
         for machine in peers {
             host.meet(machine);

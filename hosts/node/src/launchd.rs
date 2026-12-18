@@ -32,6 +32,7 @@ struct Job<'a> {
     data: &'a str,
     keys: &'a str,
     seats: &'a str,
+    unit: bool,
     run_at_load: bool,
     soft: Option<job::Limits<'a>>,
     hard: Option<job::Limits<'a>>,
@@ -55,6 +56,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
     let (mut label, mut executable, mut data) = (None, None, None);
     let (mut keys, mut seats, mut to) = (None, None, None);
     let (mut soft, mut hard) = (None, None);
+    let mut unit = false;
     let mut run_at_load = true;
     while let Some(option) = words.next() {
         let mut value = || {
@@ -78,6 +80,10 @@ fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
                 add_limit(&mut hard, value()?)?;
                 continue;
             }
+            "--unit" if !unit => {
+                unit = true;
+                continue;
+            }
             "--no-run-at-load" if run_at_load => {
                 run_at_load = false;
                 continue;
@@ -93,6 +99,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
         data: data.context("missing --data")?,
         keys: keys.context("missing --keys")?,
         seats: seats.context("missing --seats")?,
+        unit,
         run_at_load,
         soft,
         hard,
@@ -141,14 +148,11 @@ impl Job<'_> {
         let door = local_path(&owner)?;
         ensure!(door != seats, "owner and seats paths must differ");
 
-        let arguments = [
-            self.executable,
-            "run",
-            self.data,
-            self.keys,
-            "--seats",
-            self.seats,
-        ];
+        let mut arguments = vec![self.executable, "run"];
+        if self.unit {
+            arguments.push("--unit");
+        }
+        arguments.extend([self.data, self.keys, "--seats", self.seats]);
         let plist = job::render(
             self.label,
             &arguments,

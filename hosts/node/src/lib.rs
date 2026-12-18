@@ -381,9 +381,9 @@ pub struct Host {
     next: usize,
     /// What other machines hand to this machine's door, when the host hears them there ([`Host::hear_at_door`]).
     given: Option<outside::Given>,
-    /// Whether this machine stated its keys to the vault since it opened ([`Host::state_keys_once`]), and the commit
-    /// it last tried at.
-    keys_stated: bool,
+    /// Whether to try stating the machine's keys, and the commit it last tried at.
+    /// An open-only unit must not generate a receiving key on first use.
+    keys_pending: bool,
     keys_tried_at: Option<u64>,
     /// The text of the recovery kit of the vault this open made, until the opener takes it.
     kit: Option<Zeroizing<String>>,
@@ -484,15 +484,22 @@ pub struct Turn {
     pub took: [Duration; 3],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenMode {
+    MakeOnEmpty,
+    ExistingOnly,
+}
+
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        Self::open_with_forms(opening, |_, _| {})
+        Self::open_with_forms(opening, OpenMode::MakeOnEmpty, |_, _| {})
     }
 
     // Let code mode use the same forms as the door, before the Gate takes its ports.
     fn open_with_forms(
         opening: Opening,
+        mode: OpenMode,
         configure: impl FnOnce(&mut Ports, Arc<forms::Forms>),
     ) -> Result<Host, Refusal> {
         let Opening {
@@ -503,7 +510,8 @@ impl Host {
         // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
         // keys are held in memory for the rooting's proof of possession and are in no file of the keystore; its text
         // is written where the Owner said before anything is made.
-        let kit = matches!(start, Start::OwnersKey).then(|| Zeroizing::new(random.draw(b"recovery kit")));
+        let kit = matches!((mode, &start), (OpenMode::MakeOnEmpty, Start::OwnersKey))
+            .then(|| Zeroizing::new(random.draw(b"recovery kit")));
         let (mut recovery_root, mut kit_key, mut files) = (RecoveryRoot::MadeHere, None, KitFiles::default());
         if let Some(seed) = &kit {
             let (root, second) = keystore.hold_kit(seed);
@@ -534,7 +542,7 @@ impl Host {
             fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)), &serving);
         }
         let linked = compiled.clone();
-        let gate = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
+        let request = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
             .compiled(compiled)
             .bodies(bodies)
             .ports(ports)
@@ -542,8 +550,11 @@ impl Host {
             .first_person(first_person)
             .fresh(random)
             .recovery_root(recovery_root)
-            .line_raise_allowed(line_raise_allowed)
-            .open()?;
+            .line_raise_allowed(line_raise_allowed);
+        let gate = match mode {
+            OpenMode::MakeOnEmpty => request.open(),
+            OpenMode::ExistingOnly => Gate::open_existing(request),
+        }?;
         // The kit is this vault's only when this open rooted the vault with it; over a vault that was there, the
         // files just made hold a seed of nothing and go.
         files.keep = kit_key.is_some() && gate.first_recovery_root() == kit_key;
@@ -567,7 +578,7 @@ impl Host {
             incoming: Default::default(),
             next: 0,
             given: None,
-            keys_stated: false,
+            keys_pending: mode == OpenMode::MakeOnEmpty,
             keys_tried_at: None,
             kit,
             serving,
@@ -1116,11 +1127,12 @@ impl Host {
     /// vault from before the pin) is (`Gate::states_its_keys`). Until a machine has stated its receiving key nothing can be
     /// sealed for it. The door calls it before it opens and after each turn of its loop.
     pub fn state_keys_once(&mut self) {
-        if self.keys_stated || self.keys_tried_at == Some(self.gate.seq()) {
+        if !self.keys_pending || self.keys_tried_at == Some(self.gate.seq()) {
             return;
         }
         self.keys_tried_at = Some(self.gate.seq());
-        self.keys_stated = self.gate.states_its_keys() || self.gate.state_this_machines_keys(self.clock.now()).is_ok();
+        self.keys_pending = !self.gate.states_its_keys()
+            && self.gate.state_this_machines_keys(self.clock.now()).is_err();
     }
 
     /// The one loop: a turn, then a sleep until the next moment something is due or the path may be tried again
