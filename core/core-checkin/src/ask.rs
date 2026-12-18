@@ -987,6 +987,164 @@ pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, he
     Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement })
 }
 
+fn check_handover_waiting(ask: &AskRow, here: &Here) -> Result<(), Refusal> {
+    decides_here(ask, here)?;
+    if !ask.is_handover() {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "this ask is not a device hand-over",
+        ));
+    }
+    if ask.settlement.is_some() || matches!(ask.state, AskState::Spent | AskState::Bound) {
+        return Err(Refusal::new(
+            words::ALREADY_SETTLED,
+            "the first valid answer landed; another changes nothing",
+        ));
+    }
+    if ask.state.is_closed() {
+        return Err(Refusal::new(
+            words::CLOSED,
+            "the ask was let go, withdrawn or replaced; a late answer is evidence only",
+        ));
+    }
+    if ask.state == AskState::HeldByObjection || !ask.objections.is_empty() {
+        return Err(Refusal::new(
+            words::HELD_BY_OBJECTION,
+            "an Owner's objection holds this ask",
+        ));
+    }
+    if ask.cutoff.is_some_and(|cutoff| cutoff <= here.now) {
+        return Err(Refusal::new(
+            words::CLOSED,
+            "the ask's cutoff has come; a late answer is evidence only",
+        ));
+    }
+    Ok(())
+}
+
+fn check_handover_given(
+    ask: &AskRow,
+    owner: PersonId,
+    given: &AnswerGiven,
+) -> Result<(), Refusal> {
+    if given.effect != ask.act.effect {
+        return Err(Refusal::new(
+            words::OTHER_EFFECT,
+            "this answer is for another effect than the one asked about",
+        ));
+    }
+    let AskTo::OwnProof(actor) = ask.to else {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "a device hand-over asks only the target Owner's own proof",
+        ));
+    };
+    let on_rung =
+        actor == ask.asker && actor == owner && given.by == actor && ask.reached().contains(&actor);
+    if !on_rung {
+        return Err(Refusal::new(
+            words::NOT_ON_RUNG,
+            "a device hand-over is confirmed by that Owner alone",
+        ));
+    }
+    check_handover_proof(ask, given)
+}
+
+fn check_handover_proof(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
+    if given.proof == ProofKind::ModelJudgement {
+        return Err(Refusal::new(
+            words::MODEL_IS_NO_PROOF,
+            "a model's judgement routes an ask; it is never proof of someone's right",
+        ));
+    }
+    let Some(accepted) = &ask.proof.answer else {
+        return Err(Refusal::new(
+            words::NO_ANSWER_WANTED,
+            "this ask wants a delay window, not an answer: an Owner objects or lets it pass",
+        ));
+    };
+    let key_ok = accepted.contains(&given.proof)
+        && given.proof == ProofKind::HolderKey
+        && given.strength >= Strength::Key;
+    if !key_ok {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "a device hand-over requires a holder's key",
+        ));
+    }
+    if given.reply == Reply::StopAsking {
+        return Err(Refusal::new(
+            words::FLOOR_NOT_LOOSENED,
+            "no stop-asking reaches a guarded device hand-over",
+        ));
+    }
+    let blocked = ask.proof.quorum.is_some()
+        || (ask.proof.window_ms.is_some() && !ask.window_passed);
+    if given.reply.is_go() && blocked {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "a device hand-over settles directly without quorum or delay window",
+        ));
+    }
+    Ok(())
+}
+
+/// Settle a device hand-over ask directly and terminally on this machine.
+///
+/// Checks already-settled state before any person/reply shortcut, preserves cutoff,
+/// closed, objection, effect, and proof-floor semantics, accepts only `ApproveOnce`
+/// or `Deny`, moves `Answer` -> `Spend` in one expected-version replacement on
+/// approval, expects and deletes the stored hand-over row, and owes no `WORK_SETTLED`.
+pub fn settle_handover(
+    view: &dyn View,
+    given: &AnswerGiven,
+    spent_by: Id,
+    here: &Here,
+) -> Result<AnswerOutcome, Refusal> {
+    let (mut ask, prior) = read_ask(view, given.ask)?;
+    check_handover_waiting(&ask, here)?;
+    let (request, request_row) = read_handover(view, given.ask).map_err(|err| {
+        if err.word == words::NO_SUCH_ASK {
+            Refusal::new(
+                words::PROOF_NOT_ACCEPTED,
+                "an ordinary answer cannot release a device hand-over without its request",
+            )
+        } else {
+            err
+        }
+    })?;
+    check_handover_given(&ask, request.owner, given)?;
+    let settlement = Settlement {
+        reply: given.reply,
+        by: vec![given.by],
+        proof: Some(given.proof),
+        how: SettledBy::Answer,
+        effect: ask.act.effect,
+        at: here.now,
+    };
+    let answered = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Answered)?;
+    ask.state = match given.reply {
+        Reply::ApproveOnce => {
+            ask.bound_to = Some(spent_by);
+            ask.votes.insert(given.by, Reply::ApproveOnce);
+            ASK_LIFE.go(answered, AskMove::Spend, AskState::Spent)?
+        }
+        Reply::Deny => answered,
+        Reply::StopAsking => unreachable!("checked in check_handover_given"),
+    };
+    ask.settlement = Some(settlement.clone());
+    ask.rung_ends = None;
+    let request_key = handover_key(ask.id);
+    let batch = disarm_all(view, &ask, here.now)?
+        .and(put_ask(&ask, Some(&prior)))
+        .expect(request_key.clone(), Expected::Version(request_row.version()))
+        .delete(request_key);
+    Ok(AnswerOutcome {
+        batch,
+        settlement: Some(settlement),
+    })
+}
+
 /// Whether the payer's yes on the payer's own rung settles the whole ask: when the payer alone was
 /// asked ([`AskTo::Payer`]), or when the payer also stands on a later rung and could do the act
 /// itself without asking (one answer of one person for the one exact effect). A quorum and a delay
@@ -1281,7 +1439,7 @@ pub struct SettledGo {
 /// The settled go of an ask, when it holds one the Gate may still spend; `None` for an ask that
 /// waits, was denied, closed, or whose go was spent.
 pub fn settled_go(ask: &AskRow) -> Option<SettledGo> {
-    if !(ask.go_state() || ask.state == AskState::Bound) {
+    if ask.is_handover() || !(ask.go_state() || ask.state == AskState::Bound) {
         return None;
     }
     let s = ask.settlement.as_ref()?;
@@ -1305,4 +1463,327 @@ pub fn answers_passed_on(view: &dyn View) -> Vec<(RowKey, AnswerGiven)> {
         .into_iter()
         .filter_map(|(key, row)| row.read::<AnswerGiven>().map(|a| (RowKey::new(TABLE_ANSWER_GIVEN, key), a)))
         .collect()
+}
+
+#[cfg(test)]
+mod handover_settle_tests {
+    use super::*;
+    use crate::act::{Undo, classes, effects};
+    use core_grant::Reach;
+    use core_rows::scope::Axis;
+    use core_rows::store::{Change, Stamp, Want};
+    use core_store::{Store, WriteHandle};
+
+    const P: Purpose = Purpose::new("test.handover_settle");
+
+    fn tid(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    fn place() -> Place {
+        Place {
+            world: tid("world"),
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            project: Axis::Whole,
+        }
+    }
+
+    fn here(ms: u64) -> Here {
+        Here {
+            machine: tid("machine-1"),
+            copy: tid("copy-1"),
+            now: Moment(ms),
+        }
+    }
+
+    fn apply(writer: &mut WriteHandle, batch: Batch, ms: u64) {
+        let stamp = Stamp {
+            who: tid("actor"),
+            when: Moment(ms),
+            basis: tid("basis"),
+            machine: tid("machine-1"),
+        };
+        writer.apply(Change::from_batch(batch, &stamp)).expect("commit lands");
+    }
+
+    fn open_handover(
+        store: &Store,
+        writer: &mut WriteHandle,
+        owner: PersonId,
+        cutoff: Option<Moment>,
+    ) -> (AskId, Id) {
+        let effect = tid("enrol-effect");
+        let act = Act {
+            held_act: tid("held-1"),
+            effect,
+            class: classes::REVERSIBLE_WORK,
+            reaches: [effects::KEYS_OR_RECOVERY_CHANGE, KIND_HANDOVER]
+                .into_iter()
+                .collect(),
+            undo: Undo::Undoable,
+            reach: Reach::At(place()),
+            place: place(),
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        };
+        let plan = AskPlan {
+            to: AskTo::OwnProof(owner),
+            proof: ProofWanted {
+                answer: Some([ProofKind::HolderKey].into()),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        };
+        let ladder = Ladder {
+            rungs: vec![Rung {
+                kind: RungKind::Owners,
+                people: vec![owner],
+                waits_ms: None,
+            }],
+            skipped: Vec::new(),
+        };
+        let asker = Asker {
+            person: owner,
+            kind: PersonKind::Human,
+            lineage: BTreeSet::new(),
+            run: None,
+            fork: None,
+            pack: None,
+            slot: None,
+            longer_wait_ms: None,
+            cutoff,
+        };
+        let snap = store.snapshot();
+        let (row, batch) = open(&snap, &plan, &act, &asker, ladder, &here(100)).unwrap();
+        let req = Handover {
+            ask: row.id,
+            call: tid("call-file"),
+            owner,
+            requester: core_people::ProofKind::SignIn,
+            verb: Name::new("people.enrol_key"),
+            place: place(),
+            frame: vec![1, 2, 3],
+            effect,
+        };
+        apply(writer, batch.and(req.file()), 100);
+        (row.id, effect)
+    }
+
+    fn given(ask: AskId, by: PersonId, reply: Reply, effect: Id) -> AnswerGiven {
+        AnswerGiven {
+            ask,
+            by,
+            reply,
+            proof: ProofKind::HolderKey,
+            strength: Strength::Key,
+            effect,
+        }
+    }
+
+    #[test]
+    fn settle_handover_spends_once_deletes_request_and_never_exposes_settled_go() {
+        let (store, mut writer) = Store::open_in_memory();
+        let owner = PersonId::of(&[b"owner"]);
+        let (ask, effect) = open_handover(&store, &mut writer, owner, None);
+
+        let snap = store.snapshot();
+        let answer_call = tid("call-answer-1");
+        let outcome = settle_handover(
+            &snap,
+            &given(ask, owner, Reply::ApproveOnce, effect),
+            answer_call,
+            &here(200),
+        )
+        .expect("approval settles");
+        let settlement = outcome.settlement.expect("settled");
+        assert_eq!(settlement.reply, Reply::ApproveOnce);
+        assert_eq!(settlement.by, vec![owner]);
+        assert!(
+            !outcome
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Owe { work, .. } if *work == WORK_SETTLED))
+        );
+        assert_eq!(
+            outcome
+                .batch
+                .wants
+                .iter()
+                .filter(|w| matches!(w, Want::Put(d) if d.key == ask_key(ask)))
+                .count(),
+            1
+        );
+        assert!(
+            outcome
+                .batch
+                .expects
+                .iter()
+                .any(|e| e.key == ask_key(ask) && matches!(e.is, Expected::Version(_)))
+        );
+        assert!(
+            outcome
+                .batch
+                .expects
+                .iter()
+                .any(|e| e.key == handover_key(ask) && matches!(e.is, Expected::Version(_)))
+        );
+
+        apply(&mut writer, outcome.batch, 200);
+        let after = store.snapshot();
+        let (row, _) = read_ask(&after, ask).unwrap();
+        assert_eq!(row.state, AskState::Spent);
+        assert_eq!(row.bound_to, Some(answer_call));
+        assert_eq!(settled_go(&row), None);
+        assert_eq!(read_handover(&after, ask).unwrap_err().word, words::NO_SUCH_ASK);
+
+        // Even the same Owner with the same reply and effect is refused ALREADY_SETTLED.
+        let late = settle_handover(
+            &after,
+            &given(ask, owner, Reply::ApproveOnce, effect),
+            tid("call-answer-2"),
+            &here(201),
+        );
+        assert_eq!(late.unwrap_err().word, words::ALREADY_SETTLED);
+
+        // Even a tampered hand-over ask in Answered(ApproveOnce) or Bound yields no settled_go.
+        let mut fake = row.clone();
+        fake.state = AskState::Answered;
+        assert_eq!(settled_go(&fake), None);
+        fake.state = AskState::Bound;
+        assert_eq!(settled_go(&fake), None);
+    }
+
+    #[test]
+    fn settle_handover_enforces_deny_stop_asking_cutoff_proof_and_objection() {
+        let (store, mut writer) = Store::open_in_memory();
+        let owner = PersonId::of(&[b"owner"]);
+        let other = PersonId::of(&[b"other"]);
+        let (ask, effect) = open_handover(&store, &mut writer, owner, Some(Moment(500)));
+
+        let snap = store.snapshot();
+        assert_eq!(
+            settle_handover(
+                &snap,
+                &given(ask, owner, Reply::StopAsking, effect),
+                tid("c1"),
+                &here(200),
+            )
+            .unwrap_err()
+            .word,
+            words::FLOOR_NOT_LOOSENED
+        );
+        assert_eq!(
+            settle_handover(
+                &snap,
+                &given(ask, other, Reply::ApproveOnce, effect),
+                tid("c2"),
+                &here(200),
+            )
+            .unwrap_err()
+            .word,
+            words::NOT_ON_RUNG
+        );
+        assert_eq!(
+            settle_handover(
+                &snap,
+                &AnswerGiven {
+                    proof: ProofKind::ConfirmByHand,
+                    ..given(ask, owner, Reply::ApproveOnce, effect)
+                },
+                tid("c3"),
+                &here(200),
+            )
+            .unwrap_err()
+            .word,
+            words::PROOF_NOT_ACCEPTED
+        );
+        assert_eq!(
+            settle_handover(
+                &snap,
+                &AnswerGiven {
+                    proof: ProofKind::ModelJudgement,
+                    ..given(ask, owner, Reply::ApproveOnce, effect)
+                },
+                tid("c4"),
+                &here(200),
+            )
+            .unwrap_err()
+            .word,
+            words::MODEL_IS_NO_PROOF
+        );
+        assert_eq!(
+            settle_handover(
+                &snap,
+                &given(ask, owner, Reply::ApproveOnce, tid("wrong-effect")),
+                tid("c5"),
+                &here(200),
+            )
+            .unwrap_err()
+            .word,
+            words::OTHER_EFFECT
+        );
+        assert_eq!(
+            settle_handover(
+                &snap,
+                &given(ask, owner, Reply::ApproveOnce, effect),
+                tid("c6"),
+                &here(500),
+            )
+            .unwrap_err()
+            .word,
+            words::CLOSED
+        );
+
+        // Objection holds the ask and refuses settlement.
+        let (store_obj, mut writer_obj) = Store::open_in_memory();
+        let (ask_obj, effect_obj) = open_handover(&store_obj, &mut writer_obj, owner, None);
+        let (mut row_obj, prior_obj) = read_ask(&store_obj.snapshot(), ask_obj).unwrap();
+        row_obj.state = AskState::HeldByObjection;
+        row_obj.objections.insert(other);
+        apply(&mut writer_obj, put_ask(&row_obj, Some(&prior_obj)), 150);
+        assert_eq!(
+            settle_handover(
+                &store_obj.snapshot(),
+                &given(ask_obj, owner, Reply::ApproveOnce, effect_obj),
+                tid("c-obj"),
+                &here(200),
+            )
+            .unwrap_err()
+            .word,
+            words::HELD_BY_OBJECTION
+        );
+
+        let denied = settle_handover(
+            &snap,
+            &given(ask, owner, Reply::Deny, effect),
+            tid("c7"),
+            &here(250),
+        )
+        .expect("deny settles");
+        assert_eq!(denied.settlement.unwrap().reply, Reply::Deny);
+        apply(&mut writer, denied.batch, 250);
+        let after = store.snapshot();
+        let (row, _) = read_ask(&after, ask).unwrap();
+        assert_eq!(row.state, AskState::Answered);
+        assert_eq!(settled_go(&row), None);
+        assert_eq!(read_handover(&after, ask).unwrap_err().word, words::NO_SUCH_ASK);
+        assert_eq!(
+            settle_handover(
+                &after,
+                &given(ask, owner, Reply::Deny, effect),
+                tid("c8"),
+                &here(260),
+            )
+            .unwrap_err()
+            .word,
+            words::ALREADY_SETTLED
+        );
+    }
 }

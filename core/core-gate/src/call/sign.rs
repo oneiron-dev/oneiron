@@ -302,6 +302,155 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     Ok(out)
 }
 
+/// Signs `drafts` strictly with `signer`, never substituting `gate.signing_key` or another
+/// locally kept key for the same person. Every draft must be an acting-key act; when `signer`
+/// is not kept in this machine's keystore, signing proceeds through device signing rounds
+/// (`OwnKeyActs`) pinned strictly to `signer`.
+pub(crate) fn sign_drafts_exact(
+    gate: &Gate,
+    read: &ReadState,
+    signer: PublicKey,
+    drafts: &[ActDraft],
+    times: Times,
+) -> Result<Vec<SignedAct>, Refusal> {
+    let kept = keep_exact_drafts(read, drafts);
+    let drafts = kept.as_slice();
+    if drafts.is_empty() {
+        return Ok(Vec::new());
+    }
+    check_exact_policy_writes(read, drafts)?;
+    let Some(vault) = read.folded.vault.vault() else {
+        return Err(Refusal::new(
+            crate::core_body::part_b::words::NEEDS_ROOT,
+            "a signed act of the authority log needs a rooted vault",
+        ));
+    };
+    let to_sign_all = prepare_exact_drafts(&read.folded.people, drafts);
+    if to_sign_all
+        .iter()
+        .any(|item| item.signer != MustSign::ActingKey)
+    {
+        return Err(no_key("a hand-over only signs acts of the answering key"));
+    }
+    let local = exact_local_key(gate, signer);
+    let mut seq = read.folded.vault.seq_of(&signer).map_or(0, |(n, _)| n);
+    let mut parents = core_vault::log::heads(&read.snapshot);
+    parents.sort();
+    let mut offered = Vec::new();
+    let mut out = Vec::with_capacity(to_sign_all.len());
+    for to_sign in to_sign_all {
+        check_exact_bound_pins(read, drafts, &to_sign.draft, &offered)?;
+        seq += 1;
+        let framed = ActBody {
+            vault: Some(vault),
+            kind: to_sign.draft.kind,
+            payload: to_sign.draft.payload,
+            signer,
+            seq,
+            parents,
+            at: times.authority,
+            actor: None,
+        };
+        let act = sign_one_exact(gate, read, signer, local, framed)?;
+        parents = vec![act.id()];
+        offered.extend(core_vault::offered_pins(&act).map(|(key, _)| key));
+        out.push(act);
+    }
+    Ok(out)
+}
+
+fn keep_exact_drafts(read: &ReadState, drafts: &[ActDraft]) -> Vec<ActDraft> {
+    drafts
+        .iter()
+        .filter(|draft| {
+            read.tables.line_raise_allowed
+                || draft.kind != core_vault::part::KIND_SIGNER_PINNED
+                || postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_err()
+        })
+        .cloned()
+        .collect()
+}
+
+fn check_exact_policy_writes(read: &ReadState, drafts: &[ActDraft]) -> Result<(), Refusal> {
+    for draft in drafts
+        .iter()
+        .filter(|d| core_gate_read::crypto_policy::writes_the_policy(&d.kind, &d.payload))
+    {
+        let written = core_setting::SettingActPayload::values_written(
+            &draft.kind,
+            &draft.payload,
+            &core_secret::policy::KEY_CRYPTO_POLICY,
+        );
+        core_secret::policy::line_raise_built(&written, read.tables.line_raise_allowed)?;
+        core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written)?;
+    }
+    Ok(())
+}
+
+fn prepare_exact_drafts(
+    people: &core_people::PeoplePart,
+    drafts: &[ActDraft],
+) -> Vec<DraftToSign> {
+    let mut all: Vec<DraftToSign> = drafts
+        .iter()
+        .map(|d| DraftToSign::of(people, d))
+        .collect();
+    for i in (1..all.len()).rev() {
+        let offered_key =
+            postcard::from_bytes::<core_vault::part::PinOffered>(&all[i - 1].draft.payload)
+                .ok()
+                .map(|offer| offer.key);
+        let binds_it = offered_key.is_some_and(|key| {
+            key_the_draft_binds(&all[i].draft).is_some_and(|(_, bound)| bound == key)
+        });
+        if all[i - 1].draft.kind == core_vault::part::KIND_SIGNER_PINNED && binds_it {
+            all[i - 1].signer = all[i].signer;
+        }
+    }
+    all
+}
+
+fn exact_local_key(gate: &Gate, signer: PublicKey) -> Option<KeyHandle> {
+    let handle = KeyHandle(signer.id());
+    (gate.keystore.public(&handle) == Some(signer)).then_some(handle)
+}
+
+fn check_exact_bound_pins(
+    read: &ReadState,
+    drafts: &[ActDraft],
+    draft: &ActDraft,
+    offered: &[PublicKey],
+) -> Result<(), Refusal> {
+    if let Some((person, _)) = key_the_draft_binds(draft)
+        .filter(|(_, bound)| read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound))
+    {
+        pins_or_refusal(read, drafts, draft, person)?;
+    }
+    Ok(())
+}
+
+fn sign_one_exact(
+    gate: &Gate,
+    read: &ReadState,
+    signer: PublicKey,
+    local: Option<KeyHandle>,
+    framed: ActBody,
+) -> Result<SignedAct, Refusal> {
+    if let Some(handle) = local {
+        let use_of = use_signed_here(
+            read.folded.vault.pins_of(&signer).as_ref(),
+            &framed.kind,
+            &framed.payload,
+        );
+        return SignedAct::sign_for_use(framed, &gate.keystore, &handle, use_of)
+            .ok_or_else(|| no_key("the keystore did not sign with the exact answering key"));
+    }
+    let use_of = signature_use_of(&framed.kind, &framed.payload);
+    let pins = read.folded.vault.pins_of(&signer);
+    gate.own_key
+        .signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))
+}
+
 /// The person and the key a People draft enrols, binds to that person, or holds a way back for: the acts after which
 /// the key may speak for the person. `None` for every other draft (a recovery root's enrolment among them).
 fn key_the_draft_binds(draft: &ActDraft) -> Option<(core_people::PersonId, PublicKey)> {

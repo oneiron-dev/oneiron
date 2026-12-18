@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod handover;
+mod settle_handover;
 
 /// What the Gate must hand the verb's step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +83,7 @@ pub(crate) enum Step {
     AdmitAgent,
     AdmitAgentOfAct,
     Handover,
+    Answer,
     OpenAsks,
     OwnHeldActs,
 }
@@ -187,10 +189,10 @@ fn show_held(ask: &mut part_b::checkin::OpenAskSeen, held: &super::HeldAct) {
 
 /// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.
 pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> {
-    // Alongside the resource routes, filing needs the direct caller's proof only.
+    // Alongside the resource routes, filing and hand-over settlement need direct caller proof.
     ROUTES
         .iter()
-        .chain([&handover::ROUTE])
+        .chain([&handover::ROUTE, &settle_handover::ROUTE])
         .find(|r| &r.verb == verb && (rooted || !r.rooted_only))
 }
 
@@ -723,6 +725,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let (ask, batch) = handover::file(read, judged, f, &view)?;
             Ok(plain(part_b::output(&ask), batch, &view))
         }
+        Step::Answer => settle_handover::answer(gate, read, judged, f, &cx, &view, &facts, times),
         Step::OpenAsks => {
             let me = part_b::person_of(&cx)?;
             let seen: Vec<_> = core_checkin::open_asks(&view, me)
