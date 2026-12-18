@@ -418,3 +418,90 @@ fn kit_piece() {
     interrupted(&home, &mut profile);
     stale_before_release(&home, &mut profile);
 }
+
+fn waiting(reason: &str) -> Value {
+    json!({"state":"waiting", "refs":[], "reason":reason})
+}
+
+/// Puts the next step at `phase`, with these turns and this work.
+fn stage(p: &mut Value, phase: &str, opening: &Value, answered: &Value, work: &[&Value]) {
+    p["phase"] = json!(phase);
+    p["opening"] = opening.clone();
+    p["answered"] = answered.clone();
+    p["work"] = json!(work);
+}
+
+/// Two idle ticks once a hold is lifted: the first files the last job, answered while held, and
+/// no later tick files it again; the two jobs never answered stay pending at both.
+fn released(home: &Home, p: &mut Value, work: [&Value; 3], sink: &str) {
+    stage(p, "tick", &Value::Null, &Value::Null, &work);
+    let filed = json!({"state":"done", "refs":[work[2]["source"]], "reason":"ok"});
+    let step = json!({"state":"done", "reason":"step",
+        "refs":[waiting("pending"), waiting("pending"), filed]});
+    for _ in 0..2 {
+        assert_eq!(home.step(p), step);
+        assert_eq!(home.sink(), sink);
+    }
+}
+
+/// A files job leaves only with its turn's answer on record: a turn that ended unanswered, or a
+/// tick that never saw an answer, leaves it pending at every later tick, while a job answered
+/// during a stop, or while files was off, is filed once by the first tick after the hold.
+#[test]
+fn files_need_answered() {
+    let home = Home::start();
+    let mut p = home.profile();
+    home.enable(&p, false);
+    home.set(
+        "talk.wake.clock",
+        json!({"gap_s":{"Int":73}, "per_hour":{"Int":9},
+        "deadline_s":{"Int":4181}}),
+    );
+    home.control("resumed");
+    let none = Value::Null;
+    let opening = home.owner(
+        "talk.turn.post",
+        post(&home.room, &Value::Null, &Value::Null),
+    );
+    let turn = opening["turn"].clone();
+    // The turn ends without an answer (stopped or failed): the job is reserved, not filed.
+    let unanswered = home.job("files", json!({"approved":true}));
+    stage(&mut p, "after", &turn, &none, &[&unanswered]);
+    assert_eq!(home.step(&p), waiting("pending"));
+    stage(&mut p, "tick", &none, &none, &[&unanswered]);
+    assert_eq!(home.step(&p), waiting("pending"));
+    assert_eq!(home.step(&p), waiting("pending"));
+    // Seen first at a tick, a job has no answer either.
+    let unseen = home.job("files", json!({"approved":true}));
+    stage(&mut p, "tick", &none, &none, &[&unseen]);
+    assert_eq!(home.step(&p), waiting("pending"));
+    assert!(home.sink().is_empty());
+    let reply = post(&home.room, &opening["head"], &opening["messages"][0]);
+    let answer = home.seat("lead", "talk.turn.post", reply)["turn"].clone();
+    // Answered while the kit is stopped: held with its answer until the resume.
+    let stopped = home.job("files", json!({"approved":true}));
+    home.control("paused");
+    stage(&mut p, "after", &turn, &answer, &[&stopped]);
+    assert_eq!(home.step(&p), waiting("no-permission"));
+    assert!(home.sink().is_empty());
+    home.control("resumed");
+    released(&home, &mut p, [&unanswered, &unseen, &stopped], "file\n");
+    // Answered while files is switched off: held with its answer until it is on again.
+    let switched = home.job("files", json!({"approved":true}));
+    home.set(
+        "talk.lead.places",
+        json!({"room":{"Text":home.room},
+        "lead":{"Text":p["lead"]}, "files":{"Bool":false},
+        "alerts":{"Bool":false}, "stack":{"Bool":true}}),
+    );
+    stage(&mut p, "after", &turn, &answer, &[&switched]);
+    assert_eq!(home.step(&p), waiting("disabled"));
+    assert_eq!(home.sink(), "file\n");
+    home.enable(&p, false);
+    released(
+        &home,
+        &mut p,
+        [&unanswered, &unseen, &switched],
+        "file\nfile\n",
+    );
+}

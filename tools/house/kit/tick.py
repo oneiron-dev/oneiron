@@ -154,6 +154,9 @@ class Ledger:
         db.execute("""CREATE TABLE IF NOT EXISTS work (
             id TEXT PRIMARY KEY, scope TEXT, stream TEXT, request TEXT, queued REAL,
             issued INTEGER DEFAULT 0, outcome TEXT)""")
+        # The two turns that answered a reservation: no files job is released without them.
+        db.execute("""CREATE TABLE IF NOT EXISTS answered (
+            id TEXT PRIMARY KEY, opening TEXT NOT NULL, answered TEXT NOT NULL)""")
 
     def pending(self):
         rows = self.db.execute("SELECT id,request FROM work WHERE scope=? AND stream='stack' "
@@ -177,6 +180,16 @@ class Ledger:
                         (key, self.scope, job["class"], encode(job), now))
         return now
 
+    def answer(self, key, job, queued, p):
+        if queued is None:
+            queued = self.reserve(key, job)
+        self.db.execute("INSERT OR IGNORE INTO answered(id,opening,answered) VALUES(?,?,?)",
+                        (key, p["opening"], p["answered"]))
+        return queued
+
+    def answered(self, key):
+        return self.db.execute("SELECT 1 FROM answered WHERE id=?", (key,)).fetchone() is not None
+
     def issue(self, key):
         # Autocommit with full sync: no byte of a permit goes out before this returns.
         self.db.execute("UPDATE work SET issued=1 WHERE id=?", (key,))
@@ -185,16 +198,21 @@ class Ledger:
         self.db.execute("UPDATE work SET outcome=? WHERE id=?", (encode(answer), key))
 
 
-def due(p, job, queued, settings):
+def due(p, job, queued, settings, answered):
     if job["class"] == "files":
-        if p["phase"] == "after":
-            return p["opening"] is not None and p["answered"] is not None
-        return p["phase"] == "tick"
+        # Only an answer on record releases a files job: at its `after` step or at a later tick.
+        return answered and p["phase"] in ("after", "tick")
     if job["class"] == "stack":
         delay = settings["desk"]["stack_delay_min"] * 60
         return (job["input"].get("important") is True or time.time() - queued >= delay
                 or (p["phase"] == "before" and p["opening"]))
     return True
+
+
+def answering(p, job):
+    """An approved files job at the `after` step of a turn with both its opening and its answer."""
+    return (job["class"] == "files" and job["input"].get("approved") is True
+            and p["phase"] == "after" and p["opening"] is not None and p["answered"] is not None)
 
 
 class Handoff:
@@ -284,7 +302,7 @@ class Handoff:
         return answer
 
 
-def dispatch(permission, ledger, key, job):
+def dispatch(p, permission, ledger, key, job):
     stream = job["class"]
     slug, op = CLIENTS[stream]
     require(identifier(job["source"]) and identifier(job["revision"]))
@@ -292,6 +310,9 @@ def dispatch(permission, ledger, key, job):
     queued, previous = ledger.lookup(key, job)
     if previous and previous["state"] == "unknown":
         return previous
+    if previous is None and answering(p, job):
+        # Kept before any stop or switch is read: a held answer still releases at a later tick.
+        queued = ledger.answer(key, job, queued, p)
     if not permission:
         return result("waiting", "no-permission")
     if not permission.enabled(stream):
@@ -302,8 +323,7 @@ def dispatch(permission, ledger, key, job):
         require(job["input"].get("approved") is True)
     if queued is None:
         queued = ledger.reserve(key, job)
-    p = permission.p
-    if not due(p, job, queued, permission.settings):
+    if not due(p, job, queued, permission.settings, ledger.answered(key)):
         return result("waiting", "pending")
     script = Path(__file__).resolve().with_name(slug + ".py")
     if script.is_symlink() or not script.is_file():
@@ -329,11 +349,11 @@ def step(p, ledger):
         try:
             key = key_of(ledger.scope, job["class"], job["source"], job["revision"])
             pending.pop(key, None)
-            answers.append(dispatch(permission, ledger, key, job))
+            answers.append(dispatch(p, permission, ledger, key, job))
         except INVALID:
             answers.append(result("refused", "invalid-request"))
     for key, job in pending.items():
-        answers.append(dispatch(permission, ledger, key, job))
+        answers.append(dispatch(p, permission, ledger, key, job))
     if len(answers) == 1:
         return answers[0]
     for state in ("unknown", "refused", "done", "waiting"):
