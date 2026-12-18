@@ -4,6 +4,7 @@ use core_people::acts::{EnrolKeyArgs, KeyClass, PURPOSE_KEY_POSSESSION, possessi
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use core_vault::{ActBody, SignedAct};
 use serde_json::Value;
+use std::io;
 use std::path::Path;
 
 /// The first line of a recovery kit's text. The second line is the kit's seed, 64 hex characters:
@@ -67,14 +68,21 @@ impl OwnKey {
     /// it is held (`Keystore::read`): the hooks, the MCP server and every call of one seat sign
     /// with its key at the same time.
     pub fn open(folder: &Path) -> Result<OwnKey, String> {
-        let named = std::fs::read_to_string(folder.join(OWN_KEY_FILE)).map_err(|e| {
+        let named = zeroize::Zeroizing::new(
+            std::fs::read_to_string(folder.join(OWN_KEY_FILE)).map_err(|e| {
+                format!(
+                    "host.no_key: {} names no key ({}); `key new` makes one",
+                    folder.display(),
+                    e.kind()
+                )
+            })?,
+        );
+        let public: PublicKey = serde_json::from_str(named.trim()).map_err(|_| {
             format!(
-                "host.no_key: {} names no key ({e}); `key new` makes one",
+                "host.no_key: {OWN_KEY_FILE} in {} does not read",
                 folder.display()
             )
         })?;
-        let public: PublicKey = serde_json::from_str(named.trim())
-            .map_err(|e| format!("host.no_key: {OWN_KEY_FILE} does not read: {e}"))?;
         let keystore = Keystore::read(folder).map_err(|r| r.to_string())?;
         let handle = KeyHandle(public.id());
         if keystore.public(&handle) != Some(public) {
@@ -208,4 +216,16 @@ impl OwnKey {
             .ok_or("the keystore does not sign with the key")?;
         Ok(Some(act))
     }
+}
+
+/// One call through the door at `door`, proved by the existing caller key in `folder`.
+///
+/// Opens `folder` via [`OwnKey::open`] for each invocation without creating, repairing, caching
+/// or falling back to another key, then delegates `params` unchanged to
+/// [`crate::answers::call_as`]. Missing, unreadable, corrupt or mismatched key folders fail with
+/// [`io::ErrorKind::InvalidInput`] before any request is sent.
+pub fn call_from_folder(door: &Path, folder: &Path, params: &str) -> io::Result<(Value, usize)> {
+    let key = OwnKey::open(folder)
+        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
+    crate::answers::call_as(door, &key, params)
 }
