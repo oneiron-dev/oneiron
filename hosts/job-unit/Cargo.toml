@@ -1,0 +1,19 @@
+[package]
+name = "host-job-unit"
+description = "One job, one host-owned unit: a narrow Linux host library that plans a pinned job, has the host isolate, arm and exec it, and keeps its one durable end, the whole tree cut off by the host's service manager at the job's own bound; with an opt-in qualification program for an authorised disposable Linux host (README.md)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "host"
+
+[[bin]]
+name = "host-job-unit-qualify"
+path = "src/bin/qualify.rs"
+
+[dependencies]
+core-pack-api = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

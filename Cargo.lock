@@ -2333,6 +2333,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-job-unit"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "tempfile",
+]
+
+[[package]]
 name = "host-mcp"
 version = "0.0.1"
 dependencies = [
