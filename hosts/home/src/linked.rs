@@ -43,6 +43,11 @@ pub fn linked() -> Linked {
             pack_work_planning::body(),
             pack_work_planning::forms,
         )
+        .pack(
+            pack_gpu_jobs::declaration(),
+            pack_gpu_jobs::body(),
+            pack_gpu_jobs::forms,
+        )
 }
 
 /// `code` is linked for the names `workspace` declares against it (the undo of a save is `code.change.withdraw`); its

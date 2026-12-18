@@ -798,3 +798,85 @@ pub struct SlotAnswer {
     pub pick: String,
     pub why: String,
 }
+
+/// The door accepts the fields of `PlaceArgs` plus an optional `key`. Keep them flat so
+/// the door can describe and check every field, including the key, in its JSON schema.
+#[derive(Serialize, Deserialize)]
+struct PlaceAtDoor {
+    workload: Id,
+    request: Option<Request>,
+    cutoff_ms: Option<u64>,
+    limits: Limits,
+    wishes: Wishes,
+    class: OrderClass,
+    wait: Wait,
+    retry_on: Vec<Name>,
+    rent_from: Option<Id>,
+    after: Option<Id>,
+    output_to: Option<Id>,
+    #[serde(default, serialize_with = "write_key", deserialize_with = "read_key")]
+    key: Option<CallerKey>,
+}
+
+// `body::orders` reads PlaceArgs followed by a CallerKey or nothing, not an Option tag.
+fn write_key<S: serde::Serializer>(key: &Option<CallerKey>, to: S) -> Result<S::Ok, S::Error> {
+    match key {
+        Some(key) => key.serialize(to),
+        None => to.serialize_unit(),
+    }
+}
+
+fn read_key<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<CallerKey>, D::Error> {
+    if from.is_human_readable() {
+        Option::deserialize(from)
+    } else {
+        // An unkeyed postcard ends immediately after PlaceArgs.
+        Ok(CallerKey::deserialize(from).ok())
+    }
+}
+
+/// The input and output forms of the verbs and the three ports, once per declared name.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<()>(names::NOTHING);
+    w.form::<WorkloadPin>(names::WORKLOAD_PIN);
+    w.form::<WorkloadRef>(names::WORKLOAD_REF);
+    w.form::<WorkloadSeen>(names::WORKLOAD_SEEN);
+    w.form::<PlaceAtDoor>(names::PLACE_ARGS);
+    w.form::<OrderRef>(names::ORDER_REF);
+    w.form::<OrderSeen>(names::ORDER_SEEN);
+    w.form::<CallerKey>(names::CALLER_KEY);
+    w.form::<OrderFound>(names::ORDER_FOUND);
+    w.form::<CancelArgs>(names::CANCEL_ARGS);
+    w.form::<OrderOutcome>(names::ORDER_OUTCOME);
+    w.form::<Vec<OrderListed>>(names::ORDERS_SEEN);
+    w.form::<Vec<MachineSeen>>(names::MACHINES_SEEN);
+    w.form::<OutputAsk>(names::OUTPUT_ASK);
+    w.form::<OutputsSeen>(names::OUTPUTS_SEEN);
+    w.form::<AttemptRef>(names::ATTEMPT_REF);
+    w.form::<RentArgs>(names::RENT_ARGS);
+    w.form::<BoxRef>(names::BOX_REF);
+    w.form::<BoxOutcome>(names::BOX_OUTCOME);
+    w.form::<BoxQuote>(names::BOX_QUOTE);
+    w.form::<MachineRef>(names::MACHINE_REF);
+    w.form::<PassReport>(names::PASS_REPORT);
+    w.form::<ScopeFacts>(names::SCOPE_FACTS);
+    w.form::<ScopeLaunch>(names::SCOPE_LAUNCH);
+    w.form::<ScopeKey>(names::SCOPE_KEY);
+    w.form::<ScopeState>(names::SCOPE_STATE);
+    w.form::<ScopeSignal>(names::SCOPE_SIGNAL);
+    w.form::<ScopeOutputAsk>(names::SCOPE_OUTPUT_ASK);
+    // Scope returns the output stretch itself, without a postcard length prefix.
+    w.bytes(names::SCOPE_OUTPUT_BYTES);
+    w.form::<RentQuoteAsk>(names::RENT_QUOTE_ASK);
+    w.form::<RentTerms>(names::RENT_TERMS);
+    w.form::<RentUp>(names::RENT_UP);
+    w.form::<RentDown>(names::RENT_DOWN);
+    w.form::<RentLookUp>(names::RENT_LOOK_UP);
+    w.form::<UpTold>(names::UP_TOLD);
+    w.form::<RentReport>(names::RENT_REPORT);
+    w.form::<UnknownBoxRow>(names::UNKNOWN_BOX);
+    w.form::<Vec<UnknownBoxSeen>>(names::UNKNOWN_BOXES);
+    w.form::<RentState>(names::RENT_STATE);
+    w.form::<SlotAsk>(names::SLOT_ASK);
+    w.form::<SlotAnswer>(names::SLOT_ANSWER);
+}

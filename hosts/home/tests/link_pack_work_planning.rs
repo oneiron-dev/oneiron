@@ -38,6 +38,7 @@ const EXPECTED_LINKED: &[&str] = &[
     "views",
     "artifacts",
     "plan",
+    "gpu",
 ];
 
 fn make() -> Machine {

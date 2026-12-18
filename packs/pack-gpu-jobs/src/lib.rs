@@ -358,3 +358,8 @@ pub mod words {
 pub fn body() -> GpuBody {
     GpuBody::new()
 }
+
+/// Walk the forms of the GPU verbs and ports for the host's door.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
