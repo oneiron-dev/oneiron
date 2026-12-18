@@ -285,9 +285,22 @@ impl Act<'_> {
     }
 
     pub fn create(&self, args: CreateArgs) -> Result<Answer, Refusal> {
-        let (watch, due) = (args.watch, args.due);
-        let (created, batch) = self.made(args, None)?;
+        let (watch, due, assignee) = (args.watch, args.due, args.assignee);
+        let (mut created, mut batch) = self.made(args, None)?;
         let task = created.task;
+        if let Some(to) = assignee.filter(|_| !created.already_stood) {
+            if let Some(held) = self.check_roster(self.cx.place, to)? {
+                return Ok(Answer::waiting_on(held));
+            }
+            let assigned = Fact::Assigned {
+                to,
+                by: self.me(),
+                replaces: None,
+                sets_aside: None,
+            };
+            batch = batch.put(self.fact(task, self.cx.place, assigned)?);
+            created.state = TaskState::Assigned;
+        }
         let answer = done(&created, batch)?;
         Ok(match (watch, due) {
             (true, Some(due)) if !created.already_stood => answer.arming(jobs::WATCH, task_key(task), due),
@@ -348,17 +361,23 @@ impl Act<'_> {
             return Ok((Created { task, state: standing.state, already_stood: true }, Batch::new()));
         }
         batch = batch.put(self.fact(task, self.cx.place, Fact::Owner { owner: self.me() })?);
-        if let Some(to) = args.assignee {
-            // NEED[roster]: "only someone on the project's roster can be named" is not checked: the roster is no value a body can read.
-            batch = batch.put(self.fact(task, self.cx.place, Fact::Assigned { to, by: self.me(), replaces: None, sets_aside: None })?);
-        }
-        Ok((Created { task, state: if args.assignee.is_some() { TaskState::Assigned } else { TaskState::Open }, already_stood: false }, batch))
+        Ok((
+            Created {
+                task,
+                state: TaskState::Open,
+                already_stood: false,
+            },
+            batch,
+        ))
     }
 
     /// The owner's word on a FORK: an Assigned that stands in place of the forked ones. Every open try of anyone
     /// but the one named is closed as given back (it must not stand in a next try's way); a result either of them
     /// wrote is kept and still closes the task. The answer's state is the one the task then reads as.
     fn resolve_fork(&self, task: &Loaded, to: Id) -> Result<Answer, Refusal> {
+        if let Some(held) = self.check_roster(task.place, to)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let assigned = Fact::Assigned { to, by: self.me(), replaces: task.standing.assignment, sets_aside: None };
         let mut batch = Batch::new().put(self.fact(task.id, task.place, assigned.clone())?);
         let (mut closed, mut given_back) = (task.closed.clone(), state::given_back_tries(&task.reports.iter().map(|(seen, _)| seen.clone()).collect::<Vec<_>>()));
@@ -394,6 +413,9 @@ impl Act<'_> {
             }
         }
         self.in_state(&task, verb, if over_a_take { &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked] } else { &[TaskState::Open, TaskState::Assigned] })?;
+        if let Some(held) = self.check_roster(task.place, args.to)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to: args.to, by: self.me(), replaces: None, sets_aside: None })?);
         // Over a take the taker's live try is closed as given back, as a reassign closes it: it must not count
         // again if the taker is assigned later.
@@ -413,6 +435,9 @@ impl Act<'_> {
             return self.resolve_fork(&task, args.to);
         }
         self.in_state(&task, verb, &[TaskState::Assigned, TaskState::Taken, TaskState::Blocked])?;
+        if let Some(held) = self.check_roster(task.place, args.to)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to: args.to, by: self.me(), replaces: task.standing.assignment, sets_aside: None })?);
         if let Some(holder) = task.standing.holder {
             batch = batch.put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, String::new(), Vec::new())?);
@@ -444,10 +469,22 @@ impl Act<'_> {
                 return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task {} is an ask: it is given to no one, and {verb} is no move of it", task.id.to_hex())));
             }
             self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned])?;
-            match task.standing.assignee.filter(|_| task.state == TaskState::Assigned) {
-                Some(held) if held == give.to => {}
-                Some(held) => return Err(fork(task.id, held, give.to)),
-                None => batch = batch.put(self.fact(task.id, task.place, Fact::Given { to: give.to, by: self.me() })?),
+            let assigned = task
+                .standing
+                .assignee
+                .filter(|_| task.state == TaskState::Assigned);
+            if let Some(held) = assigned.filter(|held| *held != give.to) {
+                return Err(fork(task.id, held, give.to));
+            }
+            if let Some(held) = self.check_roster(task.place, give.to)? {
+                return Ok(Answer::waiting_on(held));
+            }
+            if assigned.is_none() {
+                let given = Fact::Given {
+                    to: give.to,
+                    by: self.me(),
+                };
+                batch = batch.put(self.fact(task.id, task.place, given)?);
             }
             moved.push(Moved { task: task.id, state: TaskState::Assigned, attempt: None });
         }
@@ -867,6 +904,9 @@ impl Act<'_> {
         if !self.seen(&task, false, &Default::default()).ready {
             return Err(refuse(words::NOT_IN_THAT_STATE, "the task is not ready: something it waits on has no result"));
         }
+        if let Some(held) = self.check_roster(task.place, self.me())? {
+            return Ok(Answer::waiting_on(held));
+        }
         let (after, number) = task.last_try().map_or((None, 1), |(attempt, number)| (Some(attempt), number.saturating_add(1)));
         let attempt = act_row_id(self.cx.act, b"try");
         // NEED[machine]: the context names no machine, so the fact names none.
@@ -1062,7 +1102,9 @@ impl Act<'_> {
         if args.attempt.is_some_and(|attempt| attempt != holder.attempt) {
             return Err(refuse(words::CLOSED_TRY, "the try named is not the try that stands"));
         }
-        // NEED[roster]: "on the roster at the finish" is not looked up: the roster is no value a body can read.
+        if let Some(held) = self.check_roster(task.place, holder.by)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let (own, draft) = self.result(task.id, task.place, Some(holder.attempt), Outcome::Done, args.result.clone(), Some(&args))?;
         let batch = Batch::new().expect(id_key(&kinds::RESULT, task.id, own), Expected::Absent).put(draft);
         self.moved(task.id, TaskState::Done, Some(holder.attempt), batch)
@@ -1075,6 +1117,9 @@ impl Act<'_> {
         self.in_state(&task, verb, &[TaskState::Done])?;
         let Some((closing, _)) = task.closing() else { return Err(refuse(words::NOT_IN_THAT_STATE, "the task has no result to set aside")) };
         let to = task.standing.assignee.unwrap_or(closing.by);
+        if let Some(held) = self.check_roster(task.place, to)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to, by: self.me(), replaces: task.standing.assignment, sets_aside: Some(closing.id) })?);
         if !args.text.is_empty() {
             batch = batch.put(self.report(&task, None, ReportKind::Progress, args.text, Vec::new())?);

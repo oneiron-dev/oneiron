@@ -5,6 +5,7 @@ mod ask;
 mod moves;
 mod pauses;
 mod read;
+mod roster;
 mod rows;
 mod tracker;
 pub(crate) mod section;
@@ -104,8 +105,8 @@ impl CompiledBody for TasksBody {
         .find_map(|(verb, word)| (&verb == name).then_some(word));
         let answer = self.entry(&act, name, cx, input)?;
         Ok(match ends_in {
-            Some(word) => answer.ending_in(word),
-            None => answer,
+            Some(word) if answer.waits_on.is_none() => answer.ending_in(word),
+            _ => answer,
         })
     }
 
