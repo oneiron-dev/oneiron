@@ -1222,3 +1222,378 @@ fn company_codex_hooks() {
             .is_file()
     );
 }
+
+// ---- Regressions (row company-codex-fix-hooks): seat variables on one `export` line each or after
+// an earlier `export` line, an uppercase hex ONEIRON_ROOM, and a bare `--binding kit.txt`. One
+// vault holds the three checks, as one holds the checks above: the file runs two vaults at most.
+
+/// Company P's seat variables as a kit's `export` line writes them (`NAME='value'`): the four the
+/// hooks need, then the seat program, so that no default program is assumed.
+fn seat_assignments(v: &Vault) -> Vec<String> {
+    let path = |name: &str| v.root.path().join(name).to_str().unwrap().to_string();
+    [
+        ("ONEIRON_DOOR", path("a.seat")),
+        ("ONEIRON_AS", path("lead-P")),
+        ("ONEIRON_PLACE", v.field("P", "place")),
+        ("ONEIRON_ROOM", v.field("P", "room")),
+        ("ONEIRON_PROGRAM", v.program.to_str().unwrap().to_string()),
+    ]
+    .into_iter()
+    .map(|(name, value)| {
+        assert!(
+            !value.contains('\''),
+            "{name} holds a single quote: {value}"
+        );
+        format!("{name}='{value}'")
+    })
+    .collect()
+}
+
+/// `company_codex emit` of `binding` into `codex_dir` succeeds and every managed hook it writes
+/// names the binding by its canonical path; the hooks.json it wrote.
+fn emit_ok(binding: &Path, codex_dir: &Path) -> Value {
+    let out = Command::new(COMPANY_CODEX)
+        .args(["emit", "--binding"])
+        .arg(binding)
+        .arg("--codex-dir")
+        .arg(codex_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "emit --binding {} failed: {}",
+        binding.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let hooks: Value =
+        serde_json::from_str(&fs::read_to_string(codex_dir.join("hooks.json")).unwrap()).unwrap();
+    let canonical = fs::canonicalize(binding).unwrap();
+    for event in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
+        assert_eq!(
+            managed_command(&hooks, event)[4],
+            canonical.to_str().unwrap()
+        );
+    }
+    hooks
+}
+
+/// The session state `company_codex` keeps for `sid` beside the binding in `binding_dir`, if any.
+fn session_state(binding_dir: &Path, sid: &str) -> Option<Value> {
+    let file = binding_dir
+        .join("company-codex-sessions")
+        .join(format!("{}.json", hex_encode(sid.as_bytes())));
+    let text = fs::read_to_string(file).ok()?;
+    Some(serde_json::from_str(&text).unwrap())
+}
+
+/// One emitted hook, run with hostile overrides around it, must succeed.
+fn hook_ok(v: &Vault, hooks: &Value, event: &str, payload: &Value) {
+    let out = run_hook_with_hostile_env(v, &managed_command(hooks, event), payload);
+    assert!(
+        out.status.success(),
+        "{event} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `company_codex <args>` run in `dir` with `input` on its standard input.
+fn company_codex_in(dir: &Path, args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(COMPANY_CODEX)
+        .current_dir(dir)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A refused binding ends the command before it reads its input: a closed pipe is no failure.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+/// Seat variables one `export` line each, or after an earlier `export` line (with or without an
+/// mcpServers line), bind every hook to P's seat; the refusals stay, whatever line they are on.
+fn check_every_export_line(v: &Vault) {
+    let room = v.field("P", "room");
+    let lead = v.field("P", "person");
+    let before = v.room_turns("P").len();
+    let vars = seat_assignments(v);
+    let one_a_line: String = vars.iter().map(|a| format!("export {a}\n")).collect();
+    let all_on_one = format!("export {}\n", vars.join(" "));
+    let mcp_line = json!({"mcpServers": {"oneiron": {"command": v.program, "args": ["mcp"]}}});
+    let kit_prose = "the hooks' four variables:\n";
+    let builder = "export M2_TABLE_EXPORT=/srv/table-export\n";
+
+    // Still refused, whichever line the seat variables are on (each ends before any hook).
+    let ssh = json!({"mcpServers": {"oneiron": {"command": "ssh", "args": ["vault-host", "mcp"]}}});
+    let without_as: String = one_a_line
+        .lines()
+        .filter(|line| !line.starts_with("export ONEIRON_AS="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let q_room = v.field("Q", "room");
+    let bad = [
+        (
+            "ssh-mcp",
+            format!("{kit_prose}{ssh}\n{one_a_line}"),
+            "remote SSH mcpServers entry",
+        ),
+        (
+            "shell-meta",
+            format!("{one_a_line}export ONEIRON_TABLE=$(id)\n"),
+            "shell metacharacter",
+        ),
+        (
+            "malformed",
+            format!("{one_a_line}export ONEIRON_TABLE\n"),
+            "invalid binding assignment",
+        ),
+        (
+            "unknown",
+            format!("{one_a_line}export ONEIRON_EVIL=1\n"),
+            "unexpected variable 'ONEIRON_EVIL'",
+        ),
+        (
+            "conflict",
+            format!("{one_a_line}export ONEIRON_ROOM={q_room}\n"),
+            "conflicting values for ONEIRON_ROOM",
+        ),
+        (
+            "stranger-on-seat-line",
+            format!("{one_a_line}export M2_TABLE_EXPORT=/srv/x ONEIRON_HARNESS=codex\n"),
+            "unexpected variable 'M2_TABLE_EXPORT'",
+        ),
+        ("missing-as", without_as, "binding is missing ONEIRON_AS"),
+    ];
+    for (name, text, why) in bad {
+        let binding = write_private_binding(
+            &v.root.path().join("bad-exports"),
+            &format!("{name}.txt"),
+            &text,
+        );
+        let out = Command::new(COMPANY_CODEX)
+            .args(["emit", "--binding"])
+            .arg(&binding)
+            .arg("--codex-dir")
+            .arg(v.root.path().join("bad-exports-codex"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "emit accepted the {name} binding");
+        assert!(
+            stderr.contains(why),
+            "the {name} binding was refused for another reason: {stderr}"
+        );
+    }
+
+    // Each of these binds every hook to P's seat.
+    let good = [
+        ("export-a-line", one_a_line.clone()),
+        (
+            "earlier-export",
+            format!("export ONEIRON_HARNESS=codex\n{all_on_one}"),
+        ),
+        (
+            "earlier-export-kit",
+            format!("{kit_prose}export ONEIRON_HARNESS=codex\n{all_on_one}hook line 1:\n{builder}"),
+        ),
+        (
+            "earlier-export-mcp",
+            format!("export ONEIRON_HARNESS=codex\n{mcp_line}\n{all_on_one}"),
+        ),
+    ];
+    for (round, (name, text)) in good.iter().enumerate() {
+        let dir = v.root.path().join(name);
+        let binding = write_private_binding(&dir, "kit.txt", text);
+        let hooks = emit_ok(&binding, &v.root.path().join(format!("{name}-codex")));
+        let sid = format!("codex-session-{name}");
+        let event = |kind: &str| json!({"session_id": sid, "hook_event_name": kind});
+        hook_ok(v, &hooks, "SessionStart", &event("SessionStart"));
+        let state = session_state(&dir, &sid).expect("SessionStart keeps the session state");
+        assert_eq!(
+            state["room"], room,
+            "{name}: the ONEIRON_ROOM of a later line was dropped"
+        );
+        let mut submit = event("UserPromptSubmit");
+        submit["prompt"] = json!(format!("check the {name} binding"));
+        hook_ok(v, &hooks, "UserPromptSubmit", &submit);
+        hook_ok(v, &hooks, "SessionEnd", &event("SessionEnd"));
+        assert!(
+            session_state(&dir, &sid).is_none(),
+            "{name}: SessionEnd must release the session"
+        );
+        let turns = v.room_turns("P");
+        assert_eq!(
+            turns.len(),
+            before + round + 1,
+            "{name}: one turn in P's room for each binding"
+        );
+        let turn = turns.last().unwrap();
+        assert_eq!(turn["row"]["author"], lead);
+        assert_eq!(turn["end"], "Incomplete");
+        assert!(turn_text(turn).contains("the end of this turn is not kept:"));
+    }
+    assert_eq!(v.room_turns("P").len(), before + good.len());
+}
+
+/// An uppercase hex ONEIRON_ROOM: Stop completes the turn and SessionEnd closes the next one,
+/// each confirmed on the canonical lowercase room `oneiron hook end` names; no open turn is left.
+fn check_uppercase_room(v: &Vault) {
+    let room = v.field("P", "room");
+    let upper = room.to_uppercase();
+    assert_ne!(upper, room, "the room id holds no hex letter to uppercase");
+    let before = v.room_turns("P").len();
+    let dir = v.root.path().join("upper-room");
+    let binding = write_private_binding(
+        &dir,
+        "binding.json",
+        &json!({
+            "program": v.program,
+            "env": {
+                "ONEIRON_DOOR": v.root.path().join("a.seat"),
+                "ONEIRON_AS": v.root.path().join("lead-P"),
+                "ONEIRON_PLACE": v.field("P", "place"),
+                "ONEIRON_ROOM": upper
+            }
+        })
+        .to_string(),
+    );
+    let hooks = emit_ok(&binding, &v.root.path().join("upper-room-codex"));
+    let sid = "codex-session-upper-room";
+    let event = |kind: &str| json!({"session_id": sid, "hook_event_name": kind});
+    let transcript = v.root.path().join("transcripts/upper-room.jsonl");
+    let mut start = event("SessionStart");
+    start["transcript_path"] = json!(transcript);
+    hook_ok(v, &hooks, "SessionStart", &start);
+
+    // Turn 1: Stop completes it, confirmed on the lowercase room `oneiron hook end` names.
+    let prompt = "audit the copper-heron ledger";
+    let mut submit = event("UserPromptSubmit");
+    submit["prompt"] = json!(prompt);
+    hook_ok(v, &hooks, "UserPromptSubmit", &submit);
+    let opened = v.room_turns("P");
+    assert_eq!(opened.len(), before + 1);
+    let reply = "Copper-heron ledger audited: every row accounted for.";
+    write_codex_rollout(&transcript, sid, &[(prompt, reply)]);
+    let mut stop = event("Stop");
+    stop["transcript_path"] = json!(transcript);
+    hook_ok(v, &hooks, "Stop", &stop);
+    let completed = v.room_turns("P");
+    assert_eq!(completed.len(), before + 1);
+    assert_eq!(completed[before]["turn"], opened[before]["turn"]);
+    assert_eq!(completed[before]["end"], "Complete");
+    assert!(turn_text(&completed[before]).contains(reply));
+    let state = session_state(&dir, sid).expect("the session state outlives Stop");
+    assert_eq!(
+        state["room"], room,
+        "the state must hold the canonical lowercase room"
+    );
+    assert!(
+        state["open_turn"].is_null(),
+        "Stop must clear the open turn: {state}"
+    );
+
+    // Turn 2, left open: SessionEnd closes it Incomplete, and a second SessionEnd closes nothing.
+    submit["prompt"] = json!("start the copper-heron recount");
+    hook_ok(v, &hooks, "UserPromptSubmit", &submit);
+    assert_eq!(v.room_turns("P").len(), before + 2);
+    hook_ok(v, &hooks, "SessionEnd", &event("SessionEnd"));
+    assert!(
+        session_state(&dir, sid).is_none(),
+        "SessionEnd must release the session"
+    );
+    let ended = v.room_turns("P");
+    assert_eq!(ended.len(), before + 2);
+    assert_eq!(ended[before]["end"], "Complete");
+    assert_eq!(ended[before + 1]["end"], "Incomplete");
+    assert!(turn_text(&ended[before + 1]).contains("the end of this turn is not kept:"));
+    hook_ok(v, &hooks, "SessionEnd", &event("SessionEnd"));
+    assert_eq!(v.room_turns("P"), ended);
+}
+
+/// A bare `--binding kit.txt` run in its 0700 binding folder: emit and SessionStart name the
+/// binding by its canonical path; in a 0755 folder, or with kit.txt a symlink, both are refused.
+fn check_bare_relative_binding(v: &Vault) {
+    let kit = fs::read_to_string(v.binding_path("P")).unwrap();
+    let sid = "codex-session-bare-binding";
+    let start = json!({"session_id": sid, "hook_event_name": "SessionStart"}).to_string();
+    let end = json!({"session_id": sid, "hook_event_name": "SessionEnd"}).to_string();
+    let emit_args = ["emit", "--binding", "kit.txt"];
+    let start_args = ["hook", "SessionStart", "--binding", "kit.txt"];
+
+    // In a 0700 binding folder holding a 0600 kit.txt, both name the binding by its canonical path.
+    let home = v.root.path().join("bare-ws/.oneiron");
+    write_private_binding(&home, "kit.txt", &kit);
+    let canonical_home = fs::canonicalize(&home).unwrap();
+    let canonical = canonical_home.join("kit.txt");
+    let emitted = company_codex_in(&home, &emit_args, "");
+    assert!(
+        emitted.status.success(),
+        "emit --binding kit.txt failed: {}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    let hooks_file = v.root.path().join("bare-ws/.codex/hooks.json");
+    let hooks: Value = serde_json::from_str(&fs::read_to_string(hooks_file).unwrap()).unwrap();
+    for event in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
+        assert_eq!(
+            managed_command(&hooks, event)[4],
+            canonical.to_str().unwrap()
+        );
+    }
+    let started = company_codex_in(&home, &start_args, &start);
+    assert!(
+        started.status.success(),
+        "hook SessionStart --binding kit.txt failed: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(
+        session_state(&canonical_home, sid).is_some(),
+        "no state beside the canonical binding"
+    );
+    let ended = company_codex_in(&home, &["hook", "SessionEnd", "--binding", "kit.txt"], &end);
+    assert!(ended.status.success());
+    assert!(session_state(&canonical_home, sid).is_none());
+
+    // In a 0755 folder, or with kit.txt a symlink, a bare --binding kit.txt is refused cleanly.
+    let open = v.root.path().join("bare-open");
+    write_private_binding(&open, "kit.txt", &kit);
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+    let linked = v.root.path().join("bare-link");
+    fs::create_dir(&linked).unwrap();
+    fs::set_permissions(&linked, fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(home.join("kit.txt"), linked.join("kit.txt")).unwrap();
+    for (dir, why) in [
+        (&open, "must be mode 0700"),
+        (&linked, "must be a regular file (not a symlink)"),
+    ] {
+        for args in [&emit_args[..], &start_args[..]] {
+            let out = company_codex_in(dir, args, &start);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{args:?} in {}: {stderr}",
+                dir.display()
+            );
+            assert!(
+                stderr.starts_with("company_codex: ") && stderr.contains(why),
+                "{args:?} in {} was not refused as it should be: {stderr}",
+                dir.display()
+            );
+        }
+        assert!(
+            !dir.join(".codex").exists(),
+            "a refused binding emits no hooks"
+        );
+    }
+}
+
+#[test]
+fn company_codex_export_lines_uppercase_room_and_bare_binding() {
+    let vault = Vault::new();
+    check_bare_relative_binding(&vault);
+    check_every_export_line(&vault);
+    check_uppercase_room(&vault);
+}

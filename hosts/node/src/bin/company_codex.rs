@@ -429,10 +429,13 @@ fn check_single_line_printable(raw: &str, label: &str) -> Result<String, String>
 impl ValidatedBinding {
     fn load(path: &Path) -> Result<Self, String> {
         check_protected_file(path, "binding")?;
+        // A bare file name (`--binding kit.txt`) has the empty parent: it lies in the current
+        // folder, ".", which takes the same protected-folder and canonical-path checks. (A path
+        // that names a regular file always has a parent, so nothing else falls back to ".".)
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| format!("binding {} has no parent directory", path.display()))?;
+            .unwrap_or(Path::new("."));
         check_protected_dir(parent, "binding directory")?;
         let binding_dir = fs::canonicalize(parent)
             .map_err(|e| format!("cannot canonicalize binding directory: {e}"))?;
@@ -598,22 +601,33 @@ fn parse_kit_or_env_binding(text: &str) -> Result<RawBinding, String> {
         .lines()
         .map(str::trim)
         .find(|l| l.starts_with("{\"mcpServers\":"));
-    let exported = text
-        .lines()
-        .map(str::trim)
-        .find_map(|l| l.strip_prefix("export "))
-        .filter(|rest| rest.contains("ONEIRON_DOOR=") || rest.contains("ONEIRON_AS="));
+    let exported = seat_export_lines(text);
+    let names_seat = exported
+        .iter()
+        .any(|rest| rest.contains("ONEIRON_DOOR=") || rest.contains("ONEIRON_AS="));
+    if mcp.is_none() && !names_seat {
+        parse_plain_env_lines(text, &mut raw)?;
+        return Ok(raw);
+    }
     if let Some(line) = mcp {
         apply_mcp_server_line(&mut raw, line)?;
     }
-    if let Some(rest) = exported {
+    for rest in exported {
         parse_lexical_assignments(rest, &mut raw)?;
     }
-    if mcp.is_some() || exported.is_some() {
-        return Ok(raw);
-    }
-    parse_plain_env_lines(text, &mut raw)?;
     Ok(raw)
+}
+
+/// Every `export` line of a kit that names a seat variable (an `ONEIRON_` one), in file order:
+/// the variables may share one line or take one line each, and an earlier line hides no later
+/// one. Each is parsed whole and strictly. An `export` that names none (another tool's, such as a
+/// builder's `M2_TABLE_EXPORT`) is not the seat's and is skipped.
+fn seat_export_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter_map(|l| l.strip_prefix("export "))
+        .filter(|rest| rest.contains("ONEIRON_"))
+        .collect()
 }
 
 fn parse_plain_env_lines(text: &str, raw: &mut RawBinding) -> Result<(), String> {
@@ -840,7 +854,8 @@ fn validate_room(raw: Option<&str>) -> Result<String, String> {
     let bytes = hex::decode_vec_any_case(trimmed)
         .ok_or_else(|| "ONEIRON_ROOM is not valid hex".to_string())?;
     Id::from_stored(&bytes).ok_or_else(|| "ONEIRON_ROOM is not a valid room Id".to_string())?;
-    Ok(trimmed.to_string())
+    // The canonical lowercase form: the one the door's forms take and `oneiron hook end` names.
+    Ok(hex::encode(&bytes))
 }
 
 fn validate_seats_door(raw: Option<&str>, key_dir: &Path) -> Result<PathBuf, String> {
