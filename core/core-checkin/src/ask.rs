@@ -11,20 +11,24 @@
 use crate::act::{Act, ProofKind};
 use crate::decide::{AskPlan, AskTo, ProofWanted, Silence};
 use crate::ladder::{Ladder, Rung, RungKind};
-use crate::mode::{Author, Mode, ModeRow, RowChange, Subject, Whom, erase_person_from_rows, mode_row_id, write_row};
+use crate::mode::{
+    Author, Mode, ModeRow, RowChange, Subject, Whom, erase_person_from_rows, mode_row_id, write_row,
+};
 use crate::port::Notice;
 use crate::silence::{AtTop, End, end_of_silence};
 use crate::words;
 use core_base::fingerprint::{Id, Purpose};
-use core_people::{PersonId, PersonKind, Strength};
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
-use core_decls::schedule::{JobDecl, When};
 use core_decls::schedule::Trigger;
-use core_schedule::{Arming, DueKey, DueRow, state_of};
+use core_decls::schedule::{JobDecl, When};
+use core_people::{PersonId, PersonKind, Strength};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, Row, RowIndex, RowKey, View};
+use core_schedule::{Arming, DueKey, DueRow, state_of};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub mod opening;
 
 core_base::typed_id!(
     /// The id of one ask: of the held act and the exact effect asked about.
@@ -61,13 +65,18 @@ pub(crate) const PURPOSE_RUNG_WAIT: Purpose = Purpose::new("checkin.rung_wait");
 /// when the Gate drains `checkin.notice`. So a crash between a firing's claim and its end loses no
 /// wait (gate-j2-1).
 pub fn jobs() -> Vec<JobDecl> {
-    [JOB_RUNG_WAIT, JOB_CUTOFF, JOB_WINDOW].into_iter().map(job_decl).collect()
+    [JOB_RUNG_WAIT, JOB_CUTOFF, JOB_WINDOW]
+        .into_iter()
+        .map(job_decl)
+        .collect()
 }
 
 /// Card T5: an ask's wait is about the ask, so each of the three jobs fires at the ask's place; the
 /// declaration says so, and the armed rows agree with it.
 fn job_decl(name: Name) -> JobDecl {
-    JobDecl::new(name, When::Deadline).may_be_taken_again().at_its_subject()
+    JobDecl::new(name, When::Deadline)
+        .may_be_taken_again()
+        .at_its_subject()
 }
 
 /// The states of an ask (step 3, 1.15), with the three a go passes through at the Gate.
@@ -94,11 +103,17 @@ pub enum AskState {
 impl AskState {
     /// Still waiting: an answer, a wait or a window may move it.
     pub fn is_waiting(self) -> bool {
-        matches!(self, AskState::Open | AskState::Held | AskState::HeldByObjection)
+        matches!(
+            self,
+            AskState::Open | AskState::Held | AskState::HeldByObjection
+        )
     }
     /// Closed without a go: nothing is allowed afterwards (CK-12).
     pub fn is_closed(self) -> bool {
-        matches!(self, AskState::LetGo | AskState::Withdrawn | AskState::Replaced)
+        matches!(
+            self,
+            AskState::LetGo | AskState::Withdrawn | AskState::Replaced
+        )
     }
 }
 
@@ -128,42 +143,197 @@ use AskState as S;
 pub static ASK_LIFE: Life<AskState, AskMove> = Life {
     of: "Check-in, step 3 1.15",
     rows: &[
-        LifeRow { from: S::None, by: M::Open, to: S::Open, keeps: &["CK-2", "CK-4", "CK-7", "CK-9", "CK-11"] },
-        LifeRow { from: S::Open, by: M::Climb, to: S::Open, keeps: &["CK-3", "CK-9"] },
-        LifeRow { from: S::Open, by: M::GiveMoreTime, to: S::Open, keeps: &["CK-9"] },
-        LifeRow { from: S::Open, by: M::Answer, to: S::Answered, keeps: &["CK-1", "CK-2", "CK-4", "CK-10", "CK-11"] },
-        LifeRow { from: S::Held, by: M::Answer, to: S::Answered, keeps: &["CK-1", "CK-2", "CK-4", "CK-10", "CK-11"] },
-        LifeRow { from: S::Open, by: M::LetGo, to: S::LetGo, keeps: &["CK-12"] },
-        LifeRow { from: S::Open, by: M::Hold, to: S::Held, keeps: &["CK-3", "CK-8"] },
-        LifeRow { from: S::Open, by: M::GoAhead, to: S::GoneAhead, keeps: &["CK-3"] },
-        LifeRow { from: S::Open, by: M::WindowEnds, to: S::WindowPassed, keeps: &["CK-3"] },
-        LifeRow { from: S::Open, by: M::Object, to: S::HeldByObjection, keeps: &["CK-3"] },
-        LifeRow { from: S::HeldByObjection, by: M::ObjectionEnds, to: S::WindowPassed, keeps: &["CK-3"] },
-        LifeRow { from: S::HeldByObjection, by: M::ObjectionEnds, to: S::Open, keeps: &["CK-3"] },
-        LifeRow { from: S::Open, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
-        LifeRow { from: S::Held, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
-        LifeRow { from: S::Answered, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
-        LifeRow { from: S::Open, by: M::Replace, to: S::Replaced, keeps: &["CK-12"] },
+        LifeRow {
+            from: S::None,
+            by: M::Open,
+            to: S::Open,
+            keeps: &["CK-2", "CK-4", "CK-7", "CK-9", "CK-11"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::Climb,
+            to: S::Open,
+            keeps: &["CK-3", "CK-9"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::GiveMoreTime,
+            to: S::Open,
+            keeps: &["CK-9"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::Answer,
+            to: S::Answered,
+            keeps: &["CK-1", "CK-2", "CK-4", "CK-10", "CK-11"],
+        },
+        LifeRow {
+            from: S::Held,
+            by: M::Answer,
+            to: S::Answered,
+            keeps: &["CK-1", "CK-2", "CK-4", "CK-10", "CK-11"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::LetGo,
+            to: S::LetGo,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::Hold,
+            to: S::Held,
+            keeps: &["CK-3", "CK-8"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::GoAhead,
+            to: S::GoneAhead,
+            keeps: &["CK-3"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::WindowEnds,
+            to: S::WindowPassed,
+            keeps: &["CK-3"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::Object,
+            to: S::HeldByObjection,
+            keeps: &["CK-3"],
+        },
+        LifeRow {
+            from: S::HeldByObjection,
+            by: M::ObjectionEnds,
+            to: S::WindowPassed,
+            keeps: &["CK-3"],
+        },
+        LifeRow {
+            from: S::HeldByObjection,
+            by: M::ObjectionEnds,
+            to: S::Open,
+            keeps: &["CK-3"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::Withdraw,
+            to: S::Withdrawn,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::Held,
+            by: M::Withdraw,
+            to: S::Withdrawn,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::Answered,
+            by: M::Withdraw,
+            to: S::Withdrawn,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::Open,
+            by: M::Replace,
+            to: S::Replaced,
+            keeps: &["CK-12"],
+        },
         // TRIAL[checkin-3]: rows the table lacks: an answer that does not settle yet (a quorum's vote, a go inside its window), the cutoff and a replace of a held ask, a withdraw of every go not yet bound, and the Gate's bind and spend of a go.
-        LifeRow { from: S::Open, by: M::Answer, to: S::Open, keeps: &["CK-1"] },
-        LifeRow { from: S::Held, by: M::Answer, to: S::Held, keeps: &["CK-1"] },
-        LifeRow { from: S::Held, by: M::LetGo, to: S::LetGo, keeps: &["CK-12"] },
-        LifeRow { from: S::HeldByObjection, by: M::LetGo, to: S::LetGo, keeps: &["CK-12"] },
-        LifeRow { from: S::Held, by: M::Replace, to: S::Replaced, keeps: &["CK-12"] },
-        LifeRow { from: S::HeldByObjection, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
-        LifeRow { from: S::WindowPassed, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
-        LifeRow { from: S::GoneAhead, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
-        LifeRow { from: S::Answered, by: M::Bind, to: S::Bound, keeps: &["CK-5"] },
-        LifeRow { from: S::WindowPassed, by: M::Bind, to: S::Bound, keeps: &["CK-5"] },
-        LifeRow { from: S::GoneAhead, by: M::Bind, to: S::Bound, keeps: &["CK-5"] },
-        LifeRow { from: S::Answered, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
-        LifeRow { from: S::WindowPassed, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
-        LifeRow { from: S::GoneAhead, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
-        LifeRow { from: S::Bound, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
+        LifeRow {
+            from: S::Open,
+            by: M::Answer,
+            to: S::Open,
+            keeps: &["CK-1"],
+        },
+        LifeRow {
+            from: S::Held,
+            by: M::Answer,
+            to: S::Held,
+            keeps: &["CK-1"],
+        },
+        LifeRow {
+            from: S::Held,
+            by: M::LetGo,
+            to: S::LetGo,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::HeldByObjection,
+            by: M::LetGo,
+            to: S::LetGo,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::Held,
+            by: M::Replace,
+            to: S::Replaced,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::HeldByObjection,
+            by: M::Withdraw,
+            to: S::Withdrawn,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::WindowPassed,
+            by: M::Withdraw,
+            to: S::Withdrawn,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::GoneAhead,
+            by: M::Withdraw,
+            to: S::Withdrawn,
+            keeps: &["CK-12"],
+        },
+        LifeRow {
+            from: S::Answered,
+            by: M::Bind,
+            to: S::Bound,
+            keeps: &["CK-5"],
+        },
+        LifeRow {
+            from: S::WindowPassed,
+            by: M::Bind,
+            to: S::Bound,
+            keeps: &["CK-5"],
+        },
+        LifeRow {
+            from: S::GoneAhead,
+            by: M::Bind,
+            to: S::Bound,
+            keeps: &["CK-5"],
+        },
+        LifeRow {
+            from: S::Answered,
+            by: M::Spend,
+            to: S::Spent,
+            keeps: &["CK-5"],
+        },
+        LifeRow {
+            from: S::WindowPassed,
+            by: M::Spend,
+            to: S::Spent,
+            keeps: &["CK-5"],
+        },
+        LifeRow {
+            from: S::GoneAhead,
+            by: M::Spend,
+            to: S::Spent,
+            keeps: &["CK-5"],
+        },
+        LifeRow {
+            from: S::Bound,
+            by: M::Spend,
+            to: S::Spent,
+            keeps: &["CK-5"],
+        },
     ],
 };
 
-/// The three answers (ARCH-0082 `#unify`: "DEC-0006 approve once, stop asking, deny").
+/// Answers to ordinary asks and to the Gate's opening proposals. Order is stored on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reply {
     /// A go for this one effect, spent once by the Gate.
@@ -171,6 +341,8 @@ pub enum Reply {
     /// A go, and a standing row so that this act is not asked again (rung 0).
     StopAsking,
     Deny,
+    /// An opening for one requester by Grant, never a standing mode row.
+    ApproveAlways,
 }
 
 impl Reply {
@@ -266,9 +438,18 @@ impl AskRow {
     /// the act the payer answers only from another rung it stands on.
     pub fn reached(&self) -> Vec<PersonId> {
         let all = self.state == AskState::Held || matches!(self.to, AskTo::OwnProof(_));
-        let upto = if all { self.rungs.len() } else { (self.rung as usize + 1).min(self.rungs.len()) };
+        let upto = if all {
+            self.rungs.len()
+        } else {
+            (self.rung as usize + 1).min(self.rungs.len())
+        };
         let asked = |(n, r): &(usize, &Rung)| r.kind != RungKind::Payer || *n == self.rung as usize;
-        self.rungs[..upto].iter().enumerate().filter(asked).flat_map(|(_, r)| r.people.iter().copied()).collect()
+        self.rungs[..upto]
+            .iter()
+            .enumerate()
+            .filter(asked)
+            .flat_map(|(_, r)| r.people.iter().copied())
+            .collect()
     }
     fn current(&self) -> Option<&Rung> {
         self.rungs.get(self.rung as usize)
@@ -356,7 +537,13 @@ pub fn ask_key(id: AskId) -> RowKey {
 }
 
 fn rung_due(id: AskId, rung: u32) -> DueKey {
-    DueKey::new(JOB_RUNG_WAIT, Some(Id::of(PURPOSE_RUNG_WAIT, &[&id.0.to_stored(), &rung.to_le_bytes()])))
+    DueKey::new(
+        JOB_RUNG_WAIT,
+        Some(Id::of(
+            PURPOSE_RUNG_WAIT,
+            &[&id.0.to_stored(), &rung.to_le_bytes()],
+        )),
+    )
 }
 fn cutoff_due(id: AskId) -> DueKey {
     DueKey::new(JOB_CUTOFF, Some(id.0))
@@ -383,17 +570,39 @@ pub fn ask_of_due(view: &dyn View, key: &DueKey) -> Option<AskId> {
         .map(|a| a.id)
 }
 
-fn arm_at(view: &dyn View, key: &DueKey, at: Moment, place: Place, here: &Here) -> Result<Batch, Refusal> {
+fn arm_at(
+    view: &dyn View,
+    key: &DueKey,
+    at: Moment,
+    place: Place,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let job = job_decl(key.job.clone());
-    let arming = Arming { now: here.now, place, this_copy: here.copy, armed_by: None };
-    core_schedule::arm(view, &job, key.subject, Some(Trigger::At(at)), &core_schedule::InForce::new(), &arming)
+    let arming = Arming {
+        now: here.now,
+        place,
+        this_copy: here.copy,
+        armed_by: None,
+    };
+    core_schedule::arm(
+        view,
+        &job,
+        key.subject,
+        Some(Trigger::At(at)),
+        &core_schedule::InForce::new(),
+        &arming,
+    )
 }
 
 /// Disarms a due row that still waits. A row whose firing is in flight is left to the Gate's
 /// `tick`, which finds the ask settled and finishes the row.
 fn disarm_waiting(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
-    let Some(stored) = view.get(&key.row_key()) else { return Ok(Batch::new()) };
-    let Some(due) = DueRow::from_row(&stored) else { return Ok(Batch::new()) };
+    let Some(stored) = view.get(&key.row_key()) else {
+        return Ok(Batch::new());
+    };
+    let Some(due) = DueRow::from_row(&stored) else {
+        return Ok(Batch::new());
+    };
     if state_of(Some(&due), now) == core_schedule::State::Started {
         return Ok(Batch::new());
     }
@@ -401,7 +610,11 @@ fn disarm_waiting(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, R
 }
 
 fn disarm_all(view: &dyn View, ask: &AskRow, now: Moment) -> Result<Batch, Refusal> {
-    let mut batch = disarm_waiting(view, &cutoff_due(ask.id), now)?.and(disarm_waiting(view, &window_due(ask.id), now)?);
+    let mut batch = disarm_waiting(view, &cutoff_due(ask.id), now)?.and(disarm_waiting(
+        view,
+        &window_due(ask.id),
+        now,
+    )?);
     for rung in 0..ask.rungs.len() as u32 {
         batch = batch.and(disarm_waiting(view, &rung_due(ask.id, rung), now)?);
     }
@@ -411,7 +624,9 @@ fn disarm_all(view: &dyn View, ask: &AskRow, now: Moment) -> Result<Batch, Refus
 fn put_ask(ask: &AskRow, prior: Option<&Row>) -> Batch {
     let key = ask_key(ask.id);
     let expected = prior.map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    Batch::new().expect(key.clone(), expected).put(Draft::of(key, KIND_ASK, ask.act.place, ask))
+    Batch::new()
+        .expect(key.clone(), expected)
+        .put(Draft::of(key, KIND_ASK, ask.act.place, ask))
 }
 
 fn marker_key(id: AskId) -> Vec<u8> {
@@ -445,7 +660,12 @@ pub struct AskReceipt {
 
 /// The receipt's facts of one ask, read from its row.
 pub fn receipt_of(ask: &AskRow) -> AskReceipt {
-    let rung_of = |p: &PersonId| ask.rungs.iter().find(|r| r.people.contains(p)).map(|r| r.kind);
+    let rung_of = |p: &PersonId| {
+        ask.rungs
+            .iter()
+            .find(|r| r.people.contains(p))
+            .map(|r| r.kind)
+    };
     let s = ask.settlement.as_ref();
     AskReceipt {
         ask: ask.id,
@@ -458,7 +678,9 @@ pub fn receipt_of(ask: &AskRow) -> AskReceipt {
         reply: s.map(|s| s.reply),
         proof: s.and_then(|s| s.proof),
         how: s.map(|s| s.how),
-        answered_on: s.map(|s| s.by.iter().filter_map(rung_of).collect()).unwrap_or_default(),
+        answered_on: s
+            .map(|s| s.by.iter().filter_map(rung_of).collect())
+            .unwrap_or_default(),
         closed: ask.closed.clone(),
         floor_version: crate::act::FLOOR_VERSION,
         opened_at: ask.opened_at,
@@ -472,7 +694,10 @@ pub(crate) const PURPOSE_ERASED: Purpose = Purpose::new("checkin.erased");
 /// from the person. So it says nothing about who stood there, two erased people of one ask stay two
 /// (two votes stay two votes), and nothing links the stand-ins of two asks.
 pub fn erased_stand_in(ask: AskId, n: u32) -> PersonId {
-    PersonId(Id::of(PURPOSE_ERASED, &[&ask.0.to_stored(), &n.to_le_bytes()]))
+    PersonId(Id::of(
+        PURPOSE_ERASED,
+        &[&ask.0.to_stored(), &n.to_le_bytes()],
+    ))
 }
 
 /// Every id that stands for a person in an ask.
@@ -502,12 +727,17 @@ fn people_in(ask: &AskRow) -> BTreeSet<Id> {
 pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
     let mut batch = Batch::new();
     for (_, stored) in view.scan(&TABLE_ASK, &[]) {
-        let Some(mut ask) = stored.read::<AskRow>() else { continue };
+        let Some(mut ask) = stored.read::<AskRow>() else {
+            continue;
+        };
         let named = people_in(&ask);
         if !named.contains(&person.0) {
             continue;
         }
-        let gone = (0u32..).map(|n| erased_stand_in(ask.id, n)).find(|s| !named.contains(&s.0)).expect("a free stand-in exists");
+        let gone = (0u32..)
+            .map(|n| erased_stand_in(ask.id, n))
+            .find(|s| !named.contains(&s.0))
+            .expect("a free stand-in exists");
         let swap = |p: &mut PersonId| {
             if *p == person {
                 *p = gone;
@@ -520,7 +750,10 @@ pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
         if ask.never_answers.remove(&person.0) {
             ask.never_answers.insert(gone.0);
         }
-        ask.rungs.iter_mut().flat_map(|r| r.people.iter_mut()).for_each(swap);
+        ask.rungs
+            .iter_mut()
+            .flat_map(|r| r.people.iter_mut())
+            .for_each(swap);
         if ask.objections.remove(&person) {
             ask.objections.insert(gone);
         }
@@ -544,13 +777,20 @@ pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
             batch = batch.delete(key);
         }
     }
-    batch.and(erase_person_from_rows(view, person)).and(crate::sudo::erase_person_sudo(view, person)).and(crate::activity::erase_person_from_entries(view, person))
+    batch
+        .and(erase_person_from_rows(view, person))
+        .and(crate::sudo::erase_person_sudo(view, person))
+        .and(crate::activity::erase_person_from_entries(view, person))
 }
 
 /// Reads an ask and the stored row it came from (its version is what a move expects).
 pub fn read_ask(view: &dyn View, id: AskId) -> Result<(AskRow, Row), Refusal> {
-    let stored = view.get(&ask_key(id)).ok_or_else(|| Refusal::new(words::NO_SUCH_ASK, "no ask under this id"))?;
-    let ask = stored.read::<AskRow>().ok_or_else(|| Refusal::new(words::UNREADABLE, "the ask's row cannot be read"))?;
+    let stored = view
+        .get(&ask_key(id))
+        .ok_or_else(|| Refusal::new(words::NO_SUCH_ASK, "no ask under this id"))?;
+    let ask = stored
+        .read::<AskRow>()
+        .ok_or_else(|| Refusal::new(words::UNREADABLE, "the ask's row cannot be read"))?;
     Ok((ask, stored))
 }
 
@@ -610,14 +850,44 @@ fn decides_here(ask: &AskRow, here: &Here) -> Result<(), Refusal> {
 /// (step 3, 1.17 row "prove and judge"). The ask is the exact effect, the rungs fixed now, the
 /// proof wanted, the ends of its waits as due rows of the Schedule. An earlier open ask of the same
 /// asker for the same slot is closed as replaced in the same batch.
-pub fn open(view: &dyn View, plan: &AskPlan, act: &Act, asker: &Asker, ladder: Ladder, here: &Here) -> Result<(AskRow, Batch), Refusal> {
+pub fn open(
+    view: &dyn View,
+    plan: &AskPlan,
+    act: &Act,
+    asker: &Asker,
+    ladder: Ladder,
+    here: &Here,
+) -> Result<(AskRow, Batch), Refusal> {
+    if opening::tagged(act) {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "only the Gate's opening plan may file an opening",
+        ));
+    }
+    file_ask(view, plan, act, asker, ladder, here)
+}
+
+fn file_ask(
+    view: &dyn View,
+    plan: &AskPlan,
+    act: &Act,
+    asker: &Asker,
+    ladder: Ladder,
+    here: &Here,
+) -> Result<(AskRow, Batch), Refusal> {
     if matches!(plan.to, AskTo::OwnData(_)) && asker.cutoff.is_some() {
         // CK-9: such an ask has one rung and no cutoff.
-        return Err(Refusal::new(words::NO_CUTOFF_ON_OWN_DATA, "an ask about a person's own data has no cutoff"));
+        return Err(Refusal::new(
+            words::NO_CUTOFF_ON_OWN_DATA,
+            "an ask about a person's own data has no cutoff",
+        ));
     }
     let id = ask_id(act);
     if view.get(&ask_key(id)).is_some() {
-        return Err(Refusal::new(words::ASK_EXISTS, "this act already has its ask; a changed act is a new ask"));
+        return Err(Refusal::new(
+            words::ASK_EXISTS,
+            "this act already has its ask; a changed act is a new ask",
+        ));
     }
     let state = ASK_LIFE.go(AskState::None, AskMove::Open, AskState::Open)?;
     let mut rungs = ladder.rungs;
@@ -642,12 +912,18 @@ pub fn open(view: &dyn View, plan: &AskPlan, act: &Act, asker: &Asker, ladder: L
         proof: plan.proof.clone(),
         silence: plan.silence,
         mode: plan.mode,
-        rung_ends: rungs.first().and_then(|r| r.waits_ms).map(|w| Moment(now.0.saturating_add(w))),
+        rung_ends: rungs
+            .first()
+            .and_then(|r| r.waits_ms)
+            .map(|w| Moment(now.0.saturating_add(w))),
         rungs,
         skipped: ladder.skipped,
         rung: 0,
         cutoff: asker.cutoff,
-        window_ends: plan.proof.window_ms.map(|w| Moment(now.0.saturating_add(w))),
+        window_ends: plan
+            .proof
+            .window_ms
+            .map(|w| Moment(now.0.saturating_add(w))),
         window_passed: false,
         objections: BTreeSet::new(),
         votes: BTreeMap::new(),
@@ -665,13 +941,23 @@ pub fn open(view: &dyn View, plan: &AskPlan, act: &Act, asker: &Asker, ladder: L
         ask.state = ASK_LIFE.go(ask.state, AskMove::LetGo, AskState::LetGo)?;
         ask.closed = Some(words::LET_GO);
         ask.rung_ends = None;
-        return Ok((ask.clone(), batch.owe(WORK_SETTLED, marker_key(id)).and(put_ask(&ask, None))));
+        return Ok((
+            ask.clone(),
+            batch
+                .owe(WORK_SETTLED, marker_key(id))
+                .and(put_ask(&ask, None)),
+        ));
     }
 
     if let Some(slot) = asker.slot {
         for (_, stored) in view.scan(&TABLE_ASK, &[]) {
-            let Some(mut old) = stored.read::<AskRow>() else { continue };
-            if old.asker != asker.person || old.slot != Some(slot) || !matches!(old.state, AskState::Open | AskState::Held) {
+            let Some(mut old) = stored.read::<AskRow>() else {
+                continue;
+            };
+            if old.asker != asker.person
+                || old.slot != Some(slot)
+                || !matches!(old.state, AskState::Open | AskState::Held)
+            {
                 continue;
             }
             decides_here(&old, here)?;
@@ -742,7 +1028,9 @@ pub fn on_due(view: &dyn View, id: AskId, here: &Here) -> Result<Batch, Refusal>
     if matches!(silence.end, End::LetGoAt(cutoff) if cutoff <= now) {
         ask.state = ASK_LIFE.go(ask.state, AskMove::LetGo, AskState::LetGo)?;
         ask.closed = Some(words::LET_GO);
-        return Ok(disarm_all(view, &ask, now)?.and(put_ask(&ask, Some(&prior))).owe(WORK_SETTLED, marker_key(id)));
+        return Ok(disarm_all(view, &ask, now)?
+            .and(put_ask(&ask, Some(&prior)))
+            .owe(WORK_SETTLED, marker_key(id)));
     }
     if ask.window_ends.is_some_and(|w| w <= now) && !ask.window_passed {
         ask.window_passed = true;
@@ -759,7 +1047,9 @@ pub fn on_due(view: &dyn View, id: AskId, here: &Here) -> Result<Batch, Refusal>
             // CK-3: a rung's wait running out climbs; it never grants.
             ask.state = ASK_LIFE.go(ask.state, AskMove::Climb, AskState::Open)?;
             ask.rung = next;
-            ask.rung_ends = ask.rungs[next as usize].waits_ms.map(|w| Moment(now.0.saturating_add(w)));
+            ask.rung_ends = ask.rungs[next as usize]
+                .waits_ms
+                .map(|w| Moment(now.0.saturating_add(w)));
             if let Some(at) = ask.rung_ends {
                 batch = batch.and(arm_at(view, &rung_due(id, next), at, ask.act.place, here)?);
             }
@@ -776,7 +1066,12 @@ pub fn on_due(view: &dyn View, id: AskId, here: &Here) -> Result<Batch, Refusal>
 /// answer is wanted or the go that is wanted has landed; otherwise it keeps waiting for the answer.
 /// `by` is the move that frees it: the window's end, or the end of an objection.
 fn settle_if_free(ask: &mut AskRow, by: AskMove, now: Moment) -> Result<Batch, Refusal> {
-    let approved: Vec<PersonId> = ask.votes.iter().filter(|(_, r)| r.is_go()).map(|(p, _)| *p).collect();
+    let approved: Vec<PersonId> = ask
+        .votes
+        .iter()
+        .filter(|(_, r)| r.is_go())
+        .map(|(p, _)| *p)
+        .collect();
     let enough = match (&ask.proof.answer, ask.proof.quorum) {
         (None, _) => true,
         (Some(_), Some(q)) => approved.len() as u32 >= q,
@@ -800,22 +1095,40 @@ fn settle_if_free(ask: &mut AskRow, by: AskMove, now: Moment) -> Result<Batch, R
 
 /// Give more time: the person asked extends the wait of its rung; the ask stays on that rung. A
 /// wait is only ever made longer here.
-pub fn give_more_time(view: &dyn View, id: AskId, by: PersonId, until: Moment, here: &Here) -> Result<Batch, Refusal> {
+pub fn give_more_time(
+    view: &dyn View,
+    id: AskId,
+    by: PersonId,
+    until: Moment,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let (mut ask, prior) = read_ask(view, id)?;
     decides_here(&ask, here)?;
     let on_rung = ask.current().is_some_and(|r| r.people.contains(&by));
     if !on_rung {
-        return Err(Refusal::new(words::NOT_ON_RUNG, "only a person asked on this rung gives it more time"));
+        return Err(Refusal::new(
+            words::NOT_ON_RUNG,
+            "only a person asked on this rung gives it more time",
+        ));
     }
     let Some(ends) = ask.rung_ends else {
-        return Err(Refusal::new(words::NO_WAIT_TO_EXTEND, "no wait runs out on this rung"));
+        return Err(Refusal::new(
+            words::NO_WAIT_TO_EXTEND,
+            "no wait runs out on this rung",
+        ));
     };
     if until <= ends {
-        return Err(Refusal::new(words::SHORTER_WAIT, "more time ends later than the wait it extends"));
+        return Err(Refusal::new(
+            words::SHORTER_WAIT,
+            "more time ends later than the wait it extends",
+        ));
     }
     ask.state = ASK_LIFE.go(ask.state, AskMove::GiveMoreTime, AskState::Open)?;
     ask.rung_ends = Some(until);
-    Ok(arm_at(view, &rung_due(id, ask.rung), until, ask.act.place, here)?.and(put_ask(&ask, Some(&prior))))
+    Ok(
+        arm_at(view, &rung_due(id, ask.rung), until, ask.act.place, here)?
+            .and(put_ask(&ask, Some(&prior))),
+    )
 }
 
 /// An answer, with its proof, as the Gate proved it. A key's signature over the effect digest is
@@ -851,63 +1164,44 @@ pub struct AnswerOutcome {
 /// Answer: one of the people fixed at opening, on a rung already reached, who may still answer,
 /// with the proof the ask wants, for the exact effect asked about. The first valid answer lands
 /// (CK-10); a quorum's vote and a go inside its window are kept until they settle.
-pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, here: &Here) -> Result<AnswerOutcome, Refusal> {
+pub fn answer(
+    view: &dyn View,
+    given: &AnswerGiven,
+    now_values: &AnswererNow,
+    here: &Here,
+) -> Result<AnswerOutcome, Refusal> {
     let (mut ask, prior) = read_ask(view, given.ask)?;
     decides_here(&ask, here)?;
     ask.ordinary_answer()?;
-    if let Some(first) = &ask.settlement {
-        // CK-10: the same answer sent again returns the first settlement and writes nothing.
-        if first.how == SettledBy::Answer && first.by.contains(&given.by) && first.reply == given.reply && first.effect == given.effect {
-            return Ok(AnswerOutcome { batch: Batch::new(), settlement: Some(first.clone()) });
-        }
-        return Err(Refusal::new(words::ALREADY_SETTLED, "the first valid answer landed; another changes nothing"));
+    if opening::is_opening(&ask) || given.reply == Reply::ApproveAlways {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "an opening needs the Gate's verified decision",
+        ));
     }
-    if ask.state.is_closed() {
-        return Err(Refusal::new(words::CLOSED, "the ask was let go, withdrawn or replaced; a late answer is evidence only"));
+    if let Some(first) = replay(&ask, given)? {
+        return Ok(AnswerOutcome {
+            batch: Batch::new(),
+            settlement: Some(first),
+        });
     }
-    if ask.state == AskState::HeldByObjection {
-        return Err(Refusal::new(words::HELD_BY_OBJECTION, "an Owner's objection holds this ask"));
-    }
-    // CK-4: the answer is for the exact effect asked about; a changed act is a new ask.
-    if given.effect != ask.act.effect {
-        return Err(Refusal::new(words::OTHER_EFFECT, "this answer is for another effect than the one asked about"));
-    }
-    if let AskTo::OwnProof(actor) = ask.to {
-        // The one confirm on his own proof is the acting Owner's alone (DEC-0006 `#ladder-grants`);
-        // the other Owners on its second rung may object inside the window, never answer for him.
-        if given.by != actor {
-            return Err(Refusal::new(words::NOT_ON_RUNG, "an act on the Owner's own proof is confirmed by that Owner alone; the other Owners may object"));
-        }
-    } else {
-        // CK-2: nobody settles their own ask.
-        if ask.never_answers.contains(&given.by.0) {
-            return Err(Refusal::new(words::OWN_ASK, "nobody settles their own ask: not the opener, its lineage or its forks"));
-        }
-        if !ask.reached().contains(&given.by) {
-            return Err(Refusal::new(words::NOT_ON_RUNG, "this person is not on a rung of the ask that has been reached"));
-        }
-    }
+    check_answerer(&ask, given)?;
     // The payer's own rung: the answer is about the payer's line, so the payer answers it whether or
     // not it could do the act itself. Everyone else is on no reached rung yet (refused above): no
     // Grantor answers before the payer.
     let payers_rung = ask.on_the_payers_rung();
     if !now_values.may_answer && !payers_rung {
-        return Err(Refusal::new(words::ANSWERER_WOULD_ASK, "a holder may answer only what it could do itself without asking"));
+        return Err(Refusal::new(
+            words::ANSWERER_WOULD_ASK,
+            "a holder may answer only what it could do itself without asking",
+        ));
     }
-    if given.proof == ProofKind::ModelJudgement {
-        return Err(Refusal::new(words::MODEL_IS_NO_PROOF, "a model's judgement routes an ask; it is never proof of someone's right"));
-    }
-    let Some(accepted) = &ask.proof.answer else {
-        return Err(Refusal::new(words::NO_ANSWER_WANTED, "this ask wants a delay window, not an answer: an Owner objects or lets it pass"));
-    };
-    if !accepted.contains(&given.proof) || !matches!(given.proof, ProofKind::ConfirmByHand | ProofKind::HolderKey) {
-        return Err(Refusal::new(words::PROOF_NOT_ACCEPTED, "this ask does not accept that proof"));
-    }
-    if given.proof == ProofKind::HolderKey && given.strength < Strength::Key {
-        return Err(Refusal::new(words::PROOF_NOT_ACCEPTED, "a holder's key is a key bound to the person"));
-    }
+    check_proof(&ask, given)?;
     if given.reply == Reply::StopAsking && !ask.act.guarded(ask.asker_kind).is_empty() {
-        return Err(Refusal::new(words::FLOOR_NOT_LOOSENED, "no stop-asking reaches a guarded act"));
+        return Err(Refusal::new(
+            words::FLOOR_NOT_LOOSENED,
+            "no stop-asking reaches a guarded act",
+        ));
     }
     if payers_rung && given.reply == Reply::StopAsking {
         return Err(Refusal::new(
@@ -934,57 +1228,188 @@ pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, he
             // Nobody else can be asked: the ladder is used up, and silence does what it does.
             None => used_up(&mut ask, now)?,
         };
-        return Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement: ask.settlement.clone() });
+        return Ok(AnswerOutcome {
+            batch: batch.and(put_ask(&ask, Some(&prior))),
+            settlement: ask.settlement.clone(),
+        });
     }
-    let settle = |ask: &mut AskRow, by: Vec<PersonId>, proof: ProofKind| -> Result<Settlement, Refusal> {
-        ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Answered)?;
-        let s = Settlement { reply: given.reply, by, proof: Some(proof), how: SettledBy::Answer, effect: ask.act.effect, at: now };
-        ask.settlement = Some(s.clone());
-        ask.rung_ends = None;
-        Ok(s)
-    };
-    let mut settlement = None;
-    if given.reply == Reply::Deny {
-        settlement = Some(settle(&mut ask, vec![given.by], given.proof)?);
-    } else {
-        ask.votes.insert(given.by, given.reply);
-        let quorum = ask.proof.quorum;
-        // A quorum is counted against the live holders inside the write (step 3, 1.15 row "answer").
-        let goes: Vec<PersonId> = ask
-            .votes
-            .iter()
-            .filter(|(p, r)| r.is_go() && (quorum.is_none() || now_values.live_holders.contains(p)))
-            .map(|(p, _)| *p)
-            .collect();
-        let quorum_met = quorum.is_none_or(|q| goes.len() as u32 >= q);
+    let mut settlement = ask.cast(given, now);
+    if given.reply.is_go() {
+        // A quorum is counted against the live holders inside the write (step 3, 1.15).
+        if ask.proof.quorum.is_some() {
+            settlement.proof = Some(ProofKind::Quorum);
+            settlement.by = ask
+                .votes
+                .iter()
+                .filter(|(p, r)| r.is_go() && now_values.live_holders.contains(p))
+                .map(|(p, _)| *p)
+                .collect();
+        }
+        let quorum_met = ask
+            .proof
+            .quorum
+            .is_none_or(|q| settlement.by.len() as u32 >= q);
         let window_running = ask.proof.window_ms.is_some() && !ask.window_passed;
-        let mut batch = Batch::new();
-        if quorum_met && !window_running {
-            let proof = if quorum.is_some() { ProofKind::Quorum } else { given.proof };
-            let by = if quorum.is_some() { goes } else { vec![given.by] };
-            settlement = Some(settle(&mut ask, by, proof)?);
-        } else {
-            ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, ask.state)?;
-            if quorum_met {
-                // The go that is wanted has landed; only the window is left. The ladder stops climbing.
-                ask.rung_ends = None;
-                for rung in 0..ask.rungs.len() as u32 {
-                    batch = batch.and(disarm_waiting(view, &rung_due(ask.id, rung), now)?);
-                }
-            }
-        }
-        if settlement.is_none() {
-            return Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement });
+        if !quorum_met || window_running {
+            return keep_vote(view, ask, prior, now, quorum_met);
         }
     }
+    let mut batch = settle_answer(view, &mut ask, settlement)?;
+    if given.reply == Reply::StopAsking {
+        batch = batch.and(write_standing_row(view, &ask, given.by)?);
+    }
+    Ok(AnswerOutcome {
+        batch: batch.and(put_ask(&ask, Some(&prior))),
+        settlement: ask.settlement,
+    })
+}
+
+// CK-10: an opening always has one answer and keeps its exact proof. Ordinary settlements
+// can instead record a quorum, not the proof of the individual who is answering again.
+fn replay(ask: &AskRow, given: &AnswerGiven) -> Result<Option<Settlement>, Refusal> {
+    let Some(first) = &ask.settlement else {
+        return Ok(None);
+    };
+    if first.how == SettledBy::Answer
+        && first.by.contains(&given.by)
+        && first.reply == given.reply
+        && first.effect == given.effect
+        && (!opening::is_opening(ask) || first.proof == Some(given.proof))
+    {
+        return Ok(Some(first.clone()));
+    }
+    Err(Refusal::new(
+        words::ALREADY_SETTLED,
+        "the first valid answer landed; another changes nothing",
+    ))
+}
+
+fn check_answerer(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
+    if ask.state.is_closed() {
+        return Err(Refusal::new(
+            words::CLOSED,
+            "the ask was let go, withdrawn or replaced; a late answer is evidence only",
+        ));
+    }
+    if ask.state == AskState::HeldByObjection {
+        return Err(Refusal::new(
+            words::HELD_BY_OBJECTION,
+            "an Owner's objection holds this ask",
+        ));
+    }
+    // CK-4: the answer is for the exact effect asked about; a changed act is a new ask.
+    if given.effect != ask.act.effect {
+        return Err(Refusal::new(
+            words::OTHER_EFFECT,
+            "this answer is for another effect than the one asked about",
+        ));
+    }
+    if let AskTo::OwnProof(actor) = ask.to {
+        // The one confirm on his own proof is the acting Owner's alone (DEC-0006 `#ladder-grants`);
+        // the other Owners on its second rung may object inside the window, never answer for him.
+        if given.by != actor {
+            return Err(Refusal::new(
+                words::NOT_ON_RUNG,
+                "an act on the Owner's own proof is confirmed by that Owner alone; the other Owners may object",
+            ));
+        }
+    } else {
+        // CK-2: nobody settles their own ask.
+        if ask.never_answers.contains(&given.by.0) {
+            return Err(Refusal::new(
+                words::OWN_ASK,
+                "nobody settles their own ask: not the opener, its lineage or its forks",
+            ));
+        }
+        if !ask.reached().contains(&given.by) {
+            return Err(Refusal::new(
+                words::NOT_ON_RUNG,
+                "this person is not on a rung of the ask that has been reached",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_proof(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
+    if given.proof == ProofKind::ModelJudgement {
+        return Err(Refusal::new(
+            words::MODEL_IS_NO_PROOF,
+            "a model's judgement routes an ask; it is never proof of someone's right",
+        ));
+    }
+    let Some(accepted) = &ask.proof.answer else {
+        return Err(Refusal::new(
+            words::NO_ANSWER_WANTED,
+            "this ask wants a delay window, not an answer: an Owner objects or lets it pass",
+        ));
+    };
+    if !accepted.contains(&given.proof)
+        || !matches!(given.proof, ProofKind::ConfirmByHand | ProofKind::HolderKey)
+    {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "this ask does not accept that proof",
+        ));
+    }
+    if given.proof == ProofKind::HolderKey && given.strength < Strength::Key {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "a holder's key is a key bound to the person",
+        ));
+    }
+    Ok(())
+}
+
+impl AskRow {
+    fn cast(&mut self, given: &AnswerGiven, now: Moment) -> Settlement {
+        if given.reply.is_go() {
+            self.votes.insert(given.by, given.reply);
+        }
+        Settlement {
+            reply: given.reply,
+            by: vec![given.by],
+            proof: Some(given.proof),
+            how: SettledBy::Answer,
+            effect: self.act.effect,
+            at: now,
+        }
+    }
+}
+
+// Only an ordinary ask can still be waiting after a valid answer.
+fn keep_vote(
+    view: &dyn View,
+    mut ask: AskRow,
+    prior: Row,
+    now: Moment,
+    quorum_met: bool,
+) -> Result<AnswerOutcome, Refusal> {
+    ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, ask.state)?;
     let mut batch = Batch::new();
-    if let Some(s) = &settlement {
-        batch = batch.and(disarm_all(view, &ask, now)?).owe(WORK_SETTLED, marker_key(ask.id));
-        if s.reply == Reply::StopAsking {
-            batch = batch.and(write_standing_row(view, &ask, given.by)?);
+    if quorum_met {
+        // The go has landed. Only the window is left, so the ladder stops climbing.
+        ask.rung_ends = None;
+        for rung in 0..ask.rungs.len() as u32 {
+            batch = batch.and(disarm_waiting(view, &rung_due(ask.id, rung), now)?);
         }
     }
-    Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement })
+    Ok(AnswerOutcome {
+        batch: batch.and(put_ask(&ask, Some(&prior))),
+        settlement: None,
+    })
+}
+
+fn settle_answer(
+    view: &dyn View,
+    ask: &mut AskRow,
+    settlement: Settlement,
+) -> Result<Batch, Refusal> {
+    ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Answered)?;
+    let now = settlement.at;
+    ask.settlement = Some(settlement);
+    ask.rung_ends = None;
+    Ok(disarm_all(view, ask, now)?.owe(WORK_SETTLED, marker_key(ask.id)))
 }
 
 fn check_handover_waiting(ask: &AskRow, here: &Here) -> Result<(), Refusal> {
@@ -1022,11 +1447,7 @@ fn check_handover_waiting(ask: &AskRow, here: &Here) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn check_handover_given(
-    ask: &AskRow,
-    owner: PersonId,
-    given: &AnswerGiven,
-) -> Result<(), Refusal> {
+fn check_handover_given(ask: &AskRow, owner: PersonId, given: &AnswerGiven) -> Result<(), Refusal> {
     if given.effect != ask.act.effect {
         return Err(Refusal::new(
             words::OTHER_EFFECT,
@@ -1072,14 +1493,14 @@ fn check_handover_proof(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal
             "a device hand-over requires a holder's key",
         ));
     }
-    if given.reply == Reply::StopAsking {
+    if matches!(given.reply, Reply::StopAsking | Reply::ApproveAlways) {
         return Err(Refusal::new(
             words::FLOOR_NOT_LOOSENED,
-            "no stop-asking reaches a guarded device hand-over",
+            "a device hand-over cannot give standing approval",
         ));
     }
-    let blocked = ask.proof.quorum.is_some()
-        || (ask.proof.window_ms.is_some() && !ask.window_passed);
+    let blocked =
+        ask.proof.quorum.is_some() || (ask.proof.window_ms.is_some() && !ask.window_passed);
     if given.reply.is_go() && blocked {
         return Err(Refusal::new(
             words::PROOF_NOT_ACCEPTED,
@@ -1130,14 +1551,19 @@ pub fn settle_handover(
             ASK_LIFE.go(answered, AskMove::Spend, AskState::Spent)?
         }
         Reply::Deny => answered,
-        Reply::StopAsking => unreachable!("checked in check_handover_given"),
+        Reply::StopAsking | Reply::ApproveAlways => {
+            unreachable!("checked in check_handover_given")
+        }
     };
     ask.settlement = Some(settlement.clone());
     ask.rung_ends = None;
     let request_key = handover_key(ask.id);
     let batch = disarm_all(view, &ask, here.now)?
         .and(put_ask(&ask, Some(&prior)))
-        .expect(request_key.clone(), Expected::Version(request_row.version()))
+        .expect(
+            request_key.clone(),
+            Expected::Version(request_row.version()),
+        )
         .delete(request_key);
     Ok(AnswerOutcome {
         batch,
@@ -1153,8 +1579,15 @@ fn payers_go_settles(ask: &AskRow, payer: PersonId, now_values: &AnswererNow) ->
     if matches!(ask.to, AskTo::Payer(_)) {
         return true;
     }
-    let on_a_later_rung = ask.rungs.iter().skip(ask.rung as usize + 1).any(|r| r.people.contains(&payer));
-    on_a_later_rung && now_values.may_answer && ask.proof.quorum.is_none() && ask.proof.window_ms.is_none()
+    let on_a_later_rung = ask
+        .rungs
+        .iter()
+        .skip(ask.rung as usize + 1)
+        .any(|r| r.people.contains(&payer));
+    on_a_later_rung
+        && now_values.may_answer
+        && ask.proof.quorum.is_none()
+        && ask.proof.window_ms.is_none()
 }
 
 // TRIAL[checkin-9]: step 3 says "approve and stop asking" is also a give of Grant (1.8); built as a standing mode row (rung 0), since a Grant gives powers, not modes.
@@ -1163,7 +1596,14 @@ fn write_standing_row(view: &dyn View, ask: &AskRow, by: PersonId) -> Result<Bat
     let whom = Whom::Person(ask.asker);
     let author = Author::StopAsking(by);
     let id = mode_row_id(&about, &ask.act.reach, &whom, &author);
-    let row = ModeRow { id, about, at: ask.act.reach, whom, mode: Mode::NeverAsk, author };
+    let row = ModeRow {
+        id,
+        about,
+        at: ask.act.reach,
+        whom,
+        mode: Mode::NeverAsk,
+        author,
+    };
     write_row(view, &RowChange::Put(row), ask.act.place)
 }
 
@@ -1179,7 +1619,12 @@ pub enum WithdrawReason {
 /// that is not yet bound is withdrawn with it (CK-12); one already bound is not: the effect may
 /// have left.
 // CHOICE[C34]: a held ask stays answerable; a cancelled run, an ended fork, a pack switched off or a new ask for the slot voids the ask and its unbound go.
-pub fn withdraw(view: &dyn View, id: AskId, why: WithdrawReason, here: &Here) -> Result<Batch, Refusal> {
+pub fn withdraw(
+    view: &dyn View,
+    id: AskId,
+    why: WithdrawReason,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let word = match why {
         WithdrawReason::RunCancelled => words::WITHDRAWN_RUN_CANCELLED,
         WithdrawReason::ForkEnded => words::WITHDRAWN_FORK_ENDED,
@@ -1198,7 +1643,12 @@ pub enum GateWithdrawReason {
 
 /// Withdraw by the Gate: as [`withdraw`], closing with the Gate's own word.
 // TRIAL[checkin-27]: the withdraw row of 1.15 names three reasons (run cancelled, fork ended, pack switched off); "the held act was dropped" is not among them, and 1.17's drop follows the ask's end rather than causing it.
-pub fn withdraw_by_gate(view: &dyn View, id: AskId, why: GateWithdrawReason, here: &Here) -> Result<Batch, Refusal> {
+pub fn withdraw_by_gate(
+    view: &dyn View,
+    id: AskId,
+    why: GateWithdrawReason,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let word = match why {
         GateWithdrawReason::HeldActDropped => words::WITHDRAWN_HELD_ACT_DROPPED,
     };
@@ -1210,27 +1660,47 @@ fn withdraw_with(view: &dyn View, id: AskId, word: Name, here: &Here) -> Result<
     decides_here(&ask, here)?;
     match ask.state {
         AskState::Bound | AskState::Spent => {
-            return Err(Refusal::new(words::GO_BOUND, "a go bound to its act is not withdrawn: the effect may have left"));
+            return Err(Refusal::new(
+                words::GO_BOUND,
+                "a go bound to its act is not withdrawn: the effect may have left",
+            ));
         }
         AskState::Answered if !ask.go_state() => {
-            return Err(Refusal::new(words::NOTHING_TO_WITHDRAW, "a denied ask allows nothing already"));
+            return Err(Refusal::new(
+                words::NOTHING_TO_WITHDRAW,
+                "a denied ask allows nothing already",
+            ));
         }
         _ => {}
     }
     ask.state = ASK_LIFE.go(ask.state, AskMove::Withdraw, AskState::Withdrawn)?;
     ask.closed = Some(word);
-    Ok(disarm_all(view, &ask, here.now)?.and(put_ask(&ask, Some(&prior))).owe(WORK_SETTLED, marker_key(id)))
+    Ok(disarm_all(view, &ask, here.now)?
+        .and(put_ask(&ask, Some(&prior)))
+        .owe(WORK_SETTLED, marker_key(id)))
 }
 
 /// An Owner objects inside the delay window: the ask is held by the objection.
-pub fn object(view: &dyn View, id: AskId, by: PersonId, by_is_owner: bool, here: &Here) -> Result<Batch, Refusal> {
+pub fn object(
+    view: &dyn View,
+    id: AskId,
+    by: PersonId,
+    by_is_owner: bool,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let (mut ask, prior) = read_ask(view, id)?;
     decides_here(&ask, here)?;
     if ask.proof.window_ms.is_none() || ask.window_passed {
-        return Err(Refusal::new(words::NO_WINDOW, "only an ask inside its delay window takes an objection"));
+        return Err(Refusal::new(
+            words::NO_WINDOW,
+            "only an ask inside its delay window takes an objection",
+        ));
     }
     if !by_is_owner || by == ask.asker {
-        return Err(Refusal::new(words::NOT_AN_OWNER, "another Owner objects inside the veto window"));
+        return Err(Refusal::new(
+            words::NOT_AN_OWNER,
+            "another Owner objects inside the veto window",
+        ));
     }
     ask.state = ASK_LIFE.go(ask.state, AskMove::Object, AskState::HeldByObjection)?;
     ask.objections.insert(by);
@@ -1245,24 +1715,44 @@ pub enum ObjectionEnd {
     /// Objectors who are no longer Owners: only live Owners' objections count.
     OwnersNow { live_owners: BTreeSet<PersonId> },
     /// The live Owners agree.
-    OwnersAgree { agreeing: BTreeSet<PersonId>, live_owners: BTreeSet<PersonId> },
+    OwnersAgree {
+        agreeing: BTreeSet<PersonId>,
+        live_owners: BTreeSet<PersonId>,
+    },
 }
 
 /// An objection ends. "The act is free only when the window's end has also passed and no live
 /// objection is left" [code, `src/federation/pending_act.rs:1059-1067`].
-pub fn end_objection(view: &dyn View, id: AskId, how: &ObjectionEnd, here: &Here) -> Result<Batch, Refusal> {
+pub fn end_objection(
+    view: &dyn View,
+    id: AskId,
+    how: &ObjectionEnd,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let (mut ask, prior) = read_ask(view, id)?;
     decides_here(&ask, here)?;
     if ask.state != AskState::HeldByObjection {
-        return Err(Refusal::new(words::NOT_HELD_BY_OBJECTION, "no objection holds this ask"));
+        return Err(Refusal::new(
+            words::NOT_HELD_BY_OBJECTION,
+            "no objection holds this ask",
+        ));
     }
     match how {
         ObjectionEnd::TakenBack { by } => {
             ask.objections.remove(by);
         }
-        ObjectionEnd::OwnersNow { live_owners } => ask.objections.retain(|p| live_owners.contains(p)),
-        ObjectionEnd::OwnersAgree { agreeing, live_owners } => {
-            if live_owners.iter().filter(|p| **p != ask.asker).all(|p| agreeing.contains(p)) {
+        ObjectionEnd::OwnersNow { live_owners } => {
+            ask.objections.retain(|p| live_owners.contains(p))
+        }
+        ObjectionEnd::OwnersAgree {
+            agreeing,
+            live_owners,
+        } => {
+            if live_owners
+                .iter()
+                .filter(|p| **p != ask.asker)
+                .all(|p| agreeing.contains(p))
+            {
                 ask.objections.clear();
             }
         }
@@ -1284,19 +1774,34 @@ pub fn end_objection(view: &dyn View, id: AskId, how: &ObjectionEnd, here: &Here
 fn spendable(ask: &AskRow, act: Id, effect: Id) -> Result<(), Refusal> {
     ask.ordinary_answer()?;
     if ask.state.is_closed() {
-        return Err(Refusal::new(words::CLOSED, "the ask was let go, withdrawn or replaced: it allows nothing (CK-12)"));
+        return Err(Refusal::new(
+            words::CLOSED,
+            "the ask was let go, withdrawn or replaced: it allows nothing (CK-12)",
+        ));
     }
     if act != ask.act.held_act {
-        return Err(Refusal::new(words::OTHER_ACT, "this go is for another act; an answer is spent by no other act (GA-9)"));
+        return Err(Refusal::new(
+            words::OTHER_ACT,
+            "this go is for another act; an answer is spent by no other act (GA-9)",
+        ));
     }
     if effect != ask.act.effect {
-        return Err(Refusal::new(words::OTHER_EFFECT, "this go is for another effect than the one asked about"));
+        return Err(Refusal::new(
+            words::OTHER_EFFECT,
+            "this go is for another effect than the one asked about",
+        ));
     }
     match ask.state {
-        AskState::Spent => Err(Refusal::new(words::ALREADY_SPENT, "this go was spent once already")),
+        AskState::Spent => Err(Refusal::new(
+            words::ALREADY_SPENT,
+            "this go was spent once already",
+        )),
         AskState::Bound | AskState::WindowPassed | AskState::GoneAhead => Ok(()),
         AskState::Answered if ask.go_state() => Ok(()),
-        _ => Err(Refusal::new(words::NOT_A_GO, "this ask holds no go to spend")),
+        _ => Err(Refusal::new(
+            words::NOT_A_GO,
+            "this ask holds no go to spend",
+        )),
     }
 }
 
@@ -1304,7 +1809,13 @@ fn spendable(ask: &AskRow, act: Id, effect: Id) -> Result<(), Refusal> {
 /// that leaves the Store. The batch expects the ask exactly as read, so two binds from one moment
 /// cannot both land.
 // CHOICE[C29]: bind the answer to its act before an effect leaves the Store; spend it after; never restart the act by itself after a crash.
-pub fn bind(view: &dyn View, id: AskId, act: Id, effect: Id, here: &Here) -> Result<Batch, Refusal> {
+pub fn bind(
+    view: &dyn View,
+    id: AskId,
+    act: Id,
+    effect: Id,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let (mut ask, prior) = read_ask(view, id)?;
     decides_here(&ask, here)?;
     spendable(&ask, act, effect)?;
@@ -1319,7 +1830,13 @@ pub fn bind(view: &dyn View, id: AskId, act: Id, effect: Id, here: &Here) -> Res
 /// all, and of two spends from one moment the second is stale (CK-5).
 // CHOICE[C28]: only the Gate spends a settled answer and keeps the held act; Check-in never applies an effect.
 // TRIAL[checkin-13]: step 3 keeps "used once" twice: here on the ask (CK-5) and on Grant's pass that "approve once" lands on (OP-1); the Gate must spend one of them, not both.
-pub fn spend(view: &dyn View, id: AskId, act: Id, effect: Id, here: &Here) -> Result<Batch, Refusal> {
+pub fn spend(
+    view: &dyn View,
+    id: AskId,
+    act: Id,
+    effect: Id,
+    here: &Here,
+) -> Result<Batch, Refusal> {
     let (mut ask, prior) = read_ask(view, id)?;
     decides_here(&ask, here)?;
     spendable(&ask, act, effect)?;
@@ -1363,7 +1880,10 @@ fn waiting_for(row: &Row) -> BTreeSet<Vec<u8>> {
     let Some(ask) = row.read::<AskRow>().filter(|a| a.state.is_waiting()) else {
         return BTreeSet::new();
     };
-    ask.reached().into_iter().map(|person| person.0.to_stored().to_vec()).collect()
+    ask.reached()
+        .into_iter()
+        .map(|person| person.0.to_stored().to_vec())
+        .collect()
 }
 
 /// The open asks that `for_whom` may answer or object to, in id order. This is the empty
@@ -1387,7 +1907,9 @@ pub fn open_asks(view: &dyn View, for_whom: PersonId) -> Vec<OpenAsk> {
             rung: a.rung,
             state: a.state,
             may_object: a.to == AskTo::OtherOwners
-                || (matches!(a.to, AskTo::OwnProof(actor) if actor != for_whom) && a.proof.window_ms.is_some() && !a.window_passed),
+                || (matches!(a.to, AskTo::OwnProof(actor) if actor != for_whom)
+                    && a.proof.window_ms.is_some()
+                    && !a.window_passed),
             opened_at: a.opened_at,
             rung_ends: a.rung_ends,
             cutoff: a.cutoff,
@@ -1406,8 +1928,19 @@ pub fn notice(view: &dyn View, id: AskId) -> Option<Notice> {
     }
     let held = ask.state == AskState::Held;
     let everyone = held || matches!(ask.to, AskTo::OwnProof(_));
-    let to = if everyone { ask.reached() } else { ask.current().map(|r| r.people.clone()).unwrap_or_default() };
-    Some(Notice { ask: id, to, rung: ask.rung, class: ask.act.class.clone(), effect: ask.act.effect, held })
+    let to = if everyone {
+        ask.reached()
+    } else {
+        ask.current().map(|r| r.people.clone()).unwrap_or_default()
+    };
+    Some(Notice {
+        ask: id,
+        to,
+        rung: ask.rung,
+        class: ask.act.class.clone(),
+        effect: ask.act.effect,
+        held,
+    })
 }
 
 /// The markers Check-in's moves may owe for one ask, as (work, key): the settlement's
@@ -1417,7 +1950,10 @@ pub fn notice(view: &dyn View, id: AskId) -> Option<Notice> {
 /// `tick` (NOTES-J2: tick-4 and the notice's clear). A settled ask owes no notice.
 // TRIAL[checkin-21]: the short way (the answer and the act in the answer's own call) is against 1.17's row "resume" ("the Gate, at `tick`, from the marker"); not built: these keys let the tick's act clear both markers in its own commit.
 pub fn owed_markers(id: AskId) -> Vec<(Name, Vec<u8>)> {
-    vec![(WORK_SETTLED, marker_key(id)), (WORK_NOTICE, marker_key(id))]
+    vec![
+        (WORK_SETTLED, marker_key(id)),
+        (WORK_NOTICE, marker_key(id)),
+    ]
 }
 
 /// On what a resumed act goes: the settled answer of its ask (gate-g6-3). `GoBasis` keeps its
@@ -1443,7 +1979,15 @@ pub fn settled_go(ask: &AskRow) -> Option<SettledGo> {
         return None;
     }
     let s = ask.settlement.as_ref()?;
-    Some(SettledGo { ask: ask.id, state: ask.state, how: s.how, by: s.by.clone(), proof: s.proof, effect: s.effect, at: s.at })
+    Some(SettledGo {
+        ask: ask.id,
+        state: ask.state,
+        how: s.how,
+        by: s.by.clone(),
+        proof: s.proof,
+        effect: s.effect,
+        at: s.at,
+    })
 }
 
 /// An answer given on a machine that does not decide the ask: written as a row that travels, so
@@ -1452,7 +1996,12 @@ pub fn settled_go(ask: &AskRow) -> Option<SettledGo> {
 pub fn pass_answer_on(given: &AnswerGiven, given_on: Id, place: Place) -> Batch {
     let key = RowKey::new(
         TABLE_ANSWER_GIVEN,
-        [given.ask.0.to_stored().as_slice(), given.by.0.to_stored().as_slice(), given_on.to_stored().as_slice()].concat(),
+        [
+            given.ask.0.to_stored().as_slice(),
+            given.by.0.to_stored().as_slice(),
+            given_on.to_stored().as_slice(),
+        ]
+        .concat(),
     );
     Batch::new().put(Draft::of(key, KIND_ANSWER_GIVEN, place, given))
 }
@@ -1461,7 +2010,10 @@ pub fn pass_answer_on(given: &AnswerGiven, given_on: Id, place: Place) -> Batch 
 pub fn answers_passed_on(view: &dyn View) -> Vec<(RowKey, AnswerGiven)> {
     view.scan(&TABLE_ANSWER_GIVEN, &[])
         .into_iter()
-        .filter_map(|(key, row)| row.read::<AnswerGiven>().map(|a| (RowKey::new(TABLE_ANSWER_GIVEN, key), a)))
+        .filter_map(|(key, row)| {
+            row.read::<AnswerGiven>()
+                .map(|a| (RowKey::new(TABLE_ANSWER_GIVEN, key), a))
+        })
         .collect()
 }
 
@@ -1504,7 +2056,9 @@ mod handover_settle_tests {
             basis: tid("basis"),
             machine: tid("machine-1"),
         };
-        writer.apply(Change::from_batch(batch, &stamp)).expect("commit lands");
+        writer
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("commit lands");
     }
 
     fn open_handover(
@@ -1641,7 +2195,10 @@ mod handover_settle_tests {
         assert_eq!(row.state, AskState::Spent);
         assert_eq!(row.bound_to, Some(answer_call));
         assert_eq!(settled_go(&row), None);
-        assert_eq!(read_handover(&after, ask).unwrap_err().word, words::NO_SUCH_ASK);
+        assert_eq!(
+            read_handover(&after, ask).unwrap_err().word,
+            words::NO_SUCH_ASK
+        );
 
         // Even the same Owner with the same reply and effect is refused ALREADY_SETTLED.
         let late = settle_handover(
@@ -1773,7 +2330,10 @@ mod handover_settle_tests {
         let (row, _) = read_ask(&after, ask).unwrap();
         assert_eq!(row.state, AskState::Answered);
         assert_eq!(settled_go(&row), None);
-        assert_eq!(read_handover(&after, ask).unwrap_err().word, words::NO_SUCH_ASK);
+        assert_eq!(
+            read_handover(&after, ask).unwrap_err().word,
+            words::NO_SUCH_ASK
+        );
         assert_eq!(
             settle_handover(
                 &after,
