@@ -196,6 +196,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&[PlaceKind::Vault])
         .risky(),
+        KeyDecl::new(
+            keys::CARRY,
+            Value::Map(Default::default()),
+            Value::Map(Default::default()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
     ]
 }
 

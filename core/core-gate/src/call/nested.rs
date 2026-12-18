@@ -700,6 +700,117 @@ impl<'g> GateCalls<'g> {
         let person = self.for_whom.or(self.chain.first().copied()).and_then(|h| h.person_id());
         Ok((view, core_setting::ReadAt { chain, person, machine: Some(machine), item: None, row: None }))
     }
+
+    fn check_room_member(
+        &self,
+        room: core_base::fingerprint::Id,
+        person: core_base::fingerprint::Id,
+    ) -> Option<bool> {
+        use core_rows::conversation::PORT_CONVERSATION_KEEPER;
+
+        if self.stopped.borrow().is_some() {
+            return Some(false);
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        let keeper = gate
+            .tables
+            .keeper_of(&PORT_CONVERSATION_KEEPER)
+            .is_some_and(|pin| pin.name == self.pack);
+        if !keeper || !gate.folded.people.is_in(&core_people::PersonId(person)) {
+            return Some(false);
+        }
+        let whole = self.header.memory.act_view().whole();
+        let row = whole.get(&RowKey::by_id(core_scope::TABLE_ROOM, room))?;
+        let roster = core_scope::room::RoomRoster::from_bytes(&row.body).ok()?;
+        let same_place = *roster.place() == self.place;
+        Some(same_place && roster.state_of(&person) == core_scope::room::RoomState::In)
+    }
+
+    fn check_person_own_power(
+        &self,
+        person: core_base::fingerprint::Id,
+        power: &Name,
+    ) -> Option<bool> {
+        if self.stopped.borrow().is_some() {
+            return Some(false);
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        let own = gate
+            .compiled
+            .iter()
+            .any(|d| d.name == self.pack && d.verbs.iter().any(|v| v.power == *power));
+        let pid = core_people::PersonId(person);
+        if !own || !gate.folded.people.is_in(&pid) {
+            return Some(false);
+        }
+        let whole = self.header.memory.act_view().whole();
+        let chain = match self.place.project {
+            core_rows::scope::Axis::One(p) => {
+                core_project::parent_chain(&whole, core_project::ProjectId(p)).unwrap_or_default()
+            }
+            core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(self.place),
+        };
+        let at = core_setting::ReadAt {
+            chain: chain.clone(),
+            person: None,
+            machine: None,
+            item: None,
+            row: None,
+        };
+        let role_val = core_setting::value_in_force(
+            &whole,
+            &gate.tables.keys,
+            &core_grant::KEY_ROLE_TABLE,
+            &at,
+        )
+        .ok()?
+        .value;
+        let role_table = core_grant::with_presets(role_val, gate.verbs.role_presets());
+        let allowed = core_grant::judge(
+            &Holder::person(pid),
+            power,
+            &core_grant::Reach::At(self.place),
+            &gate.folded.grant,
+            &role_table,
+            &gate.folded.people,
+            &chain,
+            self.times.authority,
+        )
+        .into_result()
+        .ok()?;
+        Some(grants_unpaused(&gate, &whole, &at, &allowed, self.times.recording))
+    }
+}
+
+fn grants_unpaused(
+    gate: &Gate,
+    whole: &dyn View,
+    at: &core_setting::ReadAt,
+    allowed: &core_grant::Allowed,
+    recording: core_rows::scope::Moment,
+) -> bool {
+    let pause_key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    let pause_after = gate
+        .tables
+        .keys
+        .get(&pause_key)
+        .and_then(|_| core_setting::value_in_force(whole, &gate.tables.keys, &pause_key, at).ok())
+        .and_then(|f| f.value.as_int())
+        .map_or(core_decls::setting::Value::Absent, core_decls::setting::Value::Int);
+    allowed.under.iter().filter_map(|u| u.basis.grant()).all(|id| {
+        let Some((grant, _)) = gate.folded.grant.grant(&id) else {
+            return true;
+        };
+        let last = core_grant::access::last_use_of(whole, &id);
+        core_grant::access::paused(
+            grant,
+            last,
+            &pause_after,
+            &gate.folded.people,
+            recording,
+        )
+        .is_ok()
+    })
 }
 
 /// PK6, PK7 for one port call: the pack that calls, the pack that declares the port and, for an operation inside,
@@ -1151,6 +1262,18 @@ impl CoreCalls for GateCalls<'_> {
         }
         model_reads::made_with_of_receipt(&view.whole(), stored.stamp.basis)
             .map(|m| m.answered.unwrap_or(m.model))
+    }
+
+    fn room_has_member(
+        &self,
+        room: core_base::fingerprint::Id,
+        person: core_base::fingerprint::Id,
+    ) -> bool {
+        self.check_room_member(room, person).unwrap_or(false)
+    }
+
+    fn person_has_own_power(&self, person: core_base::fingerprint::Id, power: &Name) -> bool {
+        self.check_person_own_power(person, power).unwrap_or(false)
     }
 
     // Need PERSONA-N5-RECEIPT-READ: judged on the act's proved actor, the packs the Gate proved and the folded state it holds, never on the input.

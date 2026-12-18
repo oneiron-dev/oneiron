@@ -190,6 +190,8 @@ pub mod keys {
     pub const STREAM_PARTS_MAX: Name = Name::new("talk.stream.parts_max");
     /// The most turns one page of `talk.read.room` serves; a larger ask is served this many, the rest by the cursor.
     pub const READ_ROOM_PAGE_MAX: Name = Name::new("talk.read.room_page_max");
+    /// Risky, Owner-only Vault map from exact place to return room, lead and typed handlers.
+    pub const CARRY: Name = Name::new("talk.carry");
 }
 
 /// The effect its writes reach. Not guarded.

@@ -963,6 +963,85 @@ pub struct PlaceAsks {
     pub items: Vec<PlaceAsk>,
 }
 
+/// The typed handler a configured `talk.carry` entry binds for an open item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Handler {
+    Relay,
+    Ticket,
+    Person(Id),
+}
+
+/// Scoped reason why a visible open item stays in place under a configured `talk.carry` read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitReason {
+    NoRule,
+    InvalidRule,
+    WrongRoom,
+    NotEligible,
+    NoHandler,
+    NotPermitted,
+}
+
+/// The routing projection decision for one visible open item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Decision {
+    Route { room: Id, lead: Id, handler: Handler },
+    Wait(WaitReason),
+}
+
+/// One item's decision and the proved Owner-signed `talk.carry` revision it stood on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemDecision {
+    pub id: Id,
+    pub revision: Option<Id>,
+    pub decision: Decision,
+}
+
+/// Extended `talk.read.place_asks` answer: keeps `PlaceAsks` bytes as a prefix and appends
+/// `decisions` only when nonempty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutedAsks {
+    pub items: Vec<PlaceAsk>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "read_decisions"
+    )]
+    pub decisions: Vec<ItemDecision>,
+}
+
+fn read_decisions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<ItemDecision>, D::Error> {
+    if d.is_human_readable() {
+        return Vec::<ItemDecision>::deserialize(d);
+    }
+    struct DecisionsVisitor<'a>(&'a mut bool);
+    impl<'de> serde::de::Visitor<'de> for DecisionsVisitor<'_> {
+        type Value = Vec<ItemDecision>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a sequence of item decisions")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            *self.0 = true;
+            let mut out = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+    let mut started = false;
+    match d.deserialize_seq(DecisionsVisitor(&mut started)) {
+        Ok(items) => Ok(items),
+        Err(err) if !started && err.to_string().contains("end of buffer") => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
+}
+
 /// `talk.read.last_activity`: the rooms to read, in the order the answer gives them back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadLastActivityArgs {
@@ -1021,7 +1100,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<WakeArgs>(names::WAKE_ARGS);
     w.form::<WakeLine>(names::WAKE_LINE);
     w.form::<PlaceAsksArgs>(names::PLACE_ASKS_ARGS);
-    w.form::<PlaceAsks>(names::PLACE_ASKS);
+    w.form::<RoutedAsks>(names::PLACE_ASKS);
     w.form::<CarryArgs>(names::CARRY_ARGS);
     w.form::<ReadLastActivityArgs>(names::READ_LAST_ACTIVITY_ARGS);
     w.form::<LastActivities>(names::LAST_ACTIVITIES);

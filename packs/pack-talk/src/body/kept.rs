@@ -23,7 +23,9 @@ pub(crate) mod owner_words;
 /// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
 #[path = "room_index.rs"]
 mod room_index;
-pub(crate) use self::room_index::{IndexedAsk, asks_by_index};
+pub(crate) use self::room_index::{
+    AnsweringTurn, IndexedAsk, IndexedJobEnd, IndexedRoom, asks_by_index,
+};
 
 /// What a verb asks of the kept rows.
 pub(crate) enum Ask {

@@ -720,6 +720,21 @@ pub trait CoreCalls {
         let _ = row;
         None
     }
+    /// Checks whether `room` is a standing room at this act's judged place and `person` is an
+    /// active enrolled member on its roster (`false` for any calling pack other than the
+    /// installed `memory.conversation_keeper`, any room outside this act's place, or any person
+    /// not in the vault or not currently on the room's roster).
+    fn room_has_member(&self, room: Id, person: Id) -> bool {
+        let _ = (room, person);
+        false
+    }
+    /// Checks whether `person` is active in the vault and currently holds `power` (a power of a
+    /// verb declared by the calling pack) at this act's judged place (`false` for any other
+    /// pack's power, any inactive person, or when no standing Grant or Owner role admits it).
+    fn person_has_own_power(&self, person: Id, power: &Name) -> bool {
+        let _ = (person, power);
+        false
+    }
     /// Need PERSONA-N5-RECEIPT-READ of the core wave: the acts of `person` (the proved actor, or the one the act
     /// was for) whose receipts name a model, oldest first by (moment, receipt), strictly after `after` (a page's last
     /// `(at, receipt)`; `None` from the first), at most [`MODELS_OF_ACTS_PAGE`] of them. Judged as the person's
