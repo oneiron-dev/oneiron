@@ -34,6 +34,7 @@ pub mod fenced_js;
 pub mod sandbox_run;
 pub mod typecheck;
 mod host_install;
+mod launchd;
 pub mod update;
 mod init_zsh_path;
 
