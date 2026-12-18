@@ -6,6 +6,8 @@
 use crate::forms::RentTerms;
 use core_pack_api::rows::scope::Moment;
 
+pub mod credit;
+
 /// What a box for one attempt costs at most, and when it must be gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Quote {
