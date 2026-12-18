@@ -32,6 +32,9 @@
 //!   order. A harness that speaks the door's lines itself (a readout of the frames waiting for a call) proves with it.
 //! - `<program> [--as <folder>] hook start|end ...`: a turn of an agent in its own harness starts with what the vault
 //!   recalls for it and ends kept in its room ([`crate::hook`]); never blocks the harness.
+//! - `<program> host init zsh [--to <engine-home>] [--no-shell-changes]`: puts
+//!   `<engine-home>/bin` first on `PATH` in `$ZDOTDIR/.zshrc` (or `$HOME/.zshrc`)
+//!   ([`crate::init_zsh_path`]), or prints the managed line with `--no-shell-changes`.
 //! - `<program> host update --mode automatic|on-press | --pin | --unpin`: sets the update mode
 //!   kept in `$HOME/.oneiron/update-mode.json` ([`crate::update`]); `--status [--json]` reads it
 //!   and `--now` reports a waiting update when one is present.
@@ -144,6 +147,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
         ["--as", folder, "prove", names @ ..] if !names.is_empty() => prove(folder, names),
         ["hook", event, rest @ ..] => crate::hook::main(None, event, rest),
         ["--as", folder, "hook", event, rest @ ..] => crate::hook::main(Some(folder), event, rest),
+        ["host", "init", "zsh", rest @ ..] => crate::init_zsh_path::main(program.name, rest),
         ["host", "update", rest @ ..] => crate::update::main(rest),
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
@@ -227,6 +231,7 @@ impl Program {
         eprintln!(
             "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>"
         );
+        eprintln!("usage: {p} host init zsh [--to <engine-home>] [--no-shell-changes]");
         eprintln!("usage: {p} host update --mode automatic|on-press | --pin | --unpin");
         eprintln!("usage: {p} host update --status [--json] | --now");
         ExitCode::from(2)

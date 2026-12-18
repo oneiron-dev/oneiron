@@ -34,6 +34,7 @@ pub mod fenced_js;
 pub mod sandbox_run;
 pub mod typecheck;
 pub mod update;
+mod init_zsh_path;
 
 use core_base::register::{Name, Refusal};
 use core_gate::Gate;
