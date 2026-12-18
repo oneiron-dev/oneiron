@@ -34,6 +34,9 @@ core_base::typed_id!(
 /// The table and the kind of the asks.
 pub const TABLE_ASK: Name = Name::new("checkin.ask");
 pub const KIND_ASK: Name = Name::new("checkin.ask");
+/// The local companion of an Owner's hand-over ask.
+pub const TABLE_HANDOVER: Name = Name::new("checkin.handover_request");
+pub const KIND_HANDOVER: Name = Name::new("checkin.handover_request");
 /// The table and the kind of an answer given on another machine than the deciding one.
 pub const TABLE_ANSWER_GIVEN: Name = Name::new("checkin.answer_given");
 pub const KIND_ANSWER_GIVEN: Name = Name::new("checkin.answer_given");
@@ -241,6 +244,22 @@ pub struct AskRow {
 }
 
 impl AskRow {
+    /// The checked act names the hand-over even if its companion is lost. Its target's
+    /// guarded effects remain in `reaches` alongside this discriminator.
+    pub fn is_handover(&self) -> bool {
+        self.act.reaches.contains(&KIND_HANDOVER)
+    }
+
+    fn ordinary_answer(&self) -> Result<(), Refusal> {
+        if self.is_handover() {
+            return Err(Refusal::new(
+                words::PROOF_NOT_ACCEPTED,
+                "an ordinary answer cannot release a device hand-over",
+            ));
+        }
+        Ok(())
+    }
+
     /// The people on the rungs reached so far: all rungs once the ladder is used up, and all rungs
     /// of an Owner's own proof (the actor to confirm, the other Owners told at once). The payer's own
     /// rung counts only while the ask stands on it: the payer's yes there was for the line, and for
@@ -494,6 +513,9 @@ pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
                 *p = gone;
             }
         };
+        if ask.is_handover() && ask.asker == person {
+            batch = batch.delete(handover_key(ask.id));
+        }
         swap(&mut ask.asker);
         if ask.never_answers.remove(&person.0) {
             ask.never_answers.insert(gone.0);
@@ -530,6 +552,46 @@ pub fn read_ask(view: &dyn View, id: AskId) -> Result<(AskRow, Row), Refusal> {
     let stored = view.get(&ask_key(id)).ok_or_else(|| Refusal::new(words::NO_SUCH_ASK, "no ask under this id"))?;
     let ask = stored.read::<AskRow>().ok_or_else(|| Refusal::new(words::UNREADABLE, "the ask's row cannot be read"))?;
     Ok((ask, stored))
+}
+
+/// The exact target of one hand-over. `call` is the filing CallId's value; only the
+/// Gate interprets the frame. Nothing here is a settlement or a held act to resume.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handover {
+    pub ask: AskId,
+    pub call: Id,
+    pub owner: PersonId,
+    pub requester: core_people::ProofKind,
+    pub verb: Name,
+    pub place: Place,
+    pub frame: Vec<u8>,
+    pub effect: Id,
+}
+
+pub fn handover_key(id: AskId) -> RowKey {
+    RowKey::by_id(TABLE_HANDOVER, id.0)
+}
+
+impl Handover {
+    /// Join to the opening batch, never replacing an earlier request.
+    pub fn file(&self) -> Batch {
+        let key = handover_key(self.ask);
+        Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(Draft::of(key, KIND_HANDOVER, self.place, self))
+    }
+}
+
+/// As for `read_ask`, the stored row supplies the version; absence is not a decode error.
+pub fn read_handover(view: &dyn View, id: AskId) -> Result<(Handover, Row), Refusal> {
+    let stored = view
+        .get(&handover_key(id))
+        .ok_or_else(|| Refusal::new(words::NO_SUCH_ASK, "no hand-over under this ask id"))?;
+    let request = stored
+        .read::<Handover>()
+        .filter(|r| r.ask == id && stored.kind == KIND_HANDOVER)
+        .ok_or_else(|| Refusal::new(words::UNREADABLE, "the ask's hand-over cannot be read"))?;
+    Ok((request, stored))
 }
 
 // CHOICE[C53]: the act's machine decides its ask; an answer given elsewhere is passed to it.
@@ -792,6 +854,7 @@ pub struct AnswerOutcome {
 pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, here: &Here) -> Result<AnswerOutcome, Refusal> {
     let (mut ask, prior) = read_ask(view, given.ask)?;
     decides_here(&ask, here)?;
+    ask.ordinary_answer()?;
     if let Some(first) = &ask.settlement {
         // CK-10: the same answer sent again returns the first settlement and writes nothing.
         if first.how == SettledBy::Answer && first.by.contains(&given.by) && first.reply == given.reply && first.effect == given.effect {
@@ -1061,6 +1124,7 @@ pub fn end_objection(view: &dyn View, id: AskId, how: &ObjectionEnd, here: &Here
 }
 
 fn spendable(ask: &AskRow, act: Id, effect: Id) -> Result<(), Refusal> {
+    ask.ordinary_answer()?;
     if ask.state.is_closed() {
         return Err(Refusal::new(words::CLOSED, "the ask was let go, withdrawn or replaced: it allows nothing (CK-12)"));
     }
@@ -1110,6 +1174,8 @@ pub fn spend(view: &dyn View, id: AskId, act: Id, effect: Id, here: &Here) -> Re
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenAsk {
     pub id: AskId,
+    pub held_act: Id,
+    pub handover: bool,
     pub class: Name,
     pub effect: Id,
     pub asker: PersonId,
@@ -1155,6 +1221,8 @@ pub fn open_asks(view: &dyn View, for_whom: PersonId) -> Vec<OpenAsk> {
         .filter(|a| a.state.is_waiting() && a.reached().contains(&for_whom))
         .map(|a| OpenAsk {
             id: a.id,
+            held_act: a.act.held_act,
+            handover: a.is_handover(),
             class: a.act.class.clone(),
             effect: a.act.effect,
             asker: a.asker,

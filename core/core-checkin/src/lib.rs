@@ -185,7 +185,9 @@ pub fn kinds() -> Vec<KindDecl> {
     let sudo = KindDecl::new(KIND_SUDO, TABLE_SUDO, Shape::Table)
         .stays_on_one_machine("card T23-FIRST-KEY: a sudo mode stands for a login this machine judged; on another machine it proves nothing");
     let erase_entry = KindDecl::new(activity::KIND_ERASE_ENTRY, activity::TABLE_ACTIVITY, Shape::Table);
-    vec![ask, answer_given, mode_row, sudo, erase_entry]
+    let handover = KindDecl::new(ask::KIND_HANDOVER, ask::TABLE_HANDOVER, Shape::Table)
+        .stays_on_one_machine("CK-11: the exact request stays with the ask it belongs to");
+    vec![ask, answer_given, mode_row, sudo, erase_entry, handover]
 }
 
 /// The Setting keys Check-in reads, handed in by the Gate as values in force.

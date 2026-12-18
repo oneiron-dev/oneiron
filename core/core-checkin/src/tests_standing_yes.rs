@@ -47,5 +47,5 @@ fn a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else() {
     assert!(matches!(decide_as(&widening, &agent, &yes(), 1, &every), Decision::Ask(p) if p.to == AskTo::Affected));
     // Check-in stores nothing for a standing yes: its rows are the ask, an answer passed on, a mode row, and a
     // person's sudo mode (card T23-FIRST-KEY), and the activity entry of an erase (the ruling ERASE-WAIT).
-    assert_eq!(kinds().len(), 5);
+    assert_eq!(kinds().len(), 6);
 }

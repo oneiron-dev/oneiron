@@ -30,6 +30,8 @@ use core_rows::store::{Batch, KindDecl, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod handover;
+
 /// What the Gate must hand the verb's step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hands {
@@ -52,6 +54,8 @@ pub(crate) enum Hands {
     InstallersKey,
     /// The Gate's held acts, for the rows each held call names (need BOUND-KEYS).
     HeldActs,
+    /// The direct caller's proved credential, not a signing key of the Gate's.
+    CallerProof,
 }
 
 /// The Gate's step for one route.
@@ -77,6 +81,7 @@ pub(crate) enum Step {
     ListCatalogue,
     AdmitAgent,
     AdmitAgentOfAct,
+    Handover,
     OpenAsks,
     OwnHeldActs,
 }
@@ -135,18 +140,58 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("pack.admit_agent_of_act", Hands::InstallersKey, Step::AdmitAgentOfAct, false, "pack_tap::act_admission", "nothing: the admission and the give signed by the key of the person whose act it is, appended and folded in the act's commit"),
 ];
 
-/// The held act an open ask is about: the row at the id its act names (`core_checkin::Act::held_act`, the id the
-/// Gate holds the act under), when that row holds this ask. Read by that key alone, not by a scan of every held act,
-/// so a person's list costs their own asks (row m3-go-open-asks-read-by-person).
-fn held_of_ask(view: &dyn View, ask: core_checkin::AskId) -> Option<super::HeldAct> {
-    let (row, _) = core_checkin::read_ask(view, ask).ok()?;
-    let (held, _) = super::read_held(view, &crate::types::HeldId(row.act.held_act))?;
-    (held.ask == ask).then_some(held)
+/// Read only the held act the indexed ask names. A missing one leaves an ordinary
+/// ask visible without its details. A hand-over never consults the held table.
+fn open_ask(
+    read: &ReadState,
+    judged: &Judged,
+    open: core_checkin::OpenAsk,
+) -> Option<part_b::checkin::OpenAskSeen> {
+    if open.handover {
+        return handover::seen(read, judged, open);
+    }
+    let id = crate::types::HeldId(open.held_act);
+    let mut ask = part_b::checkin::OpenAskSeen::from(open);
+    if let Some((held, _)) = super::read_held(&read.snapshot, &id)
+        && held.ask == ask.ask
+    {
+        show_held(&mut ask, &held);
+    }
+    Some(ask)
+}
+
+fn show_held(ask: &mut part_b::checkin::OpenAskSeen, held: &super::HeldAct) {
+    use part_b::checkin::NamedRowShown;
+
+    ask.verb = Some(held.verb.clone());
+    ask.place = Some(held.place);
+    // Need ADEF-NEW-6: a held admission inside a person's act shows what its yes admits.
+    if held.verb == core_pack_api::ADMIT_AGENT_OF_ACT {
+        ask.admits = part_b::args(&held.verb, &held.input).ok();
+    }
+    let origin = &held.origin;
+    ask.named.extend(origin.named_rows().into_iter().map(|(key, shown)| NamedRowShown {
+        key,
+        shown,
+        through: None,
+    }));
+    // A row of the called pack's nameable kind shows its key and that pack only (need MR-11).
+    if let Some((pack, rows)) = origin.callee_rows() {
+        ask.named.extend(rows.iter().map(|(key, _)| NamedRowShown {
+            key: key.clone(),
+            shown: None,
+            through: Some(pack.clone()),
+        }));
+    }
 }
 
 /// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.
 pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> {
-    ROUTES.iter().find(|r| &r.verb == verb && (rooted || !r.rooted_only))
+    // Alongside the resource routes, filing needs the direct caller's proof only.
+    ROUTES
+        .iter()
+        .chain([&handover::ROUTE])
+        .find(|r| &r.verb == verb && (rooted || !r.rooted_only))
 }
 
 /// True when `f` is the core's own bring-in (`replica.import`, [`Step::Import`]): its batch is Replica's copy of an
@@ -674,21 +719,16 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
             Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), &view))
         }
-        // Each open ask shows the rows its held call names, as its caller was shown them (need BOUND-KEYS).
+        Step::Handover => {
+            let (ask, batch) = handover::file(read, judged, f, &view)?;
+            Ok(plain(part_b::output(&ask), batch, &view))
+        }
         Step::OpenAsks => {
-            let mut seen = part_b::checkin::open_asks_seen(&cx, &view)?;
-            for ask in &mut seen {
-                let Some(held) = held_of_ask(&read.snapshot, ask.ask) else { continue };
-                ask.verb = Some(held.verb.clone());
-                ask.place = Some(held.place);
-                // Need ADEF-NEW-6: a held admission inside a person's act shows what its yes admits.
-                ask.admits = (held.verb == core_pack_api::ADMIT_AGENT_OF_ACT).then(|| postcard::from_bytes::<core_pack_api::ActInput>(&held.input).ok().and_then(|frame| postcard::from_bytes(&frame.args).ok())).flatten();
-                let origin = &held.origin;
-                let callers = origin.named_rows().into_iter().map(|(key, shown)| part_b::checkin::NamedRowShown { key, shown, through: None });
-                // A row of the called pack's nameable kind shows its key and that pack only (need MR-11).
-                let theirs = origin.callee_rows().map(|(pack, rows)| rows.iter().map(|(key, _)| part_b::checkin::NamedRowShown { key: key.clone(), shown: None, through: Some(pack.clone()) }).collect()).unwrap_or_else(Vec::new);
-                ask.named = callers.chain(theirs).collect();
-            }
+            let me = part_b::person_of(&cx)?;
+            let seen: Vec<_> = core_checkin::open_asks(&view, me)
+                .into_iter()
+                .filter_map(|open| open_ask(read, judged, open))
+                .collect();
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }
         // The proved caller's own held acts whose asks still wait and no one else's, for an Owner

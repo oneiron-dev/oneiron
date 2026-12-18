@@ -22,6 +22,7 @@ use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub const HANDOVER: Name = Name::new("checkin.handover");
 pub const ANSWER: Name = Name::new("checkin.answer");
 pub const LET_GO: Name = Name::new("checkin.let_go");
 pub const WITHDRAW: Name = Name::new("checkin.withdraw");
@@ -72,8 +73,28 @@ pub struct WithdrawArgs {
     pub why: WithdrawReason,
 }
 
+/// File an enrolment for the caller, not a verb or bytes to be signed. Another
+/// device would vouch for the key, so possession by the new key is required.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverArgs {
+    pub person: PersonId,
+    pub key: core_secret::PublicKey,
+    pub class: core_people::KeyClass,
+    pub possession: core_secret::Signature,
+    pub pinned: Option<core_vault::part::SignerPinned>,
+}
+
+/// What the receiving device can show without handing out the request or its proofs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverTarget {
+    pub person: PersonId,
+    pub key: core_secret::PublicKey,
+    pub class: core_people::KeyClass,
+}
+
 /// One open ask as a host lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct OpenAskSeen {
     pub ask: AskId,
     pub class: Name,
@@ -100,6 +121,43 @@ pub struct OpenAskSeen {
     pub cutoff: Option<core_rows::scope::Moment>,
     pub silence_end: core_checkin::SilenceEnd,
     pub answer_kinds: BTreeSet<ProofKind>,
+    /// Only on a hand-over, and only for the Owner's other eligible device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<HandoverTarget>,
+}
+
+impl Serialize for OpenAskSeen {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            return Self::serialize(self, s);
+        }
+        // Postcard lists are positional: even an ordinary ask needs its Option tag.
+        (
+            self.ask,
+            &self.class,
+            self.effect,
+            self.asker,
+            self.rung,
+            self.may_object,
+            &self.named,
+            &self.admits,
+            &self.verb,
+            self.place,
+            self.opened_at,
+            self.rung_ends,
+            self.cutoff,
+            &self.silence_end,
+            &self.answer_kinds,
+            &self.target,
+        )
+            .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for OpenAskSeen {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::deserialize(d)
+    }
 }
 
 /// One row a held call names, as its ask shows it ([`OpenAskSeen::named`]).
@@ -134,6 +192,19 @@ pub enum ModeChange {
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     let asks = [effects::ASKS];
     vec![
+        CoreVerb {
+            decl: write(
+                HANDOVER,
+                "checkin.handover_args",
+                "checkin.ask_id",
+                classes::REVERSIBLE_WORK,
+                Undo::OneWay,
+                &asks,
+                &[],
+                HANDOVER,
+            ),
+            run: handover,
+        },
         // An answer is spent once and cannot be taken back (CK-1, CK-10).
         CoreVerb { decl: write(ANSWER, "checkin.answer_args", "checkin.settlement", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], ANSWER), run: answer },
         // TRIAL[verbs-b-21]: step 3 1.15 has "let go" and "withdraw" as moves of the core (at the asker's cutoff, at `tick`; when a run is cancelled, a fork ends, a pack is switched off), not of a person. Built as verbs over `on_due` (only once the cutoff has come) and `withdraw` (with the core's reason), for the host and for Run.
@@ -195,6 +266,21 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             run: write_mode_row,
         },
     ]
+}
+
+/// Only the Gate has the direct caller's verified credential and filing call.
+fn handover(
+    _cx: &ActContext,
+    _view: &dyn View,
+    _input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    super::needs_root(&HANDOVER, facts)?;
+    Err(super::needs_handle(
+        &HANDOVER,
+        "the caller's proof",
+        "the Gate's hand-over step",
+    ))
 }
 
 fn here(cx: &ActContext, facts: &CoreFacts<'_>) -> Here {
@@ -288,12 +374,19 @@ fn open_asks(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts
     Ok(CoreAnswer { output: output(&open_asks_seen(cx, view)?), batch: Batch::new(), acts: Vec::new() })
 }
 
-/// The caller's open asks, each with no named row: the Gate's step fills them from its held acts.
+/// Without a verified device the body may list only ordinary asks.
 pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSeen>, Refusal> {
     let for_whom = person_of(cx)?;
     Ok(core_checkin::open_asks(view, for_whom)
         .into_iter()
-        .map(|a| OpenAskSeen {
+        .filter(|a| !a.handover)
+        .map(OpenAskSeen::from)
+        .collect())
+}
+
+impl From<core_checkin::OpenAsk> for OpenAskSeen {
+    fn from(a: core_checkin::OpenAsk) -> Self {
+        Self {
             ask: a.id,
             class: a.class,
             effect: a.effect,
@@ -309,8 +402,9 @@ pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSee
             cutoff: a.cutoff,
             silence_end: a.silence_end,
             answer_kinds: a.answer_kinds,
-        })
-        .collect())
+            target: None,
+        }
+    }
 }
 
 /// `checkin.own_held_acts` as a body: the held acts are rows of the Gate's own table, which a
@@ -545,6 +639,8 @@ mod tests {
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<()>(Name::new("checkin.nothing"));
+    w.form::<HandoverArgs>(Name::new("checkin.handover_args"));
+    w.form::<AskId>(Name::new("checkin.ask_id"));
     w.form::<AnswerArgs>(Name::new("checkin.answer_args"));
     w.form::<Option<core_checkin::ask::Settlement>>(Name::new("checkin.settlement"));
     w.form::<AskArgs>(Name::new("checkin.ask_args"));
