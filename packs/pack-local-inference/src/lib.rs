@@ -8,6 +8,7 @@ pub mod declaration;
 pub mod forms;
 
 // The rules of the weights, one module per rule (each names its old file and lines).
+pub mod weights_difference;
 pub mod weights_licence;
 pub mod weights_pin;
 pub mod weights_state;
