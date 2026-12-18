@@ -166,13 +166,15 @@ fn control(call: &Call<'_>, rows: &mut u64) -> Control {
         };
     };
     // Never search past a lookalike for a convenient older resume, even in manual mode.
+    // Only an enrolled place also needs the core's proof that the resume is the last decision,
+    // archived and removed notes counted: at a manual place, the newest wake-pause note decides.
     if note.title != "resumed"
         || note.place != call.cx.place
         || !call
             .core
             .owners()
             .is_ok_and(|owners| owners.contains(&note.writer))
-        || !call.core.wake_pause_current(note.id)
+        || limits.is_some_and(|_| !call.core.wake_pause_current(note.id))
     {
         return Control::Paused;
     }

@@ -1,5 +1,6 @@
 //! The installed verbs, at real Owner and seats doors. All hosts and keys live under T.
 use core_pack_api::base::hex;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::{Declaration, Version};
 use pack_talk::{declaration, keys, verbs};
 use serde_json::{Value, json};
@@ -8,7 +9,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 const OWNER: &str = "owner";
 const LEAD: &str = "lead-P";
@@ -518,4 +520,146 @@ fn clock_controls() {
         json!({"key":KEY,"place":"Vault"}),
     );
     assert!(p.read(&v)["clock"].is_null());
+}
+
+// The carrier's read and take and the Owner's read all say paused; nothing is taken.
+fn shut(v: &Vault, p: &Company, takes: u64) {
+    for answer in [p.read(v), p.take(v), p.wake(v, OWNER, "talk.wake.read")] {
+        assert_eq!(answer["line"], "paused");
+        assert_eq!(answer["taken"], false);
+        assert_eq!(answer["takes"], takes);
+    }
+}
+
+// The Owner's yes, by his hand, to the one ask that his held act opened.
+fn confirm(v: &Vault, held: &Value) {
+    assert_eq!(held["receipt"]["end"], "Held", "{held}");
+    let asks: Vec<String> = held["receipt"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["table"] == "checkin.ask")
+        .map(|row| hex::encode(&serde_json::from_value::<Vec<u8>>(row["key"].clone()).unwrap()))
+        .collect();
+    assert_eq!(asks.len(), 1, "the held act opened one ask: {held}");
+    let open = v.run(OWNER, &["call", "checkin.open_asks", "null"]);
+    let seen = open["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["ask"] == asks[0].as_str());
+    let effect = &seen.expect("the held act's ask is open")["effect"];
+    let yes =
+        json!({"ask":asks[0], "reply":"ApproveOnce", "proof":"ConfirmByHand", "effect":effect});
+    let told = v.run(OWNER, &["call", "checkin.answer", &yes.to_string()]);
+    assert_eq!(told["answer"], "done", "checkin.answer: {told}");
+}
+
+// The Owner removes a note that is no wake's: `memory.delete` of its row, confirmed when the
+// vault holds it for his yes. The note read before; it reads no more.
+fn remove(v: &Vault, p: &Company, note: &Value) {
+    let named = json!({ "note": note });
+    v.done(OWNER, &p.at, "notes.brief.view", named.clone());
+    let id = note.as_str().unwrap();
+    let row = json!({"table":TABLE_ENTITY.as_str(), "key":hex::decode_vec(id).unwrap()});
+    let (name, at, row) = (format!("remove {id}"), p.at.to_string(), row.to_string());
+    let call = [
+        "call",
+        "memory.delete",
+        "--call",
+        &name,
+        "--place",
+        &at,
+        &row,
+    ];
+    let mut answer = v.run(OWNER, &call);
+    if answer["answer"] == "held" {
+        confirm(v, &answer);
+        let start = Instant::now();
+        while answer["answer"] == "held" && start.elapsed() < Duration::from_secs(30) {
+            thread::sleep(Duration::from_millis(200));
+            answer = v.run(OWNER, &call);
+        }
+    }
+    assert_eq!(answer["answer"], "done", "memory.delete: {answer}");
+    let gone = v.call(OWNER, &p.at, "notes.brief.view", named);
+    assert_eq!(gone["data"]["word"], "notes.no_such_note");
+}
+
+// Row m3-clock-manual-wake-survives-removal. With no clock set, the newest wake-pause note is
+// the decision: a removal elsewhere in the world does not pause the place again. Only an
+// enrolled place asks that its resume be the last decision, archives and removals counted.
+#[test]
+fn manual_wake_survives_unrelated_note_removal() {
+    let v = upgraded();
+    let p = Company::load(&v, LEAD);
+    let ledger: Vec<Value> = (0..3)
+        .map(|_| p.note(&v, LEAD, "the totals", "ledger"))
+        .collect();
+    let wake = "the wake the lead set: verify the totals in the ledger";
+    let due = format!("due now: {wake}");
+
+    // Manual: the Owner pauses and resumes; then he removes a note that is no wake's.
+    p.note(&v, LEAD, "wake not before 1", "wake");
+    p.note(&v, OWNER, "paused", "wake-pause");
+    shut(&v, &p, 0);
+    p.note(&v, OWNER, "resumed", "wake-pause");
+    assert_eq!(p.read(&v)["line"], due);
+    remove(&v, &p, &ledger[0]);
+    let read = p.read(&v);
+    assert_eq!(read["line"], due);
+    assert!(read["clock"].is_null());
+    let taken = p.take(&v);
+    assert_eq!(taken["line"], format!("taken: {wake}"));
+    assert_eq!(taken["taken"], true);
+    assert_eq!(taken["takes"], 1);
+    assert!(taken["clock"].is_null());
+    assert_eq!(p.read(&v)["line"], "nothing due");
+    let next = p.take(&v);
+    assert_eq!(next["line"], "nothing due");
+    assert_eq!(next["taken"], false);
+    assert_eq!(next["takes"], 1);
+
+    // Manual: the lead's lookalike resume undoes no pause of the Owner's, before a removal or
+    // after it. A fresh resume of the Owner's reopens the place.
+    p.note(&v, LEAD, "wake not before 1", "wake");
+    assert_eq!(p.read(&v)["line"], due);
+    p.note(&v, OWNER, "paused", "wake-pause");
+    shut(&v, &p, 1);
+    p.note(&v, LEAD, "resumed", "wake-pause");
+    shut(&v, &p, 1);
+    remove(&v, &p, &ledger[1]);
+    shut(&v, &p, 1);
+    p.note(&v, OWNER, "resumed", "wake-pause");
+    let reopened = p.take(&v);
+    assert_eq!(reopened["line"], format!("taken: {wake}"));
+    assert_eq!(reopened["taken"], true);
+    assert_eq!(reopened["takes"], 2);
+    assert!(reopened["clock"].is_null());
+
+    // Enrolled: the clock returns with the Owner's resume, a later removal fails shut, a fresh
+    // resume reopens it, and an archived pause of the Owner's fails shut again.
+    let world = p.at["world"].as_str().unwrap();
+    let fields = json!({"gap_s":{"Int":73},"per_hour":{"Int":9},"deadline_s":{"Int":4181}});
+    let setting = json!({"key":KEY,"place":"Vault","value":{"Map":{(world):{"Map":fields}}}});
+    v.done(OWNER, &p.at, "setting.set", setting);
+    p.note(&v, LEAD, "wake not before 1", "wake");
+    p.note(&v, OWNER, "paused", "wake-pause");
+    shut(&v, &p, 2);
+    let resume = p.note(&v, OWNER, "resumed", "wake-pause");
+    let read = p.read(&v);
+    assert_eq!(read["line"], due);
+    assert_eq!(read["clock"]["gap_s"], 73);
+    assert_eq!(read["clock"]["per_hour"], 9);
+    assert_eq!(read["clock"]["deadline_s"], 4181);
+    assert_eq!(read["clock"]["stop_revision"], resume);
+    remove(&v, &p, &ledger[2]);
+    shut(&v, &p, 2);
+    let fresh = p.note(&v, OWNER, "resumed", "wake-pause");
+    let read = p.read(&v);
+    assert_eq!(read["line"], due);
+    assert_eq!(read["clock"]["stop_revision"], fresh);
+    let pause = p.note(&v, OWNER, "paused", "wake-pause");
+    v.done(OWNER, &p.at, "notes.archive", json!({ "note": pause }));
+    shut(&v, &p, 2);
 }
