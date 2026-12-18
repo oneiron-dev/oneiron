@@ -215,13 +215,14 @@ read -r line
             assert!(program.is_file());
             // Same source, including the real guard, without libtest. No second Cargo target.
             let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clock_turn_guard.rs");
-            let compile = Command::new("rustc")
+            let rustc = Path::new(env!("CARGO")).with_file_name("rustc");
+            let compile = Command::new(&rustc)
                 .arg("--edition=2024")
                 .arg(src)
                 .arg("-o")
                 .arg(root.path().join("turn"))
                 .output()
-                .unwrap();
+                .unwrap_or_else(|e| panic!("could not run {}: {e}", rustc.display()));
             assert!(
                 compile.status.success(),
                 "{}",
