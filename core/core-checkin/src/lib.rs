@@ -210,6 +210,9 @@ pub mod keys {
     pub const QUORUM_HOLDERS: Name = Name::new("checkin.quorum_holders");
     /// The length of a sudo mode without use, in milliseconds (card T23-FIRST-KEY): two hours by default.
     pub const SUDO_IDLE_MS: Name = Name::new("checkin.sudo_idle_ms");
+    /// Wait in milliseconds before another opening request. Zero lets a new request be made
+    /// immediately; it never counts as a yes.
+    pub const OPENING_REASK_MS: Name = Name::new("checkin.opening_reask_ms");
 }
 
 /// The day's length, the Schedule's (`core_decls::schedule::DAY_MS`), as the signed milliseconds of a key's value.
@@ -256,6 +259,14 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         // Card T23-FIRST-KEY: the shorter mode is the stricter, and 0 asks a fresh login for every risky change. Risky:
         // a longer mode loosens what stands before a risky change.
         KeyDecl::new(keys::SUDO_IDLE_MS, Value::Int(2 * 3_600_000), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]).risky(),
+        KeyDecl::new(
+            keys::OPENING_REASK_MS,
+            Value::Int(DAY_MS),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
     ];
     // Card T10: each guard is a risky Setting, on by default.
     let switches = GuardedEffect::ALL.into_iter().filter_map(GuardedEffect::switch_key);
