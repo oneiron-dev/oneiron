@@ -461,9 +461,14 @@ pub fn parse_response(body: &Value) -> WireResult<Served> {
     if parts.is_empty() {
         return Err(Failure::of(if finish == Finish::ContentFiltered { FailureClass::ContentFiltered } else { FailureClass::Empty }));
     }
-    let usage = body.get("usage").map(parse_usage);
+    let usage = reported_usage(body).map(parse_usage);
     let model_answered = body.get("model").and_then(Value::as_str).map(str::to_owned);
     Ok((parts, Terminal { finish, usage, model_answered, partial: None }))
+}
+
+// A null report, unlike a report of zero tokens, supplies no counts.
+fn reported_usage(body: &Value) -> Option<&Value> {
+    body.get("usage").filter(|usage| !usage.is_null())
 }
 
 /// Old `parse_anthropic_usage`: the input total counts the cache reads and writes in (FIX 15702 reads a relayed
@@ -514,6 +519,7 @@ pub struct MessagesStream {
     tool_has_delta: std::collections::BTreeSet<u64>,
     signatures: BTreeMap<u64, String>,
     usage: Option<Usage>,
+    model_answered: Option<String>,
     finish: Option<Finish>,
 }
 
@@ -545,7 +551,8 @@ impl MessagesStream {
                     Some(Value::Array(blocks)) if blocks.is_empty() => {}
                     Some(_) => return Err(unreadable()),
                 }
-                if let Some(usage) = message.and_then(|message| message.get("usage")) {
+                self.model_answered = message.and_then(|message| text(message, "model"));
+                if let Some(usage) = message.and_then(reported_usage) {
                     self.usage = Some(parse_usage(usage));
                 }
             }
@@ -605,7 +612,7 @@ impl MessagesStream {
                 events.push(self.assembly.end(&id)?);
             }
             Some("message_delta") => {
-                if let Some(usage) = event.get("usage") {
+                if let Some(usage) = reported_usage(&event) {
                     let parsed = parse_usage(usage);
                     let held = self.usage.get_or_insert_with(Usage::default);
                     if usage.get("input_tokens").is_some() {
@@ -619,8 +626,7 @@ impl MessagesStream {
                     self.finish = Some(finish_reason(Some(reason)));
                 }
             }
-            // The port reports no usage the provider did not (the old code counted a missing one as zero).
-            Some("message_stop") => events.extend(self.assembly.finish(self.usage, self.finish.clone().unwrap_or_else(|| finish_reason(None)))?),
+            Some("message_stop") => return self.finish_message(),
             Some("error") => {
                 let body = serde_json::to_vec(&event).expect("JSON values encode");
                 return Err(classify_status(WireReply { status: stream_error_status(&event), headers: &[], body: &body }));
@@ -629,6 +635,16 @@ impl MessagesStream {
         }
         Ok(events)
     }
+
+    fn finish_message(&mut self) -> WireResult<Vec<StreamEvent>> {
+        let finish = self.finish.clone().unwrap_or_else(|| finish_reason(None));
+        let mut events = self.assembly.finish(self.usage, finish)?;
+        if let Some(StreamEvent::Done { terminal, .. }) = events.last_mut() {
+            terminal.model_answered = self.model_answered.take();
+        }
+        Ok(events)
+    }
+
     /// Old `abort_with_usage`.
     pub fn abort_with_usage(&mut self, usage: Usage) -> Vec<StreamEvent> {
         self.assembly.abort(usage)
