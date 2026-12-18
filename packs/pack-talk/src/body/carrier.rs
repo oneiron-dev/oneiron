@@ -5,15 +5,19 @@
 
 use super::kept::{self, Ask, ReadAsk};
 use super::{Call, done, refuse};
-use crate::forms::{Addressed, CarryArgs, End, PartArgs, PlaceAsk, PostArgs, TurnPlacing, PlaceAsks, PlaceAsksArgs, ReadRoomArgs, RoomFrom, RoomPage, TurnMark, WakeArgs, WakeLine, WakeMark};
+use crate::forms::{
+    Addressed, CarryArgs, End, PartArgs, PlaceAsk, PlaceAsks, PlaceAsksArgs, PostArgs, ReadRoomArgs,
+    RoomFrom, RoomPage, TurnMark, TurnPlacing, WakeArgs, WakeClock, WakeLine, WakeMark,
+};
 use crate::kept_forms::{conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key};
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Newest, Seen, TABLE_ENTITY};
-use core_pack_api::rows::scope::{Moment, Window};
+use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +35,7 @@ pub fn mark_key(room: Id) -> RowKey {
 /// A note at the act's place as the view gives it.
 struct Noted {
     id: Id,
+    place: Place,
     title: String,
     tags: Vec<String>,
     written: Moment,
@@ -45,7 +50,14 @@ fn noted(call: &Call<'_>, seen: Seen) -> Option<Noted> {
     let id = Id::from_stored(&seen.key.key)?;
     let body = seen.row.read::<EntityBody>()?;
     let tags = body.fields.get("tags").map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
-    Some(Noted { id, title: body.label, tags, written: seen.row.stamp.when, writer: seen.row.stamp.who })
+    Some(Noted {
+        id,
+        place: seen.row.place,
+        title: body.label,
+        tags,
+        written: seen.row.stamp.when,
+        writer: seen.row.stamp.who,
+    })
 }
 
 fn newest_first(got: &mut [Noted]) {
@@ -103,12 +115,95 @@ fn at_of(title: &str) -> Option<u64> {
     title.rsplit(' ').next().and_then(|last| last.parse().ok())
 }
 
+/// Admission is all or nothing. Only the exact world can use the Vault setting;
+/// durations must also fit the recording clock's milliseconds.
+fn limits(call: &Call<'_>) -> Option<[u64; 3]> {
+    let place = call.cx.place;
+    let Value::Map(worlds) = call.cx.settings.get(&keys::WAKE_CLOCK)? else {
+        return None;
+    };
+    if place != Place::whole_world(place.world) || worlds.len() != 1 {
+        return None;
+    }
+    let Value::Map(fields) = worlds.get(&place.world.to_hex())? else {
+        return None;
+    };
+    let positive = |key: &str| match fields.get(key)? {
+        Value::Int(n) if *n > 0 => u64::try_from(*n).ok(),
+        _ => None,
+    };
+    let gap = positive("gap_s")?;
+    let deadline = positive("deadline_s")?;
+    gap.checked_mul(1_000)?;
+    deadline.checked_mul(1_000)?;
+    (fields.len() == 3).then_some([gap, positive("per_hour")?, deadline])
+}
+
+fn due_token(wake: Option<Id>, turn: Option<Id>) -> Option<String> {
+    const DUE: Purpose = Purpose::new("talk.wake.due");
+    wake.or(turn)?;
+    let wake = wake.map(|id| id.to_stored());
+    let turn = turn.map(|id| id.to_stored());
+    let note = wake.as_ref().map_or(&[][..], |bytes| bytes.as_slice());
+    let answer = turn.as_ref().map_or(&[][..], |bytes| bytes.as_slice());
+    Some(Id::of(DUE, &[note, answer]).to_hex())
+}
+
+enum Control {
+    Manual,
+    Paused,
+    Resumed(WakeClock),
+}
+
+fn control(call: &Call<'_>, rows: &mut u64) -> Control {
+    let limits = limits(call);
+    let notes = tagged(call, "wake-pause", false, rows);
+    let Some(note) = notes.first() else {
+        return if limits.is_some() {
+            Control::Paused
+        } else {
+            Control::Manual
+        };
+    };
+    // Never search past a lookalike for a convenient older resume, even in manual mode.
+    if note.title != "resumed"
+        || note.place != call.cx.place
+        || !call
+            .core
+            .owners()
+            .is_ok_and(|owners| owners.contains(&note.writer))
+        || !call.core.wake_pause_current(note.id)
+    {
+        return Control::Paused;
+    }
+    let Some([gap_s, per_hour, deadline_s]) = limits else {
+        return Control::Manual;
+    };
+    Control::Resumed(WakeClock {
+        gap_s,
+        per_hour,
+        deadline_s,
+        stop_revision: note.id.to_hex(),
+        due_token: None,
+    })
+}
+
+fn wake_line(paused: bool, due: Option<&str>, later: Option<(Option<u64>, String)>) -> String {
+    match (paused, due, later) {
+        (true, _, _) => "paused".into(),
+        (_, Some(reason), _) => format!("due now: {reason}"),
+        (_, _, Some((Some(at), reason))) => format!("not before {at}: {reason}"),
+        (_, _, Some((None, reason))) => format!("on a turn in the room: {reason}"),
+        _ => "nothing due".into(),
+    }
+}
+
 /// `talk.wake.read` and `talk.wake.take`: the line the read-out printed (tools/m3/company_wake.sh read), read from
 /// the point the room's mark holds; a take that finds something due writes the mark and nothing else.
 pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
     let mut rows: u64 = 0;
     // The newest notes tagged wake-pause and wake through the order by tag: the notes read do not grow with the place.
-    let paused = tagged(call, "wake-pause", false, &mut rows).first().is_some_and(|n| n.title == "paused");
+    let control = control(call, &mut rows);
     let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
     let mark_row = call.view.get(&mark_key(args.room));
     // A take expects the mark it read: two takes at once, and the second is stale and reads again.
@@ -159,19 +254,22 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
             }
         }
     }
-    let line = if paused {
-        "paused".to_string()
-    } else if let Some(due) = &due {
-        format!("due now: {due}")
-    } else if let Some((at, reason)) = later {
-        match at {
-            Some(at) => format!("not before {at}: {reason}"),
-            None => format!("on a turn in the room: {reason}"),
+    let paused = matches!(control, Control::Paused);
+    let clock = match control {
+        Control::Resumed(mut clock) => {
+            clock.due_token = due_token(wake_due, answers.last().map(|t| t.turn));
+            Some(clock)
         }
-    } else {
-        "nothing due".to_string()
+        _ => None,
     };
     let takes = mark.as_ref().map_or(0, |m| m.takes);
+    let answer = WakeLine {
+        line: wake_line(paused, due.as_deref(), later),
+        taken: false,
+        rows,
+        takes,
+        clock,
+    };
     // A take that finds nothing due leaves the mark at the point it read to (row m3-wake-read-flat-in-old-vault), when
     // the room had no mark or it read more than a page past it: so a poll where nothing is ever due does not read the
     // room from its first turn again each time. Nothing is taken: no take is counted, the wake and the ids the mark
@@ -184,17 +282,23 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
         };
         let body = postcard::to_allocvec(&moved).map_err(|_| refuse(words::INPUT_UNREADABLE, "the wake's mark does not encode".into()))?;
         let batch = Batch::new().expect(mark_key(args.room), expected).put(Draft::new(mark_key(args.room), kinds::WAKE_MARK, call.cx.place, body));
-        return Ok(done(&WakeLine { line, taken: false, rows, takes }, batch));
+        return Ok(done(&answer, batch));
     }
     if !take || paused || due.is_none() {
-        return Ok(done(&WakeLine { line, taken: false, rows, takes }, Batch::new()));
+        return Ok(done(&answer, Batch::new()));
     }
     let mut took: Vec<Id> = answers.iter().map(|t| t.turn).collect();
     took.extend(wake_due);
     let mark = WakeMark { read_on, wake: wake_due.or(took_wake), took: took.into_iter().take(64).collect(), by: call.cx.actor.id, at: call.cx.at, takes: takes + 1 };
     let body = postcard::to_allocvec(&mark).map_err(|_| refuse(words::INPUT_UNREADABLE, "the wake's mark does not encode".into()))?;
     let batch = Batch::new().expect(mark_key(args.room), expected).put(Draft::new(mark_key(args.room), kinds::WAKE_MARK, call.cx.place, body));
-    Ok(done(&WakeLine { line: format!("taken: {}", due.unwrap_or_default()), taken: true, rows, takes: takes + 1 }, batch))
+    let won = WakeLine {
+        line: format!("taken: {}", due.unwrap_or_default()),
+        taken: true,
+        takes: mark.takes,
+        ..answer
+    };
+    Ok(done(&won, batch))
 }
 
 /// `talk.read.place_asks`: every open ask (a turn addressed to people that is no answer and that no answer names) and

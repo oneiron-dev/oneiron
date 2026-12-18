@@ -736,6 +736,20 @@ pub struct WakeLine {
     pub rows: u64,
     /// How many takes the room's mark has counted (each take moves the point once).
     pub takes: u64,
+    /// Absent on old answers and wherever automatic wakes are not authorized.
+    #[serde(default)]
+    pub clock: Option<WakeClock>,
+}
+
+/// The limits and Owner decision seen by this read or winning take. The due token
+/// identifies work across refusals; it is never permission to take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeClock {
+    pub gap_s: u64,
+    pub per_hour: u64,
+    pub deadline_s: u64,
+    pub stop_revision: String,
+    pub due_token: Option<String>,
 }
 
 /// The row of the kind `talk.wake.mark`: the newest take of a room's wake, the take's own record (no note). Where the

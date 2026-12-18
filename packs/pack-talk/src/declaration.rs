@@ -171,6 +171,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         ceiling(keys::TURN_PARTS_MAX, TURN_PARTS_MAX),
         ceiling(keys::STREAM_PARTS_MAX, STREAM_PARTS_MAX),
         ceiling(keys::READ_ROOM_PAGE_MAX, READ_ROOM_PAGE_MAX),
+        KeyDecl::new(
+            keys::WAKE_CLOCK,
+            Value::Map(Default::default()),
+            Value::Map(Default::default()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
     ]
 }
 

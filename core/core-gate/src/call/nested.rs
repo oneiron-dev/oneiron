@@ -750,6 +750,103 @@ pub(crate) fn bound_row_changed() -> Refusal {
     Refusal::new(crate::effect::words::ENVELOPE_CHANGED, "the act was bound to a row that is gone or was changed since, or its request was made by a body that had read a row which was erased or redacted since: it is not done under the request made from that row")
 }
 
+// The public tag order omits archived rows, and its tie-break by id cannot prove a
+// decision. Require the candidate to be strictly last both by stamp and by durable
+// local commit, including entries hidden from the reader. Never export either order.
+fn last_wake_pause(
+    view: &dyn core_rows::store::WholeView,
+    place: Place,
+    key: &RowKey,
+) -> Option<()> {
+    use core_memory::Body;
+    use core_memory::index::{IndexedRow, TABLE_ORDER, facet_of_tag, order_prefix};
+
+    let current = view.get(key)?;
+    let commit = view.written_at(key)?;
+    let earlier = |other: &RowKey, when| {
+        when < current.stamp.when && view.written_at(other).is_some_and(|n| n < commit)
+    };
+    let mut found = false;
+    let prefix = order_prefix(&place, false, &facet_of_tag("wake-pause"));
+    for (_, entry) in view.scan(&TABLE_ORDER, &prefix) {
+        let other = entry.body::<IndexedRow>()?;
+        if other.row == *key {
+            found = true;
+        } else if other.place == place && !earlier(&other.row, other.written) {
+            return None;
+        }
+    }
+    found.then_some(())?;
+    check_archived_pauses(view, place, &earlier)?;
+    check_removed_pauses(view, place, &earlier)
+}
+
+fn check_archived_pauses(
+    view: &dyn View,
+    place: Place,
+    earlier: &dyn Fn(&RowKey, core_rows::scope::Moment) -> bool,
+) -> Option<()> {
+    use core_memory::shapes::TABLE_ARCHIVED;
+    for (bytes, archive) in view.scan(&TABLE_ARCHIVED, &[]) {
+        if archive.place != place {
+            continue;
+        }
+        let other = core_memory::row_of_archive_key(&RowKey::new(TABLE_ARCHIVED, bytes))?;
+        if other.table != core_rows::memory::TABLE_ENTITY {
+            continue;
+        }
+        let row = view.get(&other)?;
+        if wake_pause_tag(&row)? && !earlier(&other, row.stamp.when) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+// A tombstone keeps the world and kind but loses the tags. A newer removal
+// that could be a decision requires a fresh Owner decision in that world.
+fn check_removed_pauses(
+    view: &dyn View,
+    place: Place,
+    earlier: &dyn Fn(&RowKey, core_rows::scope::Moment) -> bool,
+) -> Option<()> {
+    use core_memory::Body;
+    use core_memory::shapes::TABLE_MARK;
+    for (bytes, mark) in view.scan(&TABLE_MARK, &[]) {
+        let key = RowKey::new(TABLE_MARK, bytes);
+        if mark.place.world != place.world || earlier(&key, mark.stamp.when) {
+            continue;
+        }
+        let other = core_memory::row_of_mark_key(&key)?;
+        if other.table == core_rows::memory::TABLE_ENTITY
+            && mark
+                .body::<core_memory::Mark>()?
+                .kept_kind()
+                .is_none_or(note_kind)
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn note_kind(kind: &Name) -> bool {
+    matches!(kind.as_str(), "notes.note" | "notes.private_note")
+}
+
+fn wake_pause_tag(row: &core_rows::store::Row) -> Option<bool> {
+    use core_memory::Body;
+    if !note_kind(&row.kind) {
+        return Some(false);
+    }
+    let body = row.body::<core_rows::memory::EntityBody>()?;
+    Some(
+        body.fields
+            .get("tags")
+            .is_some_and(|s| s.lines().any(|t| t == "wake-pause")),
+    )
+}
+
 impl CoreCalls for GateCalls<'_> {
     // CHOICE[T14]: a pack's body reaches Memory's rules through the contract; the Gate hands it Memory's own moves over the act's own view.
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
@@ -804,6 +901,20 @@ impl CoreCalls for GateCalls<'_> {
     // The packs' needs CRIT-OWNER and HEALTH-OWNER-ID: Grant's own answer on the state this act was judged on.
     fn owners(&self) -> Result<Vec<core_base::fingerprint::Id>, Refusal> {
         Ok((self.header.owners)())
+    }
+
+    fn wake_pause_current(&self, note: core_base::fingerprint::Id) -> bool {
+        if self.pack.as_str() != "talk" {
+            return false;
+        }
+        let view = self.header.memory.act_view();
+        let key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, note);
+        let Some(row) = view.get(&key) else {
+            return false;
+        };
+        row.place == self.place
+            && wake_pause_tag(&row) == Some(true)
+            && last_wake_pause(&view.whole(), self.place, &key).is_some()
     }
 
     fn called_by_a_body(&self) -> bool {
