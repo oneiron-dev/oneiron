@@ -136,6 +136,16 @@ pub struct Query {
     pub usage: Vec<Use>,
 }
 
+/// The scope, time of evaluation and complete issuer facts shared by both kinds of quote.
+#[derive(Clone, Copy, Debug)]
+pub struct QueryContext<'a> {
+    pub scope: &'a Scope,
+    pub ancestors: &'a [Id],
+    pub at: Moment,
+    pub line_cap: Option<u64>,
+    pub usage: &'a [Use],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shown {
     pub scope: Scope,
@@ -516,10 +526,10 @@ fn canonical(mut scope: Scope, names: &Providers) -> Result<Scope, Error> {
     Ok(scope)
 }
 
-fn facts(query: &Query, names: &Providers, line: &LineKey) -> Result<Vec<Use>, Error> {
+fn facts(usage: &[Use], names: &Providers, line: &LineKey) -> Result<Vec<Use>, Error> {
     use std::collections::btree_map::Entry;
     let mut unique = BTreeMap::new();
-    for mut item in query.usage.iter().cloned() {
+    for mut item in usage.iter().cloned() {
         item.scope = canonical(item.scope, names)?;
         match unique.entry(item.key) {
             Entry::Occupied(seen) if seen.get() != &item => return Err(Error::Conflict),
@@ -535,12 +545,12 @@ fn facts(query: &Query, names: &Providers, line: &LineKey) -> Result<Vec<Use>, E
         .collect())
 }
 
-fn effective(heads: &[&Entry], scope: &Scope, query: &Query) -> Vec<Entry> {
+fn effective(heads: &[&Entry], scope: &Scope, query: &QueryContext<'_>) -> Vec<Entry> {
     let mut result = Vec::new();
     for head in heads {
         let mut entry = (*head).clone();
         entry.change.limits.retain(|l| {
-            (l.from..l.until).contains(&query.at) && l.scope.covers(scope, &query.ancestors)
+            (l.from..l.until).contains(&query.at) && l.scope.covers(scope, query.ancestors)
         });
         if !entry.change.limits.is_empty() {
             result.push(entry);
@@ -562,6 +572,27 @@ fn intersect<T: Ord + Copy>(room: &mut Option<T>, left: T) {
     *room = Some(room.map_or(left, |n| n.min(left)));
 }
 
+enum Charge<'a> {
+    Duration { ms: u64, price: &'a Tariff },
+    Amount(u64),
+}
+
+impl Charge<'_> {
+    fn quote(&self) -> Result<u64, Error> {
+        match self {
+            Self::Duration { ms, price } => price.quote(*ms),
+            Self::Amount(amount) => Ok(*amount),
+        }
+    }
+
+    fn within(&self, maximum: &Tariff) -> Result<bool, Error> {
+        match self {
+            Self::Duration { price, .. } => price.within(maximum),
+            Self::Amount(_) => Ok(false),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Bounds {
     room: Option<u64>,
@@ -571,10 +602,16 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn apply(&mut self, rule: &Limit, query: &Query, facts: &[Use]) -> Result<(), Error> {
+    fn apply(
+        &mut self,
+        rule: &Limit,
+        at: Moment,
+        charge: &Charge<'_>,
+        facts: &[Use],
+    ) -> Result<(), Error> {
         self.authorized = true;
         if let Some(maximum) = &rule.max_price {
-            self.priced_out |= !query.price.within(maximum)?;
+            self.priced_out |= !charge.within(maximum)?;
         }
         let scoped = facts
             .iter()
@@ -595,7 +632,7 @@ impl Bounds {
         };
         intersect(&mut self.room, period(rule.from, rule.until, rule.cap)?);
         for w in &rule.windows {
-            if (w.from..w.until).contains(&query.at) {
+            if (w.from..w.until).contains(&at) {
                 intersect(&mut self.room, period(w.from, w.until, w.cap)?);
             }
         }
@@ -606,11 +643,40 @@ impl Bounds {
 /// Show current matching limits in import order. The caller supplies complete issuer
 /// facts and the tariff in the line's unit (one unit per 1000 ms for subscription seconds).
 pub fn show(snapshot: &Snapshot, query: &Query) -> Result<Shown, Error> {
+    let context = QueryContext {
+        scope: &query.scope,
+        ancestors: &query.ancestors,
+        at: query.at,
+        line_cap: query.line_cap,
+        usage: &query.usage,
+    };
+    let charge = Charge::Duration {
+        ms: query.duration_ms,
+        price: &query.price,
+    };
+    evaluate(snapshot, &context, charge)
+}
+
+/// Check a trusted, already bounded amount in the scope's Line unit. An amount has no
+/// time rate, so a matching price ceiling denies it and remains in the effective limits.
+pub fn show_amount(
+    snapshot: &Snapshot,
+    query: &QueryContext<'_>,
+    amount: u64,
+) -> Result<Shown, Error> {
+    evaluate(snapshot, query, Charge::Amount(amount))
+}
+
+fn evaluate(
+    snapshot: &Snapshot,
+    query: &QueryContext<'_>,
+    charge: Charge<'_>,
+) -> Result<Shown, Error> {
     let heads = current(snapshot);
     let names = providers(limits(&heads))?;
     let scope = canonical(query.scope.clone(), &names)?;
-    let facts = facts(query, &names, &scope.line)?;
-    let quote = query.price.quote(query.duration_ms)?;
+    let facts = facts(query.usage, &names, &scope.line)?;
+    let quote = charge.quote()?;
     let effective = effective(&heads, &scope, query);
     let mut bounds = Bounds::default();
     if let Some(cap) = query.line_cap {
@@ -621,7 +687,7 @@ pub fn show(snapshot: &Snapshot, query: &Query) -> Result<Shown, Error> {
         .flat_map(|e| &e.change.limits)
         .filter(|l| l.bounds())
     {
-        bounds.apply(rule, query, &facts)?;
+        bounds.apply(rule, query.at, &charge, &facts)?;
     }
     let permitted = scope.line.class != Class::Cash || bounds.authorized;
     let room = if permitted { bounds.room } else { Some(0) };
