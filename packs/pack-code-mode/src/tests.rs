@@ -26,7 +26,7 @@ fn the_outside_code_review_key_is_the_one_risky_key() {
     let d = declaration();
     let risky: Vec<_> = d.keys.iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name.clone()).collect();
     assert_eq!(risky, vec![keys::OUTSIDE_CODE_REVIEW]);
-    assert_eq!(d.keys.len(), 5);
+    assert_eq!(d.keys.len(), 6);
 }
 
 /// R6: the saved program has no settled home and is not declared; the pack asks for no Grant of its own (CMODE-2).

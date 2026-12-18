@@ -91,6 +91,34 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
+/// Recall reads show their inputs at the start. Unnamed branches show names alone.
+fn setup_detail() -> KeyDecl {
+    let reads = [
+        "recall.ask",
+        "recall.step",
+        "notes.find",
+        "notes.list",
+        "notes.brief.view",
+        "notes.pad.recall",
+        "talk.read",
+        "memory.search",
+        "memory.read_document",
+        "memory.read_document_at",
+    ];
+    let preset = Value::Map(
+        reads
+            .into_iter()
+            .map(|name| (name.into(), Value::Text("full".into())))
+            .collect(),
+    );
+    KeyDecl::new(
+        keys::SETUP_DETAIL,
+        preset,
+        Value::Map(Default::default()),
+        CompareRule::NotComparable,
+    )
+}
+
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(default), CompareRule::NotComparable);
     vec![
@@ -99,6 +127,7 @@ fn declared_keys() -> Vec<KeyDecl> {
             .at(&[PlaceKind::Vault, PlaceKind::Project])
             .risky(),
         KeyDecl::new(keys::TYPECHECK, Value::Name(Name::new(defaults::TYPECHECK)), Value::Name(Name::new(defaults::TYPECHECK)), CompareRule::NotComparable),
+        setup_detail(),
         int(keys::RUN_DEADLINE_MS, defaults::RUN_DEADLINE_MS),
         int(keys::RESULT_INLINE_BYTES, defaults::RESULT_INLINE_BYTES),
         int(keys::RESULT_SEARCH_CONTEXT_BYTES, defaults::RESULT_SEARCH_CONTEXT_BYTES),

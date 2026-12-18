@@ -4,8 +4,9 @@
 //! `tools/call` by asking the door, each call proved by the key in that folder: the harness speaks as that key's
 //! person, and as nobody else.
 //!
-//! The tools are the door's own verbs: `tools/list` is the door's `pack.list_verbs`, asked as that person, so a verb
-//! linked or installed later is a tool with no change here. The list holds the verbs that person's Grant can call:
+//! `tools/list` projects `pack.list_verbs`, asked as that person. With Code Mode installed,
+//! `execute` and `resume` take their fields directly (`run_ref` for `run`). Without it, or
+//! with `--full`, the list holds all the verbs that person's Grant can call:
 //! the Gate says of each listed verb whether the caller's Grant gives its power (`granted`), and the Owner's key
 //! lists them all. A verb in force whose body is not here (its pack stands under another declaration than the program
 //! links, and waits on the Owner's `pack.accept_upgrade`) is listed too, its description starting with one sentence
@@ -62,6 +63,8 @@
 //! SIGINT or SIGHUP) it ends the turn its own start opened in the seat's room by `hook end`, as a harness's hook end
 //! does; a server killed without an end leaves that turn open.
 
+mod projection;
+
 use host_door_client::{self as door, OwnKey};
 use host_node::forms::{Forms, WalkForms};
 use host_node::hook::{AS_VAR, DOOR_SESSION, MAP_TOOL, PLACE_VAR, SESSION_VAR, START_MAP};
@@ -99,7 +102,10 @@ pub const MORE_TOOL: &str = "reply_more";
 /// harness with no start hook and no wrapper (row m3-hooked-seat-gets-one-start).
 pub const START_WORD: &str = "--start-at-door";
 
-/// `<program> [--as <folder>] mcp [--start-at-door] [--place <json>] [--door <path>] [--reply-budget <bytes>]`, when the command line is that; `None` for any
+const FULL_WORD: &str = "--full";
+
+/// `<program> [--as <folder>] mcp [--full] [--start-at-door] [--place <json>] [--door <path>]
+/// [--reply-budget <bytes>]`, when the command line is that; `None` for any
 /// other command line, which is the host program's. The key folder is `--as`, else `ONEIRON_AS` (as the hooks read
 /// it); with neither, each call is proved by this machine's key, on the Owner's side of the door, as `call` is. The
 /// place is the one a tool call takes when it names none (also `ONEIRON_PLACE`); the door is `ONEIRON_DOOR` unless
@@ -118,14 +124,22 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     let mut at = door::found_door();
     let mut budget = std::env::var(BUDGET_VAR).ok().filter(|b| !b.trim().is_empty());
     let at_initialize = rest.contains(&START_WORD);
-    let rest: Vec<&str> = rest.iter().copied().filter(|w| *w != START_WORD).collect();
+    let full = rest.contains(&FULL_WORD);
+    let rest: Vec<&str> = rest.iter().copied()
+        .filter(|w| !matches!(*w, START_WORD | FULL_WORD))
+        .collect();
     for pair in rest.chunks(2) {
         match pair {
             ["--place", text] => place = Some((*text).to_string()),
             ["--door", path] => at = Some(PathBuf::from(path)),
             ["--reply-budget", bytes] => budget = Some((*bytes).to_string()),
             _ => {
-                eprintln!("usage: [--as <key folder>] mcp [{START_WORD}] [--place <json>] [--door <path>] [--reply-budget <bytes>] (the door is {} unless --door names it; the budget is {BUDGET_VAR}, else {DEFAULT_BUDGET}; 0 turns it off)", door::DOOR_VAR);
+                eprintln!(
+                    "usage: [--as <key folder>] mcp [{FULL_WORD}] [{START_WORD}] [--place <json>] \
+                     [--door <path>] [--reply-budget <bytes>] (the door is {} unless --door names \
+                     it. The budget is {BUDGET_VAR}, else {DEFAULT_BUDGET}. 0 turns it off)",
+                    door::DOOR_VAR,
+                );
                 return Some(ExitCode::from(2));
             }
         }
@@ -159,7 +173,8 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     ends_on_signal();
     beats(server.folder.clone());
     let stdin = io::stdin();
-    let replies = Replies::new(budget).giving_start(at_initialize);
+    let mut replies = Replies::new(budget).giving_start(at_initialize);
+    replies.full = full;
     let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
     end_door_start();
     match served {
@@ -193,6 +208,7 @@ pub struct Replies {
     held: RefCell<(u64, VecDeque<(String, String)>)>,
     start: RefCell<DoorStart>,
     at_initialize: bool,
+    full: bool,
 }
 
 /// The start at the door in a session: not given by this server (`Off`, as a server made in code is), not yet asked,
@@ -222,7 +238,14 @@ impl Replies {
         // this process's own mark in every cursor, so a cursor of another run of the server names nothing here
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(0);
         let stamp = format!("{:06x}", (nanos ^ u64::from(std::process::id()).rotate_left(20)) & 0xff_ffff);
-        Replies { budget, stamp, held: RefCell::new((0, VecDeque::new())), start: RefCell::new(DoorStart::Off), at_initialize: false }
+        Replies {
+            budget,
+            stamp,
+            held: RefCell::new((0, VecDeque::new())),
+            start: RefCell::new(DoorStart::Off),
+            at_initialize: false,
+            full: false,
+        }
     }
 
     /// The same session, giving the start at the door once (the server of the command line): in the first tool reply
@@ -599,11 +622,17 @@ impl Server {
             Some("initialize") => {
                 let start = self.start_for_instructions(replies);
                 self.take_hook_start(replies);
-                Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref(), replies.budget, start.as_deref()))
+                let init = serde_json::from_str::<InitializeParams>(params).unwrap_or_default();
+                Ok(initialized(
+                    init.protocol_version.as_deref(),
+                    replies.budget,
+                    self.setup(replies.full),
+                    start.as_deref(),
+                ))
             }
             Some("ping") => Ok(json!({})),
             Some("tools/list") => self.verbs().map(|verbs| {
-                let mut tools = tools_of(&granted(&verbs), &self.forms);
+                let mut tools = projection::tools(&verbs, &self.forms, replies.full);
                 tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
                 // Listed while the key folder holds a whole map to print: a start that showed every call leaves none.
                 if self.folder.as_deref().is_some_and(|folder| folder.join(START_MAP).is_file()) {
@@ -753,33 +782,54 @@ impl Server {
         }
     }
 
-    /// Every verb in force, as the door lists them to this server's person.
-    fn verbs(&self) -> Result<Vec<Value>, Failed> {
-        let request = match &self.place {
-            Some(place) => format!("{{\"verb\":{},\"place\":{place},\"args\":null}}", json!(LIST_VERBS)),
-            None => format!("{{\"verb\":{},\"args\":null}}", json!(LIST_VERBS)),
-        };
-        let answer = self.ask(&request).map_err(|e| (-32603, format!("host.door: {e}")))?;
+    fn read_at(&self, verb: &str, args: Value) -> Result<Value, Failed> {
+        let place = self.place.as_ref().map(|p| format!(",\"place\":{p}")).unwrap_or_default();
+        let request = format!("{{\"verb\":{}{place},\"args\":{args}}}", json!(verb));
+        let mut answer = self.ask(&request).map_err(|e| (-32603, format!("host.door: {e}")))?;
         if let Some(error) = answer.get("error") {
-            let message = error.get("message").and_then(Value::as_str).unwrap_or("the door gave no answer");
-            return Err((-32603, format!("{LIST_VERBS}, which lists the tools, was refused: {message}")));
+            let message = error.get("message").and_then(Value::as_str)
+                .unwrap_or("the door gave no answer");
+            return Err((-32603, format!("{verb} was refused: {message}")));
         }
-        Ok(answer.pointer("/result/output").and_then(Value::as_array).cloned().unwrap_or_default())
+        answer.pointer_mut("/result/output").map(Value::take)
+            .ok_or_else(|| (-32603, format!("{verb} gave no output")))
+    }
+
+    /// Only a readable listing can establish that Code Mode is absent.
+    fn verbs(&self) -> Result<Vec<Value>, Failed> {
+        let output = self.read_at(LIST_VERBS, Value::Null)?;
+        let invalid = || (-32603, format!("{LIST_VERBS}: unreadable verb list"));
+        let Value::Array(verbs) = output else { return Err(invalid()) };
+        for verb in &verbs {
+            let name = verb["name"].as_str().and_then(host_node::forms::form_name);
+            if name.is_none() || verb.get("granted").is_some_and(|g| !g.is_boolean()) {
+                return Err(invalid());
+            }
+        }
+        Ok(verbs)
     }
 
     fn call_tool(&self, call: &CallParams) -> Result<Value, Failed> {
         let mut listed = None;
-        let verb = if call.name.contains('.') {
-            call.name.clone()
+        let target = projection::target(&call.name).unwrap_or(&call.name);
+        let verb = if target.contains('.') {
+            target.to_owned()
         } else {
-            // The name is looked for among every verb in force, listed to this person or not: the Gate judges the call.
+            // Look among every verb in force, granted or not: the Gate judges the call.
             let verbs = self.verbs()?;
             let names = names_of(&verbs);
             listed = Some(verbs);
-            names.get(&call.name).cloned().ok_or_else(|| (-32602, format!("no tool {}: tools/list names the verbs in force at the door", call.name)))?
+            names.get(&call.name).cloned().ok_or_else(|| {
+                (-32602, format!("no tool {} among the verbs in force at the door", call.name))
+            })?
         };
         let mut arguments: CallArguments = match call.arguments.as_deref() {
-            Some(raw) if raw.get().trim() != "null" => serde_json::from_str(&arguments_text(raw.get())).map_err(|e| (-32602, format!("the arguments of {} are {{\"args\": <the verb's input>, \"place\": <a place>}}: {e}", call.name)))?,
+            Some(raw) if raw.get().trim() != "null" => {
+                let text = projection::arguments(&call.name, arguments_text(raw.get()))?;
+                serde_json::from_str(&text).map_err(|e| {
+                    (-32602, format!("the arguments of {} do not read: {e}", call.name))
+                })?
+            }
             _ => CallArguments::default(),
         };
         // Row hole-mcp-no-args-empty-object: a verb whose input form takes nothing takes its args left out, null or {}
@@ -1071,15 +1121,57 @@ pub fn door_start_text(start: &str, twice: bool) -> String {
     format!("{DOOR_START} (no hook gave this session its start; the door gives it {given}): {said}:\n{shown}")
 }
 
+fn ordinary_tools() -> String {
+    format!(
+        "The vault's door. Each tool is a verb of the vault, called as the person whose \
+            key this server holds; its arguments are {{\"args\": <the verb's input form as \
+            JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; \
+            a write sent again under the same call name with the same args makes no second \
+            write and answers with the first answer. Every refusal is the Gate's, in its \
+            own words."
+    )
+}
+
+fn lead_instructions() -> String {
+    format!(
+        " A company's lead ASKS the Owner with {ASK_TOOL} in its room, a turn addressed \
+            to him (\"addressed\": [{{\"Person\": <the Owner>}}]), and makes a REQUEST \
+            with {REQUEST_TOOL}: a note of kind observation tagged request and \
+            request-<kind>, the kind one of fetch, job, queue-order, publish, picture (the \
+            same as tools/m3/company_asks.sh ask and request). The Owner's answer to \
+            either is a turn of his in the lead's room addressed to the lead, its first \
+            line \"answer to ask <id> (<kind>): ...\" or \"answer to request <id> \
+            (<kind>): ...\"; hook start shows each, whole, in a block of its own until a \
+            turn of the lead begun after it has ended."
+    )
+}
+
 /// What `initialize` answers; `start`, the start at the door, after the server's words.
-fn initialized(asked: Option<&str>, budget: usize, start: Option<&str>) -> Value {
-    let version = PROTOCOL_VERSIONS.iter().copied().find(|v| Some(*v) == asked).unwrap_or(PROTOCOL_VERSIONS[0]);
+fn initialized(
+    asked: Option<&str>,
+    budget: usize,
+    mut instructions: String,
+    start: Option<&str>,
+) -> Value {
+    let version = PROTOCOL_VERSIONS.iter().copied()
+        .find(|v| Some(*v) == asked)
+        .unwrap_or(PROTOCOL_VERSIONS[0]);
+    if budget > 0 {
+        instructions += &format!(
+            " A reply longer than {budget} bytes as it is sent (its structured copy \
+            counted) comes back in parts: the first line of each says how many bytes are \
+            left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the \
+            next part."
+        );
+    }
+    if let Some(start) = start {
+        instructions += &format!("\n\n{start}");
+    }
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "oneiron", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words. A company's lead ASKS the Owner with {ASK_TOOL} in its room, a turn addressed to him (\"addressed\": [{{\"Person\": <the Owner>}}]), and makes a REQUEST with {REQUEST_TOOL}: a note of kind observation tagged request and request-<kind>, the kind one of fetch, job, queue-order, publish, picture (the same as tools/m3/company_asks.sh ask and request). The Owner's answer to either is a turn of his in the lead's room addressed to the lead, its first line \"answer to ask <id> (<kind>): ...\" or \"answer to request <id> (<kind>): ...\"; hook start shows each, whole, in a block of its own until a turn of the lead begun after it has ended.{}", if budget > 0 { format!(" A reply longer than {budget} bytes as it is sent (its structured copy counted) comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() })
-            + &start.map(|start| format!("\n\n{start}")).unwrap_or_default(),
+        "instructions": instructions,
     })
 }
 

@@ -64,6 +64,8 @@ pub mod keys {
     pub const RUN_DEADLINE_MS: Name = Name::new("codemode.run_deadline_ms");
     /// A type check gives feedback and refuses nothing (`feedback`).
     pub const TYPECHECK: Name = Name::new("codemode.typecheck");
+    /// Detail in MCP setup by verb branch: names, lines or full input forms.
+    pub const SETUP_DETAIL: Name = Name::new("codemode.setup_detail");
     /// The bytes of a call's answer kept inline in its journal row.
     pub const RESULT_INLINE_BYTES: Name = Name::new("codemode.result.inline_bytes");
     /// Bytes of text around a hit when a kept result is searched.

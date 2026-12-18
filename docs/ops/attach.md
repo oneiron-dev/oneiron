@@ -30,12 +30,37 @@ Each command below reads `ONEIRON_DOOR` (for an agent: `<seat door>`), `ONEIRON_
 
 ## MCP: the door's verbs as tools (tools/m2/step2.sh)
 
-`oneiron mcp` is a server on stdio. Its tools are the door's own verbs (`pack.list_verbs`, asked as the person): the list
-holds the verbs that person's Grant can call at `ONEIRON_PLACE` (the Owner's key lists them all; a verb that is not listed
-can still be called by its dotted name, and the Gate judges it). Each is named with `.` written `_` (`notes_create`), its
-arguments `{"args": <the verb's input form as JSON>, "place": <a place>}`, and the schema of `args` gives the fields of
-that form with their types and which are required; a refusal is the tool's error in the Gate's words. A tool's
-arguments may also carry `"call": "<your own name for the call>"`: a write sent again under the same name with the same
+`oneiron mcp` is a server on stdio. MCP never installs a pack. For an attached rollout, the Owner runs
+`oneiron install codemode` and grants the seat `codemode.execute`, `codemode.resume`, `memory.read` (for
+`pack.list_verbs` and `setting.read`) and the reads its work needs, such as `notes.find` and `notes.list` with
+Notes installed. Grant writes separately. The Gate judges every call as the seat, including calls from a program.
+The usual review rule for outside code still applies.
+
+With Code Mode installed, the verb tools are `execute` and `resume`, each only if granted at `ONEIRON_PLACE`.
+Neither grant means neither tool, not the full catalogue. Pass the fields directly, for example:
+
+    execute  {"code":"finish(input)","input":[52,50],"imports":[],"framed":[],"source":"Vault","language":"javascript"}
+    resume   {"run_ref":"<run id of an interrupted run>"}
+
+`run_ref` is the `run` field of `codemode.resume`. Use dotted names in `imports`. The transport tools are
+`reply_more` and, while the key folder holds a start map, `start_map`.
+
+At `initialize`, Code Mode shows the seat's granted verbs. The Owner can set `codemode.setup_detail` with
+`setting.set`, for example:
+
+    {"key":"codemode.setup_detail","place":"Vault","value":{"Map":{"notes":{"Text":"lines"},"notes.find":{"Text":"full"},"talk":{"Text":"names"}}}}
+
+The most specific dotted branch wins. `names` lists verb names, `lines` adds read/write and input/output forms,
+and `full` adds the walked input schema. The preset shows recall reads (including `notes.find`, `notes.list`,
+`talk.read` and document reads) in full. Other branches, including any omitted from a replacement map, show only
+names. This changes instructions, never schemas or grants.
+
+Before Code Mode is installed, or with `oneiron --as <key folder> mcp --full` (add `"--full"` after `"mcp"` in the
+block below), the server lists all granted verbs plus the same transport tools. Each verb tool has `.` written `_`
+(`notes_create`). These calls still work directly by either name (`codemode.execute` or `codemode_execute`) even
+when not listed. Use `{"args": <the verb's input form as JSON>, "place": <a place>}`. The schema of `args` gives
+the fields of that form with their types and which are required; a refusal is the tool's error in the Gate's words.
+A tool's arguments may also carry `"call": "<your own name for the call>"`: a write sent again under the same name with the same
 args (after a lost reply, from a new session) makes no second write and answers with the first answer; the same name with
 other args is refused (`gate.call_id_reused`). A seat's names are its own (the server tells the door each under the key's
 id). With no `call`, each call is its own (tools/m2/write_retry_once.sh). Claude Code
