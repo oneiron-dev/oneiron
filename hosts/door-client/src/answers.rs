@@ -1,11 +1,156 @@
 //! Answers to individual and batched calls, and the caller's challenge exchanges.
 
-use crate::connection::{SIGN_THIS_FIRST, ask, ask_line, ask_raw, fresh_name};
+use crate::connection::{SIGN_THIS_FIRST, SILENT_AFTER, ask, ask_line, ask_raw, fresh_name};
 use crate::keys::OwnKey;
 use core_vault::ActBody;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use std::io;
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Instant;
+
+/// The outcome of a single attempt at a named call.
+#[derive(Debug)]
+pub enum RawAnswer {
+    /// The whole answer, including its LF. Only a done answer has output, possibly empty.
+    Reached {
+        line: Vec<u8>,
+        output: Option<Vec<u8>>,
+    },
+    /// No complete answer arrived. The act may already have committed.
+    NotReached { call: String },
+}
+
+/// Tell `params` once, without a beat, signing or retry. Supply a nonempty `call` name.
+/// After [`RawAnswer::NotReached`], retry only the same request as the same actor under
+/// that name, renewing a spent challenge separately. A malformed complete reply is an error.
+pub fn raw_call(door: &Path, params: &str) -> io::Result<RawAnswer> {
+    // Deserialize the field directly: a Value would hide a second spelling of the same key.
+    #[derive(Deserialize)]
+    struct Named {
+        call: String,
+    }
+    let Named { call } = object(params, io::ErrorKind::InvalidInput)?;
+    if call.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty call name",
+        ));
+    }
+    let params = params.replace(['\r', '\n'], " ");
+    let request =
+        format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"call\",\"params\":{params}}}\n");
+    let Some(line) = raw_line(door, request.as_bytes()) else {
+        return Ok(RawAnswer::NotReached { call });
+    };
+    let output = raw_output(&line)?;
+    Ok(RawAnswer::Reached { line, output })
+}
+
+// Bound the whole exchange, even if the accept queue is full or bytes arrive one at a time.
+fn raw_line(door: &Path, mut request: &[u8]) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + SILENT_AFTER;
+    let left = || deadline.checked_duration_since(Instant::now());
+    // UnixStream has no connect_timeout. Only this thread can send the request: a late
+    // connection is dropped without writing anything.
+    let (send, recv) = std::sync::mpsc::channel();
+    let door = door.to_owned();
+    std::thread::Builder::new()
+        .spawn(move || send.send(UnixStream::connect(door)).ok())
+        .ok()?;
+    let mut stream = recv.recv_timeout(left()?).ok()?.ok()?;
+    while !request.is_empty() {
+        stream.set_write_timeout(Some(left()?)).ok()?;
+        let n = stream.write(request).ok()?;
+        if n == 0 {
+            return None;
+        }
+        request = &request[n..];
+    }
+    let mut line = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        stream.set_read_timeout(Some(left()?)).ok()?;
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        if let Some(end) = buf[..n].iter().position(|&b| b == b'\n') {
+            line.extend_from_slice(&buf[..=end]);
+            return Some(line);
+        }
+        line.extend_from_slice(&buf[..n]);
+    }
+}
+
+// Serde also reads a struct from a positional array. The door speaks objects only.
+fn object<T: serde::de::DeserializeOwned>(text: &str, kind: io::ErrorKind) -> io::Result<T> {
+    if !text.trim_start().starts_with('{') {
+        return Err(io::Error::new(kind, "expected a JSON object"));
+    }
+    serde_json::from_str(text).map_err(|e| io::Error::new(kind, e))
+}
+
+#[derive(Deserialize)]
+struct CallReply {
+    jsonrpc: String,
+    id: u64,
+    #[serde(default, deserialize_with = "reply_body")]
+    result: Option<CallResult>,
+    #[serde(default, deserialize_with = "reply_body")]
+    error: Option<CallError>,
+}
+
+// Only an absent member is None: an explicit null is not a result or error object.
+fn reply_body<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let raw = <&RawValue>::deserialize(d)?;
+    object(raw.get(), io::ErrorKind::InvalidData)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(Deserialize)]
+struct CallResult {
+    answer: String,
+    receipt: Value,
+    held: Option<Value>,
+    output_raw: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CallError {
+    #[serde(rename = "code")]
+    _code: i64,
+    #[serde(rename = "message")]
+    _message: String,
+}
+
+fn raw_output(line: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    let invalid = io::ErrorKind::InvalidData;
+    let text = std::str::from_utf8(line).map_err(|e| io::Error::new(invalid, e))?;
+    let reply: CallReply = object(text, invalid)?;
+    let result = match (reply.jsonrpc.as_str(), reply.id, reply.result, reply.error) {
+        ("2.0", 1, None, Some(_)) => return Ok(None),
+        ("2.0", 1, Some(result), None) if !result.receipt.is_null() => result,
+        _ => return Err(io::Error::new(invalid, "invalid call reply")),
+    };
+    match result.answer.as_str() {
+        "done" => result
+            .output_raw
+            .as_deref()
+            .and_then(core_base::hex::decode_vec_any_case)
+            .map(Some)
+            .ok_or_else(|| io::Error::new(invalid, "missing or invalid output_raw")),
+        "held" if result.held.is_some() => Ok(None),
+        _ => Err(io::Error::new(invalid, "invalid call result")),
+    }
+}
 
 pub(crate) fn parse_answer(line: &str) -> io::Result<Value> {
     serde_json::from_str(line).map_err(|e| {
