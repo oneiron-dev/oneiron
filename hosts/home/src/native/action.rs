@@ -1,0 +1,42 @@
+//! One proposed action for the phase the host has already chosen.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Claim,
+    Plan,
+    Edit,
+    Check,
+    HandIn,
+    End,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Action {
+    Claim {},
+    Plan { text: String },
+    Edit { before: String, after: String },
+    Check {},
+    HandIn { text: String },
+    Say { text: String },
+    End { text: String },
+}
+
+pub(crate) fn decode(phase: Phase, input: &str) -> Option<Action> {
+    // Serde also accepts sequences for tagged enums. Only allow the object form.
+    if !input.trim_start().starts_with('{') {
+        return None;
+    }
+    // Decode directly: a JSON value map would collapse duplicate keys.
+    let action = serde_json::from_str(input).ok()?;
+    match (phase, &action) {
+        (_, Action::Say { .. })
+        | (Phase::Claim, Action::Claim {})
+        | (Phase::Plan, Action::Plan { .. })
+        | (Phase::Edit, Action::Edit { .. })
+        | (Phase::Check, Action::Check {})
+        | (Phase::HandIn, Action::HandIn { .. })
+        | (Phase::End, Action::End { .. }) => Some(action),
+        _ => None,
+    }
+}
