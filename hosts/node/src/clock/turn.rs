@@ -1,0 +1,1050 @@
+//! One local resident Claude Code turn driven strictly by its installed kit.
+
+use core_rows::scope::Place;
+use host_door_client::{OwnKey, ask, call_as};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
+
+const OPENED: &str = "turn started with the vault's recall";
+const SESSION_PREFIX: &str = "session: ";
+const ASKED_PREFIX: &str = "asked: ";
+const DONE_PREFIX: &str = "done and said: ";
+const WROTE_PREFIX: &str = "\nwrote: ";
+const UNREAD_PREFIX: &str = "the end of this turn is not kept: ";
+const DOOR_SESSION: &str = "door-start-";
+const HOOK_SESSION: &str = "hook-start-";
+const NOT_OWNERS_SIDE: &str = "host.door_not_the_owners_side";
+const TRANSCRIPT_UNREAD: &str = "hook.transcript_unread";
+const NOT_KEPT_WHOLE: &str = "hook.turn_not_kept_whole";
+const SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+const MAX_MCP_BYTES: u64 = 64 * 1024;
+const MAX_HOOK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ROOM_PAGES: usize = 64;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Turn {
+    pub(crate) program: PathBuf,
+    pub(crate) harness: PathBuf,
+    pub(crate) new: PathBuf,
+    pub(crate) seats: PathBuf,
+    pub(crate) lead_key: PathBuf,
+    pub(crate) place: String,
+    pub(crate) room: String,
+    pub(crate) lead: String,
+    pub(crate) resume: String,
+    pub(crate) session: String,
+    pub(crate) task: String,
+    pub(crate) table: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub(crate) code: Option<i32>,
+    pub(crate) signal: Option<i32>,
+    pub(crate) kept_turn: Option<String>,
+    pub(crate) failure: Option<String>,
+}
+
+impl Outcome {
+    pub(crate) fn succeeded(&self) -> bool {
+        self.code == Some(0)
+            && self.signal.is_none()
+            && self.kept_turn.is_some()
+            && self.failure.is_none()
+    }
+
+    fn failed(category: &'static str) -> Self {
+        Self {
+            code: None,
+            signal: None,
+            kept_turn: None,
+            failure: Some(category.to_string()),
+        }
+    }
+
+    fn with_status(code: Option<i32>, signal: Option<i32>, category: &'static str) -> Self {
+        Self {
+            code,
+            signal,
+            kept_turn: None,
+            failure: Some(category.to_string()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct KitEnv {
+    reply_budget: Option<String>,
+    harness: Option<String>,
+    model: Option<String>,
+}
+
+struct Validated {
+    program_canon: PathBuf,
+    harness_canon: PathBuf,
+    new_canon: PathBuf,
+    seats_canon: PathBuf,
+    lead_key: OwnKey,
+    place_value: Value,
+    home: OsString,
+    kit_env: KitEnv,
+}
+
+struct RoomSnapshot {
+    before_head: Option<String>,
+    before_ids: BTreeSet<String>,
+}
+
+struct Opening {
+    turn_id: String,
+    msg_count: usize,
+    recall: String,
+}
+
+enum Transcript {
+    Readable(String),
+    Unread(&'static str),
+}
+
+struct HarnessRun {
+    code: Option<i32>,
+    signal: Option<i32>,
+    transcript: Transcript,
+}
+
+struct Captured {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stdout_truncated: bool,
+    stderr: Vec<u8>,
+}
+
+pub(crate) fn run_turn(t: &Turn, allow_exec: &mut dyn FnMut() -> bool) -> Outcome {
+    let valid = match validate(t) {
+        Ok(v) => v,
+        Err(cat) => return Outcome::failed(cat),
+    };
+    let snapshot = match snapshot_room(t, &valid) {
+        Ok(s) => s,
+        Err(cat) => return Outcome::failed(cat),
+    };
+    let opening = match open_turn(t, &valid, &snapshot) {
+        Ok(o) => o,
+        Err(cat) => return Outcome::failed(cat),
+    };
+    if !allow_exec() {
+        return Outcome::failed("exec_denied");
+    }
+    let ran = match run_harness(t, &valid, &opening) {
+        Ok(r) => r,
+        Err(cat) => {
+            let _ = record_unread(t, &valid, &opening, "harness failed to start");
+            return Outcome::failed(cat);
+        }
+    };
+    finish_turn(t, &valid, &snapshot, &opening, ran)
+}
+
+fn validate(t: &Turn) -> Result<Validated, &'static str> {
+    let program_canon = validate_exec(&t.program, "invalid_program")?;
+    let harness_canon = validate_exec(&t.harness, "invalid_harness")?;
+    let new_canon = validate_dir(&t.new, "invalid_workspace")?;
+    let seats_canon = validate_seats(&t.seats)?;
+    let lead_key_canon = validate_dir(&t.lead_key, "invalid_lead_key")?;
+    let lead_key = OwnKey::open(&lead_key_canon).map_err(|_| "invalid_lead_key")?;
+    let (place, place_value) = validate_place(&t.place, "invalid_place")?;
+    let table = validate_table(t.table.as_deref())?;
+    validate_token(&t.room, "invalid_room")?;
+    validate_token(&t.lead, "invalid_lead")?;
+    validate_session_and_resume(&t.session, &t.resume)?;
+    validate_task(&t.task)?;
+    let home = validate_home()?;
+    let kit_env = validate_mcp(
+        &t.new.join(".mcp.json"),
+        &program_canon,
+        &lead_key_canon,
+        &seats_canon,
+        place,
+        &t.room,
+        table,
+    )?;
+    Ok(Validated {
+        program_canon,
+        harness_canon,
+        new_canon,
+        seats_canon,
+        lead_key,
+        place_value,
+        home,
+        kit_env,
+    })
+}
+
+fn validate_exec(path: &Path, err: &'static str) -> Result<PathBuf, &'static str> {
+    if !path.is_absolute() {
+        return Err(err);
+    }
+    let meta = fs::metadata(path).map_err(|_| err)?;
+    if !meta.is_file() || (meta.permissions().mode() & 0o111 == 0) {
+        return Err(err);
+    }
+    fs::canonicalize(path).map_err(|_| err)
+}
+
+fn validate_dir(path: &Path, err: &'static str) -> Result<PathBuf, &'static str> {
+    if !path.is_absolute() {
+        return Err(err);
+    }
+    let meta = fs::metadata(path).map_err(|_| err)?;
+    if !meta.is_dir() {
+        return Err(err);
+    }
+    fs::canonicalize(path).map_err(|_| err)
+}
+
+fn validate_seats(path: &Path) -> Result<PathBuf, &'static str> {
+    if !path.is_absolute() {
+        return Err("invalid_seats");
+    }
+    let meta = fs::metadata(path).map_err(|_| "invalid_seats")?;
+    if !meta.file_type().is_socket() {
+        return Err("invalid_seats");
+    }
+    let canon = fs::canonicalize(path).map_err(|_| "invalid_seats")?;
+    let reply = ask(&canon, "call", &json!({})).map_err(|_| "invalid_seats")?;
+    let word = reply.pointer("/error/data/word").and_then(Value::as_str);
+    if word != Some(NOT_OWNERS_SIDE) {
+        return Err("invalid_seats");
+    }
+    Ok(canon)
+}
+
+fn validate_place(text: &str, err: &'static str) -> Result<(Place, Value), &'static str> {
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err(err);
+    }
+    let place: Place = serde_json::from_str(text).map_err(|_| err)?;
+    let value: Value = serde_json::from_str(text).map_err(|_| err)?;
+    Ok((place, value))
+}
+
+fn validate_table(table: Option<&str>) -> Result<Option<Place>, &'static str> {
+    match table {
+        None => Ok(None),
+        Some(text) => validate_place(text, "invalid_table").map(|(place, _)| Some(place)),
+    }
+}
+
+fn validate_token(text: &str, err: &'static str) -> Result<(), &'static str> {
+    let bad = text.is_empty()
+        || text.trim() != text
+        || text.chars().any(|c| c.is_control() || c.is_whitespace());
+    if bad { Err(err) } else { Ok(()) }
+}
+
+fn validate_session_and_resume(session: &str, resume: &str) -> Result<(), &'static str> {
+    validate_token(session, "invalid_session")?;
+    if session.len() > 127 || session.starts_with(DOOR_SESSION) || session.starts_with(HOOK_SESSION)
+    {
+        return Err("invalid_session");
+    }
+    validate_token(resume, "invalid_resume")?;
+    if resume.starts_with('-') {
+        return Err("invalid_resume");
+    }
+    if session == resume {
+        return Err("invalid_session");
+    }
+    Ok(())
+}
+
+fn validate_task(task: &str) -> Result<(), &'static str> {
+    if task.trim().is_empty() || task.contains('\0') {
+        return Err("invalid_task");
+    }
+    Ok(())
+}
+
+fn validate_home() -> Result<OsString, &'static str> {
+    let home = std::env::var_os("HOME").ok_or("invalid_home")?;
+    let path = Path::new(&home);
+    if home.is_empty() || !path.is_absolute() || !path.is_dir() {
+        return Err("invalid_home");
+    }
+    Ok(home)
+}
+
+fn same_existing_path(candidate: &str, expected_canon: &Path) -> bool {
+    let path = Path::new(candidate);
+    path.is_absolute() && fs::canonicalize(path).is_ok_and(|canon| canon == expected_canon)
+}
+
+fn validate_mcp(
+    path: &Path,
+    program_canon: &Path,
+    lead_key_canon: &Path,
+    seats_canon: &Path,
+    expected_place: Place,
+    expected_room: &str,
+    expected_table: Option<Place>,
+) -> Result<KitEnv, &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "invalid_mcp_config")?;
+    if !meta.file_type().is_file() || meta.len() > MAX_MCP_BYTES {
+        return Err("invalid_mcp_config");
+    }
+    let text = fs::read_to_string(path).map_err(|_| "invalid_mcp_config")?;
+    let root: Value = serde_json::from_str(&text).map_err(|_| "invalid_mcp_config")?;
+    let server = mcp_oneiron_server(&root)?;
+    validate_mcp_command_and_args(server, program_canon, lead_key_canon)?;
+    validate_mcp_env(
+        server,
+        lead_key_canon,
+        seats_canon,
+        expected_place,
+        expected_room,
+        expected_table,
+    )
+}
+
+fn mcp_oneiron_server(root: &Value) -> Result<&serde_json::Map<String, Value>, &'static str> {
+    let top = root.as_object().ok_or("invalid_mcp_config")?;
+    if top.len() != 1 {
+        return Err("invalid_mcp_config");
+    }
+    let servers = top
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .ok_or("invalid_mcp_config")?;
+    if servers.len() != 1 {
+        return Err("invalid_mcp_config");
+    }
+    servers
+        .get("oneiron")
+        .and_then(Value::as_object)
+        .ok_or("invalid_mcp_config")
+}
+
+fn validate_mcp_command_and_args(
+    server: &serde_json::Map<String, Value>,
+    program_canon: &Path,
+    lead_key_canon: &Path,
+) -> Result<(), &'static str> {
+    for key in server.keys() {
+        if !matches!(key.as_str(), "command" | "args" | "env" | "type") {
+            return Err("invalid_mcp_config");
+        }
+    }
+    if let Some(kind) = server.get("type")
+        && kind.as_str() != Some("stdio")
+    {
+        return Err("invalid_mcp_config");
+    }
+    let command = server
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or("invalid_mcp_config")?;
+    if !same_existing_path(command, program_canon) {
+        return Err("invalid_mcp_config");
+    }
+    let args = server
+        .get("args")
+        .and_then(Value::as_array)
+        .ok_or("invalid_mcp_config")?;
+    if args.len() != 3 {
+        return Err("invalid_mcp_config");
+    }
+    let a0 = args[0].as_str().ok_or("invalid_mcp_config")?;
+    let a1 = args[1].as_str().ok_or("invalid_mcp_config")?;
+    let a2 = args[2].as_str().ok_or("invalid_mcp_config")?;
+    if a0 != "--as" || a2 != "mcp" || !same_existing_path(a1, lead_key_canon) {
+        return Err("invalid_mcp_config");
+    }
+    Ok(())
+}
+
+fn validate_mcp_required_env(
+    env: &serde_json::Map<String, Value>,
+    seats_canon: &Path,
+    expected_place: Place,
+    expected_room: &str,
+) -> Result<(), &'static str> {
+    let door = env
+        .get("ONEIRON_DOOR")
+        .and_then(Value::as_str)
+        .ok_or("invalid_mcp_config")?;
+    let place = env
+        .get("ONEIRON_PLACE")
+        .and_then(Value::as_str)
+        .ok_or("invalid_mcp_config")?;
+    let room = env
+        .get("ONEIRON_ROOM")
+        .and_then(Value::as_str)
+        .ok_or("invalid_mcp_config")?;
+    let parsed_place: Place = serde_json::from_str(place).map_err(|_| "invalid_mcp_config")?;
+    if !same_existing_path(door, seats_canon)
+        || parsed_place != expected_place
+        || room != expected_room
+    {
+        return Err("invalid_mcp_config");
+    }
+    Ok(())
+}
+
+fn validate_mcp_optional_entry(
+    key: &str,
+    val: &str,
+    lead_key_canon: &Path,
+    expected_table: Option<Place>,
+    kit: &mut KitEnv,
+) -> Result<(), &'static str> {
+    match key {
+        "ONEIRON_DOOR" | "ONEIRON_PLACE" | "ONEIRON_ROOM" => Ok(()),
+        "ONEIRON_AS" => same_existing_path(val, lead_key_canon)
+            .then_some(())
+            .ok_or("invalid_mcp_config"),
+        "ONEIRON_TABLE" => {
+            let want = expected_table.ok_or("invalid_mcp_config")?;
+            let parsed: Place = serde_json::from_str(val).map_err(|_| "invalid_mcp_config")?;
+            (parsed == want).then_some(()).ok_or("invalid_mcp_config")
+        }
+        "ONEIRON_REPLY_BUDGET" => {
+            let ok = !val.is_empty() && val.bytes().all(|b| b.is_ascii_digit());
+            ok.then(|| kit.reply_budget = Some(val.to_string()))
+                .ok_or("invalid_mcp_config")
+        }
+        "ONEIRON_HARNESS" => (val == "claude-code")
+            .then(|| kit.harness = Some(val.to_string()))
+            .ok_or("invalid_mcp_config"),
+        "ONEIRON_MODEL" => {
+            let ok = !val.trim().is_empty() && !val.chars().any(char::is_control);
+            ok.then(|| kit.model = Some(val.to_string()))
+                .ok_or("invalid_mcp_config")
+        }
+        _ => Err("invalid_mcp_config"),
+    }
+}
+
+fn validate_mcp_env(
+    server: &serde_json::Map<String, Value>,
+    lead_key_canon: &Path,
+    seats_canon: &Path,
+    expected_place: Place,
+    expected_room: &str,
+    expected_table: Option<Place>,
+) -> Result<KitEnv, &'static str> {
+    let env = server
+        .get("env")
+        .and_then(Value::as_object)
+        .ok_or("invalid_mcp_config")?;
+    validate_mcp_required_env(env, seats_canon, expected_place, expected_room)?;
+    let mut kit = KitEnv::default();
+    for (key, raw) in env {
+        let val = raw.as_str().ok_or("invalid_mcp_config")?;
+        validate_mcp_optional_entry(key, val, lead_key_canon, expected_table, &mut kit)?;
+    }
+    Ok(kit)
+}
+
+fn call_as_lead(
+    t: &Turn,
+    v: &Validated,
+    verb: &str,
+    args: Value,
+    err: &'static str,
+) -> Result<Value, &'static str> {
+    let params = json!({
+        "verb": verb,
+        "place": v.place_value,
+        "args": args,
+    })
+    .to_string();
+    let (reply, _) = call_as(&v.seats_canon, &v.lead_key, &params).map_err(|_| err)?;
+    if reply.get("error").is_some() {
+        return Err(err);
+    }
+    let result = reply.get("result").ok_or(err)?;
+    if result.get("answer").and_then(Value::as_str) != Some("done") {
+        return Err(err);
+    }
+    let actor_kind = result
+        .pointer("/receipt/actor/kind")
+        .and_then(Value::as_str);
+    let actor_id = result.pointer("/receipt/actor/id").and_then(Value::as_str);
+    if actor_kind != Some("Person") || actor_id != Some(t.lead.as_str()) {
+        return Err(err);
+    }
+    result.get("output").cloned().ok_or(err)
+}
+
+fn read_room_page(
+    t: &Turn,
+    v: &Validated,
+    after: &Value,
+    rows: usize,
+    err: &'static str,
+) -> Result<Value, &'static str> {
+    call_as_lead(
+        t,
+        v,
+        "talk.read.room",
+        json!({
+            "room": t.room,
+            "after": after,
+            "rows": rows,
+            "order": "NewestFirst",
+        }),
+        err,
+    )
+}
+
+fn read_turn(
+    t: &Turn,
+    v: &Validated,
+    turn_id: &str,
+    err: &'static str,
+) -> Result<Value, &'static str> {
+    let out = call_as_lead(
+        t,
+        v,
+        "talk.read.turn",
+        json!({
+            "room": t.room,
+            "turn": turn_id,
+        }),
+        err,
+    )?;
+    out.get("turn")
+        .filter(|turn| turn.is_object())
+        .cloned()
+        .ok_or(err)
+}
+
+fn snapshot_room(t: &Turn, v: &Validated) -> Result<RoomSnapshot, &'static str> {
+    let page = read_room_page(t, v, &Value::Null, 64, "room_unreadable")?;
+    let before_head = page.get("head").and_then(Value::as_str).map(str::to_string);
+    let turns = page
+        .get("turns")
+        .and_then(Value::as_array)
+        .ok_or("room_unreadable")?;
+    let mut before_ids = BTreeSet::new();
+    for turn in turns {
+        if let Some(id) = turn.get("turn").and_then(Value::as_str) {
+            before_ids.insert(id.to_string());
+        }
+        if is_open_session_turn(turn, t) {
+            return Err("session_already_open");
+        }
+    }
+    Ok(RoomSnapshot {
+        before_head,
+        before_ids,
+    })
+}
+
+fn whole_text(turn: &Value) -> String {
+    turn["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["text"].as_str())
+        .collect()
+}
+
+fn messages_text_range(turn: &Value, start: usize, end: usize) -> Option<String> {
+    let msgs = turn["messages"].as_array()?;
+    let slice = msgs.get(start..end)?;
+    let mut out = String::new();
+    for m in slice {
+        out.push_str(m["text"].as_str()?);
+    }
+    Some(out)
+}
+
+fn has_unkept_message(turn: &Value) -> bool {
+    turn["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["text"].as_str())
+        .any(|text| text.starts_with(UNREAD_PREFIX))
+}
+
+fn opening_matches_session(text: &str, session: &str) -> bool {
+    if !text.starts_with(OPENED) {
+        return false;
+    }
+    let header = text
+        .split_once(&format!("\n{ASKED_PREFIX}"))
+        .map_or(text, |(h, _)| h);
+    header
+        .lines()
+        .any(|line| line.strip_prefix(SESSION_PREFIX).map(str::trim) == Some(session))
+}
+
+fn opening_matches_session_and_task(text: &str, session: &str, task: &str) -> bool {
+    if !text.starts_with(OPENED) {
+        return false;
+    }
+    let Some((header, asked)) = text.split_once(&format!("\n{ASKED_PREFIX}")) else {
+        return false;
+    };
+    let same_session = header
+        .lines()
+        .any(|line| line.strip_prefix(SESSION_PREFIX).map(str::trim) == Some(session));
+    same_session && asked == task
+}
+
+fn is_open_session_turn(turn: &Value, t: &Turn) -> bool {
+    turn["row"]["room"].as_str() == Some(t.room.as_str())
+        && turn["row"]["author"].as_str() == Some(t.lead.as_str())
+        && turn["end"].as_str() == Some("Incomplete")
+        && !has_unkept_message(turn)
+        && opening_matches_session(&whole_text(turn), &t.session)
+}
+
+fn is_exact_opening(turn: &Value, t: &Turn) -> bool {
+    turn["row"]["room"].as_str() == Some(t.room.as_str())
+        && turn["row"]["author"].as_str() == Some(t.lead.as_str())
+        && turn["end"].as_str() == Some("Incomplete")
+        && !has_unkept_message(turn)
+        && opening_matches_session_and_task(&whole_text(turn), &t.session, &t.task)
+}
+
+fn append_page_new_turns(
+    turns: &[Value],
+    snapshot: &RoomSnapshot,
+    collected: &mut Vec<Value>,
+    err: &'static str,
+) -> Result<bool, &'static str> {
+    for turn in turns {
+        let id = turn.get("turn").and_then(Value::as_str).ok_or(err)?;
+        if snapshot.before_head.as_deref() == Some(id) || snapshot.before_ids.contains(id) {
+            return Ok(true);
+        }
+        collected.push(turn.clone());
+    }
+    Ok(false)
+}
+
+fn collect_new_turns(
+    t: &Turn,
+    v: &Validated,
+    snapshot: &RoomSnapshot,
+    err: &'static str,
+) -> Result<Vec<Value>, &'static str> {
+    let mut after = Value::Null;
+    let mut collected = Vec::new();
+    for _ in 0..MAX_ROOM_PAGES {
+        let page = read_room_page(t, v, &after, 16, err)?;
+        let turns = page.get("turns").and_then(Value::as_array).ok_or(err)?;
+        if append_page_new_turns(turns, snapshot, &mut collected, err)? {
+            return Ok(collected);
+        }
+        let next = page.get("next_after").cloned().unwrap_or(Value::Null);
+        if next.is_null() {
+            return Ok(collected);
+        }
+        if next == after {
+            return Err(err);
+        }
+        after = next;
+    }
+    Err(err)
+}
+
+fn apply_kit_env(cmd: &mut Command, t: &Turn, v: &Validated) {
+    cmd.env("ONEIRON_DOOR", &t.seats)
+        .env("ONEIRON_AS", &t.lead_key)
+        .env("ONEIRON_PLACE", &t.place)
+        .env("ONEIRON_ROOM", &t.room)
+        .env("ONEIRON_SESSION", &t.session);
+    if let Some(table) = &t.table {
+        cmd.env("ONEIRON_TABLE", table);
+    }
+    if let Some(budget) = &v.kit_env.reply_budget {
+        cmd.env("ONEIRON_REPLY_BUDGET", budget);
+    }
+    if let Some(harness) = &v.kit_env.harness {
+        cmd.env("ONEIRON_HARNESS", harness);
+    }
+    if let Some(model) = &v.kit_env.model {
+        cmd.env("ONEIRON_MODEL", model);
+    }
+}
+
+fn read_bounded(mut reader: impl Read, limit: usize) -> io::Result<(Vec<u8>, bool)> {
+    let mut buf = Vec::new();
+    let take_cap = u64::try_from(limit.saturating_add(1)).unwrap_or(u64::MAX);
+    reader.by_ref().take(take_cap).read_to_end(&mut buf)?;
+    let truncated = buf.len() > limit;
+    if truncated {
+        buf.truncate(limit);
+        let _ = io::copy(&mut reader, &mut io::sink());
+    }
+    Ok((buf, truncated))
+}
+
+fn run_command_io(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    stdout_limit: usize,
+    stderr_limit: usize,
+) -> Result<Captured, &'static str> {
+    cmd.stdin(if stdin_bytes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| "spawn_failed")?;
+    let stdin_pipe = child.stdin.take();
+    let stdout_pipe = child.stdout.take().ok_or("spawn_failed")?;
+    let stderr_pipe = child.stderr.take().ok_or("spawn_failed")?;
+
+    let (out_res, err_res) = thread::scope(|scope| {
+        if let (Some(mut pipe), Some(bytes)) = (stdin_pipe, stdin_bytes) {
+            scope.spawn(move || {
+                let _ = pipe.write_all(bytes);
+                drop(pipe);
+            });
+        }
+        let out_handle = scope.spawn(move || read_bounded(stdout_pipe, stdout_limit));
+        let err_handle = scope.spawn(move || read_bounded(stderr_pipe, stderr_limit));
+        let out_res = out_handle.join().map_err(|_| "io_failed");
+        let err_res = err_handle.join().map_err(|_| "io_failed");
+        (out_res, err_res)
+    });
+
+    let status = child.wait().map_err(|_| "wait_failed")?;
+    let (stdout, stdout_truncated) = out_res?.map_err(|_| "io_failed")?;
+    let (stderr, _) = err_res?.map_err(|_| "io_failed")?;
+    Ok(Captured {
+        status,
+        stdout,
+        stdout_truncated,
+        stderr,
+    })
+}
+
+fn open_turn(t: &Turn, v: &Validated, snapshot: &RoomSnapshot) -> Result<Opening, &'static str> {
+    let mut cmd = Command::new(&v.program_canon);
+    cmd.args(["hook", "start", "--query", &t.task, "--session", &t.session])
+        .current_dir(&v.new_canon)
+        .env_clear();
+    apply_kit_env(&mut cmd, t, v);
+    let cap = run_command_io(&mut cmd, None, MAX_HOOK_BYTES, 64 * 1024)
+        .map_err(|_| "hook_start_failed")?;
+    if cap.status.code() != Some(0) || cap.status.signal().is_some() || cap.stdout_truncated {
+        return Err("hook_start_failed");
+    }
+    let recall = String::from_utf8(cap.stdout).map_err(|_| "hook_start_failed")?;
+    let new_turns = collect_new_turns(t, v, snapshot, "opening_unverified")?;
+    let mut matches: Vec<(String, usize)> = Vec::new();
+    for turn in &new_turns {
+        if is_exact_opening(turn, t) {
+            let id = turn["turn"]
+                .as_str()
+                .ok_or("opening_unverified")?
+                .to_string();
+            let count = turn["messages"]
+                .as_array()
+                .map(Vec::len)
+                .ok_or("opening_unverified")?;
+            matches.push((id, count));
+        }
+    }
+    if matches.len() != 1 {
+        return Err("opening_unverified");
+    }
+    let (turn_id, msg_count) = matches.pop().ok_or("opening_unverified")?;
+    Ok(Opening {
+        turn_id,
+        msg_count,
+        recall,
+    })
+}
+
+fn prompt_stdin(recall: &str, task: &str) -> Vec<u8> {
+    if recall.trim().is_empty() {
+        task.as_bytes().to_vec()
+    } else {
+        format!("{}\n\n{task}", recall.trim_end_matches('\n')).into_bytes()
+    }
+}
+
+fn run_harness(t: &Turn, v: &Validated, opening: &Opening) -> Result<HarnessRun, &'static str> {
+    let mut cmd = Command::new(&v.harness_canon);
+    cmd.args(["-p", "--resume", &t.resume])
+        .current_dir(&v.new_canon)
+        .env_clear()
+        .env("HOME", &v.home)
+        .env("PATH", SAFE_PATH);
+    apply_kit_env(&mut cmd, t, v);
+    let input = prompt_stdin(&opening.recall, &t.task);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| "harness_spawn_failed")?;
+    let mut stdin_pipe = child.stdin.take().ok_or("harness_spawn_failed")?;
+    let stdout_pipe = child.stdout.take().ok_or("harness_spawn_failed")?;
+    let mut stderr_pipe = child.stderr.take().ok_or("harness_spawn_failed")?;
+
+    let out_res = thread::scope(|scope| {
+        scope.spawn(move || {
+            let _ = stdin_pipe.write_all(&input);
+            drop(stdin_pipe);
+        });
+        scope.spawn(move || {
+            let _ = io::copy(&mut stderr_pipe, &mut io::sink());
+        });
+        read_bounded(stdout_pipe, MAX_TRANSCRIPT_BYTES)
+    });
+
+    let status = child.wait().map_err(|_| "harness_wait_failed")?;
+    let transcript = classify_transcript(out_res);
+    Ok(HarnessRun {
+        code: status.code(),
+        signal: status.signal(),
+        transcript,
+    })
+}
+
+fn classify_transcript(out_res: io::Result<(Vec<u8>, bool)>) -> Transcript {
+    let (bytes, truncated) = match out_res {
+        Ok(pair) => pair,
+        Err(_) => return Transcript::Unread("harness stdout could not be read"),
+    };
+    if truncated {
+        return Transcript::Unread("harness stdout exceeded the transcript size limit");
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Transcript::Unread("harness stdout is not valid UTF-8");
+    };
+    if text.trim().is_empty() {
+        return Transcript::Unread("harness produced no answer text");
+    }
+    Transcript::Readable(text)
+}
+
+fn run_hook_end(t: &Turn, v: &Validated, payload: &[u8]) -> Result<Captured, &'static str> {
+    let mut cmd = Command::new(&v.program_canon);
+    cmd.args(["hook", "end", "--session", &t.session])
+        .current_dir(&v.new_canon)
+        .env_clear();
+    apply_kit_env(&mut cmd, t, v);
+    run_command_io(&mut cmd, Some(payload), 1024 * 1024, 1024 * 1024).map_err(|_| "hook_end_failed")
+}
+
+fn build_end_payload(task: &str, answer: &str, session: &str) -> Vec<u8> {
+    let said = answer.trim();
+    let plain_break = format!("\n{}", DONE_PREFIX.trim_end());
+    if !task.contains(&plain_break) {
+        format!("{ASKED_PREFIX}{task}\n{DONE_PREFIX}{said}\n").into_bytes()
+    } else {
+        json!({
+            "asked": task,
+            "said": said,
+            "session": session,
+        })
+        .to_string()
+        .into_bytes()
+    }
+}
+
+fn kept_turn_id(stdout: &str, room: &str) -> Option<String> {
+    let suffix = format!(" in room {room}");
+    let mut found = None;
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("kept turn ")
+            && let Some(id) = rest.strip_suffix(&suffix)
+            && !id.is_empty()
+            && !id.chars().any(char::is_whitespace)
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(id.to_string());
+        }
+    }
+    found
+}
+
+fn record_unread(
+    t: &Turn,
+    v: &Validated,
+    opening: &Opening,
+    why: &str,
+) -> Result<(), &'static str> {
+    let payload = json!({
+        "asked": t.task,
+        "unread": why,
+        "session": t.session,
+    })
+    .to_string();
+    let cap = run_hook_end(t, v, payload.as_bytes())?;
+    if cap.status.code() != Some(0) || cap.status.signal().is_some() {
+        return Err("hook_end_failed");
+    }
+    let stderr = String::from_utf8_lossy(&cap.stderr);
+    let want_marker = format!(
+        "{TRANSCRIPT_UNREAD}: turn {} in room {}",
+        opening.turn_id, t.room
+    );
+    if stderr.contains(NOT_KEPT_WHOLE) || !stderr.contains(&want_marker) {
+        return Err("hook_end_failed");
+    }
+    let turn = read_turn(t, v, &opening.turn_id, "hook_end_failed")?;
+    let total_msgs = turn["messages"]
+        .as_array()
+        .map(Vec::len)
+        .ok_or("hook_end_failed")?;
+    if turn["turn"].as_str() != Some(opening.turn_id.as_str())
+        || turn["row"]["room"].as_str() != Some(t.room.as_str())
+        || turn["row"]["author"].as_str() != Some(t.lead.as_str())
+        || turn["end"].as_str() != Some("Incomplete")
+        || total_msgs <= opening.msg_count
+        || !has_unkept_message(&turn)
+    {
+        return Err("hook_end_failed");
+    }
+    let added =
+        messages_text_range(&turn, opening.msg_count, total_msgs).ok_or("hook_end_failed")?;
+    if !added.starts_with(UNREAD_PREFIX) {
+        return Err("hook_end_failed");
+    }
+    Ok(())
+}
+
+fn verify_answer_text(added: &str, answer: &str) -> bool {
+    let want = format!("{DONE_PREFIX}{}", answer.trim());
+    let rest = if let Some(r) = added.strip_prefix(&want) {
+        Some(r)
+    } else if added.starts_with(ASKED_PREFIX) {
+        added.split_once(&format!("\n{want}")).map(|(_, r)| r)
+    } else {
+        None
+    };
+    rest.is_some_and(|r| r.is_empty() || r.starts_with(WROTE_PREFIX))
+}
+
+fn verify_completed_opening(
+    t: &Turn,
+    v: &Validated,
+    snapshot: &RoomSnapshot,
+    opening: &Opening,
+    answer: &str,
+) -> Result<(), &'static str> {
+    let turn = read_turn(t, v, &opening.turn_id, "completion_unverified")?;
+    let total_msgs = turn["messages"]
+        .as_array()
+        .map(Vec::len)
+        .ok_or("completion_unverified")?;
+    if turn["turn"].as_str() != Some(opening.turn_id.as_str())
+        || turn["row"]["room"].as_str() != Some(t.room.as_str())
+        || turn["row"]["author"].as_str() != Some(t.lead.as_str())
+        || turn["end"].as_str() != Some("Complete")
+        || has_unkept_message(&turn)
+        || total_msgs <= opening.msg_count
+    {
+        return Err("completion_unverified");
+    }
+    let opened = messages_text_range(&turn, 0, opening.msg_count).ok_or("completion_unverified")?;
+    let added =
+        messages_text_range(&turn, opening.msg_count, total_msgs).ok_or("completion_unverified")?;
+    if !opening_matches_session_and_task(&opened, &t.session, &t.task)
+        || !verify_answer_text(&added, answer)
+    {
+        return Err("completion_unverified");
+    }
+    let new_turns = collect_new_turns(t, v, snapshot, "completion_unverified")?;
+    let session_openings = new_turns
+        .iter()
+        .filter(|turn| {
+            turn["row"]["room"].as_str() == Some(t.room.as_str())
+                && turn["row"]["author"].as_str() == Some(t.lead.as_str())
+                && opening_matches_session(&whole_text(turn), &t.session)
+        })
+        .count();
+    if session_openings != 1 {
+        return Err("completion_unverified");
+    }
+    Ok(())
+}
+
+fn complete_clean_turn(
+    t: &Turn,
+    v: &Validated,
+    snapshot: &RoomSnapshot,
+    opening: &Opening,
+    answer: &str,
+) -> Result<String, &'static str> {
+    let payload = build_end_payload(&t.task, answer, &t.session);
+    let cap = run_hook_end(t, v, &payload)?;
+    let stderr = String::from_utf8_lossy(&cap.stderr);
+    if cap.status.code() != Some(0)
+        || cap.status.signal().is_some()
+        || stderr.contains(NOT_KEPT_WHOLE)
+        || stderr.contains(TRANSCRIPT_UNREAD)
+    {
+        return Err("hook_end_failed");
+    }
+    let stdout = String::from_utf8(cap.stdout).map_err(|_| "hook_end_failed")?;
+    if kept_turn_id(&stdout, &t.room).as_deref() != Some(opening.turn_id.as_str()) {
+        return Err("completion_unverified");
+    }
+    verify_completed_opening(t, v, snapshot, opening, answer)?;
+    Ok(opening.turn_id.clone())
+}
+
+fn unread_reason_and_category(ran: &HarnessRun) -> (String, &'static str) {
+    match (ran.code, ran.signal, &ran.transcript) {
+        (_, Some(sig), _) => (
+            format!("harness terminated by signal {sig}"),
+            "harness_signaled",
+        ),
+        (Some(code), None, _) if code != 0 => (
+            format!("harness exited with code {code}"),
+            "harness_nonzero",
+        ),
+        (_, None, Transcript::Unread(reason)) => ((*reason).to_string(), "transcript_unread"),
+        _ => ("harness exited abnormally".to_string(), "harness_nonzero"),
+    }
+}
+
+fn finish_turn(
+    t: &Turn,
+    v: &Validated,
+    snapshot: &RoomSnapshot,
+    opening: &Opening,
+    ran: HarnessRun,
+) -> Outcome {
+    if ran.code == Some(0)
+        && ran.signal.is_none()
+        && let Transcript::Readable(ref answer) = ran.transcript
+    {
+        return match complete_clean_turn(t, v, snapshot, opening, answer) {
+            Ok(kept) => Outcome {
+                code: ran.code,
+                signal: ran.signal,
+                kept_turn: Some(kept),
+                failure: None,
+            },
+            Err(cat) => Outcome::with_status(ran.code, ran.signal, cat),
+        };
+    }
+    let (why, default_failure) = unread_reason_and_category(&ran);
+    let category = record_unread(t, v, opening, &why)
+        .map(|()| default_failure)
+        .unwrap_or_else(|cat| cat);
+    Outcome::with_status(ran.code, ran.signal, category)
+}
