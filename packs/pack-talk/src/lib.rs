@@ -16,6 +16,7 @@ mod body;
 pub mod board_section;
 pub mod conversation_shape;
 mod declaration;
+mod exchange;
 pub mod forms;
 pub mod kept_forms;
 pub mod room_pages;

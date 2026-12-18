@@ -118,6 +118,24 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
   (`tools/m2/seat_note_own_session_mcp_copies.sh`). A write with no session is booked by time, to the end of the
   person's turn that spans it.
 
+`talk.read.turn` keeps the signed turn first. For a complete hook exchange it also gives `output.exchange`: an
+`external` run (an unproved prompt, **not** a person or Owner act), then a `lead` run (the recorder's work). Each
+has `parts` in order. Read `kind` and `payload`: literal `text`, `tool_call` with `call_id`, `name` and JSON input
+as a string, `tool_result` with `call_id` and supplied text, or `image_ref` with a reference, not image bytes.
+A call need not have a result. The recorder is `output.turn.row.author`. There is no extra turn or wake.
+
+The last prompt and the work are in separate Talk messages. When the opening already holds the prompt, the end
+references those bytes rather than posting them twice. The end uses `[oneiron.exchange/1]` records with UTF-8
+byte lengths: newlines, labels and even record markers in a field are literal. Read the projection rather than
+splitting message text. It needs neither a transcript nor another journal. An unavailable, incomplete or legacy
+turn gives no exchange. Neither the roles nor anything in an adapter event proves who supplied the prompt.
+
+Claude `tool_use` and user-role `tool_result` blocks stay with the assistant work after the last prompt. For
+Antigravity, Stop supplies `exchange_parts` when there are tools or image references, alongside its usual `said`.
+These are `text` (`text`), `tool_call` (`id`, `name`, `input`), `tool_result` (`tool_call_id`, `content`) and
+`image_ref` (`ref`). The recorder keeps public fields only. The existing Talk limits and scan apply to the whole
+post; a refusal is not a shorter successful recording.
+
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.
 

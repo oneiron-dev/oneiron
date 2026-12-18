@@ -659,7 +659,10 @@ fn answer_read(
             let strips = replies.iter().flat_map(|reply| reply.messages.iter()).filter_map(|message| read.messages.get(&message.message).and_then(|(row, _)| row.quote).map(|quote| strip(read, message.message, quote))).collect();
             done(&RepliesPage { replies, strips, next_after }, Batch::new())
         }
-        ReadAsk::Turn(args) => done(&TurnRead { turn: by_time.iter().find(|t| t.id == args.turn).map(|t| seen(read, t)) }, Batch::new()),
+        ReadAsk::Turn(args) => {
+            let shown = by_time.iter().find(|t| t.id == args.turn).map(|t| seen(read, t));
+            done(&TurnRead::of(shown), Batch::new())
+        }
         ReadAsk::Span(args) => {
             if !shown(args.after) || !shown(args.through) {
                 return Err(refuse(words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::NotInConversation.reason().into()));

@@ -546,7 +546,8 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
     let answer = match ask {
         ReadAsk::Turn(args) => {
             let turn = points.turn(args.turn).map(|turn| points.standing(args.turn, turn, &mut texts));
-            done(&TurnRead { turn: turn.map(|t| seen_by(&points, &texts, &t)) }, Batch::new())
+            let shown = turn.map(|t| seen_by(&points, &texts, &t));
+            done(&TurnRead::of(shown), Batch::new())
         }
         ReadAsk::Room(args) => {
             let f = match args.order.unwrap_or_default() {

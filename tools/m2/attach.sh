@@ -74,6 +74,7 @@ if event == "start":
     recall = subprocess.run(run, input=json.dumps({"prompt": asked, "session_id": session}), stdout=subprocess.PIPE, text=True).stdout
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
 else:
+    exchange = []
     path, unread = hook.get("transcriptPath") or "", None
     try:
         for n, line in enumerate(open(path, encoding="utf-8"), 1):
@@ -84,12 +85,19 @@ else:
                 raise ValueError("line %d is no JSON object" % n)
             if row.get("type") == "USER_INPUT":
                 said = []
+                exchange = []
             elif row.get("type") == "PLANNER_RESPONSE" and row.get("content"):
                 said.append(row["content"])
+                exchange.append({"type": "text", "text": row["content"]})
+            elif row.get("type") in ("TOOL_CALL", "TOOL_RESULT", "IMAGE_REF"):
+                part = {k: row[k] for k in ("id", "tool_call_id", "name", "input", "content", "ref") if k in row}
+                exchange.append(dict(part, type=row["type"].lower()))
     except (OSError, ValueError) as e:
         unread = "the transcript %s could not be read: %s" % (path or "(the Stop event names none)", e)
         print("oneiron hook: hook.transcript_unread: " + unread + "; the turn is not marked Complete", file=sys.stderr)
     end = {"asked": asked, "unread": unread} if unread else {"asked": asked, "said": "\n".join(said)}
+    if not unread and any(p["type"] != "text" for p in exchange):
+        end["exchange_parts"] = exchange
     subprocess.run(run, input=json.dumps(dict(end, session_id=session)), stdout=sys.stderr, text=True)
     print(json.dumps({"decision": "stop"}))'
 # what `hook start` and `hook end` write (hosts/node/src/hook.rs, OPENED and WROTE)

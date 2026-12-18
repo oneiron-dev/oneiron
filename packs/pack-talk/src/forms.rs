@@ -765,6 +765,61 @@ pub struct ReadTurnArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnRead {
     pub turn: Option<TurnSeen>,
+    /// Only the reader's complete, framed messages. The signed writer is still `turn.row.author`.
+    #[serde(default)]
+    pub exchange: Option<[ExchangeRun; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangeRun {
+    pub role: ExchangeRole,
+    pub parts: Vec<ExchangePart>,
+}
+
+/// Recorded speech, not authority. In particular the counterparty has no claimed person id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeRole {
+    External,
+    Lead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeKind {
+    Text,
+    ToolCall,
+    ToolResult,
+    ImageRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ExchangePart {
+    pub kind: ExchangeKind,
+    pub payload: String,
+    pub call_id: Option<String>,
+    pub name: Option<String>,
+}
+
+// Postcard needs both option tags, even where JSON leaves the fields out.
+impl Serialize for ExchangePart {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let binary = !to.is_human_readable();
+        let id = binary || self.call_id.is_some();
+        let name = binary || self.name.is_some();
+        let fields = 2 + usize::from(id) + usize::from(name);
+        let mut part = to.serialize_struct("ExchangePart", fields)?;
+        part.serialize_field("kind", &self.kind)?;
+        part.serialize_field("payload", &self.payload)?;
+        if id {
+            part.serialize_field("call_id", &self.call_id)?;
+        }
+        if name {
+            part.serialize_field("name", &self.name)?;
+        }
+        part.end()
+    }
 }
 
 /// `talk.read.span`: the turns after `after` through `through` on one branch, oldest first.
