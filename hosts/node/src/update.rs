@@ -133,7 +133,7 @@ fn set_mode(value: &str) -> ExitCode {
         return fail(home_error());
     };
     let message = format!("update mode set to {}", mode.name());
-    finish_write(&path, &mode, message)
+    finish_write(write_mode(&path, &mode, ensure_mode_dir), message)
 }
 
 fn pin() -> ExitCode {
@@ -148,7 +148,7 @@ fn pin() -> ExitCode {
     let version = env!("CARGO_PKG_VERSION").to_string();
     let message = format!("update mode pinned to version {version}");
     let mode = Mode::Pinned { version, before };
-    finish_write(&path, &mode, message)
+    finish_write(write_mode(&path, &mode, ensure_dir), message)
 }
 
 fn unpin() -> ExitCode {
@@ -163,13 +163,17 @@ fn unpin() -> ExitCode {
         Stored::ReadError(message) => return fail(message),
     };
     let message = format!("update mode unpinned to {}", mode.name());
-    finish_write(&path, &mode, message)
+    finish_write(write_mode(&path, &mode, ensure_dir), message)
 }
 
 fn status(as_json: bool) -> ExitCode {
     let Ok(engine) = engine_home() else {
         return fail(home_error());
     };
+    // A dangling engine link would otherwise look like an absent mode file.
+    if engine.is_symlink() && !engine.is_dir() {
+        return fail(format!("not a directory {}", engine.display()));
+    }
     let path = engine.join(MODE_FILE);
     let mode = match read_stored(&path) {
         Stored::Absent => Mode::Automatic,
@@ -261,15 +265,21 @@ fn unpinned_mode(path: &Path) -> Result<Prior, String> {
     }
 }
 
-/// `--now`: installs the update waiting in the engine home, when one is, retiring the waiting
-/// copy before committing the installed command; the version installed, or `None` when none waits.
+/// `--now` installs the waiting release itself, not a newer automatic offer. Keep the
+/// waiting files in place for a retry until the staged command has replaced the old one.
 fn press(engine: &Path) -> io::Result<Option<String>> {
     let dir = engine.join(WAITING_DIR);
     let Some(version) = waiting_version(&dir)? else {
         return Ok(None);
     };
-    let source = open_executable(&dir.join(COMMAND))?;
-    install_automatic(engine, source)?;
+    let waiting = dir.join(COMMAND);
+    let source = open_executable(&waiting)?;
+    let (command, staged) = stage_install(engine, source)?;
+    // Probe with our own temporary file: a read-only waiting folder must block installation.
+    inspect_dir(&dir)?;
+    drop(create_exclusive(&waiting, 0o600)?);
+    staged.rename_to(&command)?;
+    clear_waiting(&dir)?;
     Ok(Some(version))
 }
 
@@ -466,8 +476,8 @@ fn at(path: &Path, what: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{what} {}: {error}", path.display()))
 }
 
-fn finish_write(path: &Path, mode: &Mode, message: String) -> ExitCode {
-    match write_mode(path, mode) {
+fn finish_write(result: Result<(), String>, message: String) -> ExitCode {
+    match result {
         Ok(()) => {
             println!("{message}");
             ExitCode::SUCCESS
@@ -567,11 +577,23 @@ fn mode_json(mode: &Mode) -> String {
     format!("{value}\n")
 }
 
-fn write_mode(path: &Path, mode: &Mode) -> Result<(), String> {
+/// Only `--mode` may write through a directory link. Do not chmod its target or create it.
+fn ensure_mode_dir(dir: &Path) -> io::Result<()> {
+    if dir.is_symlink() && dir.is_dir() {
+        return Ok(());
+    }
+    ensure_dir(dir)
+}
+
+fn write_mode(
+    path: &Path,
+    mode: &Mode,
+    prepare: fn(&Path) -> io::Result<()>,
+) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| "update mode file has no parent folder".to_string())?;
-    ensure_dir(dir).map_err(|error| error.to_string())?;
+    prepare(dir).map_err(|error| error.to_string())?;
     let temp_name = format!(".update-mode.json.tmp-{}", std::process::id());
     let temp = dir.join(temp_name);
     if let Err(message) = write_temp(&temp, &mode_json(mode)) {
