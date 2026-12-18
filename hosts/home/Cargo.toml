@@ -37,6 +37,7 @@ pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 pack-vault-views = { path = "../../packs/pack-vault-views" }
+pack-work-planning = { path = "../../packs/pack-work-planning" }
 
 [dev-dependencies]
 core-gate = { workspace = true }

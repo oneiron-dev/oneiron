@@ -2323,6 +2323,7 @@ dependencies = [
  "pack-talk",
  "pack-tasks",
  "pack-vault-views",
+ "pack-work-planning",
  "postcard",
  "proofs-host",
  "proofs-outside-service",
