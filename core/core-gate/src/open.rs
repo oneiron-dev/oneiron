@@ -35,6 +35,8 @@
 //! [`Gate::open_request`]; [`Gate::answer_pairing`]: the joining machine's side of a pairing.
 //! Beside it (join B, `pub`): `Gate::bring_in_archive` (`open/bring_in.rs`), the owner's archive
 //! brought into an empty copy; and for `receive` (`pub(crate)`): [`arm_jobs_here`].
+//! [`Gate::open_existing`] (`pub`): the same open for a vault made and rooted before; it makes
+//! nothing (no file key on a miss, no first commit, no rooting) and refuses under the writer lock.
 //! At every later open Run's `after_restart` runs (RN-9), each try in a commit of its own.
 
 mod bring_in;
@@ -365,6 +367,25 @@ fn file_key_for(keystore: &mut Keystore, folder: &Path) -> Result<FileKey, Refus
     keystore.file_key_for_folder(folder).map(|(_, key)| key)
 }
 
+/// The key for the files of the store in `folder` for an open that makes nothing
+/// ([`Gate::open_existing`]): found by the name kept beside the store
+/// ([`core_secret::FILE_KEY_NAME_FILE`]) with Secret's [`Keystore::file_key_named`] alone, never
+/// with `file_key_for_folder`, which makes a key and writes its name when it finds none. A folder
+/// that keeps no name holds no vault made here; a name this keystore does not keep is refused by
+/// Secret (`secret.file_key_unknown`).
+fn existing_file_key(keystore: &Keystore, folder: &Path) -> Result<FileKey, Refusal> {
+    let kept = std::fs::read_to_string(folder.join(core_secret::FILE_KEY_NAME_FILE));
+    let text = kept.map_err(|e| {
+        let why = format!("the folder keeps no file key's name ({e}): no vault was made in it");
+        Refusal::new(crate::words::CANNOT_OPEN, why)
+    })?;
+    let name = core_secret::FileKeyName::from_text(&text).ok_or_else(|| {
+        let why = "the file key's name beside the store does not read";
+        Refusal::new(core_secret::words::FILE_KEY_NAME_UNREADABLE, why)
+    })?;
+    keystore.file_key_named(&name)
+}
+
 /// How the store of this copy was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MadeWith {
@@ -475,6 +496,21 @@ impl Gate {
 
     /// [`Gate::open`] with the values `OpenArgs` lacks handed in.
     pub fn open_request(request: OpenRequest) -> Result<Gate, Refusal> {
+        Gate::open_as(request, Opening::MakeOnEmpty)
+    }
+
+    /// Opens a vault made and rooted before, and makes nothing: the open of [`Gate::open_request`]
+    /// on its own path, with the file key found by the name kept beside the store (never made on a
+    /// miss) and the store judged on its snapshot under the Store's writer lock. Refused with
+    /// `gate.cannot_open`, no commit written, no root made and the store left as it is: a folder
+    /// that keeps no file key's name, a store that holds no commit, a vault read back with no root
+    /// (start C, or a rooting refused or cut short). A rooted vault opens as `open` opens it.
+    pub fn open_existing(request: OpenRequest) -> Result<Gate, Refusal> {
+        Gate::open_as(request, Opening::ExistingOnly)
+    }
+
+    /// The one open path of [`Gate::open_request`] and [`Gate::open_existing`].
+    fn open_as(request: OpenRequest, opening: Opening) -> Result<Gate, Refusal> {
         let OpenRequest { args, extra } = request;
         let OpenArgs { store: at, mut keystore, compiled, bodies, ports, start, first_person, times } = args;
 
@@ -486,7 +522,7 @@ impl Gate {
         let (store, mut handle) = match &at {
             StoreAt::InMemory => Store::open_in_memory(),
             StoreAt::Folder(folder) => {
-                let key = file_key_for(&mut keystore, folder)?;
+                let key = opening.file_key(&mut keystore, folder)?;
                 Store::open(folder, key, FORMAT_STAMP)?
             }
         };
@@ -496,6 +532,8 @@ impl Gate {
         handle.take_witness_key(keystore.commit_witness_key(Id::of(PURPOSE_FRESH, &[&fresh_bytes(b"witnessed store")]))?);
         let view = store.snapshot();
         let empty = view.seq() == 0;
+        // The existing-only open judges this snapshot, under the writer lock the Store holds now.
+        opening.refuse_empty(empty)?;
 
         // 3. The tables from the catalogue as it is (on an empty store: the build alone), and the
         // table of verbs for the bodies this machine has.
@@ -531,6 +569,8 @@ impl Gate {
 
         // 6. Everything read back: the folded state, the copy, this machine and its key.
         read_back(&mut gate, times)?;
+        // The existing-only open refuses a vault with no root here, before upkeep or a rooting.
+        opening.refuse_unrooted(&gate.folded)?;
 
         // 7. What Setting and Schedule ask of every later open, then Run's: a try an earlier boot
         // of this machine held and did not end is not started again (RN-9).
@@ -607,6 +647,45 @@ impl Gate {
         }
         self.signing_key = Some(key);
         Ok(answer)
+    }
+}
+
+/// Which open [`Gate::open_as`] makes: the two differ only where a vault would be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    /// [`Gate::open_request`]: the file key got or made, a vault made on an empty store, a rooting
+    /// an earlier open left undone done.
+    MakeOnEmpty,
+    /// [`Gate::open_existing`]: a vault made and rooted before is opened; nothing is made.
+    ExistingOnly,
+}
+
+impl Opening {
+    /// The key for the files of the store in `folder`: got or made, or only found.
+    fn file_key(self, keystore: &mut Keystore, folder: &Path) -> Result<FileKey, Refusal> {
+        match self {
+            Opening::MakeOnEmpty => file_key_for(keystore, folder),
+            Opening::ExistingOnly => existing_file_key(keystore, folder),
+        }
+    }
+
+    /// The existing-only open refuses a store that holds no commit, before any first commit.
+    fn refuse_empty(self, empty: bool) -> Result<(), Refusal> {
+        if self == Opening::ExistingOnly && empty {
+            let why = "the store holds no commit, and this open makes no vault";
+            return Err(Refusal::new(crate::words::CANNOT_OPEN, why));
+        }
+        Ok(())
+    }
+
+    /// The existing-only open refuses a vault read back with no root (start C, or a rooting
+    /// refused or cut short), before upkeep and before a rooting writes anything.
+    fn refuse_unrooted(self, folded: &Folded) -> Result<(), Refusal> {
+        if self == Opening::ExistingOnly && !folded.rooted {
+            let why = "the vault holds no root, and this open roots nothing";
+            return Err(Refusal::new(crate::words::CANNOT_OPEN, why));
+        }
+        Ok(())
     }
 }
 
