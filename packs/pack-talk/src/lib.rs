@@ -19,6 +19,7 @@ mod declaration;
 mod exchange;
 pub mod forms;
 pub mod kept_forms;
+mod lead_defaults;
 pub mod room_pages;
 pub mod stream_text;
 pub mod turn_messages;
@@ -160,11 +161,15 @@ pub mod powers {
     pub const CARRY_ANSWER: Name = super::verbs::TURN_CARRY_ANSWER;
 }
 
-/// Its Setting keys. Only the wake clock is Risky.
+/// Its Setting keys. The wake clock and lead kit are Risky.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// The Owner's limits for automatic wakes at one whole world. Empty by default.
     pub const WAKE_CLOCK: Name = Name::new("talk.wake.clock");
+    /// Non-secret limits for the lead kit. Setting limits does not enrol a world.
+    pub const LEAD_DEFAULTS: Name = Name::new("talk.lead.defaults");
+    /// Explicit enrolment by whole world id, independent of the wake clock. Empty by default.
+    pub const LEAD_PLACES: Name = Name::new("talk.lead.places");
     /// Seconds of quiet after which the next turn opens a new session. Refuses nothing.
     pub const SESSION_IDLE_AFTER: Name = Name::new("talk.session.idle_after");
     /// Seconds after the last part at which an idle stream is ended as incomplete, its text kept.

@@ -1,6 +1,7 @@
 //! The declaration of the pack `talk`: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
+use crate::lead_defaults;
 use crate::{PACK, board_section, effects, keys, kinds, powers, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
@@ -173,6 +174,22 @@ fn declared_keys() -> Vec<KeyDecl> {
         ceiling(keys::READ_ROOM_PAGE_MAX, READ_ROOM_PAGE_MAX),
         KeyDecl::new(
             keys::WAKE_CLOCK,
+            Value::Map(Default::default()),
+            Value::Map(Default::default()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
+        KeyDecl::new(
+            keys::LEAD_DEFAULTS,
+            lead_defaults::default_value(),
+            Value::Map(Default::default()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
+        KeyDecl::new(
+            keys::LEAD_PLACES,
             Value::Map(Default::default()),
             Value::Map(Default::default()),
             CompareRule::NotComparable,

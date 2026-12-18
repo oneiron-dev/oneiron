@@ -83,7 +83,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             .filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky)
             .map(|k| &k.name)
             .collect::<Vec<_>>(),
-        [&keys::WAKE_CLOCK]
+        [&keys::WAKE_CLOCK, &keys::LEAD_DEFAULTS, &keys::LEAD_PLACES]
     );
     let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());
     use core_pack_api::decls::setting::Value::Int;
@@ -93,7 +93,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     );
     // The four ceilings are keys at today's numbers (the old constants in code), and a smaller value is stricter.
     assert_eq!([keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX].map(int), [4_096, 4_096, 1_048_576, 256].map(|n| Some(Int(n))));
-    assert_eq!(d.keys.len(), 11, "no key that no code reads");
+    assert_eq!(d.keys.len(), 13, "no key that no code reads");
     // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();

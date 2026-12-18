@@ -383,7 +383,7 @@ fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_
     assert!(d.effects.iter().all(|effect| !effect.guarded) && d.sealed_formats.is_empty());
     assert!(d.keys.iter().all(|key| {
         (key.set_by == core_pack_api::decls::setting::SetBy::Risky)
-            == (key.name == keys::WAKE_CLOCK)
+            == [keys::WAKE_CLOCK, keys::LEAD_DEFAULTS, keys::LEAD_PLACES].contains(&key.name)
     }));
     let own = |name: &str| name.starts_with("talk.");
     assert!(d.verbs.iter().all(|verb| own(verb.name.as_str()) && verb.effects.iter().all(|effect| own(effect.as_str()))) && d.kinds.iter().all(|kind| own(kind.name.as_str()) && own(kind.table.as_str())), "every verb, effect, kind and table is the pack's own: none is a Grant's, a key's or a roster's");

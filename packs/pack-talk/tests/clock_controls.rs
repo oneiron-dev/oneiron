@@ -213,7 +213,8 @@ fn standing(old: &Declaration, digest: &str) -> Vault {
 
 fn upgraded() -> Vault {
     let mut old = declaration();
-    old.keys.retain(|k| k.name != keys::WAKE_CLOCK);
+    let added_since_0_8 = [keys::WAKE_CLOCK, keys::LEAD_DEFAULTS, keys::LEAD_PLACES];
+    old.keys.retain(|k| !added_since_0_8.contains(&k.name));
     old.version = Version::new(0, 8, 0);
     let mut v = standing(
         &old,
