@@ -246,7 +246,8 @@ pub fn items_of(message: &Message) -> Vec<Value> {
 }
 
 /// A reasoning item `model` returned, as its part's signature: its id and encrypted content.
-fn reasoning_signature(item: &Value, model: &str) -> Option<String> {
+fn reasoning_signature(item: &Value, model: Option<&str>) -> Option<String> {
+    let model = model.unwrap_or_default();
     let id = item.get("id")?.as_str()?;
     let encrypted = item.get("encrypted_content")?.as_str()?;
     Some(format!("{ENCRYPTED_REASONING}{model}\n{id}\n{encrypted}"))
@@ -385,6 +386,21 @@ fn finish_of(response: &Value, tool_called: bool) -> Finish {
     }
 }
 
+fn echoed_model(response: &Value) -> Option<&str> {
+    response
+        .get("model")?
+        .as_str()
+        .filter(|name| !name.is_empty())
+}
+
+// A provider reporting zero tokens is different from one reporting no usage.
+fn usage_of(response: &Value) -> Option<Usage> {
+    response
+        .get("usage")
+        .filter(|usage| !usage.is_null())
+        .map(parse_usage)
+}
+
 /// Old `parse_responses_usage`.
 fn parse_usage(usage: &Value) -> Usage {
     let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
@@ -401,7 +417,7 @@ fn parse_usage(usage: &Value) -> Usage {
 /// Old `parse_openai_responses_output`: a finished response object as one reply, its output items in order.
 pub fn parse_output(response: &Value) -> WireResult<Served> {
     let output = response.get("output").and_then(Value::as_array).ok_or(failure(FailureClass::Empty))?;
-    let model = response.get("model").and_then(Value::as_str).unwrap_or_default();
+    let model = echoed_model(response);
     let mut parts = Vec::new();
     for item in output {
         match item.get("type").and_then(Value::as_str) {
@@ -444,8 +460,8 @@ pub fn parse_output(response: &Value) -> WireResult<Served> {
     if parts.is_empty() {
         return Err(failure(if finish == Finish::ContentFiltered { FailureClass::ContentFiltered } else { FailureClass::Empty }));
     }
-    let usage = response.get("usage").map(parse_usage);
-    let model_answered = (!model.is_empty()).then(|| model.to_owned());
+    let usage = usage_of(response);
+    let model_answered = model.map(str::to_owned);
     Ok((parts, Terminal { finish, usage, model_answered, partial: None }))
 }
 
@@ -464,8 +480,8 @@ pub struct ResponsesStream {
     assembly: wire_common::Assembly,
     tools: BTreeMap<u64, ToolHeader>,
     tool_called: bool,
-    /// The model the response names, from its first event.
-    model: String,
+    /// The last model announced before the terminal response.
+    model: Option<String>,
 }
 
 /// Old `responses_error`: an `error` event or a failed response as the failure its status would be.
@@ -478,6 +494,41 @@ fn stream_failure(event: &Value) -> Failure {
     let named = event.get("status").and_then(Value::as_u64).and_then(|status| u16::try_from(status).ok()).filter(|status| (400..=599).contains(status));
     let status = named.unwrap_or_else(|| wire_common::stream_error_status(&body));
     chat::classify_status(WireReply { status, headers: &[], body: &serde_json::to_vec(&body).expect("JSON values encode") })
+}
+
+// An encrypted item can close before the provider names the answering model. Its signature
+// carries that name in both the part's closing event and the assembled message.
+fn update_signature_model(signature: &mut String, model: &str) {
+    if let Some((previous, ..)) = encrypted_reasoning(signature)
+        && previous != model
+    {
+        let start = ENCRYPTED_REASONING.len();
+        signature.replace_range(start..start + previous.len(), model);
+    }
+}
+
+fn apply_model_echo(event: &mut StreamEvent, model: &str) {
+    match event {
+        StreamEvent::ReasoningEnd {
+            signature: Some(signature),
+            ..
+        } => {
+            update_signature_model(signature, model);
+        }
+        StreamEvent::Done { message, terminal } => {
+            terminal.model_answered = Some(model.to_owned());
+            for part in &mut message.parts {
+                if let Part::Reasoning {
+                    signature: Some(signature),
+                    ..
+                } = part
+                {
+                    update_signature_model(signature, model);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 impl ResponsesStream {
@@ -524,18 +575,26 @@ impl ResponsesStream {
                         Ok(events)
                     }
                     // A finished reasoning item carries its encrypted content, which a whole replay sends back.
-                    Some("reasoning") if kind == "response.output_item.done" => match reasoning_signature(item, &self.model) {
-                        Some(signature) => self.assembly.reasoning(&format!("reasoning-{index}-0"), "", Some(signature), ReasoningKind::Full, None),
-                        None => Ok(Vec::new()),
-                    },
+                    Some("reasoning") if kind == "response.output_item.done" => {
+                        match reasoning_signature(item, self.model.as_deref()) {
+                            Some(signature) => self.assembly.reasoning(
+                                &format!("reasoning-{index}-0"),
+                                "",
+                                Some(signature),
+                                ReasoningKind::Full,
+                                None,
+                            ),
+                            None => Ok(Vec::new()),
+                        }
+                    }
                     // A built-in tool this codec never offers: the read fails rather than read tool-free.
                     Some(other) if other.ends_with("_call") => Err(failure(FailureClass::InvalidRequest)),
                     _ => Ok(Vec::new()),
                 }
             }
             "response.created" | "response.in_progress" => {
-                if let Some(model) = event.get("response").and_then(|response| response.get("model")).and_then(Value::as_str) {
-                    model.clone_into(&mut self.model);
+                if let Some(model) = event.get("response").and_then(echoed_model) {
+                    self.model = Some(model.to_owned());
                 }
                 Ok(Vec::new())
             }
@@ -549,13 +608,22 @@ impl ResponsesStream {
                 self.assembly.tool(&format!("tool-{index}"), &header.call_id, &header.name, delta, None)
             }
             "response.completed" | "response.incomplete" => {
-                let response = event.get("response").unwrap_or(&Value::Null);
-                // The port reports no usage the provider did not (the old code counted a missing one as zero).
-                self.assembly.finish(response.get("usage").map(parse_usage), finish_of(response, self.tool_called))
+                self.finish(event.get("response").unwrap_or(&Value::Null))
             }
             "response.failed" | "error" => Err(stream_failure(event)),
             _ => Ok(Vec::new()),
         }
+    }
+
+    fn finish(&mut self, response: &Value) -> WireResult<Vec<StreamEvent>> {
+        let finish = finish_of(response, self.tool_called);
+        let mut events = self.assembly.finish(usage_of(response), finish)?;
+        if let Some(model) = echoed_model(response).or(self.model.as_deref()) {
+            for event in &mut events {
+                apply_model_echo(event, model);
+            }
+        }
+        Ok(events)
     }
 
     /// Old `finish_eof`: a socket that ends before its terminal event cut the turn (old `StreamCut`).
