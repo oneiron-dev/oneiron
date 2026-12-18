@@ -89,6 +89,7 @@ def finish(ticket, receipt, chosen):
     out = receipt.get("out")
     _check_files(out)
     _check_names(chosen, out)
-    if len(out) != len(chosen):
-        raise ValueError("receipt contains unselected files")
+    # Unselected extras (a run log, say) stay behind; the README always goes along.
+    if "README.md" not in chosen:
+        raise ValueError("selection must include README.md")
     return {"end": end, "files": {name: out[name] for name in chosen}}
