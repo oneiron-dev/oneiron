@@ -990,6 +990,8 @@ mod tests {
                 due: Some(core_pack_api::rows::scope::Moment(7)), type_ref: None, owner: Some(id(b"owner")), assignee: Some(id(b"assignee")),
                 holder, attempt: Some(id(b"try")), partner: None, open_to_take: true, watch: false, blocked_on: vec![id(b"b")], fork: None,
                 brief: None, result: None, ask: None,
+                key: super::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task),
+                done_at: None,
             };
             let head: TaskHead = postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data")).expect("the head reads");
             assert_eq!((head.task, head.holder, head.assignee, head.owner, head.role, head.state), (task, holder, Some(id(b"assignee")), Some(id(b"owner")), Role::Ask as u32, state as u32));
@@ -1012,6 +1014,8 @@ mod tests {
                 due: Some(core_pack_api::rows::scope::Moment(7)), type_ref: Some(id(b"type")), owner: Some(id(b"owner")), assignee: None,
                 holder: Some(id(b"holder")), attempt: Some(id(b"try")), partner: Some(id(b"partner")), open_to_take: true, watch: true,
                 blocked_on: vec![id(b"b")], fork: Some((id(b"x"), id(b"y"))), brief: brief.clone(), result: None, ask: None,
+                key: super::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task),
+                done_at: None,
             };
             let read: TaskBriefed = postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data")).expect("the answer reads to its brief");
             assert_eq!((read.task, read.holder, read.attempt, read.fork), (task, Some(id(b"holder")), Some(id(b"try")), Some((id(b"x"), id(b"y")))));
