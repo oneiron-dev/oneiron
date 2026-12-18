@@ -1,5 +1,7 @@
 //! Render a per-user launchd job. Only an explicit `--to` touches the filesystem.
 
+mod job;
+
 use crate::door;
 use anyhow::{Context, Result, bail, ensure};
 use std::fs;
@@ -31,7 +33,17 @@ struct Job<'a> {
     keys: &'a str,
     seats: &'a str,
     run_at_load: bool,
+    soft: Option<job::Limits<'a>>,
+    hard: Option<job::Limits<'a>>,
     to: Option<&'a Path>,
+}
+
+fn add_limit<'a>(side: &mut Option<job::Limits<'a>>, entry: &'a str) -> Result<()> {
+    let (name, value) = entry.split_once('=').context("expected resource=integer")?;
+    let value = value
+        .parse::<u64>()
+        .context("expected a non-negative resource limit")?;
+    side.get_or_insert_default().insert(name, value)
 }
 
 fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
@@ -42,8 +54,15 @@ fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
     );
     let (mut label, mut executable, mut data) = (None, None, None);
     let (mut keys, mut seats, mut to) = (None, None, None);
+    let (mut soft, mut hard) = (None, None);
     let mut run_at_load = true;
     while let Some(option) = words.next() {
+        let mut value = || {
+            words
+                .next()
+                .filter(|word| !word.starts_with("--"))
+                .with_context(|| format!("missing value for {option}"))
+        };
         let slot = match option {
             "--label" => &mut label,
             "--executable" => &mut executable,
@@ -51,6 +70,14 @@ fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
             "--keys" => &mut keys,
             "--seats" => &mut seats,
             "--to" => &mut to,
+            "--soft" => {
+                add_limit(&mut soft, value()?)?;
+                continue;
+            }
+            "--hard" => {
+                add_limit(&mut hard, value()?)?;
+                continue;
+            }
             "--no-run-at-load" if run_at_load => {
                 run_at_load = false;
                 continue;
@@ -58,8 +85,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
             _ => bail!("unknown or repeated option: {option}"),
         };
         ensure!(slot.is_none(), "repeated option: {option}");
-        let value = words.next().filter(|word| !word.starts_with("--"));
-        *slot = Some(value.with_context(|| format!("missing value for {option}"))?);
+        *slot = Some(value()?);
     }
     Ok(Job {
         label: label.context("missing --label")?,
@@ -68,6 +94,8 @@ fn parse<'a>(args: &[&'a str]) -> Result<Job<'a>> {
         keys: keys.context("missing --keys")?,
         seats: seats.context("missing --seats")?,
         run_at_load,
+        soft,
+        hard,
         to: to.map(Path::new),
     })
 }
@@ -113,7 +141,23 @@ impl Job<'_> {
         let door = local_path(&owner)?;
         ensure!(door != seats, "owner and seats paths must differ");
 
-        let plist = self.render(owner.to_str().context("invalid owner path")?)?;
+        let arguments = [
+            self.executable,
+            "run",
+            self.data,
+            self.keys,
+            "--seats",
+            self.seats,
+        ];
+        let plist = job::render(
+            self.label,
+            &arguments,
+            owner.to_str().context("invalid owner path")?,
+            self.seats,
+            self.run_at_load,
+            self.soft.as_ref(),
+            self.hard.as_ref(),
+        )?;
         let Some(to) = self.to else {
             return io::stdout()
                 .lock()
@@ -135,71 +179,4 @@ impl Job<'_> {
         fs::create_dir_all(parent).context("cannot create --to parent folders")?;
         fs::write(to, plist).with_context(|| format!("cannot write {}", to.display()))
     }
-
-    fn render(&self, owner: &str) -> Result<String> {
-        let label = xml(self.label)?;
-        let executable = xml(self.executable)?;
-        let data = xml(self.data)?;
-        let keys = xml(self.keys)?;
-        let seats = xml(self.seats)?;
-        let owner_socket = socket(&xml(owner)?);
-        let seats_socket = socket(&seats);
-        let run_at_load = self.run_at_load;
-        Ok(format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key><string>{label}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{executable}</string>
-        <string>run</string>
-        <string>{data}</string>
-        <string>{keys}</string>
-        <string>--seats</string>
-        <string>{seats}</string>
-    </array>
-    <key>Sockets</key>
-    <dict>
-        <key>OwnerDoor</key>{owner_socket}
-        <key>SeatsDoor</key>{seats_socket}
-    </dict>
-    <key>RunAtLoad</key><{run_at_load}/>
-    <key>LimitLoadToSessionType</key><string>Aqua</string>
-</dict>
-</plist>
-"#
-        ))
-    }
-}
-
-fn socket(path: &str) -> String {
-    format!(
-        "<dict>
-            <key>SockFamily</key><string>Unix</string>
-            <key>SockType</key><string>stream</string>
-            <key>SockPathName</key><string>{path}</string>
-            <key>SockPathMode</key><integer>384</integer>
-        </dict>"
-    )
-}
-
-fn xml(text: &str) -> Result<String> {
-    ensure!(
-        text.chars().all(|c| match c {
-            '\t' | '\n' | '\r' => true,
-            '\u{fffe}' | '\u{ffff}' => false,
-            _ => c >= ' ',
-        }),
-        "NUL or other invalid XML 1.0 character"
-    );
-    Ok(text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-        .replace('\r', "&#13;"))
 }
