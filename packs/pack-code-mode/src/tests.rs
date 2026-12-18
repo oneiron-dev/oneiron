@@ -105,7 +105,7 @@ fn the_bridge_hands_a_framed_import_as_args_when_a_body_asked_for_the_act() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.4.0 bc24d2aaf50949fe28b1fa6d2b7aa23804a60cdf4101aa732aa7764a4945ebaf",
+        "0.5.0 fd57a00010dd2b11a2959cad8af8c756343d6ca1ed9dde7ab22ce16bd1386e1a",
     );
 }
 
