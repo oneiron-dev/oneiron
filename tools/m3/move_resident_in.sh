@@ -202,8 +202,24 @@ carry_words() {
       && got=$(unwrap < "$list.$i.out" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["turn"], json.dumps(d["head"]))' 2> /dev/null) && [ -n "$got" ] \
       || { WHY="${key%%:*} was not carried into the resident's room: $(first "$list.$i.err" "$list.$i.out")"; return 1; }
     head=${got#* }; got=${got%% *}; posts=$((posts + 1))
-    printf 'carried=%s %s\n' "$got" "$key" >> "$made"
+    printf 'carried=%s %s\n' "$got" "$key" >> "$made" || return 1
   done 3< "$list.items"
+  # Only before the first poll: acknowledge this import's recorded posts, never the live head.
+  local total receipt
+  awk '/^carried=/ {sub(/^carried=/, "", $1); ids[++n]=$1}
+       $1 ~ /^held=/ && $2=="resident-taken" {seen=$3}
+       END {if (seen+0>n+0) exit 1; for(i=seen+1;i<=n;i++) print ids[i]}' "$made" > "$list.pending" \
+    || { WHY="the carried turns could not be read"; return 1; }
+  if [ -s "$list.pending" ]; then
+    total=$(awk '/^carried=/ {n++} END {print n+0}' "$made") || return 1
+    args='{"kind":"observation","title":"history carried at the move","tags":["wake-taken"],"about":[],
+      "overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null},"source":"Observed","written_from":[],"origin":null}'
+    oa call notes.create --place "$COMPANY" "$args" --stdin text < "$list.pending" > "$list.taken" 2> "$list.taken.err" \
+      && [ "$(jget "$list.taken" answer)" = done ] \
+      && receipt=$(unwrap < "$list.taken" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["note"] or "")') && [ -n "$receipt" ] \
+      || { WHY="the carried turns were not marked taken"; return 1; }
+    printf 'held=%s resident-taken %s\n' "$receipt" "$total" >> "$made" || return 1
+  fi
   WORDS_SAID="$posts turns carried in now (of $(cat "$list.files" 2> /dev/null || echo 0) files of asks, requests and letters; a file carried before is not carried again)"
 }
 
