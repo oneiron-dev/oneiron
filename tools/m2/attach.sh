@@ -241,9 +241,14 @@ kit() {
   # --table, or an ONEIRON_TABLE set at the hook's call after the kit's line, still wins
   [ ! -f "$FA/lead-$1.made" ] || table=$(sed -n 's/^table=//p' "$FA/lead-$1.made" | tail -n 1)
   python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" "$(cd "$M2_HERE/../m3" && pwd)/company_asks.sh" <<'PY'
-import json, shlex, sys
+import json, os, shlex, sys
 name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host, asks = sys.argv[1:]
 q = shlex.quote
+# Caller names the actual model of this kit; not a request to choose or start one.
+model = os.environ.get("ONEIRON_MODEL") or "unknown"
+if not model.strip() or not model.isprintable(): model = "unknown"
+identity = {"ONEIRON_HARNESS":harness, "ONEIRON_MODEL":model}
+seat_vars = " ".join(f"{k}={q(v)}" for k,v in identity.items())
 # the wrapper of the codex and grok kits (below): its task on the standard input; ONE session id for its start and end
 WRAPPER = """#!/usr/bin/env python3
 # oneiron-seat: the wrapper of a seat's @KIND@ kit (tools/m2/attach.sh --harness @KIND@) around the harness's command. The
@@ -298,11 +303,11 @@ sys.exit(done.returncode)"""
 # ONEIRON_REPLY_BUDGET: the bytes of a tool reply the harness shows inline (the server's default; 0 turns it off): a
 # longer reply comes in parts, read on by the server's own tool reply_more (hosts/mcp, row hole-reply-budget)
 budget = "8000"
-env = {"ONEIRON_DOOR": seat, "ONEIRON_PLACE": place, "ONEIRON_REPLY_BUDGET": budget}
-four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room}" + (f" ONEIRON_TABLE={q(table)}" if table else "")
+env = {"ONEIRON_DOOR": seat, "ONEIRON_PLACE": place, "ONEIRON_REPLY_BUDGET": budget, **identity}
+four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room} {seat_vars}" + (f" ONEIRON_TABLE={q(table)}" if table else "")
 variables = "the hooks' four variables:" if not table else ("the hooks' five variables (ONEIRON_TABLE: the place of the lane's table, where hook start reads the rows "
     "given to the seat by name; a --table, or an ONEIRON_TABLE set at the hook's call after this line, wins):")
-far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} {q(program)} --as {q(key)} mcp"
+far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} {seat_vars} {q(program)} --as {q(key)} mcp"
 # THE DOOR'S START KEEPS ITS TURN ON ANY KIT (row m3-every-kit-door-start-keeps-its-turn; checked by
 # tools/m3/every_kit_door_start_keeps_its_turn.sh): a seat started bare (no wrapper, no hook) gets its start from the
 # kit's MCP server, whose start opens the turn in the room the server is told; so the entries of antigravity, codex and
@@ -311,7 +316,7 @@ far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={bu
 # joins the turn the seat's hook start opened there, whatever the processes' kinship (checked by
 # tools/m3/door_start_joins_the_seats_open_turn.sh). A kit written before this row is mended by attaching again
 roomed = dict(env, ONEIRON_ROOM=room)
-far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} ONEIRON_ROOM={q(room)} {q(program)} --as {q(key)} mcp"
+far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} ONEIRON_ROOM={q(room)} {seat_vars} {q(program)} --as {q(key)} mcp"
 # A START MARK IS KNOWN BY ITS SESSION'S NAME (row hole-start-mark-known-by-session-name; checked by
 # tools/m2/start_mark_known_by_session_name.sh): the ssh form's MCP entry (the company's and Antigravity's) and its two hook
 # lines carry the session's name the loop exports (ONEIRON_SESSION, a new one a turn, exported before hook line 1 and the
@@ -320,7 +325,7 @@ far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUD
 # name after the host; ssh joins the words after the host into the far command, as it did the one word before.
 named = '"${ONEIRON_SESSION:+ONEIRON_SESSION=$(printf %q "$ONEIRON_SESSION") }"'
 far_entry = {"command": "bash", "args": ["-c", 'exec "$0" "${@:1:3}" ${ONEIRON_SESSION:+"ONEIRON_SESSION=$(printf %q "$ONEIRON_SESSION")"} "${@:4}"', "ssh", "-o", "BatchMode=yes", host,
-                                         f"ONEIRON_DOOR={q(seat)}", f"ONEIRON_PLACE={q(place)}", f"ONEIRON_REPLY_BUDGET={budget}", f"ONEIRON_ROOM={q(room)}", q(program), "--as", q(key), "mcp"]}
+                                         f"ONEIRON_DOOR={q(seat)}", f"ONEIRON_PLACE={q(place)}", f"ONEIRON_REPLY_BUDGET={budget}", f"ONEIRON_ROOM={q(room)}", seat_vars, q(program), "--as", q(key), "mcp"]}
 assert " ".join(far_entry["args"][6:]) == far_roomed
 answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
 ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answers": None, "addressed": [{"Person": owner}], "once_for": None,
@@ -368,7 +373,7 @@ if harness == "antigravity":
     # named <plugin>_<server>) and its hooks (.agents/hooks.json: a name, then the events with their commands)
     plugin, at = "oneiron-vault", "<workspace>/.agents"
     here = "env " + " ".join(q(f"{k}={v}") for k, v in [("ONEIRON_DOOR", seat), ("ONEIRON_AS", key), ("ONEIRON_PLACE", place), ("ONEIRON_ROOM", room)]
-                             + ([("ONEIRON_TABLE", table)] if table else [])) + " " + q(program)
+                             + list(identity.items()) + ([("ONEIRON_TABLE", table)] if table else [])) + " " + q(program)
     there = f"ssh -o BatchMode=yes {host} {q(four + ' ' + q(program))}"
     hooks = lambda run: json.dumps({"oneiron": {event: [{"type": "command", "command": f"python3 -c {q(adapter)} {word} {run}", "timeout": 60}]
                                                 for event, word in [("SessionStart", "start"), ("Stop", "end")]}})
@@ -394,7 +399,7 @@ elif harness in ("codex", "grok"):
         "{ " + ", ".join(f"{k} = {toml(x)}" for k, x in v.items()) + " }"
     at = f"<workspace>/.{harness}"
     own = {"codex": ["codex", "exec", "-"], "grok": ["grok", "--prompt-file", "/dev/stdin"]}[harness]
-    hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
+    hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room, **identity}
     if table:
         hook_env["ONEIRON_TABLE"] = table
     # CODEX'S SHORT LIST (row m3-move-in-prints-the-ssh-form; q90 (3)): codex starts an MCP server with a short list of the
@@ -421,7 +426,7 @@ elif harness == "sol":
     # of /usr/bin/env in args. prime-agent has no hooks of its own, so the pair wraps sol's command with the same
     # wrapper as codex's and grok's.
     at, own = "<workspace>/.prime", ["sol", "--tools"]
-    hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
+    hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room, **identity}
     if table:
         hook_env["ONEIRON_TABLE"] = table
     # THE DOOR'S START KEEPS ITS TURN (row m3-sol-door-start-keeps-its-turn; checked by
