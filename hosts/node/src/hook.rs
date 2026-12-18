@@ -497,7 +497,9 @@ fn outside_turns(page: &Value) -> Vec<Outside> {
         }
         let Some((phrase, kind)) = OUTSIDE_KINDS.iter().find(|(p, _)| first.contains(p)) else { continue };
         let Some((file, rest)) = first.split_once(phrase) else { continue };
-        if file.contains(", ") || !file.to_uppercase().ends_with(".MD") {
+        let upper = file.to_uppercase();
+        let outgoing = *kind == 1 && (upper.starts_with("TO-") || upper.starts_with("ANSWER-"));
+        if file.contains(", ") || (!upper.ends_with(".MD") && !outgoing) {
             continue;
         }
         let Some((who, rest)) = rest.split_once(", dated ") else { continue };

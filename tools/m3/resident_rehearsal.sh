@@ -55,7 +55,7 @@
 # folder given, listed before the move and after it, after the move run again and after the new seats' turns, the lists
 # compared (a difference is a red: the rehearsal exits 1). Case "one command and the way back": the last lines of the
 # green move and of its run again (and, on the fixture, of the second resident's, whose page names none) are the one
-# command of the real move (every flag the move's usage names, each value a place-holder but --memory with the page's
+# command of the real move (every flag the move's usage names, each value a place-holder but --memory and --working with the page's
 # folders) and the way back in at most three lines.
 # Exit 0, 1, 2 (usage).
 set -uo pipefail
@@ -127,6 +127,8 @@ top = sorted(f for f in os.listdir(c) if os.path.isfile(os.path.join(c, f)))
 def sub(d): return sorted(f"{d}/{f}" for f in os.listdir(os.path.join(c, d)) if f.endswith(".md")) if os.path.isdir(os.path.join(c, d)) else []
 for f in top:
     u = f.upper()
+    if not f.startswith('.') and re.match(r"(TO|FROM|ANSWER|ORDER)-", u):
+        print("turns", f); continue
     if not u.endswith(".MD"): continue
     if u in ("CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD", "CHARTER.MD"): k = "standing"
     elif u == "HANDOVER.MD": k = "handover"
@@ -190,7 +192,7 @@ fi
 
 # ---- seat 1: the move with the Claude Code kit, three turns through the door
 MEMORY_DIRS=(); [ -z "$MEM" ] || MEMORY_DIRS=("$MEM")
-INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move" 2>&1 || red "the resident did not move in: $WHY $(first "$T/move")"
+ONEIRON_MODEL=$MODEL_A INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move" 2>&1 || red "the resident did not move in: $WHY $(first "$T/move")"
 seat_sums "$T/old.after"
 P=$(rec "$NAME" person); PLACE_R=$(rec "$NAME" place); ROOM_R=$(rec "$NAME" room); K1=$FA/lead-$NAME
 START=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move")
@@ -202,7 +204,7 @@ sed -n 's/^carried now: //p' "$T/move" > "$T/carried"
 echo "move: green (by the one command with the Claude Code kit: the person ${P:0:12}, its own place and room ${ROOM_R:0:12}; $(grep -c . "$T/carried") notes carried; the old seat's folder copied into a new seat's folder of its own, its kit and start line there; .mcp.json from the kit, $MODEL_A named in the harness's settings, both in the new seat's folder)"
 # the one command run again (row m3-resident-move-takes-words-and-asks): it carries nothing twice, no note, no charter and
 # no turn of the asks and letters; the case "again" reads what it said
-INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.again" 2>&1 || red "the resident's move run again: $WHY $(first "$T/move.again")"
+ONEIRON_MODEL=$MODEL_A INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.again" 2>&1 || red "the resident's move run again: $WHY $(first "$T/move.again")"
 seat_sums "$T/old.again"
 printf '%s %s %s %s\n' "$(grep -c '^carried now: ' "$T/move.again")" "$(sed -n 's/^carried before: //p' "$T/move.again")" \
   "$(grep -c '^the charter: carried now' "$T/move.again")" "$(sed -n 's/^the room: \([0-9]*\) turns carried in now.*/\1/p' "$T/move.again")" > "$T/again"
@@ -296,9 +298,9 @@ json.dump(plan, open(out, "w"))
 PY
 }
 # THE CARRIED OUTSIDE TURNS, THE --copied FORM (row m3-resident-rehearsal-on-the-real-copy): the case held against the
-# files of a copy, not against a fixture's known names. The copy's top *.md files the move reads (not hidden, at most
+# files of a copy, not against a fixture's known names. The copy's top asks and text letters the move reads (not hidden, at most
 # 1 MiB) are sorted by their names: an ask to the seat (ASK(S)-FROM-*, REQUEST(S)-FROM-*, <who>-ASKS.md,
-# <who>-REQUESTS.md), a letter of the seat's (ANSWER-*) and an ask of the seat's (ASK-<who>*, REQUEST(S)-<who>*); the
+# <who>-REQUESTS.md), a letter of the seat's (TO-*, ANSWER-*) and an ask of the seat's (ASK-<who>*, REQUEST(S)-<who>*); the
 # Owner's asks (ASK-THE-OWNER.md and the like) are none of them. Green when the seat's first hook start shows, whole
 # within its first 2,000 characters and in at most 600, the three counts the copy's files give, the ONE call, and the
 # asks to it newest first by the date of their names (else their files' time), as many as the cap holds, then how many
@@ -314,11 +316,11 @@ HEAD = "- carried from outside the vault at your move"
 OWNER = re.compile(r"(ASKS?-(TO-)?(THE-)?OWNER.*|(THE-)?OWNER-ASKS)\.MD")
 def kind(f):
     u = f.upper()
-    if OWNER.fullmatch(u): return None
+    if u.startswith(("TO-", "ANSWER-")): return 1
+    if u.startswith(("FROM-", "ORDER-")): return None
+    if not u.endswith(".MD") or OWNER.fullmatch(u): return None
     if re.match(r"(ASKS?|REQUESTS?)-FROM-", u) or u.endswith("-ASKS.MD") or u.endswith("-REQUESTS.MD"): return 0
     if re.match(r"(ASKS?|REQUESTS?)(-|\.MD)", u): return 2
-    if u.startswith("FROM-") or u.startswith("ORDER-"): return None
-    if u.startswith("ANSWER-"): return 1
     return None
 def date(f):
     m = re.search(r"(?<!\d)(\d{4})-?(\d{2})-?(\d{2})(?!\d)", f[:-3])
@@ -326,7 +328,7 @@ def date(f):
 files = {0: [], 1: [], 2: []}
 for f in sorted(os.listdir(folder)):
     p = os.path.join(folder, f)
-    if f.startswith(".") or not f.upper().endswith(".MD") or not os.path.isfile(p) or os.path.getsize(p) > 1 << 20: continue
+    if f.startswith(".") or not os.path.isfile(p) or os.path.getsize(p) > 1 << 20: continue
     k = kind(f)
     if k is not None: files[k].append(f)
 want = tuple(len(files[k]) for k in (0, 1, 2))
@@ -416,7 +418,7 @@ echo "seat 1: green (three turns of ${P:0:12} by the kit's hook lines and its MC
 K2=$FA/lead-$NAME.codex
 cp -a "$K1" "$K2" && chmod 700 "$K2" && cp -a "$K2" "$TB/lead-$NAME.codex" || red "swap: the key folder of the codex kit was not made"
 KA=$K2; KB=$TB/lead-$NAME.codex; COMPANY=$PLACE_R; ROOM=$ROOM_R; LEAD=$P
-HARNESS=codex kit "$NAME" > "$T/kit.codex" 2> "$T/kit.codex.err" || red "swap: the codex kit did not print: $(first "$T/kit.codex.err")"
+ONEIRON_MODEL=$MODEL_B HARNESS=codex kit "$NAME" > "$T/kit.codex" 2> "$T/kit.codex.err" || red "swap: the codex kit did not print: $(first "$T/kit.codex.err")"
 entry=$(awk 'f{print;exit} /^[A-Z][a-z]*: two files in the seat.s workspace/{f=1}' "$T/kit.codex")
 mkdir -p "$N/.codex" && printf 'model = "%s"\n%s\n' "$MODEL_B" "$entry" > "$N/.codex/config.toml"
 sed -n '/^#!\/usr\/bin\/env python3$/,/^# end of oneiron-seat$/p' "$T/kit.codex" > "$N/.codex/oneiron-seat"; chmod 700 "$N/.codex/oneiron-seat"
@@ -570,15 +572,15 @@ script, C, moves, proposed = sys.argv[1], sys.argv[2], sys.argv[3:5], sys.argv[5
 usage = next(l for l in open(script, encoding="utf-8") if "bash tools/m3/move_resident_in.sh" in l and l.startswith("#"))
 flags = set(re.findall(r"--[a-z]+", usage))
 ORDER = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
-def page(folder):
-    files = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and os.path.isfile(os.path.join(folder, f))), key=lambda f: (ORDER.index(f.upper()), f))
+def page(folder, kind):
+    files = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and not os.path.islink(os.path.join(folder, f)) and os.path.isfile(os.path.join(folder, f))), key=lambda f: (ORDER.index(f.upper()), f))
     out = []
     for f in files:
         for l in open(os.path.join(folder, f), encoding="utf-8", errors="replace"):
-            m = re.fullmatch(r"\s*memory folder: (/.*?)\s*", l.rstrip("\n"))
+            m = re.fullmatch(rf"\s*{kind} folder: (/.*?)\s*", l.rstrip("\n"))
             if m and m[1] not in out: out.append(m[1])
     return out
-def held(f, mems):
+def held(f, mems, work):
     """what is wrong with the last lines a move printed (none: an empty list)"""
     ls = open(f, encoding="utf-8").read().rstrip("\n").split("\n")
     at = [i for i, l in enumerate(ls) if l.startswith("the one command of the real move, as a hand types it (")]
@@ -590,17 +592,19 @@ def held(f, mems):
     toks = re.findall(r"(?:<[^>]*>|\\.|[^\s\\<])+", tail[1])
     ph = lambda t: re.fullmatch(r"<[^<>]+>", t) is not None
     if not (toks[:3] and re.fullmatch(r"M2_VAULT=<[^<>]+>", toks[0]) and toks[1:3] == ["bash", "tools/m3/move_resident_in.sh"]): wrong.append("the command is not the move's as a hand types it")
-    named, given, pos, i = set(), [], [], 3
+    named, given, working, pos, i = set(), [], [], [], 3
     while i < len(toks):
         t = toks[i]
         if t.startswith("--"):
             v = toks[i + 1] if i + 1 < len(toks) else ""
             named.add(t)
             if t == "--memory": given.append(shlex.split(v)[0] if v else "")
+            elif t == "--working": working.append(shlex.split(v)[0] if v else "")
             elif not ph(v): wrong.append(f"the flag {t} has no place-holder")
             i += 2
         else: pos.append(t); i += 1
-    want = flags - ({"--memory"} if not mems else set())
+    want = flags - ({"--memory"} if not mems else set()) - ({"--working"} if not work else set())
+    if working != work: wrong.append("its --working paths differ from the resident's page")
     if named != want: wrong.append(f"it names the flags {sorted(named)}, the move takes {sorted(want)}")
     if given != mems: wrong.append(f"its --memory gives {len(given)} folders, the page names {len(mems)}" + ("" if len(given) != len(mems) else ", not the same"))
     if len(pos) != 2 or not all(ph(t) for t in pos): wrong.append("the resident and its folder are not two place-holders")
@@ -611,10 +615,10 @@ def held(f, mems):
     if not any(l.startswith("- in the vault ") and "nothing is closed or deleted" in l for l in back): wrong.append("the way back does not say what is left in the vault")
     if not any(l.startswith("- the one act back: ") for l in back): wrong.append("the way back names no one act back")
     return wrong
-mems = page(C)
-bad = [f"{w} ({os.path.basename(f)})" for f in moves for w in held(f, mems)]
-if proposed: bad += [f"{w} (the second resident, its page naming none)" for w in held(proposed, [])]
-print(f"one command and the way back: green (after the green move and after it ran again, the move prints last the one command of the real move as a hand types it: M2_VAULT, then every flag the move takes ({', '.join(sorted(flags))}) and the resident and its folder each with a place-holder, but --memory with the {len(mems)} memory folder{'s' if len(mems) != 1 else ''} the page names; under it the way back in at most three lines: what stays where, nothing closed or deleted in the vault, the one act back"
+mems, work = page(C, "memory"), page(C, "working")
+bad = [f"{w} ({os.path.basename(f)})" for f in moves for w in held(f, mems, work)]
+if proposed: bad += [f"{w} (the second resident, its page naming none)" for w in held(proposed, [], [])]
+print(f"one command and the way back: green (after the green move and after it ran again, the move prints last the one command of the real move as a hand types it: M2_VAULT, then every flag the move takes ({', '.join(sorted(flags))}) and the resident and its folder each with a place-holder, but --memory with the {len(mems)} memory folder{'s' if len(mems) != 1 else ''} the page names and --working with its {len(work)} working folders; under it the way back in at most three lines: what stays where, nothing closed or deleted in the vault, the one act back"
       + ("; the second resident, whose page names none, gets it with no --memory" if proposed else "") + ")" if not bad
       else "one command and the way back: LACKS: " + "; ".join(bad))
 PY
@@ -775,8 +779,27 @@ for kind, what, why in (("standing", "standing words", "the standing words (CLAU
         n = len(held(kinds[kind]))
         case(what, n == len(kinds[kind]), f"{n} of {len(kinds[kind])} files of the kind {what} read by the new seat", f"{n} of {len(kinds[kind])} files of the kind {what} read by the new seat: {why}")
 seen = json.dumps(room_after) + reads2
-case("model", MA in seen and MB in seen, "the vault holds which model each seat ran",
-     "the vault holds no word of which harness or model a seat ran: the first seat's turns and the new seat's read alike, so nothing tells the new seat it follows a swap")
+def stamps(t, pair):
+    chunks = [m.get("text") or "" for m in t["messages"]]
+    return (t["row"]["author"] == P and t["end"] == "Complete" and chunks
+            and ("seat start: " + pair) in chunks[0].partition("\nasked: ")[0].splitlines()
+            and any(("seat end: " + pair) in m.splitlines() for m in chunks[1:]))
+left, right = "claude-code / " + MA, "codex / " + MB
+starts = [t for t in room_after if t["turn"] in s1turns]
+next_seat = [t for t in room_after if t["messages"] and any(l == "session: " + S2 for l in t["messages"][0]["text"].splitlines())]
+case("model", MA in seen and MB in seen and bool(starts) and len(starts) == len(s1turns) and all(stamps(t, left) for t in starts)
+     and len(next_seat) == 1 and stamps(next_seat[0], right)
+     and recall.splitlines().count("seat swap: " + left + " -> " + right) == 1,
+     "both seats named on their own turns; one swap in the second opening",
+     "harness/model missing on an opening or completion or swap not shown exactly once")
+# Read the vault, not the command's carried counter or the harness's transcript.
+letters = [f for f in kinds.get("turns", []) if f.upper().startswith(("FROM-", "TO-"))]
+def delivered(f):
+    rows = [t for t in room_after if t["messages"] and t["messages"][0]["text"].startswith(f + ", ")]
+    own = f.upper().startswith("TO-")
+    return bool(rows) and all((t["row"]["author"] == P) == own and t["end"] == "Complete" for t in rows)
+if letters:
+    case("letter direction", all(map(delivered, letters)), f"{len(letters)} letters held in the right direction", "missing or reversed letter")
 a_notes, a_before, a_charter, a_turns = (text("again").split() + ["?"] * 4)[:4]
 words_turns = sum(len(kinds.get(k, [])) for k in ("asks", "turns"))
 case("again", a_notes == "0" and a_before == str(len(carried)) and a_charter == "0" and a_turns == "0",
