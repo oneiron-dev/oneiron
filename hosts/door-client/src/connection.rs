@@ -4,11 +4,14 @@ use crate::answers::{call_answers, parse_answer};
 use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The variable a client finds the door by.
@@ -456,4 +459,344 @@ fn varint(mut n: u64, out: &mut Vec<u8>) {
         n >>= 7;
     }
     out.push(n as u8);
+}
+
+/// A held client connection to the host's Unix door: callers share one `Connection` through `Arc`
+/// and may send overlapping JSON-RPC 2.0 requests on the same stream.
+pub struct Connection {
+    writer: Mutex<UnixStream>,
+    shared: Arc<Shared>,
+    reader: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    state: Mutex<PendingState>,
+}
+
+struct PendingState {
+    next_id: Option<u64>,
+    pending: HashMap<u64, mpsc::Sender<io::Result<Value>>>,
+    failed: Option<StreamError>,
+}
+
+#[derive(Clone)]
+struct StreamError {
+    kind: io::ErrorKind,
+    message: String,
+}
+
+impl StreamError {
+    fn from_io(err: &io::Error) -> Self {
+        Self {
+            kind: err.kind(),
+            message: err.to_string(),
+        }
+    }
+
+    fn to_io(&self) -> io::Error {
+        io::Error::new(self.kind, self.message.clone())
+    }
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PendingState {
+                next_id: Some(1),
+                pending: HashMap::new(),
+                failed: None,
+            }),
+        }
+    }
+
+    fn is_failed(&self) -> bool {
+        lock_unpoisoned(&self.state).failed.is_some()
+    }
+
+    fn stored_error(&self) -> io::Error {
+        lock_unpoisoned(&self.state)
+            .failed
+            .as_ref()
+            .map(StreamError::to_io)
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "door connection closed"))
+    }
+
+    fn register(&self) -> io::Result<(u64, mpsc::Receiver<io::Result<Value>>)> {
+        let mut state = lock_unpoisoned(&self.state);
+        if let Some(err) = state.failed.as_ref() {
+            return Err(err.to_io());
+        }
+        let Some(id) = state.next_id else {
+            return Err(io::Error::other("request id space exhausted"));
+        };
+        state.next_id = id.checked_add(1);
+        let (tx, rx) = mpsc::channel();
+        state.pending.insert(id, tx);
+        Ok((id, rx))
+    }
+
+    fn deliver(&self, id: u64, value: Value) -> io::Result<()> {
+        let sender = {
+            let mut state = lock_unpoisoned(&self.state);
+            if state.failed.is_some() {
+                return Ok(());
+            }
+            state.pending.remove(&id)
+        };
+        let Some(sender) = sender else {
+            return Err(invalid_reply(format!(
+                "unexpected or duplicate reply id {id}"
+            )));
+        };
+        let _ = sender.send(Ok(value));
+        Ok(())
+    }
+
+    fn fail(&self, err: io::Error) {
+        let (waiters, snapshot) = {
+            let mut state = lock_unpoisoned(&self.state);
+            let stored = state
+                .failed
+                .get_or_insert_with(|| StreamError::from_io(&err));
+            let snapshot = stored.clone();
+            let waiters: Vec<_> = state.pending.drain().map(|(_, tx)| tx).collect();
+            (waiters, snapshot)
+        };
+        for tx in waiters {
+            let _ = tx.send(Err(snapshot.to_io()));
+        }
+    }
+}
+
+impl Connection {
+    /// Connect once to the Unix door socket at `door`.
+    pub fn connect(door: &Path) -> io::Result<Self> {
+        let stream = UnixStream::connect(door).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("no host answers at the door {}: {e}", door.display()),
+            )
+        })?;
+        let read_stream = stream.try_clone()?;
+        let shared = Arc::new(Shared::new());
+        let reader_shared = Arc::clone(&shared);
+        let reader = std::thread::Builder::new()
+            .name("door-connection".into())
+            .spawn(move || read_replies(read_stream, reader_shared))?;
+        Ok(Self {
+            writer: Mutex::new(stream),
+            shared,
+            reader: Some(reader),
+        })
+    }
+
+    /// Send one JSON-RPC 2.0 request on this held stream and wait for the envelope carrying its
+    /// matching id.
+    pub fn ask(&self, method: &str, params: &str) -> io::Result<Value> {
+        let clean_params = validate_params_object(params)?;
+        let method_json = serde_json::to_string(method).map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid method: {e}"))
+        })?;
+        let rx = self.send_request(&method_json, &clean_params)?;
+        match rx.recv() {
+            Ok(answer) => answer,
+            Err(_) => Err(self.shared.stored_error()),
+        }
+    }
+
+    fn send_request(
+        &self,
+        method_json: &str,
+        clean_params: &str,
+    ) -> io::Result<mpsc::Receiver<io::Result<Value>>> {
+        let mut writer = lock_unpoisoned(&self.writer);
+        let (id, rx) = self.shared.register()?;
+        let frame = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":{method_json},\
+             \"params\":{clean_params}}}\n"
+        );
+        if let Err(err) = writer
+            .write_all(frame.as_bytes())
+            .and_then(|()| writer.flush())
+        {
+            self.shared.fail(err);
+            let _ = writer.shutdown(Shutdown::Both);
+        }
+        Ok(rx)
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.shared.fail(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "door connection closed",
+        ));
+        let _ = lock_unpoisoned(&self.writer).shutdown(Shutdown::Both);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn invalid_reply(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn validate_params_object(params: &str) -> io::Result<String> {
+    let raw = serde_json::from_str::<&RawValue>(params).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the params are no JSON: {e}"),
+        )
+    })?;
+    if !raw.get().trim_start().starts_with('{') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the params must be a JSON object",
+        ));
+    }
+    Ok(params.replace(['\n', '\r'], " "))
+}
+
+#[derive(serde::Deserialize)]
+struct ReplyEnvelope<'a> {
+    jsonrpc: String,
+    id: u64,
+    #[serde(borrow, default, deserialize_with = "present_raw")]
+    result: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present_raw")]
+    error: Option<&'a RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct RpcError {
+    #[serde(rename = "code")]
+    _code: i64,
+    #[serde(rename = "message")]
+    _message: String,
+}
+
+fn present_raw<'de, D: de::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&'de RawValue as serde::Deserialize>::deserialize(d).map(Some)
+}
+
+fn validate_rpc_error(text: &str) -> io::Result<()> {
+    if !text.trim_start().starts_with('{') {
+        return Err(invalid_reply("the door's RPC error is no JSON object"));
+    }
+    serde_json::from_str::<RpcError>(text)
+        .map(|_| ())
+        .map_err(|e| invalid_reply(format!("the door's RPC error is invalid: {e}")))
+}
+
+fn parse_reply(line: &[u8]) -> io::Result<(u64, Value)> {
+    let text = std::str::from_utf8(line)
+        .map_err(|e| invalid_reply(format!("the door's answer is no text: {e}")))?;
+    if !text.trim_start().starts_with('{') {
+        return Err(invalid_reply("the door's answer is no JSON object"));
+    }
+    let reply: ReplyEnvelope<'_> = serde_json::from_str(text)
+        .map_err(|e| invalid_reply(format!("the door's answer is no JSON-RPC reply: {e}")))?;
+    if reply.jsonrpc != "2.0" {
+        return Err(invalid_reply("the door's answer is not JSON-RPC 2.0"));
+    }
+    match (reply.result, reply.error) {
+        (Some(_), None) => {}
+        (None, Some(err)) => validate_rpc_error(err.get())?,
+        _ => {
+            return Err(invalid_reply(
+                "the door's answer must hold exactly one of result or error",
+            ));
+        }
+    }
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| invalid_reply(format!("the door's answer is no JSON: {e}")))?;
+    Ok((reply.id, value))
+}
+
+fn next_reply(answers: &mut BufReader<UnixStream>, line: &mut Vec<u8>) -> io::Result<(u64, Value)> {
+    line.clear();
+    let read = answers.read_until(b'\n', line)?;
+    if read == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the door closed the connection",
+        ));
+    }
+    if !line.ends_with(b"\n") {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the door closed mid-line",
+        ));
+    }
+    parse_reply(line)
+}
+
+fn read_replies(stream: UnixStream, shared: Arc<Shared>) {
+    let mut answers = BufReader::new(stream);
+    let mut line = Vec::new();
+    while !shared.is_failed() {
+        let step =
+            next_reply(&mut answers, &mut line).and_then(|(id, value)| shared.deliver(id, value));
+        if let Err(err) = step {
+            shared.fail(err);
+            break;
+        }
+    }
+    let _ = answers.get_ref().shutdown(Shutdown::Both);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn connection_is_send_and_sync() {
+        assert_send_sync::<Connection>();
+    }
+
+    #[test]
+    fn request_ids_never_wrap_into_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let door = door_in(dir.path());
+        let listener = UnixListener::bind(&door).unwrap();
+        let conn = Connection::connect(&door).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+
+        lock_unpoisoned(&conn.shared.state).next_id = Some(u64::MAX);
+        let server = std::thread::spawn(move || {
+            let mut req = String::new();
+            let mut reader = BufReader::new(peer.try_clone().unwrap());
+            reader.read_line(&mut req).unwrap();
+            let parsed: Value = serde_json::from_str(&req).unwrap();
+            assert_eq!(parsed["id"].as_u64(), Some(u64::MAX));
+            writeln!(
+                peer,
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"ok\":true}}}}",
+                u64::MAX
+            )
+            .unwrap();
+            peer.flush().unwrap();
+            // After exhaustion, no further frame may be sent before the client drops.
+            req.clear();
+            assert_eq!(reader.read_line(&mut req).unwrap(), 0);
+        });
+
+        let answer = conn.ask("status", "{}").unwrap();
+        assert_eq!(answer["id"].as_u64(), Some(u64::MAX));
+        assert_eq!(answer["result"]["ok"], true);
+        let err = conn.ask("status", "{}").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        drop(conn);
+        server.join().unwrap();
+    }
 }
