@@ -85,6 +85,8 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         // The garden's room the reader is in, the private thread of it and the cellar's room that only the woven twin
         // holds, and an id no roster has; each over the whole history and over a past stretch.
         roster_ids(scene).into_iter().flat_map(|of| [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of, within, labels: false }))).collect()
+    } else if *name == core_gate::core_body::part_b::grant_pact_scoped::PACT_SCOPED {
+        [encode(&core_grant::PactId::of(&[b"no pact of the bench"]))].into()
     } else if *name == vault_verbs::RECEIPTS {
         // The Owner's list of receipts (no reader of the bench is the Owner): over the whole history and over a past
         // stretch.
