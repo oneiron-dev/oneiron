@@ -6,6 +6,9 @@
 use crate::forms::{Failure, FailureClass, Finish, Message, ModelLimits, Part, ReasoningKind, ResponseFormat, Role, SlotRequest, SpentKind, StreamEvent, Terminal, Usage, WireResult};
 use serde_json::Value;
 
+mod event_data;
+pub use event_data::{EventData, EventRecord};
+
 /// Old `limit.rs` `stream_error_status`: the status an error inside an open stream stands for: its own numeric
 /// `code` or `status`, else what its `type` or worded `code` names, else spent credit when its words say so, else a
 /// server error.
