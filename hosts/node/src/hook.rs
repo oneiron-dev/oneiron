@@ -37,10 +37,10 @@
 //!   THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, the lane's direction note there (the newest
 //!   note at the table's place tagged [`DIRECTION_TAG`], listed in the recall request, its text read in the last one),
 //!   whole, line by line, with who wrote it and who rewrote it last: the one note the steering seat rewrites in place.
-//!   THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): at a place, the person's own newest note there tagged
-//!   [`CHARTER_TAG`] (a company's standing order: the move-in carries its charter in as that note), listed in the recall
-//!   request, its text read in the last one, whole, line by line, with its id, version and writer; a newer such note
-//!   shows in its stead. A place with none shows what it showed before, byte for byte. A charter longer than the one
+//!   THE CHARTER AT THE PLACE: the person's own newest note tagged [`CHARTER_TAG`]. Read its
+//!   version and the start policy with the recall. Show the whole text once per intact context
+//!   by default, then the versioned read until the page or the context changes. A place with
+//!   none shows what it showed before, byte for byte. A charter longer than the one
 //!   slice read there (row m3-long-charter-shown-whole) is read on by further slices at the same version, in ONE more
 //!   request, to its end, and shown whole, in order and once; past [`CHARTER_SHOWN`] characters it is shown to them
 //!   with one last line that says so and names the read that gives the rest.
@@ -136,6 +136,8 @@
 //! every read of a start fails as before. No read is told again: an end that could not read the room keeps the turn
 //! as one of its own with one post, or says it is not kept.
 
+mod standing;
+
 use crate::door::{self, OwnKey};
 use core_memory::index::channel_terms;
 use serde_json::{Value, json};
@@ -211,8 +213,7 @@ const DIRECTION_READ: &str = "direction.read";
 /// How many characters of the direction note a start reads in one slice: the note is short; it is shown whole.
 const DIRECTION_SHOWN: usize = 8000;
 
-/// The tag of a company's standing order (row m3-charter-shown-each-turn): the lead's newest note at the place tagged so
-/// (the move-in carries the charter in as that note) is shown whole at each start, as the direction at a table is.
+/// The tag of a company's standing order. The move-in carries the charter in as that note.
 pub const CHARTER_TAG: &str = "charter";
 /// The label the charter's text is read under, in a start's last request.
 const CHARTER_READ: &str = "charter.read";
@@ -625,10 +626,12 @@ struct Hook {
 pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     let (mut query, mut place, mut room, mut count) = (None, std::env::var(PLACE_VAR).ok(), std::env::var(ROOM_VAR).ok(), 3usize);
     let mut session = None;
+    let mut compact = false;
     let mut table = std::env::var(TABLE_VAR).ok();
     for pair in rest.chunks(2) {
         match pair {
             ["--query", words] => query = Some(words.to_string()),
+            ["--cause", "compact"] if event == "start" => compact = true,
             ["--place", at] => place = Some(at.to_string()),
             ["--room", id] => room = Some(id.to_string()),
             ["--session", id] => session = Some(id.to_string()),
@@ -639,6 +642,19 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             },
             _ => return usage(),
         }
+    }
+    let folder = as_folder.map(PathBuf::from).or_else(|| {
+        std::env::var_os(AS_VAR)
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    });
+    let env_session = || std::env::var(SESSION_VAR).ok();
+    if event == "compact" {
+        let id = session
+            .or_else(|| session_of_input(&stdin()))
+            .or_else(env_session);
+        standing::epoch(folder.as_deref(), id.as_deref(), true);
+        return ExitCode::SUCCESS;
     }
     let place = place.filter(|p| !p.trim().is_empty());
     let table = table.filter(|p| !p.trim().is_empty());
@@ -654,25 +670,33 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         return said("the place is no JSON (it is what `id` prints)");
     }
     let Some(at) = door::found_door() else { return said(&format!("no door: set {} to the door's socket", door::DOOR_VAR)) };
-    let folder = as_folder.map(str::to_string).or_else(|| std::env::var(AS_VAR).ok().filter(|f| !f.is_empty()));
-    let key = match folder.as_ref().map(|f| OwnKey::open(std::path::Path::new(f))) {
+    let key = match folder.as_deref().map(OwnKey::open) {
         None => None,
         Some(Ok(key)) => Some(key),
         Some(Err(e)) => return said(&e),
     };
-    let hook = Hook { door: at, key, folder: folder.map(PathBuf::from), place, room, table };
-    // The session: the flag, else the hook's JSON (read below), else the variable.
-    let env_session = || std::env::var(SESSION_VAR).ok();
+    let hook = Hook {
+        door: at,
+        key,
+        folder,
+        place,
+        room,
+        table,
+    };
     match event {
         "start" => {
-            let (words, given) = match query {
-                Some(words) => (words, None),
-                None => {
-                    let input = stdin();
-                    (words_of_input(&input), session_of_input(&input))
-                }
-            };
-            let session = session_named(session.or(given).or_else(env_session));
+            let input = query.is_none().then(stdin).unwrap_or_default();
+            let words = query.unwrap_or_else(|| words_of_input(&input));
+            let id = session
+                .or_else(|| session_of_input(&input))
+                .or_else(env_session);
+            // Rotate before joining an MCP opening: that turn cannot acknowledge this epoch.
+            let epoch = standing::epoch(
+                hook.folder.as_deref(),
+                id.as_deref(),
+                compact || standing::compact_event(&input),
+            );
+            let session = session_named(id);
             // THE KILLED START IS CLOSED AT THE NEXT (row m3-killed-start-is-closed-at-the-next): the door's starts of
             // this seat whose server is gone are closed first, and the start says so in ONE line, its first.
             if let Some(folder) = &hook.folder
@@ -682,11 +706,15 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             }
             // ONE START (row m3-hooked-seat-gets-one-start): the door's MCP server gave this harness session its start
             // before this hook ran, so the hook gives none; the door's mark is taken, so a later start gives its own.
-            let door_gave = match (&hook.folder, &session) {
-                (Some(folder), Some(s)) if !s.starts_with(DOOR_SESSION) => door_gave_start(folder, hook.room.as_deref()),
-                (Some(folder), None) => door_gave_start(folder, hook.room.as_deref()),
-                _ => None,
-            };
+            let door_gave = hook
+                .folder
+                .as_deref()
+                .filter(|_| {
+                    !session
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with(DOOR_SESSION))
+                })
+                .and_then(|folder| door_gave_start(folder, hook.room.as_deref()));
             // The turn of a named session is marked open in the key folder, for the kit's MCP server (no session); a
             // start that names none marks it under a session of the mark's own (row m3-hook-start-no-session-is-one-start).
             let mark = session.clone().unwrap_or_else(|| sessionless_mark(&words));
@@ -701,7 +729,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 println!("{GIVEN_AT_DOOR}{door}): the hook gives it no second time; the next start gives its own");
                 return ExitCode::SUCCESS;
             }
-            hook.start(&words, count, session.as_deref(), Some(&mark))
+            hook.start(&words, count, session.as_deref(), Some(&mark), epoch)
         }
         "end" => {
             let handed = Handed::of(&stdin());
@@ -720,7 +748,12 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>] [--session <id>] [--table <json>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn");
+    eprintln!(
+        "usage: [--as <folder>] hook start [--query <words>] [--cause compact] [--place <json>] \
+         [--room <id>] [--count <n>] [--session <id>] [--table <json>] | \
+         [--as <folder>] hook compact [--session <id>] | \
+         [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn"
+    );
     ExitCode::from(1)
 }
 
@@ -2765,7 +2798,14 @@ impl Hook {
         }
     }
 
-    fn start(&self, asked: &str, count: usize, session: Option<&str>, mark: Option<&str>) -> ExitCode {
+    fn start(
+        &self,
+        asked: &str,
+        count: usize,
+        session: Option<&str>,
+        mark: Option<&str>,
+        epoch: Option<standing::Epoch>,
+    ) -> ExitCode {
         let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
         if !words.is_empty() && self.place.is_none() {
             return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
@@ -2802,10 +2842,9 @@ impl Hook {
         if self.table.is_some() {
             calls.push((DIRECTION_TAG, "notes.list", format!("{{\"kind\":null,\"tag\":{},\"about\":null,\"count\":4}}", json!(DIRECTION_TAG))));
         }
-        // THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): the notes tagged `charter` there, in the same request;
-        // the lead's newest one's text in the last one. A place with none shows what it showed before, byte for byte.
+        // Read the charter metadata and policy with the recall, before deciding on a body read.
         if self.place.is_some() {
-            calls.push((CHARTER_TAG, "notes.list", format!("{{\"kind\":null,\"tag\":{},\"about\":null,\"count\":4}}", json!(CHARTER_TAG))));
+            calls.extend(standing::calls());
         }
         // THE FIRST START OF A SESSION: one name more, for the read of the person's newest opened turn, when the start
         // names a session and reads the room.
@@ -2881,7 +2920,16 @@ impl Hook {
                     if person.is_null() {
                         *person = listed.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
                     }
-                    listed["output"].as_array().into_iter().flatten().filter(|n| !person.is_null() && n["writer"] == *person && n["kind"] == kind).cloned().collect()
+                    listed["output"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|n| !standing::tagged(n))
+                        .filter(|n| {
+                            !person.is_null() && n["writer"] == *person && n["kind"] == kind
+                        })
+                        .cloned()
+                        .collect()
                 }
             }
         };
@@ -2944,7 +2992,9 @@ impl Hook {
                 if person.is_null() {
                     person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
                 }
-                let hits = near_rank_newer_first(found["output"].as_array().map(Vec::as_slice).unwrap_or_default());
+                let notes = found["output"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let mut hits = near_rank_newer_first(notes);
+                hits.retain(|n| !standing::tagged(n));
                 found_any = !hits.is_empty();
                 let left = slots.saturating_sub(shown.len());
                 let found_at = lines.len();
@@ -3018,16 +3068,24 @@ impl Hook {
                 unread.push(Unread::of("the direction at the table", &e));
                 None
             }
-            Some(Ok(listed)) => listed["output"].as_array().into_iter().flatten().find(|n| n["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == DIRECTION_TAG))).cloned(),
+            Some(Ok(listed)) => listed["output"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|n| !standing::tagged(n))
+                .find(|n| {
+                    n["tags"]
+                        .as_array()
+                        .is_some_and(|tags| tags.iter().any(|t| t == DIRECTION_TAG))
+                })
+                .cloned(),
         };
-        // The charter at the place: the notes there tagged `charter`, the person's own newest among them once the person
-        // is known (below). A list refused says nothing of its own: the plan's list at the same place says the notes are
-        // not read, and a place's output stays as it was.
-        let charters: Vec<Value> = match answered.remove(CHARTER_TAG) {
-            Some(Ok(listed)) => listed["output"].as_array().into_iter().flatten().filter(|n| n["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == CHARTER_TAG))).cloned().collect(),
-            _ => Vec::new(),
-        };
-        let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some()) + answers.len();
+        let charter = standing::select(self, &answered, epoch, &mut recalled);
+        let total = lines.len()
+            + unkept_lines.len()
+            + usize::from(plan.is_some())
+            + usize::from(charter.is_some())
+            + answers.len();
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
         let read_args = plan_id.as_ref().map(|id| plan_slice(id, &Value::Null, 0));
@@ -3070,10 +3128,8 @@ impl Hook {
         };
         // The direction note's text, whole, at the table's place (row m3-look-cycle-inside), in the same request.
         let direction_told = told.get(calls.len() + 4);
-        // The charter's text, whole, at the place (row m3-charter-shown-each-turn), in the same request.
-        let charter = charters.into_iter().find(|n| !whom.is_null() && n["writer"] == whom);
         let charter_told = told.get(calls.len() + 2 + 3 * usize::from(self.table.is_some()));
-        let charter_args = charter.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
+        let charter_args = charter.as_ref().and_then(standing::Charter::first_slice);
         let direction_args = direction.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
         // THE FIRST START OF A SESSION: the person's newest opened turn, its messages cut, read FIRST in the last request
         // (before this start's own post): one turn, before the one newer than it on the page.
@@ -3152,8 +3208,7 @@ impl Hook {
             };
             let line = note_line(plan);
             let line = format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line));
-            // Read again by the list the start found it by (its id, title, kind and writer); a plan that is the charter
-            // too is read whole by the charter's part, once.
+            // The plan's list gives its id, title, kind and writer again.
             parts.push(Part::of(&line, 1, format!("your newest plan, note {}", text_of(&plan["note"])), "notes.list", &list_of(PLAN_KIND), None));
             lines.insert(0, line);
         }
@@ -3181,38 +3236,15 @@ impl Hook {
                 None => {}
             }
         }
-        // THE CHARTER AT THE PLACE (row m3-charter-shown-each-turn): one line that names the note and who wrote it, then
-        // its text whole, line by line: a charter longer than one slice is read on to its end (row
-        // m3-long-charter-shown-whole), to [`CHARTER_SHOWN`] characters and one last line past them.
-        if let Some(note) = &charter {
-            match last_answers.remove(CHARTER_READ).map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
-                Some(Ok(read)) => {
-                    let read = read.get("output").cloned().unwrap_or(Value::Null);
-                    let (text, stopped) = self.charter_whole(&note["note"], &read, &mut unread);
-                    let more = stopped.filter(|at| *at < CHARTER_SHOWN).map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
-                    let first = format!(
-                        "- the charter at this place, note {} at its version {}, written by {} ({} lines{more}):",
-                        text_of(&note["note"]),
-                        text_of(&read["pin"]),
-                        text_of(&note["writer"]),
-                        text.lines().count()
-                    );
-                    let capped = usize::from(stopped.is_some_and(|at| at >= CHARTER_SHOWN));
-                    parts.push(Part::document(&first, 1 + text.lines().count() + capped, format!("the charter, note {}", text_of(&note["note"])), &note["note"], None));
-                    lines.push(first);
-                    lines.extend(text.lines().map(|line| format!("  | {line}")));
-                    if let Some(at) = stopped.filter(|at| *at >= CHARTER_SHOWN) {
-                        let rest = json!({ "document": { "entity": note["note"], "fork": null }, "at": read["version"], "offset": at });
-                        lines.push(format!(
-                            "- the charter is shown to its first {at} of {} characters, the cap a start shows; the rest, from character {at}: memory.read_document_at {rest}",
-                            text_of(&read["chars"])
-                        ));
-                    }
-                }
-                Some(Err(e)) => unread.push(Unread::of("the charter's text", &e)),
-                None => {}
-            }
-        }
+        let delivery = charter.and_then(|page| {
+            page.render(
+                self,
+                last_answers.remove(CHARTER_READ),
+                &mut unread,
+                &mut lines,
+                &mut parts,
+            )
+        });
         // The tasks given to the person by name at the table, each with its state and its line.
         let mut given: Vec<(Value, String)> = Vec::new();
         match last_answers.remove(GIVEN_VERB).map(|listed| listed.and_then(|listed| result_of(GIVEN_VERB, &listed))) {
@@ -3350,8 +3382,8 @@ impl Hook {
                 eprintln!("oneiron hook: the whole map of this start is not left in the key folder: {e}");
             }
         }
-        for line in shown_lines {
-            println!("{line}");
+        if let Err(e) = standing::emit(&shown_lines, delivery) {
+            return said(&format!("the start was not written: {e}"));
         }
         // Another session of the key may have opened its turn in the room since the head was read (a builder and its
         // helper start together): the post is told again after the head as it stands then.
@@ -3468,6 +3500,7 @@ impl Hook {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .filter(|n| !standing::tagged(n))
                 .filter(|n| n["writer"] == *person && n["kind"] == MEMORY_KIND && n["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)))
                 .filter(|n| !recalled.contains(&format!("note {}", text_of(&n["note"]))))
                 .cloned()

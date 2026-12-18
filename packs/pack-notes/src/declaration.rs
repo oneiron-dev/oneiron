@@ -147,6 +147,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::TOMBSTONE_PROPOSE_AFTER, 2),
         // No cap: a cap on a note's length stands before no loss. A holder of the key may set one.
         KeyDecl::new(keys::NOTE_MAX_BYTES, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
+        KeyDecl::new(
+            keys::START_CHARTER,
+            Value::Text("first".into()),
+            Value::Text("each".into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Person]),
         int(keys::PAD_NEWEST_WHOLE, 8).at(&pad),
         int(keys::PAD_FOLDED_SHOWN, 16).at(&pad),
         int(keys::PAD_FOLD_WORDS, 6).at(&pad),

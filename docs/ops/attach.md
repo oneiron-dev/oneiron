@@ -99,7 +99,8 @@ Claude Code, in `.claude/settings.json` (the hooks inherit `env`):
 
     {"env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_AS": "<the person's key folder>",
              "ONEIRON_PLACE": "<the place JSON>", "ONEIRON_ROOM": "<the room's id>"},
-     "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "oneiron hook start"}]}],
+     "hooks": {"SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": "oneiron hook compact"}]}],
+               "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "oneiron hook start"}]}],
                "Stop": [{"hooks": [{"type": "command", "command": "oneiron hook end"}]}]}}
 
 Antigravity, in `<workspace>/.agents/hooks.json` (a name, then its events; antigravity.google/docs/hooks). Its hooks get
@@ -125,6 +126,39 @@ A company's loop that runs the hooks itself, with the same four variables set, a
 
     oneiron hook start --query "$TASK" > recall.txt          # before: recall.txt goes to the lead with the task
     printf 'asked: %s\ndone and said: %s\n' "$TASK" "$RESULT" | oneiron hook end   # after: the turn is kept
+
+### Standing charter and context resets
+
+At a place, `hook start` selects the newest note **you wrote** tagged `charter`. The Notes setting
+`notes.start.charter` is text. With `first` (default), a new session gets the whole page. Later starts
+in the same intact context give its title, edit time in UTC and a `memory.read_document_at` call.
+Use the printed JSON unchanged to read that exact version. Editing the text or replacing the note
+brings the whole page back. A page over 64,000 characters ends with the read for the rest.
+
+Set `each` for full delivery every turn, for example when a harness cannot signal context loss.
+Use `title` only if the harness itself supplies that exact page: even the first start and changes give
+just the reference. A filename alone does not select it. Going back to `first` requires a full delivery.
+A missing or unsafe session or missing key folder in `first`, or an unreadable or unknown setting,
+means full delivery. Use a distinct session ID per context, not one ID per agent.
+
+**Signal a reset explicitly, never by elapsed time or prompt words.** Use the same seat folder and
+session ID on the same host as the start. `oneiron hook compact` takes the session JSON on stdin or
+`--session ID`. It prints nothing, changes only that session's charter epoch and opens no turn.
+Keep **one** real start for a turn:
+
+- Claude Code: in the example above `SessionStart` with matcher `compact` runs `oneiron hook compact`;
+  `UserPromptSubmit` still runs the only start. Add the matcher to an existing kit when attaching.
+- Antigravity: keep `conversationId`. On an explicit reset have the adapter pass `--cause compact`
+  to the one real start, or call `hook compact` before it. If `SessionStart` itself is the sole start,
+  forwarding `hook_event_name: "SessionStart"` and `source: "compact"` in its JSON is sufficient.
+  A named session opens a turn even without a prompt. Do not wire a second start.
+- Codex, Grok and Sol wrappers: on the first turn after a reset run
+  `oneiron hook start --session "$ID" --cause compact --query "$TASK"` instead of the usual start.
+  `--query` bypasses stdin. Omit `--cause compact` on subsequent turns.
+- Bare MCP: after a context reset explicitly refresh by replaying the current whole start (read the
+  exact page if needed), or restart the server for a fresh door start. A running server does not
+  infer a new context. If the MCP start already opened this turn, the hook joins it and the reset
+  remains pending for the next real start.
 
 ## The plan, the decisions and the results: notes of three kinds (tools/m2/step5.sh)
 

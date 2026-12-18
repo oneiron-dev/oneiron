@@ -144,6 +144,8 @@ pub mod keys {
     pub const TOMBSTONE_PROPOSE_AFTER: Name = Name::new("notes.tombstone.propose_after");
     /// The most bytes a note's text may have; unset: no cap.
     pub const NOTE_MAX_BYTES: Name = Name::new("notes.note.max_bytes");
+    /// Show the charter once per context (`first`), every start (`each`) or by reference (`title`).
+    pub const START_CHARTER: Name = Name::new("notes.start.charter");
     /// The newest lines of the pad shown whole on the board.
     pub const PAD_NEWEST_WHOLE: Name = Name::new("notes.pad.newest_whole");
     /// The older lines of the pad shown as titles.
