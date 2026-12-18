@@ -945,11 +945,17 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
     }
     match kept.end {
         ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into(),
-        // TEAM-27: a held act that was refused after its ask was answered keeps that refusal on its key; the same
-        // request told again is told how it ended, by the word of its refusal's receipt, and asks nobody again.
+        // TEAM-27: a held act that ended undone keeps that end on its key: refused once its ask
+        // was answered, or dropped when its ask ended without a yes (denied, let go by silence,
+        // withdrawn, replaced, its pack switched off). The same request told again is told how
+        // it ended, by the word of the receipt that closed it, and asks nobody again.
         ReceiptEnd::Refused | ReceiptEnd::Dropped => {
             let word = receipt.word.clone().unwrap_or(words::KEPT_RECEIPT_MISSING);
-            let refusal = Refusal::new(word, "this call's act was held, its ask was answered, and it then ended refused; the same request told again is told that end (call it under a new id to ask again)");
+            let why = format!(
+                "this call's act was held and ended without being done ({word}); the same request \
+                 told again is told that end (call it under a new id to ask again)"
+            );
+            let refusal = Refusal::new(word, why);
             CallAnswer::Refused { refusal, receipt: Some(receipt) }.into()
         }
         // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat; so does a
@@ -2664,7 +2670,7 @@ pub(crate) fn drop_held_clearing(gate: &mut Gate, held: HeldId, word: Name, clea
         clear,
         keep_answer: None,
     };
-    // The key of the call ends with the drop (an open stage of the same request): the same request
-    // may then be called again and ask again.
+    // The key of the call keeps the drop, with its receipt (TEAM-27): the same request told again
+    // under this call id is told how the act ended; called under a new id, it asks again.
     commit::commit_call_at(gate, plan, times, row.request).map(|done| done.receipt)
 }

@@ -4,8 +4,10 @@
 //!
 //! For `call.rs`: [`find_call`] before anything is judged; then [`same_request`]. The same id and
 //! request after "applied" gives `answer` and writes nothing; the same id with another request is
-//! refused (`gate.call_id_reused`); a refusal is not kept, so the same request may run again, except the
-//! refusal that ends a held act after its ask was answered (TEAM-27), which a repeat is told.
+//! refused (`gate.call_id_reused`); a refusal is not kept, so the same request may run again,
+//! except the end of a held act (TEAM-27): refused after its ask was answered, or dropped when
+//! its ask ended without a yes. That end stays on the key with the receipt that closed it, so a
+//! repeat is told how the act ended; a call under a new id asks again.
 
 use crate::kinds::{KIND_CALL, TABLE_CALL};
 use crate::types::{ActHeader, CallId, CallReq, ReceiptEnd, ReceiptId};
@@ -26,7 +28,7 @@ pub struct KeptCall {
     /// [`request_digest`] of the request that first used this id.
     pub request: Id,
     /// How the act stands: `Held` and `IntentWritten` are open; `Applied` and `OutcomeRecorded`
-    /// are its end.
+    /// are its end, and so are `Refused` and `Dropped` closing a held act (TEAM-27).
     pub end: ReceiptEnd,
     /// The receipt of the commit that wrote this row.
     pub receipt: ReceiptId,
@@ -91,19 +93,22 @@ pub(super) fn rows(
     };
     let closing = matches!(end, ReceiptEnd::Refused | ReceiptEnd::Dropped);
     if closing {
-        // TEAM-27: a HELD act of the same request that ends refused was resumed after its ask was answered (only
-        // that end closes a held key with its request): the refusal is kept on its key, with no answer, so that the
-        // same request told again is told that end instead of "held" for ever or a second ask of the same act.
-        if end == ReceiptEnd::Refused
-            && let (Some(row), Some(k)) = (&old, &kept)
+        // TEAM-27: a HELD act of the same request that ends undone keeps that end on its key,
+        // with no answer and the receipt that closed it: refused once its ask was answered and
+        // it resumed, or dropped when its ask ended without a yes (denied, let go by silence,
+        // withdrawn, replaced, its pack switched off). The same request told again is told how
+        // it ended, not "held" for ever nor a second ask of the same act; a call under a new id
+        // asks again.
+        if let (Some(row), Some(k)) = (&old, &kept)
             && k.request == request
             && k.end == ReceiptEnd::Held
         {
             let body = KeptCall { call: header.call, request, end, receipt, answer: None, seq };
             return Ok(Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, KIND_CALL, header.place, &body)));
         }
-        // A refusal is not kept as the act's answer. An open stage of the same request ends with
-        // it, so that the same request may run again; any other row stays as it is.
+        // A refusal is not kept as the act's answer. An open stage of the same request that is not
+        // held (an intent written) ends with it, so that the same request may run again; any other
+        // row stays as it is.
         return Ok(match (old, kept) {
             (Some(row), Some(k)) if k.request == request && is_open(k.end) => {
                 Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key)

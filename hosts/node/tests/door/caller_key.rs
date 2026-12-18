@@ -606,7 +606,8 @@ fn a_held_write_the_owner_approved_lands_once_when_its_seat_tells_it_again() {
         assert!(start.elapsed() < Duration::from_secs(20), "the refused call is dropped by the host's loop within 20 s: {told}");
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(refused["error"]["data"]["word"], "checkin.ask_exists", "after the no the same act stays refused: {refused}");
+    assert_eq!(refused["error"]["data"]["word"], "gate.ask_denied",
+        "after the no the same act stays refused: {refused}");
     let refused_by_program = program(&seats[1].0, heron_call, *heron_value);
     assert!(!refused_by_program.status.success(), "its program lands nothing either: {}", text(&refused_by_program.stdout));
 

@@ -292,13 +292,24 @@ fn ga_3_the_key_of_a_call_and_its_three_cases() {
     commit_call_at(&mut g, plan("c6", ReceiptEnd::Applied, Batch::new().put(note("b", "y"))), times(24), d6)
         .expect("runs again");
 
-    // A held act's key is open; its drop ends it, so the request may be asked again.
+    // A held act's key stays open until it ends. A drop keeps Dropped
+    // on gate.call, so a repeat is told how it ended.
     let req7 = request("c7", b"input");
     let d7 = request_digest(&req7, &actor);
     commit_call_at(&mut g, plan("c7", ReceiptEnd::Held, Batch::new()), times(25), d7).expect("held");
     assert_eq!(find_call(&g.store.snapshot(), &req7.call).map(|k| k.end), Some(ReceiptEnd::Held));
-    commit_call_at(&mut g, plan("c7", ReceiptEnd::Dropped, Batch::new()), times(26), d7).expect("dropped");
-    assert!(find_call(&g.store.snapshot(), &req7.call).is_none());
+    let drop = commit_call_at(
+        &mut g,
+        plan("c7", ReceiptEnd::Dropped, Batch::new()),
+        times(26),
+        d7,
+    )
+    .expect("dropped");
+    let kept7 = find_call(&g.store.snapshot(), &req7.call).expect("kept");
+    assert_eq!(kept7.end, ReceiptEnd::Dropped);
+    assert!(kept7.answer.is_none());
+    assert_eq!(kept7.receipt, drop.receipt.id);
+    assert!(same_request(&kept7, &req7, &actor));
 
     // A verb whose answer is not kept leaves the digest and no answer.
     let req8 = request("c8", b"input");
