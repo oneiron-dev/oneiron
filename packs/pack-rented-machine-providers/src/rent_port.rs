@@ -7,6 +7,8 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
+pub mod nebius;
+
 /// The port, its four operations and their forms.
 pub const PORT: Name = Name::new("gpu.rent");
 pub const QUOTE: Name = Name::new("gpu.rent.quote");
