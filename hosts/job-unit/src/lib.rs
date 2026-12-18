@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 mod check;
 mod journal;
 mod linux;
+pub mod tail;
 
 /// The bounds of one job: all positive, the grace strictly below the maximum.
 #[derive(Clone, Debug, PartialEq, Eq)]
