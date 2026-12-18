@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # move_resident_in.sh: A RESIDENT MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-resident-moves-in-by-one-command; the
 # owner's line 4: the continuity of the house's people is the Engine itself).
-#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... [--into <folder>] <resident> <folder>
+#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... [--working <folder>]... [--into <folder>] <resident> <folder>
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it makes, as tools/m2/attach.sh does: the resident's person (an agent, a member at its own place
 # and no further), its OWN place, its ONE room there and its key folder lead-<resident> beside the vault on A and on B;
@@ -28,6 +28,7 @@
 #                                      nobody;
 #   FROM-<who>*.md, ORDER-*.md          a letter or an order to the resident: a turn of the Owner in the room;
 #   ANSWER-TO-<who>*.md, ANSWER-*.md   the resident's letter: its own turn in the room.
+# Turn classification and the list of claimed sources come from the resident letter reader.
 # Each turn's first line names its file, its sender (or to whom it went) and its date (the name's eight digits, else
 # the file's time), then the text whole (a file over 48 KiB in pieces cut at a line's end), oldest first; a carried ask
 # is a record: it starts nothing and notifies nobody. Each is kept in the record (carried=<turn> <file>:<its sha256, 16
@@ -42,23 +43,27 @@
 # the move PROPOSES one and prints it: <config>/projects/<the seat's folder, each character not a letter or digit (so
 # each /) as ->/memory, <config> being CLAUDE_CONFIG_DIR, else ~/.claude; it says whether that folder is there and how
 # many files it holds at its top, opens no file in it, copies nothing and goes on with the move.
+# For work beyond the top, use the same page and a matching --working <folder> (repeatable; WORKING_DIRS when sourced):
+#   working folder: <the nested folder's whole path>
+# Each grants that directory's files, not its siblings or children. Keep the built-in memory/*.md and journal/*.md.
+# Other branches: one not-carried count from metadata only. No content read, not even by the first --into copy.
 # It writes the resident's kit, as tools/m2/attach.sh prints it for the harness (<kind>: claude-code, antigravity, codex
 # or grok; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key) and
 # prints the resident's start line: the hooks' variables and hook line 1. It starts no resident, switches none, reads no
-# other folder, and neither records nor decides which model the person is.
-# Run again it makes nothing: the same person, place and room, the same kit, and no note twice (a file whose title the
-# resident's notes already hold is not carried again; a file changed since is not carried again either).
+# other folder. The start passes the harness and ONEIRON_MODEL (unknown if absent); the move picks no model.
+# Every remaining work text in the admitted roots becomes a held document. Non-inputs are reported by name and cause.
+# Run again: the same person, place and room. The note writer decides which carried sources changed.
 # THE OLD SEAT STAYS WHOLE, THE ONE COMMAND AND THE WAY BACK (row m3-resident-move-command-and-way-back; the Orchestrator's
 # ruling of 8 Dec 16:54: the real move happens only while the old seat stays whole as the way back, its folder and its
 # memory folder untouched). With --into <folder> (INTO when sourced) the new seat gets a folder of its own: the move reads
 # the old seat's folder and the memory folders only and writes nothing into them; at the first move into it, it copies
-# the old folder into the new one (bytes, modes and times; a file that stands there already is never written over) and
+# the admitted part of the old folder into the new one (bytes, modes and times; a file that stands there already is never written over) and
 # marks it (.oneiron/copied-from); the kit goes into <the new folder>/.oneiron/kit.txt and the start line works there.
 # A run again copies nothing (the new seat's own changes stay). A new folder that is the old one, lies inside it or
 # holds it, or lies inside a memory folder, is refused by name (resident.into_the_old_seat) before anything is made.
 # Without --into the kit goes into the folder, as before. After every green move it prints, last, the ONE command of
 # the real move as a hand types it (each value a place-holder <...>, but --memory with each path that stands on the
-# page; no --memory when the page names none) and under it the way back in three lines: what stays where, what is left
+# page; likewise --working; omit each flag when its kind has no line) and under it the way back in three lines: what stays where, what is left
 # in the vault (nothing is closed or deleted) and the one act that returns the resident to the old seat: the way back,
 # tools/m3/move_resident_back.sh (row m3-resident-way-back-runs-as-typed), which writes out what the new seat wrote. The
 # move keeps for it in the record lead-<resident>.made: old_seat=, new_seat=, memory_folder= (each line once) and
@@ -79,68 +84,59 @@ M3_MEMORY_KIND='{"kind":"memory","name":"Memory","extraction":"allowed","level":
 # outside its folder) besides memory/ in the folder, its *.md but the index MEMORY.md, titled "carried memory of
 # <folder's name>/<file>". A file over 1 MiB stays out and is counted ("left out over 1 MiB: <n>").
 declare -p MEMORY_DIRS > /dev/null 2>&1 || MEMORY_DIRS=()
-# carried_files <folder>: "<kind> <path in the folder, or a whole path for memory outside it>", one a line, in the order
-# they are carried
-carried_files() {
-  ( cd "$1" && LC_ALL=C && {
-      h=""
-      for f in HANDOVER.md handover.md; do [ -f "$f" ] && { echo "plan $f"; h=1; break; }; done
-      [ ! -f STATE.md ] || { if [ -n "$h" ]; then echo "observation STATE.md"; else echo "plan STATE.md"; fi; }
-      [ ! -f PROGRESS.md ] || echo "observation PROGRESS.md"
-      for f in memory/*.md; do [ -f "$f" ] && [ "$(basename "$f")" != MEMORY.md ] && echo "memory $f"; done
-      for f in JOURNAL.md journal/*.md; do [ -f "$f" ] && echo "diary $f"; done
-    }
-    for d in "${MEMORY_DIRS[@]}"; do
-      [ -n "$d" ] && [ -d "$d" ] || continue
-      d=$(cd "$d" && pwd)
-      for f in "$d"/*.md; do [ -f "$f" ] && [ "$(basename "$f")" != MEMORY.md ] && echo "memory $f"; done
-    done )
-}
+declare -p WORKING_DIRS > /dev/null 2>&1 || WORKING_DIRS=()
+RES_KIT=$M3_RES_HERE/../../kits/resident
+. "$RES_KIT/notes.sh" || return 1 2>/dev/null || exit 1
+M3_DOCUMENT_KIND='{"kind":"document","name":"Document","extraction":"disabled","level":"writer_only","retention":"durable","archive_after_days":null}'
 
-# page_memory <folder> <out>: the resident's page, read: "page <file>" a line for each of its files (the standing words'
-# order), then "<file>\t<path>" a line for each memory folder a line of it names ("memory folder: <whole path>")
-page_memory() {
-  python3 -I - "$1" > "$2" 2> "$2.err" <<'PY'
+# Read both kinds of folder with the same anchored line, in standing-page order.
+page_folders() {
+  python3 -I - "$1" "$T/page.memory" "$T/page.working" 2> "$T/page.memory.err" <<'PY'
 import os, re, sys
 folder = sys.argv[1]
 ORDER = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
-page = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and os.path.isfile(os.path.join(folder, f))), key=lambda f: (ORDER.index(f.upper()), f))
-for f in page: print("page", f)
-for f in page:
-    for l in open(os.path.join(folder, f), encoding="utf-8", errors="replace"):
-        m = re.fullmatch(r"\s*memory folder: (/.*?)\s*", l.rstrip("\n"))
-        if m: print(f"{f}\t{m[1]}")
+page = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and not os.path.islink(os.path.join(folder, f)) and os.path.isfile(os.path.join(folder, f))), key=lambda f: (ORDER.index(f.upper()), f))
+with open(sys.argv[2], 'w') as memory, open(sys.argv[3], 'w') as working:
+    for f in page:
+        for dest in memory, working: print("page", f, file=dest)
+    for f in page:
+        with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as src:
+            for l in src:
+                m = re.fullmatch(r"\s*(memory|working) folder: (/.*?)\s*", l.rstrip("\n"))
+                if m: print(f"{f}\t{m[2]}", file=memory if m[1] == 'memory' else working)
 PY
 }
-# memory_from_page <folder>: each folder of MEMORY_DIRS must stand on the resident's page, else the move is refused
-# (WHY: resident.memory_not_on_page ...); MEMORY_SAID: one line a folder taken, named on the page and not given, or
-# proposed (a Claude Code seat whose page names none)
+# Same gate and corrective line for both arguments. Only memory has a proposal.
 MEMORY_SAID=""
-memory_from_page() {
-  local folder=$1 pf d rd p named off="" taken="" cfg prop n
-  page_memory "$folder" "$T/page.memory" || { WHY="the resident's page could not be read: $(first "$T/page.memory.err")"; return 1; }
-  # the page's file a line is proposed for: the one that names a memory folder already, else BRIEF.md, else the first
-  pf=$(grep -v '^page ' "$T/page.memory" | cut -f1 | head -1)
-  [ -n "$pf" ] || pf=$(sed -n 's/^page //p' "$T/page.memory" | grep -ix brief.md | head -1)
-  [ -n "$pf" ] || pf=$(sed -n 's/^page //p' "$T/page.memory" | head -1); pf=${pf:-BRIEF.md}
-  MEMORY_SAID=""
-  for d in "${MEMORY_DIRS[@]}"; do
-    [ -n "$d" ] || continue
+folders_from_page() {
+  local folder=$1 type=$2 page=$T/page.$2 f pf d rd p named off="" taken="" cfg prop n
+  shift 2
+  # the page's file a line is proposed for: the one that names such a folder already, else BRIEF.md, else the first
+  pf=$(grep -v '^page ' "$page" | cut -f1 | head -1)
+  [ -n "$pf" ] || pf=$(sed -n 's/^page //p' "$page" | grep -ix brief.md | head -1)
+  [ -n "$pf" ] || pf=$(sed -n 's/^page //p' "$page" | head -1); pf=${pf:-BRIEF.md}
+  for d in "$@"; do
+    if [ -z "$d" ]; then
+      [ "$type" = memory ] && continue
+      WHY="resident.working_not_on_page: empty --working path"; return 1
+    fi
     rd=$(cd "$d" 2> /dev/null && pwd -P) || rd=$d
     named=""
     while IFS=$'\t' read -r f p; do
       [ "$f" != "${f#page }" ] && continue
       { [ "$p" = "$d" ] || [ "$(cd "$p" 2> /dev/null && pwd -P)" = "$rd" ]; } && { named=$f; break; }
-    done < "$T/page.memory"
+    done < "$page"
     if [ -n "$named" ]; then
+      [ "$type" = memory ] || continue
       taken="$taken$rd"$'\n'; MEMORY_SAID="${MEMORY_SAID}the memory folder $d: named on the resident's page ($named), taken READ ONLY, at most 1 MiB a file"$'\n'
-    else off="$off \"memory folder: $d\""; fi
+    else off="$off \"$type folder: $d\""; fi
   done
   if [ -n "$off" ]; then
-    p=$(sed -n 's/^page //p' "$T/page.memory" | paste -sd, - | sed 's/,/, /g'); p=${p:-the folder holds none of its files}
-    WHY="resident.memory_not_on_page: the memory folder given by --memory is not named on the resident's page ($p); nothing of it was copied and nothing was made. The line$off on the page ($pf) would allow it"
+    p=$(sed -n 's/^page //p' "$page" | paste -sd, - | sed 's/,/, /g'); p=${p:-the folder holds none of its files}
+    WHY="resident.${type}_not_on_page: the $type folder given by --$type is not named on the resident's page ($p); nothing of it was copied and nothing was made. The line$off on the page ($pf) would allow it"
     return 1
   fi
+  [ "$type" = memory ] || return 0
   while IFS=$'\t' read -r f p; do
     [ "$f" != "${f#page }" ] && continue
     rd=$(cd "$p" 2> /dev/null && pwd -P) || rd=$p
@@ -159,8 +155,13 @@ memory_from_page() {
   return 0
 }
 
-# carry_charter <folder>: the folder's standing words as ONE note of the resident tagged charter, once (a title its notes
-# hold already, $T/res.titles, is not carried again). CHARTER_SAID: what was done
+memory_from_page() {
+  MEMORY_SAID=""
+  page_folders "$1" || { WHY="the resident's page could not be read: $(first "$T/page.memory.err")"; return 1; }
+  folders_from_page "$1" working "${WORKING_DIRS[@]}" && folders_from_page "$1" memory "${MEMORY_DIRS[@]}"
+}
+
+# The charter is one carried source. Use the same write path as individual notes.
 CHARTER_SAID=""
 carry_charter() {
   local folder=$1 n title
@@ -168,8 +169,7 @@ carry_charter() {
 import json, os, sys
 folder, args, text = sys.argv[1:]
 ORDER = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
-top = sorted((f for f in os.listdir(folder) if f.upper() in ORDER and os.path.isfile(os.path.join(folder, f)) and os.path.getsize(os.path.join(folder, f)) <= 1 << 20),
-             key=lambda f: (ORDER.index(f.upper()), f))
+top = sorted(json.load(open(os.path.join(os.path.dirname(args), 'res.pages'))), key=lambda f: (ORDER.index(f.upper()), f))
 parts = []
 for f in top:
     t = open(os.path.join(folder, f), encoding="utf-8", errors="replace").read()
@@ -181,12 +181,9 @@ open(args, "w", encoding="utf-8").write(json.dumps({"kind": "plan", "title": f"c
 PY
   [ -s "$T/charter.args" ] || { CHARTER_SAID="no standing words in the folder"; return 0; }
   title=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["title"])' "$T/charter.args")
-  if grep -qxF -- "$title" "$T/res.titles"; then CHARTER_SAID="carried before ($title)"; return 0; fi
-  lead_a call notes.create --place "$COMPANY" "$(cat "$T/charter.args")" --stdin text < "$T/charter.text" > "$T/charter.out" 2> "$T/charter.err" \
-    && [ "$(jget "$T/charter.out" answer)" = done ] && n=$(unwrap < "$T/charter.out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null) && [ -n "$n" ] \
-    || { WHY="notes.create of the standing words (the charter) with the resident's key: $(first "$T/charter.err" "$T/charter.out")"; return 1; }
-  printf '%s\n' "$title" >> "$T/res.titles"
-  CHARTER_SAID="carried now as the resident's note $n, tagged charter ($title)"
+  carry_one "$T/charter.text" "$title" "$T/charter.args" || return 1
+  if [ "$ACTION" = before ]; then CHARTER_SAID="carried before ($title)"
+  else CHARTER_SAID="carried now as the resident's note $NOTE, tagged charter ($title)"; fi
 }
 
 # carry_words <resident> <folder>: the folder's asks, requests and letters as turns in the resident's room, each file
@@ -194,74 +191,6 @@ PY
 WORDS_SAID=""
 carry_words() {
   local name=$1 folder=$2 made=$FA/lead-$1.made list=$T/words.$1 i who rk key args head="" got posts=0
-  python3 -I - "$folder" "$made" "$ROOM" "$OWNER" "$list" > "$list.items" 2> "$list.err" <<'PY' || { WHY="the asks and letters of the folder could not be read: $(first "$list.err")"; return 1; }
-import hashlib, json, os, re, sys, time
-folder, made, room, owner, out = sys.argv[1:]
-PIECE = 48 * 1024   # a post's arguments travel as one argument of the program
-have = {l.rstrip("\n").split(" ", 1)[1] for l in open(made, encoding="utf-8") if l.startswith("carried=") and " " in l}
-top = [f for f in os.listdir(folder) if not f.startswith(".") and f.upper().endswith(".MD") and os.path.isfile(os.path.join(folder, f)) and os.path.getsize(os.path.join(folder, f)) <= 1 << 20]
-def who_when(f, *prefixes, cut=-3):
-    """the party a file's name names (its words in capitals after the prefix, before the name's character cut) and its
-    date (the name's eight digits, else the file's time)"""
-    stem = f[:cut]
-    for p in prefixes:
-        if stem.upper().startswith(p): stem = stem[len(p):]; break
-    m = re.search(r"(?<!\d)(\d{4})-?(\d{2})-?(\d{2})(?!\d)", stem)
-    when = f"{m[1]}-{m[2]}-{m[3]}" if m else time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(os.path.join(folder, f)))) + " (the file's time)"
-    words = []
-    for w in re.split(r"[-_ ]+", stem):
-        if not w or re.fullmatch(r"\d+", w) or w != w.upper(): break
-        words.append(w)
-    return (" ".join(words).lower() or "one the name does not say"), when
-OWNER_ASKS = re.compile(r"(ASKS?-(TO-)?(THE-)?OWNER.*|(THE-)?OWNER-ASKS)\.MD")
-items = []
-for f in top:
-    u = f.upper()
-    if OWNER_ASKS.fullmatch(u):
-        _, when = who_when(f)
-        items.append((f, "lead_a", True, f"{f}, the resident's asks to the Owner, dated {when}, carried in at the move (a record: it notifies nobody)"))
-    elif re.match(r"(ASKS?|REQUESTS?)-FROM-", u):
-        who, when = who_when(f, "ASKS-FROM-", "ASK-FROM-", "REQUESTS-FROM-", "REQUEST-FROM-")
-        items.append((f, "oa", False, f"{f}, an ask to you from {who}, dated {when}, carried in at the move (a record: open until you answer it; it notifies nobody)"))
-    elif u.endswith("-ASKS.MD") or u.endswith("-REQUESTS.MD"):
-        who, when = who_when(f, cut=f.rfind("-"))
-        items.append((f, "oa", False, f"{f}, the open asks between you and {who}, dated {when}, carried in at the move (a record: it notifies nobody)"))
-    elif re.match(r"(ASKS?|REQUESTS?)(-|\.MD)", u):
-        who, when = who_when(f, "ASKS-TO-", "ASK-TO-", "ASKS-", "ASK-", "REQUESTS-TO-", "REQUEST-TO-", "REQUESTS-", "REQUEST-")
-        items.append((f, "lead_a", False, f"{f}, your ask to {who}, dated {when}, carried in at the move (a record: it notifies nobody)"))
-    elif u.startswith("FROM-"):
-        who, when = who_when(f, "FROM-")
-        items.append((f, "oa", False, f"{f}, a letter to you from {who}, dated {when}, carried in at the move"))
-    elif u.startswith("ORDER-"):
-        who, when = who_when(f, "ORDER-FROM-", "ORDER-")
-        items.append((f, "oa", False, f"{f}, an order to you, dated {when}, carried in at the move"))
-    elif u.startswith("ANSWER-"):
-        who, when = who_when(f, "ANSWER-TO-", "ANSWERS-TO-", "ANSWER-")
-        items.append((f, "lead_a", False, f"{f}, your letter to {who}, dated {when}, carried in at the move"))
-def cut(b):
-    """pieces of at most PIECE bytes, each cut after a line's end when the piece holds one, else between characters"""
-    pieces = []
-    while b:
-        if len(b) <= PIECE: pieces.append(b); break
-        at = b.rfind(b"\n", 0, PIECE) + 1
-        if at == 0:
-            at = PIECE
-            while at > 0 and (b[at] & 0xC0) == 0x80: at -= 1
-        pieces.append(b[:at]); b = b[at:]
-    return pieces
-n = 0
-for f, who, to_owner, title in sorted(items, key=lambda it: (os.path.getmtime(os.path.join(folder, it[0])), it[0])):
-    b = open(os.path.join(folder, f), "rb").read(); pieces = cut(b)
-    for i, p in enumerate(pieces, 1):
-        key = f"{f}:{hashlib.sha256(b).hexdigest()[:16]}" + (f"#{i} of {len(pieces)}" if len(pieces) > 1 else "")
-        if key in have: continue
-        args = {"placing": {"room": room, "thread": None, "head": "@HEAD@", "answers": None, "addressed": [{"Person": owner}] if to_owner else [],
-                "once_for": None, "continues": None, "regenerates": None, "started_session": None},
-                "parts": [{"text": title + (f", piece {i} of {len(pieces)}" if len(pieces) > 1 else "") + ":\n\n" + p.decode("utf-8", errors="replace"), "quote": None}], "end": "Complete"}
-        open(f"{out}.{n}.args", "w", encoding="utf-8").write(json.dumps(args, ensure_ascii=False))
-        print(f"{n}\t{who}\t{key}"); n += 1
-print(sum(1 for f, *_ in items), file=open(f"{out}.files", "w"))
-PY
   while IFS=$'\t' read -r -u 3 i who key; do
     args=$(cat "$list.$i.args")
     if [ -z "$head" ]; then
@@ -300,31 +229,28 @@ PY
 ) || { WHY="the new seat's folder could not be held against the old seat's"; return 1; }
   [ -z "$why" ] || { WHY="resident.into_the_old_seat: the new seat's folder $NEW_SEAT is, lies inside or holds $why; the move writes nothing into the old seat, so nothing was made"; return 1; }
 }
-# seat_copy <old folder>: at the first move into NEW_SEAT, the old folder copied into it (bytes, modes and times; a file
+# seat_copy <old folder>: at the first move into NEW_SEAT, only paths inventoried for copy (bytes, modes and times; a file
 # that stands there already is never written over), then NEW_SEAT/.oneiron/copied-from; a run again copies nothing
 seat_copy() {
   local folder=$1
   [ "$NEW_SEAT" != "$folder" ] || return 0
   if [ -f "$NEW_SEAT/.oneiron/copied-from" ]; then NEW_SEAT_SAID="the new seat's folder $NEW_SEAT: copied at the first move, nothing copied again"; return 0; fi
   mkdir -p "$NEW_SEAT" || { WHY="the new seat's folder $NEW_SEAT could not be made"; return 1; }
-  NEW_SEAT_SAID=$(python3 -I - "$folder" "$NEW_SEAT" 2> "$T/seat.copy.err" <<'PY'
-import os, shutil, sys
-old, new = sys.argv[1:]
+  NEW_SEAT_SAID=$(python3 -I - "$folder" "$NEW_SEAT" "$T/res.copy" 2> "$T/seat.copy.err" <<'PY'
+import json, os, shutil, sys
+old, new, manifest = sys.argv[1:]
 made = kept = 0; stats = []
-for d, dirs, files in os.walk(old):
-    rel = os.path.relpath(d, old); to = os.path.join(new, rel) if rel != "." else new
-    for n in sorted(dirs):
-        s, t = os.path.join(d, n), os.path.join(to, n)
-        if os.path.islink(s):
-            if not os.path.lexists(t): os.symlink(os.readlink(s), t); made += 1
-            else: kept += 1
-        elif not os.path.lexists(t): os.mkdir(t); stats.append((s, t))
-    for n in sorted(files):
-        s, t = os.path.join(d, n), os.path.join(to, n)
-        if os.path.lexists(t): kept += 1; continue
-        if os.path.islink(s): os.symlink(os.readlink(s), t)
-        else: shutil.copy2(s, t)
-        made += 1
+# Sorted relative paths, parents before children. Do not re-walk the old seat.
+for rel in json.load(open(manifest)):
+    s, t = os.path.join(old, rel), os.path.join(new, rel)
+    if os.path.islink(s):
+        if not os.path.lexists(t): os.symlink(os.readlink(s), t); made += 1
+        else: kept += 1
+    elif os.path.isdir(s):
+        if not os.path.lexists(t): os.mkdir(t); stats.append((s, t))
+        elif os.path.islink(t) or not os.path.isdir(t): sys.exit("cannot copy into " + t)
+    elif os.path.lexists(t): kept += 1
+    else: shutil.copy2(s, t); made += 1
 for s, t in reversed(stats): shutil.copystat(s, t)   # a folder's mode and time once its files are in
 print(f"the new seat's folder {new}: the old seat's folder copied into it, {made} files" + (f", {kept} there already kept as they were" if kept else "") + "; nothing written into the old one")
 PY
@@ -333,7 +259,7 @@ PY
     || { WHY="the new seat's folder $NEW_SEAT/.oneiron could not be marked"; return 1; }
 }
 # one_command_said: ONE_COMMAND, the lines a green move prints last: the one command of the real move as a hand types
-# it (the page's memory folders from $T/page.memory) and the way back in three lines
+# it (the page's memory and working folders) and the way back in three lines
 ONE_COMMAND=""
 one_command_said() {
   local mems="" flags="" m p
@@ -342,11 +268,17 @@ one_command_said() {
     m=$(printf %q "$m")
     case " $mems " in *" $m "*) ;; *) mems="$mems $m"; flags="$flags --memory $m" ;; esac
   done < "$T/page.memory"
+  local work=""
+  while IFS=$'\t' read -r p m; do
+    [ "$p" != "${p#page }" ] && continue
+    m=$(printf %q "$m")
+    case " $work " in *" $m "*) ;; *) work="$work $m"; flags="$flags --working $m" ;; esac
+  done < "$T/page.working"
   mems=${mems# }
   ONE_COMMAND="the one command of the real move, as a hand types it (each <...> a place-holder; $([ -n "$mems" ] && echo "--memory with the memory folder the page names" || echo "the page names no memory folder, so no --memory")):"$'\n'
   ONE_COMMAND+="M2_VAULT=<the standing vault> bash tools/m3/move_resident_in.sh --harness <claude-code|antigravity|codex|grok>$flags --into <the new seat's folder, outside the old one> <the resident's name> <the old seat's folder>"$'\n'
   ONE_COMMAND+="the way back, the old seat whole:"$'\n'
-  ONE_COMMAND+="- what stays where: the old seat's folder$([ -n "$mems" ] && echo " and its memory folder $mems are only read, never written: they stay as they were" || echo " is only read, never written: it stays as it was"); the new seat works in a folder of its own, a copy, its kit in .oneiron/kit.txt there"$'\n'
+  ONE_COMMAND+="- what stays where: the old seat's folder$([ -n "$mems" ] && echo " and its memory folder $mems are only read, never written: they stay as they were" || echo " is only read, never written: it stays as it was"); the new seat works in a folder of its own, a copy of the admitted work, its kit in .oneiron/kit.txt there"$'\n'
   ONE_COMMAND+="- in the vault nothing is closed or deleted: the resident's person, its own place and room and what was carried in stay, a record held to it"$'\n'
   ONE_COMMAND+="- the one act back: M2_VAULT=<the standing vault> bash tools/m3/move_resident_back.sh <the resident's name> --out <a new folder, outside the old seat> writes out what the new seat wrote in the vault (its notes, its turns, its open tasks) and prints the old seat's start line; start the old seat in its own folder by it and start the new seat no more"
 }
@@ -360,36 +292,41 @@ move_resident_in() {
   CARRIED=""; BEFORE=0
   [ -d "$folder" ] || { WHY="no folder $folder"; return 1; }
   folder=$(cd "$folder" && pwd)
-  # a memory folder only from the resident's page, and a new seat's folder outside the old seat: refused before anything
+  # Memory and working folders only from the resident's page, and a new seat's folder outside the old seat: refused before anything
   # is made
   memory_from_page "$folder" || return 1
   into_seat "$folder" || return 1
+  python3 -I "$RES_KIT/inventory.py" "$folder" "$T" "${MEMORY_DIRS[@]}" --working "${WORKING_DIRS[@]}" 2> "$T/inventory.err" || { WHY="cannot inventory the authorized roots: $(first "$T/inventory.err")"; return 1; }
   attach "$name" && attached "$name" || return 1
+  ask "register document" "$T/kind.document" oa call notes.kind.register --place "$COMPANY" "$M3_DOCUMENT_KIND" && [ "$(jget "$T/kind.document" answer)" = done ] || { WHY="could not register document"; return 1; }
   ask "notes.kind.register of the kind memory at the resident's place on A" "$T/kind.memory" oa call notes.kind.register --place "$COMPANY" "$M3_MEMORY_KIND" || return 1
   [ "$(jget "$T/kind.memory" answer)" = done ] || { WHY="notes.kind.register of the kind memory at the resident's place did not answer done: $(first "$T/kind.memory")"; return 1; }
-  # the titles the resident's own notes at its place hold already: a file so titled was carried before
+  # Resident notes, with their current identities and pins.
   lead_a call notes.list --place "$COMPANY" "$M2_NOTES" > "$T/res.listed" 2> "$T/res.listed.err" \
     && unwrap < "$T/res.listed" | python3 -I -c 'import json, sys; [print(n["title"]) for n in json.load(sys.stdin) if n["writer"] == sys.argv[1]]' "$LEAD" > "$T/res.titles" \
     || { WHY="notes.list at the resident's place with its own key: $(first "$T/res.listed.err" "$T/res.listed")"; return 1; }
-  OVER=0
+  local list=$T/words.$name label src
+  python3 -I "$RES_KIT/letters.py" "$folder" "$FA/lead-$name.made" "$ROOM" "$OWNER" "$list" "$T/res.top" > "$list.items" 2> "$list.err" || { WHY="asks and letters could not be read"; return 1; }
+  python3 -I - "$T/res.files" "$list.names" > "$T/res.queue" <<'PY' || { WHY="no complete file inventory"; return 1; }
+import json,sys
+turns=set(json.load(open(sys.argv[2])))
+for row in json.load(open(sys.argv[1])):
+    if row[2] not in turns:
+        sys.stdout.buffer.write(('\0'.join(row)+'\0').encode())
+PY
+  OVER=$(cat "$T/res.over") || return 1
   carry_charter "$folder" || return 1
-  while read -r kind rel; do
-    [ -n "$rel" ] || continue
-    src=$folder/$rel; title="carried $rel"
-    case "$rel" in /*) src=$rel; title="carried memory of $(basename "$(dirname "$rel")")/$(basename "$rel")" ;; esac
-    [ "$(stat -c %s "$src")" -le 1048576 ] || { OVER=$((OVER + 1)); continue; }
-    if grep -qxF -- "$title" "$T/res.titles"; then BEFORE=$((BEFORE + 1)); continue; fi
+  while IFS= read -r -d '' kind && IFS= read -r -d '' src && IFS= read -r -d '' rel && IFS= read -r -d '' label; do
+    title="carried $label"
     python3 -I -c '
-import json, sys
-print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about": [],
-  "overrides": {"extraction": None, "level": "writer_only", "retention": None, "archive_after_days": None},
-  "source": "Imported", "written_from": [], "origin": None}))' "$kind" "$title" > "$T/carry.args"
-    lead_a call notes.create --place "$COMPANY" "$(cat "$T/carry.args")" --stdin text < "$src" > "$T/carry.out" 2> "$T/carry.err" \
-      && [ "$(jget "$T/carry.out" answer)" = done ] && n=$(unwrap < "$T/carry.out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null) && [ -n "$n" ] \
-      || { WHY="notes.create of $rel ($kind) with the resident's key: $(first "$T/carry.err" "$T/carry.out")"; return 1; }
-    printf '%s\n' "$title" >> "$T/res.titles"
-    CARRIED="$CARRIED$kind $n $rel"$'\n'
-  done < <(carried_files "$folder")
+import json,sys
+print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
+  "overrides":{"extraction":None,"level":"writer_only","retention":None,"archive_after_days":None},
+  "source":"Imported","written_from":[],"origin":None}))' "$kind" "$title" > "$T/carry.args" || return 1
+    carry_one "$src" "$title" "$T/carry.args" || return 1
+    if [ "$ACTION" = before ]; then BEFORE=$((BEFORE + 1)); continue; fi
+    CARRIED="$CARRIED$kind $NOTE $rel"$'\n'
+  done < "$T/res.queue"
   carry_words "$name" "$folder" || return 1
   seat_copy "$folder" || return 1
   mkdir -p "$NEW_SEAT/.oneiron" && chmod 700 "$NEW_SEAT/.oneiron" || { WHY="the folder $NEW_SEAT/.oneiron could not be made"; return 1; }
@@ -406,7 +343,7 @@ print(json.dumps({"kind": sys.argv[1], "title": sys.argv[2], "tags": [], "about"
   } > "$T/rec.lines"
   while IFS= read -r line; do grep -qxF -- "$line" "$made" || printf '%s\n' "$line" >> "$made"; done < "$T/rec.lines"
   grep -q '^moved_at=' "$made" || printf 'moved_at=%s\n' "$(date +%s%3N)" >> "$made"
-  START="cd $(printf %q "$NEW_SEAT") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
+  START="cd $(printf %q "$NEW_SEAT") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM ONEIRON_HARNESS=$(printf %q "${HARNESS:-claude-code}") ONEIRON_MODEL=$(printf %q "${ONEIRON_MODEL:-unknown}") && $(printf %q "$PA") hook start --query \"\$TASK\""
   one_command_said
   printf '%s' "$CARRIED" | sed 's/^/carried now: /'
   echo "carried before: $BEFORE"
@@ -428,6 +365,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || usage; HARNESS=$2; shift 2 ;;
     --memory) [ $# -ge 2 ] && [ -d "$2" ] || usage; MEMORY_DIRS+=("$(cd "$2" && pwd)"); shift 2 ;;
+    --working) [ $# -ge 2 ] && [ -n "$2" ] || usage; WORKING_DIRS+=("$2"); shift 2 ;;
     --into) [ $# -ge 2 ] && [ -n "$2" ] || usage; INTO=$2; shift 2 ;;
     -*) usage ;;
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
