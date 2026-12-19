@@ -5,16 +5,9 @@ use pack_program::{
 };
 use std::time::{Duration, Instant};
 
-// Every run starts from this environment, the step's own pairs after it. It names no
-// socket, key folder or system Git configuration, and the run's home and temp folder
-// are its own /tmp: behind the host's fence, the run's private scratch.
-const BASE_ENV: [(&str, &str); 5] = [
-    ("PATH", "/usr/local/bin:/usr/bin:/bin"),
-    ("HOME", "/tmp"),
-    ("TMPDIR", "/tmp"),
-    ("GIT_CONFIG_NOSYSTEM", "1"),
-    ("LC_ALL", "C"),
-];
+// Every run passes only non-clobbering defaults before the step's own pairs. PATH, HOME
+// and TMPDIR belong to the host's process port (its toolchain and private scratch).
+const BASE_ENV: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("LC_ALL", "C")];
 
 pub(super) fn run_env(pairs: Vec<(String, String)>) -> Vec<(String, String)> {
     BASE_ENV

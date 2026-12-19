@@ -302,7 +302,7 @@ impl LocalRunner for CountStarts {
     }
 }
 
-fn rooted(starts: Arc<AtomicUsize>) -> Vault {
+fn rooted(starts: Arc<AtomicUsize>, process: Arc<dyn OutsidePort + Send + Sync>) -> Vault {
     let build = Build::default()
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
@@ -330,10 +330,7 @@ fn rooted(starts: Arc<AtomicUsize>) -> Vault {
         runner: fenced_runner_with_forms(Arc::new(forms)).unwrap(),
         starts,
     }));
-    opening
-        .ports
-        .outside
-        .insert(pack_program::PORT, Arc::new(LocalProcess));
+    opening.ports.outside.insert(pack_program::PORT, process);
     let mut v = Vault::open(build.clone());
     *v.host() = proofs_host::open(opening);
     v.machine = machine;
@@ -445,12 +442,14 @@ impl CallerPort for Builder {
         let input: serde_json::Value = serde_json::from_slice(&call.input).unwrap();
         collect_strings(&input, &mut self.strings);
         if *import == program::RUN {
-            // Every run the runner asks starts from its own base environment.
+            // Runs must never overwrite the host's base PATH, HOME, or TMPDIR.
             let asked: RunArgs = serde_json::from_value(input.clone()).unwrap();
-            let keys: Vec<_> = asked.env.iter().take(5).map(|(k, _)| k.as_str()).collect();
-            assert_eq!(
-                keys,
-                ["PATH", "HOME", "TMPDIR", "GIT_CONFIG_NOSYSTEM", "LC_ALL"]
+            let keys: Vec<_> = asked.env.iter().map(|(k, _)| k.as_str()).collect();
+            assert!(
+                !["PATH", "HOME", "TMPDIR"]
+                    .iter()
+                    .any(|forbidden| keys.contains(forbidden)),
+                "RunArgs.env must not set PATH, HOME, or TMPDIR: {keys:?}"
             );
         }
         self.inner.push(import.clone());
@@ -488,8 +487,12 @@ const GREEN: &str = "grep -q '^answer: ' src/answer.txt && echo green";
 
 impl Builder {
     fn new(command: &str) -> Self {
+        Self::with_process(command, Arc::new(LocalProcess))
+    }
+
+    fn with_process(command: &str, process: Arc<dyn OutsidePort + Send + Sync>) -> Self {
         let starts = Arc::new(AtomicUsize::new(0));
-        let mut v = rooted(starts.clone());
+        let mut v = rooted(starts.clone(), process);
         let table_place = place(b"table");
         let work_place = place(b"work");
         let b = enroll(&mut v, table_place, work_place);
@@ -1022,4 +1025,249 @@ fn refuses_non_unique_edits_and_invalid_bases() {
         2,
         "only the literal-match failures reached the sandbox"
     );
+}
+
+struct SandboxScratchCheck {
+    done_command: String,
+    verified: Arc<AtomicUsize>,
+}
+
+impl OutsidePort for SandboxScratchCheck {
+    fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        let wire = WireRequest::read(request).unwrap();
+        assert_eq!(wire.act, act);
+        assert_eq!(wire.destination, pack_program::HOST);
+        let asked: ProcessRequest = serde_json::from_slice(&wire.payload).unwrap();
+        assert!(asked.tree && asked.fenced && !asked.owners && asked.admit.is_empty());
+        carries_no_secret(&asked);
+        let repo = Path::new(&asked.worktree);
+        let head = git(repo, &["rev-parse", "HEAD"]);
+        let dirty = !git(repo, &["status", "--porcelain"]).is_empty();
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let now = Instant::now();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_native-tools-sandbox"))
+            .arg(scratch.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&wire.payload)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "sandbox: {:?}", out.status);
+        let mut receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(receipt["fence"], "host.fence.linux_landlock_run");
+        assert_eq!(receipt["admitted"], "");
+        let common = git(
+            repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        let scratch_text = scratch.path().display().to_string();
+        assert_eq!(
+            receipt["carried"],
+            format!("git:{common} tmp:{scratch_text}")
+        );
+        if asked.command == self.done_command {
+            assert_eq!(receipt["exit"], 0, "sandbox receipt: {receipt}");
+            assert_ne!(scratch.path(), Path::new("/tmp"));
+            assert_eq!(
+                fs::symlink_metadata(scratch.path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::read_to_string(scratch.path().join("from-tmp.txt")).unwrap(),
+                "tmp-write\n"
+            );
+            assert_eq!(
+                fs::read_to_string(scratch.path().join("from-home.txt")).unwrap(),
+                "home-write\n"
+            );
+            let lines: Vec<&str> = receipt["out"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            let expected_home = format!("HOME={scratch_text}");
+            let expected_tmpdir = format!("TMPDIR={scratch_text}");
+            assert!(lines.contains(&expected_home.as_str()), "{lines:?}");
+            assert!(lines.contains(&expected_tmpdir.as_str()), "{lines:?}");
+            self.verified.fetch_add(1, Ordering::Relaxed);
+        }
+        receipt["millis"] = json!(now.elapsed().as_millis());
+        receipt["tree"] = json!({"commit": head, "changed": dirty});
+        let answer = FarAnswer {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&receipt).unwrap(),
+        };
+        SendOutcome::Sent {
+            answer: answer.encode(),
+        }
+    }
+
+    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+        LookUp::CannotTell
+    }
+}
+
+struct CustomPathProcess {
+    tool_dir: std::path::PathBuf,
+    verified: Arc<AtomicUsize>,
+}
+
+impl OutsidePort for CustomPathProcess {
+    fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        let wire = WireRequest::read(request).unwrap();
+        assert_eq!(wire.act, act);
+        assert_eq!(wire.destination, pack_program::HOST);
+        let asked: ProcessRequest = serde_json::from_slice(&wire.payload).unwrap();
+        assert!(asked.tree && asked.fenced && !asked.owners && asked.admit.is_empty());
+        carries_no_secret(&asked);
+        assert!(
+            !asked
+                .env
+                .iter()
+                .any(|(k, _)| matches!(k.as_str(), "PATH" | "HOME" | "TMPDIR")),
+            "ProcessRequest.env must not overwrite host base env: {:?}",
+            asked.env
+        );
+        let repo = Path::new(&asked.worktree);
+        let head = git(repo, &["rev-parse", "HEAD"]);
+        let dirty = !git(repo, &["status", "--porcelain"]).is_empty();
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = format!("{}:/usr/local/bin:/usr/bin:/bin", self.tool_dir.display());
+        let now = Instant::now();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(&asked.command)
+            .current_dir(repo)
+            .env_clear()
+            .env("PATH", &path)
+            .env("HOME", scratch.path())
+            .env("TMPDIR", scratch.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("LC_ALL", "C");
+        for (key, value) in &asked.env {
+            cmd.env(key, value);
+        }
+        let out = cmd.output().unwrap();
+        let keep = asked.keep as usize;
+        let kept = |bytes: &[u8]| -> Vec<String> {
+            let lines: Vec<String> = String::from_utf8_lossy(bytes)
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            lines[lines.len().saturating_sub(keep)..].to_vec()
+        };
+        let receipt = json!({
+            "exit": out.status.code(),
+            "millis": now.elapsed().as_millis(),
+            "out": kept(&out.stdout),
+            "err": kept(&out.stderr),
+            "tree": {"commit": head, "changed": dirty},
+            "fence": "host.fence.test_custom_path",
+            "admitted": "",
+        });
+        self.verified.fetch_add(1, Ordering::Relaxed);
+        let answer = FarAnswer {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&receipt).unwrap(),
+        };
+        SendOutcome::Sent {
+            answer: answer.encode(),
+        }
+    }
+
+    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+        LookUp::CannotTell
+    }
+}
+
+#[test]
+fn run_preserves_private_scratch_and_host_path() {
+    let _one = one_at_a_time();
+
+    let scratch_command = concat!(
+        "set -eu\n",
+        "test -n \"$HOME\"\n",
+        "test \"$HOME\" = \"$TMPDIR\"\n",
+        "test \"$HOME\" != \"/tmp\"\n",
+        "printf 'tmp-write\\n' > \"$TMPDIR/from-tmp.txt\"\n",
+        "printf 'home-write\\n' > \"$HOME/from-home.txt\"\n",
+        "grep -Fxq tmp-write \"$HOME/from-tmp.txt\"\n",
+        "grep -Fxq home-write \"$TMPDIR/from-home.txt\"\n",
+        "printf 'HOME=%s\\nTMPDIR=%s\\n' \"$HOME\" \"$TMPDIR\"\n",
+        "echo green",
+    );
+    let sandbox_verified = Arc::new(AtomicUsize::new(0));
+    let mut b = Builder::with_process(
+        scratch_command,
+        Arc::new(SandboxScratchCheck {
+            done_command: scratch_command.into(),
+            verified: sandbox_verified.clone(),
+        }),
+    );
+    let mut runner = b.claimed();
+    runner.step(&mut b, plan()).unwrap();
+    runner.step(&mut b, edit("sandbox scratch ok")).unwrap();
+    let checked = runner.step(&mut b, ToolAction::Check).unwrap();
+    assert!(checked.ok);
+    assert_eq!(checked.check_passed, Some(true));
+    assert_eq!(checked.check_last_line.as_deref(), Some("green"));
+    assert_eq!(sandbox_verified.load(Ordering::Relaxed), 1);
+
+    let tool_dir = tempfile::tempdir().unwrap();
+    assert!(
+        !["/usr/local/bin", "/usr/bin", "/bin"]
+            .iter()
+            .any(|std_dir| tool_dir.path() == Path::new(std_dir))
+    );
+    let helper = tool_dir.path().join("custom-probe-helper");
+    fs::write(&helper, "#!/bin/sh\necho custom-tool-ok\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let custom_command = concat!(
+        "set -eu\n",
+        "test \"$(custom-probe-helper)\" = \"custom-tool-ok\"\n",
+        "test \"$HOME\" = \"$TMPDIR\"\n",
+        "test \"$HOME\" != \"/tmp\"\n",
+        "printf 'custom-ok\\n' > \"$TMPDIR/custom.txt\"\n",
+        "grep -Fxq custom-ok \"$HOME/custom.txt\"\n",
+        "echo green",
+    );
+    let custom_verified = Arc::new(AtomicUsize::new(0));
+    let mut b = Builder::with_process(
+        custom_command,
+        Arc::new(CustomPathProcess {
+            tool_dir: tool_dir.path().to_path_buf(),
+            verified: custom_verified.clone(),
+        }),
+    );
+    let mut runner = b.claimed();
+    runner.step(&mut b, plan()).unwrap();
+    runner.step(&mut b, edit("custom path ok")).unwrap();
+    let checked = runner.step(&mut b, ToolAction::Check).unwrap();
+    assert!(checked.ok);
+    assert_eq!(checked.check_passed, Some(true));
+    assert_eq!(checked.check_last_line.as_deref(), Some("green"));
+    assert_eq!(custom_verified.load(Ordering::Relaxed), 2);
 }
