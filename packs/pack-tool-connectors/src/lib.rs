@@ -16,6 +16,7 @@ pub mod bounds;
 mod declaration;
 pub mod declaration_drift;
 pub mod declaration_staging;
+pub mod event_page;
 pub mod forms;
 pub mod http_call;
 pub mod http_operation;
