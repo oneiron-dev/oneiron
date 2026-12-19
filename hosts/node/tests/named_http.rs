@@ -1083,3 +1083,416 @@ fn a_job_holds_a_bounded_part_of_an_answer_its_caller_has_not_drained() {
             .all(|piece| piece.iter().enumerate().all(|(n, b)| *b == byte(n)))
     );
 }
+
+#[cfg(target_os = "linux")]
+mod connect_cancel_support {
+    use super::{HERE, LONG};
+    use std::collections::BTreeSet;
+    use std::ffi::{CStr, c_char};
+    use std::fs;
+    use std::io::Read;
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
+    use std::sync::{Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    pub(super) const GATED_HOST: &str = "gated.example";
+    pub(super) const STALLED_HOST: &str = "stalled.example";
+    const AF_INET: i32 = 2;
+    const SOCK_STREAM: i32 = 1;
+    const EAI_NONAME: i32 = -2;
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: [u8; 4],
+        sin_zero: [u8; 8],
+    }
+
+    #[repr(C)]
+    pub(super) struct AddrInfo {
+        ai_flags: i32,
+        ai_family: i32,
+        ai_socktype: i32,
+        ai_protocol: i32,
+        ai_addrlen: u32,
+        ai_addr: *mut SockAddrIn,
+        ai_canonname: *mut c_char,
+        ai_next: *mut AddrInfo,
+    }
+
+    struct ResolverGate {
+        entered: mpsc::Sender<String>,
+        release: mpsc::Receiver<()>,
+    }
+
+    static GATED: Mutex<Option<ResolverGate>> = Mutex::new(None);
+    static STALLED_TIDS: Mutex<Option<mpsc::Sender<String>>> = Mutex::new(None);
+
+    #[allow(unsafe_code)] // shrinks an already-bound loopback listener's backlog to 1 in tests
+    unsafe extern "C" {
+        fn listen(fd: i32, backlog: i32) -> i32;
+    }
+
+    pub(super) fn arm_gated_resolver() -> (mpsc::Receiver<String>, mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *GATED.lock().unwrap() = Some(ResolverGate {
+            entered: entered_tx,
+            release: release_rx,
+        });
+        (entered_rx, release_tx)
+    }
+
+    pub(super) fn arm_stalled_resolver() -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel();
+        *STALLED_TIDS.lock().unwrap() = Some(tx);
+        rx
+    }
+
+    fn current_tid() -> String {
+        let link = fs::read_link("/proc/thread-self").expect("proc thread-self symlink");
+        link.file_name()
+            .expect("thread id component")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn loopback_addrinfo(port: u16) -> *mut AddrInfo {
+        let octets = match HERE {
+            std::net::IpAddr::V4(v4) => v4.octets(),
+            std::net::IpAddr::V6(_) => unreachable!("loopback v4"),
+        };
+        let addr = Box::into_raw(Box::new(SockAddrIn {
+            sin_family: AF_INET as u16,
+            sin_port: port.to_be(),
+            sin_addr: octets,
+            sin_zero: [0; 8],
+        }));
+        Box::into_raw(Box::new(AddrInfo {
+            ai_flags: 0,
+            ai_family: AF_INET,
+            ai_socktype: SOCK_STREAM,
+            ai_protocol: 0,
+            ai_addrlen: size_of::<SockAddrIn>() as u32,
+            ai_addr: addr,
+            ai_canonname: std::ptr::null_mut(),
+            ai_next: std::ptr::null_mut(),
+        }))
+    }
+
+    /// Link-time resolver hook for `Resolver::OfThisMachine` in this integration test binary.
+    #[allow(unsafe_code)] // C ABI interposition for deterministic resolver gating in tests
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn getaddrinfo(
+        node: *const c_char,
+        service: *const c_char,
+        _hints: *const AddrInfo,
+        res: *mut *mut AddrInfo,
+    ) -> i32 {
+        if node.is_null() || res.is_null() {
+            return EAI_NONAME;
+        }
+        // SAFETY: `node` was checked non-null and is a C string handed by std's resolver.
+        let name = unsafe { CStr::from_ptr(node) }.to_str().unwrap_or("");
+        let port = if service.is_null() {
+            0
+        } else {
+            // SAFETY: `service` was checked non-null and is a C string handed by std's resolver.
+            unsafe { CStr::from_ptr(service) }
+                .to_str()
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0)
+        };
+        if name == GATED_HOST {
+            let gate = GATED.lock().unwrap().take();
+            if let Some(gate) = gate {
+                let _ = gate.entered.send(current_tid());
+                let _ = gate.release.recv_timeout(LONG);
+            }
+            // SAFETY: `res` was checked non-null and receives a freshly allocated `AddrInfo`.
+            unsafe { *res = loopback_addrinfo(port) };
+            return 0;
+        }
+        if name == STALLED_HOST {
+            if let Some(tx) = STALLED_TIDS.lock().unwrap().take() {
+                let _ = tx.send(current_tid());
+            }
+            // SAFETY: `res` was checked non-null and receives a freshly allocated `AddrInfo`.
+            unsafe { *res = loopback_addrinfo(port) };
+            return 0;
+        }
+        EAI_NONAME
+    }
+
+    #[allow(unsafe_code)] // pairs with the test binary's `getaddrinfo` allocation above
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn freeaddrinfo(mut res: *mut AddrInfo) {
+        while !res.is_null() {
+            // SAFETY: `res` was allocated by `loopback_addrinfo` using `Box::into_raw`.
+            let info = unsafe { Box::from_raw(res) };
+            if !info.ai_addr.is_null() {
+                // SAFETY: `ai_addr` was allocated by `loopback_addrinfo` using `Box::into_raw`.
+                drop(unsafe { Box::from_raw(info.ai_addr) });
+            }
+            res = info.ai_next;
+        }
+    }
+
+    /// A loopback listener whose accept queue is filled so the next TCP connect stalls in SYN_SENT.
+    pub(super) struct StalledListener {
+        listener: TcpListener,
+        address: SocketAddr,
+        fillers: Vec<TcpStream>,
+    }
+
+    impl StalledListener {
+        #[allow(unsafe_code)] // calls `listen(fd, 1)` on an owned TcpListener fd
+        pub(super) fn new() -> StalledListener {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
+            // SAFETY: `listener` owns a valid bound listening socket fd.
+            let rc = unsafe { listen(listener.as_raw_fd(), 1) };
+            assert_eq!(rc, 0, "shrink listen backlog to 1");
+            let address = listener.local_addr().expect("its address");
+            let mut fillers = Vec::new();
+            let mut stalled = false;
+            for _ in 0..16 {
+                match TcpStream::connect_timeout(&address, Duration::from_millis(80)) {
+                    Ok(stream) => fillers.push(stream),
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                        stalled = true;
+                        break;
+                    }
+                    Err(e) => panic!("unexpected filler connect error: {e}"),
+                }
+            }
+            assert!(stalled, "accept queue filled so new connects stall");
+            StalledListener {
+                listener,
+                address,
+                fillers,
+            }
+        }
+
+        pub(super) fn port(&self) -> u16 {
+            self.address.port()
+        }
+
+        /// Drains the queued filler connections and proves no cancelled request connected or sent
+        /// bytes.
+        pub(super) fn assert_no_replay(self) {
+            let filler_addrs: BTreeSet<SocketAddr> = self
+                .fillers
+                .iter()
+                .map(|stream| stream.local_addr().expect("filler local addr"))
+                .collect();
+            self.listener
+                .set_nonblocking(true)
+                .expect("nonblocking drain");
+            let mut accepted = Vec::new();
+            while let Ok((mut conn, peer)) = self.listener.accept() {
+                assert!(
+                    filler_addrs.contains(&peer),
+                    "unexpected non-filler peer connected: {peer}"
+                );
+                conn.set_nonblocking(true).expect("nonblocking peer");
+                let mut byte = [0u8; 1];
+                assert!(
+                    conn.read(&mut byte).is_err(),
+                    "unexpected bytes arrived on a queued connection"
+                );
+                accepted.push(conn);
+            }
+            assert_eq!(accepted.len(), filler_addrs.len(), "only filler sockets");
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                self.listener.accept().is_err(),
+                "no late or replayed connection arrived after drop"
+            );
+            drop(accepted);
+            drop(self.fillers);
+        }
+    }
+
+    /// Socket inodes currently in TCP state `02` (SYN_SENT) connecting to `127.0.0.1:port`.
+    pub(super) fn syn_sent_inodes(port: u16) -> Vec<u64> {
+        let target = format!("{:08X}:{:04X}", u32::from_ne_bytes([127, 0, 0, 1]), port);
+        let table = fs::read_to_string("/proc/self/net/tcp").expect("read /proc/self/net/tcp");
+        table
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut cols = line.split_whitespace();
+                let _slot = cols.next()?;
+                let _local = cols.next()?;
+                let remote = cols.next()?;
+                let state = cols.next()?;
+                let inode = cols.nth(5)?;
+                (remote == target && state == "02")
+                    .then(|| inode.parse::<u64>().ok())
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// True while this process holds an open file descriptor referring to `socket:[inode]`.
+    pub(super) fn holds_socket_inode(inode: u64) -> bool {
+        let target = format!("socket:[{inode}]");
+        let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            fs::read_link(entry.path())
+                .ok()
+                .is_some_and(|link| link.to_string_lossy() == target)
+        })
+    }
+
+    pub(super) fn wait_for_syn_sent_inode(port: u16) -> u64 {
+        let bound = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < bound {
+            for inode in syn_sent_inodes(port) {
+                if holds_socket_inode(inode) {
+                    return inode;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no SYN_SENT socket appeared for 127.0.0.1:{port}");
+    }
+
+    pub(super) fn wait_until(what: &str, bound: Duration, mut done: impl FnMut() -> bool) {
+        let until = Instant::now() + bound;
+        while !done() {
+            assert!(Instant::now() < until, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub(super) fn thread_alive(tid: &str) -> bool {
+        Path::new("/proc/self/task").join(tid).exists()
+    }
+}
+
+/// Dropping a job while name resolution is in flight opens zero TCP connections to the listener
+/// once resolution completes and terminates the worker promptly.
+#[cfg(target_os = "linux")]
+#[test]
+fn dropping_a_job_while_resolving_opens_no_connection_and_stops_at_once() {
+    use connect_cancel_support::{GATED_HOST, arm_gated_resolver, thread_alive, wait_until};
+
+    let trap = Trap::new();
+    let endpoint = endpoint(&format!("https://{GATED_HOST}:{}{BASE}", trap.port()));
+    let wire = wire_to(&endpoint, &[], b"{\"stream\":true}");
+    let port = HttpPort::new(Network {
+        leads_to: BTreeMap::new(),
+        deadline: LONG,
+        largest_answer: LARGEST,
+        more_trusted_roots: Vec::new(),
+        resolver: Resolver::OfThisMachine,
+    });
+    let (entered, release) = arm_gated_resolver();
+    let job = started(&port, &endpoint, &wire);
+    let worker_tid = entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker entered resolver");
+    assert!(
+        !trap.reached(),
+        "no connection opened while resolution is gated"
+    );
+
+    let dropped_at = Instant::now();
+    drop(job);
+    release.send(()).expect("unblock resolver");
+
+    wait_until(
+        "worker thread exit after resolver drop",
+        Duration::from_secs(1),
+        || !thread_alive(&worker_tid),
+    );
+    assert!(
+        dropped_at.elapsed() < Duration::from_secs(1),
+        "worker exited promptly after drop: {:?}",
+        dropped_at.elapsed()
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !trap.reached(),
+        "zero TCP connections opened after dropping job during resolution"
+    );
+}
+
+/// Dropping a job while TCP `connect()` is stalled in SYN_SENT aborts the connect promptly well
+/// before a multi-second deadline, closes the socket without leaking it, exits the worker thread,
+/// and never replays the request.
+#[cfg(target_os = "linux")]
+#[test]
+fn dropping_a_job_during_a_stalled_connect_aborts_promptly_without_leak_or_replay() {
+    use connect_cancel_support::{
+        STALLED_HOST, StalledListener, arm_stalled_resolver, holds_socket_inode, syn_sent_inodes,
+        thread_alive, wait_for_syn_sent_inode, wait_until,
+    };
+
+    // Case 1: literal loopback HTTP endpoint.
+    let stalled_http = StalledListener::new();
+    let http_endpoint = endpoint(&format!("http://127.0.0.1:{}{BASE}", stalled_http.port()));
+    let http_wire = wire_to(&http_endpoint, &[], b"{\"stream\":true}");
+    let http_port = port_with(BTreeMap::new(), Vec::new(), LONG, LARGEST);
+    let http_job = started(&http_port, &http_endpoint, &http_wire);
+    let http_inode = wait_for_syn_sent_inode(stalled_http.port());
+
+    let dropped_at = Instant::now();
+    drop(http_job);
+    wait_until("stalled HTTP connect abort", Duration::from_secs(1), || {
+        !holds_socket_inode(http_inode)
+            && !syn_sent_inodes(stalled_http.port()).contains(&http_inode)
+    });
+    assert!(
+        dropped_at.elapsed() < Duration::from_secs(1),
+        "HTTP connect aborted well before {LONG:?}: {:?}",
+        dropped_at.elapsed()
+    );
+    stalled_http.assert_no_replay();
+
+    // Case 2: resolved HTTPS endpoint, also confirming the worker thread exits promptly.
+    let stalled_https = StalledListener::new();
+    let https_endpoint = endpoint(&format!(
+        "https://{STALLED_HOST}:{}{BASE}",
+        stalled_https.port()
+    ));
+    let https_wire = wire_to(&https_endpoint, &[], b"{\"stream\":true}");
+    let https_port = HttpPort::new(Network {
+        leads_to: BTreeMap::new(),
+        deadline: LONG,
+        largest_answer: LARGEST,
+        more_trusted_roots: Vec::new(),
+        resolver: Resolver::OfThisMachine,
+    });
+    let tids = arm_stalled_resolver();
+    let https_job = started(&https_port, &https_endpoint, &https_wire);
+    let worker_tid = tids
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker resolved stalled host");
+    let https_inode = wait_for_syn_sent_inode(stalled_https.port());
+
+    let dropped_at = Instant::now();
+    drop(https_job);
+    wait_until(
+        "stalled HTTPS connect abort and thread exit",
+        Duration::from_secs(1),
+        || {
+            !holds_socket_inode(https_inode)
+                && !syn_sent_inodes(stalled_https.port()).contains(&https_inode)
+                && !thread_alive(&worker_tid)
+        },
+    );
+    assert!(
+        dropped_at.elapsed() < Duration::from_secs(1),
+        "HTTPS connect aborted well before {LONG:?}: {:?}",
+        dropped_at.elapsed()
+    );
+    stalled_https.assert_no_replay();
+}
