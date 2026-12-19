@@ -4,7 +4,7 @@ use core_gate::open::Start;
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
@@ -15,7 +15,7 @@ use core_pack_api::{
 };
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::forms::{names as form, *};
-use pack_gpu_jobs::{body, declaration, jobs, keys, ports, scope_bounds, verbs, words};
+use pack_gpu_jobs::{body, declaration, jobs, keys, kinds, ports, scope_bounds, verbs, words};
 use proofs_host::{Build, Machine, Unit, UnitClass, Vault, decode, done, refused};
 use serde::Serialize;
 use std::process::Command;
@@ -120,6 +120,7 @@ struct Provider {
     term: Option<(bool, u64, Moment)>,
     gone: bool,
     quiet: bool,
+    downs: u32,
 }
 
 fn bytes(value: &impl Serialize) -> Vec<u8> {
@@ -128,9 +129,12 @@ fn bytes(value: &impl Serialize) -> Vec<u8> {
 
 impl Provider {
     fn describe(&self) -> ScopeFacts {
-        let running = if !self.quiet && matches!(self.status, Some(ScopeState::Running { .. })) {
+        let running = if !self.quiet
+            && matches!(self.status, Some(ScopeState::Running { .. }))
+            && let Some(&key) = self.launches.last().or(self.recovered.as_ref())
+        {
             vec![RunningHere {
-                key: *self.launches.last().unwrap(),
+                key,
                 cutoff_at: None,
             }]
         } else {
@@ -156,6 +160,22 @@ impl Provider {
             ended: self.retained.clone(),
             ready: true,
             drained_since: None,
+        }
+    }
+
+    fn down(&mut self, ask: RentDown) -> Vec<u8> {
+        assert_eq!(self.box_id, Some(ask.key));
+        self.downs += 1;
+        if self.gone {
+            bytes(&RentState::Gone {
+                billed_ms: Some(10_000),
+            })
+        } else {
+            bytes(&RentState::Up {
+                resource: "resource-only".into(),
+                rate: 1,
+                machine: self.machine,
+            })
         }
     }
 
@@ -265,6 +285,7 @@ impl CompiledBody for StandIn {
                 vec![]
             }
             "test-lane.lookup" => p.lookup(decode(&data)),
+            "test-lane.down" => p.down(decode(&data)),
             _ => panic!("unexpected provider call {name}"),
         };
         Ok(Answer {
@@ -884,4 +905,548 @@ fn lane_piece() {
     shared_capacity(&mut vault, &provider, m, w);
     retire(&mut vault, m);
     peer.close();
+}
+
+fn pack_with_down(ask_on_down: bool) -> Declaration {
+    let mut d = pack();
+    let down = if ask_on_down {
+        VerbDecl::write(
+            Name::new("test-lane.down"),
+            form::RENT_DOWN,
+            form::RENT_STATE,
+            DELETE_ITEMS,
+            Undo::OneWay,
+            &[EFFECT],
+        )
+    } else {
+        VerbDecl::write(
+            Name::new("test-lane.down"),
+            form::RENT_DOWN,
+            form::RENT_STATE,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[EFFECT],
+        )
+    }
+    .filling(ports::RENT, ports::RENT_DOWN);
+    d.grant_asked.powers.insert(down.name.clone());
+    d.verbs.push(down);
+    d
+}
+
+struct StandInDecl(StandIn, Pin);
+
+impl CompiledBody for StandInDecl {
+    fn pin(&self) -> Pin {
+        self.1.clone()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        self.0.call(name, cx, view, input, core)
+    }
+
+    fn hook(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.0.hook(name, cx, view, point)
+    }
+}
+
+fn is_drained(a: &LaneAdmission) -> bool {
+    let check = r#"
+from runpy import run_path
+from sys import argv
+drained = run_path('../../tools/lane/day_retire.py')['drained']
+counts = ('active', 'unconfirmed', 'outputs_pending', 'accounting_pending')
+a = dict(
+    draining=argv[1] == 'true',
+    epoch=argv[2] or None,
+    ack=argv[3] or None,
+    allowed=[] if argv[4] == '0' else ['pin'],
+)
+a.update(zip(counts, map(int, argv[5:])))
+print('True' if drained(a) else 'False')
+"#;
+    let out = Command::new("python3")
+        .args(["-I", "-B", "-c", check])
+        .arg(if a.draining { "true" } else { "false" })
+        .arg(a.epoch.map(|id| id.to_hex()).unwrap_or_default())
+        .arg(a.ack.map(|id| id.to_hex()).unwrap_or_default())
+        .arg(a.allowed.len().to_string())
+        .args(
+            [
+                a.active,
+                a.unconfirmed,
+                a.outputs_pending,
+                a.accounting_pending,
+            ]
+            .map(|n| n.to_string()),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    match std::str::from_utf8(&out.stdout).unwrap().trim() {
+        "True" => true,
+        "False" => false,
+        other => panic!("unexpected drained output: {other:?}"),
+    }
+}
+
+fn box_rows_and_marks(vault: &mut Vault) -> (Vec<(Id, BoxRow)>, usize) {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let boxes = rows
+        .iter()
+        .filter(|(key, _)| key.table == kinds::BOX)
+        .map(|(_, row)| (row.version(), row.read_in_form::<BoxRow>().unwrap()))
+        .collect();
+    let marks = rows
+        .iter()
+        .filter(|(key, _)| key.table == kinds::BOX_DOWN)
+        .count();
+    (boxes, marks)
+}
+
+fn settle_to_done(
+    vault: &mut Vault,
+    provider: &Mutex<Provider>,
+    m: Id,
+    order_id: Id,
+    occupied_ms: u64,
+) {
+    let end = End {
+        cause: words::EXITED,
+        occupied_ms,
+        exit: Some(0),
+        checkpoint: None,
+    };
+    provider.lock().unwrap().status = Some(ScopeState::Ended {
+        end: end.clone(),
+        outputs: vec![ScopeOutput {
+            name: "result".into(),
+            hash: BlobHash::of(BYTES),
+            bytes: BYTES.len() as u64,
+        }],
+    });
+    run(vault, jobs::LOOP_SERVE);
+    let pending = admission(vault, m);
+    assert_eq!(pending.outputs_pending, 1);
+    assert!(!is_drained(&pending));
+    let mid: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: order_id }, place());
+    assert!(mid.attempts[0].1.end.is_none());
+
+    provider.lock().unwrap().output_ready = true;
+    run(vault, jobs::LOOP_SERVE);
+    run(vault, jobs::LOOP_PLACE);
+    let done_seen: OrderSeen =
+        vault.owner(verbs::ORDER_READ, &OrderRef { order: order_id }, place());
+    assert_eq!(done_seen.state.state, OrderState::Done);
+    assert_eq!(done_seen.attempts[0].1.end, Some(end));
+    assert_eq!(done_seen.outputs.len(), 1);
+    assert_eq!(done_seen.outputs[0].2.hash, BlobHash::of(BYTES));
+    assert_eq!(done_seen.outputs[0].2.bytes, BYTES.len() as u64);
+    assert!(done_seen.outputs[0].2.refused.is_none());
+
+    let clear = admission(vault, m);
+    assert_eq!(
+        (
+            clear.active,
+            clear.unconfirmed,
+            clear.outputs_pending,
+            clear.accounting_pending,
+        ),
+        (0, 0, 0, 0)
+    );
+    assert!(clear.draining && clear.epoch.is_some() && clear.ack == clear.epoch);
+    assert!(is_drained(&clear));
+}
+
+#[test]
+fn drain_resolves_interrupted_and_legacy_keys_before_end() {
+    let provider = Arc::new(Mutex::new(Provider::default()));
+    let build = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(pack(), StandIn(provider.clone()));
+    let mut vault = Vault::open(build);
+    vault.install(&declaration());
+    vault.install(&pack());
+    let machine = Machine::new();
+    let mut opening = machine.opening();
+    opening.start = Start::Joining;
+    let mut peer = proofs_host::open(opening);
+    let m = pair(&mut vault, &mut peer);
+    provider.lock().unwrap().machine = Some(m);
+    set(
+        &mut vault,
+        keys::SCOPE_FILLED_BY,
+        Value::Text(FILLER.to_string()),
+    );
+    work_roles(&mut vault, &[ROLE]);
+    switch(&mut vault, "on");
+    run(&mut vault, jobs::LOOP_SERVE);
+    let w = pin(&mut vault, place(), 1);
+    entries(&mut vault, m, &[w]);
+
+    // (a1) Interrupted launch, open start window, draining set, quiet description omits key,
+    // lookup reports Running.
+    let o1 = order(&mut vault, w, None);
+    assert_eq!(run(&mut vault, jobs::LOOP_PLACE).placed, [(o1, 1, m)]);
+    let before1: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: o1 }, place());
+    assert!(before1.attempts.is_empty());
+    let key1 = before1.placements[0].1.key;
+    {
+        let mut p = provider.lock().unwrap();
+        p.recovered = Some(key1);
+        p.quiet = true;
+        p.output_ready = false;
+        p.status = Some(ScopeState::Running { cutoff_at: None });
+    }
+    switch(&mut vault, "draining");
+    assert!(run(&mut vault, jobs::LOOP_SERVE).launched.is_empty());
+    let seen1: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: o1 }, place());
+    assert_eq!(seen1.attempts.len(), 1);
+    assert_eq!(seen1.attempts[0].1.key, key1);
+    assert_eq!(seen1.attempts[0].1.phase, AttemptPhase::Running);
+    assert!(
+        seen1.attempts[0].1.end.is_none(),
+        "must not commit false zero-second EXECUTION_OFF end"
+    );
+    let a1 = admission(&mut vault, m);
+    assert!(a1.draining && a1.epoch.is_some() && a1.ack == a1.epoch && a1.allowed.is_empty());
+    assert_eq!(
+        (
+            a1.active,
+            a1.unconfirmed,
+            a1.outputs_pending,
+            a1.accounting_pending
+        ),
+        (1, 0, 0, 0)
+    );
+    assert!(!is_drained(&a1));
+    settle_to_done(&mut vault, &provider, m, o1, 91);
+
+    // (a2) Interrupted launch, open start window, draining set, quiet description omits key,
+    // lookup reports CannotTell.
+    {
+        let mut p = provider.lock().unwrap();
+        p.recovered = None;
+        p.quiet = false;
+        p.output_ready = false;
+        p.status = None;
+    }
+    switch(&mut vault, "on");
+    run(&mut vault, jobs::LOOP_SERVE);
+    let o2 = order(&mut vault, w, None);
+    assert_eq!(run(&mut vault, jobs::LOOP_PLACE).placed, [(o2, 1, m)]);
+    let before2: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: o2 }, place());
+    assert!(before2.attempts.is_empty());
+    let key2 = before2.placements[0].1.key;
+    {
+        let mut p = provider.lock().unwrap();
+        p.recovered = Some(key2);
+        p.quiet = true;
+        p.output_ready = false;
+        p.status = Some(ScopeState::CannotTell);
+    }
+    switch(&mut vault, "draining");
+    assert!(run(&mut vault, jobs::LOOP_SERVE).launched.is_empty());
+    let seen2: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: o2 }, place());
+    assert_eq!(seen2.attempts.len(), 1);
+    assert_eq!(seen2.attempts[0].1.key, key2);
+    assert_eq!(seen2.attempts[0].1.phase, AttemptPhase::Unconfirmed);
+    assert!(
+        seen2.attempts[0].1.end.is_none(),
+        "CannotTell lookup must keep attempt outstanding"
+    );
+    let a2 = admission(&mut vault, m);
+    assert!(a2.draining && a2.epoch.is_some() && a2.ack == a2.epoch && a2.allowed.is_empty());
+    assert_eq!(
+        (
+            a2.active,
+            a2.unconfirmed,
+            a2.outputs_pending,
+            a2.accounting_pending
+        ),
+        (0, 1, 0, 0)
+    );
+    assert!(!is_drained(&a2));
+    provider.lock().unwrap().status = Some(ScopeState::Running { cutoff_at: None });
+    run(&mut vault, jobs::LOOP_SERVE);
+    let running2 = admission(&mut vault, m);
+    assert_eq!((running2.active, running2.unconfirmed), (1, 0));
+    assert!(!is_drained(&running2));
+    settle_to_done(&mut vault, &provider, m, o2, 63);
+
+    // (b) Empty-role legacy order whose scope explicitly lists the running key.
+    {
+        let mut p = provider.lock().unwrap();
+        p.recovered = None;
+        p.quiet = false;
+        p.output_ready = false;
+        p.status = None;
+    }
+    switch(&mut vault, "on");
+    run(&mut vault, jobs::LOOP_SERVE);
+    let legacy_args = PlaceArgs {
+        wishes: Wishes {
+            role: String::new(),
+            ..Default::default()
+        },
+        ..order_args(w, None)
+    };
+    let o3 = vault
+        .owner::<_, OrderOutcome>(verbs::ORDER_PLACE, &legacy_args, place())
+        .order;
+    assert_eq!(run(&mut vault, jobs::LOOP_PLACE).placed, [(o3, 1, m)]);
+    let before3: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: o3 }, place());
+    assert!(before3.row.wishes.role.is_empty());
+    assert!(before3.attempts.is_empty());
+    let key3 = before3.placements[0].1.key;
+    {
+        let mut p = provider.lock().unwrap();
+        p.recovered = Some(key3);
+        p.quiet = false;
+        p.output_ready = false;
+        p.status = Some(ScopeState::Running { cutoff_at: None });
+    }
+    switch(&mut vault, "draining");
+    assert!(run(&mut vault, jobs::LOOP_SERVE).launched.is_empty());
+    let seen3: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: o3 }, place());
+    assert_eq!(seen3.attempts.len(), 1);
+    assert_eq!(seen3.attempts[0].1.key, key3);
+    assert_eq!(seen3.attempts[0].1.phase, AttemptPhase::Running);
+    assert!(
+        seen3.attempts[0].1.end.is_none(),
+        "empty-role legacy order must not commit false EXECUTION_OFF end"
+    );
+    let a3 = admission(&mut vault, m);
+    assert!(a3.draining && a3.epoch.is_some() && a3.ack == a3.epoch && a3.allowed.is_empty());
+    assert_eq!(
+        (
+            a3.active,
+            a3.unconfirmed,
+            a3.outputs_pending,
+            a3.accounting_pending
+        ),
+        (1, 0, 0, 0)
+    );
+    assert!(!is_drained(&a3));
+    settle_to_done(&mut vault, &provider, m, o3, 42);
+    assert!(provider.lock().unwrap().launches.is_empty());
+    peer.close();
+}
+
+#[test]
+fn letting_go_preserves_confirmed_term_observer() {
+    for ask_on_down in [false, true] {
+        let provider = Arc::new(Mutex::new(Provider::default()));
+        let decl = pack_with_down(ask_on_down);
+        let build = Build::default().with_pack(declaration(), body()).with_pack(
+            decl.clone(),
+            StandInDecl(StandIn(provider.clone()), decl.pin()),
+        );
+        let mut vault = Vault::open(build);
+        vault.install(&declaration());
+        vault.install(&decl);
+        let machine = Machine::new();
+        let mut opening = machine.opening();
+        opening.start = Start::Joining;
+        let mut peer = proofs_host::open(opening);
+        let m = pair(&mut vault, &mut peer);
+        let other = id("other-machine");
+
+        let payer = vault.owner_person();
+        let line = vault.open_line_with_cap(
+            payer,
+            Unit::new(UnitClass::Cash, UNIT_OF_PAYER),
+            place(),
+            100_000,
+        );
+        let account = id("rental-account");
+        let account_key = format!("{FILLER}/{}", account.to_hex());
+        let lines = Value::List(vec![Value::Text(line.0.to_hex())]);
+        set(
+            &mut vault,
+            keys::RENT_ACCOUNTS,
+            Value::Map([(account_key, lines)].into()),
+        );
+        set(
+            &mut vault,
+            keys::RENT_DOWN_AGAIN_AFTER_MS,
+            Value::Int(200_000),
+        );
+
+        // Pre-placement rental with no single-machine limit.
+        let w = pin(&mut vault, place(), 1);
+        let o = order(&mut vault, w, Some(line.0));
+        let seen: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: o }, place());
+        assert!(seen.row.limits.machines.is_empty());
+        assert!(seen.placements.is_empty());
+
+        let rent_args = RentArgs {
+            order: o,
+            n: 1,
+            provider: FILLER,
+            account,
+            class: "one".into(),
+            region: "local".into(),
+        };
+        let quote: BoxQuote = vault.owner(verbs::BOX_QUOTE, &rent_args, place());
+        let frame = ActInput {
+            payer: Some(line.0),
+            amount: Some(quote.amount),
+            args: bytes(&rent_args),
+            ..Default::default()
+        };
+        done(
+            vault.owner_frame(verbs::BOX_RENT, frame, place()),
+            &verbs::BOX_RENT,
+        );
+
+        // First Up identifies no machine yet.
+        assert!(provider.lock().unwrap().machine.is_none());
+        tick(&mut vault);
+        let (boxes, marks) = box_rows_and_marks(&mut vault);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0].1.state, BoxState::Up);
+        assert_eq!(boxes[0].1.machine, None);
+        assert_eq!(marks, 0);
+        let before = admission(&mut vault, m);
+        assert_eq!(before.accounting_pending, 1);
+        assert!(before.expiry.is_none());
+
+        // Close the unplaced order so take-down becomes due and starts LettingGo.
+        let cancel = CancelArgs {
+            order: o,
+            why: words::STOPPED,
+            key: None,
+        };
+        let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &cancel, place());
+        let asks_before = vault.open_asks().len();
+        tick(&mut vault);
+
+        let (boxes_before, marks_before) = box_rows_and_marks(&mut vault);
+        if ask_on_down {
+            assert_eq!(vault.open_asks().len() - asks_before, 1);
+            assert_eq!(provider.lock().unwrap().downs, 0);
+            assert_eq!(marks_before, 1);
+            assert_eq!(boxes_before[0].1.state, BoxState::Up);
+            assert_eq!(boxes_before[0].1.machine, None);
+        } else {
+            assert_eq!(provider.lock().unwrap().downs, 1);
+            assert_eq!(marks_before, 0);
+            assert_eq!(boxes_before[0].1.state, BoxState::LettingGo);
+            assert_eq!(boxes_before[0].1.machine, None);
+        }
+
+        // During the retry wait, provider reports Up identifying machine M with a confirmed term.
+        let exp1 = Moment(vault.now() + 400_000);
+        let exp2 = Moment(vault.now() + 250_000);
+        {
+            let mut p = provider.lock().unwrap();
+            p.machine = Some(m);
+            p.term = Some((true, 2, exp1));
+        }
+        tick(&mut vault);
+
+        let (boxes_after, marks_after) = box_rows_and_marks(&mut vault);
+        if ask_on_down {
+            assert_eq!(
+                boxes_after[0].0, boxes_before[0].0,
+                "held take-down must not rewrite the box row"
+            );
+            assert_eq!(boxes_after[0].1.state, BoxState::Up);
+            assert_eq!(marks_after, 1);
+            assert_eq!(vault.open_asks().len() - asks_before, 1);
+            assert_eq!(provider.lock().unwrap().downs, 0);
+        } else {
+            assert_eq!(
+                boxes_after[0].1.state,
+                BoxState::LettingGo,
+                "must stay LettingGo and never revive to Up"
+            );
+            assert_eq!(boxes_after[0].1.machine, Some(m));
+            assert_eq!(provider.lock().unwrap().downs, 1);
+        }
+
+        let observed = admission(&mut vault, m);
+        assert_eq!(observed.accounting_pending, 1);
+        assert_eq!(
+            observed.expiry,
+            Some(LaneExpiry {
+                revision: 2,
+                expires_at: exp1,
+            })
+        );
+        let unrelated = admission(&mut vault, other);
+        assert_eq!(unrelated.accounting_pending, 0);
+        assert!(unrelated.expiry.is_none());
+
+        // An unconfirmed term is ignored; a newer confirmed term advances expiry.
+        provider.lock().unwrap().term = Some((false, 9, Moment(vault.now() + 10_000)));
+        tick(&mut vault);
+        assert_eq!(
+            admission(&mut vault, m).expiry,
+            Some(LaneExpiry {
+                revision: 2,
+                expires_at: exp1,
+            })
+        );
+        provider.lock().unwrap().term = Some((true, 3, exp2));
+        tick(&mut vault);
+        assert_eq!(
+            admission(&mut vault, m).expiry,
+            Some(LaneExpiry {
+                revision: 3,
+                expires_at: exp2,
+            })
+        );
+
+        if ask_on_down {
+            // Approving the held ask sends ONE take-down request; the envelope stayed valid.
+            let (receipts, refused) = vault.confirm_every_open_ask();
+            assert!(refused.is_empty(), "{refused:?}");
+            assert!(
+                receipts
+                    .iter()
+                    .all(|r| r.word.as_ref().map(Name::as_str) != Some("gate.envelope_changed")),
+                "{receipts:?}"
+            );
+            assert_eq!(vault.open_asks().len(), asks_before);
+            assert_eq!(provider.lock().unwrap().downs, 1);
+            let still_out = admission(&mut vault, m);
+            assert_eq!(still_out.accounting_pending, 1);
+            assert_eq!(
+                still_out.expiry,
+                Some(LaneExpiry {
+                    revision: 3,
+                    expires_at: exp2,
+                })
+            );
+        } else {
+            assert_eq!(provider.lock().unwrap().downs, 1);
+        }
+
+        // Once the provider confirms Gone, accounting and expiry clear.
+        provider.lock().unwrap().gone = true;
+        tick(&mut vault);
+        let (boxes_final, marks_final) = box_rows_and_marks(&mut vault);
+        assert_eq!(boxes_final[0].1.state, BoxState::Gone);
+        assert_eq!(marks_final, 0);
+        let settled = admission(&mut vault, m);
+        assert_eq!(settled.accounting_pending, 0);
+        assert!(settled.expiry.is_none());
+        peer.close();
+    }
 }

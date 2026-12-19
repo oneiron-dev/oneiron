@@ -39,47 +39,131 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let mut offers = call.offers();
     let window_ms = call.window_ms();
     // The open attempts, counted by workload (the rank rule) and by each cap their order counts against.
-    let (mut running, mut capped): (BTreeMap<Id, u32>, BTreeMap<String, u32>) = (BTreeMap::new(), BTreeMap::new());
+    let (mut running, mut capped): (BTreeMap<Id, u32>, BTreeMap<String, u32>) =
+        (BTreeMap::new(), BTreeMap::new());
     let mut count = |order: &OrderRow| {
         *running.entry(order.workload).or_default() += 1;
-        order.limits.caps.iter().for_each(|cap| *capped.entry(cap.clone()).or_default() += 1);
+        order
+            .limits
+            .caps
+            .iter()
+            .for_each(|cap| *capped.entry(cap.clone()).or_default() += 1);
     };
     let mut waiting = Vec::new();
     for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
-        let Some((id, _)) = parted(&key) else { continue };
-        let (Some(order), Some(mut state)) = (call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)), call.state(id)) else { continue };
+        let Some((id, _)) = parted(&key) else {
+            continue;
+        };
+        let (Some(order), Some(mut state)) = (
+            call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)),
+            call.state(id),
+        ) else {
+            continue;
+        };
         let last_placement = call.placements(id).pop();
         let last = last_placement.as_ref().map(|(n, _)| *n);
-        let cancelled = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[])).is_some();
+        let cancelled = call
+            .row::<CancelRow>(&part(kinds::CANCEL, id, &[]))
+            .is_some();
         if let Some((n, placement)) = last_placement {
-            match call.attempts(id).into_iter().find(|(m, _)| *m == n).map(|(_, attempt)| attempt) {
+            match call
+                .attempts(id)
+                .into_iter()
+                .find(|(m, _)| *m == n)
+                .map(|(_, attempt)| attempt)
+            {
                 // A cancel is the way out of an attempt no machine's launch stands behind: it ends as stopped and
                 // the order closes, so nothing is placed again; a key that runs under it after all is one no open
                 // order knows, and its machine's next pass stops it.
-                Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed && attempt.launch_not_asked && cancelled => {
-                    let end = End { cause: words::STOPPED, occupied_ms: 0, exit: None, checkpoint: None };
-                    let ended = AttemptRow { phase: AttemptPhase::Ended, end: Some(end), ..attempt };
-                    batch = call.put_as_read(batch, call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &ended)?);
-                    close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::Cancelled, ..state })?;
+                Some(attempt)
+                    if attempt.phase == AttemptPhase::Unconfirmed
+                        && attempt.launch_not_asked
+                        && cancelled =>
+                {
+                    let end = End {
+                        cause: words::STOPPED,
+                        occupied_ms: 0,
+                        exit: None,
+                        checkpoint: None,
+                    };
+                    let ended = AttemptRow {
+                        phase: AttemptPhase::Ended,
+                        end: Some(end),
+                        ..attempt
+                    };
+                    batch = call.put_as_read(
+                        batch,
+                        call.draft_beside(
+                            &RowKey::by_id(kinds::ORDER, id),
+                            numbered(kinds::ATTEMPT, id, n),
+                            &ended,
+                        )?,
+                    );
+                    close(
+                        call,
+                        &mut batch,
+                        &mut report,
+                        id,
+                        OrderStateRow {
+                            state: OrderState::Cancelled,
+                            ..state
+                        },
+                    )?;
                     continue;
                 }
                 // An unconfirmed end: the order waits for it, and no attempt is placed again.
                 Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
-                    let blocked = vec![Blocker { word: words::ATTEMPT_UNCONFIRMED, machine: Some(attempt.machine), key: Some(keys::WRITE_OFF_WAIT_MS), clears_at: None }];
-                    write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest: None }, ..state })?;
+                    let blocked = vec![Blocker {
+                        word: words::ATTEMPT_UNCONFIRMED,
+                        machine: Some(attempt.machine),
+                        key: Some(keys::WRITE_OFF_WAIT_MS),
+                        clears_at: None,
+                    }];
+                    write_state(
+                        call,
+                        &mut batch,
+                        id,
+                        OrderStateRow {
+                            state: OrderState::Open {
+                                blocked,
+                                earliest: None,
+                            },
+                            ..state
+                        },
+                    )?;
                     report.waiting += 1;
                     continue;
                 }
                 Some(attempt) => match attempt.end.clone() {
                     // Attempt n ended: the after rule says what follows, once. A cancelled order has nothing to follow.
                     // (An attempt that was unconfirmed and whose end the scope told after all is attempt n as well.)
-                    Some(end) if (state.state == (OrderState::Placed { n }) || waits_unconfirmed(&state.state)) && !cancelled => {
-                        let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
-                        let (pick, _) = after_rule(&order, &pinned.pin, &end, &state.tries_by_cause, &retry, now);
-                        *state.tries_by_cause.entry(end.cause.as_str().to_string()).or_default() += 1;
+                    Some(end)
+                        if (state.state == (OrderState::Placed { n })
+                            || waits_unconfirmed(&state.state))
+                            && !cancelled =>
+                    {
+                        let Some(pinned) = call
+                            .row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))
+                        else {
+                            continue;
+                        };
+                        let (pick, _) = after_rule(
+                            &order,
+                            &pinned.pin,
+                            &end,
+                            &state.tries_by_cause,
+                            &retry,
+                            now,
+                        );
+                        *state
+                            .tries_by_cause
+                            .entry(end.cause.as_str().to_string())
+                            .or_default() += 1;
                         let closed = match pick {
                             AfterPick::Done => Some(OrderState::Done),
-                            AfterPick::GiveUp => Some(OrderState::GivenUp { why: end.cause.clone() }),
+                            AfterPick::GiveUp => Some(OrderState::GivenUp {
+                                why: end.cause.clone(),
+                            }),
                             AfterPick::RetryNow => None,
                             AfterPick::RetryAt(at) => {
                                 state.retry_not_before = Some(at);
@@ -87,7 +171,16 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                             }
                         };
                         if let Some(closed) = closed {
-                            close(call, &mut batch, &mut report, id, OrderStateRow { state: closed, ..state })?;
+                            close(
+                                call,
+                                &mut batch,
+                                &mut report,
+                                id,
+                                OrderStateRow {
+                                    state: closed,
+                                    ..state
+                                },
+                            )?;
                             continue;
                         }
                     }
@@ -96,15 +189,40 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     // unconfirmed no more: its order is placed, as before.
                     None => {
                         if waits_unconfirmed(&state.state) {
-                            write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Placed { n }, ..state })?;
+                            write_state(
+                                call,
+                                &mut batch,
+                                id,
+                                OrderStateRow {
+                                    state: OrderState::Placed { n },
+                                    ..state
+                                },
+                            )?;
                         }
                         // An open attempt on a machine whose offer is old: its machine does not look it up, so the
                         // placing side writes it unconfirmed. The Owner can then write it off; the machine, back,
                         // takes the state its scope tells. The row is expected as this pass read it: an end the
                         // serving pass wrote meanwhile is never written over with no end.
-                        if offers.iter().find(|(machine, _)| *machine == attempt.machine).is_none_or(|(_, offer)| fit::window_passed(offer.seen_at, now, window_ms)) {
-                            let row = AttemptRow { phase: AttemptPhase::Unconfirmed, unconfirmed_since: Some(now), ..attempt };
-                            batch = call.put_as_read(batch, call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &row)?);
+                        if offers
+                            .iter()
+                            .find(|(machine, _)| *machine == attempt.machine)
+                            .is_none_or(|(_, offer)| {
+                                fit::window_passed(offer.seen_at, now, window_ms)
+                            })
+                        {
+                            let row = AttemptRow {
+                                phase: AttemptPhase::Unconfirmed,
+                                unconfirmed_since: Some(now),
+                                ..attempt
+                            };
+                            batch = call.put_as_read(
+                                batch,
+                                call.draft_beside(
+                                    &RowKey::by_id(kinds::ORDER, id),
+                                    numbered(kinds::ATTEMPT, id, n),
+                                    &row,
+                                )?,
+                            );
                         }
                         count(&order);
                         continue;
@@ -118,7 +236,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     if fit::window_passed(placement.at, now, window_ms) {
                         let attempt_key = numbered(kinds::ATTEMPT, id, n);
                         let row = super::serving::launch_not_asked(&placement, n, now);
-                        batch = batch.expect(attempt_key.clone(), Expected::Absent).put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), attempt_key, &row)?);
+                        batch = batch.expect(attempt_key.clone(), Expected::Absent).put(
+                            call.draft_beside(&RowKey::by_id(kinds::ORDER, id), attempt_key, &row)?,
+                        );
                     }
                     count(&order);
                     continue;
@@ -127,82 +247,243 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         // A cancel that waited for its attempt's end: the end is in, and the order closes as cancelled.
         if cancelled {
-            close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::Cancelled, ..state })?;
+            close(
+                call,
+                &mut batch,
+                &mut report,
+                id,
+                OrderStateRow {
+                    state: OrderState::Cancelled,
+                    ..state
+                },
+            )?;
             continue;
         }
-        waiting.push(Waiting { id, order, state, next: last.map_or(1, |n| n + 1) });
+        waiting.push(Waiting {
+            id,
+            order,
+            state,
+            next: last.map_or(1, |n| n + 1),
+        });
     }
-    let ranked = rank::rank(&waiting.iter().map(|w| (w.id, &w.order)).collect::<Vec<_>>(), &running);
-    let caps = call.setting(&keys::CAPS).and_then(Value::as_map).cloned().unwrap_or_default();
-    let options = (call.setting_int(&keys::RANK_OPTIONS_MAX, 8) as usize, call.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize);
+    let ranked = rank::rank(
+        &waiting.iter().map(|w| (w.id, &w.order)).collect::<Vec<_>>(),
+        &running,
+    );
+    let caps = call
+        .setting(&keys::CAPS)
+        .and_then(Value::as_map)
+        .cloned()
+        .unwrap_or_default();
+    let options = (
+        call.setting_int(&keys::RANK_OPTIONS_MAX, 8) as usize,
+        call.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize,
+    );
     let by_id: BTreeMap<Id, &Waiting> = waiting.iter().map(|w| (w.id, w)).collect();
     for (position, id) in ranked.iter().enumerate() {
-        let Some(Waiting { id, order, state, next }) = by_id.get(id).copied() else { continue };
+        let Some(Waiting {
+            id,
+            order,
+            state,
+            next,
+        }) = by_id.get(id).copied()
+        else {
+            continue;
+        };
         let (id, n) = (*id, *next);
         // Its `Until` time passed before an attempt was made: it is given up, whether it could run or not.
         if n == 1 && matches!(order.wait, Wait::Until(until) if until <= now) {
-            close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::GivenUp { why: words::WAIT_OVER }, ..state.clone() })?;
+            close(
+                call,
+                &mut batch,
+                &mut report,
+                id,
+                OrderStateRow {
+                    state: OrderState::GivenUp {
+                        why: words::WAIT_OVER,
+                    },
+                    ..state.clone()
+                },
+            )?;
             continue;
         }
         let mut blocked = Vec::new();
         if let Some(at) = state.retry_not_before.filter(|at| *at > now) {
-            blocked.push(Blocker { word: words::RETRY_NOT_BEFORE, machine: None, key: Some(keys::RETRY), clears_at: Some(at) });
+            blocked.push(Blocker {
+                word: words::RETRY_NOT_BEFORE,
+                machine: None,
+                key: Some(keys::RETRY),
+                clears_at: Some(at),
+            });
         }
-        if order.after.is_some_and(|before| call.state(before).map(|s| s.state) != Some(OrderState::Done)) {
-            blocked.push(Blocker { word: words::AFTER_ORDER, machine: None, key: None, clears_at: None });
+        if order
+            .after
+            .is_some_and(|before| call.state(before).map(|s| s.state) != Some(OrderState::Done))
+        {
+            blocked.push(Blocker {
+                word: words::AFTER_ORDER,
+                machine: None,
+                key: None,
+                clears_at: None,
+            });
         }
         // A cap the order counts against is full: `gpu.caps` holds, by the cap's name, how many attempts may be open.
         for cap in &order.limits.caps {
-            if caps.get(cap).and_then(Value::as_int).is_some_and(|most| i64::from(capped.get(cap).copied().unwrap_or(0)) >= most) {
-                blocked.push(Blocker { word: words::CAP_FULL, machine: None, key: Some(keys::CAPS), clears_at: None });
+            if caps
+                .get(cap)
+                .and_then(Value::as_int)
+                .is_some_and(|most| i64::from(capped.get(cap).copied().unwrap_or(0)) >= most)
+            {
+                blocked.push(Blocker {
+                    word: words::CAP_FULL,
+                    machine: None,
+                    key: Some(keys::CAPS),
+                    clears_at: None,
+                });
             }
         }
         if blocked.is_empty() {
-            let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
+            let Some(pinned) =
+                call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))
+            else {
+                continue;
+            };
             let per_machine: Vec<Vec<Blocker>> = offers
                 .iter()
                 .map(|(machine, offer)| {
                     super::place_exit::blockers(call, id, order, &pinned, *machine, offer, false)
                 })
                 .collect::<Result<_, _>>()?;
-            let candidates: Vec<(Id, &OfferRow)> = offers.iter().zip(&per_machine).filter(|(_, reasons)| reasons.is_empty()).map(|((machine, offer), _)| (*machine, offer)).collect();
+            let candidates: Vec<(Id, &OfferRow)> = offers
+                .iter()
+                .zip(&per_machine)
+                .filter(|(_, reasons)| reasons.is_empty())
+                .map(|((machine, offer), _)| (*machine, offer))
+                .collect();
             if let Some((_, rule)) = place::place(order, &candidates, options.1) {
                 // An order whose limits name one machine has nothing to choose: no decider is asked.
-                let placed = if order.limits.machines.len() == 1 { rule } else { decide(call, slots::PLACE, rule) };
-                let Some((machine, offer)) = offers.iter_mut().find(|(machine, _)| machine.to_hex() == placed.pick) else { continue };
-                let devices = fit::devices_for(&order.request, offer, &order.limits.devices).unwrap_or_default();
+                let placed = if order.limits.machines.len() == 1 {
+                    rule
+                } else {
+                    decide(call, slots::PLACE, rule)
+                };
+                let Some((machine, offer)) = offers
+                    .iter_mut()
+                    .find(|(machine, _)| machine.to_hex() == placed.pick)
+                else {
+                    continue;
+                };
+                let devices = fit::devices_for(&order.request, offer, &order.limits.devices)
+                    .unwrap_or_default();
                 let key = attempt_key(id, n);
-                fit::hold(offer, &order.request, &devices, key, order.cutoff_ms.map(|ms| Moment(now.0.saturating_add(ms))));
-                let row = PlacementRow { machine: *machine, devices, box_id: None, hold: None, key, ranked: rank::rank_decision(&ranked, position, options.0), placed, at: now };
+                fit::hold(
+                    offer,
+                    &order.request,
+                    &devices,
+                    key,
+                    order.cutoff_ms.map(|ms| Moment(now.0.saturating_add(ms))),
+                );
+                let row = PlacementRow {
+                    machine: *machine,
+                    devices,
+                    box_id: None,
+                    hold: None,
+                    key,
+                    ranked: rank::rank_decision(&ranked, position, options.0),
+                    placed,
+                    at: now,
+                };
                 // The start's own check: the order is still open as this pass read it, and attempt n is its next one.
-                batch = batch.expect(part(kinds::OPEN, id, &[]), Expected::Present).expect(numbered(kinds::PLACEMENT, id, n), Expected::Absent);
-                batch = batch.put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::PLACEMENT, id, n), &row)?);
-                write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Placed { n }, retry_not_before: None, ..state.clone() })?;
+                batch = batch
+                    .expect(part(kinds::OPEN, id, &[]), Expected::Present)
+                    .expect(numbered(kinds::PLACEMENT, id, n), Expected::Absent);
+                batch = batch.put(call.draft_beside(
+                    &RowKey::by_id(kinds::ORDER, id),
+                    numbered(kinds::PLACEMENT, id, n),
+                    &row,
+                )?);
+                write_state(
+                    call,
+                    &mut batch,
+                    id,
+                    OrderStateRow {
+                        state: OrderState::Placed { n },
+                        retry_not_before: None,
+                        ..state.clone()
+                    },
+                )?;
                 report.placed.push((id, n, *machine));
                 *running.entry(order.workload).or_default() += 1;
-                order.limits.caps.iter().for_each(|cap| *capped.entry(cap.clone()).or_default() += 1);
+                order
+                    .limits
+                    .caps
+                    .iter()
+                    .for_each(|cap| *capped.entry(cap.clone()).or_default() += 1);
                 continue;
             }
             // No machine fits now. An order that no offered machine can ever run, or that does not wait, is given
             // up. With no offer at all the order waits: a machine's offer is made again at its next pass.
-            if (!per_machine.is_empty() && blocker::never_by_waiting(&per_machine)) || order.wait == Wait::No {
-                let why = per_machine.iter().flatten().next().map_or(words::NO_MACHINE, |reason| reason.word.clone());
-                close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::GivenUp { why }, ..state.clone() })?;
+            if (!per_machine.is_empty() && blocker::never_by_waiting(&per_machine))
+                || order.wait == Wait::No
+            {
+                let why = per_machine
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map_or(words::NO_MACHINE, |reason| reason.word.clone());
+                close(
+                    call,
+                    &mut batch,
+                    &mut report,
+                    id,
+                    OrderStateRow {
+                        state: OrderState::GivenUp { why },
+                        ..state.clone()
+                    },
+                )?;
                 continue;
             }
             blocked = per_machine.into_iter().flatten().collect();
             // A machine the order is limited to that offers nothing is not read as idle: it is not ready.
-            blocked.extend(order.limits.machines.iter().filter(|machine| offers.iter().all(|(offered, _)| offered != *machine)).map(|machine| Blocker { word: words::MACHINE_NOT_READY, machine: Some(*machine), key: None, clears_at: None }));
+            blocked.extend(
+                order
+                    .limits
+                    .machines
+                    .iter()
+                    .filter(|machine| offers.iter().all(|(offered, _)| offered != *machine))
+                    .map(|machine| Blocker {
+                        word: words::MACHINE_NOT_READY,
+                        machine: Some(*machine),
+                        key: None,
+                        clears_at: None,
+                    }),
+            );
             if blocked.is_empty() {
-                blocked.push(Blocker { word: words::NO_MACHINE, machine: None, key: Some(keys::SCOPE_FILLED_BY), clears_at: None });
+                blocked.push(Blocker {
+                    word: words::NO_MACHINE,
+                    machine: None,
+                    key: Some(keys::SCOPE_FILLED_BY),
+                    clears_at: None,
+                });
             }
         }
         let earliest = blocker::earliest(&blocked);
-        write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest }, ..state.clone() })?;
+        write_state(
+            call,
+            &mut batch,
+            id,
+            OrderStateRow {
+                state: OrderState::Open { blocked, earliest },
+                ..state.clone()
+            },
+        )?;
         report.waiting += 1;
     }
     boxes_looked_up(call, &mut batch, now)?;
-    Ok(Answer { batch, ..answer(&report) })
+    Ok(Answer {
+        batch,
+        ..answer(&report)
+    })
 }
 
 /// Every box that is neither gone nor lost: one that may be let go (the one rule of `gpu.box.let_go`) is let go
@@ -217,14 +498,19 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 /// row beside the box (`gpu.box_down`) and never the box's own row, which the held request is bound to.
 fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Refusal> {
     for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
-        let Some(box_id) = Id::from_stored(&key) else { continue };
+        let Some(box_id) = Id::from_stored(&key) else {
+            continue;
+        };
         // A lost box is looked at once more only when the Owner wrote it off for a word that then came as "sent":
         // its let-go is owed.
-        if row.state == BoxState::Gone || (row.state == BoxState::Lost && !(row.let_go_owed && row.up_told == Some(true))) {
+        if row.state == BoxState::Gone
+            || (row.state == BoxState::Lost && !(row.let_go_owed && row.up_told == Some(true)))
+        {
             continue;
         }
         let row_key = RowKey::by_id(kinds::BOX, box_id);
-        let owed = row.let_go_owed || (row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row));
+        let owed = row.let_go_owed
+            || (row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row));
         // Every call of the port for a box names the place where the box's row stands, as the request to take it
         // down does: its provider keeps the account and its own row of the box there.
         let look_up = |batch, row| super::place_exit::look_up(call, batch, box_id, row);
@@ -234,7 +520,9 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             // is up and its create was sent: the next pass sends an owed let-go. Any other answer tells nothing, and
             // the box stays for the Owner's write-off after the wait.
             (None, BoxState::CreateNotKnown) => match look_up(batch, &row)? {
-                Some(RentState::Up { resource, machine, .. }) => BoxRow {
+                Some(RentState::Up {
+                    resource, machine, ..
+                }) => BoxRow {
                     state: BoxState::Up,
                     resource: Some(resource),
                     machine,
@@ -242,13 +530,20 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                     let_go_owed: owed,
                     ..row.clone()
                 },
-                _ => BoxRow { let_go_owed: owed, ..row.clone() },
+                _ => BoxRow {
+                    let_go_owed: owed,
+                    ..row.clone()
+                },
             },
             // The word on the create has not come: no request to take the box down is sent, since "gone" or "not there"
             // before the create left is no proof, and the create could leave afterwards. A positive Up answer from the
             // provider proves the box exists and reads its observer and term.
             // The create was never sent: no box was made, there is nothing to take down, and the box is gone.
-            (Some(false), _) => BoxRow { state: BoxState::Gone, let_go_owed: false, ..row.clone() },
+            (Some(false), _) => BoxRow {
+                state: BoxState::Gone,
+                let_go_owed: false,
+                ..row.clone()
+            },
             (
                 None,
                 BoxState::Asked
@@ -257,9 +552,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                 | BoxState::LettingGo
                 | BoxState::Gone
                 | BoxState::Lost,
-            ) => {
-                super::place_exit::pending_box(call, batch, box_id, &row, owed, now)?
-            }
+            ) => super::place_exit::pending_box(call, batch, box_id, &row, owed, now)?,
             (Some(true), _) | (None, BoxState::Up) => {
                 // The word came late (or the create itself answered Up): the box is confirmed at its provider.
                 let row = BoxRow {
@@ -274,11 +567,18 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                 // A request of the box that is held for an ask is marked beside it (`gpu.box_down`): the box is then
                 // read as letting go, and its own row is left as it stands, since the held request is bound to it.
                 let held: Option<BoxDownRow> = call.row(&super::renting::down_key(box_id));
-                let state = if held.is_some() { BoxState::LettingGo } else { row.state };
+                let state = if held.is_some() {
+                    BoxState::LettingGo
+                } else {
+                    row.state
+                };
                 // The mark STANDS for the wait of the Setting, counted from its `at`, and no longer, whatever became
                 // of the held request (the Owner said no, never answered, or said yes and the request did not take
                 // with no word from the provider): a mark never stands for good.
-                let wait_ms = call.setting_int(&keys::RENT_DOWN_AGAIN_AFTER_MS, crate::declaration::defaults::RENT_DOWN_AGAIN_AFTER_MS);
+                let wait_ms = call.setting_int(
+                    &keys::RENT_DOWN_AGAIN_AFTER_MS,
+                    crate::declaration::defaults::RENT_DOWN_AGAIN_AFTER_MS,
+                );
                 let marked = held.is_some_and(|mark| now.0 < mark.at.0.saturating_add(wait_ms));
                 let down = |batch: &mut Batch, row: &BoxRow| -> Result<Option<BoxRow>, Refusal> {
                     match super::place_exit::try_down(call, batch, box_id, row, now)? {
@@ -311,32 +611,58 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                     // other). Past the mark's wait ONE new request is sent; held again, its mark replaces the old
                     // one in the same batch, so the loop asks once in each wait and a box never bills on unasked.
                     let letting_go = state == BoxState::LettingGo;
-                    let waited = row.down_at.is_none_or(|at| now.0 >= at.0.saturating_add(wait_ms));
+                    let waited = row
+                        .down_at
+                        .is_none_or(|at| now.0 >= at.0.saturating_add(wait_ms));
+                    // Some providers identify the observer only on a later Up. Never touch the
+                    // box row while a held take-down mark stands; look_up keeps it beside the term.
+                    let row = with_observer(row, &told, held.is_some());
                     match told {
-                        // Some providers identify the observer only on a later Up.
-                        RentState::Up { resource, machine, .. }
-                            if matches!(state, BoxState::Asked | BoxState::Up) => BoxRow {
+                        RentState::Up { .. } if matches!(state, BoxState::Asked | BoxState::Up) => {
+                            BoxRow {
                                 state: BoxState::Up,
-                                resource: row.resource.or(Some(resource)),
-                                machine: row.machine.or(machine),
                                 ..row
-                            },
-                        RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row },
-                        RentState::Refused { word } if letting_go && word == words::RENT_DELETE_FAILED && marked => continue,
-                        RentState::Up { .. } | RentState::TakenAway if letting_go && (marked || !waited) => continue,
-                        RentState::Refused { word } if letting_go && word == words::RENT_DELETE_FAILED => match down(batch, &row)? {
-                            Some(sent) => sent,
-                            None => continue,
+                            }
+                        }
+                        RentState::Gone { .. } => BoxRow {
+                            state: BoxState::Gone,
+                            ..row
                         },
-                        RentState::Up { .. } | RentState::TakenAway if letting_go => match down(batch, &row)? {
-                            Some(sent) => sent,
-                            None => continue,
-                        },
+                        RentState::Refused { word }
+                            if letting_go && word == words::RENT_DELETE_FAILED && marked =>
+                        {
+                            continue;
+                        }
+                        RentState::Up { .. } | RentState::TakenAway
+                            if letting_go && held.is_some() && (marked || !waited) =>
+                        {
+                            continue;
+                        }
+                        RentState::Up { .. } | RentState::TakenAway if letting_go && !waited => row,
+                        RentState::Refused { word }
+                            if letting_go && word == words::RENT_DELETE_FAILED =>
+                        {
+                            match down(batch, &row)? {
+                                Some(sent) => sent,
+                                None => continue,
+                            }
+                        }
+                        RentState::Up { .. } | RentState::TakenAway if letting_go => {
+                            match down(batch, &row)? {
+                                Some(sent) => sent,
+                                None => continue,
+                            }
+                        }
                         // "Not there" once is no proof for a box whose request's outcome is not known: the request may
                         // land later and bill to its end. Such a box is asked again until the end it was asked with
                         // has passed.
                         RentState::NotThere if state == BoxState::Asked && now < row.ends_at => row,
-                        RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row },
+                        RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => {
+                            BoxRow {
+                                state: BoxState::Lost,
+                                ..row
+                            }
+                        }
                         _ if held.is_some() => continue,
                         _ => row,
                     }
@@ -347,9 +673,29 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             continue;
         }
         // A written box takes the mark of its held request away: that request leaves no more.
-        *batch = super::renting::down_mark_gone(call, call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &after)?), box_id);
+        *batch = super::renting::down_mark_gone(
+            call,
+            call.put_as_read(
+                std::mem::take(batch),
+                call.draft_beside(&row_key, row_key.clone(), &after)?,
+            ),
+            box_id,
+        );
     }
     Ok(())
+}
+
+fn with_observer(row: BoxRow, told: &RentState, held: bool) -> BoxRow {
+    match told {
+        RentState::Up {
+            resource, machine, ..
+        } if !held => BoxRow {
+            resource: row.resource.or_else(|| Some(resource.clone())),
+            machine: row.machine.or(*machine),
+            ..row
+        },
+        _ => row,
+    }
 }
 
 /// The order waits for an attempt whose end was not confirmed.
@@ -360,24 +706,53 @@ fn waits_unconfirmed(state: &OrderState) -> bool {
 /// The decision of a slot: the default rule's, unless a decider is named and picks one of the rule's options.
 fn decide(call: &Call, slot: Name, rule: Decision) -> Decision {
     let policy = SlotPolicy::of_settings(&call.cx.settings);
-    let (Some(filler), Some(ask)) = (policy.filled_by.clone(), ask_for(slot, &rule, &[], &policy)) else { return rule };
-    let reply: Option<SlotAnswer> = call.ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, &filler, &ask, None).ok();
+    let (Some(filler), Some(ask)) = (policy.filled_by.clone(), ask_for(slot, &rule, &[], &policy))
+    else {
+        return rule;
+    };
+    let reply: Option<SlotAnswer> = call
+        .ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, &filler, &ask, None)
+        .ok();
     decided(&ask, rule, reply.as_ref(), &filler)
 }
 
 /// Writes an order's state where the order lies, when it changed, expected as this pass read it: a cancel or a
 /// write-off that closed the order meanwhile is not written over.
-fn write_state(call: &Call, batch: &mut Batch, id: Id, state: OrderStateRow) -> Result<(), Refusal> {
+fn write_state(
+    call: &Call,
+    batch: &mut Batch,
+    id: Id,
+    state: OrderStateRow,
+) -> Result<(), Refusal> {
     if call.state(id).as_ref() != Some(&state) {
-        *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&RowKey::by_id(kinds::ORDER, id), part(kinds::ORDER_STATE, id, &[]), &state)?);
+        *batch = call.put_as_read(
+            std::mem::take(batch),
+            call.draft_beside(
+                &RowKey::by_id(kinds::ORDER, id),
+                part(kinds::ORDER_STATE, id, &[]),
+                &state,
+            )?,
+        );
     }
     Ok(())
 }
 
 /// Closes an order: its last state, and it is open no more.
-fn close(call: &Call, batch: &mut Batch, report: &mut PassReport, id: Id, state: OrderStateRow) -> Result<(), Refusal> {
-    if matches!(state.state, OrderState::Open { .. } | OrderState::Placed { .. }) {
-        return Err(refuse(words::ORDER_CLOSED, "an order is closed only with a closed state"));
+fn close(
+    call: &Call,
+    batch: &mut Batch,
+    report: &mut PassReport,
+    id: Id,
+    state: OrderStateRow,
+) -> Result<(), Refusal> {
+    if matches!(
+        state.state,
+        OrderState::Open { .. } | OrderState::Placed { .. }
+    ) {
+        return Err(refuse(
+            words::ORDER_CLOSED,
+            "an order is closed only with a closed state",
+        ));
     }
     write_state(call, batch, id, state)?;
     *batch = std::mem::take(batch).delete(part(kinds::OPEN, id, &[]));

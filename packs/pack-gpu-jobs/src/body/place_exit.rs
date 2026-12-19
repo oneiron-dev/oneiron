@@ -398,29 +398,71 @@ fn box_machine(call: &Call, row: &BoxRow) -> Result<Option<Id>, Refusal> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RecordedTerm {
+    revision: u64,
+    expires_at: Moment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine: Option<Id>,
+}
+
+impl RecordedTerm {
+    fn expiry(self) -> LaneExpiry {
+        LaneExpiry {
+            revision: self.revision,
+            expires_at: self.expires_at,
+        }
+    }
+}
+
+fn next_term(
+    previous: Option<&RecordedTerm>,
+    confirmed: Option<LaneExpiry>,
+    observer: Option<Id>,
+) -> Option<RecordedTerm> {
+    match (previous, confirmed) {
+        (Some(old), Some(term)) if term.revision > old.revision => Some(RecordedTerm {
+            revision: term.revision,
+            expires_at: term.expires_at,
+            machine: old.machine.or(observer),
+        }),
+        (Some(old), _) if old.machine.is_none() && observer.is_some() => Some(RecordedTerm {
+            machine: observer,
+            ..old.clone()
+        }),
+        (None, Some(term)) => Some(RecordedTerm {
+            revision: term.revision,
+            expires_at: term.expires_at,
+            machine: observer,
+        }),
+        _ => None,
+    }
+}
+
 fn boxes(call: &Call, args: &AdmissionArgs, lane: &mut LaneAdmission) -> Result<(), Refusal> {
     for (key, stored) in call.view.scan(&kinds::BOX, &[]) {
         let row = stored.read_in_form::<BoxRow>().map_err(|_| unknown())?;
         if row.state == BoxState::Gone || (row.state == BoxState::Lost && !row.let_go_owed) {
             continue;
         }
+        let id = Id::from_stored(&key).ok_or_else(unknown)?;
+        let term = call
+            .view
+            .get(&part(kinds::LANE_TERM, id, &[]))
+            .map(|row| row.read_in_form::<RecordedTerm>().map_err(|_| unknown()))
+            .transpose()?;
+        let observed = term.as_ref().and_then(|recorded| recorded.machine);
         let placed = box_machine(call, &row)?;
-        let linked = [placed, row.machine].contains(&Some(args.machine));
-        let unknown_machine = placed.is_none() && row.machine.is_none();
+        let linked = [placed, row.machine, observed].contains(&Some(args.machine));
+        let unknown_machine = placed.is_none() && row.machine.is_none() && observed.is_none();
         if linked || (unknown_machine && stored.place.is_inside(&args.place)) {
             lane.accounting_pending += 1;
         }
         if linked {
-            let id = Id::from_stored(&key).ok_or_else(unknown)?;
-            let term = call
-                .view
-                .get(&part(kinds::LANE_TERM, id, &[]))
-                .map(|row| row.read_in_form::<LaneExpiry>().map_err(|_| unknown()))
-                .transpose()?;
             lane.expiry = lane
                 .expiry
                 .into_iter()
-                .chain(term)
+                .chain(term.map(RecordedTerm::expiry))
                 .min_by_key(|t| t.expires_at);
         }
     }
@@ -507,13 +549,15 @@ pub(super) fn look_up(
     let Ok((state, rest)) = postcard::take_from_bytes::<RentState>(&bytes) else {
         return Ok(None);
     };
-    if let RentState::Up { .. } = state
-        && let Ok(((true, term), [])) = postcard::take_from_bytes::<(bool, LaneExpiry)>(rest)
-    {
+    if let RentState::Up { machine, .. } = state {
+        let confirmed = match postcard::take_from_bytes::<(bool, LaneExpiry)>(rest) {
+            Ok(((true, term), [])) => Some(term),
+            _ => None,
+        };
         let term_key = part(kinds::LANE_TERM, id, &[]);
-        let previous = call.row::<LaneExpiry>(&term_key);
-        if previous.is_none_or(|old| term.revision > old.revision) {
-            let draft = call.draft_beside(&key, term_key, &term)?;
+        let previous = call.row::<RecordedTerm>(&term_key);
+        if let Some(next) = next_term(previous.as_ref(), confirmed, row.machine.or(machine)) {
+            let draft = call.draft_beside(&key, term_key, &next)?;
             *batch = call.put_as_read(std::mem::take(batch), draft);
         }
     }
