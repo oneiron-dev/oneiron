@@ -230,6 +230,8 @@ pub(crate) struct GateCalls<'g> {
     plain_carry_work: Option<core_run::WorkId>,
     /// Gate-proved active agent run exposed by `CoreCalls::agent_run`.
     agent_run: Option<core_pack_api::body::AgentRun>,
+    /// Marks the live execution span of a pack body for forwarded run-cut provenance.
+    _cut_body_scope: super::run_cut::PackBodyScope,
 }
 
 impl<'g> GateCalls<'g> {
@@ -294,6 +296,7 @@ impl<'g> GateCalls<'g> {
             run_cut: None,
             plain_carry_work: None,
             agent_run: None,
+            _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
         }
     }
 
@@ -447,6 +450,27 @@ impl<'g> GateCalls<'g> {
                 .get_or_insert_with(|| refusal.clone());
         }
         InnerCall::Refused(refusal)
+    }
+
+    /// Need G34: a refusal of a forwarded act once its body began is masked to the Gate's single
+    /// generic target-refusal word and marks `carried_answer = true`. Only a cut refusal proven to
+    /// originate from the Gate itself (never a refusal returned by a target pack body) is exempted,
+    /// and even then the bridge is handed the Gate's generic `run_narrowed()` refusal.
+    fn forwarded_body_refused(&self, refusal: Refusal, gate_cut_refused: bool) -> InnerCall {
+        if gate_cut_refused && refusal.word == carry::words::RUN_NARROWED {
+            return self.inner_refused(super::run_cut::generic_run_narrowed());
+        }
+        self.carried_answer.set(true);
+        let handed = Refusal::new(
+            carry::words::CARRY_TARGET_REFUSED,
+            carry::TARGET_REFUSED_WHY,
+        );
+        if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
+            self.stopped
+                .borrow_mut()
+                .get_or_insert_with(|| handed.clone());
+        }
+        InnerCall::Refused(handed)
     }
 
     /// What the ids of this body's inner calls are made from: the outer act and its request's digest, so a run of
@@ -899,7 +923,9 @@ impl<'g> GateCalls<'g> {
             (Ok(origin), _) => origin,
             (Err(refusal), _) => return InnerCall::Refused(refusal),
         };
+        let cut_scope = super::run_cut::ForwardCutScope::enter_if(forwarded, req.call);
         let ran = run_nested(&mut gate, req, origin, of_first, from_outer, self.times);
+        let gate_cut_refused = cut_scope.into_gate_cut_refused();
         // Needs BOOK-N2 and EXP-N1: the inner act committed, so this act's view reads the store as that commit left it
         // and the body is shown the rows its own inner act just wrote, through the same narrowing.
         if matches!(ran.0, CallAnswer::Done { .. }) {
@@ -950,21 +976,9 @@ impl<'g> GateCalls<'g> {
             // word or text of the target's is kept as the stop either. A refusal of the Gate's before the body began
             // goes on below as it came.
             (CallAnswer::Refused { refusal, .. }, ..)
-                if forwarded
-                    && body_began.load(std::sync::atomic::Ordering::Relaxed)
-                    && refusal.word != carry::words::RUN_NARROWED =>
+                if forwarded && body_began.load(std::sync::atomic::Ordering::Relaxed) =>
             {
-                self.carried_answer.set(true);
-                let handed = Refusal::new(
-                    carry::words::CARRY_TARGET_REFUSED,
-                    carry::TARGET_REFUSED_WHY,
-                );
-                if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
-                    self.stopped
-                        .borrow_mut()
-                        .get_or_insert_with(|| handed.clone());
-                }
-                InnerCall::Refused(handed)
+                self.forwarded_body_refused(refusal, gate_cut_refused)
             }
             (
                 CallAnswer::Refused {

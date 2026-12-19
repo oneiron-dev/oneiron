@@ -40,6 +40,8 @@ const BRIDGE_HELD_START: Name = Name::new("cutbridge.held_start");
 const BRIDGE_LOOKALIKE: Name = Name::new("cutbridge.lookalike");
 const BRIDGE_STEP: Name = Name::new("cutbridge.step");
 const BRIDGE_EFF: Name = Name::new("cutbridge.work");
+const BRIDGE_NOTE_KIND: Name = Name::new("cutbridge.note");
+const BRIDGE_NOTE_TABLE: Name = Name::new("cutbridge.note");
 
 const TARGET_PACK: Name = Name::new("cuttarget");
 const TARGET_ITEM_KIND: Name = Name::new("cuttarget.item");
@@ -61,6 +63,11 @@ const FILLER_FILL: Name = Name::new("cutfiller.do_fill");
 const FILLER_EFF: Name = Name::new("cutfiller.fill");
 
 const GATE_RUN_NARROWED: Name = Name::new("gate.run_narrowed");
+const GATE_CARRY_TARGET_REFUSED: Name = Name::new("gate.carry_target_refused");
+const GATE_CARRY_ANSWER_NOT_KEPT: Name = Name::new("gate.carry_answer_not_kept");
+const GATE_TARGET_REFUSED_WHY: &str =
+    "the target refused the forward; its word stands on the caller's receipt";
+const GATE_RUN_NARROWED_WHY: &str = "this act is outside the narrowed run";
 const GRANT_MISSING_POWER: Name = Name::new("grant.missing_power");
 
 fn world_id(label: &str) -> Id {
@@ -74,6 +81,10 @@ fn item_key(tag: &str) -> RowKey {
     RowKey::new(TARGET_ITEM_TABLE, tag.as_bytes().to_vec())
 }
 
+fn bridge_note_key(tag: &str) -> RowKey {
+    RowKey::new(BRIDGE_NOTE_TABLE, tag.as_bytes().to_vec())
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct StepPlan {
     tag: String,
@@ -83,6 +94,10 @@ struct StepPlan {
     place: Option<Place>,
     narrow_place: Option<Place>,
     enqueue_key: String,
+    #[serde(default)]
+    second_forward: bool,
+    #[serde(default)]
+    write_note_after_forward: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -96,6 +111,8 @@ struct WriteArgs {
     call_fill: bool,
     enqueue_child: Option<String>,
     try_arm_job: bool,
+    #[serde(default)]
+    refuse_run_narrowed: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -113,6 +130,7 @@ struct Log {
     child_seen_items: Vec<(String, Vec<String>)>,
     child_nested_blocked_word: Vec<(String, Option<String>)>,
     forward_answers: BTreeMap<String, Result<Vec<u8>, (String, String)>>,
+    second_forward_answers: BTreeMap<String, Result<Vec<u8>, (String, String)>>,
     nested_ok_words: Vec<(String, Result<(), String>)>,
     nested_blocked_words: Vec<(String, Result<(), String>)>,
     fill_results: Vec<(String, Result<Vec<u8>, String>)>,
@@ -128,6 +146,10 @@ struct BridgeBody {
 fn bridge_decl() -> Declaration {
     let mut d = Declaration::new(BRIDGE_PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
+    d.kinds = vec![
+        KindDecl::new(BRIDGE_NOTE_KIND, BRIDGE_NOTE_TABLE, Shape::Table)
+            .read_by(ReaderRule::AnyoneInThePlace),
+    ];
     d.effects = vec![EffectDecl {
         name: BRIDGE_EFF,
         guarded: false,
@@ -208,7 +230,7 @@ impl CompiledBody for BridgeBody {
     fn call(
         &self,
         name: &Name,
-        _cx: &ActContext,
+        cx: &ActContext,
         _view: &dyn View,
         input: &[u8],
         core: &dyn CoreCalls,
@@ -270,7 +292,37 @@ impl CompiledBody for BridgeBody {
                 .lock()
                 .expect("log")
                 .forward_answers
-                .insert(plan.tag, outcome);
+                .insert(plan.tag.clone(), outcome);
+            if plan.second_forward {
+                let second = match core.forward(&verb, &fwd_input, &narrowing) {
+                    InnerCall::Done(bytes) => Ok(bytes),
+                    InnerCall::Refused(r) => Err((r.word.as_str().to_string(), r.why)),
+                    InnerCall::Held(_) => Err(("held".into(), "held".into())),
+                    InnerCall::DoneNotAtHand(_) => {
+                        Err(("not_at_hand".into(), "not_at_hand".into()))
+                    }
+                };
+                self.log
+                    .lock()
+                    .expect("log")
+                    .second_forward_answers
+                    .insert(plan.tag, second);
+            }
+            if let Some(note_tag) = plan.write_note_after_forward {
+                let batch = Batch::new().put(Draft::of(
+                    bridge_note_key(&note_tag),
+                    BRIDGE_NOTE_KIND,
+                    cx.place,
+                    &ItemRow {
+                        tag: note_tag,
+                        value: "leaked".into(),
+                    },
+                ));
+                return Ok(Answer {
+                    batch,
+                    ..Answer::default()
+                });
+            }
             return Ok(Answer::default());
         }
         Err(Refusal::new(
@@ -502,6 +554,9 @@ impl CompiledBody for TargetBody {
                 .expect("log")
                 .nested_blocked_words
                 .push((args.key.clone(), res));
+        }
+        if let Some(why) = args.refuse_run_narrowed {
+            return Err(Refusal::new(GATE_RUN_NARROWED, why));
         }
         if args.call_fill {
             let call = PortCall::new(TARGET_PORT, TARGET_PORT_OP).filled_by(FILLER_PACK);
@@ -2568,4 +2623,228 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
             );
         assert_eq!(word, GATE_RUN_NARROWED.as_str());
     }
+}
+
+#[test]
+fn forwarded_target_run_narrowed_is_masked() {
+    let mut fx = Fixture::new();
+    let (member, member_key) = fx.enroll_person(PersonKind::Human, "mask-member");
+    fx.grant_agent_standard(member, Reach::At(fx.home));
+    fx.seed_item("beta-mask-guard", "protected", fx.proj_b);
+
+    // 1. Plain carry (no active RunCut): a target body returning forged `gate.run_narrowed`
+    // with private text must be masked to `gate.carry_target_refused` with `TARGET_REFUSED_WHY`,
+    // and both second-forward and `keeps_nothing` batch write must fail with `carry_answer_not_kept`.
+    let plain_canary = "private-canary-plain";
+    let plain_plan = StepPlan {
+        tag: "plain-forged".into(),
+        verb: TARGET_WRITE_OK.as_str().into(),
+        args: postcard::to_allocvec(&WriteArgs {
+            key: "plain-forged-key".into(),
+            value: "ignored".into(),
+            refuse_run_narrowed: Some(plain_canary.into()),
+            ..WriteArgs::default()
+        })
+        .expect("args"),
+        place: Some(fx.proj_a),
+        enqueue_key: "plain-forged-w".into(),
+        second_forward: true,
+        write_note_after_forward: Some("plain-leak".into()),
+        ..StepPlan::default()
+    };
+    done(
+        fx.start_step(&member_key, BRIDGE_START, None, &plain_plan, fx.proj_a),
+        &BRIDGE_START,
+    );
+
+    // 2. Narrowed-run carry: target body returning forged `gate.run_narrowed` with private text
+    // must likewise be masked and enforce `carried_answer` / `keeps_nothing`.
+    let cut_a = RunCut {
+        verbs: None,
+        places: Some(BTreeSet::from([fx.proj_a])),
+    };
+    let narrowed_canary = "private-canary-narrowed";
+    let narrowed_plan = StepPlan {
+        tag: "narrowed-forged".into(),
+        verb: TARGET_WRITE_OK.as_str().into(),
+        args: postcard::to_allocvec(&WriteArgs {
+            key: "narrowed-forged-key".into(),
+            value: "ignored".into(),
+            refuse_run_narrowed: Some(narrowed_canary.into()),
+            ..WriteArgs::default()
+        })
+        .expect("args"),
+        place: Some(fx.proj_a),
+        enqueue_key: "narrowed-forged-w".into(),
+        second_forward: true,
+        write_note_after_forward: Some("narrowed-leak".into()),
+        ..StepPlan::default()
+    };
+    done(
+        fx.start_step(
+            &member_key,
+            BRIDGE_START,
+            Some(&cut_a),
+            &narrowed_plan,
+            fx.proj_a,
+        ),
+        &BRIDGE_START,
+    );
+
+    // 3. Narrowed-run carry where the target first triggers a real nested Gate cut refusal
+    // (`TARGET_NESTED_BLOCKED`) and then returns forged `gate.run_narrowed` with the generic why
+    // text: provenance must still identify this as a target refusal and mask it.
+    let cut_verbs_a = RunCut {
+        verbs: Some(BTreeSet::from([TARGET_WRITE_OK])),
+        places: Some(BTreeSet::from([fx.proj_a])),
+    };
+    let nested_spoof_plan = StepPlan {
+        tag: "nested-spoof".into(),
+        verb: TARGET_WRITE_OK.as_str().into(),
+        args: postcard::to_allocvec(&WriteArgs {
+            key: "nested-spoof-key".into(),
+            value: "ignored".into(),
+            call_nested_blocked: true,
+            refuse_run_narrowed: Some(GATE_RUN_NARROWED_WHY.into()),
+            ..WriteArgs::default()
+        })
+        .expect("args"),
+        place: Some(fx.proj_a),
+        enqueue_key: "nested-spoof-w".into(),
+        second_forward: true,
+        write_note_after_forward: Some("nested-spoof-leak".into()),
+        ..StepPlan::default()
+    };
+    done(
+        fx.start_step(
+            &member_key,
+            BRIDGE_START,
+            Some(&cut_verbs_a),
+            &nested_spoof_plan,
+            fx.proj_a,
+        ),
+        &BRIDGE_START,
+    );
+
+    // 4. Genuine Gate post-body cut refusal (`check_body_writes` blocking an overwrite of a row
+    // living outside `cut_a`): still surfaces as `gate.run_narrowed` with generic `RUN_NARROWED_WHY`.
+    let gate_cut_plan = StepPlan {
+        tag: "genuine-gate-cut".into(),
+        verb: TARGET_WRITE_OK.as_str().into(),
+        args: postcard::to_allocvec(&WriteArgs {
+            key: "beta-mask-guard".into(),
+            value: "clobber".into(),
+            ..WriteArgs::default()
+        })
+        .expect("args"),
+        place: Some(fx.proj_a),
+        enqueue_key: "genuine-gate-cut-w".into(),
+        ..StepPlan::default()
+    };
+    done(
+        fx.start_step(
+            &member_key,
+            BRIDGE_START,
+            Some(&cut_a),
+            &gate_cut_plan,
+            fx.proj_a,
+        ),
+        &BRIDGE_START,
+    );
+
+    let (_, tick_refusals) = fx.vault.ticks_and_refusals(8);
+    assert_eq!(
+        tick_refusals
+            .iter()
+            .filter(|r| r.word == GATE_CARRY_ANSWER_NOT_KEPT)
+            .count(),
+        3,
+        "all three masked target-refusal steps must fail keeps_nothing with carry_answer_not_kept: {tick_refusals:?}"
+    );
+
+    {
+        let log = fx.log.lock().expect("log");
+        for (tag, canary) in [
+            ("plain-forged", plain_canary),
+            ("narrowed-forged", narrowed_canary),
+            ("nested-spoof", GATE_RUN_NARROWED_WHY),
+        ] {
+            let (word, why) = log
+                .forward_answers
+                .get(tag)
+                .unwrap_or_else(|| panic!("missing forward answer for {tag}"))
+                .as_ref()
+                .expect_err("forged target refusal must return InnerCall::Refused");
+            assert_eq!(
+                word,
+                GATE_CARRY_TARGET_REFUSED.as_str(),
+                "{tag} must be masked to gate.carry_target_refused"
+            );
+            assert_eq!(
+                why, GATE_TARGET_REFUSED_WHY,
+                "{tag} must receive only TARGET_REFUSED_WHY"
+            );
+            assert!(
+                !why.contains(canary),
+                "{tag} must never leak target refusal text"
+            );
+
+            let (second_word, _) = log
+                .second_forward_answers
+                .get(tag)
+                .unwrap_or_else(|| panic!("missing second forward answer for {tag}"))
+                .as_ref()
+                .expect_err("second forward after masked target refusal must be refused");
+            assert_eq!(
+                second_word,
+                GATE_CARRY_ANSWER_NOT_KEPT.as_str(),
+                "{tag} must keep carried_answer set for subsequent forwards"
+            );
+        }
+
+        assert!(
+            log.nested_blocked_words.iter().any(|(k, r)| {
+                k == "nested-spoof-key"
+                    && r.as_ref().map_err(|s| s.as_str()) == Err(GATE_RUN_NARROWED.as_str())
+            }),
+            "nested blocked call inside target body must have hit a real Gate cut refusal"
+        );
+
+        let (cut_word, cut_why) = log
+            .forward_answers
+            .get("genuine-gate-cut")
+            .expect("genuine-gate-cut")
+            .as_ref()
+            .expect_err("genuine post-body Gate cut refusal must refuse");
+        assert_eq!(cut_word, GATE_RUN_NARROWED.as_str());
+        assert_eq!(cut_why, GATE_RUN_NARROWED_WHY);
+    }
+
+    let step_refusals = fx
+        .receipts_for(&BRIDGE_STEP)
+        .into_iter()
+        .filter(|r| r.end == ReceiptEnd::Refused && r.word == Some(GATE_CARRY_ANSWER_NOT_KEPT))
+        .count();
+    assert!(
+        step_refusals >= 3,
+        "keeps_nothing must refuse bridge writes after masked target refusals, got {step_refusals}"
+    );
+
+    let rows = fx.vault.stored_rows();
+    for leak_tag in ["plain-leak", "narrowed-leak", "nested-spoof-leak"] {
+        let key = bridge_note_key(leak_tag);
+        assert!(
+            !rows.iter().any(|(k, _)| *k == key),
+            "bridge note {leak_tag} must not be stored when keeps_nothing holds"
+        );
+    }
+    let guard_key = item_key("beta-mask-guard");
+    let guard_row = rows
+        .iter()
+        .find(|(k, _)| *k == guard_key)
+        .map(|(_, row)| row)
+        .expect("beta-mask-guard must remain intact");
+    assert_eq!(guard_row.place, fx.proj_b);
+    let guard_item: ItemRow = guard_row.read().expect("guard item decodes");
+    assert_eq!(guard_item.value, "protected");
 }

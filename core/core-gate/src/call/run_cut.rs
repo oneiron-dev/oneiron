@@ -26,14 +26,127 @@ use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View, Want};
 use core_run::{PackWorkRow, TryState, WorkId};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 
 /// Purpose of the deterministic binding id connecting a `PackWorkRow` and its `RunCutRecord`.
 pub(crate) const PURPOSE_RUN_CUT: Purpose = Purpose::new("gate.run_cut");
 /// Purpose of child agent-run ids minted for descendant work without a carry session of its own.
 pub(crate) const PURPOSE_AGENT_RUN: Purpose = Purpose::new("gate.agent_run");
 
+struct ForwardCutFrame {
+    call: CallId,
+    in_pack_body: bool,
+    gate_cut_refused: bool,
+}
+
+thread_local! {
+    static FORWARD_CUT_FRAMES: RefCell<Vec<ForwardCutFrame>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Scoped provenance tracker for one forwarded act (`nested::GateCalls::inner_act`).
+/// Distinguishes a Gate-raised cut refusal from any refusal returned by a target pack body.
+pub(crate) struct ForwardCutScope {
+    depth: Option<usize>,
+}
+
+impl ForwardCutScope {
+    pub(crate) fn enter_if(forwarded: bool, call: CallId) -> Self {
+        if !forwarded {
+            return Self { depth: None };
+        }
+        FORWARD_CUT_FRAMES.with_borrow_mut(|frames| {
+            frames.push(ForwardCutFrame {
+                call,
+                in_pack_body: false,
+                gate_cut_refused: false,
+            });
+            Self {
+                depth: Some(frames.len()),
+            }
+        })
+    }
+
+    pub(crate) fn into_gate_cut_refused(self) -> bool {
+        let Some(depth) = self.depth else {
+            return false;
+        };
+        let refused = FORWARD_CUT_FRAMES.with_borrow(|frames| {
+            frames
+                .get(depth - 1)
+                .is_some_and(|frame| frame.gate_cut_refused)
+        });
+        refused
+    }
+}
+
+impl Drop for ForwardCutScope {
+    fn drop(&mut self) {
+        if let Some(depth) = self.depth.take() {
+            FORWARD_CUT_FRAMES.with_borrow_mut(|frames| {
+                frames.truncate(depth - 1);
+            });
+        }
+    }
+}
+
+/// Marks the live execution span of a pack body (`nested::GateCalls`) so cut refusals raised
+/// during nested calls or reads inside a target pack body never masquerade as the forwarded act's
+/// own post-body Gate cut refusal.
+pub(crate) struct PackBodyScope {
+    depth: Option<usize>,
+}
+
+impl PackBodyScope {
+    pub(crate) fn enter(call: CallId) -> Self {
+        FORWARD_CUT_FRAMES.with_borrow_mut(|frames| {
+            let Some(top) = frames.last_mut() else {
+                return Self { depth: None };
+            };
+            if top.call != call {
+                return Self { depth: None };
+            }
+            top.in_pack_body = true;
+            top.gate_cut_refused = false;
+            Self {
+                depth: Some(frames.len()),
+            }
+        })
+    }
+}
+
+impl Drop for PackBodyScope {
+    fn drop(&mut self) {
+        if let Some(depth) = self.depth.take() {
+            FORWARD_CUT_FRAMES.with_borrow_mut(|frames| {
+                if let Some(frame) = frames.get_mut(depth - 1) {
+                    frame.in_pack_body = false;
+                }
+            });
+        }
+    }
+}
+
+fn mark_gate_cut_refused() {
+    FORWARD_CUT_FRAMES.with_borrow_mut(|frames| {
+        if let Some(frame) = frames.last_mut()
+            && !frame.in_pack_body
+        {
+            frame.gate_cut_refused = true;
+        }
+    });
+}
+
 pub(crate) fn run_narrowed() -> Refusal {
+    mark_gate_cut_refused();
+    generic_run_narrowed()
+}
+
+pub(crate) fn generic_run_narrowed() -> Refusal {
     Refusal::new(RUN_NARROWED, RUN_NARROWED_WHY)
+}
+
+fn ceiling_cut<T>(res: Result<T, Refusal>) -> Result<T, Refusal> {
+    res.map_err(|_| run_narrowed())
 }
 
 /// Deterministic binding id for one `(work, opening_act)` pair.
@@ -231,12 +344,12 @@ pub(crate) fn pending_launch_draft(
     judged: &Judged,
     cut: &RunCut,
 ) -> Result<Draft, Refusal> {
-    let hold_ceiling = LaunchCeiling::freeze(
+    let hold_ceiling = ceiling_cut(LaunchCeiling::freeze(
         read,
         f.actor.holder(),
         f.actor.holder(),
         Some(&judged.owner),
-    )?;
+    ))?;
     let pending = PendingLaunchCut {
         call: f.call.0,
         request: f.request,
@@ -371,12 +484,12 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         ceilings.push(hc);
     }
     let agent_holder = Holder::person(core_people::PersonId(agent));
-    ceilings.push(LaunchCeiling::freeze(
+    ceilings.push(ceiling_cut(LaunchCeiling::freeze(
         read,
         starter,
         agent_holder,
         Some(args.pack),
-    )?);
+    ))?);
 
     let binding = binding_id(args.work, args.opening_act);
     let run_id = match args.session {
@@ -612,7 +725,7 @@ pub(crate) fn admit_cut_after_power(
         return Ok(());
     }
     for c in &active.record.ceilings {
-        c.admit_act(
+        ceiling_cut(c.admit_act(
             read,
             &judged.owner,
             &judged.verb,
@@ -620,7 +733,7 @@ pub(crate) fn admit_cut_after_power(
             &judged.power,
             &judged.power.allowed,
             &judged.money,
-        )?;
+        ))?;
     }
     Ok(())
 }
@@ -637,7 +750,7 @@ pub(crate) fn admit_cut_wait(
         return Ok(());
     }
     for c in &active.record.ceilings {
-        c.admit_wait(facts, &judged.power, &judged.wait)?;
+        ceiling_cut(c.admit_wait(facts, &judged.power, &judged.wait))?;
     }
     Ok(())
 }
@@ -745,7 +858,7 @@ pub(crate) fn admit_cut_pre_commit(
     admit_cut(active, f, &judged.input, firing.as_ref())?;
     if !active.is_carrier_work_try(f) {
         for c in &active.record.ceilings {
-            c.admit_act(
+            ceiling_cut(c.admit_act(
                 read,
                 &judged.owner,
                 &judged.verb,
@@ -753,8 +866,8 @@ pub(crate) fn admit_cut_pre_commit(
                 &judged.power,
                 allowed,
                 &judged.money,
-            )?;
-            c.admit_owner_open(&judged.verb.name, owner_access_used)?;
+            ))?;
+            ceiling_cut(c.admit_owner_open(&judged.verb.name, owner_access_used))?;
         }
     }
     Ok(())
