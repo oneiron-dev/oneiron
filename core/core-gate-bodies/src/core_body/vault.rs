@@ -4,7 +4,7 @@
 //! identity and how it is rooted.
 
 use super::{draft, effects, needs_root, output, read, write};
-use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, ReceiptEnd, ReceiptId};
+use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, Receipt, ReceiptEnd, ReceiptId};
 use core_decls::grant::Holder;
 use core_grant::HolderPerson;
 use core_rows::scope::Moment;
@@ -170,6 +170,96 @@ pub struct ReceiptListed {
 pub struct ReceiptsPage {
     pub receipts: Vec<ReceiptListed>,
     pub next: Option<ReceiptsCursor>,
+}
+
+/// Errors returned by [`fold_receipt_range`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiptRangeError {
+    /// The view does not keep the `gate.receipt_by_time` index.
+    MissingIndex,
+}
+
+/// Move a half-open range past a cursor or the last key of a filtered fetch.
+/// Appending zero gives the first byte string strictly greater than a key.
+fn advance(lo: &mut Vec<u8>, hi: &mut Option<Vec<u8>>, mut key: Vec<u8>, newest: bool) {
+    if newest {
+        if hi.as_ref().is_none_or(|end| key < *end) {
+            *hi = Some(key);
+        }
+    } else {
+        key.push(0);
+        if key > *lo {
+            *lo = key;
+        }
+    }
+}
+
+fn fold_batch<T>(
+    rows: &[(Vec<u8>, core_rows::store::Row)],
+    size: usize,
+    values: &mut Vec<T>,
+    last_cursor: &mut Option<ReceiptsCursor>,
+    collect: &mut dyn FnMut(&Receipt) -> Option<T>,
+) -> bool {
+    for (_, row) in rows {
+        let Ok(head) = row.read_in_form::<Receipt>() else {
+            continue;
+        };
+        let Some(value) = collect(&head) else {
+            continue;
+        };
+        if values.len() == size {
+            return true;
+        }
+        *last_cursor = Some(ReceiptsCursor {
+            at: head.at,
+            receipt: head.id,
+        });
+        values.push(value);
+    }
+    false
+}
+
+/// Walks the `gate.receipt_by_time` index over the inclusive `[from, to]` stretch in `order`,
+/// strictly after `after`, collecting at most `size` admitted values from `collect`.
+///
+/// Filtering happens before page sizing and visible lookahead: returning `None` from `collect`
+/// rejects the head without consuming a page slot or lookahead, and only the last admitted head
+/// advances the returned cursor. Returns [`ReceiptRangeError::MissingIndex`] when the view does
+/// not keep `gate.receipt_by_time`, never falling back to a full table scan.
+pub fn fold_receipt_range<T>(
+    view: &dyn View,
+    from: Moment,
+    to: Moment,
+    order: ReceiptsOrder,
+    after: Option<ReceiptsCursor>,
+    size: usize,
+    collect: &mut dyn FnMut(&Receipt) -> Option<T>,
+) -> Result<(Vec<T>, Option<ReceiptsCursor>), ReceiptRangeError> {
+    let newest = order == ReceiptsOrder::Newest;
+    let mut lo = from.0.to_be_bytes().to_vec();
+    let mut hi = to.0.checked_add(1).map(|t| t.to_be_bytes().to_vec());
+    if let Some(cursor) = after {
+        advance(&mut lo, &mut hi, cursor.index_key(), newest);
+    }
+    let mut values = Vec::new();
+    let mut last_cursor = None;
+    let mut batch = size.saturating_add(1);
+    let cap = (RECEIPTS_PAGE + 1).max(batch);
+    loop {
+        let rows = view
+            .indexed_range(&RECEIPT_BY_TIME, &lo, hi.as_deref(), batch, newest)
+            .ok_or(ReceiptRangeError::MissingIndex)?;
+        let full = rows.len() == batch;
+        if fold_batch(&rows, size, &mut values, &mut last_cursor, collect) {
+            return Ok((values, last_cursor));
+        }
+        let Some((last, _)) = full.then(|| rows.last()).flatten() else {
+            return Ok((values, None));
+        };
+        advance(&mut lo, &mut hi, last.clone(), newest);
+        batch = batch.saturating_mul(2).min(cap);
+    }
 }
 
 #[path = "record_filter.rs"]

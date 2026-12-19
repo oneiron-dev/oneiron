@@ -9,7 +9,7 @@
 
 use super::super::words::INPUT_UNREADABLE;
 use super::{
-    Did, RECEIPT_BY_TIME, RECEIPTS, RECEIPTS_PAGE, ReceiptListed, ReceiptsAsk, ReceiptsByGrantAsk,
+    Did, RECEIPTS, ReceiptListed, ReceiptRangeError, ReceiptsAsk, ReceiptsByGrantAsk,
     ReceiptsCursor, ReceiptsOrder, ReceiptsRecordAsk, TABLE_RECEIPT, TABLE_RECEIPT_LINE,
     TABLE_RECEIPT_LINE_HERE,
 };
@@ -42,8 +42,8 @@ pub struct ReceiptsFilterAsk {
     /// The oldest first (the default) or the newest first.
     #[serde(default)]
     pub order: ReceiptsOrder,
-    /// The receipts one page holds: `1` to [`RECEIPTS_PAGE`], a larger one cut to it; `None` is
-    /// [`RECEIPTS_PAGE`]; `0` is refused as a bad form.
+    /// The receipts one page holds: `1` to [`super::RECEIPTS_PAGE`], a larger one cut to it;
+    /// `None` is [`super::RECEIPTS_PAGE`]; `0` is refused as a bad form.
     #[serde(default)]
     pub size: Option<usize>,
     /// When `Some(true)`, keep only acts (`Did::Act`); when `Some(false)`, keep acts and reads
@@ -250,7 +250,10 @@ pub(super) fn collect_page(
     ask: &ReceiptsFilterAsk,
     size: usize,
 ) -> ReceiptsCountedPage {
-    indexed_page(view, ask, size).unwrap_or_else(|| scan_page(view, ask, size))
+    match indexed_page(view, ask, size) {
+        Ok(page) => page,
+        Err(ReceiptRangeError::MissingIndex) => scan_page(view, ask, size),
+    }
 }
 
 fn is_upkeep(r: &Receipt) -> bool {
@@ -296,105 +299,82 @@ fn listed(r: &Receipt, did: Did) -> ReceiptListed {
     }
 }
 
-/// Accumulates one page of matches and separates committed upkeep (up through the page's last
+/// Tracks per-page filtering and separates committed upkeep (up through the page's last
 /// returned match) from lookahead upkeep (after the page is full, held until exhaustion and
 /// discarded if another match exists for the next page).
-struct PageCollector {
+struct FilterState {
     size: usize,
     counted: bool,
-    receipts: Vec<ReceiptListed>,
-    more: bool,
+    admitted: usize,
     upkeep_committed: u64,
     upkeep_lookahead: u64,
 }
 
-impl PageCollector {
+impl FilterState {
     fn new(size: usize, counted: bool) -> Self {
         Self {
             size,
             counted,
-            receipts: Vec::new(),
-            more: false,
+            admitted: 0,
             upkeep_committed: 0,
             upkeep_lookahead: 0,
         }
     }
 
-    fn done(&self) -> bool {
-        self.more
-    }
-
     fn note_upkeep(&mut self) {
-        if self.receipts.len() < self.size {
+        if self.admitted < self.size {
             self.upkeep_committed += 1;
         } else {
             self.upkeep_lookahead += 1;
         }
     }
 
-    fn push(&mut self, view: &dyn View, ask: &ReceiptsFilterAsk, r: &Receipt) {
+    fn admit(
+        &mut self,
+        view: &dyn View,
+        ask: &ReceiptsFilterAsk,
+        r: &Receipt,
+    ) -> Option<ReceiptListed> {
         if ask.under.is_some_and(|grant| !r.under.contains(&grant)) {
-            return;
+            return None;
         }
         if ask.actor.is_some_and(|actor| r.actor != actor) {
-            return;
+            return None;
         }
         if self.counted && is_upkeep(r) {
             self.note_upkeep();
-            return;
+            return None;
         }
         if ask.non_applied == Some(true) && r.end == ReceiptEnd::Applied {
-            return;
+            return None;
         }
-        if self.receipts.len() == self.size {
-            if ask.acts_only != Some(true) || wrote(view, r) {
-                self.more = true;
-            }
-            return;
+        if self.admitted == self.size {
+            return (ask.acts_only != Some(true) || wrote(view, r)).then(|| listed(r, Did::Read));
         }
         let did = if wrote(view, r) { Did::Act } else { Did::Read };
         if ask.acts_only == Some(true) && did != Did::Act {
-            return;
+            return None;
         }
-        self.receipts.push(listed(r, did));
+        self.admitted += 1;
+        Some(listed(r, did))
     }
 
-    fn finish(self) -> ReceiptsCountedPage {
-        let next = self
-            .more
-            .then(|| {
-                self.receipts.last().map(|r| ReceiptsCursor {
-                    at: r.at,
-                    receipt: r.receipt,
-                })
-            })
-            .flatten();
+    fn finish(
+        self,
+        receipts: Vec<ReceiptListed>,
+        next: Option<ReceiptsCursor>,
+    ) -> ReceiptsCountedPage {
         let upkeep = self.counted.then(|| {
-            if self.more {
+            if next.is_some() {
                 self.upkeep_committed
             } else {
                 self.upkeep_committed + self.upkeep_lookahead
             }
         });
         ReceiptsCountedPage {
-            receipts: self.receipts,
+            receipts,
             next,
             upkeep,
-        }
-    }
-}
-
-/// Move a half-open range past a cursor or the last key of a filtered fetch.
-/// Appending zero gives the first byte string strictly greater than a key.
-fn advance(lo: &mut Vec<u8>, hi: &mut Option<Vec<u8>>, mut key: Vec<u8>, newest: bool) {
-    if newest {
-        if hi.as_ref().is_none_or(|end| key < *end) {
-            *hi = Some(key);
-        }
-    } else {
-        key.push(0);
-        if key > *lo {
-            *lo = key;
         }
     }
 }
@@ -403,37 +383,18 @@ fn indexed_page(
     view: &dyn View,
     ask: &ReceiptsFilterAsk,
     size: usize,
-) -> Option<ReceiptsCountedPage> {
-    let newest = ask.order == ReceiptsOrder::Newest;
-    let mut lo = ask.from.0.to_be_bytes().to_vec();
-    let mut hi = ask.to.0.checked_add(1).map(|t| t.to_be_bytes().to_vec());
-    if let Some(cursor) = ask.after {
-        advance(&mut lo, &mut hi, cursor.index_key(), newest);
-    }
-    let mut collector = PageCollector::new(size, ask.is_counted());
-    let mut batch = size + 1;
-    let cap = RECEIPTS_PAGE + 1;
-    loop {
-        let rows = view.indexed_range(&RECEIPT_BY_TIME, &lo, hi.as_deref(), batch, newest)?;
-        let full = rows.len() == batch;
-        for (_, row) in &rows {
-            let Ok(head) = row.read_in_form::<Receipt>() else {
-                continue;
-            };
-            collector.push(view, ask, &head);
-            if collector.done() {
-                return Some(collector.finish());
-            }
-        }
-        if !full {
-            return Some(collector.finish());
-        }
-        let Some((last, _)) = rows.last() else {
-            return Some(collector.finish());
-        };
-        advance(&mut lo, &mut hi, last.clone(), newest);
-        batch = batch.saturating_mul(2).min(cap);
-    }
+) -> Result<ReceiptsCountedPage, ReceiptRangeError> {
+    let mut state = FilterState::new(size, ask.is_counted());
+    let (receipts, next) = super::fold_receipt_range(
+        view,
+        ask.from,
+        ask.to,
+        ask.order,
+        ask.after,
+        size,
+        &mut |head| state.admit(view, ask, head),
+    )?;
+    Ok(state.finish(receipts, next))
 }
 
 fn scan_page(view: &dyn View, ask: &ReceiptsFilterAsk, size: usize) -> ReceiptsCountedPage {
@@ -446,14 +407,25 @@ fn scan_page(view: &dyn View, ask: &ReceiptsFilterAsk, size: usize) -> ReceiptsC
         .filter(|r| after.is_none_or(|after| ask.order.compare((r.at, r.id), after).is_gt()))
         .collect();
     heads.sort_by(|a, b| ask.order.compare((a.at, a.id), (b.at, b.id)));
-    let mut collector = PageCollector::new(size, ask.is_counted());
+    let mut state = FilterState::new(size, ask.is_counted());
+    let mut receipts = Vec::new();
+    let mut last_cursor = None;
+    let mut next = None;
     for head in &heads {
-        collector.push(view, ask, head);
-        if collector.done() {
+        let Some(item) = state.admit(view, ask, head) else {
+            continue;
+        };
+        if receipts.len() == size {
+            next = last_cursor;
             break;
         }
+        last_cursor = Some(ReceiptsCursor {
+            at: head.at,
+            receipt: head.id,
+        });
+        receipts.push(item);
     }
-    collector.finish()
+    state.finish(receipts, next)
 }
 
 #[cfg(test)]
