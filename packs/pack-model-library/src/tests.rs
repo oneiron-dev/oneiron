@@ -929,3 +929,15 @@ fn lead_can_create_initial_plan_and_zero_cap_still_allows_unproposed_entries() {
         (0, 100, 250)
     );
 }
+
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.1.0 b6f7008c07b6a3fb84d19bdaf3429951d394cfb478b58dc250a02a654847b934",
+    );
+}
+
+#[rustfmt::skip]
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;
