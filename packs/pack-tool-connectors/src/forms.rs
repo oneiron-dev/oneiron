@@ -4,6 +4,8 @@
 //! order written. A JSON value (a schema, a call's arguments, a reply) travels as its JSON TEXT in a `String`.
 //! A row is written in the stored form by name (`Draft::in_form`), so a field with a default can be added later.
 
+pub mod mcp;
+
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use serde::{Deserialize, Serialize};
@@ -55,7 +57,9 @@ impl ToolClass {
     /// `Send` batch, and a `Send` tool admits no `Destructive` batch.
     pub fn within(self, described: ToolClass, described_sends: bool) -> bool {
         use ToolClass::*;
-        self == described || matches!((self, described), (Read, _) | (Write, Destructive | Send)) || (described_sends && matches!((self, described), (Send, Destructive)))
+        self == described
+            || matches!((self, described), (Read, _) | (Write, Destructive | Send))
+            || (described_sends && matches!((self, described), (Send, Destructive)))
     }
 
     /// The classes a tool of this class is listed under in the compare of two declarations: each step of
@@ -64,7 +68,13 @@ impl ToolClass {
     /// move between Send and another class waits for the Owner's yes.
     pub fn listed_under(self, sends: bool) -> &'static [ToolClass] {
         use ToolClass::*;
-        match (self, sends) { (Read, _) => &[Read], (Write, _) => &[Read, Write], (Destructive, false) => &[Read, Write, Destructive], (Destructive, true) => &[Read, Write, Destructive, Send], (Send, _) => &[Send] }
+        match (self, sends) {
+            (Read, _) => &[Read],
+            (Write, _) => &[Read, Write],
+            (Destructive, false) => &[Read, Write, Destructive],
+            (Destructive, true) => &[Read, Write, Destructive, Send],
+            (Send, _) => &[Send],
+        }
     }
 }
 
@@ -164,7 +174,11 @@ pub struct ToolRow {
 /// The verb class a tool is called under: a writing tool that reaches a person or the public outside the vault, or
 /// whose lister did not say, is a send and is called only as `Send` (`tools.call.send`, it asks every time).
 pub fn called_as(class: ToolClass, stays_inside: bool) -> ToolClass {
-    if class == ToolClass::Write && !stays_inside { ToolClass::Send } else { class }
+    if class == ToolClass::Write && !stays_inside {
+        ToolClass::Send
+    } else {
+        class
+    }
 }
 
 /// True when a call of a tool of this class reaches, or may reach, a person or the public outside the vault.
@@ -396,7 +410,11 @@ pub fn ceiling_binds(data_ceiling: DataClass) -> bool {
 /// The bounds the slate shows for this tool that nothing enforces yet.
 pub fn not_enforced_yet(data_ceiling: DataClass, price_micros: Option<u64>) -> Vec<String> {
     let ceiling = ceiling_binds(data_ceiling).then_some(CEILING_NOT_ENFORCED);
-    ceiling.into_iter().chain(price_micros.map(|_| PRICE_NOT_ENFORCED)).map(str::to_owned).collect()
+    ceiling
+        .into_iter()
+        .chain(price_micros.map(|_| PRICE_NOT_ENFORCED))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What `tools.catalog` answers.

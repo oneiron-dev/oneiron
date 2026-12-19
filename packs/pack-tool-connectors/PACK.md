@@ -16,3 +16,8 @@ hash.
   read of a tool that takes a header argument is made.
 - A destructive tool shows what it would do first; it runs on a call that says `explicit`.
 - A server is called only after its probes passed or the Owner attested it.
+- A `2026-07-28` MCP tool server is registered directly by the Owner after live `server/discover` confirms the pin,
+  bounded by `tools.mcp.bounds` (`list_pages`, `screen_text_bytes`). Each `tools.call.read` sends one stateless POST
+  without pre-call discovery, refusing version errors and mid-call server asks without storing or releasing anything.
+  Protocol drift detected during registration or refresh commits a disabled hold; `tools.mcp.status` shows redacted
+  live or held status to the Owner.
