@@ -529,20 +529,37 @@ pub struct Piece {
     pub content: String,
 }
 
-/// The usage a far side reported for one named send, as the pack's reader read it.
+/// Token counts as reported, with zero for any count not named. Input already includes
+/// cache reads and writes; output already includes reasoning. Do not add them again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
+    pub reasoning_tokens: u64,
 }
 
-/// The end of a named answer, as the pack's reader read it: ONE finished answer in the pack's own
-/// form, and the usage the far side reported, when it did.
+/// The amount the far side stated in a declared unit, never computed from usage or a catalogue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Price {
+    pub amount: u64,
+    pub unit: Name,
+}
+
+/// The far side may report either part independently. Missing is distinct from a reported zero.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reported {
+    pub usage: Option<Usage>,
+    pub price: Option<Price>,
+}
+
+/// One finished answer in the pack's own form and what its reader found reported alongside it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finished {
     #[serde(with = "core_rows::form::bytes")]
     pub answer: Vec<u8>,
-    pub usage: Option<Usage>,
+    pub reported: Reported,
 }
 
 /// A pack's reader of ONE named send's answer ([`crate::CompiledBody::named_reader`]). The core

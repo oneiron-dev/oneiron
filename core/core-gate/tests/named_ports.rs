@@ -7,13 +7,17 @@
 use core_base::register::{Name, Refusal};
 use core_base::{Id, Purpose};
 use core_gate::effect::{Beside, LookUp, OutsidePort, SendOutcome, WireRequest};
-use core_gate::host::named::{End, Event, Facts, Issued, Issuer, Job, Verified};
+use core_gate::host::named::{
+    ActiveUse, End, Event, Facts, Issued, Issuer, IssuerFacts, Job, Line, Verified,
+};
 use core_gate::open::{OpenArgs, Start, StoreAt};
 use core_gate::tick::TickBudget;
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, ReceiptEnd, Times};
 use core_line::{Unit, UnitClass};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::outside::named::{Endpoint, Frame, Quote, Transport, Usage};
+use core_pack_api::outside::named::{
+    Endpoint, Finished, Frame, Price, Quote, Reported, Transport, Usage,
+};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, BoundEnvelope, CompiledBody, CoreCalls, Declaration,
     EffectDecl, FarAnswer, HookOutcome, HookPoint, InnerCall, LookUpVerdict, Pin, PortAnswer,
@@ -394,6 +398,41 @@ impl OutsidePort for Streams {
     }
 }
 
+fn request_facts(reported: Reported) -> Facts {
+    let named = frame();
+    Facts {
+        sent_under: id("an act"),
+        key: named.key,
+        name: named.name,
+        digest: named.digest,
+        transport: named.transport,
+        quote: named.quote,
+        reported,
+    }
+}
+
+fn issuer_facts() -> IssuerFacts {
+    IssuerFacts {
+        line: Line {
+            provider: "plain".into(),
+            payer: id("payer"),
+            class: UnitClass::Credit,
+            unit: Name::new("plain.credit"),
+            cap: Some(20_000),
+        },
+        place: Place::whole_world(id("home")),
+        account: None,
+        person: Some(id("person")),
+        tree: None,
+        project: None,
+        purpose: Some("inference".into()),
+        ancestors: vec![id("parent")],
+        at: Moment(200),
+        active_uses: Vec::new(),
+        amount: 500,
+    }
+}
+
 /// An issuer that reserves a quote's tokens at the price per token its read gives.
 struct PerToken;
 
@@ -401,13 +440,18 @@ impl Issuer for PerToken {
     fn reads(&self) -> Name {
         Name::new("plain.price_per_token")
     }
-    fn issue(&self, read: &Verified, facts: &Facts) -> Result<Issued, Refusal> {
+    fn issue(
+        &self,
+        read: &Verified,
+        facts: &Facts,
+        issuer: &IssuerFacts,
+    ) -> Result<Issued, Refusal> {
         let price = read.bytes.first().copied().ok_or_else(not_asked)?;
         let tokens = facts.quote.context_tokens + facts.quote.max_output_tokens;
         Ok(Issued {
-            scope: Place::whole_world(id("home")),
+            scope: issuer.place,
             amount: tokens * u64::from(price),
-            unit: Unit::new(UnitClass::Credit, Name::new("plain.credit")),
+            unit: Unit::new(issuer.line.class, issuer.line.unit.clone()),
             evidence: read.bytes.clone(),
         })
     }
@@ -447,24 +491,20 @@ fn a_port_and_a_host_that_fill_the_hooks_are_handed_through() {
     };
     let issuer = ports.named_issuer.as_deref().expect("the host's issuer");
     assert_eq!(format!("{issuer:?}"), "named::Issuer");
-    let named = frame();
-    let facts = Facts {
-        sent_under: id("an act"),
-        key: named.key,
-        name: named.name,
-        digest: named.digest,
-        transport: named.transport,
-        quote: named.quote,
+    let facts = request_facts(Reported {
         usage: Some(Usage {
             input_tokens: 4_000,
             output_tokens: 100,
+            ..Usage::default()
         }),
-    };
+        price: None,
+    });
+    let context = issuer_facts();
     let read = Verified {
         read: issuer.reads(),
         bytes: vec![3],
     };
-    let issued = issuer.issue(&read, &facts).expect("issued");
+    let issued = issuer.issue(&read, &facts, &context).expect("issued");
     assert_eq!(
         (issued.amount, issued.evidence),
         ((4_096 + 512) * 3, vec![3])
@@ -475,10 +515,83 @@ fn a_port_and_a_host_that_fill_the_hooks_are_handed_through() {
     };
     assert_eq!(
         issuer
-            .issue(&unread, &facts)
+            .issue(&unread, &facts, &context)
             .map_err(|refusal| refusal.word),
         Err(NOT_ASKED)
     );
+}
+
+#[test]
+fn the_issuer_receives_history_report_and_active_uses_separately() {
+    struct Inspect {
+        reported: Reported,
+        context: IssuerFacts,
+    }
+
+    impl Issuer for Inspect {
+        fn reads(&self) -> Name {
+            PerToken.reads()
+        }
+        fn issue(
+            &self,
+            read: &Verified,
+            facts: &Facts,
+            issuer: &IssuerFacts,
+        ) -> Result<Issued, Refusal> {
+            assert_eq!(read.read, self.reads());
+            assert_eq!(read.bytes, [2]);
+            assert_eq!(facts.reported, self.reported);
+            assert_eq!(issuer, &self.context);
+            PerToken.issue(read, facts, issuer)
+        }
+    }
+
+    let finished = Finished {
+        answer: b"answer".to_vec(),
+        reported: Reported {
+            usage: None,
+            price: Some(Price {
+                amount: 17,
+                unit: Name::new("model.unit.micro_usd"),
+            }),
+        },
+    };
+    let mut context = issuer_facts();
+    context.active_uses.push(ActiveUse {
+        key: id("earlier use"),
+        line: context.line.clone(),
+        place: context.place,
+        account: None,
+        person: context.person,
+        tree: Some(id("tree")),
+        project: Some("draft".into()),
+        purpose: None,
+        ancestors: vec![],
+        at: Moment(100),
+        held: 70,
+        spent: 30,
+        occupies_slot: true,
+    });
+    let ports = Ports {
+        named_issuer: Some(Arc::new(Inspect {
+            reported: finished.reported.clone(),
+            context: context.clone(),
+        })),
+        ..Ports::default()
+    };
+    let issuer = ports.named_issuer.as_deref().expect("the host's issuer");
+    let read = Verified {
+        read: issuer.reads(),
+        bytes: vec![2],
+    };
+    let facts = request_facts(finished.reported);
+    let issued = issuer.issue(&read, &facts, &context).expect("issued");
+    assert_eq!(issued.scope, context.place);
+    assert_eq!(
+        issued.unit,
+        Unit::new(UnitClass::Credit, Name::new("plain.credit"))
+    );
+    assert_eq!(issued.amount, (4_096 + 512) * 2);
 }
 
 fn host(gate: &mut Gate, name: &str, verb: Name, args: &[u8], ms: u64) -> CallAnswer {

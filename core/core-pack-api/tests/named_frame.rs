@@ -9,7 +9,9 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::outside::named::{Endpoint, Frame, Quote, Transport, words};
+use core_pack_api::outside::named::{
+    Endpoint, Finished, Frame, Price, Quote, Reported, Transport, Usage, words,
+};
 use core_pack_api::rows::form;
 use core_pack_api::{LoginUse, RequestFrame};
 use std::collections::BTreeMap;
@@ -625,4 +627,58 @@ fn a_legacy_request_is_written_byte_for_byte_as_before() {
     );
     assert_eq!(hex::encode(&request.encode()), pinned);
     assert_eq!(RequestFrame::read(&request.encode()), Some(request));
+}
+
+#[test]
+fn no_report_is_distinct_from_zero_usage_or_a_zero_price() {
+    let absent = Reported::default();
+    assert_eq!(Finished::default().reported, absent);
+    assert_eq!(absent.usage, None);
+    assert_eq!(absent.price, None);
+    let zero = Usage {
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+    };
+    assert_eq!(Usage::default(), zero);
+    let stored = |usage, price| form::encode(&Reported { usage, price }).expect("a report");
+    let missing = form::encode(&absent).expect("an empty report");
+    assert_ne!(missing, stored(Some(zero), None));
+    assert_ne!(missing, stored(None, Some(price(0))));
+}
+
+fn price(amount: u64) -> Price {
+    Price {
+        amount,
+        unit: Name::new("model.unit.micro_usd"),
+    }
+}
+
+#[test]
+fn a_finished_answer_round_trips_usage_and_price_independently() {
+    let counts = Usage {
+        input_tokens: 80,
+        cache_read_tokens: 30,
+        cache_write_tokens: 10,
+        output_tokens: 19,
+        reasoning_tokens: 7,
+    };
+    for (usage, price) in [
+        (None, None),
+        (Some(Usage::default()), None),
+        (None, Some(price(0))),
+        (None, Some(price(41))),
+        (Some(counts), None),
+        (Some(counts), Some(price(53))),
+    ] {
+        let finished = Finished {
+            answer: vec![0, 0xff, 1],
+            reported: Reported { usage, price },
+        };
+        let stored = form::encode(&finished).expect("a finished answer has a form");
+        let decoded: Finished = form::decode(&stored).expect("the form reads back");
+        assert_eq!(decoded, finished);
+    }
 }

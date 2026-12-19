@@ -8,9 +8,9 @@
 
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_line::Unit;
-use core_pack_api::outside::named::{Quote, Transport, Usage};
-use core_rows::scope::Place;
+use core_line::{Unit, UnitClass};
+use core_pack_api::outside::named::{Quote, Reported, Transport};
+use core_rows::scope::{Moment, Place};
 
 /// One named send a port started ([`crate::effect::OutsidePort::start_named`]), drained without
 /// waiting. The port keeps what arrived until it is drained.
@@ -55,15 +55,20 @@ pub enum End {
 
 /// The trusted issuer of named sends: a host's own callback ([`crate::host::Ports::named_issuer`]).
 /// It names the read it needs; the Gate makes that read and verifies it, then hands the issuer the
-/// result with the facts the Gate trusts of the request and of its usage. The issuer answers with
-/// the scope the send is authorized at, the amount to reserve in the line's unit and its evidence,
-/// or refuses. A body's quote ([`Facts::quote`]) is input to it, never a permit.
+/// signed history ([`Verified`]), the request and report ([`Facts`]) and the line and its uses
+/// ([`IssuerFacts`]) separately. Only the issuer decides whether to authorize the send and what
+/// to reserve. A body's quote ([`Facts::quote`]) is input to it, never a permit.
 /// It can NOT send, read a row or reach a port: it is handed values and answers one.
 pub trait Issuer {
     /// The read the issuer needs, by name.
     fn reads(&self) -> Name;
     /// What the issuer gives for one named send.
-    fn issue(&self, read: &Verified, facts: &Facts) -> Result<Issued, Refusal>;
+    fn issue(
+        &self,
+        read: &Verified,
+        facts: &Facts,
+        issuer: &IssuerFacts,
+    ) -> Result<Issued, Refusal>;
 }
 
 /// An issuer, as a host's ports hold it, shows its kind alone: nothing of what it reads or holds.
@@ -84,7 +89,7 @@ pub struct Verified {
 
 /// What the Gate trusts of one named send: the act it is sent under, the endpoint by the key of
 /// its map, its name there and its digest, the transport, the body's quote, and, once the answer
-/// was read, the usage the far side reported.
+/// was read, the reader's [`Reported`] value unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     pub sent_under: Id,
@@ -93,7 +98,51 @@ pub struct Facts {
     pub digest: Id,
     pub transport: Transport,
     pub quote: Quote,
-    pub usage: Option<Usage>,
+    pub reported: Reported,
+}
+
+/// The provider and payer of a line, the unit it counts and its cap, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub provider: String,
+    pub payer: Id,
+    pub class: UnitClass,
+    pub unit: Name,
+    pub cap: Option<u64>,
+}
+
+/// The proposed use and the uses already active. These facts do not authorize the send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssuerFacts {
+    pub line: Line,
+    pub place: Place,
+    pub account: Option<String>,
+    pub person: Option<Id>,
+    pub tree: Option<Id>,
+    pub project: Option<String>,
+    pub purpose: Option<String>,
+    pub ancestors: Vec<Id>,
+    pub at: Moment,
+    pub active_uses: Vec<ActiveUse>,
+    pub amount: u64,
+}
+
+/// One active use with its own line, scope, time and amounts in that line's unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveUse {
+    pub key: Id,
+    pub line: Line,
+    pub place: Place,
+    pub account: Option<String>,
+    pub person: Option<Id>,
+    pub tree: Option<Id>,
+    pub project: Option<String>,
+    pub purpose: Option<String>,
+    pub ancestors: Vec<Id>,
+    pub at: Moment,
+    pub held: u64,
+    pub spent: u64,
+    pub occupies_slot: bool,
 }
 
 /// What a trusted issuer gives for one named send.
