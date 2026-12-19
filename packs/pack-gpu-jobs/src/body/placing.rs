@@ -155,10 +155,12 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         if blocked.is_empty() {
             let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
-            // An offer older than the Setting allows is the offer of a machine that went away: it is not ready,
-            // and nothing is placed on it. Its state is not known, so it is not read as idle.
-            let gone = |machine: &Id| vec![Blocker { word: words::MACHINE_NOT_READY, machine: Some(*machine), key: Some(keys::OFFER_STALE_AFTER_MS), clears_at: None }];
-            let per_machine: Vec<Vec<Blocker>> = offers.iter().map(|(machine, offer)| if fit::window_passed(offer.seen_at, now, window_ms) { gone(machine) } else { fit::fit(order, &pinned.pin, *machine, offer, now) }).collect();
+            let per_machine: Vec<Vec<Blocker>> = offers
+                .iter()
+                .map(|(machine, offer)| {
+                    crate::fleet::at_offer(call, &pinned.pin, order, *machine, offer)
+                })
+                .collect::<Result<_, _>>()?;
             let candidates: Vec<(Id, &OfferRow)> = offers.iter().zip(&per_machine).filter(|(_, reasons)| reasons.is_empty()).map(|((machine, offer), _)| (*machine, offer)).collect();
             if let Some((_, rule)) = place::place(order, &candidates, options.1) {
                 // An order whose limits name one machine has nothing to choose: no decider is asked.

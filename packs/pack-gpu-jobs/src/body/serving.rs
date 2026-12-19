@@ -104,7 +104,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
     }
     let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None, unconfirmed_since: None, launch_not_asked: false, lookup_erred_since: None, output_owed_since: None };
     let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
-    let blocked = fit::fit(&order, &pinned.pin, placement.machine, offer, call.cx.at);
+    let blocked = crate::fleet::at_offer(call, &pinned.pin, &order, placement.machine, offer)?;
     // The pin is checked again before a machine takes it: the row another machine wrote is data, not proof. It must
     // still be the pin its digest names, and its shape must hold.
     let pin_place = call.view.get(&RowKey::by_id(kinds::WORKLOAD, order.workload)).map(|row| row.place);

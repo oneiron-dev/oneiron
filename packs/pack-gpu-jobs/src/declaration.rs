@@ -76,6 +76,7 @@ pub fn declaration() -> Declaration {
     };
     // The work no person starts: the two loops.
     d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::BOX_UP_TOLD, verbs::BOX_REPORT].into_iter().collect() };
+    crate::fleet::declare(&mut d);
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

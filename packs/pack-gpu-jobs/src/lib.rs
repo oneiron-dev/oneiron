@@ -23,6 +23,7 @@ pub mod decider;
 pub mod declaration;
 pub mod device;
 pub mod fit;
+pub mod fleet;
 pub mod forms;
 pub mod pin;
 pub mod place;
@@ -374,5 +375,6 @@ pub fn body() -> GpuBody {
 
 /// Walk the forms of the GPU verbs and ports for the host's door.
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
-    forms::walk(w)
+    forms::walk(w);
+    fleet::walk(w);
 }
