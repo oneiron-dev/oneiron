@@ -78,6 +78,11 @@ pub struct CampaignRow {
     pub replaces: Option<Id>,
     pub state: CampaignStateWord,
     pub opened_at: Moment,
+    /// The confirmation bar (`experiment.confirm.min_families`) pinned when this campaign opened.
+    /// `None` only on a pre-existing row written before this field existed, which falls back to
+    /// the live Setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_min_families: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,4 +394,154 @@ pub fn source_key(thing: &RowKey, source: &RowKey) -> RowKey {
 /// The campaign a key of the verdict table sits under.
 pub fn campaign_of(key: &RowKey) -> Option<Id> {
     core_pack_api::rows::store::subject_of_key(&key.key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forms::{CampaignState, CandidateShown, Selection};
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::rows::store::{Draft, Stamp};
+
+    #[derive(Serialize)]
+    struct LegacyCampaignRow {
+        target: Target,
+        goal: RowKey,
+        goal_revision: u64,
+        goal_version: Id,
+        axes: Vec<AxisPinned>,
+        incumbent: VersionHash,
+        scorer: Scorer,
+        axis_filler: Option<Name>,
+        replaces: Option<Id>,
+        state: CampaignStateWord,
+        opened_at: Moment,
+    }
+
+    #[derive(Serialize)]
+    struct LegacySelection {
+        campaign: CampaignState,
+        target: Target,
+        incumbent: VersionHash,
+        goal: RowKey,
+        goal_revision: u64,
+        candidates: Vec<CandidateShown>,
+    }
+
+    fn test_id(tag: &[u8]) -> Id {
+        Id::of(Purpose::new("experiment.rows_test"), &[tag])
+    }
+
+    fn test_stamp() -> Stamp {
+        Stamp {
+            who: test_id(b"who"),
+            when: Moment(42),
+            basis: test_id(b"basis"),
+            machine: test_id(b"machine"),
+        }
+    }
+
+    #[test]
+    fn legacy_campaign_row_decodes_without_confirm_min_families_and_new_row_round_trips() {
+        let target = Target {
+            filler: Name::new("bench.target"),
+            thing: RowKey::by_id(Name::new("bench.thing"), test_id(b"thing")),
+        };
+        let goal = RowKey::by_id(Name::new("bench.goal"), test_id(b"goal"));
+        let goal_version = test_id(b"goal_version");
+        let axes = vec![AxisPinned {
+            axis: axis_id("quality"),
+            kind: AxisKind::Primary,
+            from: AxisFrom::Cases,
+        }];
+        let incumbent = [7u8; 32];
+        let opened_at = Moment(1_000);
+        let legacy = LegacyCampaignRow {
+            target: target.clone(),
+            goal: goal.clone(),
+            goal_revision: 3,
+            goal_version,
+            axes: axes.clone(),
+            incumbent,
+            scorer: Scorer::Digest,
+            axis_filler: None,
+            replaces: None,
+            state: CampaignStateWord::Running,
+            opened_at,
+        };
+        let key = campaign_key(test_id(b"campaign"));
+        let place = Place::whole_world(test_id(b"world"));
+        let stamp = test_stamp();
+        let legacy_draft =
+            Draft::in_form(key.clone(), kinds::CAMPAIGN, place, &legacy).expect("legacy encodes");
+        let legacy_bytes = legacy_draft.body.clone();
+        let (_, legacy_row) = legacy_draft.stamped(&stamp);
+        let decoded: CampaignRow =
+            legacy_row.read_in_form().expect("legacy campaign row decodes cleanly");
+        let expected_legacy = CampaignRow {
+            target: target.clone(),
+            goal: goal.clone(),
+            goal_revision: 3,
+            goal_version,
+            axes,
+            incumbent,
+            scorer: Scorer::Digest,
+            axis_filler: None,
+            replaces: None,
+            state: CampaignStateWord::Running,
+            opened_at,
+            confirm_min_families: None,
+        };
+        assert_eq!(decoded, expected_legacy);
+        let reencoded = Draft::in_form(key.clone(), kinds::CAMPAIGN, place, &decoded)
+            .expect("none re-encodes");
+        assert_eq!(reencoded.body, legacy_bytes);
+
+        let pinned = CampaignRow { confirm_min_families: Some(7), ..expected_legacy };
+        let (_, pinned_row) = Draft::in_form(key, kinds::CAMPAIGN, place, &pinned)
+            .expect("pinned encodes")
+            .stamped(&stamp);
+        let decoded_pinned: CampaignRow =
+            pinned_row.read_in_form().expect("pinned campaign row decodes cleanly");
+        assert_eq!(decoded_pinned, pinned);
+    }
+
+    #[test]
+    fn selection_keeps_postcard_prefix_and_round_trips_confirm_min_families() {
+        let campaign = CampaignState {
+            campaign: test_id(b"campaign"),
+            state: CampaignStateWord::Running,
+        };
+        let target = Target {
+            filler: Name::new("bench.target"),
+            thing: RowKey::by_id(Name::new("bench.thing"), test_id(b"thing")),
+        };
+        let incumbent = [3u8; 32];
+        let goal = RowKey::by_id(Name::new("bench.goal"), test_id(b"goal"));
+        let prefix = postcard::to_allocvec(&LegacySelection {
+            campaign: campaign.clone(),
+            target: target.clone(),
+            incumbent,
+            goal: goal.clone(),
+            goal_revision: 1,
+            candidates: Vec::new(),
+        })
+        .expect("prefix encodes");
+        for bar in [Some(10), Some(2), None] {
+            let selection = Selection {
+                campaign: campaign.clone(),
+                target: target.clone(),
+                incumbent,
+                goal: goal.clone(),
+                goal_revision: 1,
+                candidates: Vec::new(),
+                confirm_min_families: bar,
+            };
+            let encoded = postcard::to_allocvec(&selection).expect("selection encodes");
+            assert!(encoded.starts_with(&prefix));
+            let decoded: Selection =
+                postcard::from_bytes(&encoded).expect("selection decodes cleanly");
+            assert_eq!(decoded, selection);
+        }
+    }
 }

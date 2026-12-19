@@ -472,13 +472,14 @@ fn a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving, home());
     let first: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
     assert_eq!(first.word, VerdictWord::Unknown);
-    // Two families would now suffice, and the older cohort never served it: the job does not go back to it.
+    // Lowering the Setting after open does not move this campaign's bar, and the older cohort
+    // never served it: the job does not go back to it.
     few_families_suffice(&mut bed, 2);
     bed.vault.tick_after(HOUR_MS);
     assert_eq!((bed.verdicts(candidate).len(), bed.cohort_shown(older).state.servings), (1, 0), "an older cohort is no retry of an unknown verdict");
-    // A cohort cut after it is.
+    // A cohort cut after it with the 10 families this campaign opened under is.
     bed.vault.tick_after(1_000);
-    let (newer, newer_cases) = bed.cohort(CasePurpose::HeldOut, "newer", 2);
+    let (newer, newer_cases) = bed.cohort(CasePurpose::HeldOut, "newer", 10);
     bed.passes(candidate.hash, &newer_cases);
     bed.vault.tick_after(HOUR_MS);
     let verdicts: Vec<_> = bed.verdicts(candidate).iter().map(|verdict| (verdict.cohort, verdict.word)).collect();

@@ -9,7 +9,7 @@ use super::{Call, Step, done, draft, stored, unreadable};
 use crate::forms::{AxisFrom, CampaignRef, CampaignState, CampaignStateWord, CandidateMark, CandidateRef, CandidateShown, CandidateState, CandidateStateWord, CompareBytes, CompareRequest, GoalAxis, Made, MakeRequest, OpenArgs, Selection, VersionHash};
 use crate::goal_vector::{AxisKind, AxisSpec, GOAL_AXES_MAX, GoalVectorRefusal, HONESTY_AXIS, validate_goal_axes};
 use crate::parent_selection::TREE_NODES_MAX;
-use crate::{kinds, target, words};
+use crate::{keys, kinds, target, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, record_key};
@@ -125,7 +125,22 @@ pub(crate) fn open(call: &Call, args: OpenArgs) -> Result<Answer, Refusal> {
         load(call, old)?;
     }
     let names = args.axes.iter().map(|axis| axis.name.as_str()).collect::<Vec<_>>().join("\n");
-    let row = CampaignRow { target: args.target, goal: args.goal, goal_revision: args.goal_revision, goal_version, axes: pinned, incumbent: args.incumbent, scorer: args.scorer, axis_filler: args.axis_filler, replaces: args.replaces, state: CampaignStateWord::Running, opened_at: call.cx.at };
+    let confirm_min_families =
+        i64::try_from(call.int(&keys::CONFIRM_MIN_FAMILIES)).unwrap_or(i64::MAX);
+    let row = CampaignRow {
+        target: args.target,
+        goal: args.goal,
+        goal_revision: args.goal_revision,
+        goal_version,
+        axes: pinned,
+        incumbent: args.incumbent,
+        scorer: args.scorer,
+        axis_filler: args.axis_filler,
+        replaces: args.replaces,
+        state: CampaignStateWord::Running,
+        opened_at: call.cx.at,
+        confirm_min_families: Some(confirm_min_families),
+    };
     let place = call.cx.place;
     let campaign = put_campaign(call, id, place, &row)?;
     // The names a caller wrote are content: ONE record of Memory's, written from the campaign's row of this batch,
@@ -285,5 +300,13 @@ pub(crate) fn select(call: &Call, of: CampaignRef) -> Result<Selection, Refusal>
     let primary = |row: &CandidateRow| row.axes.iter().filter(|axis| axis.kind == AxisKind::Primary).map(|axis| i64::from(axis.after) - i64::from(axis.before)).max();
     found.sort_by(|a, b| primary(b).cmp(&primary(a)).then(a.made_at.cmp(&b.made_at)).then(a.hash.cmp(&b.hash)));
     let candidates = found.into_iter().map(|row| CandidateShown { hash: row.hash, parents: row.parents, state: row.state, reason: row.reason, axes: rows::named(&goal_axes, &row.axes), made_at: row.made_at }).collect();
-    Ok(Selection { campaign: CampaignState { campaign: of.campaign, state: campaign.state }, target: campaign.target, incumbent: campaign.incumbent, goal: campaign.goal, goal_revision: campaign.goal_revision, candidates })
+    Ok(Selection {
+        campaign: CampaignState { campaign: of.campaign, state: campaign.state },
+        target: campaign.target,
+        incumbent: campaign.incumbent,
+        goal: campaign.goal,
+        goal_revision: campaign.goal_revision,
+        candidates,
+        confirm_min_families: campaign.confirm_min_families,
+    })
 }

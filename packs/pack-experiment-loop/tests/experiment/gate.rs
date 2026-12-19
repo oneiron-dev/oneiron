@@ -109,10 +109,11 @@ fn a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_cand
     let again = refused(bed.vault.owner_answer(verbs::EXPOSE, &ScoreArgs { candidate: second, cohort: made.held_out }, home()));
     assert_eq!(again.word.as_str(), "experiment.cohort_not_in_state", "{again}");
     assert!(again.why.contains("experiment.cohort.retire_after"), "the refusal names the key: {again}");
-    // A reference cohort and, later, a newer held-out cohort; two families now suffice.
+    // A reference cohort and, later, a newer held-out cohort with the 10 families this campaign
+    // opened under (lowering the Setting afterwards does not move an open campaign's bar).
     let (reference, _) = bed.cohort(CasePurpose::Reference, "reference", 2);
     bed.vault.tick_after(1_000);
-    let (newer, newer_cases) = bed.cohort(CasePurpose::HeldOut, "newer", 2);
+    let (newer, newer_cases) = bed.cohort(CasePurpose::HeldOut, "newer", 10);
     bed.passes(made.candidate.hash, &newer_cases);
     few_families_suffice(&mut bed, 2);
     bed.vault.tick_after(HOUR_MS);

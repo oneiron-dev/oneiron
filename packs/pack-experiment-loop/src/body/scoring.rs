@@ -347,7 +347,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
         Step::Got(scored) => scored,
         Step::Wait(waiting) => return Ok(waiting),
     };
-    let word = word_of(&scored, call.int(&keys::CONFIRM_MIN_FAMILIES));
+    let word = word_of(&scored, confirm_min_families(call, &stored_campaign));
     let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
     let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: rows::scored(&scored.axes), scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: exposure.scorer, at: call.cx.at, voided: false, asked: None };
     let mut batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
@@ -654,5 +654,53 @@ fn ask_the_owners(call: &Call, place: Place, of: &VerdictRef, campaign: &Campaig
         // the next act asks under the same key, is answered the ask that stands, and records it.
         core_pack_api::InnerCall::DoneNotAtHand(_) => done(&TradeoffSettled::NeedsAPick, Batch::new()),
         core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+    }
+}
+
+/// The confirmation bar in force for a campaign: the pinned number recorded when it opened,
+/// falling back to the live Setting for a pre-existing row written before this field existed.
+pub(crate) fn resolve_confirm_min_families(
+    pinned: Option<i64>,
+    live: impl FnOnce() -> u64,
+) -> u64 {
+    pinned.map_or_else(live, |n| u64::try_from(n).unwrap_or(0))
+}
+
+fn confirm_min_families(call: &Call, campaign: &CampaignRow) -> u64 {
+    resolve_confirm_min_families(campaign.confirm_min_families, || {
+        call.int(&keys::CONFIRM_MIN_FAMILIES)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_confirm_min_families_uses_pinned_value_and_falls_back_to_live_when_none() {
+        assert_eq!(resolve_confirm_min_families(Some(10), || 2), 10);
+        assert_eq!(resolve_confirm_min_families(Some(0), || 10), 0);
+        assert_eq!(resolve_confirm_min_families(Some(-5), || 10), 0);
+        assert_eq!(resolve_confirm_min_families(None, || 4), 4);
+
+        let scored = Scored {
+            cases: 2,
+            families: 2,
+            axes: vec![AxisMeasured {
+                name: "quality".into(),
+                kind: AxisKind::Primary,
+                before: 0,
+                after: MILLION,
+            }],
+            unknown: Vec::new(),
+        };
+        assert_eq!(
+            word_of(&scored, resolve_confirm_min_families(Some(10), || 2)),
+            VerdictWord::Unknown
+        );
+        assert_eq!(
+            word_of(&scored, resolve_confirm_min_families(None, || 2)),
+            VerdictWord::Better
+        );
     }
 }

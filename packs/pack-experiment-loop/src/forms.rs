@@ -576,6 +576,10 @@ pub struct Selection {
     pub goal: RowKey,
     pub goal_revision: u64,
     pub candidates: Vec<CandidateShown>,
+    /// The confirmation bar (`experiment.confirm.min_families`) pinned when this campaign opened,
+    /// or `None` for a pre-existing campaign written before this field existed.
+    #[serde(default)]
+    pub confirm_min_families: Option<i64>,
 }
 
 /// Who made a pick.
