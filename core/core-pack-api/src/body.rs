@@ -10,18 +10,21 @@
 //! from a frame around the input ([`ActInput`]), as the verb's declaration says; the arguments
 //! inside the frame are the pack's and the core never reads them.
 
-use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, PortCall, Quote, ShownTo, VerbDecl};
+use crate::declaration::{
+    HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, PortCall, Quote, ShownTo, VerbDecl,
+};
+use crate::leave::{Plan, Report, WaitMode, Window, WindowCodec};
 use crate::outside::PortAnswer;
 use crate::outside::named;
 use crate::words;
 use core_base::fingerprint::{Id, Purpose};
-pub use core_decls::grant::OwnerAccess;
-use core_decls::grant::Holder;
 use core_base::register::{Name, Refusal};
-use core_rows::form;
-use core_rows::scope::{Moment, Place, ScopeValue};
+use core_decls::grant::Holder;
+pub use core_decls::grant::OwnerAccess;
 use core_decls::setting::Value;
+use core_rows::form;
 use core_rows::memory::MemoryCalls;
+use core_rows::scope::{Moment, Place, ScopeValue};
 use core_rows::store::{Batch, BlobHash, ByteRange, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -92,7 +95,9 @@ impl ActContext {
     /// It can NOT tell how the actor was proved (a sign-in or the Owner's key: an act that needs the key is the
     /// core's to ask), whether that Owner is a human or an agent, or anything of any other person.
     pub fn actor_is_owner(&self, owners: &[Id]) -> bool {
-        self.actor.person_id().is_some_and(|person| owners.contains(&person))
+        self.actor
+            .person_id()
+            .is_some_and(|person| owners.contains(&person))
     }
 }
 
@@ -220,7 +225,10 @@ pub struct WorkTry {
 impl WorkTry {
     /// The try an entry of a kind of work was handed, from its input frame.
     pub fn read(input: &[u8]) -> Result<WorkTry, Refusal> {
-        args_of_the_cores_frame(input, "the input of the entry of a kind of work is the core's frame of the try")
+        args_of_the_cores_frame(
+            input,
+            "the input of the entry of a kind of work is the core's frame of the try",
+        )
     }
 }
 
@@ -264,7 +272,11 @@ impl ReadLogged {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArmMove {
     /// Arm `job` for the row at `about`, due once at `due_at`.
-    Arm { job: Name, about: RowKey, due_at: Moment },
+    Arm {
+        job: Name,
+        about: RowKey,
+        due_at: Moment,
+    },
     /// Disarm `job` for the row at `about`.
     Disarm { job: Name, about: RowKey },
 }
@@ -273,12 +285,18 @@ pub enum ArmMove {
 /// Only the core makes this frame for a firing; a call by hand of the same verb carries the caller's own
 /// arguments, so a body asks [`ActContext::is_own_act_of`] before it trusts the key.
 pub fn armed_about(input: &[u8]) -> Result<RowKey, Refusal> {
-    args_of_the_cores_frame(input, "the input of a firing of an armed job is the core's frame of the row it is about")
+    args_of_the_cores_frame(
+        input,
+        "the input of a firing of an armed job is the core's frame of the row it is about",
+    )
 }
 
 /// The arguments of a frame only the core makes, read as their form: the frame is decoded, then its `args`.
 /// `what` is the sentence of the refusal for an input that is not such a frame.
-fn args_of_the_cores_frame<T: serde::de::DeserializeOwned>(input: &[u8], what: &'static str) -> Result<T, Refusal> {
+fn args_of_the_cores_frame<T: serde::de::DeserializeOwned>(
+    input: &[u8],
+    what: &'static str,
+) -> Result<T, Refusal> {
     let bad = |_| Refusal::new(words::INPUT_FRAME, what);
     let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
     postcard::from_bytes(&frame.args).map_err(bad)
@@ -298,14 +316,21 @@ pub struct AskedToRead {
 impl AskedToRead {
     /// The whole row at this version.
     pub fn whole(source: RowKey, version: Id) -> AskedToRead {
-        AskedToRead { source, version, parts: None }
+        AskedToRead {
+            source,
+            version,
+            parts: None,
+        }
     }
 }
 
 impl Answer {
     /// The answer of a body that waits on an inner act.
     pub fn waiting_on(held: HeldAct) -> Answer {
-        Answer { waits_on: Some(held), ..Answer::default() }
+        Answer {
+            waits_on: Some(held),
+            ..Answer::default()
+        }
     }
     /// The same answer, which also arms `job` for the row at `about`, due once at `due_at` ([`ArmMove::Arm`]).
     pub fn arming(mut self, job: Name, about: RowKey, due_at: Moment) -> Answer {
@@ -315,14 +340,28 @@ impl Answer {
     /// The same answer, which also enqueues one piece of work of the pack's own kind `kind` under `key`
     /// ([`EnqueueWork`]).
     pub fn enqueuing(mut self, kind: Name, key: &[u8], bytes: Vec<u8>) -> Answer {
-        self.work.push(EnqueueWork { kind, key: key.to_vec(), bytes });
+        self.work.push(EnqueueWork {
+            kind,
+            key: key.to_vec(),
+            bytes,
+        });
         self
     }
     /// [`Answer::enqueuing`] of work about the row `about` ([`Answer::work_about`], need MQ-N2). The `key` must be
     /// the row's id, or carry nothing of the row's content: Run keeps the work's id, a hash of the key, after the
     /// erase, so a key built from content could be found again by hashing guesses.
-    pub fn enqueuing_about(mut self, kind: Name, key: &[u8], bytes: Vec<u8>, about: RowKey) -> Answer {
-        self.work_about.push(WorkAbout { kind: kind.clone(), key: key.to_vec(), about });
+    pub fn enqueuing_about(
+        mut self,
+        kind: Name,
+        key: &[u8],
+        bytes: Vec<u8>,
+        about: RowKey,
+    ) -> Answer {
+        self.work_about.push(WorkAbout {
+            kind: kind.clone(),
+            key: key.to_vec(),
+            about,
+        });
         self.enqueuing(kind, key, bytes)
     }
     /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
@@ -338,7 +377,10 @@ impl Answer {
     /// The same answer, made by `model`; `answered`: the model the answer itself named, when another
     /// ([`Answer::served_by_model`]).
     pub fn served_by(mut self, model: &str, answered: Option<&str>) -> Answer {
-        self.served_by_model = Some((model.to_string(), answered.filter(|other| *other != model).map(str::to_string)));
+        self.served_by_model = Some((
+            model.to_string(),
+            answered.filter(|other| *other != model).map(str::to_string),
+        ));
         self
     }
     /// The same answer, which hands on the kit it compiled ([`Answer::handed_kit`]).
@@ -433,7 +475,10 @@ pub struct HeardChanges {
 impl HeardChanges {
     /// The stretch an entry that hears was handed, from its input frame.
     pub fn read(input: &[u8]) -> Result<HeardChanges, Refusal> {
-        args_of_the_cores_frame(input, "the input of an entry that hears is the core's frame of heard changes")
+        args_of_the_cores_frame(
+            input,
+            "the input of an entry that hears is the core's frame of heard changes",
+        )
     }
 }
 
@@ -487,7 +532,12 @@ pub trait CoreCalls {
     /// a read entry must be safe to run twice.
     /// A pack that is named and does not fill the operation, is not installed, is switched off or was removed is
     /// refused with a word that says what is missing; no other filler answers in its place.
-    fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;
+    fn call_port(
+        &self,
+        call: &PortCall,
+        request: &[u8],
+        bound: Option<&BoundEnvelope>,
+    ) -> PortAnswer;
     /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
     /// the act's batch uses them (`Batch::use_blob`, on a row that same batch puts); the hash alone opens nothing.
     /// Each call stages its bytes to the disk at once, sealed, and the act keeps only their hash and length in
@@ -509,7 +559,13 @@ pub trait CoreCalls {
     /// working memory for every stretch.
     /// It can NOT reach bytes of a row another pack keeps or the audience may not see: the row is judged by the
     /// view the core made for this act; the `view` handed in is not what decides.
-    fn read_blob(&self, view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal>;
+    fn read_blob(
+        &self,
+        view: &dyn View,
+        row: &RowKey,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<Vec<u8>, Refusal>;
     /// What the body may ask of Memory: its reads through the narrowed view and the record moves a pack may
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
@@ -523,8 +579,16 @@ pub trait CoreCalls {
     /// It can NOT: reach a row by its delete, narrow or widen any reader, bind a row of another pack's kind or of
     /// the core's, bind a row of a plain table (a plain kind declares `KindDecl::goes_with` by key instead), or name a
     /// row its reader is not shown.
-    fn bind_goes_with(&self, _view: &dyn View, _entity: &RowKey, _rows: &[RowKey]) -> Result<Batch, Refusal> {
-        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move bind_goes_with"))
+    fn bind_goes_with(
+        &self,
+        _view: &dyn View,
+        _entity: &RowKey,
+        _rows: &[RowKey],
+    ) -> Result<Batch, Refusal> {
+        Err(Refusal::new(
+            core_rows::memory::MOVE_NOT_MADE,
+            "this core does not make the move bind_goes_with",
+        ))
     }
     /// Need TASK-DEL: the delete of an entity of the calling pack's own kind ([`MemoryCalls::delete_own_kind`],
     /// with its checks) whose kind the pack declares with a parent field ([`crate::Declaration::parent_fields`]),
@@ -533,8 +597,17 @@ pub trait CoreCalls {
     /// none). A leaf goes whatever the pick; a parent with no pick is refused (`memory.children_need_a_pick`). A core
     /// that does not make this move refuses it (`memory.move_not_made`).
     /// It can NOT reach a row of another pack's kind or of the core's, nor a child the act's reader is not shown.
-    fn delete_own_kind_picked(&self, _view: &dyn View, _cx: &core_rows::memory::WriteContext, _key: &RowKey, _pick: Option<ChildPick>) -> Result<Batch, Refusal> {
-        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move delete_own_kind_picked"))
+    fn delete_own_kind_picked(
+        &self,
+        _view: &dyn View,
+        _cx: &core_rows::memory::WriteContext,
+        _key: &RowKey,
+        _pick: Option<ChildPick>,
+    ) -> Result<Batch, Refusal> {
+        Err(Refusal::new(
+            core_rows::memory::MOVE_NOT_MADE,
+            "this core does not make the move delete_own_kind_picked",
+        ))
     }
     /// Need C-7: supersedes the claim at `old` ([`core_rows::memory::claim_key`]), a believed claim of the calling
     /// pack's OWN claim kind `kind` that the act's reader is shown, with `new`, of that kind and the same subject and
@@ -546,8 +619,18 @@ pub trait CoreCalls {
     /// (`memory.move_not_made`).
     /// It can NOT reach a claim of another pack's kind or of the core's, nor one the reader is not shown, nor change a
     /// word of the old claim; a model's claim never replaces what a person stated.
-    fn supersede_own_claim(&self, _view: &dyn View, _kind: &core_rows::store::KindDecl, _cx: &core_rows::memory::WriteContext, _old: &RowKey, _new: core_rows::memory::NewClaim) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
-        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move supersede_own_claim"))
+    fn supersede_own_claim(
+        &self,
+        _view: &dyn View,
+        _kind: &core_rows::store::KindDecl,
+        _cx: &core_rows::memory::WriteContext,
+        _old: &RowKey,
+        _new: core_rows::memory::NewClaim,
+    ) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
+        Err(Refusal::new(
+            core_rows::memory::MOVE_NOT_MADE,
+            "this core does not make the move supersede_own_claim",
+        ))
     }
     /// Need G80: the value in force of one of the calling pack's OWN keys at one row of a kind the pack declared
     /// (`person: None`), or one person's own value at that row. The key declares the kind (`KeyDecl::rows_of`); the
@@ -558,8 +641,17 @@ pub trait CoreCalls {
     /// (`setting.place_not_admitted`), a row the act's own view does not give, which reads as a row that is not there
     /// (`setting.no_row_there`), or a value another machine of the vault wrote: a value at a pack's row is kept
     /// on the machine it was set on.
-    fn setting_at_row(&self, _key: &Name, _kind: &Name, _row: &RowKey, _person: Option<Id>) -> Result<Value, Refusal> {
-        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a row"))
+    fn setting_at_row(
+        &self,
+        _key: &Name,
+        _kind: &Name,
+        _row: &RowKey,
+        _person: Option<Id>,
+    ) -> Result<Value, Refusal> {
+        Err(Refusal::new(
+            words::NO_SETTING_AT_ROW,
+            "this core reads no Setting at a row",
+        ))
     }
     /// Need G4 (the ruling on the second reading of audit M33): why an enqueue of the calling pack's OWN kind of
     /// work `kind` under `key` ([`Answer::enqueuing`]) would make NOTHING on this machine now, where that work stands
@@ -582,7 +674,10 @@ pub trait CoreCalls {
     /// in the vault; an Owner's name, key or account; how any act was proved. It gives no power: an ask, and
     /// every act of the Owner's, is still judged by the Gate. A hook is handed no core and cannot ask.
     fn owners(&self) -> Result<Vec<Id>, Refusal> {
-        Err(Refusal::new(words::OWNERS_NOT_TOLD, "this core tells of no Owners"))
+        Err(Refusal::new(
+            words::OWNERS_NOT_TOLD,
+            "this core tells of no Owners",
+        ))
     }
     /// Talk only: is this visible wake-pause note at the act's exact place provably
     /// the last decision, even counting archived or removed notes? No other row,
@@ -616,7 +711,10 @@ pub trait CoreCalls {
     /// widen what the caller's direct call could do.
     fn forward(&self, verb: &Name, input: &[u8], narrowing: &crate::Narrowing) -> InnerCall {
         let _ = (verb, input, narrowing);
-        InnerCall::Refused(Refusal::new(words::NOT_A_CARRY_ENTRY, "this act is no step of a carry session"))
+        InnerCall::Refused(Refusal::new(
+            words::NOT_A_CARRY_ENTRY,
+            "this act is no step of a carry session",
+        ))
     }
     /// Need TAG-N4 of the fan-out: the value in force of one of the calling pack's OWN keys at `place`, a place
     /// INSIDE the place this act was judged at (`ActContext::place`), for the person the act is for and on this
@@ -626,7 +724,10 @@ pub trait CoreCalls {
     /// place the act was judged at (`setting.outside_the_judged_place`): another world, a project that does not
     /// descend from the act's, a wider facet or relationship.
     fn setting_at(&self, _key: &Name, _place: &Place) -> Result<Value, Refusal> {
-        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a named place"))
+        Err(Refusal::new(
+            words::NO_SETTING_AT_ROW,
+            "this core reads no Setting at a named place",
+        ))
     }
     /// Need SHARE-PERSON-KEY of the fan-out: the value in force for ONE person of one of the calling pack's OWN
     /// keys that is kept at a person's place, at this act's place and on this machine.
@@ -635,7 +736,10 @@ pub trait CoreCalls {
     /// body called it ([`CoreCalls::called_by_a_body`]), the value of any person but the act's actor and the one the
     /// act is for (`setting.another_persons_value`).
     fn setting_of_person(&self, _key: &Name, _person: Id) -> Result<Value, Refusal> {
-        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting of a named person"))
+        Err(Refusal::new(
+            words::NO_SETTING_AT_ROW,
+            "this core reads no Setting of a named person",
+        ))
     }
     /// Needs AV-3, C-4 and OPS-MARK-READ of the fan-out: the value in force of one of the calling pack's OWN keys
     /// for this act, with the signed acts that set it (each with its id, its moment and its signer) and the key's
@@ -643,7 +747,10 @@ pub trait CoreCalls {
     /// It can NOT read a key another pack declared (`setting.unknown_key`), and it names no act where no signed
     /// act decided the value ([`crate::SettingOrigin::acts`]).
     fn setting_origin(&self, _key: &Name) -> Result<crate::SettingOrigin, Refusal> {
-        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no origin of a Setting"))
+        Err(Refusal::new(
+            words::NO_SETTING_AT_ROW,
+            "this core reads no origin of a Setting",
+        ))
     }
     /// Need MR-8 of the fan-out: the outcome of the fill THIS act already started for the operation and the filler
     /// `call` names, as [`CoreCalls::call_port`] answers it when the act runs again: answered, held, done with its
@@ -678,7 +785,10 @@ pub trait CoreCalls {
     /// (`pack.no_inner_outcome`): a stand-in of a test hands its own.
     fn inner_outcome(&self, verb: &Name, input: &[u8]) -> Option<InnerCall> {
         let _ = (verb, input);
-        Some(InnerCall::Refused(Refusal::new(words::NO_INNER_OUTCOME, "this core keeps no outcome of an inner call for this body")))
+        Some(InnerCall::Refused(Refusal::new(
+            words::NO_INNER_OUTCOME,
+            "this core keeps no outcome of an inner call for this body",
+        )))
     }
     /// Needs HEALTH-RANDOM and ESIGN-LINK of the fan-out: the NEXT 32 random bytes of this act (a link's token, the
     /// draw of a sample). The Gate draws them for the act and keeps them with it: a run again of the same act after
@@ -689,7 +799,10 @@ pub trait CoreCalls {
     /// It can NOT reach: a clock, a host's own source of random numbers, or the bytes another act or pack drew.
     /// The default body refuses (`pack.no_act_random`): a stand-in of a test hands its own.
     fn act_random(&self) -> Result<[u8; 32], Refusal> {
-        Err(Refusal::new(words::NO_ACT_RANDOM, "this core draws no random bytes for an act"))
+        Err(Refusal::new(
+            words::NO_ACT_RANDOM,
+            "this core draws no random bytes for an act",
+        ))
     }
     /// Need RANK-N2 of the fan-out: the microseconds this run of the act's body has taken so far, as the Gate
     /// measures them on the host's steady clock (a clock that never goes back) from the moment it handed the body
@@ -700,7 +813,10 @@ pub trait CoreCalls {
     /// millisecond. Refused (`pack.no_act_time`) where the host
     /// filled no steady clock, and by the default body.
     fn act_spent_micros(&self) -> Result<u64, Refusal> {
-        Err(Refusal::new(words::NO_ACT_TIME, "this core measures no time of an act"))
+        Err(Refusal::new(
+            words::NO_ACT_TIME,
+            "this core measures no time of an act",
+        ))
     }
     /// Need TASKS-CALLER-PACK of the fan-out: the pack whose BODY made the call this body runs for (a nested call of
     /// the verb, or a fill), as the Gate proved it; `None` when no body called ([`CoreCalls::called_by_a_body`] is
@@ -729,7 +845,12 @@ pub trait CoreCalls {
     /// It can NOT reach a row the act's view hides (the core judges the row by the view it made for this act; the
     /// `view` handed in is not what decides), a word of the receipt but its model, kit and answered names, or the
     /// receipt of any other act. The default body says `None`.
-    fn made_with_of_version(&self, view: &dyn View, row: &RowKey, version: Id) -> Option<core_rows::act::MadeWith> {
+    fn made_with_of_version(
+        &self,
+        view: &dyn View,
+        row: &RowKey,
+        version: Id,
+    ) -> Option<core_rows::act::MadeWith> {
         let _ = (view, row, version);
         None
     }
@@ -769,9 +890,16 @@ pub trait CoreCalls {
     /// It can NOT tell anything of the acts of anyone else, nor a row an act wrote, its input, its answer or any word
     /// of its receipt but the verb, the moment and the model's names. The default body refuses
     /// (`pack.no_receipt_read`): a stand-in of a test hands its own.
-    fn models_of_persons_acts(&self, person: Id, after: Option<(Moment, Id)>) -> Result<Vec<ModelOfAct>, Refusal> {
+    fn models_of_persons_acts(
+        &self,
+        person: Id,
+        after: Option<(Moment, Id)>,
+    ) -> Result<Vec<ModelOfAct>, Refusal> {
         let _ = (person, after);
-        Err(Refusal::new(words::NO_RECEIPT_READ, "this core reads no receipt for a body"))
+        Err(Refusal::new(
+            words::NO_RECEIPT_READ,
+            "this core reads no receipt for a body",
+        ))
     }
     /// Need MR-SAID-DROP of the core wave: the first pattern of Secret's scan (N7) that `content` holds, by its
     /// name, read as the Gate reads what an act puts (each field of stored bytes, and the bytes as they are), with
@@ -782,7 +910,10 @@ pub trait CoreCalls {
     /// (`pack.no_secret_scan`).
     fn first_secret_pattern(&self, content: &[u8]) -> Result<Option<Name>, Refusal> {
         let _ = content;
-        Err(Refusal::new(words::NO_SECRET_SCAN, "this core runs no secret scan for a body"))
+        Err(Refusal::new(
+            words::NO_SECRET_SCAN,
+            "this core runs no secret scan for a body",
+        ))
     }
     /// The Gate's call-bound Owner-access decision for this act (`Direct`,
     /// `Named { grant, giver }`, `SettingOpen`, or `Closed`). Calling it in a body records an
@@ -799,6 +930,40 @@ pub trait CoreCalls {
     fn version_made_by_owner_access(&self, view: &dyn View, row: &RowKey, version: Id) -> bool {
         let _ = (view, row, version);
         false
+    }
+    /// Calls a declared verb under a Gate-checked model-window plan and wait mode, returning the
+    /// answer alongside the ordered leave report and optional local selection handle, or a typed
+    /// no-send / immediate-unavailable / unavailable result. Absent support fails closed and never
+    /// delegates to [`CoreCalls::call_verb`].
+    fn call_window<'p>(
+        &'p self,
+        verb: &Name,
+        input: &[u8],
+        plan: &'p Plan,
+        mode: WaitMode,
+    ) -> Window<'p, InnerCall> {
+        let _ = (verb, input, plan, mode);
+        Window::Unavailable
+    }
+    /// Calls a port operation under a Gate-checked model-window plan and wait mode: the port
+    /// counterpart of [`CoreCalls::call_window`]. Absent support fails closed and never delegates
+    /// to [`CoreCalls::call_port`].
+    fn fill_window<'p>(
+        &'p self,
+        call: &PortCall,
+        request: &[u8],
+        bound: Option<&BoundEnvelope>,
+        plan: &'p Plan,
+        mode: WaitMode,
+    ) -> Window<'p, PortAnswer> {
+        let _ = (call, request, bound, plan, mode);
+        Window::Unavailable
+    }
+    /// Previews the leave report of a model-window plan against the current snapshot without
+    /// binding, writing, sending, or side effects. Absent support returns `None`.
+    fn preview_window(&self, verb: &Name, input: &[u8], plan: &Plan) -> Option<Report> {
+        let _ = (verb, input, plan);
+        None
     }
 }
 
@@ -843,12 +1008,24 @@ pub trait CompiledBody {
     fn pin(&self) -> crate::Pin;
 
     /// Runs a verb, or a job (by the job's name), of this pack.
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal>;
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal>;
 
     /// Runs a hook of this pack. A hook never grants: its outcomes are only those of
     /// [`HookOutcome`], checked against its declaration by [`check_outcomes`].
-    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint)
-        -> Result<Vec<HookOutcome>, Refusal>;
+    fn hook(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal>;
 
     /// Optional sampling by an installed BudgetHit observer. Not a host event.
     fn budget_progress(
@@ -902,6 +1079,13 @@ pub trait CompiledBody {
     /// this pack reads no named answer, so no reader stands in for it and nothing is read for it.
     fn named_reader(&self, frame: &named::Frame) -> Option<Box<dyn named::Reader>> {
         let _ = frame;
+        None
+    }
+
+    /// Pure installed-codec hook for resolving model-window catalogue facts and reproducing or
+    /// projecting request bytes from Gate-witnessed inputs alone without granting new reads.
+    /// `None` (the default): this body provides no window codec.
+    fn window_codec(&self) -> Option<&dyn WindowCodec> {
         None
     }
 }
@@ -960,16 +1144,25 @@ pub enum HookOutcome {
     Continue,
     /// New arguments; the Gate checks and judges them again as if the caller sent them.
     Rewrite(Vec<u8>),
-    Skip { reason: String },
-    Ask { question: String },
+    Skip {
+        reason: String,
+    },
+    Ask {
+        question: String,
+    },
     AddNote(String),
     Annotate(String),
     /// Field names removed from this caller's view of the result. The vault keeps the real result.
-    Redact { fields: Vec<String> },
+    Redact {
+        fields: Vec<String>,
+    },
     /// Rows proposed; they go through the Gate as a proposal, never applied as they are.
     Propose(Batch),
     /// A call of a declared verb, for later.
-    Enqueue { verb: Name, input: Vec<u8> },
+    Enqueue {
+        verb: Name,
+        input: Vec<u8>,
+    },
 }
 
 impl HookOutcome {
@@ -1007,7 +1200,10 @@ pub fn check_outcomes(decl: &HookDecl, outcomes: &[HookOutcome]) -> Result<(), R
         if !decl.outcomes.contains(&k) || !k.allowed_in(phase) {
             return Err(Refusal::new(
                 words::HOOK_OUTCOME_NOT_ALLOWED,
-                format!("the hook {} returned {k:?}, which it did not declare for this point", decl.name),
+                format!(
+                    "the hook {} returned {k:?}, which it did not declare for this point",
+                    decl.name
+                ),
             ));
         }
     }
@@ -1116,7 +1312,13 @@ impl BoundEnvelope {
     /// for, as an id (the act's actor); no key is named. It is NOT the envelope of a send to people, which names
     /// every address the request reaches.
     pub fn of_row(row: RowKey, revision: Id, account: Id) -> BoundEnvelope {
-        BoundEnvelope { row, revision, recipients: Vec::new(), account, attachments: Vec::new() }
+        BoundEnvelope {
+            row,
+            revision,
+            recipients: Vec::new(),
+            account,
+            attachments: Vec::new(),
+        }
     }
 
     /// The id the envelope is bound under: the pin of its stored form, with the recipients and the attachments
@@ -1125,7 +1327,8 @@ impl BoundEnvelope {
         let mut ordered = self.clone();
         ordered.recipients.sort();
         ordered.attachments.sort();
-        let stored = form::encode(&ordered).expect("an envelope is plain data: ids, names, addresses and numbers");
+        let stored = form::encode(&ordered)
+            .expect("an envelope is plain data: ids, names, addresses and numbers");
         form::pin_of_stored(PURPOSE_BOUND_ENVELOPE, &stored)
     }
 }
@@ -1174,16 +1377,29 @@ pub enum LineRead {
 /// the declaration says is refused; a frame that carries what the declaration does not read is
 /// refused too, so nothing the core would judge is silently passed by.
 pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<InputRead, Refusal> {
-    let bad = |why: &str| Err(Refusal::new(words::INPUT_FRAME, format!("the input of {}: {why}", verb.name)));
-    let Ok(frame) = postcard::from_bytes::<ActInput>(bytes) else { return bad("the frame does not decode") };
+    let bad = |why: &str| {
+        Err(Refusal::new(
+            words::INPUT_FRAME,
+            format!("the input of {}: {why}", verb.name),
+        ))
+    };
+    let Ok(frame) = postcard::from_bytes::<ActInput>(bytes) else {
+        return bad("the frame does not decode");
+    };
     let place = match (verb.place, frame.place) {
         (PlaceFrom::Call, None) => *call_place,
         (PlaceFrom::Input, Some(p)) => p,
-        (PlaceFrom::Call, Some(_)) => return bad("it names a place, and the verb acts at the call's place"),
-        (PlaceFrom::Input, None) => return bad("it names no place, and the verb reads its place from the input"),
+        (PlaceFrom::Call, Some(_)) => {
+            return bad("it names a place, and the verb acts at the call's place");
+        }
+        (PlaceFrom::Input, None) => {
+            return bad("it names no place, and the verb reads its place from the input");
+        }
     };
     match verb.shows_to {
-        ShownTo::Caller if !frame.audience.is_empty() => return bad("it names an audience, and the verb shows only to the caller"),
+        ShownTo::Caller if !frame.audience.is_empty() => {
+            return bad("it names an audience, and the verb shows only to the caller");
+        }
         ShownTo::Input { people, contacts } => {
             for a in &frame.audience {
                 let fits = match a {
@@ -1214,14 +1430,22 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
                 }
                 Quote::Input { unit } => match frame.amount {
                     Some(a) => (Amount::Given(a), unit.clone()),
-                    None => return bad("it carries no amount, and the verb quotes it from the input"),
+                    None => {
+                        return bad("it carries no amount, and the verb quotes it from the input");
+                    }
                 },
             };
             let line = match (m.payer, frame.payer) {
                 (PayerLine::Input, Some(l)) => LineRead::Line(l),
-                (PayerLine::Input, None) => return bad("it names no payer's line, and the verb reads it from the input"),
+                (PayerLine::Input, None) => {
+                    return bad("it names no payer's line, and the verb reads it from the input");
+                }
                 (PayerLine::OfPlace, None) => LineRead::OfPlace,
-                (PayerLine::OfPlace, Some(_)) => return bad("it names a payer's line, and the verb pays from the line of its place"),
+                (PayerLine::OfPlace, Some(_)) => {
+                    return bad(
+                        "it names a payer's line, and the verb pays from the line of its place",
+                    );
+                }
             };
             Some(MoneyRead { amount, unit, line })
         }
@@ -1229,7 +1453,13 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
     if !verb.reads_recipients && !frame.recipients.is_empty() {
         return bad("it names recipients, and the verb reads none");
     }
-    Ok(InputRead { place, audience: frame.audience, money, args: frame.args, recipients: frame.recipients })
+    Ok(InputRead {
+        place,
+        audience: frame.audience,
+        money,
+        args: frame.args,
+        recipients: frame.recipients,
+    })
 }
 
 #[cfg(test)]
@@ -1240,16 +1470,32 @@ mod outcome_told {
     /// arguments of an act's input frame.
     #[test]
     fn t12_a_sent_a_failed_and_an_unconfirmed_outcome_are_told_in_one_form() {
-        let told = |outcome| OutcomeTold { act: Id::of(Purpose::new("test.pack_api"), &[b"an act"]), request: 2, port: Name::new("mail.wire"), outcome };
+        let told = |outcome| OutcomeTold {
+            act: Id::of(Purpose::new("test.pack_api"), &[b"an act"]),
+            request: 2,
+            port: Name::new("mail.wire"),
+            outcome,
+        };
         let all = [
-            told(OutsideOutcome::Sent { answer: b"taken".to_vec() }),
-            told(OutsideOutcome::Failed { word: Name::new("mail.refused_by_the_far_side") }),
+            told(OutsideOutcome::Sent {
+                answer: b"taken".to_vec(),
+            }),
+            told(OutsideOutcome::Failed {
+                word: Name::new("mail.refused_by_the_far_side"),
+            }),
             told(OutsideOutcome::NotConfirmed),
         ];
         for one in &all {
-            let frame = ActInput { args: postcard::to_allocvec(one).expect("it encodes"), ..ActInput::default() }.encode();
+            let frame = ActInput {
+                args: postcard::to_allocvec(one).expect("it encodes"),
+                ..ActInput::default()
+            }
+            .encode();
             let back: ActInput = postcard::from_bytes(&frame).expect("the frame reads");
-            assert_eq!(&postcard::from_bytes::<OutcomeTold>(&back.args).expect("the arguments read"), one);
+            assert_eq!(
+                &postcard::from_bytes::<OutcomeTold>(&back.args).expect("the arguments read"),
+                one
+            );
         }
         assert!(all[0] != all[1] && all[1] != all[2]);
     }
@@ -1265,14 +1511,33 @@ mod test_entry {
         fn pin(&self) -> crate::Pin {
             crate::Declaration::new(Name::new("tested"), crate::Version::new(1, 0, 0)).pin()
         }
-        fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        fn call(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
             Ok(Answer::default())
         }
-        fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
             Ok(Vec::new())
         }
         fn test_run(&self) -> TestRun {
-            if self.1 { TestRun { failed: self.0.clone() } } else { TestRun::default() }
+            if self.1 {
+                TestRun {
+                    failed: self.0.clone(),
+                }
+            } else {
+                TestRun::default()
+            }
         }
     }
 
@@ -1284,14 +1549,30 @@ mod test_entry {
             fn pin(&self) -> crate::Pin {
                 Body(Vec::new(), false).pin()
             }
-            fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            fn call(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &[u8],
+                _: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
                 Ok(Answer::default())
             }
-            fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
                 Ok(Vec::new())
             }
         }
-        assert!(NoTest.test_run().passed(), "the contract's own entry passes");
+        assert!(
+            NoTest.test_run().passed(),
+            "the contract's own entry passes"
+        );
         assert!(Body(Vec::new(), true).test_run().passed());
         let failing = Body(vec!["a note is not found by its word".to_string()], true).test_run();
         assert!(!failing.passed());

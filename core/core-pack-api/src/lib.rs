@@ -25,6 +25,7 @@ pub mod body;
 pub mod carry;
 pub mod declaration;
 pub mod forms;
+pub mod leave;
 pub mod outside;
 pub mod roster;
 pub mod runner;
@@ -40,25 +41,36 @@ pub use core_rows::document;
 /// declared by `rows::store::KindDecl::document_layout`.
 pub use core_rows::layout;
 
+pub use agents::{
+    ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought,
+    AgentOnScreen,
+};
 pub use body::{
-    ActContext, ActInput, ActRun, Amount, Answer, ArmMove, AskedToRead, EnqueueWork, NextMove, WorkAbout, ChildPick, ReadLogged, WorkTry, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
-    AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
-    RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input, ModelOfAct, MODELS_OF_ACTS_PAGE, READ_MODELS_OF_ACTS,
+    ActContext, ActInput, ActRun, Amount, Answer, AnswerNotAtHand, ArmMove, AskedToRead,
+    AttachmentEvidence, Audience, BoundEnvelope, ChildPick, CompiledBody, CoreCalls, EnqueueWork,
+    HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall,
+    InputRead, LineRead, MODELS_OF_ACTS_PAGE, ModelOfAct, MoneyRead, NextMove, OutcomeTold,
+    OutsideOutcome, READ_MODELS_OF_ACTS, ReadLogged, Recipient, RecipientRole, SettingsInForce,
+    TestRun, WorkAbout, WorkTry, armed_about, check_outcomes, read_input,
 };
-pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
-pub use forms::{FormNames, FormWalker, named_by};
 pub use carry::{CarryDecl, CarryLive, CarrySessionId, Narrowing};
-pub use roster::{READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery};
-pub use setting_read::{SettingOrigin, SigningAct};
-pub use runner::{GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
-pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
-    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
-    GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
-    PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
-    WorkDecl,
-    VerbPattern, VerbSelector, Version, Words, run_before, verb_run_before,
+    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration,
+    EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable,
+    NameTables, NameUsed, OutcomeKind, PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl,
+    PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
+    VerbPattern, VerbSelector, Version, Words, WorkDecl, run_before, verb_run_before,
 };
+pub use forms::{FormNames, FormWalker, named_by};
+pub use outside::{
+    FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey,
+};
+pub use roster::{READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery};
+pub use runner::{
+    GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerDrop, RunnerInstance,
+    RunnerResume, RunnerStart, RunnerStep,
+};
+pub use setting_read::{SettingOrigin, SigningAct};
 
 #[cfg(test)]
 mod filler_tests;
@@ -103,5 +115,19 @@ pub mod words {
     /// No declared caller program with a caller to act for. Registered by the Gate, not in `ALL`.
     pub const NOT_CALLER_PROGRAM_VERB: Name = Name::new("gate.not_caller_program_verb");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME, NO_INNER_OUTCOME, NO_RECEIPT_READ, PERSONS_MODELS_NOT_SHOWN, NO_SECRET_SCAN];
+    pub const ALL: &[Name] = &[
+        HOOK_OUTCOME_NOT_ALLOWED,
+        DECLARATION_UNREADABLE,
+        INPUT_FRAME,
+        NO_SETTLE_ENTRY,
+        PORT_ANSWERED_OTHERWISE,
+        NO_SETTING_AT_ROW,
+        OWNERS_NOT_TOLD,
+        NO_ACT_RANDOM,
+        NO_ACT_TIME,
+        NO_INNER_OUTCOME,
+        NO_RECEIPT_READ,
+        PERSONS_MODELS_NOT_SHOWN,
+        NO_SECRET_SCAN,
+    ];
 }
