@@ -12,6 +12,7 @@ use core_rows::form;
 use serde::{Deserialize, Serialize};
 
 pub mod named;
+pub mod socket;
 
 // CHOICE[mail-3]: the request and its answer are forms of the pack contract, one definition the Gate also reads; a body names no crate of the Gate to build a request or to read what came back.
 /// One request to a far side, as a body builds it. Bytes handed to a port that do not read as this form leave as
@@ -117,7 +118,16 @@ impl RequestFrame {
     /// at this request's host and with its kept login, and no body.
     pub fn look_up_request(&self) -> Option<RequestFrame> {
         let asked = self.look_up.clone()?;
-        Some(RequestFrame { host: self.host.clone(), method: asked.method, path: asked.path, query: asked.query, headers: asked.headers, body: Vec::new(), login: self.login.clone(), look_up: None })
+        Some(RequestFrame {
+            host: self.host.clone(),
+            method: asked.method,
+            path: asked.path,
+            query: asked.query,
+            headers: asked.headers,
+            body: Vec::new(),
+            login: self.login.clone(),
+            look_up: None,
+        })
     }
 }
 
@@ -135,19 +145,32 @@ impl FarAnswer {
     pub const HEADER_VALUE_AT_MOST: usize = 2048;
     /// The value of the header `name` (in lower case); the first, when the far side sent the name twice.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.as_str())
     }
     /// True when a header of this name is one that is handed on, whatever its case: the names of the one rule.
     pub fn names_a_handed_header(name: &str) -> bool {
         let name = name.trim().to_ascii_lowercase();
-        matches!(name.as_str(), "content-type" | "location" | "retry-after") || name.contains("ratelimit") || name.contains("rate-limit")
+        matches!(name.as_str(), "content-type" | "location" | "retry-after")
+            || name.contains("ratelimit")
+            || name.contains("rate-limit")
     }
     /// The headers that are handed on, of the pairs a far side sent: the one rule of [`FarAnswer::headers`]. The
     /// broker holds every port's answer to it, after it stripped each name and value in the bytes they came in, so
     /// a port that hands more reaches no body with it. It can NOT hand a header that is not named there.
     pub fn handed<'a>(sent: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
-        let named = sent.into_iter().map(|(name, value)| (name.trim(), value.trim())).filter(|(name, value)| Self::names_a_handed_header(name) && value.len() <= Self::HEADER_VALUE_AT_MOST);
-        named.take(Self::HEADERS_AT_MOST).map(|(name, value)| (name.to_ascii_lowercase(), value.to_string())).collect()
+        let named = sent
+            .into_iter()
+            .map(|(name, value)| (name.trim(), value.trim()))
+            .filter(|(name, value)| {
+                Self::names_a_handed_header(name) && value.len() <= Self::HEADER_VALUE_AT_MOST
+            });
+        named
+            .take(Self::HEADERS_AT_MOST)
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.to_string()))
+            .collect()
     }
 }
 
@@ -192,9 +215,18 @@ impl PortAnswer {
     pub fn answered(self) -> Result<Vec<u8>, Refusal> {
         match self {
             PortAnswer::Answered(answer) => Ok(answer),
-            PortAnswer::Journalled(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation is an effect outside: it was journalled and has no answer yet")),
-            PortAnswer::Held(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the filler's act waits: the body answers that it waits on it")),
-            PortAnswer::DoneNotAtHand(why) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, format!("the filler's act is done and its answer is not at hand ({why:?})"))),
+            PortAnswer::Journalled(_) => Err(Refusal::new(
+                crate::words::PORT_ANSWERED_OTHERWISE,
+                "the operation is an effect outside: it was journalled and has no answer yet",
+            )),
+            PortAnswer::Held(_) => Err(Refusal::new(
+                crate::words::PORT_ANSWERED_OTHERWISE,
+                "the filler's act waits: the body answers that it waits on it",
+            )),
+            PortAnswer::DoneNotAtHand(why) => Err(Refusal::new(
+                crate::words::PORT_ANSWERED_OTHERWISE,
+                format!("the filler's act is done and its answer is not at hand ({why:?})"),
+            )),
             PortAnswer::Refused(refusal) => Err(refusal),
         }
     }
@@ -202,7 +234,12 @@ impl PortAnswer {
     pub fn journalled(self) -> Result<RequestKey, Refusal> {
         match self {
             PortAnswer::Journalled(key) => Ok(key),
-            PortAnswer::Answered(_) | PortAnswer::Held(_) | PortAnswer::DoneNotAtHand(_) => Err(Refusal::new(crate::words::PORT_ANSWERED_OTHERWISE, "the operation answers inside the act: nothing was journalled")),
+            PortAnswer::Answered(_) | PortAnswer::Held(_) | PortAnswer::DoneNotAtHand(_) => {
+                Err(Refusal::new(
+                    crate::words::PORT_ANSWERED_OTHERWISE,
+                    "the operation answers inside the act: nothing was journalled",
+                ))
+            }
             PortAnswer::Refused(refusal) => Err(refusal),
         }
     }
@@ -217,9 +254,22 @@ mod tests {
     /// journalled request, as a held filler is neither.
     #[test]
     fn a_done_filler_whose_answer_is_not_at_hand_is_neither_bytes_nor_journalled() {
-        for why in [crate::AnswerNotAtHand::NotKept, crate::AnswerNotAtHand::Withheld] {
-            assert_eq!(PortAnswer::DoneNotAtHand(why).answered().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
-            assert_eq!(PortAnswer::DoneNotAtHand(why).journalled().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
+        for why in [
+            crate::AnswerNotAtHand::NotKept,
+            crate::AnswerNotAtHand::Withheld,
+        ] {
+            assert_eq!(
+                PortAnswer::DoneNotAtHand(why)
+                    .answered()
+                    .map_err(|r| r.word),
+                Err(crate::words::PORT_ANSWERED_OTHERWISE)
+            );
+            assert_eq!(
+                PortAnswer::DoneNotAtHand(why)
+                    .journalled()
+                    .map_err(|r| r.word),
+                Err(crate::words::PORT_ANSWERED_OTHERWISE)
+            );
         }
     }
 
@@ -235,16 +285,35 @@ mod tests {
             query: vec![("alt".into(), "json".into())],
             headers: vec![("content-type".into(), "message/rfc822".into())],
             body: b"the message".to_vec(),
-            login: Some(LoginUse { login: id("a login"), account: id("an account"), destination: Destination { host: "mail.example".into(), subdomains: false } }),
+            login: Some(LoginUse {
+                login: id("a login"),
+                account: id("an account"),
+                destination: Destination {
+                    host: "mail.example".into(),
+                    subdomains: false,
+                },
+            }),
             look_up: None,
         };
         assert_eq!(RequestFrame::read(&frame.encode()), Some(frame));
-        let answer = FarAnswer { status: 200, body: br#"{"id":"m1"}"#.to_vec(), ..Default::default() };
+        let answer = FarAnswer {
+            status: 200,
+            body: br#"{"id":"m1"}"#.to_vec(),
+            ..Default::default()
+        };
         assert_eq!(FarAnswer::read(&answer.encode()), Some(answer.clone()));
         for opaque in [&b""[..], b"hello", b"250 ok", &[1, 0, 0]] {
-            assert_eq!((RequestFrame::read(opaque), FarAnswer::read(opaque)), (None, None), "{opaque:?} is no form of the contract");
+            assert_eq!(
+                (RequestFrame::read(opaque), FarAnswer::read(opaque)),
+                (None, None),
+                "{opaque:?} is no form of the contract"
+            );
         }
-        assert_eq!(RequestFrame::read(&answer.encode()), None, "an answer is no request");
+        assert_eq!(
+            RequestFrame::read(&answer.encode()),
+            None,
+            "an answer is no request"
+        );
     }
 
     /// The contract's promise for an answer's headers (needs WEB-N1, MW-2): an answer with none is written exactly
@@ -259,19 +328,68 @@ mod tests {
             #[serde(with = "core_rows::form::bytes")]
             body: Vec<u8>,
         }
-        let plain = FarAnswer { status: 429, body: b"slow down".to_vec(), ..Default::default() };
-        assert_eq!(plain.encode(), form::encode(&Before { status: 429, body: b"slow down".to_vec() }).expect("plain data"), "no header: the bytes of the form before it");
+        let plain = FarAnswer {
+            status: 429,
+            body: b"slow down".to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(
+            plain.encode(),
+            form::encode(&Before {
+                status: 429,
+                body: b"slow down".to_vec()
+            })
+            .expect("plain data"),
+            "no header: the bytes of the form before it"
+        );
         let long = "x".repeat(FarAnswer::HEADER_VALUE_AT_MOST + 1);
-        let sent = [("Retry-After", " 30 "), ("Set-Cookie", "session=stand-in-token-0001"), ("WWW-Authenticate", "Bearer"), ("Authorization", "Bearer stand-in-token-0001"), ("Location", long.as_str()), ("X-RateLimit-Reset", "1700000000"), ("anthropic-ratelimit-requests-reset", "soon"), ("Content-Type", "text/html; charset=utf-8"), ("Server", "made-up")];
+        let sent = [
+            ("Retry-After", " 30 "),
+            ("Set-Cookie", "session=stand-in-token-0001"),
+            ("WWW-Authenticate", "Bearer"),
+            ("Authorization", "Bearer stand-in-token-0001"),
+            ("Location", long.as_str()),
+            ("X-RateLimit-Reset", "1700000000"),
+            ("anthropic-ratelimit-requests-reset", "soon"),
+            ("Content-Type", "text/html; charset=utf-8"),
+            ("Server", "made-up"),
+        ];
         let handed = FarAnswer::handed(sent);
         let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
-        assert_eq!(handed, [pair("retry-after", "30"), pair("x-ratelimit-reset", "1700000000"), pair("anthropic-ratelimit-requests-reset", "soon"), pair("content-type", "text/html; charset=utf-8")]);
-        let with = FarAnswer { headers: handed, ..plain };
+        assert_eq!(
+            handed,
+            [
+                pair("retry-after", "30"),
+                pair("x-ratelimit-reset", "1700000000"),
+                pair("anthropic-ratelimit-requests-reset", "soon"),
+                pair("content-type", "text/html; charset=utf-8")
+            ]
+        );
+        let with = FarAnswer {
+            headers: handed,
+            ..plain
+        };
         assert_eq!(FarAnswer::read(&with.encode()), Some(with.clone()));
-        assert_eq!((with.header("retry-after"), with.header("set-cookie"), with.header("location")), (Some("30"), None, None));
-        let many: Vec<(String, String)> = (0..FarAnswer::HEADERS_AT_MOST + 5).map(|n| (format!("x-ratelimit-{n}"), "1".to_string())).collect();
-        assert_eq!(FarAnswer::handed(many.iter().map(|(n, v)| (n.as_str(), v.as_str()))).len(), FarAnswer::HEADERS_AT_MOST);
-        assert!(FarAnswer::names_a_handed_header(" Retry-After") && FarAnswer::names_a_handed_header("X-Rate-Limit-Reset") && !FarAnswer::names_a_handed_header("Set-Cookie"));
+        assert_eq!(
+            (
+                with.header("retry-after"),
+                with.header("set-cookie"),
+                with.header("location")
+            ),
+            (Some("30"), None, None)
+        );
+        let many: Vec<(String, String)> = (0..FarAnswer::HEADERS_AT_MOST + 5)
+            .map(|n| (format!("x-ratelimit-{n}"), "1".to_string()))
+            .collect();
+        assert_eq!(
+            FarAnswer::handed(many.iter().map(|(n, v)| (n.as_str(), v.as_str()))).len(),
+            FarAnswer::HEADERS_AT_MOST
+        );
+        assert!(
+            FarAnswer::names_a_handed_header(" Retry-After")
+                && FarAnswer::names_a_handed_header("X-Rate-Limit-Reset")
+                && !FarAnswer::names_a_handed_header("Set-Cookie")
+        );
     }
 
     /// The contract's promise for a look-up (card T12, "by the request's key"): a request that carries none is
@@ -291,30 +409,109 @@ mod tests {
             body: Vec<u8>,
             login: Option<LoginUse>,
         }
-        let login = Some(LoginUse { login: Id::of(Purpose::new("test.pack_api"), &[b"a login"]), account: Id::of(Purpose::new("test.pack_api"), &[b"an account"]), destination: Destination { host: "mail.example".into(), subdomains: false } });
-        let plain = RequestFrame { host: "mail.example".into(), method: "POST".into(), path: "/send".into(), body: b"the message".to_vec(), login: login.clone(), ..RequestFrame::default() };
-        let before = Before { host: "mail.example", method: "POST", path: "/send", query: Vec::new(), headers: Vec::new(), body: b"the message".to_vec(), login: login.clone() };
-        assert_eq!(plain.encode(), form::encode(&before).expect("plain data"), "no look-up: the bytes of the form before it");
+        let login = Some(LoginUse {
+            login: Id::of(Purpose::new("test.pack_api"), &[b"a login"]),
+            account: Id::of(Purpose::new("test.pack_api"), &[b"an account"]),
+            destination: Destination {
+                host: "mail.example".into(),
+                subdomains: false,
+            },
+        });
+        let plain = RequestFrame {
+            host: "mail.example".into(),
+            method: "POST".into(),
+            path: "/send".into(),
+            body: b"the message".to_vec(),
+            login: login.clone(),
+            ..RequestFrame::default()
+        };
+        let before = Before {
+            host: "mail.example",
+            method: "POST",
+            path: "/send",
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: b"the message".to_vec(),
+            login: login.clone(),
+        };
+        assert_eq!(
+            plain.encode(),
+            form::encode(&before).expect("plain data"),
+            "no look-up: the bytes of the form before it"
+        );
         assert_eq!(plain.look_up_request(), None);
-        let look_up = LookUpFrame { method: "GET".into(), path: "/messages".into(), query: vec![("q".into(), "rfc822msgid:made-up@mail.example".into())], headers: Vec::new() };
-        let asked = RequestFrame { look_up: Some(look_up), ..plain.clone() };
+        let look_up = LookUpFrame {
+            method: "GET".into(),
+            path: "/messages".into(),
+            query: vec![("q".into(), "rfc822msgid:made-up@mail.example".into())],
+            headers: Vec::new(),
+        };
+        let asked = RequestFrame {
+            look_up: Some(look_up),
+            ..plain.clone()
+        };
         assert_eq!(RequestFrame::read(&asked.encode()), Some(asked.clone()));
         let own = asked.look_up_request().expect("the look-up's own request");
-        assert_eq!((own.host.as_str(), own.method.as_str(), own.path.as_str(), own.body.len(), &own.login, &own.look_up), ("mail.example", "GET", "/messages", 0, &login, &None));
-        let answered = |status: u16| LookUpVerdict::by_status(&FarAnswer { status, body: b"said".to_vec(), ..Default::default() });
-        assert_eq!((answered(204), answered(404), answered(500), answered(401)), (LookUpVerdict::Taken(FarAnswer { status: 204, body: b"said".to_vec(), ..Default::default() }), LookUpVerdict::NotThere, LookUpVerdict::CannotTell, LookUpVerdict::CannotTell));
+        assert_eq!(
+            (
+                own.host.as_str(),
+                own.method.as_str(),
+                own.path.as_str(),
+                own.body.len(),
+                &own.login,
+                &own.look_up
+            ),
+            ("mail.example", "GET", "/messages", 0, &login, &None)
+        );
+        let answered = |status: u16| {
+            LookUpVerdict::by_status(&FarAnswer {
+                status,
+                body: b"said".to_vec(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            (answered(204), answered(404), answered(500), answered(401)),
+            (
+                LookUpVerdict::Taken(FarAnswer {
+                    status: 204,
+                    body: b"said".to_vec(),
+                    ..Default::default()
+                }),
+                LookUpVerdict::NotThere,
+                LookUpVerdict::CannotTell,
+                LookUpVerdict::CannotTell
+            )
+        );
     }
 
     /// Card T12: one answer type of three cases; the case a body did not expect is a refusal with a word, never
     /// empty bytes.
     #[test]
     fn t12_a_port_answer_is_read_as_the_case_it_is() {
-        let key = RequestKey { act: Id::of(Purpose::new("test.pack_api"), &[b"an act"]), number: 0 };
-        assert_eq!(PortAnswer::Answered(b"read".to_vec()).answered(), Ok(b"read".to_vec()));
+        let key = RequestKey {
+            act: Id::of(Purpose::new("test.pack_api"), &[b"an act"]),
+            number: 0,
+        };
+        assert_eq!(
+            PortAnswer::Answered(b"read".to_vec()).answered(),
+            Ok(b"read".to_vec())
+        );
         assert_eq!(PortAnswer::Journalled(key).journalled(), Ok(key));
-        assert_eq!(PortAnswer::Journalled(key).answered().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
-        assert_eq!(PortAnswer::Answered(Vec::new()).journalled().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
+        assert_eq!(
+            PortAnswer::Journalled(key).answered().map_err(|r| r.word),
+            Err(crate::words::PORT_ANSWERED_OTHERWISE)
+        );
+        assert_eq!(
+            PortAnswer::Answered(Vec::new())
+                .journalled()
+                .map_err(|r| r.word),
+            Err(crate::words::PORT_ANSWERED_OTHERWISE)
+        );
         let refusal = Refusal::new(crate::words::INPUT_FRAME, "refused");
-        assert_eq!(PortAnswer::Refused(refusal.clone()).answered(), Err(refusal));
+        assert_eq!(
+            PortAnswer::Refused(refusal.clone()).answered(),
+            Err(refusal)
+        );
     }
 }

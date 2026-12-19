@@ -1,0 +1,14 @@
+{
+  "openai": {
+    "rotate_ms": 3540000,
+    "lifetime_ms": 3600000,
+    "max_active": 16,
+    "stream_lanes": true
+  },
+  "xai": {
+    "rotate_ms": 3480000,
+    "lifetime_ms": 3540000,
+    "max_active": 1,
+    "stream_lanes": false
+  }
+}

@@ -11,6 +11,7 @@
 //! handed, so a token or a password written into an entry or a path reaches no receipt and no log.
 
 use crate::outside::RequestFrame;
+use crate::outside::socket::SocketTerms;
 use core::net::{Ipv4Addr, Ipv6Addr};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -23,7 +24,7 @@ use std::collections::BTreeMap;
 /// [`crate::words::ALL`] yet: no request path of this cut refuses with them.
 pub mod words {
     use core_base::register::Name;
-    /// The entry is no map of a named endpoint's keys, it names no URL, or a value is not text.
+    /// The entry is not a named endpoint map, lacks a URL, or has a malformed value.
     pub const SHAPE: Name = Name::new("pack.named_shape");
     /// The URL is neither `https://` nor `http://`, or plain `http` reaches a host that is not a
     /// literal loopback address.
@@ -94,11 +95,12 @@ impl Transport {
 
 const URL: &str = "url";
 const TRANSPORT: &str = "transport";
+const SOCKET: &str = "socket";
 const LOGIN: &str = "login";
 const ACCOUNT: &str = "account";
 const USAGE_URL: &str = "usage_url";
 /// The keys an entry may hold; an entry with another one is refused.
-const KEYS: [&str; 5] = [URL, TRANSPORT, LOGIN, ACCOUNT, USAGE_URL];
+const KEYS: [&str; 6] = [URL, TRANSPORT, SOCKET, LOGIN, ACCOUNT, USAGE_URL];
 
 /// One Owner entry of a `<wire>.servers` map, read strictly ([`Endpoint::parse`]): the fields are
 /// its canonical reading, and [`Endpoint::value`] writes it back as the one map it reads from.
@@ -122,19 +124,21 @@ pub struct Endpoint {
     /// The account's handle at the far side: named together with `login`, or neither is.
     pub account: Option<Id>,
     pub transport: Transport,
+    /// Socket terms offered by this entry alone. `transport` remains the HTTP fallback.
+    pub socket: Option<SocketTerms>,
     /// Where a person reads the endpoint's usage: shown, never fetched, and read as strictly as the
     /// URL, so it carries no credential (no user, no query, no fragment).
     pub usage_url: Option<String>,
     /// The id of this entry's canonical map ([`Endpoint::value`]) under [`PURPOSE_ENDPOINT`]: of
     /// the entry alone, whatever else the map of servers holds. Another base, port, transport,
-    /// handle or usage URL is another digest.
+    /// handle, usage URL or set of socket terms is another digest.
     pub digest: Id,
 }
 
 impl Endpoint {
-    /// Reads one entry of a `<wire>.servers` map: a map of texts with `url` and `transport`, and,
-    /// when the entry names them, `login` and `account` (the hex of an id each, both or neither)
-    /// and `usage_url`. A URL is `https://`, or `http://` to a literal loopback address
+    /// Reads one entry of a `<wire>.servers` map: `url` and `transport`, optional `login` and
+    /// `account` (the hex of an id each, both or neither), optional `usage_url` and an optional
+    /// `socket` map. A URL is `https://`, or `http://` to a literal loopback address
     /// (`127.0.0.1`, `[::1]`); then a host in lower case (a name, an IPv4 address, or an IPv6
     /// address in brackets, each written its one way), an optional port, and an optional base of
     /// plain segments. Refused, each with its word ([`words`]): another type or key, a user before
@@ -152,7 +156,15 @@ impl Endpoint {
             .map(Url::read)
             .transpose()?
             .map(|url| url.text());
-        let canonical = entry_value(url.text(), transport, login, account, usage_url.as_deref());
+        let socket = entry.get(SOCKET).map(SocketTerms::parse).transpose()?;
+        let canonical = entry_value(
+            url.text(),
+            transport,
+            login,
+            account,
+            usage_url.as_deref(),
+            socket,
+        );
         Ok(Endpoint {
             host: with_port(&url.name, url.port),
             server_name: url.name,
@@ -162,18 +174,26 @@ impl Endpoint {
             login,
             account,
             transport,
+            socket,
             usage_url,
             digest: digest_of(&canonical),
         })
     }
 
     /// The entry as its one map: the URL written its canonical way (no default port, no trailing
-    /// slash), the transport, and the handles and the usage URL when it names them.
+    /// slash), the transport, and the handles, usage URL and socket terms when it names them.
     /// [`Endpoint::parse`] reads it back as this endpoint.
     pub fn value(&self) -> Value {
         let url = url_text(self.tls, &self.server_name, self.port, &self.base);
         let usage_url = self.usage_url.as_deref();
-        entry_value(url, self.transport, self.login, self.account, usage_url)
+        entry_value(
+            url,
+            self.transport,
+            self.login,
+            self.account,
+            usage_url,
+            self.socket,
+        )
     }
 
     /// The path of a request to this endpoint: the base, then `suffix`, which starts with a slash
@@ -241,6 +261,7 @@ fn entry_value(
     login: Option<Id>,
     account: Option<Id>,
     usage_url: Option<&str>,
+    socket: Option<SocketTerms>,
 ) -> Value {
     let named = [
         (URL, Some(url)),
@@ -252,11 +273,12 @@ fn entry_value(
     let entry = named
         .into_iter()
         .filter_map(|(key, text)| Some((key.to_string(), Value::Text(text?))));
-    Value::Map(entry.collect())
+    let offer = socket.map(|terms| (SOCKET.to_string(), terms.value()));
+    Value::Map(entry.chain(offer).collect())
 }
 
 fn digest_of(entry: &Value) -> Id {
-    let stored = form::encode(entry).expect("an entry is plain data: a map of texts");
+    let stored = form::encode(entry).expect("a named entry is plain data");
     form::pin_of_stored(PURPOSE_ENDPOINT, &stored)
 }
 

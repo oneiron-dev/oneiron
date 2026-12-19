@@ -31,6 +31,7 @@ pub mod gemini;
 pub mod messages;
 pub mod rerank;
 pub mod responses;
+pub mod socket_offers;
 pub mod system_one;
 // Media:
 pub mod comfyui;
@@ -149,7 +150,8 @@ impl Wire {
 
     /// A name under this wire's pack: `<pack>.<last>`.
     pub fn name(self, last: &str) -> Name {
-        Name::parse(&format!("{}.{last}", self.pack().as_str())).expect("a name under the pack's own")
+        Name::parse(&format!("{}.{last}", self.pack().as_str()))
+            .expect("a name under the pack's own")
     }
 
     /// The entry that fills `model.slot.serve`: a write (it sends outside), its answer not kept.
@@ -235,7 +237,8 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     pub const RESPONSES_SOCKET: Name = Name::new("wire_responses.socket");
     pub const RESPONSES_STORE_AT_PROVIDER: Name = Name::new("wire_responses.store_at_provider");
-    pub const CHAT_REFUSAL_MESSAGE_MAX_BYTES: Name = Name::new("wire_chat.refusal_message_max_bytes");
+    pub const CHAT_REFUSAL_MESSAGE_MAX_BYTES: Name =
+        Name::new("wire_chat.refusal_message_max_bytes");
     /// MW-1: the host of the Owner's own model server, which the chat wire reaches with no key; empty by default
     /// (no such server). RISKY: only the Owner sets it, so no body and no row names where a request may go.
     pub const CHAT_OWN_SERVER: Name = Name::new("wire_chat.own_server");
@@ -254,7 +257,8 @@ pub mod keys {
     // CHOICE[R1-KEYS]: the three numbers of the live speech wires the reconciler placed (brief section 9).
     pub const VOXCPM2_FRAME_MAX_BYTES: Name = Name::new("wire_speech_voxcpm2.frame_max_bytes");
     pub const SONIOX_KEEP_ALIVE_SECS: Name = Name::new("wire_speech_soniox.keep_alive_secs");
-    pub const SONIOX_CONNECT_WAIT_MAX_SECS: Name = Name::new("wire_speech_soniox.connect_wait_max_secs");
+    pub const SONIOX_CONNECT_WAIT_MAX_SECS: Name =
+        Name::new("wire_speech_soniox.connect_wait_max_secs");
 }
 
 /// The words of a refusal of a wire's entry, under each wire's pack: `<pack>.<last>`.
@@ -273,5 +277,11 @@ pub mod words {
     pub const PROVIDER_REFUSED: &str = "provider_refused";
     /// Every last segment, in the order each wire declares them. A host with no row of the wire's table is no
     /// refusal of `serve`: the entry answers the failure `route_refused`, which hands on.
-    pub const ALL: [&str; 5] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND, CLONE_ROUTE_REFUSED, PROVIDER_REFUSED];
+    pub const ALL: [&str; 5] = [
+        UNREADABLE,
+        NOT_CARRIED,
+        ANSWER_NOT_AT_HAND,
+        CLONE_ROUTE_REFUSED,
+        PROVIDER_REFUSED,
+    ];
 }
