@@ -1036,6 +1036,27 @@ fn wait_for_proof(
     Ok(Next::Stop)
 }
 
+// A trusted terminal bill closes the exposure, but cannot supply a missing port reply.
+pub(crate) fn end_unconfirmed(
+    gate: &mut Gate,
+    row: IntentRow,
+    batch: Batch,
+    times: Times,
+) -> Result<Receipt, Refusal> {
+    let outcome = IntentOutcome::NotConfirmed;
+    let mut report = EffectReport::default();
+    record(
+        gate,
+        row,
+        TryAt::None,
+        outcome,
+        batch,
+        Vec::new(),
+        times,
+        &mut report,
+    )
+}
+
 pub(crate) fn proved_unsent(
     gate: &mut Gate,
     row: IntentRow,
