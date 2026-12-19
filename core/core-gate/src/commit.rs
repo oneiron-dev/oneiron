@@ -204,10 +204,7 @@ pub mod words {
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![
-        call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE,
-        receipt::PURPOSE_LINE, receipt::PURPOSE_RECEIPT_SIGNATURE, crate::budget::PURPOSE,
-    ]
+    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE, receipt::PURPOSE_LINE, receipt::PURPOSE_RECEIPT_SIGNATURE]
 }
 
 /// The holder of the Store's one write handle, and the proof of the last commit it applied.
@@ -442,10 +439,6 @@ fn land_with_outcomes(
     // checked against the store before the commit whatever the order of the ops.
     let links = crate::meter::transition(gate, &before, &plan, receipt_id, times.authority)?;
     let mut batch = batch.and(plan.batch).and(links);
-    let budgets = crate::budget::changes(
-        gate, &before, &plan.header, &batch, &plan.arrived, receipt_id, times,
-    )?;
-    batch = batch.and(budgets);
 
     // GA-2, the part this door can carry: the Grants the act runs under still stand in the folded
     // state as this commit leaves it (a take-back folded since the call, or in this very plan).

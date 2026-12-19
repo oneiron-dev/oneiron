@@ -40,7 +40,6 @@ macro_rules! opened {
 
 pub mod kinds;
 pub mod life;
-mod budget;
 pub mod meter;
 pub mod host; // the answer of a call, the ports of a host and its clock
 

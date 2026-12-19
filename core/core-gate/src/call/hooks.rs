@@ -50,7 +50,7 @@ fn actor_class(read: &ReadState, judged: &Judged) -> ActorClass {
     }
 }
 
-pub(crate) fn fires_for(decl: &HookDecl, class: ActorClass) -> bool {
+fn fires_for(decl: &HookDecl, class: ActorClass) -> bool {
     decl.actors.is_empty() || decl.actors.contains(&class)
 }
 
@@ -101,9 +101,7 @@ fn never_stopped(judged: &Judged) -> bool {
 
 /// The body of the hook's pack, when it is here and is the pin in force (PK-4). A hook whose body
 /// is not here could not start; it did not fail, and the act goes on (step 2, D5).
-pub(crate) fn body_here(
-    gate: &Gate, read: &ReadState, owner: &Name,
-) -> Option<Arc<dyn CompiledBody + Send + Sync>> {
+fn body_here(gate: &Gate, read: &ReadState, owner: &Name) -> Option<Arc<dyn CompiledBody + Send + Sync>> {
     if !read.verbs.runs_here(owner) {
         return None;
     }
@@ -300,7 +298,7 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
 /// It can NOT: name a verb that is not a kind of work of the hook's own pack; be enqueued before a verb; hand the
 /// entry anything but the bytes the hook gave (`WorkTry::bytes`); refuse the act it ran after (a call that is not
 /// taken is a note on that act).
-pub(crate) struct HookWork {
+pub(super) struct HookWork {
     pub pack: Name,
     pub hook: Name,
     pub piece: core_pack_api::EnqueueWork,

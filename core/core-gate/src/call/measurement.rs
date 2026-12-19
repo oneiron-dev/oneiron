@@ -27,14 +27,14 @@ pub struct HookNote {
 
 impl HookNote {
     // TRIAL[join-hook-duration]: a length of time is read from one steady clock by the host that ran the step and handed in as a value (`core_rows::time`); the host's `Clock` port gives moments only, so a hook's run is recorded as not measured here.
-    pub(crate) fn of(hook: &Name, note: String) -> HookNote {
+    pub(super) fn of(hook: &Name, note: String) -> HookNote {
         HookNote { hook: hook.clone(), note, took: Measured::NotMeasured(NotMeasured::NotSupportedHere) }
     }
 
     /// Need SKILL-N4: a note is a pack's free text kept on a stored row. One that holds a value of a pattern of
     /// Secret's scan other than `allowed` is kept as a line that names the pattern, never a byte of it; a hook's
     /// note refuses nothing (PK21), so the act goes on.
-    pub(crate) fn scanned(&self, allowed: Option<&Name>) -> HookNote {
+    fn scanned(&self, allowed: Option<&Name>) -> HookNote {
         let kept = |pattern: Name| format!("the note held a value of the pattern {pattern} and is not kept; the Setting {} lets one pattern through", core_secret::scan::KEY_SCAN_ALLOWS_PATTERN);
         HookNote { note: core_secret::scan::first_pattern_in(self.note.as_bytes(), allowed).map_or_else(|| self.note.clone(), kept), ..self.clone() }
     }

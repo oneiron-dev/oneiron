@@ -83,7 +83,8 @@ impl BudgetBody {
         let levels = levels_in_force(cx.settings.get(&keys::LEVELS));
         let step = step(&levels, hit.held, hit.spent, hit.cap, &Self::told(view, &hit.line, hit.period, hit.cap));
         let mut out = Vec::new();
-        // The issuer drains later samples behind outstanding tells for this line.
+        // NEED[BUDGET-N4]: the mark lands when the core runs the entry, after this act: a second moment before
+        // that gives the same words again. "Once" needs the mark in the commit of the act that passed the level.
         if let Some(text) = step.said.text() {
             out.push(HookOutcome::AddNote(text.to_owned()));
         }
@@ -114,19 +115,6 @@ impl CompiledBody for BudgetBody {
     }
 
     fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        if hook != &HOOK_LEVEL {
-            return Err(no_such_entry(hook));
-        }
-        self.level(cx, view, point)
-    }
-
-    fn budget_progress(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
         if hook != &HOOK_LEVEL {
             return Err(no_such_entry(hook));
         }

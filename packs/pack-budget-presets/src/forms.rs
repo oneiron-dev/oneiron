@@ -35,7 +35,19 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<Snapshot>(names::LIMITS_SNAPSHOT);
 }
 
-pub use core_pack_api::body::BudgetHit;
+/// The line's numbers at the host moment `BudgetHit`, as the hook reads them from its point's `args`.
+// NEED[G54]: the moment is in the contract and fired by nothing; this is the form the brief names (the line, its
+// period, held, spent and the cap). The core's own form replaces it when G54 lands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetHit {
+    /// The line's stored key, as Line names it.
+    pub line: Vec<u8>,
+    /// The line's period: a new period starts with no marks.
+    pub period: u64,
+    pub held: u64,
+    pub spent: u64,
+    pub cap: u64,
+}
 
 /// Which of the pack's words a telling gives the agent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
