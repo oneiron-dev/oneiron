@@ -1,28 +1,35 @@
 //! Reported samples stay pending until the pack's observation job publishes them.
 //! The rows span places: inventory scopes their contents, not the row as a whole.
 
+pub mod admission;
 pub mod snapshot;
 pub use snapshot::{Snapshot, assess};
 
 use super::body::{Call, answer, refuse};
-use crate::effects;
 use crate::forms::{Blocker, OfferRow, OrderRow, WorkloadPin, names};
+use crate::{effects, keys, kinds};
+use admission::{
+    AdmissionRecord, EffectiveMarks, EnrolledMarker, Generation, MarkOrigin, MarkOrigins,
+    Observations, PolicyObservation, SharedVaultOrigins, VerifiedMark,
+};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::store::{Batch, Expected, KindDecl, Row, RowKey, Shape};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, SetBy, Value};
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Row, RowKey, Shape};
 use core_pack_api::{Answer, Declaration, Undo, VerbDecl};
 use serde::{Serialize, de::DeserializeOwned};
-use snapshot::Sample;
+use snapshot::{AssessOrigin, Sample};
+use std::cell::Cell;
 
 pub const REPORT: Name = Name::new("gpu.machine.report");
 pub const OBSERVE: Name = Name::new("gpu.machine.observe");
 pub const INVENTORY: Name = Name::new("gpu.machine.inventory");
 pub const PENDING: Name = Name::new("gpu.sample");
 pub const HEAD: Name = Name::new("gpu.snapshot");
+pub const ADMISSION: Name = Name::new("gpu.admission");
 pub const WRONG_MACHINE: Name = Name::new("gpu.wrong_machine");
 pub const OLD_SAMPLE: Name = Name::new("gpu.old_sample");
 
@@ -37,8 +44,26 @@ const INVENTORY_FORM: Name = Name::new("gpu.form.inventory");
 const SNAPSHOT_FORM: Name = Name::new("gpu.form.snapshot");
 
 const TIMEOUT: i64 = 4_000;
-const STALE: i64 = 60_000;
+pub(crate) const STALE: i64 = 60_000;
 const RESERVE: i64 = 50 * 1024;
+
+thread_local! {
+    static SERVING_MACHINE: Cell<Option<Id>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with `machine` marked as the locally serving machine so every
+/// `at_offer` check during this serving pass re-reads live machine policy.
+pub(crate) fn with_serving_machine<R>(machine: Id, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<Id>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SERVING_MACHINE.with(|slot| slot.set(self.0));
+        }
+    }
+    let prev = SERVING_MACHINE.with(|slot| slot.replace(Some(machine)));
+    let _guard = Reset(prev);
+    f()
+}
 
 pub(crate) fn walk(w: &mut impl core_pack_api::FormWalker) {
     w.form::<Sample>(SAMPLE_FORM);
@@ -62,8 +87,9 @@ pub(crate) fn declare(d: &mut Declaration) {
         write(REPORT, SAMPLE_FORM),
         write(OBSERVE, names::NOTHING),
     ]);
-    d.kinds
-        .extend([PENDING, HEAD].map(|name| KindDecl::new(name.clone(), name, Shape::Table)));
+    d.kinds.extend(
+        [PENDING, HEAD, ADMISSION].map(|name| KindDecl::new(name.clone(), name, Shape::Table)),
+    );
     d.words.error_words.extend([WRONG_MACHINE, OLD_SAMPLE]);
     d.jobs.push(
         JobDecl::new(OBSERVE, When::Setting(EVERY))
@@ -89,7 +115,29 @@ pub(crate) fn declare(d: &mut Declaration) {
             jobs_armed_again: vec![OBSERVE],
             waits_cleared: vec![],
         }),
+        KeyDecl::new(
+            keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+            Value::Int(admission::DEFAULT_PRESSURE_HIGH_PERMILLE),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&machine)
+        .risky(),
+        KeyDecl::new(
+            keys::MACHINE_FREE_FLOOR_PERMILLE,
+            Value::Int(admission::DEFAULT_FREE_FLOOR_PERMILLE),
+            Value::Int(i64::from(admission::PERMILLE_MAX)),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&machine)
+        .risky(),
     ]);
+}
+
+pub(crate) fn enrolled_key(machine: Id) -> RowKey {
+    let mut key = machine.to_stored().to_vec();
+    key.extend_from_slice(b"/enrolled");
+    RowKey::new(ADMISSION, key)
 }
 
 fn decode<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
@@ -100,6 +148,48 @@ fn decode<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
 // Both ordering and admission need the machine-wide head even on calls at a narrower place.
 fn stored<T: Serialize + DeserializeOwned>(c: &Call, key: &RowKey) -> Result<Option<T>, Refusal> {
     c.view.get(key).as_ref().map(decode).transpose()
+}
+
+fn read_enrolled(c: &Call, machine: Id) -> (Option<EnrolledMarker>, bool) {
+    let Some(row) = c.view.get(&enrolled_key(machine)) else {
+        return (None, true);
+    };
+    match row.read_in_form::<AdmissionRecord>() {
+        Ok(AdmissionRecord::Enrolled(marker)) if marker.machine == machine => (Some(marker), true),
+        _ => (None, false),
+    }
+}
+
+fn read_policy_record(row: &Row) -> Option<PolicyObservation> {
+    match row.read_in_form::<AdmissionRecord>().ok()? {
+        AdmissionRecord::Policy(obs) => Some(obs),
+        AdmissionRecord::Enrolled(_) => None,
+    }
+}
+
+fn read_authentic_pending(c: &Call, machine: Id) -> (Option<Sample>, bool) {
+    let Some(row) = c.view.get(&RowKey::by_id(PENDING, machine)) else {
+        return (None, true);
+    };
+    let Ok(sample) = row.read_in_form::<Sample>() else {
+        return (None, false);
+    };
+    let authentic = sample.stamp.machine == machine && row.stamp.who == machine;
+    if authentic {
+        (Some(sample), true)
+    } else {
+        (None, false)
+    }
+}
+
+fn read_head_unchecked(c: &Call, machine: Id) -> (Option<Snapshot>, bool) {
+    let Some(row) = c.view.get(&RowKey::by_id(HEAD, machine)) else {
+        return (None, true);
+    };
+    match row.read_in_form::<Snapshot>() {
+        Ok(snap) => (Some(snap), true),
+        Err(_) => (None, false),
+    }
 }
 
 pub(crate) fn report(c: &Call) -> Result<Answer, Refusal> {
@@ -160,6 +250,31 @@ fn publish(c: &Call, sample: Sample) -> Snapshot {
     head
 }
 
+fn put_enrolled(c: &Call, batch: Batch, stamp: &snapshot::Stamp) -> Result<Batch, Refusal> {
+    let generation = Generation::of(stamp);
+    let (prev, _) = read_enrolled(c, stamp.machine);
+    let next = match prev {
+        Some(old) => EnrolledMarker {
+            machine: stamp.machine,
+            first_generation: old.first_generation,
+            highest_generation: old.highest_generation.max(generation),
+        },
+        None => EnrolledMarker {
+            machine: stamp.machine,
+            first_generation: generation,
+            highest_generation: generation,
+        },
+    };
+    if prev == Some(next) {
+        return Ok(batch);
+    }
+    let draft = c.draft(
+        enrolled_key(stamp.machine),
+        &AdmissionRecord::Enrolled(next),
+    )?;
+    Ok(c.put_as_read(batch, draft))
+}
+
 pub(crate) fn observe(c: &Call) -> Result<Answer, Refusal> {
     if !c.own || c.core.called_by_a_body() {
         return Err(refuse(
@@ -175,6 +290,7 @@ pub(crate) fn observe(c: &Call) -> Result<Answer, Refusal> {
             continue;
         }
         batch = batch.expect(RowKey::new(PENDING, key), Expected::Version(row.version()));
+        batch = put_enrolled(c, batch, &sample.stamp)?;
         batch = c.put_as_read(batch, c.draft(head, &publish(c, sample))?);
     }
     Ok(Answer {
@@ -213,6 +329,340 @@ pub(crate) fn inventory(c: &Call) -> Result<Answer, Refusal> {
     Ok(answer(&Some(head)))
 }
 
+fn verify_setting(
+    c: &Call,
+    key: &Name,
+    default: i64,
+    must_be_risky: bool,
+) -> (VerifiedMark, Option<MarkOrigin>) {
+    let (Ok(owners), Some(cx_val), Ok(origin)) =
+        (c.core.owners(), c.setting(key), c.core.setting_origin(key))
+    else {
+        return (VerifiedMark::Unproved, None);
+    };
+    if origin.value != *cx_val || (must_be_risky && origin.mark != SetBy::Risky) {
+        return (VerifiedMark::Unproved, None);
+    }
+    let Some(raw) = origin.value.as_int().filter(|v| *v >= 0) else {
+        return (VerifiedMark::Unproved, None);
+    };
+    if origin.acts.is_empty() {
+        let mark = if raw == default {
+            VerifiedMark::Default(raw as u64)
+        } else {
+            VerifiedMark::Unproved
+        };
+        return (mark, None);
+    }
+    if origin.acts.len() != 1 {
+        return (VerifiedMark::Unproved, None);
+    }
+    let act = &origin.acts[0];
+    let act_origin = Some(MarkOrigin {
+        act: act.act,
+        at: act.at,
+    });
+    match act.who.person_id() {
+        Some(signer) if owners.contains(&signer) => (VerifiedMark::Owner(raw as u64), act_origin),
+        _ => (VerifiedMark::Unproved, act_origin),
+    }
+}
+
+fn live_marks_with_origins(c: &Call) -> (EffectiveMarks, MarkOrigins) {
+    let (pressure_high_permille, pressure_origin) = verify_setting(
+        c,
+        &keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        admission::DEFAULT_PRESSURE_HIGH_PERMILLE,
+        true,
+    );
+    let (free_floor_permille, memory_origin) = verify_setting(
+        c,
+        &keys::MACHINE_FREE_FLOOR_PERMILLE,
+        admission::DEFAULT_FREE_FLOOR_PERMILLE,
+        true,
+    );
+    let (stale_after_ms, stale_origin) = verify_setting(c, &STALE_AFTER_MS, STALE, false);
+    (
+        EffectiveMarks {
+            pressure_high_permille,
+            free_floor_permille,
+            stale_after_ms,
+        },
+        MarkOrigins {
+            pressure_high_permille: pressure_origin,
+            free_floor_permille: memory_origin,
+            stale_after_ms: stale_origin,
+        },
+    )
+}
+
+fn live_marks(c: &Call) -> EffectiveMarks {
+    live_marks_with_origins(c).0
+}
+
+/// Builds the owner-verified policy observation row written beside `gpu.offer`
+/// in the same commit by `gpu.loop.serve`.
+pub(crate) fn policy_draft(
+    c: &Call,
+    offer_key: &RowKey,
+    machine: Id,
+    offer: &OfferRow,
+    offer_body: &[u8],
+) -> Result<Draft, Refusal> {
+    let (marks, origins) = live_marks_with_origins(c);
+    let prev = c
+        .view
+        .get(&RowKey::by_id(ADMISSION, machine))
+        .and_then(|row| read_policy_record(&row));
+    let (enrolled, _) = read_enrolled(c, machine);
+    let (head, _) = read_head_unchecked(c, machine);
+    let (pending, _) = read_authentic_pending(c, machine);
+    let measured = prev.as_ref().is_some_and(|p| p.measured)
+        || enrolled.is_some()
+        || head.is_some()
+        || pending.is_some()
+        || admission::scope_carries_reader(&offer.facts);
+    let generation = [
+        prev.and_then(|p| p.generation),
+        enrolled.map(|e| e.highest_generation),
+        head.as_ref()
+            .filter(|h| h.stamp.machine == machine)
+            .map(|h| Generation::of(&h.stamp)),
+        pending.as_ref().map(|p| Generation::of(&p.stamp)),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    let obs = PolicyObservation {
+        machine,
+        offer_seen_at: offer.seen_at,
+        offer_hash: BlobHash::of(offer_body),
+        generation,
+        measured,
+        marks,
+        origins,
+    };
+    c.draft_beside(
+        offer_key,
+        RowKey::by_id(ADMISSION, machine),
+        &AdmissionRecord::Policy(obs),
+    )
+}
+
+/// Expects the offer, policy observation, enrollment marker, snapshot and pending sample
+/// versions read for `machine` when taking a slot, so stale evaluation loses and recomputes.
+pub(crate) fn expect_slot_evidence(c: &Call, mut batch: Batch, machine: Id) -> Batch {
+    let evidence_keys = [
+        RowKey::by_id(kinds::OFFER, machine),
+        RowKey::by_id(ADMISSION, machine),
+        enrolled_key(machine),
+        RowKey::by_id(HEAD, machine),
+        RowKey::by_id(PENDING, machine),
+    ];
+    for key in evidence_keys {
+        let is = c
+            .view
+            .get(&key)
+            .map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        batch = batch.expect(key, is);
+    }
+    batch
+}
+
+fn shared_vault_origins(c: &Call, machine: Id, peer: MarkOrigins) -> SharedVaultOrigins {
+    let mut shared = SharedVaultOrigins::default();
+    if peer.pressure_high_permille.is_none()
+        && peer.free_floor_permille.is_none()
+        && peer.stale_after_ms.is_none()
+    {
+        return shared;
+    }
+    for (key, or) in c.view.scan(&kinds::OFFER, &[]) {
+        let Some(other) = Id::from_stored(&key) else {
+            continue;
+        };
+        if other == machine {
+            continue;
+        }
+        let Some(pr) = c.view.get(&RowKey::by_id(ADMISSION, other)) else {
+            continue;
+        };
+        if or.stamp.basis != pr.stamp.basis || or.stamp.machine != pr.stamp.machine {
+            continue;
+        }
+        let Some(obs) = read_policy_record(&pr) else {
+            continue;
+        };
+        if obs.machine != other {
+            continue;
+        }
+        if peer.pressure_high_permille.is_some()
+            && obs.origins.pressure_high_permille == peer.pressure_high_permille
+        {
+            shared.pressure_high_permille = true;
+        }
+        if peer.free_floor_permille.is_some()
+            && obs.origins.free_floor_permille == peer.free_floor_permille
+        {
+            shared.free_floor_permille = true;
+        }
+        if peer.stale_after_ms.is_some() && obs.origins.stale_after_ms == peer.stale_after_ms {
+            shared.stale_after_ms = true;
+        }
+    }
+    shared
+}
+
+struct PeerPolicy {
+    paired: bool,
+    actor_is_machine: bool,
+    marks: EffectiveMarks,
+    origins: MarkOrigins,
+    measured: bool,
+    generation: Option<Generation>,
+}
+
+fn peer_policy(
+    c: &Call,
+    machine: Id,
+    offer: &OfferRow,
+    any_measured_evidence: bool,
+    has_reported_row: bool,
+    enrolled: Option<EnrolledMarker>,
+) -> PeerPolicy {
+    let unproved = PeerPolicy {
+        paired: false,
+        actor_is_machine: false,
+        marks: EffectiveMarks::unproved(),
+        origins: MarkOrigins::default(),
+        measured: true,
+        generation: None,
+    };
+    let offer_row = c.view.get(&RowKey::by_id(kinds::OFFER, machine));
+    let policy_row = c.view.get(&RowKey::by_id(ADMISSION, machine));
+    let pending_row = c.view.get(&RowKey::by_id(PENDING, machine));
+    let Some(pr) = policy_row else {
+        return if any_measured_evidence {
+            unproved
+        } else {
+            PeerPolicy {
+                paired: true,
+                actor_is_machine: false,
+                marks: EffectiveMarks::defaults(),
+                origins: MarkOrigins::default(),
+                measured: false,
+                generation: None,
+            }
+        };
+    };
+    let (Some(or), Some(obs)) = (offer_row, read_policy_record(&pr)) else {
+        return unproved;
+    };
+    let same_commit = or.stamp.basis == pr.stamp.basis
+        && or.stamp.machine == pr.stamp.machine
+        && obs.machine == machine
+        && offer.facts.machine == machine
+        && obs.offer_seen_at == offer.seen_at
+        && obs.offer_hash == BlobHash::of(&or.body);
+    let same_reporter = pending_row
+        .as_ref()
+        .is_none_or(|pend| or.stamp.machine == pend.stamp.machine)
+        && (!has_reported_row || or.stamp.machine == machine);
+    let behind_enrolled = enrolled.is_some_and(|e| match obs.generation {
+        Some(pg) => pg < e.highest_generation,
+        None => e.highest_generation > e.first_generation,
+    });
+    if !same_commit || !same_reporter || behind_enrolled {
+        return unproved;
+    }
+    let unique_owner_offer = c.core.owners().ok().is_some_and(|owners| {
+        (c.cx.actor_is_owner(&owners) || c.own)
+            && owners.contains(&or.stamp.who)
+            && c.view
+                .scan(&kinds::OFFER, &[])
+                .into_iter()
+                .filter(|(_, row)| owners.contains(&row.stamp.who))
+                .count()
+                == 1
+    });
+    let actor_is_machine =
+        (c.cx.actor == Holder::machine(machine) && or.stamp.who == machine) || unique_owner_offer;
+    PeerPolicy {
+        paired: true,
+        actor_is_machine,
+        marks: obs.marks,
+        origins: obs.origins,
+        measured: obs.measured,
+        generation: obs.generation,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_assessment(
+    c: &Call,
+    pin: &WorkloadPin,
+    order: &OrderRow,
+    machine: Id,
+    offer: &OfferRow,
+    mut head: Option<Snapshot>,
+    pending: Option<Sample>,
+    reading_required: bool,
+    policy_paired: bool,
+    expected_generation: Option<Generation>,
+    marks: EffectiveMarks,
+) -> Vec<Blocker> {
+    let stale_ms = marks.stale_after_ms.value().unwrap_or(STALE as u64);
+    if let Some(snap) = &mut head {
+        snap.refresh(c.cx.at, stale_ms);
+    }
+    let obs = Observations {
+        snapshot: head.as_ref(),
+        pending: pending.as_ref(),
+        reading_required,
+        policy_paired,
+        expected_generation,
+    };
+    let admission_reasons = admission::check(machine, &obs, &marks, c.cx.at);
+    let valid_freshness = policy_paired && marks.stale_after_ms.is_valid();
+    let both_widest = valid_freshness
+        && marks.pressure_high_permille.is_owner_widest_pressure()
+        && marks.free_floor_permille.is_owner_widest_memory();
+    let waive_missing_ram = valid_freshness && marks.free_floor_permille.is_owner_widest_memory();
+    let skip_stale_snap = both_widest
+        && head
+            .as_ref()
+            .is_some_and(|h| h.stale || h.stamp.machine != machine || h.stamp.at > c.cx.at);
+    let assess_snap = if skip_stale_snap { None } else { head.as_ref() };
+    let (origin, mut ordinary) = snapshot::assess_parts(
+        assess_snap,
+        pin,
+        order,
+        machine,
+        offer,
+        c.cx.at,
+        c.window_ms(),
+        waive_missing_ram,
+    );
+    match origin {
+        AssessOrigin::ScalarOrExpiry => {
+            ordinary.extend(admission_reasons);
+            ordinary
+        }
+        AssessOrigin::SnapshotFreshCapacity | AssessOrigin::SnapshotUnavailable => {
+            if !admission_reasons.is_empty() {
+                admission_reasons
+            } else {
+                ordinary
+            }
+        }
+        AssessOrigin::Fit => admission_reasons,
+    }
+}
+
+/// Placing-side composed assessment: pairs `machine`'s offer-bound verified policy
+/// observation with its latest authentic sample. Never projects the issuer's own
+/// machine Settings onto peers. During a local serving pass for `machine`, delegates
+/// to [`at_offer_live`] so the serving node always checks its own live policy.
 pub(crate) fn at_offer(
     c: &Call,
     pin: &WorkloadPin,
@@ -220,14 +670,92 @@ pub(crate) fn at_offer(
     machine: Id,
     offer: &OfferRow,
 ) -> Result<Vec<Blocker>, Refusal> {
-    let head = live(c, machine)?;
-    Ok(assess(
-        head.as_ref(),
+    if SERVING_MACHINE.with(|slot| slot.get()) == Some(machine) {
+        return at_offer_live(c, pin, order, machine, offer);
+    }
+    let (head, head_ok) = read_head_unchecked(c, machine);
+    let (pending, pending_ok) = read_authentic_pending(c, machine);
+    let (enrolled, enrolled_ok) = read_enrolled(c, machine);
+    let has_reader = admission::scope_carries_reader(&offer.facts);
+    let has_reported_row = head.is_some() || pending.is_some() || enrolled.is_some();
+    let any_evidence = has_reported_row || !head_ok || !pending_ok || !enrolled_ok || has_reader;
+    let peer = peer_policy(c, machine, offer, any_evidence, has_reported_row, enrolled);
+    let policy_paired = peer.paired && head_ok && pending_ok && enrolled_ok;
+    let reading_required = peer.measured || any_evidence;
+    let expected_generation = peer
+        .generation
+        .or_else(|| enrolled.map(|e| e.highest_generation));
+    let marks = if !peer.paired {
+        peer.marks
+    } else if peer.actor_is_machine {
+        live_marks(c)
+    } else if c.core.owners().is_ok() {
+        let (home_marks, home_origins) = live_marks_with_origins(c);
+        let shared = shared_vault_origins(c, machine, peer.origins);
+        admission::reconcile_vault_marks(peer.marks, peer.origins, shared, home_marks, home_origins)
+    } else {
+        peer.marks
+    };
+    Ok(compose_assessment(
+        c,
         pin,
         order,
         machine,
         offer,
-        c.cx.at,
-        c.window_ms(),
+        head,
+        pending,
+        reading_required,
+        policy_paired,
+        expected_generation,
+        marks,
+    ))
+}
+
+/// Serving-side composed assessment: re-reads THIS machine's live verified policy
+/// directly, never trusting an issuer's or replica's copy.
+pub(crate) fn at_offer_live(
+    c: &Call,
+    pin: &WorkloadPin,
+    order: &OrderRow,
+    machine: Id,
+    offer: &OfferRow,
+) -> Result<Vec<Blocker>, Refusal> {
+    let marks = live_marks(c);
+    let prev_measured = c
+        .view
+        .get(&RowKey::by_id(ADMISSION, machine))
+        .and_then(|row| read_policy_record(&row))
+        .is_some_and(|p| p.measured);
+    let (head, head_ok) = read_head_unchecked(c, machine);
+    let (pending, pending_ok) = read_authentic_pending(c, machine);
+    let (enrolled, enrolled_ok) = read_enrolled(c, machine);
+    let policy_paired = head_ok && pending_ok && enrolled_ok;
+    let reading_required = prev_measured
+        || head.is_some()
+        || !head_ok
+        || pending.is_some()
+        || !pending_ok
+        || enrolled.is_some()
+        || !enrolled_ok
+        || admission::scope_carries_reader(&offer.facts);
+    let expected_generation = [
+        enrolled.map(|e| e.highest_generation),
+        pending.as_ref().map(|p| Generation::of(&p.stamp)),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    Ok(compose_assessment(
+        c,
+        pin,
+        order,
+        machine,
+        offer,
+        head,
+        pending,
+        reading_required,
+        policy_paired,
+        expected_generation,
+        marks,
     ))
 }

@@ -1,22 +1,24 @@
 //! The placing loop: one pass over the open orders. An open order holds no device and no money; attempt n + 1 is
 //! not placed while attempt n is open; an attempt whose end is not known is not placed again.
 
+mod choice;
+
 use super::{Call, answer, numbered, part, parted, refuse};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
 use crate::forms::{
     AttemptPhase, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow, Decision, End,
     OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, RentState,
-    SlotAnswer, Wait, WorkloadRow, slots,
+    SlotAnswer, Wait, WorkloadRow,
 };
-use crate::{blocker, fit, keys, kinds, place, ports, purposes, rank, words};
+use crate::{blocker, fit, keys, kinds, ports, purposes, rank, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The key one attempt is known by at a scope and at a provider. A retry is a new attempt under a new key.
 pub(super) fn attempt_key(order: Id, n: u16) -> Id {
@@ -51,6 +53,54 @@ struct Waiting {
     order: OrderRow,
     state: OrderStateRow,
     next: u16,
+    started_before: bool,
+}
+
+/// True when an ended attempt is a proved zero-use measured admission veto taken before
+/// any launch was asked of the scope. Such a refusal is not a workload failure and does
+/// not consume the finite after-retry count or strand `retry_safe = false`.
+fn is_measured_presend_veto(attempt: &AttemptRow, end: &End) -> bool {
+    attempt.phase == AttemptPhase::Ended
+        && attempt.launch_not_asked
+        && end.occupied_ms == 0
+        && end.exit.is_none()
+        && end.checkpoint.is_none()
+        && crate::fleet::admission::is_admission_word(&end.cause)
+}
+
+fn apply_after_pick(pick: AfterPick, end: &End, state: &mut OrderStateRow) -> Option<OrderState> {
+    match pick {
+        AfterPick::Done => Some(OrderState::Done),
+        AfterPick::GiveUp => Some(OrderState::GivenUp {
+            why: end.cause.clone(),
+        }),
+        AfterPick::RetryNow => None,
+        AfterPick::RetryAt(at) => {
+            state.retry_not_before = Some(at);
+            None
+        }
+    }
+}
+
+fn settle_ended_attempt(
+    call: &Call,
+    order: &OrderRow,
+    attempt: &AttemptRow,
+    end: &End,
+    state: &mut OrderStateRow,
+    retry: &RetryPolicy,
+    now: Moment,
+) -> Option<OrderState> {
+    if is_measured_presend_veto(attempt, end) {
+        return None;
+    }
+    let pinned = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))?;
+    let (pick, _) = after_rule(order, &pinned.pin, end, &state.tries_by_cause, retry, now);
+    *state
+        .tries_by_cause
+        .entry(end.cause.as_str().to_string())
+        .or_default() += 1;
+    apply_after_pick(pick, end, state)
 }
 
 /// `gpu.loop.place`: reads the open orders, the offers and the attempts; writes each order's state and its next
@@ -85,12 +135,17 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         };
         let last_placement = call.placements(id).pop();
         let last = last_placement.as_ref().map(|(n, _)| *n);
+        let attempts = call.attempts(id);
+        let started_before = attempts.iter().any(|(_, a)| {
+            !a.end
+                .as_ref()
+                .is_some_and(|e| is_measured_presend_veto(a, e))
+        });
         let cancelled = call
             .row::<CancelRow>(&part(kinds::CANCEL, id, &[]))
             .is_some();
         if let Some((n, placement)) = last_placement {
-            match call
-                .attempts(id)
+            match attempts
                 .into_iter()
                 .find(|(m, _)| *m == n)
                 .map(|(_, attempt)| attempt)
@@ -165,35 +220,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                             || waits_unconfirmed(&state.state))
                             && !cancelled =>
                     {
-                        let Some(pinned) = call
-                            .row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))
-                        else {
-                            continue;
-                        };
-                        let (pick, _) = after_rule(
-                            &order,
-                            &pinned.pin,
-                            &end,
-                            &state.tries_by_cause,
-                            &retry,
-                            now,
-                        );
-                        *state
-                            .tries_by_cause
-                            .entry(end.cause.as_str().to_string())
-                            .or_default() += 1;
-                        let closed = match pick {
-                            AfterPick::Done => Some(OrderState::Done),
-                            AfterPick::GiveUp => Some(OrderState::GivenUp {
-                                why: end.cause.clone(),
-                            }),
-                            AfterPick::RetryNow => None,
-                            AfterPick::RetryAt(at) => {
-                                state.retry_not_before = Some(at);
-                                None
-                            }
-                        };
-                        if let Some(closed) = closed {
+                        if let Some(closed) = settle_ended_attempt(
+                            call, &order, &attempt, &end, &mut state, &retry, now,
+                        ) {
                             close(
                                 call,
                                 &mut batch,
@@ -286,6 +315,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             order,
             state,
             next: last.map_or(1, |n| n + 1),
+            started_before,
         });
     }
     let ranked = rank::rank(
@@ -301,6 +331,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         call.setting_int(&keys::RANK_OPTIONS_MAX, 8) as usize,
         call.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize,
     );
+    let mut expected_evidence: BTreeSet<Id> = BTreeSet::new();
     let by_id: BTreeMap<Id, &Waiting> = waiting.iter().map(|w| (w.id, w)).collect();
     for (position, id) in ranked.iter().enumerate() {
         let Some(Waiting {
@@ -308,13 +339,14 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             order,
             state,
             next,
+            started_before,
         }) = by_id.get(id).copied()
         else {
             continue;
         };
         let (id, n) = (*id, *next);
         // Its `Until` time passed before an attempt was made: it is given up, whether it could run or not.
-        if n == 1 && matches!(order.wait, Wait::Until(until) if until <= now) {
+        if !started_before && matches!(order.wait, Wait::Until(until) if until <= now) {
             close(
                 call,
                 &mut batch,
@@ -382,22 +414,19 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 .filter(|(_, reasons)| reasons.is_empty())
                 .map(|((machine, offer), _)| (*machine, offer))
                 .collect();
-            if let Some((_, rule)) = place::place(order, &candidates, options.1) {
-                // An order whose limits name one machine has nothing to choose: no decider is asked.
-                let placed = if order.limits.machines.len() == 1 {
-                    rule
-                } else {
-                    decide(call, slots::PLACE, rule)
-                };
-                let Some((machine, offer)) = offers
+            let default_only = order.limits.machines.len() == 1;
+            if let Some(chosen) =
+                choice::choose(call, id, order, &candidates, options.1, default_only)
+            {
+                let Some((_, offer)) = offers
                     .iter_mut()
-                    .find(|(machine, _)| machine.to_hex() == placed.pick)
+                    .find(|(machine, _)| *machine == chosen.machine)
                 else {
                     continue;
                 };
                 let devices = fit::devices_for(&order.request, offer, &order.limits.devices)
                     .unwrap_or_default();
-                let key = attempt_key(id, n);
+                let key = attempt_key(chosen.order, n);
                 fit::hold(
                     offer,
                     &order.request,
@@ -406,16 +435,20 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     order.cutoff_ms.map(|ms| Moment(now.0.saturating_add(ms))),
                 );
                 let row = PlacementRow {
-                    machine: *machine,
+                    machine: chosen.machine,
                     devices,
                     box_id: None,
                     hold: None,
                     key,
                     ranked: rank::rank_decision(&ranked, position, options.0),
-                    placed,
+                    placed: chosen.placed,
                     at: now,
                 };
-                // The start's own check: the order is still open as this pass read it, and attempt n is its next one.
+                // The start's own check: the order is still open as this pass read it, attempt n is its next one,
+                // and the winning machine's offer/sample/policy evidence still stands at the read versions.
+                if expected_evidence.insert(chosen.machine) {
+                    batch = crate::fleet::expect_slot_evidence(call, batch, chosen.machine);
+                }
                 batch = batch
                     .expect(part(kinds::OPEN, id, &[]), Expected::Present)
                     .expect(numbered(kinds::PLACEMENT, id, n), Expected::Absent);
@@ -434,7 +467,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         ..state.clone()
                     },
                 )?;
-                report.placed.push((id, n, *machine));
+                report.placed.push((id, n, chosen.machine));
                 *running.entry(order.workload).or_default() += 1;
                 order
                     .limits
@@ -726,7 +759,7 @@ fn waits_unconfirmed(state: &OrderState) -> bool {
 }
 
 /// The decision of a slot: the default rule's, unless a decider is named and picks one of the rule's options.
-fn decide(call: &Call, slot: Name, rule: Decision) -> Decision {
+pub(super) fn decide(call: &Call, slot: Name, rule: Decision) -> Decision {
     let policy = SlotPolicy::of_settings(&call.cx.settings);
     let (Some(filler), Some(ask)) = (policy.filled_by.clone(), ask_for(slot, &rule, &[], &policy))
     else {

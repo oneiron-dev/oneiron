@@ -36,7 +36,18 @@ pub fn clearing(word: &Name) -> Clearing {
         Clearing::Authority
     } else if among(&[QUOTE_SHORT]) {
         Clearing::Money
-    } else if among(&[MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, RESUMABLE_ONLY, WARM_INPUT_ABSENT]) {
+    } else if among(&[
+        MACHINE_NOT_READY,
+        MACHINE_DRAINING,
+        EXECUTION_OFF,
+        NETWORK_CLOSED,
+        RESUMABLE_ONLY,
+        WARM_INPUT_ABSENT,
+        PRESSURE_HIGH,
+        FREE_MEMORY_LOW,
+        PRESSURE_UNKNOWN,
+        FREE_MEMORY_UNKNOWN,
+    ]) {
         Clearing::Standing
     } else if among(&[NO_MACHINE, NOT_THIS_MACHINE, NO_SCOPE, BOUND_MISSING, NO_TOOL, NO_DEVICE, ABOVE_CEILING]) {
         Clearing::Capability
@@ -70,6 +81,10 @@ pub fn key_of(word: &Name) -> Option<Name> {
         (WRITE_OFF_TOO_EARLY, keys::WRITE_OFF_WAIT_MS),
         (NO_ACCOUNT, keys::RENT_ACCOUNTS),
         (OUTPUTS_NOT_HELD, keys::RENT_KEEP_OUTPUT_MS),
+        (PRESSURE_HIGH, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
+        (FREE_MEMORY_LOW, keys::MACHINE_FREE_FLOOR_PERMILLE),
+        (PRESSURE_UNKNOWN, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
+        (FREE_MEMORY_UNKNOWN, keys::MACHINE_FREE_FLOOR_PERMILLE),
     ];
     pairs.into_iter().find(|(reason, _)| reason == word).map(|(_, key)| key)
 }
@@ -95,12 +110,25 @@ pub fn of_scope_refusal(word: &Name) -> Name {
     }
     // The old node's codes of a machine's standing keep their clearing: they clear by the Owner or time, never
     // count as "cannot".
-    match word.as_str().split_once(':').map_or(word.as_str(), |(code, _)| code).trim() {
-        "not_enabled" | "paused" => words::EXECUTION_OFF,
-        "drained" => words::MACHINE_DRAINING,
-        "devices_unreadable" => words::MACHINE_NOT_READY,
-        _ => words::NO_SCOPE,
-    }
+    let code = word
+        .as_str()
+        .split_once(':')
+        .map_or(word.as_str(), |(code, _)| code)
+        .trim();
+    let legacy = [
+        ("not_enabled", words::EXECUTION_OFF),
+        ("paused", words::EXECUTION_OFF),
+        ("drained", words::MACHINE_DRAINING),
+        ("devices_unreadable", words::MACHINE_NOT_READY),
+        ("pressure_high", words::PRESSURE_HIGH),
+        ("free_memory_low", words::FREE_MEMORY_LOW),
+        ("pressure_unknown", words::PRESSURE_UNKNOWN),
+        ("free_memory_unknown", words::FREE_MEMORY_UNKNOWN),
+    ];
+    legacy
+        .into_iter()
+        .find(|(name, _)| *name == code)
+        .map_or(words::NO_SCOPE, |(_, mapped)| mapped)
 }
 
 #[cfg(test)]
@@ -143,5 +171,28 @@ mod tests {
     fn a_refusal_of_a_scope_reads_as_a_word_of_this_list() {
         assert_eq!(of_scope_refusal(&words::DEVICE_BUSY), words::DEVICE_BUSY);
         assert_eq!(of_scope_refusal(&Name::new("other.word")), words::NO_SCOPE);
+        for (code, expected) in [
+            ("pressure_high", words::PRESSURE_HIGH),
+            ("free_memory_low", words::FREE_MEMORY_LOW),
+            ("pressure_unknown", words::PRESSURE_UNKNOWN),
+            ("free_memory_unknown", words::FREE_MEMORY_UNKNOWN),
+        ] {
+            assert_eq!(of_scope_refusal(&expected), expected);
+            assert_eq!(of_scope_refusal(&Name::new(code)), expected);
+        }
+    }
+
+    #[test]
+    fn admission_words_are_standing_and_name_their_threshold_keys() {
+        for (word, key) in [
+            (words::PRESSURE_HIGH, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
+            (words::FREE_MEMORY_LOW, keys::MACHINE_FREE_FLOOR_PERMILLE),
+            (words::PRESSURE_UNKNOWN, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
+            (words::FREE_MEMORY_UNKNOWN, keys::MACHINE_FREE_FLOOR_PERMILLE),
+        ] {
+            assert_eq!(clearing(&word), Clearing::Standing);
+            assert_eq!(key_of(&word), Some(key));
+            assert!(!never_by_waiting(&[vec![because(word, None)]]));
+        }
     }
 }

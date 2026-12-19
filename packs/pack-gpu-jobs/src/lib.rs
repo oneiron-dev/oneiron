@@ -153,7 +153,7 @@ pub mod effects {
     pub const ALL: &[Name] = &[ROWS, LAUNCH, STOP, RENT];
 }
 
-/// Its Setting keys. Eight are RISKY: the list `RISKY` names them.
+/// Its Setting keys. The risky keys are listed in `RISKY`.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// RISKY. `off` (default), `on`, `paused`, `draining`: pairing alone makes no machine run work.
@@ -168,6 +168,11 @@ pub mod keys {
     pub const RENT_KEEP_OUTPUT_MS: Name = Name::new("gpu.rent.keep_output_ms");
     /// RISKY. Workload digests allowed for one machine and work role. No entries by default.
     pub const LANE_ENTRIES: Name = Name::new("gpu.machine.lane_entries");
+    /// RISKY. Measured host pressure above this permille closes admission (default 900; smaller is stricter).
+    pub const MACHINE_PRESSURE_HIGH_PERMILLE: Name =
+        Name::new("gpu.machine.pressure_high_permille");
+    /// RISKY. Measured available RAM below this permille of total closes admission (default 100; larger is stricter).
+    pub const MACHINE_FREE_FLOOR_PERMILLE: Name = Name::new("gpu.machine.free_floor_permille");
     pub const RISKY: &[Name] = &[
         MACHINE_EXECUTION,
         MACHINE_NETWORK,
@@ -177,6 +182,8 @@ pub mod keys {
         RENT_KEEP_OUTPUT_MS,
         OFFER_STALE_AFTER_MS,
         SCOPE_FILLED_BY,
+        MACHINE_PRESSURE_HIGH_PERMILLE,
+        MACHINE_FREE_FLOOR_PERMILLE,
     ];
 
     pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");
@@ -315,6 +322,10 @@ pub mod words {
     pub const THREADS_BUSY: Name = Name::new("gpu.threads_busy");
     pub const DISK_SHORT: Name = Name::new("gpu.disk_short");
     pub const KEEP_FREE: Name = Name::new("gpu.keep_free");
+    pub const PRESSURE_HIGH: Name = Name::new("gpu.pressure_high");
+    pub const FREE_MEMORY_LOW: Name = Name::new("gpu.free_memory_low");
+    pub const PRESSURE_UNKNOWN: Name = Name::new("gpu.pressure_unknown");
+    pub const FREE_MEMORY_UNKNOWN: Name = Name::new("gpu.free_memory_unknown");
     pub const RESUMABLE_ONLY: Name = Name::new("gpu.resumable_only");
     pub const WARM_INPUT_ABSENT: Name = Name::new("gpu.warm_input_absent");
     pub const AFTER_ORDER: Name = Name::new("gpu.after_order");
@@ -381,6 +392,7 @@ pub mod words {
         WORKLOAD_SHAPE, WORKLOAD_WITHDRAWN, ORDER_CLOSED, NEEDS_PLACE_OPEN, REQUEST_ABOVE_WORKLOAD, REQUEST_SHAPE, CUTOFF_NEEDED,
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
+        PRESSURE_HIGH, FREE_MEMORY_LOW, PRESSURE_UNKNOWN, FREE_MEMORY_UNKNOWN,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
         NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, RENT_LABEL_MALFORMED, RENT_DELETE_FAILED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,

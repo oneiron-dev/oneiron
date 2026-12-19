@@ -223,6 +223,7 @@ fn declined_end(attempt: AttemptRow, cause: Name) -> AttemptRow {
         end: Some(ended_at_zero(cause)),
         unconfirmed_since: None,
         lookup_erred_since: None,
+        launch_not_asked: true,
         ..attempt
     }
 }
@@ -556,7 +557,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     // A scheduled pass must not move a place's offer to the vault level. A later
     // pass at that place would no longer be able to refresh it or its acknowledgement.
     let key = RowKey::by_id(kinds::OFFER, machine);
-    let batch = Batch::new().put(call.draft_beside(&key, key.clone(), &offer)?);
+    let offer_draft = call.draft_beside(&key, key.clone(), &offer)?;
+    let policy_draft = crate::fleet::policy_draft(call, &key, machine, &offer, &offer_draft.body)?;
+    let batch = Batch::new().put(offer_draft).put(policy_draft);
     let mut batch = place_exit::acknowledge(call, machine, &filler, batch)?;
     let mut available = offer.clone();
     // The keys of the attempts that have an end, each with the key of the attempt's row it was read from: a stop or
@@ -580,16 +583,18 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let Some(attempt) = call.row::<AttemptRow>(&attempt_key) else {
             // A placement with no attempt: launch it. A refusal (its order or its workload is not shown to this act)
             // starts nothing and writes nothing.
-            match launched(
-                call,
-                id,
-                n,
-                &placement,
-                &filler,
-                &mut available,
-                &mut report,
-                &mut batch,
-            ) {
+            match crate::fleet::with_serving_machine(machine, || {
+                launched(
+                    call,
+                    id,
+                    n,
+                    &placement,
+                    &filler,
+                    &mut available,
+                    &mut report,
+                    &mut batch,
+                )
+            }) {
                 Ok(Ok(attempt)) => {
                     batch = batch
                         .expect(attempt_key.clone(), Expected::Absent)

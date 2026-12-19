@@ -56,7 +56,7 @@ pub struct Probe {
     pub elapsed_ms: u64,
     pub result: Option<Reading>,
 }
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub machine: Id,
     pub membership: u64,
@@ -93,8 +93,16 @@ pub struct Snapshot {
     pub places: Vec<Disk>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssessOrigin {
+    ScalarOrExpiry,
+    SnapshotFreshCapacity,
+    SnapshotUnavailable,
+    Fit,
+}
+
 impl Stamp {
-    pub(super) fn follows(&self, previous: &Stamp) -> bool {
+    pub(crate) fn follows(&self, previous: &Stamp) -> bool {
         self.membership >= previous.membership
             && (self.boot, self.seq) > (previous.boot, previous.seq)
             && self.at >= previous.at
@@ -150,39 +158,87 @@ pub fn assess(
     now: Moment,
     window_ms: u64,
 ) -> Vec<Blocker> {
+    assess_parts(snapshot, pin, order, machine, offer, now, window_ms, false).1
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assess_parts(
+    snapshot: Option<&Snapshot>,
+    pin: &WorkloadPin,
+    order: &OrderRow,
+    machine: Id,
+    offer: &OfferRow,
+    now: Moment,
+    window_ms: u64,
+    waive_missing_ram: bool,
+) -> (AssessOrigin, Vec<Blocker>) {
     let not_ready = |key| Blocker {
         key,
         ..blocker::because(words::MACHINE_NOT_READY, Some(machine))
     };
     if fit::window_passed(offer.seen_at, now, window_ms) {
-        return vec![not_ready(Some(keys::OFFER_STALE_AFTER_MS))];
+        return (
+            AssessOrigin::ScalarOrExpiry,
+            vec![not_ready(Some(keys::OFFER_STALE_AFTER_MS))],
+        );
     }
     // Keep every scalar reason, including capability failures that cannot clear
     // by waiting. A transient measurement can veto only an otherwise usable offer.
     let blocked = fit::fit(order, pin, machine, offer, now);
     if !blocked.is_empty() {
-        return blocked;
+        return (AssessOrigin::ScalarOrExpiry, blocked);
     }
     if let Some(head) = snapshot {
-        if head.stamp.machine != machine {
-            return vec![not_ready(None)];
-        }
-        if head.stale {
-            return vec![not_ready(Some(super::STALE_AFTER_MS))];
-        }
-        let facts = &offer.facts;
-        let need = &order.request;
-        if !enough(
+        return snapshot_veto(head, order, machine, offer, waive_missing_ram);
+    }
+    (AssessOrigin::Fit, blocked)
+}
+
+fn snapshot_veto(
+    head: &Snapshot,
+    order: &OrderRow,
+    machine: Id,
+    offer: &OfferRow,
+    waive_missing_ram: bool,
+) -> (AssessOrigin, Vec<Blocker>) {
+    let not_ready = |key| Blocker {
+        key,
+        ..blocker::because(words::MACHINE_NOT_READY, Some(machine))
+    };
+    if head.stamp.machine != machine {
+        return (AssessOrigin::SnapshotUnavailable, vec![not_ready(None)]);
+    }
+    if head.stale {
+        return (
+            AssessOrigin::SnapshotUnavailable,
+            vec![not_ready(Some(super::STALE_AFTER_MS))],
+        );
+    }
+    let facts = &offer.facts;
+    let need = &order.request;
+    let ram_unavailable = head
+        .load
+        .ram
+        .as_ref()
+        .is_none_or(|r| r.total == 0 || r.free > r.total);
+    let ram_ok = (waive_missing_ram && ram_unavailable)
+        || enough(
             need.memory_mib,
             facts.memory_total_mib,
             head.load.ram.as_ref(),
-        ) || !enough(
-            need.threads.into(),
-            facts.threads_total.into(),
-            head.load.threads.as_ref(),
-        ) {
-            return vec![not_ready(None)];
-        }
+        );
+    let threads_ok = enough(
+        need.threads.into(),
+        facts.threads_total.into(),
+        head.load.threads.as_ref(),
+    );
+    if !ram_ok || !threads_ok {
+        let origin = if !ram_ok && ram_unavailable && threads_ok {
+            AssessOrigin::SnapshotUnavailable
+        } else {
+            AssessOrigin::SnapshotFreshCapacity
+        };
+        return (origin, vec![not_ready(None)]);
     }
-    blocked
+    (AssessOrigin::Fit, Vec::new())
 }
