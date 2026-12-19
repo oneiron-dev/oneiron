@@ -13,7 +13,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Sho
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The seat a definition that names none runs on: our own loop.
 pub const DEFAULT_SEAT: Name = Name::new("loop");
