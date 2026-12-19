@@ -1,0 +1,23 @@
+[package]
+name = "pack-linux-scope"
+description = "A journalled Linux host bridge for the GPU jobs scope port."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+# The doors of a held launch: the Owner's own row and his answers, in the core's own forms.
+core-checkin = { workspace = true }
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-vault = { workspace = true }
+pack-gpu-jobs = { path = "../pack-gpu-jobs" }
+proofs-host = { workspace = true }

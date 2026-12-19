@@ -4830,6 +4830,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-linux-scope"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-pack-api",
+ "core-vault",
+ "pack-gpu-jobs",
+ "postcard",
+ "proofs-host",
+ "serde",
+]
+
+[[package]]
 name = "pack-local-inference"
 version = "0.0.1"
 dependencies = [
