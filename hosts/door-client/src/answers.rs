@@ -1,5 +1,7 @@
 //! Answers to individual and batched calls, and the caller's challenge exchanges.
 
+pub mod restart;
+
 use crate::connection::{SIGN_THIS_FIRST, SILENT_AFTER, ask, ask_line, ask_raw, fresh_name};
 use crate::keys::OwnKey;
 use core_vault::ActBody;
@@ -45,7 +47,7 @@ pub fn raw_call(door: &Path, params: &str) -> io::Result<RawAnswer> {
     let Some(line) = raw_line(door, request.as_bytes()) else {
         return Ok(RawAnswer::NotReached { call });
     };
-    let output = raw_output(&line)?;
+    let output = raw_output(&line, Some(1))?;
     Ok(RawAnswer::Reached { line, output })
 }
 
@@ -131,13 +133,16 @@ struct CallError {
     _message: String,
 }
 
-fn raw_output(line: &[u8]) -> io::Result<Option<Vec<u8>>> {
+/// The output of the whole reply `line` to a call. `id`: the request id the reply must carry, unless
+/// a held connection matched the reply to its request by its id already.
+fn raw_output(line: &[u8], id: Option<u64>) -> io::Result<Option<Vec<u8>>> {
     let invalid = io::ErrorKind::InvalidData;
     let text = std::str::from_utf8(line).map_err(|e| io::Error::new(invalid, e))?;
     let reply: CallReply = object(text, invalid)?;
-    let result = match (reply.jsonrpc.as_str(), reply.id, reply.result, reply.error) {
-        ("2.0", 1, None, Some(_)) => return Ok(None),
-        ("2.0", 1, Some(result), None) if !result.receipt.is_null() => result,
+    let ours = id.is_none_or(|id| id == reply.id);
+    let result = match (reply.jsonrpc.as_str(), ours, reply.result, reply.error) {
+        ("2.0", true, None, Some(_)) => return Ok(None),
+        ("2.0", true, Some(result), None) if !result.receipt.is_null() => result,
         _ => return Err(io::Error::new(invalid, "invalid call reply")),
     };
     match result.answer.as_str() {

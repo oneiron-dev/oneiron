@@ -475,9 +475,12 @@ struct Shared {
 
 struct PendingState {
     next_id: Option<u64>,
-    pending: HashMap<u64, mpsc::Sender<io::Result<Value>>>,
+    pending: HashMap<u64, mpsc::Sender<io::Result<Reply>>>,
     failed: Option<StreamError>,
 }
+
+/// A reply matched to its request: the envelope, and the line it came in, every byte with its LF.
+type Reply = (Value, Vec<u8>);
 
 #[derive(Clone)]
 struct StreamError {
@@ -521,7 +524,7 @@ impl Shared {
             .unwrap_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "door connection closed"))
     }
 
-    fn register(&self) -> io::Result<(u64, mpsc::Receiver<io::Result<Value>>)> {
+    fn register(&self) -> io::Result<(u64, mpsc::Receiver<io::Result<Reply>>)> {
         let mut state = lock_unpoisoned(&self.state);
         if let Some(err) = state.failed.as_ref() {
             return Err(err.to_io());
@@ -535,7 +538,7 @@ impl Shared {
         Ok((id, rx))
     }
 
-    fn deliver(&self, id: u64, value: Value) -> io::Result<()> {
+    fn deliver(&self, id: u64, reply: Reply) -> io::Result<()> {
         let sender = {
             let mut state = lock_unpoisoned(&self.state);
             if state.failed.is_some() {
@@ -548,7 +551,7 @@ impl Shared {
                 "unexpected or duplicate reply id {id}"
             )));
         };
-        let _ = sender.send(Ok(value));
+        let _ = sender.send(Ok(reply));
         Ok(())
     }
 
@@ -593,6 +596,16 @@ impl Connection {
     /// Send one JSON-RPC 2.0 request on this held stream and wait for the envelope carrying its
     /// matching id.
     pub fn ask(&self, method: &str, params: &str) -> io::Result<Value> {
+        self.exchange(method, params).map(|(answer, _)| answer)
+    }
+
+    /// The same request as [`Connection::ask`], answered by the whole line the host wrote for it:
+    /// every byte as it came, with its LF.
+    pub(crate) fn ask_reply_line(&self, method: &str, params: &str) -> io::Result<Vec<u8>> {
+        self.exchange(method, params).map(|(_, line)| line)
+    }
+
+    fn exchange(&self, method: &str, params: &str) -> io::Result<Reply> {
         let clean_params = validate_params_object(params)?;
         let method_json = serde_json::to_string(method).map_err(|e| {
             io::Error::new(io::ErrorKind::InvalidInput, format!("invalid method: {e}"))
@@ -616,7 +629,7 @@ impl Connection {
         &self,
         method_json: &str,
         clean_params: &str,
-    ) -> io::Result<mpsc::Receiver<io::Result<Value>>> {
+    ) -> io::Result<mpsc::Receiver<io::Result<Reply>>> {
         let mut writer = lock_unpoisoned(&self.writer);
         let (id, rx) = self.shared.register()?;
         let frame = format!(
@@ -749,8 +762,8 @@ fn read_replies(stream: UnixStream, shared: Arc<Shared>) {
     let mut answers = BufReader::new(stream);
     let mut line = Vec::new();
     while !shared.is_failed() {
-        let step =
-            next_reply(&mut answers, &mut line).and_then(|(id, value)| shared.deliver(id, value));
+        let step = next_reply(&mut answers, &mut line)
+            .and_then(|(id, value)| shared.deliver(id, (value, std::mem::take(&mut line))));
         if let Err(err) = step {
             shared.fail(err);
             break;
