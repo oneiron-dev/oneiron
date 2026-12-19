@@ -8,10 +8,11 @@
 //! as is a reader whose board no longer reads.
 
 use super::{
-    Group, Refusal, Replies, Request, Server, arguments, framed, framed_error, scope, tools,
+    Group, Refusal, Replies, Request, Server, arguments, framed, framed_error, scope, tasks, tools,
 };
 use crate::{
-    HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part, part_line_width,
+    CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part,
+    part_line_width,
 };
 use crate::{part_said, refused_result, sent_len, sent_width, start_carried};
 use host_node::hook::MAP_TOOL;
@@ -38,10 +39,23 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
     match call.name.as_str() {
         MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
         MAP_TOOL => Ok(pages.budgeted(asked, server.start_map(), None, false)),
-        _ => server
-            .call_tool(&call)
-            .map(|result| delivered(server, &pages, asked, result))
-            .map_err(Refusal::of),
+        _ => invoke_tool(server, &pages, request, &call),
+    }
+}
+
+/// Dispatches one door tool call once; an eligible durable `program.run` with the tasks add-on
+/// declared returns a task handle once the receipt is readable, else the ordinary reply.
+fn invoke_tool(
+    server: &Server,
+    pages: &Pages,
+    request: &Request,
+    call: &CallParams,
+) -> Result<Value, Refusal> {
+    let prepared = tasks::prepare(server, request, call);
+    let result = server.call_tool(call).map_err(Refusal::of)?;
+    match prepared.and_then(|ready| tasks::wrap(server, ready, &result)) {
+        Some(task) => Ok(task),
+        None => Ok(delivered(server, pages, request.id, result)),
     }
 }
 

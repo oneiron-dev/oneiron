@@ -21,6 +21,7 @@
 mod arguments;
 mod invoke;
 mod queries;
+mod tasks;
 
 use super::{Failed, PROTOCOL_VERSIONS, Replies, Server, kind};
 use serde_json::{Map, Value, json};
@@ -55,8 +56,8 @@ struct Group {
     answer: fn(&Server, &Replies, &Request) -> Result<Value, Refusal>,
 }
 
-/// The two groups. What `server/discover` gives and which methods a request may name are read off them alone.
-const GROUPS: [Group; 2] = [queries::GROUP, invoke::GROUP];
+/// The three groups. What `server/discover` gives and which methods a request may name are read off them alone.
+const GROUPS: [Group; 3] = [queries::GROUP, invoke::GROUP, tasks::GROUP];
 
 /// A request whose frame and envelope were checked: its id, its method, its params as read, and the line it came on
 /// (a call's arguments are read off it byte for byte).
@@ -75,6 +76,7 @@ enum Refusal {
     Params(String),
     Internal(String),
     Revision(String),
+    Capability(&'static str),
 }
 
 impl Refusal {
@@ -99,6 +101,11 @@ impl Refusal {
                 let data = json!({"supported": supported(), "requested": requested});
                 let message = "Unsupported protocol version";
                 return json!({"code": -32022, "message": message, "data": data});
+            }
+            Refusal::Capability(add_on) => {
+                let data = json!({"requiredCapabilities": {"extensions": {add_on: {}}}});
+                let message = format!("Missing required client capability: {add_on}");
+                return json!({"code": -32021, "message": message, "data": data});
             }
         };
         json!({"code": code, "message": message})
@@ -602,9 +609,10 @@ mod tests {
         ]);
         assert_eq!(result["supportedVersions"], revisions);
         assert!(result["capabilities"]["tools"].is_object(), "{result}");
-        assert!(
-            result["capabilities"].get("extensions").is_none(),
-            "no add-on is implemented, none is offered"
+        assert_eq!(
+            result["capabilities"]["extensions"],
+            json!({"io.modelcontextprotocol/tasks": {}}),
+            "discovery lists the implemented add-ons and no other"
         );
         assert_eq!(result["_meta"][SERVER_KEY], identity());
         assert_eq!(
