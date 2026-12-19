@@ -397,6 +397,11 @@ def is_open(item):
     return "receipt" not in item and not item.get("withdrawn")
 
 
+def is_claimed(item):
+    """An open item that has already been released or posted, not merely planned."""
+    return is_open(item) and (bool(item.get("released")) or "note" in item)
+
+
 # Files in the box: folders never through a symlink, files linked once and never replaced.
 
 
@@ -635,7 +640,7 @@ class Box:
         if self.source in batches:
             return batches[self.source]
         folder = self.outbox
-        busy = {item["name"] for batch in batches.values() for item in batch if is_open(item)}
+        busy = {item["name"] for batch in batches.values() for item in batch if is_claimed(item)}
         names = [n for n in sorted(os.listdir(folder)) if not n.startswith(".")
                  and n not in busy and n not in DECISIONS] if folder is not None else []
         items, requests = [], []
@@ -692,7 +697,8 @@ class Box:
 
     def to_settle(self, items):
         older = [item for source, batch in self.state["batches"].items() if source != self.source
-                 for item in batch if is_open(item) and "decision" in item]
+                 for item in batch if is_open(item)
+                 and ("decision" in item or (bool(item.get("released")) and "note" not in item))]
         return older + list(items)
 
     def settle(self, root, item):
@@ -706,10 +712,22 @@ class Box:
         else:
             self.post(item)
 
+    def claimed_elsewhere(self, item):
+        return any(other is not item and other["name"] == item["name"] and is_claimed(other)
+                   for batch in self.state["batches"].values() for other in batch)
+
+    def withdraw_unreleased(self, item):
+        for batch in self.state["batches"].values():
+            for other in batch:
+                if (other is not item and other["name"] == item["name"]
+                        and is_open(other) and not is_claimed(other)):
+                    other["withdrawn"] = True
+
     def post(self, item):
         """Release one bus-in Note. A relaunch completes a released post under the same call."""
         if not item.get("released"):
-            if self.outbox is None or stamp_of(self.outbox, item["name"]) != item["stamp"]:
+            if (self.outbox is None or stamp_of(self.outbox, item["name"]) != item["stamp"]
+                    or self.claimed_elsewhere(item)):
                 item["withdrawn"] = True
                 self.save()
                 return
@@ -717,6 +735,7 @@ class Box:
             self.save()
             self.release()
             item["released"] = True
+            self.withdraw_unreleased(item)
             self.save()
         else:
             self.release()
@@ -729,6 +748,19 @@ class Box:
 
     def finish(self, root, item):
         decision = item.get("decision")
+        if decision is None and not item.get("released"):
+            if (self.outbox is None or stamp_of(self.outbox, item["name"]) != item["stamp"]
+                    or self.claimed_elsewhere(item)):
+                item["withdrawn"] = True
+                self.save()
+                return
+        self.state["release"] = {"source": self.source, "file": item["name"]}
+        self.save()
+        self.release()
+        if decision is None and not item.get("released"):
+            item["released"] = True
+            self.withdraw_unreleased(item)
+            self.save()
         if decision is not None and decision["kind"] == "sent":
             status, text = "sent", sent_receipt(item)
         else:
@@ -837,7 +869,7 @@ class Box:
     def open_posts(self, events):
         waiting, decided = [], []
         for batch in self.state["batches"].values():
-            for item in filter(is_open, batch):
+            for item in filter(is_claimed, batch):
                 source = f"{OUTBOX}/{item['name']}"
                 path = os.path.join(self.root, source)
                 if "note" not in item:
