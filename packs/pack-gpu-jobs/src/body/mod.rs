@@ -7,7 +7,6 @@ mod place_exit;
 mod placing;
 mod renting;
 mod serving;
-mod steer;
 #[cfg(test)]
 mod tests;
 mod waits;
@@ -127,15 +126,8 @@ impl Call<'_> {
     /// that two acts write (the two loops; a loop and a person's cancel, write-off or let-go) is written only so:
     /// a batch built from a row another act changed meanwhile is refused whole as stale, and nothing of it lands.
     pub fn put_as_read(&self, batch: Batch, draft: Draft) -> Batch {
-        self.expect_as_read(batch, draft.key.clone()).put(draft)
-    }
-
-    /// Bind a decision to a row even when the other writer alone changes that row.
-    fn expect_as_read(&self, batch: Batch, key: RowKey) -> Batch {
-        let is = self.view.get(&key).map_or(Expected::Absent, |row| {
-            Expected::Version(row.version())
-        });
-        batch.expect(key, is)
+        let is = self.view.get(&draft.key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        batch.expect(draft.key.clone(), is).put(draft)
     }
 
     pub fn setting(&self, key: &Name) -> Option<&Value> {

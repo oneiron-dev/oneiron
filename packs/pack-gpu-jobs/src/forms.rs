@@ -30,8 +30,6 @@ pub mod names {
     pub const CALLER_KEY: Name = Name::new("gpu.form.caller_key");
     pub const ORDER_FOUND: Name = Name::new("gpu.form.order_found");
     pub const CANCEL_ARGS: Name = Name::new("gpu.form.cancel_args");
-    pub const STEER_ARGS: Name = Name::new("gpu.form.steer_args");
-    pub const STEER_OUTCOME: Name = Name::new("gpu.form.steer_outcome");
     pub const ORDER_OUTCOME: Name = Name::new("gpu.form.order_outcome");
     pub const ORDERS_SEEN: Name = Name::new("gpu.form.orders_seen");
     pub const ADMISSION_ARGS: Name = Name::new("gpu.form.admission_args");
@@ -319,24 +317,6 @@ pub struct OpenRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelRow {
     pub why: Name,
-    pub at: Moment,
-}
-
-/// Within one company's share only. An order with no steering row starts at Middle.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum SteerLevel {
-    Critical,
-    High,
-    #[default]
-    Middle,
-    Low,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SteerRow {
-    pub held: bool,
-    pub level: SteerLevel,
-    pub reason: String,
     pub at: Moment,
 }
 
@@ -685,27 +665,6 @@ pub struct OrderSeen {
 
 /// The input of `gpu.order.by_key`: the caller's key, the same bytes as after the form of `gpu.order.place`.
 pub type CallerKey = Vec<u8>;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SteerAction {
-    Priority(SteerLevel),
-    Withdraw(String),
-    Release(SteerLevel),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SteerArgs {
-    pub key: Vec<u8>,
-    pub action: SteerAction,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SteerOutcome {
-    pub order: Id,
-    pub held: bool,
-    pub level: SteerLevel,
-}
 
 /// The answer of `gpu.order.by_key`: the order that stands under the key, or nothing.
 pub type OrderFound = Option<OrderSeen>;
@@ -1243,8 +1202,6 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<CallerKey>(names::CALLER_KEY);
     w.form::<OrderFound>(names::ORDER_FOUND);
     w.form::<CancelArgs>(names::CANCEL_ARGS);
-    w.form::<SteerArgs>(names::STEER_ARGS);
-    w.form::<SteerOutcome>(names::STEER_OUTCOME);
     w.form::<OrderOutcome>(names::ORDER_OUTCOME);
     w.form::<Vec<OrderListed>>(names::ORDERS_SEEN);
     w.form::<Vec<MachineSeen>>(names::MACHINES_SEEN);
