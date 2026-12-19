@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Sh
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 5, 0);
+pub const VERSION: Version = Version::new(0, 6, 0);
 
 /// The text for models: what a task, a brief and an ask are.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
