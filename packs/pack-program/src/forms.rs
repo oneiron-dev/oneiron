@@ -1,6 +1,7 @@
 //! The forms of the pack's verbs and rows (postcard inside the core's frame; JSON at the door).
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
 pub mod names {
@@ -14,6 +15,9 @@ pub mod names {
     pub const REQUEST: Name = Name::new("program.form.request");
     pub const ANSWER: Name = Name::new("program.form.answer");
     pub const HAND_IN_ARGS: Name = Name::new("program.form.hand_in_args");
+    pub const HAND_IN_SEEN: Name = Name::new("program.form.hand_in_seen");
+    pub const HAND_IN_CUT_ARGS: Name = Name::new("program.form.hand_in_cut_args");
+    pub const HAND_IN_CUT_SEEN: Name = Name::new("program.form.hand_in_cut_seen");
     pub const LAND_ARGS: Name = Name::new("program.form.land_args");
     pub const LANDING_SEEN: Name = Name::new("program.form.landing_seen");
     pub const RUNS_SEEN: Name = Name::new("program.form.runs_seen");
@@ -436,6 +440,123 @@ pub struct LandingSeen {
     pub attempt: Option<Id>,
 }
 
+/// The task hand-in accepted by one act, never written again: `id` and `at` are the act's
+/// (its receipt's call and moment), `work` and `task` the task handed in, `place` its exact
+/// place, `holder` the holder of the task's open try, and `attempt` that open try.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandInProof {
+    pub id: Id,
+    pub at: Moment,
+    pub work: String,
+    pub task: Id,
+    pub place: Place,
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub holder: Id,
+    pub attempt: Id,
+}
+
+/// Positional task reply. Postcard writes the landing prefix, then the proof itself:
+/// no option tag before the proof and no change at all to a plain work reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandInSeen {
+    pub landing: LandingSeen,
+    pub proof: HandInProof,
+}
+
+/// The door's form of `program.hand_in` (`program.form.hand_in_seen`): the landing's own fields
+/// at top level in order, followed by `proof` (`HandInProof` for a task acceptance, `null` for
+/// plain work). Positional bytes preserve the exact `LandingSeen` prefix.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandInReply {
+    pub work: String,
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub handed_in_by: Id,
+    pub state: LandState,
+    pub reads: String,
+    pub target: Option<String>,
+    pub remote: Option<String>,
+    pub landed_by: Option<Id>,
+    pub machine: Option<Id>,
+    pub commit: Option<String>,
+    pub scan: Option<String>,
+    pub hits: Vec<String>,
+    pub files: Vec<String>,
+    pub why: Option<String>,
+    pub receipt: Option<String>,
+    pub after: Option<String>,
+    pub grade: Option<String>,
+    pub attempt: Option<Id>,
+    #[serde(default, with = "proof_tail")]
+    pub proof: Option<HandInProof>,
+}
+
+mod proof_tail {
+    use super::HandInProof;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        proof: &Option<HandInProof>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match proof {
+            Some(proof) => proof.serialize(serializer),
+            None => serializer.serialize_unit(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<HandInProof>, D::Error> {
+        if deserializer.is_human_readable() {
+            return Option::deserialize(deserializer);
+        }
+        // As with tasks' positional tails, postcard reports end of input rather than
+        // using a field default when the original form ends here.
+        Ok(HandInProof::deserialize(deserializer).ok())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandInCutArgs {
+    #[serde(default)]
+    pub work: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandInCut {
+    pub stamp: Id,
+    pub revision: u64,
+    pub through: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HandInCutSeen {
+    pub cut: HandInCut,
+    /// Absent only for the stamp-only request. A task without hand-ins has an empty list.
+    pub history: Option<Vec<HandInProof>>,
+    pub current: Option<HandInProof>,
+}
+
+impl Serialize for HandInCutSeen {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // Positional readers always need both option tags, even on the stamp-only path.
+        let only_cut = serializer.is_human_readable() && self.history.is_none();
+        let mut reply =
+            serializer.serialize_struct("HandInCutSeen", if only_cut { 1 } else { 3 })?;
+        reply.serialize_field("cut", &self.cut)?;
+        if !only_cut {
+            reply.serialize_field("history", &self.history)?;
+            reply.serialize_field("current", &self.current)?;
+        }
+        reply.end()
+    }
+}
+
 /// A landing as it was kept with the after and the grade and before the try: read in that form when the row does not
 /// read as [`LandingSeen`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -649,6 +770,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.bytes(names::REQUEST);
     w.bytes(names::ANSWER);
     w.form::<HandInArgs>(names::HAND_IN_ARGS);
+    w.form::<HandInReply>(names::HAND_IN_SEEN);
+    w.form::<HandInCutArgs>(names::HAND_IN_CUT_ARGS);
+    w.form::<HandInCutSeen>(names::HAND_IN_CUT_SEEN);
     w.form::<LandArgs>(names::LAND_ARGS);
     w.form::<LandingSeen>(names::LANDING_SEEN);
     w.form::<Vec<RunSeen>>(names::RUNS_SEEN);

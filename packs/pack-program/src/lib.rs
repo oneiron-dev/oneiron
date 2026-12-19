@@ -48,6 +48,7 @@
 
 mod body;
 pub mod forms;
+mod hand_ins;
 pub mod reading;
 mod review;
 
@@ -58,7 +59,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
@@ -84,6 +85,8 @@ pub const RECEIPT_ROW: Name = Name::new("program.receipt");
 pub const SENT_ROW: Name = Name::new("program.sent");
 /// The landings, by the row's work id; and which landing a sent request belongs to, by the act it was sent under.
 pub const LANDING_ROW: Name = Name::new("program.landing_kept");
+/// Immutable acceptances, ordered within the task at its exact place.
+pub const HAND_IN_ROW: Name = Name::new("program.hand_in_kept");
 pub const LAND_SENT_ROW: Name = Name::new("program.land_sent");
 pub const EFFECT_ROWS: Name = Name::new("program.rows");
 /// The second reading kept under a hand-in's work id (the builder's route and the last reading), and its finding rows:
@@ -162,6 +165,8 @@ pub mod verbs {
     pub const OUTCOME: Name = Name::new("program.outcome");
     /// Write: the row holds its branch and head commit and reads handed-in.
     pub const HAND_IN: Name = Name::new("program.hand_in");
+    /// Read: the exact place's stamp and, optionally, one task's acceptances.
+    pub const HAND_IN_CUT: Name = Name::new("program.hand_in_cut");
     /// Write: the Engine merges the handed-in branch, scans before any push, pushes, and keeps the commit on the row.
     pub const LAND: Name = Name::new("program.land");
     /// Read: the landing kept under a row's work id.
@@ -182,6 +187,8 @@ pub mod verbs {
 /// task here.
 pub mod tasks {
     use core_pack_api::base::register::Name;
+    /// A task's Memory entity, for checking visibility and exact place.
+    pub const TASK: Name = Name::new("tasks.task");
     /// Read: one task, with the holder of its open try.
     pub const GET: Name = Name::new("tasks.get");
     /// `tasks.get` found no task of that id that the caller may see.
@@ -249,6 +256,8 @@ pub fn declaration() -> Declaration {
         KindDecl::new(RUN_ROW, RUN_ROW, Shape::Table),
         KindDecl::new(SENT_ROW, SENT_ROW, Shape::Table),
         KindDecl::new(LANDING_ROW, LANDING_ROW, Shape::Table),
+        KindDecl::new(HAND_IN_ROW, HAND_IN_ROW, Shape::Table)
+            .read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(LAND_SENT_ROW, LAND_SENT_ROW, Shape::Table),
         KindDecl::new(RECEIPT_ROW, RECEIPT_ROW, Shape::Table),
         KindDecl::new(READING_ROW, READING_ROW, Shape::Table),
@@ -278,7 +287,14 @@ pub fn declaration() -> Declaration {
     let mut run = VerbDecl::write(verbs::RUN, form::RUN_ARGS, form::STARTED, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
     run.on_outcome = Some(verbs::OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::OUTCOME, form::OUTCOME, form::NOTHING, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) };
-    let hand_in = VerbDecl::write(verbs::HAND_IN, form::HAND_IN_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]);
+    let hand_in = VerbDecl::write(
+        verbs::HAND_IN,
+        form::HAND_IN_ARGS,
+        form::HAND_IN_SEEN,
+        REVERSIBLE_WORK,
+        Undo::OneWay,
+        &[EFFECT_ROWS],
+    );
     // The landing is a program of the pack's own (land.sh) started through the same port.
     let mut land = VerbDecl::write(verbs::LAND, form::LAND_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_LAND);
     land.on_outcome = Some(verbs::OUTCOME);
@@ -289,6 +305,11 @@ pub fn declaration() -> Declaration {
         VerbDecl::read(verbs::RECEIPTS, form::WORK, form::RUNS_SEEN),
         outcome,
         hand_in,
+        VerbDecl::read(
+            verbs::HAND_IN_CUT,
+            form::HAND_IN_CUT_ARGS,
+            form::HAND_IN_CUT_SEEN,
+        ),
         land,
         VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN),
         restore_landing,
@@ -314,7 +335,24 @@ pub fn declaration() -> Declaration {
     // model-routing's four calls, so the pack holds them too.
     d.grant_asked.powers.extend(reading::outside::POWERS);
     d.requests.shapes = vec![RequestShape { host: HOST.into(), method: METHOD.into(), path: PATH.into(), class: RequestClass::Send }];
-    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ, verbs::RECEIPTS, verbs::HAND_IN, verbs::LAND, verbs::LANDING, verbs::SECOND_READING, verbs::READING] }] };
+    d.words = Words {
+        purposes: vec![Name::new(hand_ins::PURPOSE.as_str())],
+        receipt_words: Vec::new(),
+        error_words: words::ERRORS.to_vec(),
+        role_presets: vec![RolePreset {
+            role: MEMBER,
+            powers: vec![
+                verbs::RUN,
+                verbs::READ,
+                verbs::RECEIPTS,
+                verbs::HAND_IN,
+                verbs::LAND,
+                verbs::LANDING,
+                verbs::SECOND_READING,
+                verbs::READING,
+            ],
+        }],
+    };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

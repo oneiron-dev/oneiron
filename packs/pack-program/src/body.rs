@@ -28,7 +28,7 @@ fn run_key(work: &str) -> RowKey {
     RowKey::new(RUN_ROW, work.as_bytes().to_vec())
 }
 
-fn landing_key(work: &str) -> RowKey {
+pub(crate) fn landing_key(work: &str) -> RowKey {
     RowKey::new(LANDING_ROW, work.as_bytes().to_vec())
 }
 
@@ -62,7 +62,7 @@ fn receipt_of_row(row: &Row) -> Option<ReceiptRow> {
 }
 
 /// A landing row, as it is kept now or as it was kept before receipts.
-fn landing_of_row(row: &Row) -> Option<LandingSeen> {
+pub(crate) fn landing_of_row(row: &Row) -> Option<LandingSeen> {
     row.read::<LandingSeen>()
         .or_else(|| row.read::<LandingAfter>().map(LandingSeen::from))
         .or_else(|| row.read::<LandingReceipt>().map(LandingSeen::from))
@@ -281,8 +281,53 @@ impl ProgramBody {
     }
 
     /// The task a work id names: its id's full hex text (66 characters, either case). Any other work id is plain work.
-    fn task_named(work: &str) -> Option<Id> {
+    pub(crate) fn task_named(work: &str) -> Option<Id> {
         core_pack_api::base::hex::decode_any_case::<33>(work.trim()).and_then(|stored| Id::from_stored(&stored))
+    }
+
+    /// The head of `tasks.get`'s answer for the task a work id names, read inside the caller's
+    /// act. None: not a task's id, no task of it visible here, or no `tasks` in this vault.
+    fn task_head(core: &dyn CoreCalls, work: &str) -> Result<Option<TaskHead>, Refusal> {
+        let Some(task) = Self::task_named(work) else {
+            return Ok(None);
+        };
+        let unread = |why: String| {
+            Refusal::new(
+                words::CLAIM_UNREAD,
+                format!("the claim of the task {work} was not read: {why}; nothing was handed in"),
+            )
+        };
+        let frame = ActInput {
+            args: out(&TaskRef { task }),
+            ..ActInput::default()
+        };
+        let seen: TaskHead = match core.call_verb(&tasks::GET, &frame.encode()) {
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes)
+                .map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
+            InnerCall::Refused(refusal)
+                if [
+                    tasks::NO_SUCH_TASK,
+                    tasks::NO_SUCH_VERB,
+                    tasks::PACK_NOT_INSTALLED,
+                ]
+                .contains(&refusal.word) =>
+            {
+                return Ok(None);
+            }
+            InnerCall::Refused(refusal) => {
+                return Err(unread(format!(
+                    "tasks.get was refused, {}: {}",
+                    refusal.word, refusal.why
+                )));
+            }
+            InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => {
+                return Err(unread("tasks.get gave no answer at hand".to_string()));
+            }
+        };
+        if seen.task != task {
+            return Err(unread("tasks.get answered for another task".into()));
+        }
+        Ok(Some(seen))
     }
 
     /// TEAM-21, THE CLAIM: a work id that names a task is handed in by the person who holds the task's open try (the
@@ -292,18 +337,36 @@ impl ProgramBody {
     /// task of it that the caller sees here, or no `tasks` in this vault) is plain work and passes.
     /// THE TRY (TEAM3-02): what passes is answered with the holder's open try as that read saw it (none: plain work or
     /// the Owner's own act), and the hand-in carries it to its landing, which closes that try and no other.
-    fn claim_checked(cx: &ActContext, core: &dyn CoreCalls, work: &str) -> Result<Option<Id>, Refusal> {
-        let Some(task) = Self::task_named(work) else { return Ok(None) };
-        if Self::owners_own(cx, core)? {
-            return Ok(None);
+    /// THE PROOF: a task's hand-in that passes returns its open-try claim for the acceptance
+    /// record ([`crate::hand_ins`]). The Owner's act is read too, never refused by it.
+    fn accepted_from(seen: TaskHead) -> Option<crate::hand_ins::AcceptedTask> {
+        if (5..=7).contains(&seen.state) {
+            return None;
         }
-        let unread = |why: String| Refusal::new(words::CLAIM_UNREAD, format!("the claim of the task {work} was not read: {why}; nothing was handed in"));
-        let frame = ActInput { args: out(&TaskRef { task }), ..ActInput::default() };
-        let seen: TaskHead = match core.call_verb(&tasks::GET, &frame.encode()) {
-            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
-            InnerCall::Refused(refusal) if [tasks::NO_SUCH_TASK, tasks::NO_SUCH_VERB, tasks::PACK_NOT_INSTALLED].contains(&refusal.word) => return Ok(None),
-            InnerCall::Refused(refusal) => return Err(unread(format!("tasks.get was refused, {}: {}", refusal.word, refusal.why))),
-            InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(unread("tasks.get gave no answer at hand".to_string())),
+        Some(crate::hand_ins::AcceptedTask {
+            task: seen.task,
+            holder: seen.holder?,
+            attempt: seen.attempt?,
+        })
+    }
+
+    fn claim_checked(
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        work: &str,
+    ) -> Result<(Option<crate::hand_ins::AcceptedTask>, Option<Id>, bool), Refusal> {
+        if Self::task_named(work).is_none() {
+            return Ok((None, None, false));
+        }
+        if Self::owners_own(cx, core)? {
+            let accepted = Self::task_head(core, work)
+                .ok()
+                .flatten()
+                .and_then(Self::accepted_from);
+            return Ok((accepted, None, true));
+        }
+        let Some(seen) = Self::task_head(core, work)? else {
+            return Ok((None, None, false));
         };
         // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled: the
         // states 5 to 7 of `tasks`' TaskState) is handed in by nobody, its holder's try set aside by the close.
@@ -312,7 +375,18 @@ impl ProgramBody {
             return Err(Refusal::new(words::NOT_THE_HOLDER, format!("the task {work} is closed (it reads as {state}): nobody holds it to hand in; nothing was handed in")));
         }
         if seen.holder == Some(cx.actor.id) {
-            return Ok(seen.attempt);
+            let attempt = seen.attempt.ok_or_else(|| {
+                Refusal::new(
+                    words::CLAIM_UNREAD,
+                    format!("the open try of the task {work} was not read; nothing was handed in"),
+                )
+            })?;
+            let accepted = crate::hand_ins::AcceptedTask {
+                task: seen.task,
+                holder: cx.actor.id,
+                attempt,
+            };
+            return Ok((Some(accepted), Some(attempt), false));
         }
         Err(Refusal::new(
             words::NOT_THE_HOLDER,
@@ -323,9 +397,16 @@ impl ProgramBody {
         ))
     }
 
-    fn hand_in(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn hand_in(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         let asked: HandInArgs = args(input)?;
-        let attempt = Self::claim_checked(cx, core, &asked.work)?;
+        crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
+        let (claim, attempt, owners) = Self::claim_checked(cx, core, &asked.work)?;
         // A hand-in again replaces the last one; what it lands on is judged by program.land, against the receipts. A
         // landing of the one it replaced that is still in flight ends on its own record, not on this one (TEAM3-01).
         let landing = LandingSeen {
@@ -355,7 +436,7 @@ impl ProgramBody {
         let batch = Batch::new()
             .put(Draft::of(landing_key(&asked.work), LANDING_ROW, cx.place, &landing))
             .put(Draft::of(crate::reading::reading_key(&asked.work), crate::READING_ROW, cx.place, &reading));
-        Ok(Answer { batch, output: out(&landing), ..Answer::default() })
+        crate::hand_ins::accept(cx, view, claim, owners, landing, batch)
     }
 
     /// The landing kept under a work id, as it reads now; none when nothing is handed in.
@@ -377,6 +458,7 @@ impl ProgramBody {
 
     fn land(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let asked: LandArgs = args(input)?;
+        crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
         let not_in = || Refusal::new(words::NOT_HANDED_IN, format!("nothing is handed in under the work id {}", asked.work));
         let kept = view.get(&landing_key(&asked.work)).ok_or_else(not_in)?;
         let mut landing = landing_of_row(&kept).ok_or_else(not_in)?;
@@ -465,6 +547,7 @@ impl ProgramBody {
     /// as it stands and nothing is written.
     fn restore_landing(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let asked: RestoreLandingArgs = args(input)?;
+        crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
         if asked.work.trim().is_empty() || asked.commit.trim().is_empty() {
             return Err(Refusal::new(words::INPUT_UNREADABLE, "a restored landing names its work id and its landed commit"));
         }
@@ -632,7 +715,12 @@ impl ProgramBody {
         let sent = view.get(&sent_key).and_then(|row| row.read::<LandSent>().map(|sent| (row, sent)));
         let Some(kept) = view.get(&landing_key(work)) else { return Ok(Answer::default()) };
         let Some(mut landing) = landing_of_row(&kept) else { return Ok(Answer::default()) };
-        if let Some((row, mut sent)) = sent.filter(|(_, sent)| !Self::still_sent(&landing, &sent.landing)) {
+        // The same head, receipt and try can all recur. Only the landing written with
+        // this send can take its outcome.
+        let superseded = sent.filter(|(row, sent)| {
+            row.stamp != kept.stamp || !Self::still_sent(&landing, &sent.landing)
+        });
+        if let Some((row, mut sent)) = superseded {
             sent.landing.machine = Some(row.stamp.machine);
             Self::told_on(&mut sent.landing, told.outcome);
             return Ok(Answer { batch: Batch::new().put(Draft::of(sent_key, LAND_SENT_ROW, row.place, &sent)), output: out(&()), ..Answer::default() });
@@ -801,7 +889,8 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::READ => self.read(view, input),
             _ if name == &verbs::RECEIPTS => self.receipts(view, input),
             _ if name == &verbs::OUTCOME => self.outcome(view, input),
-            _ if name == &verbs::HAND_IN => self.hand_in(cx, input, core),
+            _ if name == &verbs::HAND_IN => self.hand_in(cx, view, input, core),
+            _ if name == &verbs::HAND_IN_CUT => crate::hand_ins::read(view, cx.place, args(input)?),
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
             _ if name == &verbs::LANDING => self.landing(view, input),
             _ if name == &verbs::RESTORE_LANDING => self.restore_landing(cx, view, input),
