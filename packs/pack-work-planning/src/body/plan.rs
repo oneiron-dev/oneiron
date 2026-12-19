@@ -1,6 +1,7 @@
 //! The cut and its tasks: `plan.cut`, `plan.withdraw`, `plan.apply`, `plan.get`. A plan is one record of
 //! Memory's, written once; where it stands is read from the rows written from it (a mark, a launch).
 
+use super::workflow::result_read;
 use super::{Act, Nested, done, encode};
 use crate::cut::{CutRefusal, order_of_a_cut};
 use crate::forms::{self, Applied, ChildSeen, Cut, CutArgs, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef, PlanSeen, PlanState, TaskSpec, Withdrawn};
@@ -17,6 +18,15 @@ use std::collections::BTreeMap;
 
 /// The field of a plan's record that holds the cut in its form.
 const FIELD_CUT: &str = "cut";
+const FIELD_READ_PREVIOUS: &str = "read_previous";
+
+fn cut_fields(record: &PlanRecord, read_previous: bool) -> BTreeMap<String, String> {
+    let mut fields = BTreeMap::from([(FIELD_CUT.to_owned(), hex::encode(&encode(record)))]);
+    if read_previous {
+        fields.insert(FIELD_READ_PREVIOUS.to_owned(), "true".to_owned());
+    }
+    fields
+}
 
 /// A plan as it was cut, with who cut it, when and where.
 pub(crate) struct Loaded {
@@ -26,6 +36,22 @@ pub(crate) struct Loaded {
     pub by: Id,
     pub at: Moment,
     pub record: PlanRecord,
+    read_previous: bool,
+}
+
+impl Loaded {
+    fn brief(&self, spec: &TaskSpec, waits_on: &[Id]) -> forms::tasks::Brief {
+        let read_first = match (self.read_previous, waits_on) {
+            (true, [previous]) => vec![result_read(*previous)],
+            _ => spec.read_first.clone(),
+        };
+        forms::tasks::Brief {
+            objective: spec.objective.clone(),
+            read_first,
+            done_means: spec.done_means.clone(),
+            ..forms::tasks::Brief::default()
+        }
+    }
 }
 
 /// The key of a plan: its record's.
@@ -74,6 +100,54 @@ fn order(specs: &[TaskSpec]) -> Result<Vec<usize>, Refusal> {
 }
 
 impl Act<'_> {
+    fn check_spec(&self, spec: &TaskSpec, read_previous: bool) -> Result<(), Refusal> {
+        if spec.line.trim().is_empty() {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("the task {:?} has no line", spec.key),
+            ));
+        }
+        self.fits("a task's line", spec.line.len(), &keys::LINE_BYTES_MAX)?;
+        self.under(
+            "a task's line (the tasks pack's own ceiling)",
+            spec.line.len(),
+            ceilings::TASK_LINE_BYTES,
+        )?;
+        self.under(
+            "a task's lines of what done means (the tasks pack's own ceiling)",
+            spec.done_means.len(),
+            ceilings::TASK_LIST,
+        )?;
+        let brief_bytes =
+            spec.objective.len() + spec.done_means.iter().map(String::len).sum::<usize>();
+        self.fits("a task's brief", brief_bytes, &keys::BRIEF_BYTES_MAX)?;
+        let (reads, read_bytes) = match (read_previous, spec.waits_on.as_slice()) {
+            // All Ids have the same hex length. Measure only; no task id is known at cut.
+            (true, [_]) => (1, result_read(self.cx.act).len()),
+            _ => (
+                spec.read_first.len(),
+                spec.read_first.iter().map(String::len).sum(),
+            ),
+        };
+        self.fits("a task's list to read first", reads, &keys::READ_FIRST_MAX)?;
+        self.fits(
+            "a task's references to read first",
+            read_bytes,
+            &keys::BRIEF_BYTES_MAX,
+        )?;
+        // Hold the cut to the tasks pack's ceilings too, so no apply stops half-way.
+        self.under(
+            "a task's brief, all its texts together (the tasks pack's own ceiling)",
+            brief_bytes + read_bytes,
+            ceilings::TASK_BRIEF_BYTES,
+        )?;
+        self.under(
+            "a task's list to read first (the tasks pack's own ceiling)",
+            reads,
+            ceilings::TASK_LIST,
+        )
+    }
+
     /// `plan.cut`: checks the cut and stores it as one record at the call's place. Nothing else is written.
     pub fn cut(&self, args: CutArgs) -> Result<Answer, Refusal> {
         if args.title.trim().is_empty() {
@@ -88,21 +162,11 @@ impl Act<'_> {
         if !shape.is_some_and(|shape| shape.width == args.choices.width.max(1) && shape.pattern.admits_width(shape.width)) {
             return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the shape {:?} at the width {} is no shape a team can run", args.choices.shape, args.choices.width)));
         }
+        // Only workflow.run nests a cut. Keep its rule on the plan so a retried apply
+        // gets the same briefs even when called directly. A chain alone is not a workflow.
+        let read_previous = self.core.calling_pack() == Some(crate::PACK);
         for spec in &args.specs {
-            if spec.line.trim().is_empty() {
-                return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the task {:?} has no line", spec.key)));
-            }
-            self.fits("a task's line", spec.line.len(), &keys::LINE_BYTES_MAX)?;
-            self.under("a task's line (the tasks pack's own ceiling)", spec.line.len(), ceilings::TASK_LINE_BYTES)?;
-            self.under("a task's lines of what done means (the tasks pack's own ceiling)", spec.done_means.len(), ceilings::TASK_LIST)?;
-            self.fits("a task's brief", spec.objective.len() + spec.done_means.iter().map(String::len).sum::<usize>(), &keys::BRIEF_BYTES_MAX)?;
-            self.fits("a task's list to read first", spec.read_first.len(), &keys::READ_FIRST_MAX)?;
-            self.fits("a task's references to read first", spec.read_first.iter().map(String::len).sum(), &keys::BRIEF_BYTES_MAX)?;
-            // What the tasks pack refuses of a brief whatever this pack's keys are raised to: all its texts
-            // together, and the entries of one list. A cut is held to them, so no apply stops half-way.
-            let texts = spec.objective.len() + spec.done_means.iter().chain(&spec.read_first).map(String::len).sum::<usize>();
-            self.under("a task's brief, all its texts together (the tasks pack's own ceiling)", texts, ceilings::TASK_BRIEF_BYTES)?;
-            self.under("a task's list to read first (the tasks pack's own ceiling)", spec.read_first.len(), ceilings::TASK_LIST)?;
+            self.check_spec(spec, read_previous)?;
         }
         // The goal is a task the caller is shown at this place; the plan is written from it and goes with it.
         let mut written_from = args.written_from.clone();
@@ -134,7 +198,7 @@ impl Act<'_> {
         let new = NewRecord {
             place: self.cx.place,
             text,
-            fields: BTreeMap::from([(FIELD_CUT.to_owned(), hex::encode(&encode(&record)))]),
+            fields: cut_fields(&record, read_previous),
             source,
             level: level::PRIVATE,
             written_from,
@@ -154,7 +218,16 @@ impl Act<'_> {
         let body = row.read::<RecordBody>().ok_or_else(unreadable)?;
         let bytes = body.fields.get(FIELD_CUT).and_then(|text| hex::decode_vec(text)).ok_or_else(unreadable)?;
         let record: PlanRecord = postcard::from_bytes(&bytes).map_err(|_| unreadable())?;
-        Ok(Loaded { plan, key, place: row.place, by: row.stamp.who, at: row.stamp.when, record })
+        let read_previous = body.fields.contains_key(FIELD_READ_PREVIOUS);
+        Ok(Loaded {
+            plan,
+            key,
+            place: row.place,
+            by: row.stamp.who,
+            at: row.stamp.when,
+            record,
+            read_previous,
+        })
     }
 
     /// The mark of one state of a plan, when it stands.
@@ -251,7 +324,7 @@ impl Act<'_> {
             let create = forms::tasks::CreateArgs {
                 line: spec.line.clone(),
                 role: plan.record.role,
-                brief: forms::tasks::Brief { objective: spec.objective.clone(), read_first: spec.read_first.clone(), done_means: spec.done_means.clone(), ..forms::tasks::Brief::default() },
+                brief: plan.brief(spec, &waits_on),
                 parent: plan.record.goal,
                 waits_on,
                 due: None,
@@ -266,11 +339,12 @@ impl Act<'_> {
             };
             match self.nested::<_, forms::tasks::Created>(&leans_on::TASKS_CREATE, &create, vec![plan.key.clone()])? {
                 Nested::Done(created) => {
-                    // A task that stood already is adopted only when it is the one this cut describes.
-                    if created.already_stood {
-                        if let Some(held) = self.the_plans_own_task(&plan, &create, created.task, &spec.key)? {
-                            return Ok(Answer::waiting_on(held));
-                        }
+                    // Adoption checks the same resolved brief that we sent to tasks.create.
+                    if created.already_stood
+                        && let Some(held) =
+                            self.the_plans_own_task(&plan, &create, created.task, &spec.key)?
+                    {
+                        return Ok(Answer::waiting_on(held));
                     }
                     made += u32::from(!created.already_stood);
                     tasks[place] = Some(created.task);

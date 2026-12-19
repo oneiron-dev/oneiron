@@ -25,6 +25,11 @@ struct Saved {
     place: core_pack_api::rows::scope::Place,
 }
 
+/// A step reads the closing result through the tasks pack, never through a copy.
+pub(super) fn result_read(previous: Id) -> String {
+    format!("tasks.get({}).result", previous.to_hex())
+}
+
 fn workflow_key(workflow: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, workflow)
 }
@@ -155,6 +160,7 @@ impl Act<'_> {
                 line: format!("{} ({} of {})", args.line, step + 1, steps.len()),
                 objective: String::new(),
                 done_means: Vec::new(),
+                // Apply fills the read once tasks.create has named the previous task.
                 read_first: Vec::new(),
                 // A step starts after the one before it ended.
                 waits_on: if step == 0 { Vec::new() } else { vec![key(step - 1)] },
