@@ -275,6 +275,9 @@ struct House {
     static_event: bool,
     verdict: Verdict,
     lose_ack: bool,
+    stop_after_handoff: bool,
+    failed_save: Option<Value>,
+    racing_accept: Option<Value>,
     records: BTreeMap<String, (Value, Value)>,
     forged: Option<Value>,
     handoffs: usize,
@@ -327,6 +330,9 @@ impl House {
             static_event: false,
             verdict: Verdict::Delivered,
             lose_ack: false,
+            stop_after_handoff: false,
+            failed_save: None,
+            racing_accept: None,
             records: BTreeMap::new(),
             forged: None,
             handoffs: 0,
@@ -507,11 +513,30 @@ impl House {
                         "no read of the finds without the residents right"
                     );
                 }
-                self.read(kind(), &p[1])
+                let snapshot = self.read(kind(), &p[1]);
+                // Both stages read the same revision. Run the rival before returning this read.
+                if kind() == "digest"
+                    && let Some(first) = self.racing_accept.take()
+                {
+                    let won = self.hand("accept", DAY, &first);
+                    assert_eq!(Self::status(&won), "done", "{won}");
+                }
+                snapshot
             }
-            "commit" => self.commit(kind(), &p[1], &p[2], &p[3]),
+            "commit" => {
+                if kind() == "digest"
+                    && self.handoffs > 0
+                    && let Some(reply) = self.failed_save.take()
+                {
+                    return Some(reply);
+                }
+                self.commit(kind(), &p[1], &p[2], &p[3])
+            }
             "handoff" => {
                 let reply = self.handoff(&p[0], &p[1], &p[2]);
+                if self.stop_after_handoff {
+                    return None;
+                }
                 if self.lose_ack {
                     return Some(json!({"status": "unknown", "receipt": null, "ref": null}));
                 }
@@ -534,7 +559,7 @@ impl House {
             .stdout(Stdio::piped())
             .spawn()
             .expect("python3 starts");
-        let mut to_stage = child.stdin.take().expect("its input");
+        let to_stage = child.stdin.as_mut().expect("its input");
         let mut from_stage = BufReader::new(child.stdout.take().expect("its output"));
         writeln!(to_stage, "{}", json!({"op": op, "args": args})).expect("the request");
         let mut line = String::new();
@@ -560,7 +585,13 @@ impl House {
                 assert!(!child.wait().expect("its end").success());
                 return Value::Null;
             };
-            writeln!(to_stage, "{reply}").expect("the reply");
+            if reply.is_null() {
+                // Lose the reply to the save: the stage sees EOF, not a status.
+                drop(child.stdin.take());
+            } else {
+                let input = child.stdin.as_mut().expect("the port is still open");
+                writeln!(input, "{reply}").expect("the reply");
+            }
         }
     }
 
@@ -866,7 +897,7 @@ fn a_lost_ack_is_read_back_or_stays_unknown_and_never_resent() {
 
 /// A proved quiet hold consumes the day's slot without counting as delivered and advances the included
 /// cursor atomically with the stamp; releasing that same item marks delivered without composing another;
-/// a definite reject makes no commit and advances nothing; a HELD string is no receipt.
+/// a definite reject clears the reservation and advances nothing; a HELD string is no receipt.
 #[test]
 fn a_quiet_hold_uses_the_slot_and_a_reject_advances_nothing() {
     let mut h = House::new();
@@ -920,20 +951,26 @@ fn a_quiet_hold_uses_the_slot_and_a_reject_advances_nothing() {
     let rejected = h.hand("accept", NEXT, &first);
     assert_eq!(House::status(&rejected), "refused", "{rejected}");
     assert_eq!(h.digest(), before, "a reject advances nothing");
-    assert_eq!(h.pin("digest"), rev_before, "a reject writes no digest rev");
+    assert_ne!(h.pin("digest"), rev_before, "reserved then released");
+    assert_eq!(h.digest()["pending"], json!({}));
+    let refused = h.envelope(&first);
+    let id = refused["event_id"].as_str().expect("an event");
+    h.records
+        .remove(id)
+        .expect("discard the refusal before testing the hold");
 
     h.verdict = Verdict::NotDurable;
     let second = h.composed(NEXT, json!({}));
     let quiet = h.hand("accept", NEXT, &second);
     assert_eq!(House::status(&quiet), "held", "{quiet}");
-    assert_eq!(quiet["outputs"], json!({}), "a HELD string commits nothing");
+    assert_eq!(quiet["outputs"], json!({}), "a HELD string settles nothing");
     assert_eq!(
         h.cursors(),
         json!([null, cut]),
         "a HELD string is no receipt"
     );
     assert_eq!(h.digest()["accepted_day"], DAY);
-    assert_eq!(h.pin("digest"), rev_before);
+    assert_eq!(h.digest()["pending"][id]["envelope"], second);
     assert_eq!(h.handoffs, 3);
 
     let envelope = h.envelope(&second);
@@ -1143,4 +1180,124 @@ fn counterparty_records_are_observed_across_interruption_and_pause() {
     assert_eq!(h.cursors(), json!([null, cut + 86_400_000]));
     assert_eq!(h.digest()["accepted_day"], NEXT);
     assert_eq!(h.handoffs, 2);
+}
+
+// Compose disjoint parts in separate runs. A cursor lock alone cannot protect the day's slot.
+fn daily_pair(h: &mut House) -> (Value, Value) {
+    h.put("pages", page("g2", &["r1"], &[], false));
+    h.put("matches", json!({"rows": [matched("a", 1, NOW - 5, "r1")]}));
+    h.put("finds", json!({"rows": [find("b", 1, NOW - 5)]}));
+    let first = h.composed(DAY, json!({"unavailable": ["finds"]}));
+    let rival = h.composed(DAY, json!({"unavailable": ["matches"]}));
+    (first, rival)
+}
+
+fn assert_reserved(h: &mut House, first: &Value, rival: &Value) {
+    let envelope = h.envelope(first);
+    let event = envelope["event_id"].as_str().expect("an event");
+    let digest = h.digest();
+    assert_eq!(digest["pending"][event]["day"], DAY);
+    assert_eq!(digest["pending"][event]["envelope"], *first);
+    assert!(digest["accepted_day"].is_null());
+    assert_eq!(digest["settled"], json!({}));
+    assert_eq!(h.cursors(), json!([null, null]));
+
+    let blocked = h.compose(DAY, json!({}));
+    assert_eq!(House::status(&blocked), "held", "{blocked}");
+    assert_eq!(blocked["outputs"], json!({}));
+    assert_eq!(h.envelope(rival)["event_id"], event);
+    let other = h.hand("accept", DAY, rival);
+    assert_eq!(House::status(&other), "conflict", "{other}");
+    assert_eq!(h.digest(), digest);
+    assert_eq!(h.handoffs, 1);
+}
+
+fn assert_recovered_once(h: &mut House, first: &Value) {
+    let lookups = h.lookups;
+    let recovered = h.hand("recover", DAY, first);
+    assert_eq!(House::status(&recovered), "done", "{recovered}");
+    let digest = h.digest();
+    assert_eq!(digest["pending"], json!({}));
+    assert_eq!(digest["accepted_day"], DAY);
+    assert_eq!(digest["accepted"]["envelope"], *first);
+    assert_eq!(digest["delivered"], true);
+    assert_eq!(digest["settled"].as_object().unwrap().len(), 1);
+    assert_eq!(h.cursors(), json!([NOW, null]));
+    assert_eq!(h.hand("recover", DAY, first), recovered);
+    assert_eq!(h.compose(DAY, json!({}))["outputs"], json!({}));
+    assert_eq!(h.lookups, lookups + 1);
+    assert_eq!(h.handoffs, 1);
+    assert_eq!(h.records.len(), 1);
+}
+
+#[test]
+fn an_unproved_hold_reserves_the_day_until_delivery_is_observed() {
+    let mut h = House::new();
+    let (first, rival) = daily_pair(&mut h);
+    h.verdict = Verdict::NotDurable;
+    assert_eq!(House::status(&h.hand("accept", DAY, &first)), "held");
+    h.verdict = Verdict::Delivered;
+    assert_reserved(&mut h, &first, &rival);
+    assert_eq!(House::status(&h.hand("accept", DAY, &first)), "held");
+    h.deliver(&h.envelope(&first));
+    assert_recovered_once(&mut h, &first);
+}
+
+#[test]
+fn a_failed_digest_save_after_handoff_leaves_the_day_reserved() {
+    for (failure, status) in [
+        (json!({"status": "conflict"}), "conflict"),
+        (json!({"status": "held"}), "held"),
+        (Value::Null, "unknown"),
+    ] {
+        let mut h = House::new();
+        let (first, rival) = daily_pair(&mut h);
+        h.failed_save = Some(failure);
+        let result = h.hand("accept", DAY, &first);
+        assert_eq!(House::status(&result), status, "{result}");
+        assert!(h.failed_save.is_none());
+        assert_reserved(&mut h, &first, &rival);
+        assert_recovered_once(&mut h, &first);
+    }
+}
+
+#[test]
+fn a_mid_call_stop_after_handoff_cannot_reopen_the_day() {
+    let mut h = House::new();
+    let (first, rival) = daily_pair(&mut h);
+    h.stop_after_handoff = true;
+    assert!(h.hand("accept", DAY, &first).is_null());
+    h.stop_after_handoff = false;
+    assert_reserved(&mut h, &first, &rival);
+    assert_recovered_once(&mut h, &first);
+}
+
+#[test]
+fn concurrent_accepts_on_one_revision_cross_only_one_handoff() {
+    let mut h = House::new();
+    h.put("digest", json!({"listing_cursor": NOW - 10}));
+    let (first, rival) = daily_pair(&mut h);
+    h.racing_accept = Some(first.clone());
+    let lost = h.hand("accept", DAY, &rival);
+    assert_eq!(House::status(&lost), "conflict", "{lost}");
+    assert_eq!(h.handoffs, 1);
+    assert_eq!(h.records.len(), 1);
+    assert_eq!(h.digest()["accepted"]["envelope"], first);
+    assert_eq!(h.cursors(), json!([NOW, null]));
+}
+
+#[test]
+fn recovery_cannot_apply_a_receipt_over_an_existing_day_stamp() {
+    let mut h = House::new();
+    let (first, _) = daily_pair(&mut h);
+    h.lose_ack = true;
+    assert_eq!(House::status(&h.hand("accept", DAY, &first)), "unknown");
+    // A different event already consumed the day before this receipt was recovered.
+    let mut stamped = h.digest();
+    stamped["accepted_day"] = json!(DAY);
+    h.put("digest", stamped.clone());
+    let blocked = h.hand("recover", DAY, &first);
+    assert_eq!(House::status(&blocked), "refused", "{blocked}");
+    assert_eq!(h.digest(), stamped);
+    assert_eq!(h.handoffs, 1);
 }

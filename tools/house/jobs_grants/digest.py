@@ -472,7 +472,8 @@ def addressee(c):
 def handoff_event_id(a, c):
     if a["mode"] == "one-off":
         return c["event_id"]
-    return hash_of([c.get("vault"), c.get("place"), a["day"], c.get("event_id")])
+    # The place scopes the Owner; different compose runs and routes share one daily slot.
+    return hash_of([c.get("vault"), c.get("place"), a["day"]])
 
 
 def envelope_of(a, c, state, parts, notes):
@@ -649,11 +650,14 @@ def advanced(state, envelope):
 def applied(state, envelope, mark, pin, proof):
     """The included cursors and the applicable stamp advance together on confirmed acceptance. A proved
     durable quiet hold consumes the slot and records custody without counting as delivered."""
-    new = dict(state)
+    # Recovery must check the stamp too. Only this binding's own reservation may be ignored.
+    pending = {k: v for k, v in state["pending"].items() if k != envelope["event_id"]}
+    new = dict(state, pending=pending)
+    unused(new, envelope)
     new.update(advanced(state, envelope))
     if envelope["mode"] == "one-off":
         new["one_offs"] = sorted({*state["one_offs"], envelope["event_id"]})
-    elif state["accepted_day"] is None or envelope["day"] > state["accepted_day"]:
+    else:
         new["accepted_day"] = envelope["day"]
     new["custody_ref"], new["delivered"] = proof["ref"], proof["delivered"]
     entry = {"event_id": envelope["event_id"], "binding": mark, "envelope": pin,
@@ -661,7 +665,6 @@ def applied(state, envelope, mark, pin, proof):
              "day": envelope["day"], "mode": envelope["mode"]}
     new["accepted"] = entry
     new["settled"] = {**state["settled"], envelope["event_id"]: entry}
-    new["pending"] = {k: v for k, v in state["pending"].items() if k != envelope["event_id"]}
     return new
 
 
@@ -677,11 +680,12 @@ def mark_pending(port, record, state, envelope, mark, pin):
     """Records an unsettled handoff so later calls only look it up and never re-send it."""
     event = envelope["event_id"]
     if event in state["pending"]:
-        return
+        return record
+    unused(state, envelope)
     entry = {"day": envelope["day"], "mode": envelope["mode"], "binding": mark,
              "high_waters": envelope["high_waters"], "envelope": pin}
     new_state = dict(state, pending={**state["pending"], event: entry})
-    saved(port, record, new_state)
+    return saved(port, record, new_state)
 
 
 def settle(port, record, state, envelope, mark, pin, reply, paused=False):
@@ -702,9 +706,10 @@ def settle(port, record, state, envelope, mark, pin, reply, paused=False):
         return answer("conflict", "the counterparty holds another binding for this event")
     if binding_mismatch(reply, envelope, mark):
         return answer("conflict", "the counterparty's receipt does not match this binding")
+    # Also retain an unproved handoff discovered by recovery without a prior reservation.
+    mark_pending(port, record, state, envelope, mark, pin)
     if status == "held":
         return answer("held", "held without a durable receipt: nothing advanced")
-    mark_pending(port, record, state, envelope, mark, pin)
     return answer("unknown", "no durable receipt for this handoff: nothing advanced, never re-sent")
 
 
@@ -753,13 +758,13 @@ def accept(a, c, src, port):
     if event in state["pending"]:
         same_binding(state["pending"][event], mark)
         return looked_up(port, record, state, envelope, mark, pin)
-    unused(state, envelope)
+    # Only the winner on the read revision crosses the port. Settle on the reserved revision.
+    record = mark_pending(port, record, state, envelope, mark, pin)
     try:
         reply = call(port.handoff, envelope["kind"], event, binding)
     except Lost:
-        mark_pending(port, record, state, envelope, mark, pin)
         return answer("unknown", "the handoff was not acknowledged: recover it, never re-send")
-    return settle(port, record, state, envelope, mark, pin, reply)
+    return settle(port, record, record["data"], envelope, mark, pin, reply)
 
 
 def recover(a, c, src, port):
