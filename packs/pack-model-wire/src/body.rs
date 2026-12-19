@@ -7,6 +7,7 @@
 //! The old rule kept (`crates/oneiron-llm/src/{anthropic,openai_compat}/backend.rs`, `gemini/mod.rs`): a request is
 //! checked before it is built; a status becomes one failure class; one request for one attempt.
 
+mod named;
 mod window_codec;
 
 use crate::Wire;
@@ -25,6 +26,7 @@ use crate::{
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::outside::named as outside;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome,
@@ -35,6 +37,20 @@ use serde::de::DeserializeOwned;
 
 // NAMES[core-gate]: the word a send ends with when nobody can tell whether it reached the far side.
 const SEND_NOT_CONFIRMED: &str = "gate.send_not_confirmed";
+
+enum Target<'a> {
+    Legacy(String),
+    Named(&'a Value),
+}
+
+fn send_refused(word: &Name) -> Answer {
+    let class = if word.as_str() == SEND_NOT_CONFIRMED {
+        FailureClass::CutAfterSend
+    } else {
+        FailureClass::NotSent
+    };
+    answered(&failed(class, word.as_str()))
+}
 
 /// The body of one wire.
 pub struct WireBody {
@@ -190,13 +206,26 @@ impl WireBody {
             .unwrap_or(false)
     }
 
+    /// The fixed-endpoint window codec can rebuild only ordinary requests. Never
+    /// reinterpret a named target as one, even if their host names coincide.
+    fn admit(&self, cx: &ActContext, request: &SlotRequest) -> Result<String, SlotAnswer> {
+        match self.target(cx, request)? {
+            Target::Legacy(host) => Ok(host),
+            Target::Named(_) => Err(failed(FailureClass::RouteRefused, "named route")),
+        }
+    }
+
     /// The check before a request is built: the kind and codec this wire carries, a host its table declares. A
     /// request this wire cannot carry ends the call (`unsupported`); a host it has no row for is a route refused
     /// (it hands on). A row at the bound login's destination names no host here: the wires that have only such rows
     /// (System One, ComfyUI) are not served through the body yet (MW-1). A row at the host a Setting names (the
     /// Owner's own server, MW-1) admits a route while that Setting names a server; the Gate then holds the request
     /// to that very host (another is `gate.request_not_declared`, handed on as `not_sent`).
-    fn admit(&self, cx: &ActContext, request: &SlotRequest) -> Result<String, SlotAnswer> {
+    fn target<'a>(
+        &self,
+        cx: &'a ActContext,
+        request: &SlotRequest,
+    ) -> Result<Target<'a>, SlotAnswer> {
         if !kinds(self.wire).contains(&request.kind) {
             return Err(failed(FailureClass::Unsupported, "kind"));
         }
@@ -208,32 +237,39 @@ impl WireBody {
             .host
             .clone()
             .ok_or_else(|| failed(FailureClass::RouteRefused, "no host"))?;
-        let named = |shape: &core_pack_api::decls::secret::RequestShape| {
-            shape
-                .setting_naming_the_host()
-                .and_then(|key| Name::parse(key).ok())
-                .and_then(|key| {
-                    cx.settings
-                        .get(&key)
-                        .and_then(Value::as_text)
-                        .map(|named| !named.trim().is_empty())
-                })
-                .unwrap_or(false)
-        };
-        if !self
-            .declaration
-            .requests
-            .shapes
-            .iter()
-            .any(|shape| shape.host == host || named(shape))
-        {
+        if let Some(entry) = named::entry(self.wire, cx, &request.route.provider) {
+            return Ok(Target::Named(entry));
+        }
+        let declared = self.declaration.requests.shapes.iter().any(|shape| {
+            match shape.setting_naming_the_host() {
+                None => shape.host == host,
+                Some(key) if key == keys::CHAT_OWN_SERVER.as_str() => cx
+                    .settings
+                    .get(&keys::CHAT_OWN_SERVER)
+                    .and_then(Value::as_text)
+                    .is_some_and(|name| !name.trim().is_empty()),
+                Some(_) => false,
+            }
+        });
+        if !declared {
             return Err(failed(FailureClass::RouteRefused, "host not declared"));
         }
-        Ok(host)
+        Ok(Target::Legacy(host))
     }
 
-    /// The request of the call, shaped by this wire's codec ([`builds_requests`] says for which wires).
+    /// An ordinary request uses the route's base, both here and in the window codec.
     fn build(&self, cx: &ActContext, request: &SlotRequest) -> WireResult<WireRequest> {
+        let built = self.build_request(cx, request, false)?;
+        Ok(Self::under_base(&request.route, built))
+    }
+
+    /// Build just the codec suffix. A named endpoint supplies its own verified base.
+    fn build_request(
+        &self,
+        cx: &ActContext,
+        request: &SlotRequest,
+        stream: bool,
+    ) -> WireResult<WireRequest> {
         // The limits of the offer's model, as the walk copied them from its row: the check before a request is built.
         let limits = &request.limits;
         // A mask needs a wire that carries one (old `supports_mask`): of these wires only the OpenAI image wire does.
@@ -245,13 +281,13 @@ impl WireBody {
                 ..Failure::of(FailureClass::Unsupported)
             });
         }
-        let built = match self.wire {
-            Wire::Chat => chat::build_request(request, limits, false),
+        match self.wire {
+            Wire::Chat => chat::build_request(request, limits, stream),
             Wire::Messages => messages::build_request(
                 request,
                 limits,
                 self.number(cx, &keys::MESSAGES_MAX_OUTPUT_TOKENS),
-                false,
+                stream,
             ),
             Wire::Gemini => gemini::build_request(request, limits, false),
             Wire::Responses => {
@@ -261,7 +297,7 @@ impl WireBody {
                     limits,
                     &responses::ResponsesChain::default(),
                     store,
-                    false,
+                    stream,
                 )
                 .map(|turn| turn.request)
             }
@@ -290,15 +326,7 @@ impl WireBody {
                 detail: "not served yet".into(),
                 ..Failure::of(FailureClass::Unsupported)
             }),
-        }?;
-        Ok(WireRequest {
-            path: format!(
-                "{}{}",
-                request.route.base_path.trim_end_matches('/'),
-                built.path
-            ),
-            ..built
-        })
+        }
     }
 
     /// The far side's answer as the port's: a status of success is read by the codec, any other is classed.
@@ -390,12 +418,7 @@ impl WireBody {
             core,
         ) {
             PortAnswer::Refused(refusal) if crate::awaits_answer(self.wire) => {
-                let class = if refusal.word.as_str() == SEND_NOT_CONFIRMED {
-                    FailureClass::CutAfterSend
-                } else {
-                    FailureClass::NotSent
-                };
-                Err(Ok(answered(&failed(class, refusal.word.as_str()))))
+                Err(Ok(send_refused(&refusal.word)))
             }
             answer => self.far_answer(answer),
         }
@@ -479,8 +502,11 @@ impl WireBody {
         request: SlotRequest,
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let host = match self.admit(cx, &request) {
-            Ok(host) => host,
+        if let Some(answer) = named::resume(self.wire, core) {
+            return Ok(answer);
+        }
+        let target = match self.target(cx, &request) {
+            Ok(target) => target,
             Err(answer) => return Ok(answered(&answer)),
         };
         // The one deadline of the call: an attempt whose deadline has passed at the act's moment is not started.
@@ -488,6 +514,10 @@ impl WireBody {
         if request.deadline.is_some_and(|deadline| cx.at >= deadline) {
             return Ok(answered(&failed(FailureClass::Timeout, "deadline")));
         }
+        let host = match target {
+            Target::Named(entry) => return self.send_named(cx, &request, entry, core),
+            Target::Legacy(host) => host,
+        };
         if self.wire == Wire::Embed {
             return self.serve_embed(&request, &host, core);
         }
@@ -1043,6 +1073,10 @@ fn answered<T: Serialize>(value: &T) -> Answer {
 }
 
 impl CompiledBody for WireBody {
+    fn named_reader(&self, frame: &outside::Frame) -> Option<Box<dyn outside::Reader>> {
+        named::reader(self.wire, frame)
+    }
+
     fn pin(&self) -> Pin {
         self.declaration.pin()
     }

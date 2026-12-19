@@ -1,0 +1,665 @@
+//! Drive the real filler entry and the reader of the exact frame it sent.
+
+use super::*;
+use crate::body;
+use crate::body::codecs;
+use crate::forms::{CallKind, Finish, LoginHandle, ModelLimits, Role};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::grant::{Holder, HolderKind};
+use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, View};
+use core_pack_api::{
+    ActInput, BoundEnvelope, CompiledBody, HeldAct, InnerCall, PortCall, SettingOrigin,
+};
+use serde_json::json;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+const WIRES: [Wire; 3] = [Wire::Chat, Wire::Messages, Wire::Responses];
+
+fn id(label: &str) -> Id {
+    Id::of(Purpose::new("model-wire.tests"), &[label.as_bytes()])
+}
+
+#[derive(Default)]
+struct Script {
+    sent: RefCell<Vec<(PortCall, Frame)>>,
+    outcome: Option<Outcome>,
+}
+
+impl CoreCalls for Script {
+    fn named_outcome(&self) -> Option<Outcome> {
+        self.outcome.clone()
+    }
+
+    fn call_port(
+        &self,
+        call: &PortCall,
+        request: &[u8],
+        bound: Option<&BoundEnvelope>,
+    ) -> PortAnswer {
+        assert!(bound.is_none());
+        self.sent
+            .borrow_mut()
+            .push((call.clone(), Frame::read(request).unwrap()));
+        PortAnswer::Held(HeldAct(id("send")))
+    }
+
+    fn setting_origin(&self, _: &Name) -> Result<SettingOrigin, Refusal> {
+        panic!("the Setting in force suffices")
+    }
+
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
+    fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
+        panic!("unexpected verb")
+    }
+    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+        panic!("unexpected blob")
+    }
+    fn read_blob(
+        &self,
+        _: &dyn View,
+        _: &RowKey,
+        _: &BlobHash,
+        _: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        panic!("unexpected blob")
+    }
+    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+        &core_memory::narrowed::NarrowedMemory
+    }
+}
+
+impl View for Script {
+    fn get(&self, _: &RowKey) -> Option<Row> {
+        None
+    }
+    fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        Vec::new()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+fn setup(wire: Wire, transport: Transport) -> (ActContext, SlotRequest) {
+    let handle = LoginHandle {
+        login: id("blue"),
+        account: id("green"),
+    };
+    let entry = Value::Map(BTreeMap::from([
+        (
+            "url".into(),
+            Value::Text("https://quill.example:9443/infer/v1/".into()),
+        ),
+        ("transport".into(), Value::Text(transport.as_str().into())),
+        ("login".into(), Value::Text(handle.login.to_hex())),
+        ("account".into(), Value::Text(handle.account.to_hex())),
+    ]));
+    let servers = Value::Map(BTreeMap::from([("ink".into(), entry)]));
+    let who = Holder {
+        kind: HolderKind::Person,
+        id: id("reader"),
+    };
+    let cx = ActContext {
+        actor: who,
+        for_whom: who,
+        place: Place::whole_world(id("paper")),
+        settings: BTreeMap::from([(wire.name("servers"), servers)]),
+        at: Moment(1),
+        act: id("serve"),
+        scope: ScopeValue::nothing(who.id, Moment(1)),
+    };
+    let request = SlotRequest {
+        kind: CallKind::Generate,
+        model: "sketch".into(),
+        route: Route {
+            provider: "ink".into(),
+            codec: codecs(wire)[0].into(),
+            host: Some("quill.example".into()),
+            base_path: "/infer/v1/".into(),
+            login: Some(handle),
+        },
+        messages: vec![Message {
+            role: Role::User,
+            parts: vec![Part::Text {
+                text: "Hi".into(),
+                signature: None,
+            }],
+        }],
+        tools: Vec::new(),
+        params: BTreeMap::from([
+            ("temperature".into(), "0.5".into()),
+            ("max_output_tokens".into(), "77".into()),
+        ]),
+        provider_options: BTreeMap::new(),
+        schema: None,
+        deadline: Some(Moment(99)),
+        limits: ModelLimits::not_stated(),
+        voice: None,
+        raw_controls: Vec::new(),
+    };
+    (cx, request)
+}
+
+fn serve(wire: Wire, cx: &ActContext, request: &SlotRequest, core: &Script) -> Answer {
+    let input = ActInput {
+        args: postcard::to_allocvec(request).unwrap(),
+        ..ActInput::default()
+    };
+    body(wire)
+        .call(
+            &wire.serve(),
+            cx,
+            core,
+            &postcard::to_allocvec(&input).unwrap(),
+            core,
+        )
+        .unwrap()
+}
+
+fn sent(wire: Wire, transport: Transport) -> Frame {
+    let (cx, request) = setup(wire, transport);
+    let core = Script::default();
+    let answer = serve(wire, &cx, &request, &core);
+    assert_eq!(answer.waits_on, Some(HeldAct(id("send"))));
+    let calls = core.sent.into_inner();
+    assert_eq!(calls.len(), 1);
+    let (call, frame) = calls.into_iter().next().unwrap();
+    let expected =
+        PortCall::new(wire.provider_port(), wire.name("provider.named_send")).until(Moment(99));
+    assert_eq!(call, expected);
+    let key = wire.name("servers");
+    let entry = &cx.settings[&key].as_map().unwrap()["ink"];
+    assert_eq!(frame.key, key);
+    assert_eq!(frame.name, "ink");
+    assert_eq!(frame.digest, Endpoint::parse(entry).unwrap().digest);
+    assert_eq!(frame.transport, transport);
+    frame
+}
+
+#[test]
+fn one_awaited_frame_uses_the_selected_entry_and_codec_controls() {
+    for wire in WIRES {
+        for transport in [Transport::Json, Transport::Sse] {
+            let frame = sent(wire, transport);
+            let target = frame.request;
+            assert_eq!(target.host, "quill.example:9443");
+            assert_eq!(target.method, "POST");
+            assert_eq!(
+                target.path,
+                format!("/infer/v1{}", generation_path(wire).unwrap())
+            );
+            assert!(target.query.is_empty() && target.look_up.is_none());
+            let login = target.login.unwrap();
+            assert_eq!((login.login, login.account), (id("blue"), id("green")));
+            assert_eq!(login.destination.host, target.host);
+            assert!(!login.destination.subdomains);
+            assert!(
+                target
+                    .headers
+                    .iter()
+                    .all(|(k, _)| matches!(k.as_str(), "content-type" | "anthropic-version"))
+            );
+            let json: Json = serde_json::from_slice(&target.body).unwrap();
+            assert_eq!(json["model"], "sketch");
+            assert_eq!(frame.quote.model, "sketch");
+            assert_eq!(frame.quote.max_output_tokens, 77);
+            assert_eq!(json["temperature"], 0.5);
+            assert_eq!(
+                json["stream"].as_bool().unwrap_or(false),
+                transport == Transport::Sse
+            );
+            if wire == Wire::Responses {
+                assert_eq!(json["max_output_tokens"], 77);
+                assert_eq!(json["store"], false);
+                assert!(json["input"].is_array());
+            } else {
+                assert_eq!(json["max_tokens"], 77);
+                assert!(json["messages"].is_array());
+            }
+            if wire == Wire::Chat && transport == Transport::Sse {
+                assert_eq!(json["stream_options"]["include_usage"], true);
+            }
+        }
+    }
+}
+
+fn rejected(wire: Wire, cx: &ActContext, request: &SlotRequest) {
+    let core = Script::default();
+    let answer = serve(wire, cx, request, &core);
+    assert!(core.sent.borrow().is_empty());
+    assert!(matches!(
+        postcard::from_bytes(&answer.output),
+        Ok(SlotAnswer::Failed(_))
+    ));
+}
+
+#[test]
+fn no_send_with_wrong_pins_missing_capability_or_raw_overrides() {
+    for wire in WIRES {
+        let (cx, request) = setup(wire, Transport::Sse);
+        let mut wrong = request.clone();
+        wrong.route.base_path.push('/');
+        rejected(wire, &cx, &wrong);
+        wrong = request.clone();
+        wrong.route.login.as_mut().unwrap().account = id("red");
+        rejected(wire, &cx, &wrong);
+        wrong = request.clone();
+        wrong.route.provider = "not-in-map".into();
+        rejected(wire, &cx, &wrong);
+        wrong = request.clone();
+        wrong.route.host = Some("other.example".into());
+        rejected(wire, &cx, &wrong);
+        wrong = request.clone();
+        wrong.route.codec = "wrong".into();
+        rejected(wire, &cx, &wrong);
+        wrong = request.clone();
+        wrong.limits.streaming = false;
+        rejected(wire, &cx, &wrong);
+        for key in ["stream", "host", "Authorization", "x-api-key", "account"] {
+            let mut raw = request.clone();
+            raw.params.insert(key.into(), "true".into());
+            rejected(wire, &cx, &raw);
+            raw.params.remove(key);
+            raw.provider_options
+                .insert("openai".into(), json!({(key): true}).to_string());
+            rejected(wire, &cx, &raw);
+        }
+    }
+}
+
+fn read(
+    wire: Wire,
+    transport: Transport,
+    status: u16,
+    bytes: &[u8],
+    width: usize,
+) -> (Vec<StreamEvent>, Finished) {
+    let frame = sent(wire, transport);
+    let mut reader = body(wire).named_reader(&frame).unwrap();
+    let kind = if transport == Transport::Sse && status == 200 {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let mut pieces = reader
+        .head(status, &[("content-type".into(), kind.into())])
+        .unwrap();
+    for chunk in bytes.chunks(width) {
+        pieces.extend(reader.body(chunk).unwrap());
+    }
+    let (last, finished) = reader.end().unwrap();
+    if transport == Transport::Sse && matches!(answer(&finished), SlotAnswer::Served { .. }) {
+        assert!(!pieces.is_empty(), "live events before end");
+    }
+    pieces.extend(last);
+    let events = pieces
+        .into_iter()
+        .map(|p| postcard::from_bytes(&p.event).unwrap())
+        .collect();
+    (events, finished)
+}
+
+fn answer(done: &Finished) -> SlotAnswer {
+    let (answer, tail) = postcard::take_from_bytes(&done.answer).unwrap();
+    assert!(tail.is_empty());
+    answer
+}
+
+fn sse(json: Json) -> String {
+    let name = json["type"]
+        .as_str()
+        .map(|kind| format!("event: {kind}\r\n"))
+        .unwrap_or_default();
+    format!("{name}data: {json}\r\n\r\n")
+}
+
+fn replies(wire: Wire, n: u64, price: Json) -> (Json, String) {
+    match wire {
+        Wire::Chat => {
+            let usage = json!({
+                "prompt_tokens": n+5, "prompt_tokens_details":{"cached_tokens":2},
+                "completion_tokens": n+3, "completion_tokens_details":{"reasoning_tokens":3}
+            });
+            let message = json!({"role":"assistant", "content":"hé", "reasoning_content":"plan"});
+            let whole = json!({
+                "choices": [{"message": message, "finish_reason": "length"}],
+                "usage": usage, "price": price
+            });
+            let stream = [
+                sse(json!({"choices":[{"delta":{"reasoning_content":"plan"}}]})),
+                sse(json!({"choices":[{"delta":{"content":"hé"}}]})),
+                sse(json!({"choices":[{"delta":{},"finish_reason":"length"}]})),
+                sse(json!({"choices":[],"usage":{"completion_tokens":1}})),
+                sse(json!({"choices":[],"usage":usage,"price":price})),
+                "data: [DONE]\n\n".into(),
+            ]
+            .concat();
+            (whole, stream)
+        }
+        Wire::Messages => {
+            let mut usage = json!({
+                "input_tokens": n, "cache_read_input_tokens": 2,
+                "cache_creation_input_tokens": 3, "output_tokens": 0
+            });
+            let start = sse(json!({
+                "type": "message_start",
+                "message": {"role": "assistant", "content": [], "usage": usage}
+            }));
+            usage["output_tokens"] = (n + 3).into();
+            let whole = json!({
+                "type": "message", "role": "assistant",
+                "content": [{"type": "text", "text": "hé"}],
+                "stop_reason": "max_tokens", "usage": usage, "price": price
+            });
+            let stream = [
+                start,
+                sse(json!({
+                    "type": "content_block_start", "index": 0,
+                    "content_block": {"type": "text", "text": ""}
+                })),
+                sse(json!({
+                    "type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "hé"}
+                })),
+                sse(json!({"type": "content_block_stop", "index": 0})),
+                sse(json!({
+                    "type": "message_delta", "delta": {"stop_reason": "max_tokens"},
+                    "usage": {"output_tokens": n+3}, "price": price
+                })),
+                sse(json!({"type": "ping"})),
+                sse(json!({"type": "message_stop"})),
+            ]
+            .concat();
+            (whole, stream)
+        }
+        Wire::Responses => {
+            let whole = json!({
+                "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [{
+                    "type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "hé"}]
+                }],
+                "usage": {
+                    "input_tokens": n+5, "input_tokens_details": {"cached_tokens": 2},
+                    "output_tokens": n+3, "output_tokens_details": {"reasoning_tokens": 3}
+                },
+                "price": price
+            });
+            let stream = [
+                sse(json!({"type": "response.created", "response": {"status": "in_progress"}})),
+                sse(json!({
+                    "type": "response.output_text.delta",
+                    "output_index": 0, "content_index": 0, "delta": "hé"
+                })),
+                sse(json!({"type": "response.incomplete", "response": whole})),
+            ]
+            .concat();
+            (whole, stream)
+        }
+        _ => panic!("not a named wire"),
+    }
+}
+
+fn compare(wire: Wire, n: u64, width: usize, amount: Option<u64>) {
+    let price = amount.map(|amount| Price {
+        amount,
+        unit: Name::new("test.credit"),
+    });
+    let (whole, stream) = replies(wire, n, json!(price));
+    let (_, plain) = read(
+        wire,
+        Transport::Json,
+        200,
+        whole.to_string().as_bytes(),
+        width,
+    );
+    let (events, live) = read(wire, Transport::Sse, 200, stream.as_bytes(), width);
+    assert_eq!(live, plain);
+    let SlotAnswer::Served { parts, terminal } = answer(&live) else {
+        panic!("failed: {events:?}")
+    };
+    let u = terminal.usage.unwrap();
+    assert_eq!(terminal.finish, Finish::Length);
+    assert_eq!(live.reported.price, price);
+    let counts = live.reported.usage.unwrap();
+    assert_eq!(counts.input_tokens, n + 5);
+    assert_eq!(counts.output_tokens, n + 3);
+    assert_eq!(counts.input_tokens, u.input.total);
+    assert_eq!(counts.cache_read_tokens, u.input.cache_read);
+    assert_eq!(counts.cache_write_tokens, u.input.cache_write);
+    assert_eq!(counts.output_tokens, u.output.total);
+    assert_eq!(counts.reasoning_tokens, u.output.reasoning);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::Done { .. }))
+            .count(),
+        1
+    );
+    assert!(matches!(parts.first(), Some(Part::Text { text, .. }) if text == "hé"));
+    if wire == Wire::Chat {
+        let first = events.iter().find(|e| {
+            matches!(
+                e,
+                StreamEvent::TextDelta { .. } | StreamEvent::ReasoningDelta { .. }
+            )
+        });
+        assert!(matches!(first, Some(StreamEvent::ReasoningDelta { .. })));
+    }
+    let message = Message {
+        role: Role::Assistant,
+        parts,
+    };
+    assert_eq!(
+        events.last(),
+        Some(&StreamEvent::Done { message, terminal })
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn reports_match_one_terminal_across_transports(
+        n in 0..10000u64,
+        width in 1..150usize,
+        amount in proptest::option::of(proptest::num::u64::ANY),
+    ) {
+        for wire in WIRES {
+            compare(wire, n, width, amount);
+        }
+    }
+}
+
+#[test]
+fn zero_is_a_report_and_fractions_are_not_rounded() {
+    for wire in WIRES {
+        compare(wire, 0, 1, Some(0));
+        let (whole, stream) = replies(wire, 1, json!({"amount":1.9,"unit":"test.credit"}));
+        let (_, a) = read(wire, Transport::Json, 200, whole.to_string().as_bytes(), 5);
+        let (_, b) = read(wire, Transport::Sse, 200, stream.as_bytes(), 5);
+        assert_eq!(a.reported.price, None);
+        assert_eq!(b.reported.price, None);
+    }
+}
+
+#[test]
+fn auth_error_keeps_price_but_has_no_terminal_counts() {
+    for wire in WIRES {
+        for amount in [0, 13] {
+            let price = Price {
+                amount,
+                unit: Name::new("test.credit"),
+            };
+            let json = json!({"error":{"type":"authentication_error"}, "price":price});
+            let (_, done) = read(wire, Transport::Json, 401, json.to_string().as_bytes(), 7);
+            assert!(
+                matches!(answer(&done), SlotAnswer::Failed(f) if f.class == FailureClass::Auth)
+            );
+            assert_eq!(
+                done.reported,
+                Reported {
+                    usage: None,
+                    price: Some(price)
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn reentry_checks_the_kept_outcome_before_the_changed_map_or_deadline() {
+    for wire in WIRES {
+        let (mut cx, request) = setup(wire, Transport::Json);
+        let (whole, _) = replies(wire, 7, Json::Null);
+        let (_, finished) = read(wire, Transport::Json, 200, whole.to_string().as_bytes(), 8);
+        cx.settings.clear();
+        cx.at = Moment(150);
+        let mut core = Script {
+            outcome: Some(Outcome::Finished(finished.clone())),
+            ..Script::default()
+        };
+        assert_eq!(serve(wire, &cx, &request, &core).output, finished.answer);
+        core.outcome = Some(Outcome::Unknown);
+        let output = serve(wire, &cx, &request, &core).output;
+        assert!(matches!(postcard::from_bytes(&output),
+                Ok(SlotAnswer::Failed(f)) if f.class == FailureClass::CutAfterSend));
+        assert!(core.sent.borrow().is_empty());
+    }
+}
+
+fn stream_failure(wire: Wire, stream: &str, expected: FailureClass) {
+    let (events, done) = read(wire, Transport::Sse, 200, stream.as_bytes(), 3);
+    assert!(
+        matches!(answer(&done), SlotAnswer::Failed(f) if f.class == expected),
+        "{wire:?}: {events:?}"
+    );
+    assert!(matches!(events.last(), Some(StreamEvent::Failed(f)) if f.class == expected));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        StreamEvent::Done { .. } | StreamEvent::ToolCallEnd { .. }
+    )));
+    assert_eq!(done.reported.usage, None);
+}
+
+#[test]
+fn only_an_early_provider_error_keeps_its_quota_class() {
+    let quota =
+        sse(json!({"type":"error","error":{"type":"billing_error","code":"insufficient_quota"}}));
+    for wire in WIRES {
+        stream_failure(wire, &quota, FailureClass::QuotaSpent);
+        let (_, stream) = replies(wire, 1, Json::Null);
+        let end = match wire {
+            Wire::Chat => "data: [DONE]",
+            Wire::Messages => "event: message_stop",
+            _ => "event: response.incomplete",
+        };
+        let (prefix, suffix) = stream.split_at(stream.find(end).unwrap());
+        stream_failure(wire, prefix, FailureClass::CutAfterSend);
+        for invalid in [&quota, "data: {\n\n", "data: 42\n\n"] {
+            stream_failure(
+                wire,
+                &format!("{prefix}{invalid}{suffix}"),
+                FailureClass::CutAfterSend,
+            );
+        }
+        stream_failure(
+            wire,
+            &format!("{stream}{quota}"),
+            FailureClass::CutAfterSend,
+        );
+        if wire != Wire::Chat {
+            let injected = format!("{prefix}data: [DONE]\n\n{suffix}");
+            stream_failure(wire, &injected, FailureClass::CutAfterSend);
+            let conflict = stream.replace(end, "event: error");
+            stream_failure(wire, &conflict, FailureClass::CutAfterSend);
+        }
+    }
+}
+
+#[test]
+fn every_snapshot_must_agree_not_just_the_last_one() {
+    let first = sse(json!({"choices":[{"index":0,"delta":{"content":"seen"}}]}));
+    let snapshot = |text| {
+        sse(json!({"choices":[{
+            "index":0, "message":{"role":"assistant","content":text}, "finish_reason":"stop"
+        }]}))
+    };
+    let right = snapshot("seen");
+    let wrong = snapshot("not seen");
+    let good = format!("{first}{right}data: [DONE]\n\n");
+    let (_, done) = read(Wire::Chat, Transport::Sse, 200, good.as_bytes(), 5);
+    assert!(matches!(answer(&done), SlotAnswer::Served { .. }));
+    assert_eq!(done.reported, Reported::default());
+    let bad = format!("{first}{wrong}{right}data: [DONE]\n\n");
+    stream_failure(Wire::Chat, &bad, FailureClass::CutAfterSend);
+    let (_, stream) = replies(Wire::Responses, 4, Json::Null);
+    let bad = stream.replacen("hé", "different", 1);
+    stream_failure(Wire::Responses, &bad, FailureClass::CutAfterSend);
+}
+
+#[test]
+fn no_tool_end_from_partial_json_or_a_missing_terminator() {
+    let start = sse(
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","id":"c",
+        "function":{"name":"lookup","arguments":"{"}}]}}]}),
+    );
+    let end = sse(json!({"choices":[{"finish_reason":"tool_calls"}]}));
+    let rest = sse(
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}),
+    );
+    stream_failure(
+        Wire::Chat,
+        &format!("{start}{end}data: [DONE]\n\n"),
+        FailureClass::CutAfterSend,
+    );
+    stream_failure(
+        Wire::Chat,
+        &format!("{start}{rest}{end}"),
+        FailureClass::CutAfterSend,
+    );
+    let valid = format!("{start}{rest}{end}data: [DONE]\n\n");
+    let (events, _) = read(Wire::Chat, Transport::Sse, 200, valid.as_bytes(), 3);
+    assert!(matches!(events.last(), Some(StreamEvent::Done { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolCallEnd { input, .. } if input == "{}"))
+    );
+}
+
+#[test]
+fn responses_text_snapshots_check_the_delta_without_repeating_it() {
+    let delta = sse(json!({
+        "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "word"
+    }));
+    let snapshot = |text| {
+        sse(json!({
+            "type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": text
+        }))
+    };
+    let part = json!({"type": "output_text", "text": "word"});
+    let response = json!({
+        "status": "completed", "output": [{"type": "message", "content": [part]}]
+    });
+    let done = sse(json!({"type":"response.completed", "response":response}));
+    let agreeing = snapshot("word");
+    let good = format!("{delta}{agreeing}{done}");
+    let (events, result) = read(Wire::Responses, Transport::Sse, 200, good.as_bytes(), 10);
+    let SlotAnswer::Served { parts, terminal } = answer(&result) else {
+        panic!("{events:?}")
+    };
+    assert_eq!(terminal.finish, Finish::Stop);
+    assert_eq!(
+        parts,
+        vec![Part::Text {
+            text: "word".into(),
+            signature: None
+        }]
+    );
+    let wrong = snapshot("wrong");
+    let bad = format!("{delta}{wrong}{agreeing}{done}");
+    stream_failure(Wire::Responses, &bad, FailureClass::CutAfterSend);
+}
