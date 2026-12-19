@@ -10,12 +10,12 @@ pub mod forms;
 pub mod replay;
 pub mod steps;
 
-pub mod reply_heal;
-pub mod step_signals;
-pub mod model_request;
-pub mod step_moves;
-pub mod speech;
 pub mod continuation;
+pub mod model_request;
+pub mod reply_heal;
+pub mod speech;
+pub mod step_moves;
+pub mod step_signals;
 
 pub use body::{AgentLoop, body, body_at_the_door};
 pub use declaration::{declaration, declaration_at_the_door};
@@ -23,6 +23,14 @@ pub use declaration::{declaration, declaration_at_the_door};
 use core_pack_api::base::register::Name;
 
 pub const PACK: Name = Name::new("loop");
+
+/// Both declarations in the order used by the version pin.
+pub fn declarations() -> Vec<core_pack_api::Declaration> {
+    vec![
+        crate::declaration::declaration(),
+        crate::declaration::declaration_at_the_door(),
+    ]
+}
 
 /// The one kind: a step of a run, in two parts each written once.
 pub mod kinds {
@@ -82,7 +90,15 @@ pub mod words {
     /// part 9; LOOP-I5's wrap exception).
     pub const LANDED: Name = Name::new("loop.landed");
     // The brief's `cut` comes with the run of a kept program (CARRY-SEAT, G60): not declared yet.
-    pub const RECEIPTS: [Name; 7] = [STEP_CLOSED, HEALED, PARKED, RESTED, DECLINED, STEP_OPENED, LANDED];
+    pub const RECEIPTS: [Name; 7] = [
+        STEP_CLOSED,
+        HEALED,
+        PARKED,
+        RESTED,
+        DECLINED,
+        STEP_OPENED,
+        LANDED,
+    ];
     // Error words (the brief's `loop.reply_unreadable` and `loop.no_model` are not declared: an unhealed reply is a
     // closed step whose try parks, and a model-routing refusal parks the try; neither is a refusal of this pack's).
     /// An input or a stored row does not read as its form.
@@ -108,7 +124,15 @@ pub mod words {
     pub const DEFINITION_NOT_SHOWN: Name = Name::new("loop.definition_not_shown");
     /// A step of a carried program names a verb of this pack's own: the step gives its work up with it, before any forward.
     pub const CARRY_OWN_PACK: Name = Name::new("loop.carry_own_pack");
-    pub const ERRORS: [Name; 7] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, NOT_CONFIRMED, CAUSE_NOT_SHOWN, DEFINITION_NOT_SHOWN, CARRY_OWN_PACK];
+    pub const ERRORS: [Name; 7] = [
+        UNREADABLE,
+        PROGRAM_NOT_CARRIED,
+        NO_SOURCE,
+        NOT_CONFIRMED,
+        CAUSE_NOT_SHOWN,
+        DEFINITION_NOT_SHOWN,
+        CARRY_OWN_PACK,
+    ];
 }
 
 pub mod effects {
@@ -137,29 +161,59 @@ pub mod outside {
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     /// No paid attempt is among them (`model.attempt.paid`, `.unkept`): until a request is journalled before its send
     /// (the core's c-sendmark-1), this seat asks no route paid by use (the chief's order B1).
-    pub const MODEL_CALL_POWERS: [Name; 3] = [MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
+    pub const MODEL_CALL_POWERS: [Name; 3] =
+        [MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
     /// model-routing's words (its names, `words` and `words::failure`) that say its call SENT NOTHING and that a
     /// wait may change: no offer bound, every offer or the asked one resting, an offer changed while held, a limit
     /// of the provider's, nothing left this machine, a route not admitted. Only these park a try.
-    pub const MODEL_LEFT_NOTHING: [&str; 8] = ["model.no_offer", "model.all_cooling", "model.offer_cooling", "model.offer_changed", "model.failure.rate_limited", "model.failure.quota_spent", "model.failure.not_sent", "model.failure.route_refused"];
+    pub const MODEL_LEFT_NOTHING: [&str; 8] = [
+        "model.no_offer",
+        "model.all_cooling",
+        "model.offer_cooling",
+        "model.offer_changed",
+        "model.failure.rate_limited",
+        "model.failure.quota_spent",
+        "model.failure.not_sent",
+        "model.failure.route_refused",
+    ];
     /// model-routing's words for a failure the provider ANSWERED that a wait may change: an outage (`server_error`,
     /// `empty`) or a sign-in (`auth`, `seat_signed_out`). The end is known (the provider answered), so the strict
     /// rule does not hold them: the try parks on `loop.retry_waits` and the run waits it out (the lead's ruling A1;
     /// the owner's ruling of 28 Nov: no limit on approved work).
-    pub const MODEL_WAITED_OUT: [&str; 4] = ["model.failure.server_error", "model.failure.empty", "model.failure.auth", "model.failure.seat_signed_out"];
+    pub const MODEL_WAITED_OUT: [&str; 4] = [
+        "model.failure.server_error",
+        "model.failure.empty",
+        "model.failure.auth",
+        "model.failure.seat_signed_out",
+    ];
     /// model-routing's sentences (its `walk.rs` and `attempt.rs`) that say a `model.failure.timeout` STARTED NO
     /// REQUEST: the deadline had passed at the bind or at the attempt, or every offer rests past it. Such a timeout
     /// is no unknown outcome (the lead's ruling A2); any other timeout came after a send and stays not confirmed.
-    pub const MODEL_TIMEOUT_SENT_NOTHING: [&str; 2] = ["no request was started", "rests past the call's deadline"];
+    pub const MODEL_TIMEOUT_SENT_NOTHING: [&str; 2] =
+        ["no request was started", "rests past the call's deadline"];
     /// model-routing's words whose end IS known and that no wait changes: the request itself failed (its
     /// `AfterFailure::EndCall`), or the call cannot be made as asked. The step closes failed with the word. Every
     /// other word of model-routing's (`model.not_confirmed`, a cut after the send, a timeout after a send, a word
     /// this build does not know) is an end NOT KNOWN: the step closes not confirmed.
     pub const MODEL_FAILED: [&str; 18] = [
-        "model.failure.invalid_request", "model.failure.context_exceeded", "model.failure.content_filtered", "model.failure.unsupported",
-        "model.offer_paid_by_use", "model.offer_not_paid_by_use", "model.paid_not_carried", "model.quote_below_cost", "model.unpaid",
-        "model.schema_not_met", "model.voice_not_served", "model.answer_kept", "model.offer_not_bound", "model.over_bound", "model.unreadable",
-        "model.row_invalid", "model.no_such_row", "model.no_such_verb",
+        "model.failure.invalid_request",
+        "model.failure.context_exceeded",
+        "model.failure.content_filtered",
+        "model.failure.unsupported",
+        "model.offer_paid_by_use",
+        "model.offer_not_paid_by_use",
+        "model.paid_not_carried",
+        "model.quote_below_cost",
+        "model.unpaid",
+        "model.schema_not_met",
+        "model.voice_not_served",
+        "model.answer_kept",
+        "model.offer_not_bound",
+        "model.over_bound",
+        "model.unreadable",
+        "model.row_invalid",
+        "model.no_such_row",
+        "model.no_such_verb",
     ];
     /// model-routing's report of one healed reply (`HealReport { model, repairs }`): a seat's power, held so each
     /// heal is counted against the model that wrote the reply.

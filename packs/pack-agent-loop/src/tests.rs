@@ -426,7 +426,7 @@ fn the_opener_names_the_wakes_event_and_holds_no_clock_and_no_key() {
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(
-        &[crate::declaration(), crate::declaration_at_the_door()],
+        &crate::declarations(),
         "0.1.0 c47c1e79c24d5c385149210235dbb321682560ab250d0703e421c3f75c854f1f",
     );
 }
