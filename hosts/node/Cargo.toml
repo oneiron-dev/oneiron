@@ -38,12 +38,15 @@ getrandom = { workspace = true }
 host-door-client = { workspace = true }
 postcard = { workspace = true }
 ring = "0.17"
+rmpv = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 wasmtime = { version = "=48.0.11", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std", "wat"] }
 webpki-roots = { workspace = true }
 zeroize = { workspace = true }
+zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 core-checkin = { workspace = true }

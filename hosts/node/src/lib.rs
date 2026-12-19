@@ -39,6 +39,7 @@ mod launchd;
 pub mod update;
 mod init_zsh_path;
 mod init_fish_path;
+pub mod ws;
 
 use core_base::register::{Name, Refusal};
 use core_gate::Gate;
