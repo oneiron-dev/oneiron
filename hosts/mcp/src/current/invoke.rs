@@ -7,7 +7,9 @@
 //! the reader it was cut for ([`super::scope`]): another reader is refused before anything of the page is released,
 //! as is a reader whose board no longer reads.
 
-use super::{Group, Refusal, Replies, Request, Server, arguments, framed, scope, tools};
+use super::{
+    Group, Refusal, Replies, Request, Server, arguments, framed, framed_error, scope, tools,
+};
 use crate::{
     HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part, part_line_width,
 };
@@ -34,12 +36,7 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
     };
     let asked = request.id;
     match call.name.as_str() {
-        MORE_TOOL => Ok(more(
-            server,
-            &pages,
-            asked,
-            &cursor_of(call.arguments.as_deref()),
-        )),
+        MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
         MAP_TOOL => Ok(pages.budgeted(asked, server.start_map(), None, false)),
         _ => server
             .call_tool(&call)
@@ -73,9 +70,9 @@ fn delivered(server: &Server, pages: &Pages, asked: &Value, mut result: Value) -
 /// What `reply_more` answers the reader of `pages` for `cursor`: the next page of a reply cut for this reader, or a
 /// refusal obeying the reply budget without advancing any held reply or board. A handle of another reader is refused
 /// before its page is even looked up.
-fn more(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Value {
+fn more(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Result<Value, Refusal> {
     match next_page(server, pages, asked, cursor) {
-        Ok(page) => page,
+        Ok(page) => Ok(page),
         Err(why) => pages.refused(asked, &why),
     }
 }
@@ -223,20 +220,25 @@ impl Pages<'_> {
     }
 
     /// A `reply_more` refusal shaped to the reply budget, counting the final line as sent: whole with its structured
-    /// copy when that fits; primary text alone without the structured copy when that fits; else fitted to the remaining
-    /// room without holding a new page or advancing any held reply or board.
-    fn refused(&self, asked: &Value, why: &str) -> Value {
+    /// copy when that fits; primary text alone without the structured copy when that fits; fitted non-empty primary
+    /// text when room remains; else a shorter compliant JSON-RPC error frame fitted to the budget, without holding a
+    /// new page or advancing any held reply or board.
+    fn refused(&self, asked: &Value, why: &str) -> Result<Value, Refusal> {
         let whole = refused_result(why, json!({"word": "reply_more.refused", "message": why}));
         let budget = self.replies.budget;
         if budget == 0 || sent(asked, &whole) <= budget {
-            return whole;
+            return Ok(whole);
         }
         let alone = json!({"content": [{"type": "text", "text": why}], "isError": true});
         if sent(asked, &alone) <= budget {
-            return alone;
+            return Ok(alone);
         }
-        let fitted = fit_text(why, self.room(asked, &json!(true)));
-        json!({"content": [{"type": "text", "text": fitted}], "isError": true})
+        if let Some(fitted) = fit_text(why, self.room(asked, &json!(true))) {
+            return Ok(json!({"content": [{"type": "text", "text": fitted}], "isError": true}));
+        }
+        let base = framed_error(asked, Refusal::Params(String::new())).len();
+        let message = fit_text(why, budget.saturating_sub(base)).unwrap_or_default();
+        Err(Refusal::Params(message))
     }
 
     /// The bytes a page's text may take, escaped as it is sent, in the line of the answer to `asked`.
@@ -246,28 +248,30 @@ impl Pages<'_> {
     }
 }
 
-/// The longest prefix of `text` whose JSON-escaped bytes fit within `room` (with a trailing ellipsis when truncated
-/// and room allows), preserving at least one character when `text` is nonempty.
-fn fit_text(text: &str, room: usize) -> String {
+/// The longest non-empty prefix of `text` whose JSON-escaped bytes fit within `room` (with a trailing ellipsis when
+/// truncated and room allows), or `None` when no character fits.
+fn fit_text(text: &str, room: usize) -> Option<String> {
+    if text.is_empty() || room == 0 {
+        return None;
+    }
     if sent_len(text) <= room {
-        return text.to_string();
+        return Some(text.to_string());
     }
-    let ellipsis = sent_width('…');
-    let limit = if room > ellipsis {
-        room - ellipsis
-    } else {
-        room
-    };
-    let (end, used) = fit_prefix(text, limit);
-    let mut out = text[..end].to_string();
-    if room > ellipsis && used + ellipsis <= room {
-        out.push('…');
-    }
-    out
+    fit_ellipsized(text, room).or_else(|| {
+        let (end, _) = fit_prefix(text, room);
+        (end > 0).then(|| text[..end].to_string())
+    })
 }
 
-/// The byte end and JSON-escaped width of the longest prefix of `text` within `limit`, or the first character when
-/// none fits.
+/// Fits a truncated prefix of `text` followed by `…` within `room`, when room allows at least one character plus `…`.
+fn fit_ellipsized(text: &str, room: usize) -> Option<String> {
+    let ellipsis = sent_width('…');
+    let limit = room.checked_sub(ellipsis)?;
+    let (end, used) = fit_prefix(text, limit);
+    (end > 0 && used + ellipsis <= room).then(|| format!("{}…", &text[..end]))
+}
+
+/// The byte end and JSON-escaped width of the longest prefix of `text` within `limit`.
 fn fit_prefix(text: &str, limit: usize) -> (usize, usize) {
     let (mut end, mut used) = (0, 0);
     for (at, ch) in text.char_indices() {
@@ -277,12 +281,6 @@ fn fit_prefix(text: &str, limit: usize) -> (usize, usize) {
         }
         used += width;
         end = at + ch.len_utf8();
-    }
-    if end == 0 {
-        return text
-            .chars()
-            .next()
-            .map_or((0, 0), |ch| (ch.len_utf8(), sent_width(ch)));
     }
     (end, used)
 }

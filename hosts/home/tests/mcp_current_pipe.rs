@@ -823,6 +823,92 @@ fn board_door(
     (path, bases, dir)
 }
 
+fn keyed_door_answer(
+    asked: &Value,
+    payload: &Value,
+    recorded: &std::sync::Mutex<Vec<Option<String>>>,
+) -> Value {
+    match asked["method"].as_str() {
+        Some("challenge") => json!({
+            "jsonrpc": "2.0",
+            "id": asked["id"],
+            "result": {
+                "challenge": {
+                    "vault": null,
+                    "machine": format!("01{}", "0".repeat(64)),
+                    "nonce": vec![0u8; 32],
+                    "at": 0,
+                }
+            }
+        }),
+        Some("call") => keyed_door_call(asked, payload, recorded),
+        _ => json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"beat": true}}),
+    }
+}
+
+fn keyed_door_call(
+    asked: &Value,
+    payload: &Value,
+    recorded: &std::sync::Mutex<Vec<Option<String>>>,
+) -> Value {
+    if asked["params"].pointer("/as/signature").is_none() {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": asked["id"],
+            "error": {"code": -32602, "message": "keyed call requires proof"},
+        });
+    }
+    let verb = asked["params"]["verb"].as_str().unwrap_or_default();
+    let output = match verb {
+        "board.frame.build" => {
+            let base = asked["params"]["args"]["base"].as_str().map(str::to_string);
+            recorded.lock().unwrap().push(base);
+            json!({
+                "frame": "frame-1",
+                "none": false,
+                "state_text": "KEYFRAME-BOARD-1",
+                "sections": [],
+                "delta": null,
+                "cut": {"sections_left_out": []},
+            })
+        }
+        "board.frame.read" => json!({"frame": asked["params"]["args"]["frame"]}),
+        "pack.list_verbs" => json!([]),
+        _ => payload.clone(),
+    };
+    let result = json!({"answer": "done", "output": output, "receipt": {"verb": verb}});
+    json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+}
+
+fn keyed_board_door(
+    payload: Value,
+) -> (
+    PathBuf,
+    Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("door");
+    let listener = UnixListener::bind(&path).unwrap();
+    let bases = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = bases.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_err() {
+                continue;
+            }
+            let Ok(asked) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let answer = keyed_door_answer(&asked, &payload, &recorded);
+            let _ = writeln!(&stream, "{answer}");
+        }
+    });
+    (path, bases, dir)
+}
+
 fn verbs_door(verbs: Value) -> (PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("door");
@@ -1009,6 +1095,97 @@ fn keyless_cursor_binds_reader_source() {
 }
 
 #[test]
+fn keyed_continuation_ignores_unrelated_folder() {
+    let key_dir = tempfile::tempdir().unwrap();
+    let other_key_dir = tempfile::tempdir().unwrap();
+    let folder_a = tempfile::tempdir().unwrap();
+    let folder_b = tempfile::tempdir().unwrap();
+    std::fs::write(folder_a.path().join(hook::START_MAP), "map-a\n").unwrap();
+    std::fs::write(folder_b.path().join(hook::START_MAP), "map-b\n").unwrap();
+
+    let payload: String = (0..40)
+        .map(|n| format!("keyed-find-line {n}: authenticated-continuation-body\n"))
+        .collect();
+    let (door_path, bases, _door_dir) = keyed_board_door(json!({"text": payload}));
+    let place = Some(r#"{"room":"keyed"}"#.to_string());
+
+    let mut reader = host_mcp::Server {
+        door: door_path.clone(),
+        key: Some(OwnKey::make(key_dir.path()).unwrap()),
+        folder: Some(folder_a.path().to_path_buf()),
+        place: place.clone(),
+        forms: Forms::default(),
+    };
+    let budget = 600;
+    let replies = host_mcp::Replies::new(budget);
+    let call = json!({"name": "notes.find", "arguments": {"args": {"words": "keyed"}}});
+
+    let first = reader
+        .answer_within(&replies, &july(1, "tools/call", call.clone()))
+        .unwrap();
+    assert!(first.len() <= budget, "{} > {budget}: {first}", first.len());
+    let first_val = read(&first);
+    assert_eq!(first_val["result"]["isError"], false, "{first_val}");
+    let first_part = first_val["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let handle = cursor(&first_part).expect("long keyed notes.find must page");
+    assert_eq!(*bases.lock().unwrap(), vec![None]);
+
+    // A different authenticated key or place is still refused on the same Replies.
+    let other_key_reader = host_mcp::Server {
+        door: door_path.clone(),
+        key: Some(OwnKey::make(other_key_dir.path()).unwrap()),
+        folder: Some(folder_a.path().to_path_buf()),
+        place: place.clone(),
+        forms: Forms::default(),
+    };
+    let other_place_reader = host_mcp::Server {
+        door: door_path,
+        key: Some(OwnKey::open(key_dir.path()).unwrap()),
+        folder: Some(folder_a.path().to_path_buf()),
+        place: Some(r#"{"room":"elsewhere"}"#.to_string()),
+        forms: Forms::default(),
+    };
+    for intruder in [&other_key_reader, &other_place_reader] {
+        let refused = read(
+            &intruder
+                .answer_within(&replies, &july(2, "tools/call", more(&handle)))
+                .unwrap(),
+        );
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+    }
+
+    // Omitting the unrelated local map folder must NOT break keyed continuation.
+    reader.folder = None;
+    let joined = reassemble_pages(&reader, &replies, &first_part, budget, &envelope(REVISION));
+    let parsed: Value = serde_json::from_str(&joined).unwrap();
+    assert_eq!(parsed["output"]["text"], payload);
+    assert_eq!(parsed["board"]["keyframe"], "KEYFRAME-BOARD-1");
+
+    // Switching from absent to another folder also preserves keyed continuation.
+    let second = reader
+        .answer_within(&replies, &july(3, "tools/call", call))
+        .unwrap();
+    assert!(second.len() <= budget, "{second}");
+    assert_eq!(
+        *bases.lock().unwrap(),
+        vec![None, Some("frame-1".to_string())]
+    );
+    let second_part = read(&second)["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(cursor(&second_part).is_some());
+    reader.folder = Some(folder_b.path().to_path_buf());
+    let joined_second =
+        reassemble_pages(&reader, &replies, &second_part, budget, &envelope(REVISION));
+    let parsed_second: Value = serde_json::from_str(&joined_second).unwrap();
+    assert_eq!(parsed_second["output"]["text"], payload);
+}
+
+#[test]
 fn reply_more_refusal_obeys_budget() {
     let payload: String = (0..40)
         .map(|n| format!("budget-refusal-line {n}: body text for paging\n"))
@@ -1079,7 +1256,34 @@ fn reply_more_refusal_obeys_budget() {
             .is_empty()
     );
 
-    // Neither refusal advanced the held reply or the pending board frame.
+    // Zero-room case: 487-letter ASCII ID consumes all 600 bytes of the compact tool-error
+    // envelope with empty primary text; refusal must emit a shorter compliant JSON-RPC error
+    // frame strictly <= 600 bytes (never 601 bytes, never empty primary text).
+    let tight_id = "b".repeat(487);
+    let zero_room_req = july_with_id_and_meta(
+        json!(tight_id),
+        "tools/call",
+        more("x@0"),
+        envelope(REVISION),
+    );
+    let zero_room_sent = reader.answer_within(&replies, &zero_room_req).unwrap();
+    assert!(
+        zero_room_sent.len() <= budget,
+        "{} > {budget}: {zero_room_sent}",
+        zero_room_sent.len()
+    );
+    let zero_room = read(&zero_room_sent);
+    assert_eq!(zero_room["jsonrpc"], "2.0");
+    assert_eq!(zero_room["id"], tight_id);
+    assert!(zero_room.get("result").is_none(), "{zero_room}");
+    assert_eq!(zero_room["error"]["code"], -32602, "{zero_room}");
+    let zero_room_msg = zero_room["error"]["message"].as_str().unwrap();
+    assert!(
+        zero_room_msg.starts_with("reply_more.refused:"),
+        "{zero_room}"
+    );
+
+    // None of the refusals advanced the held reply or the pending board frame.
     let joined = reassemble_pages(&reader, &replies, &first_part, budget, &envelope(REVISION));
     let parsed: Value = serde_json::from_str(&joined).unwrap();
     assert_eq!(parsed["board"]["keyframe"], "KEYFRAME-BOARD-1");
@@ -1224,5 +1428,97 @@ fn july_catalogue_rejects_invalid_schemas() {
     assert_eq!(
         july_valid["result"]["tools"],
         legacy_valid["result"]["tools"]
+    );
+
+    // Case 4: direct 2020-12 catalogue schema validator coverage (genuinely fails if reverted).
+    for invalid_tool in [
+        json!({
+            "name": "bad_content_schema",
+            "description": "numeric contentSchema",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "args": {
+                        "type": "string",
+                        "contentMediaType": "application/json",
+                        "contentSchema": 1
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "bad_anchor",
+            "description": "malformed $anchor",
+            "inputSchema": {"type": "object", "$anchor": "bad anchor", "properties": {}}
+        }),
+        json!({
+            "name": "bool_output_false",
+            "description": "boolean outputSchema false",
+            "inputSchema": {"type": "object", "properties": {}},
+            "outputSchema": false
+        }),
+        json!({
+            "name": "bool_output_true",
+            "description": "boolean outputSchema true",
+            "inputSchema": {"type": "object", "properties": {}},
+            "outputSchema": true
+        }),
+        json!({
+            "name": "bad_vocab_port",
+            "description": "invalid $vocabulary URI port",
+            "inputSchema": {
+                "type": "object",
+                "$vocabulary": {"https://example.com:bad/vocab": true},
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "bad_ref_port",
+            "description": "invalid $ref URI port",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"item": {"$ref": "https://example.com:bad/vocab"}}
+            }
+        }),
+        serde_json::from_str(
+            r#"{"name":"bad_neg_float","description":"negative float minItems","inputSchema":{"type":"object","properties":{"payload":{"type":"string","contentMediaType":"application/json","contentSchema":{"type":"array","minItems":-1.0}}}}}"#,
+        )
+        .unwrap(),
+        serde_json::from_str(
+            r#"{"name":"bad_frac_float","description":"fractional minItems","inputSchema":{"type":"object","properties":{"payload":{"type":"string","contentMediaType":"application/json","contentSchema":{"type":"array","minItems":1.5}}}}}"#,
+        )
+        .unwrap(),
+    ] {
+        assert!(
+            host_mcp::Server::tool_schema_fault(&invalid_tool).is_some(),
+            "2020-12 catalogue validation must reject: {invalid_tool}"
+        );
+    }
+
+    let valid_float_min_items: Value = serde_json::from_str(
+        r#"{
+            "name": "valid_content_schema_float_int",
+            "description": "integer-valued float minItems in contentSchema",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "payload": {
+                        "type": "string",
+                        "contentMediaType": "application/json",
+                        "contentSchema": {"type": "array", "minItems": 1.0}
+                    }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    assert!(
+        !valid_float_min_items["inputSchema"]["properties"]["payload"]["contentSchema"]["minItems"]
+            .is_u64()
+    );
+    assert_eq!(
+        host_mcp::Server::tool_schema_fault(&valid_float_min_items),
+        None,
+        "integer-valued float minItems 1.0 in contentSchema must be accepted"
     );
 }

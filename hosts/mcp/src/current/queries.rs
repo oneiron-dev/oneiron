@@ -83,6 +83,13 @@ fn tool_fault(tool: &Value) -> Option<String> {
     fault.map(|why| format!("the tool {name} has no JSON Schema 2020-12 to list: {why}"))
 }
 
+impl Server {
+    /// Checks one tool entry against the JSON Schema 2020-12 rules enforced by `tools/list`.
+    pub fn tool_schema_fault(tool: &Value) -> Option<String> {
+        tool_fault(tool)
+    }
+}
+
 /// What makes a tool's root schema (`inputSchema` or `outputSchema`) no JSON Schema 2020-12 object.
 fn root_fault(schema: &Value, at: &str, object_type: bool) -> Option<String> {
     if !schema.is_object() {
@@ -154,7 +161,7 @@ fn keyword_fault(keyword: &str, value: &Value, at: &str) -> Option<String> {
         "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
         "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0 && n.is_finite()),
         "minItems" | "maxItems" | "minLength" | "maxLength" | "minProperties" | "maxProperties"
-        | "minContains" | "maxContains" => value.is_u64(),
+        | "minContains" | "maxContains" => nonnegative_integer(value),
         "uniqueItems" | "deprecated" | "readOnly" | "writeOnly" => value.is_boolean(),
         "dependentRequired" => value
             .as_object()
@@ -189,74 +196,191 @@ fn is_id(text: &str) -> bool {
     uri_reference(text) && text.split_once('#').is_none_or(|(_, frag)| frag.is_empty())
 }
 
-/// Whether `text` is an RFC 3986 URI (`scheme:rest`).
-fn is_uri(text: &str) -> bool {
-    let Some((scheme, rest)) = text.split_once(':') else {
-        return false;
-    };
-    let s = scheme.as_bytes();
-    let valid_scheme = s.first().is_some_and(u8::is_ascii_alphabetic)
-        && s.iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
-    valid_scheme && !rest.is_empty() && rest != "//" && uri_reference(rest)
+/// Whether `value` is a JSON Schema 2020-12 non-negative integer (`u64` or finite integer-valued float).
+fn nonnegative_integer(value: &Value) -> bool {
+    value.is_u64()
+        || value
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= u64::MAX as f64)
 }
 
-/// Whether `text` is an RFC 3986 URI-reference (at most one `#`, valid URI bytes and `%HH` escapes).
+/// Whether `text` is an RFC 3986 URI (`scheme ":" hier-part [ "?" query ] [ "#" fragment ]`).
+fn is_uri(text: &str) -> bool {
+    let Some((head, query, frag)) = split_uri(text) else {
+        return false;
+    };
+    let Some((scheme, hier)) = head.split_once(':') else {
+        return false;
+    };
+    let has_body = !hier.is_empty() || query.is_some() || frag.is_some();
+    is_scheme(scheme) && has_body && hier != "//" && is_hier_part(hier)
+}
+
+/// Whether `text` is an RFC 3986 URI-reference (`URI / relative-ref`).
 fn uri_reference(text: &str) -> bool {
-    match text.split_once('#') {
-        Some((before, after)) => uri_part(before) && uri_part(after),
-        None => uri_part(text),
+    let Some((head, _, _)) = split_uri(text) else {
+        return false;
+    };
+    if let Some(after) = head.strip_prefix("//") {
+        return is_authority_path(after);
+    }
+    let first = head.split_once('/').map_or(head, |(seg, _)| seg);
+    if first.contains(':') {
+        return is_uri(text);
+    }
+    is_path(head)
+}
+
+/// Splits `text` into `(head, query, fragment)`, validating `query` and `fragment` per RFC 3986.
+fn split_uri(text: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    let (before_frag, frag) = split_part(text, '#')?;
+    let (head, query) = split_part(before_frag, '?')?;
+    Some((head, query, frag))
+}
+
+/// Splits `text` on the first `sep`, validating the optional suffix as an RFC 3986 query or fragment.
+fn split_part(text: &str, sep: char) -> Option<(&str, Option<&str>)> {
+    match text.split_once(sep) {
+        Some((head, tail)) => is_query_or_frag(tail).then_some((head, Some(tail))),
+        None => Some((text, None)),
     }
 }
 
-/// Whether `part` holds only valid RFC 3986 URI bytes (excluding `#`) and well-formed `%HH` escapes.
-fn uri_part(part: &str) -> bool {
-    let mut bytes = part.bytes();
+/// Whether `scheme` matches RFC 3986 `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
+fn is_scheme(scheme: &str) -> bool {
+    let bytes = scheme.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+/// Whether `hier` matches RFC 3986 `hier-part`.
+fn is_hier_part(hier: &str) -> bool {
+    match hier.strip_prefix("//") {
+        Some(after) => is_authority_path(after),
+        None => is_path(hier),
+    }
+}
+
+/// Whether `after` (following `"//"`) matches RFC 3986 `authority path-abempty`.
+fn is_authority_path(after: &str) -> bool {
+    match after.split_once('/') {
+        Some((authority, path)) => is_authority(authority) && is_path(path),
+        None => is_authority(after),
+    }
+}
+
+/// Whether `authority` matches RFC 3986 `[ userinfo "@" ] host [ ":" port ]`.
+fn is_authority(authority: &str) -> bool {
+    match authority.split_once('@') {
+        Some((userinfo, host_port)) => is_userinfo(userinfo) && is_host_port(host_port),
+        None => is_host_port(authority),
+    }
+}
+
+/// Whether `host_port` matches RFC 3986 `host [ ":" port ]`.
+fn is_host_port(host_port: &str) -> bool {
+    if let Some(after_open) = host_port.strip_prefix('[') {
+        return after_open
+            .split_once(']')
+            .is_some_and(|(literal, tail)| is_ip_literal(literal) && is_optional_port(tail));
+    }
+    match host_port.split_once(':') {
+        Some((host, port)) => is_reg_name(host) && is_port(port),
+        None => is_reg_name(host_port),
+    }
+}
+
+/// Whether `tail` after `]` in an IP-literal host is empty or `":" *DIGIT`.
+fn is_optional_port(tail: &str) -> bool {
+    tail.is_empty() || tail.strip_prefix(':').is_some_and(is_port)
+}
+
+/// Whether `port` matches RFC 3986 `*DIGIT`.
+fn is_port(port: &str) -> bool {
+    port.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `literal` (inside `[...]`) matches RFC 3986 `IPv6address / IPvFuture`.
+fn is_ip_literal(literal: &str) -> bool {
+    if let Some(rest) = literal.strip_prefix(['v', 'V']) {
+        return is_ipvfuture(rest);
+    }
+    literal.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
+/// Whether `rest` (after `v`/`V`) matches RFC 3986 `1*HEXDIG "." 1*( unreserved / sub-delims / ":" )`.
+fn is_ipvfuture(rest: &str) -> bool {
+    let Some((ver, addr)) = rest.split_once('.') else {
+        return false;
+    };
+    !ver.is_empty()
+        && ver.bytes().all(|b| b.is_ascii_hexdigit())
+        && !addr.is_empty()
+        && addr
+            .bytes()
+            .all(|b| is_unreserved(b) || is_sub_delim(b) || b == b':')
+}
+
+/// Whether `text` matches RFC 3986 `userinfo`.
+fn is_userinfo(text: &str) -> bool {
+    pct_bytes(text, |b| is_unreserved(b) || is_sub_delim(b) || b == b':')
+}
+
+/// Whether `text` matches RFC 3986 `reg-name`.
+fn is_reg_name(text: &str) -> bool {
+    pct_bytes(text, |b| is_unreserved(b) || is_sub_delim(b))
+}
+
+/// Whether `text` matches `*( pchar / "/" )`.
+fn is_path(text: &str) -> bool {
+    pct_bytes(text, |b| is_pchar_byte(b) || b == b'/')
+}
+
+/// Whether `text` matches RFC 3986 `query` and `fragment` (`*( pchar / "/" / "?" )`).
+fn is_query_or_frag(text: &str) -> bool {
+    pct_bytes(text, |b| is_pchar_byte(b) || matches!(b, b'/' | b'?'))
+}
+
+/// Whether every byte in `text` is a valid `%HH` escape or satisfies `allowed`.
+fn pct_bytes(text: &str, allowed: fn(u8) -> bool) -> bool {
+    let mut bytes = text.bytes();
     while let Some(b) = bytes.next() {
-        if !uri_step(b, &mut bytes) {
+        if !pct_step(b, &mut bytes, allowed) {
             return false;
         }
     }
     true
 }
 
-/// Validates one byte (or `%HH` escape) of a URI segment.
-fn uri_step(b: u8, rest: &mut std::str::Bytes<'_>) -> bool {
+/// Validates one byte (or `%HH` escape) against `allowed`.
+fn pct_step(b: u8, rest: &mut std::str::Bytes<'_>, allowed: fn(u8) -> bool) -> bool {
     match b {
         b'%' => {
             rest.next().is_some_and(|x| x.is_ascii_hexdigit())
                 && rest.next().is_some_and(|x| x.is_ascii_hexdigit())
         }
-        other => uri_byte(other),
+        other => allowed(other),
     }
 }
 
-/// Whether `b` is an allowed unescaped RFC 3986 URI byte (excluding `#`).
-fn uri_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'-' | b'.'
-                | b'_'
-                | b'~'
-                | b':'
-                | b'/'
-                | b'?'
-                | b'['
-                | b']'
-                | b'@'
-                | b'!'
-                | b'$'
-                | b'&'
-                | b'\''
-                | b'('
-                | b')'
-                | b'*'
-                | b'+'
-                | b','
-                | b';'
-                | b'='
-        )
+/// Whether `b` is an unescaped RFC 3986 `pchar` byte.
+fn is_pchar_byte(b: u8) -> bool {
+    is_unreserved(b) || is_sub_delim(b) || matches!(b, b':' | b'@')
+}
+
+/// Whether `b` is an RFC 3986 `unreserved` byte.
+fn is_unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+}
+
+/// Whether `b` is an RFC 3986 `sub-delims` byte.
+fn is_sub_delim(b: u8) -> bool {
+    matches!(
+        b,
+        b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
+    )
 }
 
 /// What makes `value` (at `at`) no `dependencies` map (each value a subschema or a list of unique field names).
@@ -489,6 +613,129 @@ mod tests {
             }),
         ] {
             assert!(tool_fault(&wrong).is_some(), "expected rejection: {wrong}");
+        }
+    }
+
+    #[test]
+    fn rfc3986_uri_authority_port_and_integer_valued_floats() {
+        for bad_uri in [
+            "https://example.com:bad/vocab",
+            "https://example.com:bad",
+            "https://example.com:80:90/vocab",
+            "https://example.com:80a/vocab",
+            "https://[::1]:bad/vocab",
+            "https://[bad]/vocab",
+            "https://[::1]extra/vocab",
+            "https://a@b@example.com/vocab",
+            "https://example.com/a[0]",
+            "https://",
+            "http:",
+        ] {
+            let vocab_tool = json!({
+                "name": "bad_vocab",
+                "inputSchema": {"type": "object", "$vocabulary": {bad_uri: true}}
+            });
+            assert!(
+                tool_fault(&vocab_tool).is_some(),
+                "expected $vocabulary rejection: {bad_uri}"
+            );
+            let ref_tool = json!({
+                "name": "bad_ref",
+                "inputSchema": {"type": "object", "properties": {"x": {"$ref": bad_uri}}}
+            });
+            assert!(
+                tool_fault(&ref_tool).is_some(),
+                "expected $ref rejection: {bad_uri}"
+            );
+        }
+        let bad_netpath_ref = json!({
+            "name": "bad_netpath_ref",
+            "inputSchema": {"type": "object", "properties": {"x": {"$ref": "//example.com:bad/vocab"}}}
+        });
+        assert!(tool_fault(&bad_netpath_ref).is_some());
+
+        for good_uri in [
+            "https://example.com:8080/vocab",
+            "https://example.com:/vocab",
+            "https://[::1]:8443/vocab?a=1#frag",
+            "https://[v1.fe80::a+en1]/vocab",
+            "https://user:pass@example.com:443/path",
+            "file:///etc/hosts",
+            "urn:isbn:0451450523",
+        ] {
+            let vocab_tool = json!({
+                "name": "good_vocab",
+                "inputSchema": {"type": "object", "$vocabulary": {good_uri: true}}
+            });
+            assert_eq!(
+                tool_fault(&vocab_tool),
+                None,
+                "good $vocabulary: {good_uri}"
+            );
+            let ref_tool = json!({
+                "name": "good_ref",
+                "inputSchema": {"type": "object", "properties": {"x": {"$ref": good_uri}}}
+            });
+            assert_eq!(tool_fault(&ref_tool), None, "good $ref: {good_uri}");
+        }
+        for good_ref in [
+            "",
+            "#/$defs/one",
+            "//example.com:8080/vocab",
+            "schemas/a:b.json#x",
+        ] {
+            let ref_tool = json!({
+                "name": "good_rel_ref",
+                "inputSchema": {"type": "object", "properties": {"x": {"$ref": good_ref}}}
+            });
+            assert_eq!(
+                tool_fault(&ref_tool),
+                None,
+                "good relative $ref: {good_ref}"
+            );
+        }
+
+        let float_tool: Value = serde_json::from_str(
+            r#"{
+                "name": "float_int_tool",
+                "inputSchema": {
+                    "type": "object",
+                    "minProperties": 0.0,
+                    "maxProperties": 5.0,
+                    "properties": {
+                        "payload": {
+                            "type": "string",
+                            "minLength": 1.0,
+                            "maxLength": 100.0,
+                            "contentMediaType": "application/json",
+                            "contentSchema": {
+                                "type": "array",
+                                "minItems": 1.0,
+                                "maxItems": 10.0,
+                                "minContains": 1.0,
+                                "maxContains": 2.0
+                            }
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            !float_tool["inputSchema"]["properties"]["payload"]["contentSchema"]["minItems"]
+                .is_u64()
+        );
+        assert_eq!(tool_fault(&float_tool), None);
+
+        for bad_num in ["-1", "-1.0", "1.5", "1e30", r#""1""#, "true"] {
+            let tool: Value = serde_json::from_str(&format!(
+                r#"{{"name":"bad_n","inputSchema":{{"type":"object","properties":{{"a":{{"type":"string","contentMediaType":"application/json","contentSchema":{{"type":"array","minItems":{bad_num}}}}}}}}}}}"#
+            ))
+            .unwrap();
+            assert!(
+                tool_fault(&tool).is_some(),
+                "expected minItems rejection: {bad_num}"
+            );
         }
     }
 }

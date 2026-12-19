@@ -145,15 +145,18 @@ fn answer(server: &Server, replies: &Replies, line: &str, message: &Value) -> Op
     let answered = checked(message, line).and_then(|request| dispatched(server, replies, &request));
     Some(match answered {
         Ok(result) => framed(id, &result),
-        Err(refusal) => {
-            json!({"jsonrpc": "2.0", "id": echoed(id), "error": refusal.error()}).to_string()
-        }
+        Err(refusal) => framed_error(id, refusal),
     })
 }
 
 /// The line the client gets for `result`, the answer to the request `id`, as it is sent: what the budget counts.
 fn framed(id: &Value, result: &Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "result": complete(result.clone())}).to_string()
+}
+
+/// The line the client gets for a protocol error `refusal`, echoing `id` per JSON-RPC 2.0.
+fn framed_error(id: &Value, refusal: Refusal) -> String {
+    json!({"jsonrpc": "2.0", "id": echoed(id), "error": refusal.error()}).to_string()
 }
 
 /// A result of this revision: its discriminator set (a result that has it keeps it where it stands).
@@ -401,21 +404,25 @@ fn identity() -> Value {
     json!({"name": "oneiron", "version": env!("CARGO_PKG_VERSION")})
 }
 
-/// THE SCOPE OF A PAGE: a domain-separated BLAKE3 digest of the server's trusted reader and source context, each part
-/// tagged for presence and framed by its length: the seat that proves calls (its key's id; none without a key), the
-/// place it works at (its JSON as one text; none without one), the key folder it reads local maps from (canonical
-/// path; none without one), and the door it asks (canonical path). Never client-supplied metadata. Its head ends every
-/// handle of a page cut for that reader, and a page is released to a reader of the same scope alone.
+/// THE SCOPE OF A PAGE: a domain-separated BLAKE3 digest of the server's trusted reader context, each part tagged
+/// for presence and framed by its length: the seat that proves calls (its key's id; none without a key) and the
+/// place it works at (its JSON as one text; none without one), plus — for keyless readers alone (`key` absent) — the
+/// local map folder (canonical path; none without one) and the door path (canonical path). Keyed readers are
+/// authenticated by key and place, so changing an unrelated local map folder does not break continuation. Never
+/// client-supplied metadata. Its head ends every handle of a page cut for that reader, and a page is released to a
+/// reader of the same scope alone.
 fn scope(server: &Server) -> String {
     let seat = server.key.as_ref().map(|key| key.public().id().to_hex());
     let place = server.place.as_deref().map(canonical);
-    let folder = server.folder.as_deref().map(path_bytes);
-    let door = path_bytes(&server.door);
     let mut digest = blake3::Hasher::new_derive_key(PAGE_SCOPE);
     hash_part(&mut digest, seat.as_deref().map(str::as_bytes));
     hash_part(&mut digest, place.as_deref().map(str::as_bytes));
-    hash_part(&mut digest, folder.as_deref());
-    hash_part(&mut digest, Some(door.as_slice()));
+    if seat.is_none() {
+        let folder = server.folder.as_deref().map(path_bytes);
+        let door = path_bytes(&server.door);
+        hash_part(&mut digest, folder.as_deref());
+        hash_part(&mut digest, Some(door.as_slice()));
+    }
     digest.finalize().to_hex()[..SCOPE_HEX].to_string()
 }
 
@@ -824,6 +831,17 @@ mod tests {
         assert_ne!(scope(&keyed), scope(&placed(r#"{"room":"a"}"#)));
         assert_eq!(scope(&keyed).len(), SCOPE_HEX);
         assert!(scope(&keyed).bytes().all(|b| b.is_ascii_hexdigit()));
+        let keyed_with_folder = Server {
+            key: Some(OwnKey::open(&keys).unwrap()),
+            folder: Some(keys.clone()),
+            place: Some(r#"{"room":"a"}"#.into()),
+            ..server()
+        };
+        assert_eq!(
+            scope(&keyed),
+            scope(&keyed_with_folder),
+            "keyed scope is independent of unrelated local map folder"
+        );
         let _ = std::fs::remove_dir_all(&keys);
     }
 
@@ -1094,6 +1112,27 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .is_empty()
+        );
+
+        let zero_room_id = "b".repeat(487);
+        let zero_room_call = format!(
+            r#"{{"jsonrpc":"2.0","id":"{zero_room_id}","method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"x@0"}},{META}}}}}"#
+        );
+        let zero_room_sent = reader.answer_within(&replies, &zero_room_call).unwrap();
+        assert!(
+            zero_room_sent.len() <= budget,
+            "{} > {budget}: {zero_room_sent}",
+            zero_room_sent.len()
+        );
+        let zero_room: Value = serde_json::from_str(&zero_room_sent).unwrap();
+        assert_eq!(zero_room["id"], zero_room_id);
+        assert!(zero_room.get("result").is_none(), "{zero_room}");
+        assert_eq!(zero_room["error"]["code"], -32602, "{zero_room}");
+        assert!(
+            zero_room["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("reply_more.refused:")),
+            "{zero_room}"
         );
 
         let next = reader
