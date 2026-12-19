@@ -1,12 +1,7 @@
 //! Issuer-local metering. A reservation authorizes one start, never a charge.
 //! Policy facts in Quote and evidence in End are supplied only by the trusted host.
 mod binding;
-mod history;
 mod limits;
-mod period;
-mod reconcile;
-use crate::core_body::part_b::line::Transition;
-use reconcile::Dispute;
 
 use crate::budget::{self, Draw};
 use crate::effect::{IntentKey, IntentState};
@@ -88,12 +83,6 @@ pub enum End {
         evidence: Id,
     },
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Reconciliation {
-    Excess { evidence: Id, reported: u64 },
-    Resolve { adjustment: ReceiptId, evidence: Id },
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Held,
@@ -160,10 +149,6 @@ struct Meter {
     intent: Option<IntentKey>,
     closed: Option<(End, HoldRow)>,
     receipts: Vec<ReceiptId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    booking: Option<period::Booking>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dispute: Option<Dispute>,
 }
 
 fn key(prefix: u8, id: Id) -> RowKey {
@@ -204,7 +189,7 @@ impl Meter {
         let h = core_line::read_hold_row(view, &l.hold).ok_or_else(unavailable)?;
         if (h.line, h.generation, h.take, h.stage)
             != (l.line, l.generation, l.take, HoldStage::Held)
-            || self.terminal().is_some()
+            || self.closed.is_some()
         {
             return Err(conflict());
         }
@@ -221,9 +206,6 @@ impl Meter {
                 End::Measured { .. } => Stage::Settled,
                 End::NotSent { .. } => Stage::Returned,
             };
-        }
-        if self.dispute.is_some() {
-            return Stage::Settled;
         }
         match intent {
             Some(i) if matches!(i.outcome, Some(IntentOutcome::Sent { .. })) => Stage::Accepted,
@@ -349,7 +331,7 @@ impl Gate {
         let receipt = ReceiptId(commit::basis_of_next(self, &req.call, end));
         let admission = Admission { lease, receipt };
         let cash = (!matches!(quote.mode, Mode::Measured)).then_some(0);
-        let mut meter = Meter {
+        let meter = Meter {
             admission,
             quote: quote.clone(),
             call: req.call,
@@ -364,12 +346,7 @@ impl Gate {
             intent: None,
             closed: None,
             receipts: vec![receipt],
-            booking: None,
-            dispute: None,
         };
-        meter.booking = Some(meter.book(self, view, header.under.clone())?);
-        let stamp = (req.call, receipt, times.recording);
-        checks = checks.and(meter.append(view, stamp, Transition::Reserved)?);
         for k in [key(b'c', req.call.0), key(b'h', row.hold.0)] {
             checks = checks.and(binding::claim(view, &meter, k)?);
         }
@@ -436,8 +413,8 @@ impl Gate {
         };
         let intent = meter.intent(&view)?;
         let stage = meter.stage(intent.as_ref());
-        let hold = match meter.terminal() {
-            Some(h) => h.clone(),
+        let hold = match &meter.closed {
+            Some((_, h)) => h.clone(),
             None => meter.current(&view)?,
         };
         let count = core_line::read_line_count(&view, &hold.line)?;
@@ -482,7 +459,7 @@ impl Gate {
             if end != prior {
                 return Err(conflict());
             }
-            return stored(&view, &meter.settlement()?);
+            return stored(&view, meter.receipts.last().ok_or_else(unavailable)?);
         }
         meter.current(&view)?;
         let intent = meter.intent(&view)?;
@@ -521,64 +498,56 @@ impl Gate {
                 )
             }
         };
-        if evidence.as_bytes() == &[0; 32] {
+        let proof = key(b'p', evidence);
+        if view.get(&proof).is_some() || evidence.as_bytes() == &[0; 32] {
             return Err(invalid_end());
         }
-        let proof = meter
-            .claim_evidence(&view, evidence)
-            .map_err(|_| invalid_end())?;
         let open = intent.filter(|i| i.state != IntentState::Closed);
         let call = open.as_ref().map_or(meter.call, |i| i.key.call);
-        let receipt = reconcile::next(self, call);
+        let outcome = ReceiptEnd::OutcomeRecorded;
+        let receipt = ReceiptId(commit::basis_of_next(self, &call, outcome));
         meter.closed = Some((end.clone(), binding::held_in(&batch)?));
-        let transition = match end {
-            End::Measured { .. } => Transition::Settled,
-            End::NotSent { .. } => Transition::Returned,
-        };
-        let stamp = (call, receipt, times.recording);
-        let record = meter.record(&view, version, stamp, transition)?;
-        let batch = core_run::settled_in(&view, lease.hold, batch.and(proof).and(record));
+        meter.receipts.push(receipt);
+        let batch = batch
+            .expect(proof.clone(), Expected::Absent)
+            .put(meter.link(proof))
+            .and(meter.write(Expected::Version(version))?);
+        let batch = batch.and(limits::closed(&view, &meter)?);
+        let batch = core_run::settled_in(&view, lease.hold, batch);
         if let Some(row) = open {
             effect::proved_unsent(self, row, batch, times)?;
         } else {
-            meter.commit(self, batch, times)?;
+            let first = stored(&view, &meter.admission.receipt)?;
+            let header = crate::ActHeader {
+                call,
+                actor: first.actor,
+                for_whom: first.for_whom,
+                verb: first.verb,
+                place: first.place,
+                origin: Origin::Host,
+                under: first.under,
+                proved: None,
+            };
+            commit::commit_at(
+                self,
+                CommitPlan {
+                    header,
+                    end: outcome,
+                    word: None,
+                    batch,
+                    arrived: vec![],
+                    acts: vec![],
+                    clear: vec![],
+                    keep_answer: None,
+                },
+                times,
+            )?;
         }
         stored(&self.store.snapshot(), &receipt)
     }
 }
 
 impl Meter {
-    fn commit(&self, gate: &mut Gate, batch: Batch, times: Times) -> Result<Receipt, Refusal> {
-        let first = stored(&gate.store.snapshot(), &self.admission.receipt)?;
-        let call = self.call;
-        let outcome = ReceiptEnd::OutcomeRecorded;
-        let header = crate::ActHeader {
-            call,
-            actor: first.actor,
-            for_whom: first.for_whom,
-            verb: first.verb,
-            place: first.place,
-            origin: Origin::Host,
-            under: first.under,
-            proved: None,
-        };
-        let done = commit::commit_at(
-            gate,
-            CommitPlan {
-                header,
-                end: outcome,
-                word: None,
-                batch,
-                arrived: vec![],
-                acts: vec![],
-                clear: vec![],
-                keep_answer: None,
-            },
-            times,
-        )?;
-        Ok(done.receipt)
-    }
-
     fn price(
         &self,
         stage: Stage,
