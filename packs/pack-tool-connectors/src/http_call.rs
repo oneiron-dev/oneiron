@@ -24,6 +24,8 @@ use crate::bounds::ParseBounds;
 use crate::http_operation::{HttpMethod, HttpOperation};
 use crate::translate::BODY_ARGUMENT;
 
+pub mod mcp;
+
 /// The request one call sends, before its headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpCallRequest {
