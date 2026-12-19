@@ -19,6 +19,7 @@ pub mod forms;
 pub mod refusal;
 pub mod revisions;
 pub mod state;
+pub mod table;
 pub mod tree;
 
 #[cfg(test)]
@@ -61,6 +62,8 @@ pub mod kinds {
     pub const ANSWER: Name = Name::new("tasks.answer");
     /// How an ask settled: written once for each ask.
     pub const SETTLEMENT: Name = Name::new("tasks.settlement");
+    /// One source event retained as evidence, never folded as a task fact.
+    pub const ENTRY: Name = Name::new("tasks.entry");
     /// A habit's streak, made again from its check-in children.
     pub const STREAK: Name = Name::new("tasks.streak");
 }

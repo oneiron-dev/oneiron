@@ -800,6 +800,10 @@ fn old_bytes_and_upgrade() {
     let mut old = declaration();
     old.version = Version::new(0, 4, 0);
     old.verbs.retain(|verb| verb.name != verbs::PAUSE);
+    old.kinds.retain(|kind| kind.name != kinds::ENTRY);
+    for kind in &mut old.kinds {
+        kind.erased_with.retain(|erased| *erased != kinds::ENTRY);
+    }
     assert_eq!(
         core_pack_api::base::hex::encode(&old.content_hash().0),
         "2a6d4fc04544236b18507089fa0ee9a3f821f7c42b137174cf5161995fb139a9"

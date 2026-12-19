@@ -7,6 +7,7 @@ mod pauses;
 mod read;
 mod roster;
 mod rows;
+mod table;
 mod tracker;
 pub(crate) mod section;
 
@@ -69,7 +70,17 @@ impl TasksBody {
             words::INPUT_UNREADABLE,
             format!("the arguments of {verb} do not read as its input form"),
         );
-        if verb == &verbs::PAUSE {
+        // Read whole. Only tries reads a page after TaskRef: a move refuses one. A steer
+        // refuses bytes after a carried segment rather than drop them.
+        if [
+            verbs::PAUSE,
+            verbs::STEER,
+            verbs::ACCEPT,
+            verbs::TAKE,
+            verbs::ASK_WITHDRAW,
+        ]
+        .contains(verb)
+        {
             return match postcard::take_from_bytes(&args) {
                 Ok((value, [])) => Ok(value),
                 _ => Err(unreadable()),
@@ -166,11 +177,11 @@ impl TasksBody {
             v if v == &verbs::ANSWER => act.answer(args!()),
             v if v == &verbs::ASK_WITHDRAW => act.withdraw(args!()),
             v if v == &verbs::GET => act.get_query(&self.raw_args(name, cx, input)?),
-            v if v == &verbs::LIST => act.list(args!()),
+            v if v == &verbs::LIST => act.table_list(&self.raw_args(name, cx, input)?),
             v if v == &verbs::TREE => act.tree(args!()),
             v if v == &verbs::REVISE => act.revise(args!()),
             v if v == &verbs::BRIEF => act.brief(args!()),
-            v if v == &verbs::TRIES => act.tries(args!()),
+            v if v == &verbs::TRIES => act.table_tries(&self.raw_args(name, cx, input)?),
             v if v == &verbs::QUESTIONS => act.questions(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),

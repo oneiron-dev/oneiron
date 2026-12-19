@@ -69,6 +69,16 @@ pub fn declaration() -> Declaration {
     d
 }
 
+/// Durable parts of the table. The streak is a derived local cache, not a revision.
+pub(crate) const TABLE_PARTS: [Name; 6] = [
+    kinds::FACT,
+    kinds::RESULT,
+    kinds::REPORT,
+    kinds::ANSWER,
+    kinds::SETTLEMENT,
+    kinds::ENTRY,
+];
+
 /// The kinds. A task is an Entity of Memory's (the line is its label, the brief and the rest its small facts): an
 /// erase reaches it with this body switched off. Every other kind is a plain table of the pack's own whose rows are
 /// keyed by the stored id of their task, are read by anyone the task's place admits and go with the task on a
@@ -77,11 +87,15 @@ fn declared_kinds() -> Vec<KindDecl> {
     // The brief is the entity's text document: its revisions are Memory's edits and go with the entity's erase.
     let mut task = KindDecl::new(kinds::TASK, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     task.indexed = Indexed { words: true, vector: false, graph: false };
-    task.erased_with = vec![kinds::FACT, kinds::RESULT, kinds::REPORT, kinds::ANSWER, kinds::SETTLEMENT, kinds::STREAK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    task.erased_with = TABLE_PARTS.to_vec();
+    task.erased_with.extend([kinds::STREAK, KIND_LINEAGE, KIND_ARCHIVE_MARK]);
     let of_a_task = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     let mut streak = of_a_task(kinds::STREAK);
     streak.travel = Travel::StaysOnOneMachine { reason: "a habit's streak is made again from its check-in children".into() };
-    vec![task, of_a_task(kinds::FACT), of_a_task(kinds::RESULT), of_a_task(kinds::REPORT), of_a_task(kinds::ANSWER), of_a_task(kinds::SETTLEMENT), streak]
+    let mut kinds = vec![task];
+    kinds.extend(TABLE_PARTS.map(of_a_task));
+    kinds.push(streak);
+    kinds
 }
 
 /// The verbs. Every one acts at the call's place and reaches the one effect `tasks.rows`; none reaches a guarded

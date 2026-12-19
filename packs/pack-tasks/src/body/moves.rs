@@ -513,18 +513,7 @@ impl Act<'_> {
                 let (_, batch) = self.revised(&task, revise, true)?;
                 steered(task.id, task.state, Vec::new(), batch)
             }
-            SteerArgs::Order { task, to } => {
-                let target = self.load(task)?;
-                if target.state.is_end() || matches!(target.meta.role, Role::Ask | Role::Checkin) {
-                    return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}: only a row that has not ended has a place in the order", target.state.word())));
-                }
-                let mut rows = self.rows_in_order(|row| !row.meta.watch && row.id != target.id);
-                let at = Self::placement(&rows, to)?;
-                rows.insert(at, target);
-                let mut ordered = Vec::new();
-                let batch = self.renumber(&mut rows, 1, Batch::new(), &mut ordered)?;
-                steered(task, rows[at].state, ordered, batch)
-            }
+            SteerArgs::Order { task, to } => self.order(task, to),
             SteerArgs::Close { task, reason } => {
                 self.not_blank("the reason of a close", &reason)?;
                 let task = self.load(task)?;
@@ -579,6 +568,9 @@ impl Act<'_> {
             SteerArgs::DisposeTry { task, attempt, kind, reason } => {
                 self.dispose_try(task, attempt, kind, reason)
             }
+            SteerArgs::Carry { task, expected, source, events } => {
+                self.carry(task, expected, source, events)
+            }
             SteerArgs::Resume { task, pause } => self.resume(task, pause),
             SteerArgs::CloseWithDone { task, reason, done_means } => {
                 self.close_with_done(task, reason, done_means)
@@ -589,6 +581,25 @@ impl Act<'_> {
                 answer,
             } => self.answer_legacy_question(task, expected_revision, answer),
         }
+    }
+
+    fn order(&self, task: Id, to: Placing) -> Result<Answer, Refusal> {
+        let target = self.load(task)?;
+        if target.state.is_end() || matches!(target.meta.role, Role::Ask | Role::Checkin) {
+            return Err(refuse(
+                words::NOT_IN_THAT_STATE,
+                format!(
+                    "the task reads as {}: only a row that has not ended has a place in the order",
+                    target.state.word()
+                ),
+            ));
+        }
+        let mut rows = self.rows_in_order(|row| !row.meta.watch && row.id != target.id);
+        let at = Self::placement(&rows, to)?;
+        rows.insert(at, target);
+        let mut ordered = Vec::new();
+        let batch = self.renumber(&mut rows, 1, Batch::new(), &mut ordered)?;
+        done(&Steered { task, state: rows[at].state, ordered }, batch)
     }
 
     /// These moves apply only to ordinary tasks, never asks, watchers or other roles.

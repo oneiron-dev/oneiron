@@ -7,6 +7,7 @@ pub use crate::ask_rule::{AskOption, AskSpec, AskSpecFirst, Decide, DefaultBranc
 pub use crate::facts::{Fact, TryDisposition};
 pub use crate::state::{Outcome, ReportKind, TaskState};
 pub use crate::tree::{Role, Streak};
+pub use crate::table::{Entry, EntryCursor, EntryPage, EntryRow, Event, TableCut};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
@@ -272,6 +273,16 @@ pub struct TaskRef {
     pub task: Id,
 }
 
+/// The walked `tasks.form.task_ref`: a [`TaskRef`] and a page only `tasks.tries` reads.
+/// Without a page the bytes are exactly a `TaskRef`'s. A move refuses a page; `tasks.get`
+/// passes over any tail but its dispatch byte, as it always has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriesArgs {
+    pub task: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
+    pub page: Option<EntryPage>,
+}
+
 /// Opt in to a length-delimited dispatch projection after the normal `tasks.get` answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchQuery {
@@ -347,6 +358,10 @@ pub enum SteerArgs {
         expected_revision: u32,
         answer: String,
     },
+    /// Carry a source's events in as evidence only, against the cut `expected` read at the task's place: the
+    /// task's state, admission and holder stay as its native rows make them. (Added at the end of the form so the
+    /// tags above stay.)
+    Carry { task: Id, expected: TableCut, source: Id, events: Vec<Event> },
 }
 
 /// `tasks.questions` (row m3-question-rows-inside): the questions asked at the call's place (the asks there), each
@@ -740,7 +755,7 @@ pub struct TrySeen {
 
 /// What `tasks.tries` answers: every try of the task whose Accepted fact counts, in the order of their numbers, and
 /// who made the task and when (its Owner fact that counts: the add of the table's views; `None` with no owner proved).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct TriesSeen {
     pub task: Id,
     pub state: TaskState,
@@ -769,6 +784,39 @@ pub struct TriesSeen {
     /// of the form after its fifth publication: earlier forms read as none.)
     #[serde(default, deserialize_with = "tail")]
     pub prior_check: Option<PriorCheck>,
+    /// The task's carried entries by source ordinal, then the act that wrote each: every one, or the opt-in page.
+    /// No entries in a prior store is not proof of a completed import. (Added at the end of the form after its sixth
+    /// publication: earlier forms read as none.)
+    #[serde(default, deserialize_with = "tail")]
+    pub entries: Vec<Entry>,
+    /// With a page: where the next page goes on, when more entries follow.
+    #[serde(default, deserialize_with = "tail")]
+    pub next: Option<EntryCursor>,
+}
+
+// An old store still gives the published bytes. Named replies always show the empty entries list.
+impl Serialize for TriesSeen {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let with_entries =
+            to.is_human_readable() || !self.entries.is_empty() || self.next.is_some();
+        let mut form = to.serialize_struct("TriesSeen", if with_entries { 12 } else { 10 })?;
+        form.serialize_field("task", &self.task)?;
+        form.serialize_field("state", &self.state)?;
+        form.serialize_field("tries", &self.tries)?;
+        form.serialize_field("made_by", &self.made_by)?;
+        form.serialize_field("made_at", &self.made_at)?;
+        form.serialize_field("results", &self.results)?;
+        form.serialize_field("declined", &self.declined)?;
+        form.serialize_field("dispositions", &self.dispositions)?;
+        form.serialize_field("pauses", &self.pauses)?;
+        form.serialize_field("prior_check", &self.prior_check)?;
+        if with_entries {
+            form.serialize_field("entries", &self.entries)?;
+            form.serialize_field("next", &self.next)?;
+        }
+        form.end()
+    }
 }
 
 /// The check recorded with a kept result (row tasks-repeat-shows-result-and-check): the result, as `results` names
@@ -854,6 +902,55 @@ pub struct ListArgs {
     pub ready_only: bool,
 }
 
+/// `tasks.list` with the optional cut flags. The original `ListArgs` remains
+/// constructible by callers that spell out every field of the published form.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct ListQuery {
+    pub asked: Option<Id>,
+    pub origin: Option<Id>,
+    pub role: Option<Role>,
+    pub live_only: bool,
+    pub count: u32,
+    #[serde(default, deserialize_with = "tail")]
+    pub after: Option<Id>,
+    #[serde(default, deserialize_with = "tail")]
+    pub ready_only: bool,
+    /// Include a cut of the whole table. Only for an unfiltered page.
+    #[serde(default, deserialize_with = "tail")]
+    pub cut: bool,
+    /// A peer's local stamp read. Returns the same cut without loading a reply page.
+    #[serde(default, deserialize_with = "tail")]
+    pub stamp_only: bool,
+}
+
+// Write through the last true flag, retaining intervening false tags in postcard.
+impl Serialize for ListQuery {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let has_cut = self.cut || self.stamp_only;
+        let has_ready = self.ready_only || has_cut;
+        let len = 6 + usize::from(has_ready) + usize::from(has_cut) + usize::from(self.stamp_only);
+        let mut form = to.serialize_struct("ListQuery", len)?;
+        form.serialize_field("asked", &self.asked)?;
+        form.serialize_field("origin", &self.origin)?;
+        form.serialize_field("role", &self.role)?;
+        form.serialize_field("live_only", &self.live_only)?;
+        form.serialize_field("count", &self.count)?;
+        form.serialize_field("after", &self.after)?;
+        if has_ready {
+            form.serialize_field("ready_only", &self.ready_only)?;
+        }
+        if has_cut {
+            form.serialize_field("cut", &self.cut)?;
+        }
+        if self.stamp_only {
+            form.serialize_field("stamp_only", &true)?;
+        }
+        form.end()
+    }
+}
+
 /// The first published form of [`ListArgs`], which a caller built against it still sends.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ListArgsFirst {
@@ -908,6 +1005,34 @@ pub struct TasksSeen {
     /// With `more`: where the next `tasks.list` or `tasks.tree` goes on (its `after`), so that no task is hidden
     /// behind the ones before it. (Added at the end of the form.)
     pub next: Option<Id>,
+}
+
+/// The `TasksSeen` prefix followed, for an unfiltered cut request only, by `cut`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ListSeen {
+    pub tasks: Vec<(u32, TaskSeen)>,
+    pub more: bool,
+    pub unreadable: u32,
+    pub next: Option<Id>,
+    #[serde(default, deserialize_with = "tail")]
+    pub cut: Option<TableCut>,
+}
+
+// Positional bytes without a cut end where the published `TasksSeen` ends; the named form always says `cut`.
+impl Serialize for ListSeen {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let with_cut = self.cut.is_some() || to.is_human_readable();
+        let mut form = to.serialize_struct("ListSeen", 4 + usize::from(with_cut))?;
+        form.serialize_field("tasks", &self.tasks)?;
+        form.serialize_field("more", &self.more)?;
+        form.serialize_field("unreadable", &self.unreadable)?;
+        form.serialize_field("next", &self.next)?;
+        if with_cut {
+            form.serialize_field("cut", &self.cut)?;
+        }
+        form.end()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1017,7 +1142,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     use crate::ports;
     w.form::<CreateArgs>(names::CREATE_ARGS);
     w.form::<Created>(names::CREATED);
-    w.form::<TaskRef>(names::TASK_REF);
+    w.form::<TriesArgs>(names::TASK_REF);
     w.form::<AssignArgs>(names::ASSIGN_ARGS);
     w.form::<NoteArgs>(names::NOTE_ARGS);
     w.form::<PauseArgs>(names::PAUSE_ARGS);
@@ -1037,9 +1162,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<CheckinArgs>(names::CHECKIN_ARGS);
     w.form::<CheckedIn>(names::CHECKED_IN);
     w.form::<TaskSeen>(names::TASK_SEEN);
-    w.form::<ListArgs>(names::LIST_ARGS);
+    w.form::<ListQuery>(names::LIST_ARGS);
     w.form::<TreeArgs>(names::TREE_ARGS);
-    w.form::<TasksSeen>(names::TASKS_SEEN);
+    w.form::<ListSeen>(names::TASKS_SEEN);
     w.bytes(names::ARMED);
     w.bytes(names::HEARD);
     w.bytes(names::JOB_DONE);

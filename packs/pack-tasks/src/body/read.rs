@@ -113,8 +113,9 @@ impl Act<'_> {
 
     /// `tasks.tries`: every try of a task and how each ended. A try ends in its holder's newest result, else in the
     /// give-back or the refusal that names it, else it is set aside when the fold closed it; else it is open.
-    pub fn tries(&self, args: TaskRef) -> Result<Answer, Refusal> {
+    pub fn tries(&self, args: crate::forms::TriesArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
+        let (entries, next) = self.entry_page(&task, args.page)?;
         let closing = task.closing().filter(|(seen, _)| seen.attempt.is_none());
         let tries = task.standing.tries.iter().map(|holder| {
             let result = task.results.iter().filter(|(seen, _)| seen.attempt == Some(holder.attempt) && seen.by == holder.by).max_by_key(|(seen, _)| (seen.at, seen.id));
@@ -183,6 +184,8 @@ impl Act<'_> {
                 dispositions: dispositions_of(&task),
                 pauses: task.pauses.history,
                 prior_check,
+                entries,
+                next,
             },
             Batch::new(),
         )

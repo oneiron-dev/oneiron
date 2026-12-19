@@ -43,6 +43,8 @@ pub mod ceilings {
     pub const REVISIONS: usize = 1_024;
     /// The most tasks one `tasks.dispatch` gives.
     pub const GIVES: usize = 256;
+    /// The most source events one carried segment (`tasks.steer` `Carry`) holds.
+    pub const EVENTS: usize = 256;
 }
 
 /// The key of a task: its entity's.
@@ -63,6 +65,11 @@ pub fn part_key(kind: &Name, task: Id, part: &[u8]) -> RowKey {
 /// The key of a row whose own part is an id.
 pub fn id_key(kind: &Name, task: Id, own: Id) -> RowKey {
     part_key(kind, task, &own.to_stored())
+}
+
+/// One slot per source ordinal. Competing extensions cannot overwrite a slot.
+pub fn entry_key(task: Id, seq: u64) -> RowKey {
+    part_key(&kinds::ENTRY, task, &seq.to_be_bytes())
 }
 
 /// The one settlement of an ask.
@@ -198,6 +205,70 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// Do not certify the remaining rows if a settlement lost an answer,
+    /// or if a closing fact, resume, reassignment or disposition lost the row it is about.
+    fn parts_complete(&self) -> bool {
+        if let Some((_, answers)) = &self.settled {
+            let ids: BTreeSet<_> = self.answers.iter().map(|(word, _)| word.id).collect();
+            if !answers.iter().all(|id| ids.contains(id)) {
+                return false;
+            }
+        }
+        let results: BTreeSet<_> = self.results.iter().map(|(result, _)| result.id).collect();
+        let tries: BTreeSet<_> = self
+            .facts
+            .iter()
+            .filter_map(|seen| match seen.fact {
+                Fact::Accepted { attempt, .. } => Some(attempt),
+                _ => None,
+            })
+            .collect();
+        let pauses: BTreeSet<_> = self
+            .facts
+            .iter()
+            .filter_map(|seen| matches!(seen.fact, Fact::Paused { .. }).then_some(seen.id))
+            .collect();
+        let assignments: BTreeSet<_> = self
+            .facts
+            .iter()
+            .filter_map(|seen| {
+                matches!(seen.fact, Fact::Assigned { .. } | Fact::Given { .. }).then_some(seen.id)
+            })
+            .collect();
+        let mut referenced = self
+            .results
+            .iter()
+            .filter_map(|(r, _)| r.attempt)
+            .chain(self.reports.iter().filter_map(|(r, _)| r.attempt));
+        if !referenced.all(|attempt| tries.contains(&attempt)) {
+            return false;
+        }
+        self.facts.iter().all(|seen| {
+            let linked = match &seen.fact {
+                Fact::Closed { result, .. }
+                | Fact::Reopened {
+                    sets_aside: result, ..
+                } => results.contains(result),
+                Fact::Assigned {
+                    replaces,
+                    sets_aside,
+                    ..
+                } => {
+                    replaces.is_none_or(|prev| assignments.contains(&prev))
+                        && sets_aside.is_none_or(|result| results.contains(&result))
+                }
+                Fact::Accepted {
+                    after: Some(attempt),
+                    ..
+                }
+                | Fact::TryDisposed { attempt, .. } => tries.contains(attempt),
+                Fact::Resumed { pause, .. } => pauses.contains(pause),
+                _ => true,
+            };
+            linked && seen.id == fact_id(self.id, &seen.fact)
+        })
+    }
+
     /// The last try whose Accepted fact COUNTS: the one a next try follows. A fact that proves nothing (an accept by
     /// one who was never assigned, whatever number it claims) is not followed, so it cannot stand in a next try's way.
     /// Nor is a try the fold closed over one who stands no more: the assignee's try names no such try as its "after".
@@ -331,6 +402,25 @@ impl Act<'_> {
         }
         let state = state::state_of(meta.role, &standing, &results_seen, &reports_seen, &set_aside(&facts), settled.is_some());
         Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, pauses, results, reports, answers, settled, closed, rules, standing, state })
+    }
+
+    /// A cut cannot tolerate the lossy defaults used for display by `Meta::read`.
+    /// Check the original fields before a consult overlays its current assignee.
+    pub(super) fn checked_task(&self, task: Id, row: &Row) -> Option<Loaded> {
+        let (body, []) = postcard::take_from_bytes::<EntityBody>(&row.body).ok()? else {
+            return None;
+        };
+        let meta = Meta::read(&body.fields)?;
+        let identity = core_pack_api::rows::memory::entity_id(&kinds::TASK, &meta.made_as);
+        if body.kind != kinds::TASK || identity.0 != task || meta.fields() != body.fields {
+            return None;
+        }
+        if (meta.role == Role::Ask) != meta.ask.is_some() {
+            return None;
+        }
+        let loaded = self.try_load(task)?;
+        loaded.standing.owner?;
+        loaded.parts_complete().then_some(loaded)
     }
 
     /// The tasks at the call's place that this act's view gives, in the order of their keys, from the row after
