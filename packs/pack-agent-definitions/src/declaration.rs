@@ -10,7 +10,6 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
-use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -115,25 +114,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// Its Setting keys: default seat (NORMAL, vault/project) and skill limits (RISKY, vault).
+/// The one Setting key, the default seat: NORMAL, at the vault and a project; it refuses nothing.
 fn declared_keys() -> Vec<KeyDecl> {
     let seat = Value::Name(DEFAULT_SEAT);
-    let empty = Value::Map(BTreeMap::new());
-    let default_seat = KeyDecl::new(
-        keys::DEFAULT_SEAT,
-        seat.clone(),
-        seat,
-        CompareRule::NotComparable,
-    )
-    .at(&[PlaceKind::Vault, PlaceKind::Project]);
-    let skill_limits = KeyDecl::new(
-        keys::SKILL_LIMITS,
-        empty.clone(),
-        empty,
-        CompareRule::NotComparable,
-    )
-    .risky();
-    vec![default_seat, skill_limits]
+    vec![KeyDecl::new(keys::DEFAULT_SEAT, seat.clone(), seat, CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project])]
 }
 
 /// Owner holds every power by his own proof (`agentdef.enable` included). Admin: save, read, seat_of and admit. Member
