@@ -181,7 +181,7 @@ def current():
             refuse("request expired", "stale")
         for newer in rows[:index]:
             other = request(newer)
-            if other and other["unit"] == data["unit"] and now < other["expires"]:
+            if other and other["unit"] == data["unit"]:
                 refuse("newer NEXT-WAKE for this unit", "replaced")
         return data
     refuse("source not current", "stale")

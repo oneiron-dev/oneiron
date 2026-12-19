@@ -978,3 +978,35 @@ fn kit_piece() {
     invalid_replacements(&kit, "cover");
     revoked_during_go(&kit, "cover");
 }
+
+#[test]
+fn replaced_wait_stays_replaced_after_replacement_expires() {
+    let kit = Kit::new();
+    let cover = kit.home.card("cover");
+    kit.home.close(&cover);
+    let n1 = kit.plan(
+        &kit.lead,
+        "press",
+        json!({"cards":["cover"], "expires":5000}),
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    let n2 = kit.plan(&kit.lead, "press", json!({"file":"proof", "expires":2000}));
+    let before = kit.turns();
+    assert_eq!(before.as_array().unwrap().len(), 0);
+    kit.home.machine.at(1_500_000);
+    assert_eq!(
+        kit.rejected_tick(&n1, "replaced")["reason"],
+        "replaced: newer NEXT-WAKE for this unit"
+    );
+    assert_eq!(kit.turns(), before);
+    kit.home.machine.at(2_000_000);
+    assert_eq!(
+        kit.rejected_tick(&n2, "stale")["reason"],
+        "stale: request expired"
+    );
+    assert_eq!(
+        kit.rejected_tick(&n1, "replaced")["reason"],
+        "replaced: newer NEXT-WAKE for this unit"
+    );
+    assert_eq!(kit.turns(), before);
+}
