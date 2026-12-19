@@ -15,8 +15,10 @@ core-secret = { workspace = true }
 core-vault = { workspace = true }
 getrandom = { workspace = true }
 postcard = { workspace = true }
+rmpv = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
