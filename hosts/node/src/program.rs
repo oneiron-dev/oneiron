@@ -135,15 +135,30 @@ pub fn network_of(compiled: &[Declaration], reach: &[(String, SocketAddr)], dead
     Network { leads_to: declared.chain(own).collect(), deadline, largest_answer, more_trusted_roots: Vec::new(), resolver: Resolver::OfThisMachine }
 }
 
-/// A host program: its name, as its messages say it, and the packs it links.
+/// A host program: its name, its linked packs, and its port configurator.
 struct Program {
     name: &'static str,
     linked: fn() -> Linked,
+    configure_ports: fn(&mut core_gate::Ports),
 }
 
 /// Runs the program named `name` that links the packs `linked` gives, on the command line it was started with.
 pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
-    let program = Program { name, linked };
+    main_with_ports(name, linked, |_| {})
+}
+
+/// Runs the program like [`main`], letting the host configure [`core_gate::Ports`]
+/// on each opening.
+pub fn main_with_ports(
+    name: &'static str,
+    linked: fn() -> Linked,
+    configure_ports: fn(&mut core_gate::Ports),
+) -> ExitCode {
+    let program = Program {
+        name,
+        linked,
+        configure_ports,
+    };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -268,6 +283,7 @@ impl Program {
         let port = ProcessPort::of_vault(data, keys, &[], &[]).with_speakers(opening.speakers.clone());
         opening.ports.outside.insert(Name::new("program.process"), Arc::new(port));
         opening.beside.push(Name::new("program.process"));
+        (self.configure_ports)(&mut opening.ports);
         opening
     }
 

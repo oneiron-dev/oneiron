@@ -15,6 +15,8 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+core-gate = { workspace = true }
+core-line = { workspace = true }
 core-pack-api = { workspace = true }
 host-mcp = { path = "../mcp" }
 host-node = { workspace = true }
@@ -42,11 +44,10 @@ pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 pack-vault-views = { path = "../../packs/pack-vault-views" }
 pack-work-planning = { path = "../../packs/pack-work-planning" }
+postcard = { workspace = true }
 
 [dev-dependencies]
-core-gate = { workspace = true }
 core-memory = { workspace = true }
-postcard = { workspace = true }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 serde = { workspace = true }

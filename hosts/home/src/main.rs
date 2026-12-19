@@ -2,6 +2,7 @@
 //! `oneiron install <pack>` is the Owner's `pack.install` of one of them at the door. `oneiron --as <folder> mcp` is
 //! the door over MCP for a harness ([`host_mcp`]), each call proved by the key in that folder.
 
+mod inference;
 mod linked;
 
 use std::os::unix::fs::FileTypeExt;
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {
         return code;
     }
-    host_node::program::main("oneiron", linked::linked)
+    host_node::program::main_with_ports("oneiron", linked::linked, inference::configure_ports)
 }
 
 fn attach(vault: &str, wanted: &str) -> ExitCode {
