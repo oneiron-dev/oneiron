@@ -4,11 +4,16 @@ use crate::forms::names as form;
 use crate::requests::{SERVERS, awaits_answer, generation_path, has_class, requests};
 use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::checkin::classes::{
+    DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK,
+};
 use core_pack_api::decls::secret::RequestClass;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+use core_pack_api::{
+    BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo,
+    VerbDecl, Version,
+};
 
 pub const VERSION: Version = Version::new(0, 2, 0);
 
@@ -42,7 +47,14 @@ pub fn declaration(wire: Wire) -> Declaration {
     // A wire whose body builds no request yet (System One, ComfyUI: MW-1; the sessions: G25) sends nothing: its entry
     // is a read that answers `unsupported`.
     let mut serve = if leaves {
-        VerbDecl::write(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &effects)
+        VerbDecl::write(
+            wire.serve(),
+            form::SLOT_REQUEST,
+            form::SLOT_ANSWER,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &effects,
+        )
     } else {
         VerbDecl::read(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER)
     }
@@ -59,7 +71,8 @@ pub fn declaration(wire: Wire) -> Declaration {
         serve = serve.calling(wire.provider_port(), operation(wire, OP_NAMED_SEND));
     }
     // `describe` answers what this wire serves from its own declaration: it reads nothing outside.
-    let describe = VerbDecl::read(wire.describe(), form::NOTHING, form::SLOT_DESCRIBED).filling(ports::SLOT, ports::DESCRIBE);
+    let describe = VerbDecl::read(wire.describe(), form::NOTHING, form::SLOT_DESCRIBED)
+        .filling(ports::SLOT, ports::DESCRIBE);
     d.verbs = vec![describe, serve];
     d.ports_filled = vec![ports::SLOT];
     if wire.fills_cloner() {
@@ -68,20 +81,38 @@ pub fn declaration(wire: Wire) -> Declaration {
         // CHOICE[WIRE-I2]: the offerer's act id waits in a plain row of this wire until the core tells the end of
         // the request it was sent with; it stays on the machine whose Gate journalled that request.
         let reason = "the end of a request is told on the machine that journalled it".to_string();
-        d.kinds.push(KindDecl { travel: Travel::StaysOnOneMachine { reason }, ..KindDecl::new(kinds::CLONE_SENT, kinds::CLONE_SENT, Shape::Table) });
+        d.kinds.push(KindDecl {
+            travel: Travel::StaysOnOneMachine { reason },
+            ..KindDecl::new(kinds::CLONE_SENT, kinds::CLONE_SENT, Shape::Table)
+        });
         effects.push(kinds::CLONE_SENT_ROWS);
     }
     if wire == Wire::Responses {
         // CHOICE[WIRE-I1]: the chain is one plain row keyed by run and provider; it holds no content and stays on
         // the machine whose broker holds the provider's socket.
-        let reason = "the provider's id of the earlier answer is good only where that answer was asked for".to_string();
-        d.kinds = vec![KindDecl { travel: Travel::StaysOnOneMachine { reason }, ..KindDecl::new(kinds::RESPONSES_CHAIN, kinds::TABLE_RESPONSES_CHAIN, Shape::Table) }];
+        let reason =
+            "the provider's id of the earlier answer is good only where that answer was asked for"
+                .to_string();
+        d.kinds = vec![KindDecl {
+            travel: Travel::StaysOnOneMachine { reason },
+            ..KindDecl::new(
+                kinds::RESPONSES_CHAIN,
+                kinds::TABLE_RESPONSES_CHAIN,
+                Shape::Table,
+            )
+        }];
         effects.push(kinds::RESPONSES_CHAIN_ROWS);
         if let Some(serve) = d.verbs.iter_mut().find(|verb| verb.name == wire.serve()) {
             serve.effects.push(kinds::RESPONSES_CHAIN_ROWS);
         }
     }
-    d.effects = effects.into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.effects = effects
+        .into_iter()
+        .map(|name| EffectDecl {
+            name,
+            guarded: false,
+        })
+        .collect();
     // The port of a wire's table, an operation for each class of its rows; only an entry that leaves calls it.
     if !requests.shapes.is_empty() {
         d.ports_offered = vec![provider_port(wire)];
@@ -108,14 +139,20 @@ const OP_NAMED_SEND: &str = "named_send";
 /// again with the far side's answer (MW-1).
 fn provider_port(wire: Wire) -> PortDecl {
     let (frame, answer) = (wire.name(form::REQUEST_FRAME), wire.name(form::FAR_ANSWER));
-    let op = |last: &str, reach: Reach| PortOperation::new(operation(wire, last), reach, frame.clone(), answer.clone());
+    let op = |last: &str, reach: Reach| {
+        PortOperation::new(operation(wire, last), reach, frame.clone(), answer.clone())
+    };
     let mut port = PortDecl::new(wire.provider_port(), frame.clone(), answer.clone());
     if has_class(wire, RequestClass::Read) {
         port = port.with(op(ports::OP_READ, Reach::ReadOutside));
     }
     if has_class(wire, RequestClass::Send) {
         let send = op(ports::OP_SEND, Reach::EffectOutside);
-        port = port.with(if awaits_answer(wire) { send.awaited() } else { send });
+        port = port.with(if awaits_answer(wire) {
+            send.awaited()
+        } else {
+            send
+        });
     }
     if has_class(wire, RequestClass::Destructive) {
         port = port.with(op(ports::OP_DELETE, Reach::EffectOutside));
@@ -132,22 +169,49 @@ fn provider_port(wire: Wire) -> PortDecl {
 /// a delete of items (undo one-way: the provider's copy is gone), the class of `agentvoice.target.drop`.
 fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
     let effect = [wire.request_effect(), kinds::CLONE_SENT_ROWS];
-    let make = VerbDecl::write(wire.name("clone_make"), form::CLONE_MAKE, form::CLONE_MADE, OUTBOUND_SEND, Undo::OneWay, &effect)
-        .calling(wire.provider_port(), operation(wire, ports::OP_SEND))
-        .filling(ports::CLONER, ports::CLONE_MAKE);
-    let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN).calling(wire.provider_port(), operation(wire, ports::OP_READ)).filling(ports::CLONER, ports::CLONE_LOOK);
+    let make = VerbDecl::write(
+        wire.name("clone_make"),
+        form::CLONE_MAKE,
+        form::CLONE_MADE,
+        OUTBOUND_SEND,
+        Undo::OneWay,
+        &effect,
+    )
+    .calling(wire.provider_port(), operation(wire, ports::OP_SEND))
+    .filling(ports::CLONER, ports::CLONE_MAKE);
+    let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN)
+        .calling(wire.provider_port(), operation(wire, ports::OP_READ))
+        .filling(ports::CLONER, ports::CLONE_LOOK);
     // A DELETE of a voice at the provider is data with no copy: its own entry, the only one that reaches the delete
     // operation and the table's destructive rows.
-    let mut delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, DELETE_ITEMS, Undo::OneWay, &effect)
-        .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
-        .filling(ports::CLONER, ports::CLONE_DELETE);
+    let mut delete = VerbDecl::write(
+        wire.name("clone_delete"),
+        form::CLONE_DELETE,
+        form::CLONE_DELETED,
+        DELETE_ITEMS,
+        Undo::OneWay,
+        &effect,
+    )
+    .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
+    .filling(ports::CLONER, ports::CLONE_DELETE);
     delete.losses = vec![Loss::DataWithNoCopy];
     // The make's and the delete's request leaves after the commit: the core tells its end at an entry only it calls
     // (no guarded effect, never held), which tells the offerer by `agentvoice.cloner.told` (NAMES[agent-voices]).
     let mut make = make;
     let ends = ["clone_make", "clone_delete"].map(|last| {
-        let end = VerbDecl::write(wire.clone_end_entry(last), wire.name("form.outcome_told"), form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[kinds::CLONE_SENT_ROWS]);
-        VerbDecl { callers: Callers::CoreOnly, ..end }.calling(ports::CLONER, ports::CLONE_TOLD)
+        let end = VerbDecl::write(
+            wire.clone_end_entry(last),
+            wire.name("form.outcome_told"),
+            form::NOTHING,
+            STANDING_GRANT_WORK,
+            Undo::OneWay,
+            &[kinds::CLONE_SENT_ROWS],
+        );
+        VerbDecl {
+            callers: Callers::CoreOnly,
+            ..end
+        }
+        .calling(ports::CLONER, ports::CLONE_TOLD)
     });
     make.on_outcome = Some(wire.clone_end_entry("clone_make"));
     delete.on_outcome = Some(wire.clone_end_entry("clone_delete"));
@@ -175,24 +239,63 @@ pub mod defaults {
     pub const SONIOX_CONNECT_WAIT_MAX_SECS: i64 = 30;
 }
 
-/// The keys of one wire, each at the vault (one at a project too), all NORMAL (ruling (a)) but the chat wire's own
-/// server (MW-1) and the map `<pack>.servers` of a wire with a [`generation_path`], RISKY.
+/// The keys of one wire, each at the vault (one at a project too). Naming servers and
+/// letting a Responses provider keep answers are risky changes.
 fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
     use defaults::*;
-    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
+    let int = |name: Name, value: i64| {
+        KeyDecl::new(
+            name,
+            Value::Int(value),
+            Value::Int(value),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+    };
     let mut declared = match wire {
         Wire::Responses => vec![
-            KeyDecl::new(keys::RESPONSES_SOCKET, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
-            // Off: the chain lives only on the socket; on, the provider keeps the answers.
-            KeyDecl::new(keys::RESPONSES_STORE_AT_PROVIDER, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Vault]),
+            KeyDecl::new(
+                keys::RESPONSES_SOCKET,
+                Value::Bool(true),
+                Value::Bool(true),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault]),
+            KeyDecl::new(
+                keys::RESPONSES_STORE_AT_PROVIDER,
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
         ],
         Wire::Chat => vec![
-            int(keys::CHAT_REFUSAL_MESSAGE_MAX_BYTES, CHAT_REFUSAL_MESSAGE_MAX_BYTES),
+            int(
+                keys::CHAT_REFUSAL_MESSAGE_MAX_BYTES,
+                CHAT_REFUSAL_MESSAGE_MAX_BYTES,
+            ),
             // MW-1: where a request without a key may go, the Owner's own act names (owner decision 1 A).
-            KeyDecl::new(keys::CHAT_OWN_SERVER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky(),
+            KeyDecl::new(
+                keys::CHAT_OWN_SERVER,
+                Value::Text(String::new()),
+                Value::Text(String::new()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
         ],
-        Wire::Messages => vec![int(keys::MESSAGES_MAX_OUTPUT_TOKENS, MESSAGES_MAX_OUTPUT_TOKENS).at(&[PlaceKind::Vault, PlaceKind::Project])],
-        Wire::SystemOne => vec![int(keys::SYSTEM_ONE_RESPONSE_MAX_BYTES, SYSTEM_ONE_RESPONSE_MAX_BYTES), int(keys::SYSTEM_ONE_IMAGE_EDGE_MAX, SYSTEM_ONE_IMAGE_EDGE_MAX)],
+        Wire::Messages => vec![
+            int(keys::MESSAGES_MAX_OUTPUT_TOKENS, MESSAGES_MAX_OUTPUT_TOKENS)
+                .at(&[PlaceKind::Vault, PlaceKind::Project]),
+        ],
+        Wire::SystemOne => vec![
+            int(
+                keys::SYSTEM_ONE_RESPONSE_MAX_BYTES,
+                SYSTEM_ONE_RESPONSE_MAX_BYTES,
+            ),
+            int(keys::SYSTEM_ONE_IMAGE_EDGE_MAX, SYSTEM_ONE_IMAGE_EDGE_MAX),
+        ],
         Wire::Rerank => vec![int(keys::RERANK_BATCH_DOCUMENTS, RERANK_BATCH_DOCUMENTS)],
         Wire::ImageComfyui => vec![
             int(keys::COMFYUI_POLLS_MAX, COMFYUI_POLLS_MAX),
@@ -205,9 +308,19 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
             int(keys::IRODORI_PENDING_MAX, IRODORI_PENDING_MAX),
         ],
         Wire::SpeechVoxcpm2 => vec![int(keys::VOXCPM2_FRAME_MAX_BYTES, VOXCPM2_FRAME_MAX_BYTES)],
-        Wire::SpeechSoniox => vec![int(keys::SONIOX_KEEP_ALIVE_SECS, SONIOX_KEEP_ALIVE_SECS), int(keys::SONIOX_CONNECT_WAIT_MAX_SECS, SONIOX_CONNECT_WAIT_MAX_SECS)],
+        Wire::SpeechSoniox => vec![
+            int(keys::SONIOX_KEEP_ALIVE_SECS, SONIOX_KEEP_ALIVE_SECS),
+            int(
+                keys::SONIOX_CONNECT_WAIT_MAX_SECS,
+                SONIOX_CONNECT_WAIT_MAX_SECS,
+            ),
+        ],
         Wire::SpeechHosted => vec![int(keys::CLONE_LOOK_PAGES_MAX, CLONE_LOOK_PAGES_MAX)],
-        Wire::Gemini | Wire::Embed | Wire::ImageOpenai | Wire::ImageGemini | Wire::ImageOpenrouter => Vec::new(),
+        Wire::Gemini
+        | Wire::Embed
+        | Wire::ImageOpenai
+        | Wire::ImageGemini
+        | Wire::ImageOpenrouter => Vec::new(),
     };
     declared.extend(generation_path(wire).map(|_| servers_key(wire)));
     declared
@@ -217,8 +330,16 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
 /// and at its strictest (no such server). No value is stricter than another, and it is RISKY: only
 /// the Owner, or one under a Grant of his that names it, changes it.
 fn servers_key(wire: Wire) -> KeyDecl {
-    let (default, strictest) = (Value::Map(Default::default()), Value::Map(Default::default()));
-    KeyDecl::new(wire.name(SERVERS), default, strictest, CompareRule::NotComparable)
-        .at(&[PlaceKind::Vault])
-        .risky()
+    let (default, strictest) = (
+        Value::Map(Default::default()),
+        Value::Map(Default::default()),
+    );
+    KeyDecl::new(
+        wire.name(SERVERS),
+        default,
+        strictest,
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
 }

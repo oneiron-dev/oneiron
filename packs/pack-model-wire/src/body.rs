@@ -43,6 +43,38 @@ enum Target<'a> {
     Named(&'a Value),
 }
 
+/// Authority was checked when the Vault setting was written. Only an explicit true
+/// permits the provider to keep the response.
+fn owner_store(cx: &ActContext) -> bool {
+    matches!(
+        cx.settings.get(&keys::RESPONSES_STORE_AT_PROVIDER),
+        Some(Value::Bool(true))
+    )
+}
+
+/// The named route checks raw fields before the codec builds the turn. Discard
+/// Responses controls from both sources first, without relaxing the route checks.
+fn strip_response_controls(request: &mut SlotRequest) {
+    let control = |key: &str| {
+        matches!(
+            key,
+            "store" | "conversation" | "previous_response_id" | "type" | "background"
+        )
+    };
+    request.params.retain(|key, _| !control(key));
+    request.provider_options.retain(|key, _| !control(key));
+    for text in request.provider_options.values_mut() {
+        let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(text) else {
+            continue;
+        };
+        let before = fields.len();
+        fields.retain(|key, _| !control(key));
+        if fields.len() != before {
+            *text = serde_json::Value::Object(fields).to_string();
+        }
+    }
+}
+
 fn send_refused(word: &Name) -> Answer {
     let class = if word.as_str() == SEND_NOT_CONFIRMED {
         FailureClass::CutAfterSend
@@ -192,20 +224,6 @@ impl WireBody {
             .unwrap_or(0)
     }
 
-    fn switch(&self, cx: &ActContext, key: &Name) -> bool {
-        let declared = self
-            .declaration
-            .keys
-            .iter()
-            .find(|k| &k.name == key)
-            .and_then(|k| k.default.as_bool());
-        cx.settings
-            .get(key)
-            .and_then(Value::as_bool)
-            .or(declared)
-            .unwrap_or(false)
-    }
-
     /// The fixed-endpoint window codec can rebuild only ordinary requests. Never
     /// reinterpret a named target as one, even if their host names coincide.
     fn admit(&self, cx: &ActContext, request: &SlotRequest) -> Result<String, SlotAnswer> {
@@ -290,17 +308,14 @@ impl WireBody {
                 stream,
             ),
             Wire::Gemini => gemini::build_request(request, limits, false),
-            Wire::Responses => {
-                let store = self.switch(cx, &keys::RESPONSES_STORE_AT_PROVIDER);
-                responses::build_turn(
-                    request,
-                    limits,
-                    &responses::ResponsesChain::default(),
-                    store,
-                    stream,
-                )
-                .map(|turn| turn.request)
-            }
+            Wire::Responses => responses::build_turn(
+                request,
+                limits,
+                &responses::ResponsesChain::default(),
+                owner_store(cx),
+                stream,
+            )
+            .map(|turn| turn.request),
             // An embedding call and a rerank call are several requests: `serve_embed`, `serve_rerank`.
             Wire::Embed | Wire::Rerank => Err(Failure {
                 detail: "several requests".into(),
@@ -499,7 +514,7 @@ impl WireBody {
     fn serve(
         &self,
         cx: &ActContext,
-        request: SlotRequest,
+        mut request: SlotRequest,
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         if let Some(answer) = named::resume(self.wire, core) {
@@ -515,7 +530,12 @@ impl WireBody {
             return Ok(answered(&failed(FailureClass::Timeout, "deadline")));
         }
         let host = match target {
-            Target::Named(entry) => return self.send_named(cx, &request, entry, core),
+            Target::Named(entry) => {
+                if self.wire == Wire::Responses {
+                    strip_response_controls(&mut request);
+                }
+                return self.send_named(cx, &request, entry, core);
+            }
             Target::Legacy(host) => host,
         };
         if self.wire == Wire::Embed {

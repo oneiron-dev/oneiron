@@ -86,6 +86,25 @@ fn open_form_of(kind: &KindDecl) -> Option<OpenBody> {
     }
 }
 
+/// The public spelling exists only at typed input, before the call is signed.
+/// Reads, grants and stored rows still name the wire's one declared key.
+fn canonical_setting_key(verb: &Name, args: &mut Value) {
+    use core_gate::core_body::part_a::setting::{READ, SET};
+
+    let key = if verb == &READ {
+        Some(args)
+    } else if verb == &SET {
+        args.get_mut("key")
+    } else {
+        None
+    };
+    if let Some(Value::String(key)) = key
+        && key == "models.responses_store"
+    {
+        *key = "wire_responses.store_at_provider".into();
+    }
+}
+
 fn text_to_bytes<T: Serialize + DeserializeOwned>(value: Value) -> Result<Vec<u8>, String> {
     let typed: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
     postcard::to_allocvec(&typed).map_err(|e| e.to_string())
@@ -98,7 +117,15 @@ fn bytes_to_text<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<Value,
 
 impl FormWalker for Forms {
     fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
-        self.typed.insert(name, Typed { to_bytes: text_to_bytes::<T>, to_text: bytes_to_text::<T>, schema: crate::shape::schema::<T>, read: Default::default() });
+        self.typed.insert(
+            name,
+            Typed {
+                to_bytes: text_to_bytes::<T>,
+                to_text: bytes_to_text::<T>,
+                schema: crate::shape::schema::<T>,
+                read: Default::default(),
+            },
+        );
     }
     fn bytes(&mut self, name: Name) {
         self.bytes.insert(name);
@@ -118,10 +145,21 @@ pub struct NotTheForm {
 
 impl std::fmt::Display for NotTheForm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{DOOR_FRAME}: the arguments of {} are not its form {}: {}", self.verb, self.form, self.why)?;
+        write!(
+            f,
+            "{DOOR_FRAME}: the arguments of {} are not its form {}: {}",
+            self.verb, self.form, self.why
+        )?;
         if let Some((at, wants)) = &self.wants {
-            let at = if at.is_empty() { String::new() } else { format!(" at {at}") };
-            write!(f, "; the form wants{at} (each field with its kind; a field not named in required may be left out): {wants}")?;
+            let at = if at.is_empty() {
+                String::new()
+            } else {
+                format!(" at {at}")
+            };
+            write!(
+                f,
+                "; the form wants{at} (each field with its kind; a field not named in required may be left out): {wants}"
+            )?;
         }
         Ok(())
     }
@@ -142,10 +180,20 @@ impl Forms {
     /// declaration and of `compiled`.
     pub fn of(core: &Declaration, compiled: &[Declaration], walks: &[WalkForms]) -> Forms {
         let mut forms = Forms::walked(walks);
-        for verb in core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)) {
-            forms.verbs.insert(verb.name.clone(), (verb.input.clone(), verb.output.clone()));
+        for verb in core
+            .verbs
+            .iter()
+            .chain(compiled.iter().flat_map(|d| &d.verbs))
+        {
+            forms
+                .verbs
+                .insert(verb.name.clone(), (verb.input.clone(), verb.output.clone()));
         }
-        for kind in core.kinds.iter().chain(compiled.iter().flat_map(|d| &d.kinds)) {
+        for kind in core
+            .kinds
+            .iter()
+            .chain(compiled.iter().flat_map(|d| &d.kinds))
+        {
             if let Some(open) = open_form_of(kind) {
                 forms.kinds.insert(kind.name.clone(), open);
             }
@@ -169,7 +217,9 @@ impl Forms {
     /// walked no such form.
     pub fn schema(&self, form: &Name) -> Option<Value> {
         if self.bytes.contains(form) {
-            return Some(serde_json::json!({"anyOf": [{"type": "string", "description": "the bytes as hex text"}, {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}]}));
+            return Some(
+                serde_json::json!({"anyOf": [{"type": "string", "description": "the bytes as hex text"}, {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}]}),
+            );
         }
         self.typed.get(form).map(|typed| typed.fields().clone())
     }
@@ -202,7 +252,12 @@ impl Forms {
             return None;
         }
         let kind = Name::parse(fields.get("kind")?.as_str()?).ok()?;
-        let body: Vec<u8> = fields.get("body")?.as_array()?.iter().map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>()?;
+        let body: Vec<u8> = fields
+            .get("body")?
+            .as_array()?
+            .iter()
+            .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect::<Option<_>>()?;
         self.open_body(&kind, &body)
     }
 
@@ -214,17 +269,38 @@ impl Forms {
     /// The bytes of `verb`'s arguments written as JSON `text`. `from_input` names the field the caller filled from its
     /// standard input as a text: when the form takes bytes there, the text's bytes are taken. `None`: this host has no
     /// form line for the verb, and the text is read by its shape alone.
-    pub fn args(&self, verb: &Name, text: &str, from_input: Option<&str>) -> Option<Result<Vec<u8>, NotTheForm>> {
+    pub fn args(
+        &self,
+        verb: &Name,
+        text: &str,
+        from_input: Option<&str>,
+    ) -> Option<Result<Vec<u8>, NotTheForm>> {
         let (form, _) = self.verbs.get(verb)?;
         if self.bytes.contains(form) {
-            return Some(raw_bytes(text).map_err(|why| NotTheForm { verb: verb.clone(), form: form.clone(), why, wants: None }));
+            return Some(raw_bytes(text).map_err(|why| NotTheForm {
+                verb: verb.clone(),
+                form: form.clone(),
+                why,
+                wants: None,
+            }));
         }
         let typed = self.typed.get(form)?;
-        let refused = |why: String, at: (String, Value)| NotTheForm { verb: verb.clone(), form: form.clone(), why, wants: Some(at) };
-        let value: Value = match serde_json::from_str(text) {
-            Ok(value) => value,
-            Err(e) => return Some(Err(refused(e.to_string(), (String::new(), typed.fields().clone())))),
+        let refused = |why: String, at: (String, Value)| NotTheForm {
+            verb: verb.clone(),
+            form: form.clone(),
+            why,
+            wants: Some(at),
         };
+        let mut value: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(e) => {
+                return Some(Err(refused(
+                    e.to_string(),
+                    (String::new(), typed.fields().clone()),
+                )));
+            }
+        };
+        canonical_setting_key(verb, &mut value);
         let taken = match (typed.to_bytes)(value.clone()) {
             Ok(bytes) => Ok(bytes),
             Err(first) => {
@@ -239,15 +315,33 @@ impl Forms {
         };
         // A field the form does not have would be dropped unread: the call is refused by its name, with the fields
         // the form takes there.
-        Some(taken.and_then(|bytes| match crate::wants::stray(&value, typed.fields()) {
-            None => Ok(bytes),
-            Some((at, name, fields)) => {
-                let within = if at.is_empty() { String::new() } else { format!(" in {at}") };
-                let expected = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
-                let shown = crate::wants::place(&format!("unknown field `{name}`"), "", &value, typed.fields());
-                Err(refused(format!("unknown field `{name}`{within}, expected one of {expected}"), shown))
-            }
-        }))
+        Some(
+            taken.and_then(|bytes| match crate::wants::stray(&value, typed.fields()) {
+                None => Ok(bytes),
+                Some((at, name, fields)) => {
+                    let within = if at.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" in {at}")
+                    };
+                    let expected = fields
+                        .iter()
+                        .map(|f| format!("`{f}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let shown = crate::wants::place(
+                        &format!("unknown field `{name}`"),
+                        "",
+                        &value,
+                        typed.fields(),
+                    );
+                    Err(refused(
+                        format!("unknown field `{name}`{within}, expected one of {expected}"),
+                        shown,
+                    ))
+                }
+            }),
+        )
     }
 
     /// A done call's output as the JSON of `verb`'s output form, when this host reads that form; each row it holds
@@ -265,7 +359,10 @@ impl Forms {
     /// Typed call bindings from the verb table and the walked forms, in ascending verb name.
     /// Emitted only when both forms were walked as typed forms and neither form is bytes.
     pub fn rpc_bindings(&self) -> Vec<RpcFormBinding> {
-        self.verbs.keys().filter_map(|verb| self.rpc_binding(verb)).collect()
+        self.verbs
+            .keys()
+            .filter_map(|verb| self.rpc_binding(verb))
+            .collect()
     }
 
     /// The projected binding of `verb`, or `None` when [`Self::rpc_bindings`] would not emit it.
@@ -290,10 +387,11 @@ impl Forms {
     pub fn rpc_request_bytes(
         &self,
         verb: &Name,
-        args: Value,
+        mut args: Value,
     ) -> Option<Result<Vec<u8>, NotTheForm>> {
         let binding = self.rpc_binding(verb)?;
         let typed = self.typed.get(&binding.input)?;
+        canonical_setting_key(verb, &mut args);
         let schema = typed.fields();
         let taken = match (typed.to_bytes)(args.clone()) {
             Ok(bytes) => Ok(bytes),
@@ -318,7 +416,12 @@ impl Forms {
 
 /// A conversion or stray-field refusal, naming the verb and the input form.
 fn refused_form(verb: &Name, form: &Name, why: String, at: (String, Value)) -> NotTheForm {
-    NotTheForm { verb: verb.clone(), form: form.clone(), why, wants: Some(at) }
+    NotTheForm {
+        verb: verb.clone(),
+        form: form.clone(),
+        why,
+        wants: Some(at),
+    }
 }
 
 /// The converted bytes, or the stray-field refusal [`Forms::args`] uses.
@@ -343,12 +446,7 @@ fn stray_or_bytes(
                 .collect::<Vec<_>>()
                 .join(", ");
             let why = format!("unknown field `{name}`{within}, expected one of {expected}");
-            let shown = crate::wants::place(
-                &format!("unknown field `{name}`"),
-                "",
-                args,
-                schema,
-            );
+            let shown = crate::wants::place(&format!("unknown field `{name}`"), "", args, schema);
             Err(refused_form(verb, form, why, shown))
         }
     })
@@ -372,9 +470,14 @@ fn as_bytes_field(mut value: Value, field: Option<&str>) -> Option<Value> {
 /// The arguments of a form that is bytes taken as they come: their hex text, or a list of numbers.
 fn raw_bytes(text: &str) -> Result<Vec<u8>, String> {
     match serde_json::from_str::<Value>(text).map_err(|e| e.to_string())? {
-        Value::String(hex) => core_base::hex::decode_vec_any_case(&hex).ok_or_else(|| "the text is not hex".to_string()),
-        list @ Value::Array(_) => serde_json::from_value::<Vec<u8>>(list.clone()).map_err(|e| unquoted(&e.to_string(), &list)),
-        other => Err(format!("a run of bytes is written as hex text or a list of numbers, not as a {}", kind(&shown(&other)))),
+        Value::String(hex) => core_base::hex::decode_vec_any_case(&hex)
+            .ok_or_else(|| "the text is not hex".to_string()),
+        list @ Value::Array(_) => serde_json::from_value::<Vec<u8>>(list.clone())
+            .map_err(|e| unquoted(&e.to_string(), &list)),
+        other => Err(format!(
+            "a run of bytes is written as hex text or a list of numbers, not as a {}",
+            kind(&shown(&other))
+        )),
     }
 }
 
@@ -384,7 +487,12 @@ fn shown(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(b) => Unexpected::Bool(*b).to_string(),
-        Value::Number(n) => n.as_u64().map(Unexpected::Unsigned).or_else(|| n.as_i64().map(Unexpected::Signed)).or_else(|| n.as_f64().map(Unexpected::Float)).map_or_else(|| "number".to_string(), |n| n.to_string()),
+        Value::Number(n) => n
+            .as_u64()
+            .map(Unexpected::Unsigned)
+            .or_else(|| n.as_i64().map(Unexpected::Signed))
+            .or_else(|| n.as_f64().map(Unexpected::Float))
+            .map_or_else(|| "number".to_string(), |n| n.to_string()),
         Value::String(text) => Unexpected::Str(text).to_string(),
         Value::Array(_) => Unexpected::Seq.to_string(),
         Value::Object(_) => Unexpected::Map.to_string(),
@@ -393,14 +501,31 @@ fn shown(value: &Value) -> String {
 
 /// The kind alone of what [`shown`] gave: its words before the content.
 fn kind(shown: &str) -> &str {
-    shown.split(['`', '"']).next().unwrap_or_default().trim_end()
+    shown
+        .split(['`', '"'])
+        .next()
+        .unwrap_or_default()
+        .trim_end()
 }
 
 /// Every value `value` holds, itself last, each with the path of fields to it (`bindings[0].name`).
 fn held<'a>(value: &'a Value, path: String, all: &mut Vec<(String, &'a Value)>) {
     match value {
-        Value::Array(items) => items.iter().enumerate().for_each(|(at, item)| held(item, format!("{path}[{at}]"), all)),
-        Value::Object(fields) => fields.iter().for_each(|(name, field)| held(field, if path.is_empty() { name.clone() } else { format!("{path}.{name}") }, all)),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .for_each(|(at, item)| held(item, format!("{path}[{at}]"), all)),
+        Value::Object(fields) => fields.iter().for_each(|(name, field)| {
+            held(
+                field,
+                if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path}.{name}")
+                },
+                all,
+            )
+        }),
         _ => {}
     }
     all.push((path, value));
@@ -418,31 +543,71 @@ pub fn unquoted(sentence: &str, input: &Value) -> String {
     let mut all = Vec::new();
     held(input, String::new(), &mut all);
     for head in ["invalid type: ", "invalid value: ", "unknown variant "] {
-        let Some(rest) = sentence.strip_prefix(head) else { continue };
-        let quoted = |value: &Value| if head.starts_with("unknown") { value.as_str().map(|variant| format!("`{variant}`")) } else { Some(shown(value)) };
-        let mut fits: Vec<(&str, String)> =
-            all.iter().filter_map(|(path, value)| Some((path.as_str(), quoted(value)?))).filter(|(_, quoted)| rest.strip_prefix(quoted.as_str()).is_some_and(|after| after.starts_with(", "))).collect();
+        let Some(rest) = sentence.strip_prefix(head) else {
+            continue;
+        };
+        let quoted = |value: &Value| {
+            if head.starts_with("unknown") {
+                value.as_str().map(|variant| format!("`{variant}`"))
+            } else {
+                Some(shown(value))
+            }
+        };
+        let mut fits: Vec<(&str, String)> = all
+            .iter()
+            .filter_map(|(path, value)| Some((path.as_str(), quoted(value)?)))
+            .filter(|(_, quoted)| {
+                rest.strip_prefix(quoted.as_str())
+                    .is_some_and(|after| after.starts_with(", "))
+            })
+            .collect();
         // The longest is the one serde wrote: a shorter one that fits too is the start of it.
-        let Some(longest) = fits.iter().map(|(_, quoted)| quoted.len()).max() else { break };
+        let Some(longest) = fits.iter().map(|(_, quoted)| quoted.len()).max() else {
+            break;
+        };
         fits.retain(|(_, quoted)| quoted.len() == longest);
         let kind = kind(&fits[0].1);
-        let said = format!("{}{kind}{}", if kind.is_empty() { head.trim_end() } else { head }, &rest[longest..]);
+        let said = format!(
+            "{}{kind}{}",
+            if kind.is_empty() {
+                head.trim_end()
+            } else {
+                head
+            },
+            &rest[longest..]
+        );
         return match fits.as_slice() {
             [(field, _)] if !field.is_empty() => format!("the field {field}: {said}"),
             _ => said,
         };
     }
-    let of_names = ["unknown field `", "missing field `", "duplicate field `", "invalid length "].iter().any(|head| sentence.starts_with(head));
+    let of_names = [
+        "unknown field `",
+        "missing field `",
+        "duplicate field `",
+        "invalid length ",
+    ]
+    .iter()
+    .any(|head| sentence.starts_with(head));
     let quotes = |text: &str| {
         let escaped = format!("{text:?}");
-        !text.is_empty() && (sentence.contains(text) || sentence.contains(&escaped[1..escaped.len() - 1]))
+        !text.is_empty()
+            && (sentence.contains(text) || sentence.contains(&escaped[1..escaped.len() - 1]))
     };
-    if of_names || !all.iter().filter_map(|(_, value)| value.as_str()).any(quotes) {
+    if of_names
+        || !all
+            .iter()
+            .filter_map(|(_, value)| value.as_str())
+            .any(quotes)
+    {
         sentence.to_string()
     } else {
         "a value is not what the form takes there".to_string()
     }
 }
+
+#[cfg(test)]
+mod response_setting_tests;
 
 #[cfg(test)]
 mod tests {
@@ -458,8 +623,16 @@ mod tests {
     fn every_core_verb_has_its_forms_at_the_door() {
         let forms = forms();
         let core = core_gate::tables::core_decl().expect("the core's declaration");
-        let unread: Vec<&Name> = core.verbs.iter().flat_map(|v| [&v.input, &v.output]).filter(|f| !forms.typed.contains_key(*f) && !forms.bytes.contains(*f)).collect();
-        assert!(unread.is_empty(), "forms of core verbs the door does not read: {unread:?}");
+        let unread: Vec<&Name> = core
+            .verbs
+            .iter()
+            .flat_map(|v| [&v.input, &v.output])
+            .filter(|f| !forms.typed.contains_key(*f) && !forms.bytes.contains(*f))
+            .collect();
+        assert!(
+            unread.is_empty(),
+            "forms of core verbs the door does not read: {unread:?}"
+        );
     }
 
     /// Row hole-doc-replace: `memory.edit_document` takes the splice as it always did or the whole text replaced at a
@@ -472,31 +645,100 @@ mod tests {
         use core_rows::memory::{EntityId, Source};
         use serde_json::json;
         let forms = forms();
-        let schema = forms.schema(&Name::new("memory.document_edit")).expect("the form of memory.edit_document");
-        let fields: Vec<&String> = schema["properties"].as_object().expect("its fields").keys().collect();
-        for field in ["entity", "offset", "remove", "insert", "replace", "at", "source", "written_from"] {
+        let schema = forms
+            .schema(&Name::new("memory.document_edit"))
+            .expect("the form of memory.edit_document");
+        let fields: Vec<&String> = schema["properties"]
+            .as_object()
+            .expect("its fields")
+            .keys()
+            .collect();
+        for field in [
+            "entity",
+            "offset",
+            "remove",
+            "insert",
+            "replace",
+            "at",
+            "source",
+            "written_from",
+        ] {
             assert!(fields.iter().any(|f| *f == field), "{field} in {fields:?}");
         }
-        assert_eq!(schema["required"], json!(["entity", "source", "written_from"]), "{schema}");
-        assert!(schema["properties"]["replace"].to_string().contains("the whole new text"), "{schema}");
-        assert!(schema["properties"]["at"].to_string().contains("the pin"), "{schema}");
+        assert_eq!(
+            schema["required"],
+            json!(["entity", "source", "written_from"]),
+            "{schema}"
+        );
+        assert!(
+            schema["properties"]["replace"]
+                .to_string()
+                .contains("the whole new text"),
+            "{schema}"
+        );
+        assert!(
+            schema["properties"]["at"].to_string().contains("the pin"),
+            "{schema}"
+        );
         let verb = Name::new("memory.edit_document");
         let entity = EntityId::of(&[b"note".as_slice(), b"edit-form"]);
         let pin = OpId::of(&[b"op".as_slice()]);
         let e = serde_json::to_value(entity).unwrap();
-        let bytes = |v: Value| forms.args(&verb, &v.to_string(), None).expect("a verb of the core").map_err(|e| e.to_string());
+        let bytes = |v: Value| {
+            forms
+                .args(&verb, &v.to_string(), None)
+                .expect("a verb of the core")
+                .map_err(|e| e.to_string())
+        };
         let replace = bytes(json!({"entity": e, "replace": "whole", "at": pin, "source": "Observed", "written_from": []})).expect("the replace form");
-        assert_eq!(postcard::from_bytes::<DocumentEditForm>(&replace).unwrap(), DocumentEditForm::replace(entity, "whole".into(), Some(Version::of([pin])), Source::Observed, Vec::new()));
+        assert_eq!(
+            postcard::from_bytes::<DocumentEditForm>(&replace).unwrap(),
+            DocumentEditForm::replace(
+                entity,
+                "whole".into(),
+                Some(Version::of([pin])),
+                Source::Observed,
+                Vec::new()
+            )
+        );
         let splice = bytes(json!({"entity": e, "offset": 0, "remove": 4, "insert": "x", "source": "Observed", "written_from": []})).expect("the splice form");
-        assert_eq!(postcard::from_bytes::<DocumentEditForm>(&splice).unwrap(), DocumentEditForm::splice(entity, 0, 4, "x".into(), Source::Observed, Vec::new()));
-        let short = bytes(json!({"entity": e, "offset": 0, "insert": "x", "source": "Observed", "written_from": []}));
-        assert!(short.as_ref().is_err_and(|e| e.contains("missing field `remove`")), "{short:?}");
+        assert_eq!(
+            postcard::from_bytes::<DocumentEditForm>(&splice).unwrap(),
+            DocumentEditForm::splice(entity, 0, 4, "x".into(), Source::Observed, Vec::new())
+        );
+        let short = bytes(
+            json!({"entity": e, "offset": 0, "insert": "x", "source": "Observed", "written_from": []}),
+        );
+        assert!(
+            short
+                .as_ref()
+                .is_err_and(|e| e.contains("missing field `remove`")),
+            "{short:?}"
+        );
         let neither = bytes(json!({"entity": e, "source": "Observed", "written_from": []}));
-        assert!(neither.as_ref().is_err_and(|e| e.contains("neither a splice")), "{neither:?}");
-        let both = bytes(json!({"entity": e, "replace": "whole", "offset": 2, "remove": 1, "insert": "", "source": "Observed", "written_from": []}));
-        assert!(both.as_ref().is_err_and(|e| e.contains("leave out offset")), "{both:?}");
-        let quiet = bytes(json!({"entity": e, "replace": "whole", "offset": 0, "remove": 0, "insert": "", "at": null, "source": "Observed", "written_from": []}));
-        assert_eq!(postcard::from_bytes::<DocumentEditForm>(&quiet.expect("an empty splice beside a replace")).unwrap(), DocumentEditForm::replace(entity, "whole".into(), None, Source::Observed, Vec::new()));
+        assert!(
+            neither
+                .as_ref()
+                .is_err_and(|e| e.contains("neither a splice")),
+            "{neither:?}"
+        );
+        let both = bytes(
+            json!({"entity": e, "replace": "whole", "offset": 2, "remove": 1, "insert": "", "source": "Observed", "written_from": []}),
+        );
+        assert!(
+            both.as_ref().is_err_and(|e| e.contains("leave out offset")),
+            "{both:?}"
+        );
+        let quiet = bytes(
+            json!({"entity": e, "replace": "whole", "offset": 0, "remove": 0, "insert": "", "at": null, "source": "Observed", "written_from": []}),
+        );
+        assert_eq!(
+            postcard::from_bytes::<DocumentEditForm>(
+                &quiet.expect("an empty splice beside a replace")
+            )
+            .unwrap(),
+            DocumentEditForm::replace(entity, "whole".into(), None, Source::Observed, Vec::new())
+        );
     }
 
     /// Row hole-doc-read-inline: `memory.read_document_at` takes `offset` and `count`, or `tail`, beside `document` and
@@ -509,25 +751,71 @@ mod tests {
         use core_rows::memory::EntityId;
         use serde_json::json;
         let forms = forms();
-        let schema = forms.schema(&Name::new("memory.document_at")).expect("the form of memory.read_document_at");
-        let fields: Vec<&String> = schema["properties"].as_object().expect("its fields").keys().collect();
+        let schema = forms
+            .schema(&Name::new("memory.document_at"))
+            .expect("the form of memory.read_document_at");
+        let fields: Vec<&String> = schema["properties"]
+            .as_object()
+            .expect("its fields")
+            .keys()
+            .collect();
         for field in ["document", "at", "offset", "count", "tail"] {
             assert!(fields.iter().any(|f| *f == field), "{field} in {fields:?}");
         }
         assert_eq!(schema["required"], json!(["document"]), "{schema}");
-        assert_eq!(schema["properties"]["offset"]["anyOf"][0]["type"], "integer", "{schema}");
-        assert!(schema["properties"]["tail"].to_string().contains("the last"), "{schema}");
+        assert_eq!(
+            schema["properties"]["offset"]["anyOf"][0]["type"], "integer",
+            "{schema}"
+        );
+        assert!(
+            schema["properties"]["tail"]
+                .to_string()
+                .contains("the last"),
+            "{schema}"
+        );
         let verb = Name::new("memory.read_document_at");
         let document = DocumentId::head(EntityId::of(&[b"note".as_slice(), b"read-form"]));
         let pin = OpId::of(&[b"op".as_slice()]);
         let d = serde_json::to_value(document).unwrap();
-        let bytes = |v: Value| forms.args(&verb, &v.to_string(), None).expect("a verb of the core").map_err(|e| e.to_string());
+        let bytes = |v: Value| {
+            forms
+                .args(&verb, &v.to_string(), None)
+                .expect("a verb of the core")
+                .map_err(|e| e.to_string())
+        };
         let whole = bytes(json!({"document": d, "at": pin})).expect("the old form");
-        assert_eq!(whole, postcard::to_allocvec(&DocumentAt { document, at: Some(Version::of([pin])) }).unwrap(), "no slice: the old form's bytes");
-        let slice = bytes(json!({"document": d, "at": null, "offset": 3000, "count": 3000})).expect("a slice");
-        assert_eq!(postcard::from_bytes::<DocumentReadForm>(&slice).unwrap().slice, Slice { offset: Some(3000), count: Some(3000), tail: None });
+        assert_eq!(
+            whole,
+            postcard::to_allocvec(&DocumentAt {
+                document,
+                at: Some(Version::of([pin]))
+            })
+            .unwrap(),
+            "no slice: the old form's bytes"
+        );
+        let slice = bytes(json!({"document": d, "at": null, "offset": 3000, "count": 3000}))
+            .expect("a slice");
+        assert_eq!(
+            postcard::from_bytes::<DocumentReadForm>(&slice)
+                .unwrap()
+                .slice,
+            Slice {
+                offset: Some(3000),
+                count: Some(3000),
+                tail: None
+            }
+        );
         let tail = bytes(json!({"document": d, "tail": 500})).expect("a tail");
-        assert_eq!(postcard::from_bytes::<DocumentReadForm>(&tail).unwrap().slice, Slice { offset: None, count: None, tail: Some(500) });
+        assert_eq!(
+            postcard::from_bytes::<DocumentReadForm>(&tail)
+                .unwrap()
+                .slice,
+            Slice {
+                offset: None,
+                count: None,
+                tail: Some(500)
+            }
+        );
     }
 
     /// Every form of the core has its schema, read off its type; the form of a note's source in Memory's write has its
@@ -536,15 +824,47 @@ mod tests {
     fn every_core_form_has_the_schema_of_its_type() {
         let forms = forms();
         let started = std::time::Instant::now();
-        let schemas: Vec<(&Name, Value)> = forms.typed.keys().map(|name| (name, forms.schema(name).expect("a walked form"))).collect();
-        let with_fields = schemas.iter().filter(|(_, s)| s.get("properties").is_some()).count();
-        println!("core forms: {} schemas, {with_fields} with fields, in {:?}", schemas.len(), started.elapsed());
-        assert!(with_fields > 20, "the core's argument forms are structs with fields: {with_fields}");
+        let schemas: Vec<(&Name, Value)> = forms
+            .typed
+            .keys()
+            .map(|name| (name, forms.schema(name).expect("a walked form")))
+            .collect();
+        let with_fields = schemas
+            .iter()
+            .filter(|(_, s)| s.get("properties").is_some())
+            .count();
+        println!(
+            "core forms: {} schemas, {with_fields} with fields, in {:?}",
+            schemas.len(),
+            started.elapsed()
+        );
+        assert!(
+            with_fields > 20,
+            "the core's argument forms are structs with fields: {with_fields}"
+        );
         let give = forms.schema(&Name::new("grant.give")).expect("grant.give");
-        let names: Vec<&String> = give["properties"].as_object().expect("the fields of grant.give").keys().collect();
-        assert!(names.iter().any(|n| *n == "holder") && names.iter().any(|n| *n == "powers") && names.iter().any(|n| *n == "reach"), "{names:?}");
-        assert!(give["required"].as_array().is_some_and(|r| r.iter().any(|n| n == "holder")), "{give}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "reading every core form's schema took {:?}", started.elapsed());
+        let names: Vec<&String> = give["properties"]
+            .as_object()
+            .expect("the fields of grant.give")
+            .keys()
+            .collect();
+        assert!(
+            names.iter().any(|n| *n == "holder")
+                && names.iter().any(|n| *n == "powers")
+                && names.iter().any(|n| *n == "reach"),
+            "{names:?}"
+        );
+        assert!(
+            give["required"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|n| n == "holder")),
+            "{give}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "reading every core form's schema took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -552,27 +872,62 @@ mod tests {
         let forms = forms();
         let put = Name::new("secret.put");
         let text = r#"{"bindings":[],"placement":"BearerHeader","paid":false,"value":"abc"}"#;
-        let bytes = forms.args(&put, text, Some("value")).expect("a form line").expect("the form");
-        let read: core_gate::core_body::part_b::secret::PutArgs = postcard::from_bytes(&bytes).expect("the Rust form");
+        let bytes = forms
+            .args(&put, text, Some("value"))
+            .expect("a form line")
+            .expect("the form");
+        let read: core_gate::core_body::part_b::secret::PutArgs =
+            postcard::from_bytes(&bytes).expect("the Rust form");
         assert_eq!(read.value, b"abc");
-        let refused = forms.args(&put, text, None).expect("a form line").expect_err("a text is not bytes unless it came from the input");
+        let refused = forms
+            .args(&put, text, None)
+            .expect("a form line")
+            .expect_err("a text is not bytes unless it came from the input");
         assert_eq!(refused.form, Name::new("secret.put_args"));
-        assert_eq!(refused.why, "the field value: invalid type: string, expected a sequence");
+        assert_eq!(
+            refused.why,
+            "the field value: invalid type: string, expected a sequence"
+        );
     }
 
     /// Serde's sentence keeps the kind, what the form expects and the field, and no word a field holds.
     #[test]
     fn a_sentence_names_the_field_and_never_what_it_holds() {
-        let input = serde_json::json!({"a": "kept, expected shown", "b": ["kept", 300], "c": "Kept"});
+        let input =
+            serde_json::json!({"a": "kept, expected shown", "b": ["kept", 300], "c": "Kept"});
         let said = |sentence: &str| unquoted(sentence, &input);
-        assert_eq!(said(r#"invalid type: string "kept, expected shown", expected a sequence"#), "the field a: invalid type: string, expected a sequence");
-        assert_eq!(said("invalid value: integer `300`, expected u8"), "the field b[1]: invalid value: integer, expected u8");
-        assert_eq!(said("unknown variant `Kept`, expected `One` or `Two`"), "the field c: unknown variant, expected `One` or `Two`");
-        assert_eq!(said("invalid type: map, expected a string"), "invalid type: map, expected a string");
+        assert_eq!(
+            said(r#"invalid type: string "kept, expected shown", expected a sequence"#),
+            "the field a: invalid type: string, expected a sequence"
+        );
+        assert_eq!(
+            said("invalid value: integer `300`, expected u8"),
+            "the field b[1]: invalid value: integer, expected u8"
+        );
+        assert_eq!(
+            said("unknown variant `Kept`, expected `One` or `Two`"),
+            "the field c: unknown variant, expected `One` or `Two`"
+        );
+        assert_eq!(
+            said("invalid type: map, expected a string"),
+            "invalid type: map, expected a string"
+        );
         assert_eq!(said("missing field `value`"), "missing field `value`");
-        assert_eq!(said("a setting value nests at most 8 levels"), "a setting value nests at most 8 levels");
-        assert_eq!(said("the handle Kept is not one"), "a value is not what the form takes there");
-        assert_eq!(raw_bytes(r#""not hex""#), Err("the text is not hex".to_string()));
-        assert_eq!(raw_bytes("[1, 300]"), Err("the field [1]: invalid value: integer, expected u8".to_string()));
+        assert_eq!(
+            said("a setting value nests at most 8 levels"),
+            "a setting value nests at most 8 levels"
+        );
+        assert_eq!(
+            said("the handle Kept is not one"),
+            "a value is not what the form takes there"
+        );
+        assert_eq!(
+            raw_bytes(r#""not hex""#),
+            Err("the text is not hex".to_string())
+        );
+        assert_eq!(
+            raw_bytes("[1, 300]"),
+            Err("the field [1]: invalid value: integer, expected u8".to_string())
+        );
     }
 }
