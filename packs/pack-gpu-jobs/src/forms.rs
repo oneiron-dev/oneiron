@@ -24,6 +24,7 @@ pub mod names {
     pub const REDEMPTION: Name = Name::new("gpu.form.redemption");
     pub const BOUND_ORDER: Name = Name::new("gpu.form.bound_order");
     pub const PLACE_ARGS: Name = Name::new("gpu.form.place_args");
+    pub const ORDER_QUERY: Name = Name::new("gpu.form.order_query");
     pub const ORDER_REF: Name = Name::new("gpu.form.order_ref");
     pub const ORDER_SEEN: Name = Name::new("gpu.form.order_seen");
     pub const CALLER_KEY: Name = Name::new("gpu.form.caller_key");
@@ -791,6 +792,235 @@ pub struct PassReport {
     pub let_go: Vec<Id>,
 }
 
+// ---- The wait history: one crossing per pre-start wait and per backlog with no start ----
+
+/// The names of the wait history, which the declaration registers beside the pack's own: its Setting, its
+/// kinds, the selector of `gpu.order.read` and the purposes of its ids.
+pub mod waits {
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::base::register::Name;
+    /// Vault Int, normal: how long an order's wait for its first start, and a backlog of the issuer queue with no
+    /// real start, run before each crosses, once. Zero: the first observation that may cross. Below zero reads as
+    /// zero. Both detectors read the value in force at each pass; no order carries a value of its own.
+    pub const AFTER_MS: Name = Name::new("gpu.wait.after_ms");
+    /// Its default: an hour.
+    pub const AFTER_MS_DEFAULT: i64 = 3_600_000;
+    /// What crossed, written once each: beside an order (`<order>/...`) its crossings, its place at a crossing of
+    /// the queue, the starts the serving side proved and the notices it anchors; the queue's own crossings are
+    /// keyed by the incident id and name their members by id alone.
+    pub const HISTORY: Name = Name::new("gpu.wait_history");
+    /// Where each wait stands: one row beside each order the placing pass saw (`<order>/`), one per place
+    /// for the share of the issuer queue there.
+    pub const CURSOR: Name = Name::new("gpu.wait_cursor");
+    /// Pending changes between placing passes, removed when the pass consumes them.
+    pub const CHANGE: Name = Name::new("gpu.wait_change");
+    pub const ALL: &[Name] = &[HISTORY, CURSOR, CHANGE];
+    /// The selector of `gpu.order.read`: these four bytes, as they are, right after the order's reference.
+    pub const SELECTOR: [u8; 4] = *b"wait";
+    pub const TAG: &[u8] = &SELECTOR;
+    /// The id of an order's crossing: from the vault's place, the order and the spell's generation.
+    pub const ORDER_SPELL: Purpose = Purpose::new("gpu.wait_order");
+    /// The id of a crossing of the queue: from the vault's place and the spell's generation.
+    pub const QUEUE_SPELL: Purpose = Purpose::new("gpu.wait_queue");
+    /// The id of a notice owed to a return destination: from the vault's place, its order and its causes.
+    pub const NOTICE: Purpose = Purpose::new("gpu.wait_notice");
+    pub const PURPOSES: &[Purpose] = &[ORDER_SPELL, QUEUE_SPELL, NOTICE];
+}
+
+/// The answer of `gpu.order.read` with the selector `wait`: the crossings of the order's own waits and those of the
+/// queue's backlogs it was a member of, by `(at, id)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitHistory {
+    pub order: Id,
+    pub events: Vec<WaitEvent>,
+}
+
+/// One crossing: of the issuer queue's backlog with no start (`queue`), else of the order's own wait for its first
+/// start. `since`: when the wait began; `at`: when it crossed; `active`: that wait still goes on. `members`: each
+/// order as it waited at the crossing, cut to what the reader is shown, by id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitEvent {
+    pub id: Id,
+    pub queue: bool,
+    pub since: Moment,
+    pub at: Moment,
+    pub active: bool,
+    pub members: Vec<WaitMember>,
+}
+
+/// One order at a crossing: its reasons as its state gave them for the machines it may run on, by machine (none
+/// first), word, key and time, each once; and the earliest moment one of them clears, when one says so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitMember {
+    pub order: Id,
+    pub blocked: Vec<Blocker>,
+    pub earliest: Option<Moment>,
+}
+
+/// Only `gpu.order.read` has this selector. Other verbs still take exactly `OrderRef`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OrderQuery {
+    pub order: Id,
+    #[serde(default, serialize_with = "write_selector", deserialize_with = "read_selector")]
+    pub wait: bool,
+}
+
+fn write_selector<S: serde::Serializer>(wait: &bool, to: S) -> Result<S::Ok, S::Error> {
+    if to.is_human_readable() {
+        wait.serialize(to)
+    } else if *wait {
+        waits::SELECTOR.serialize(to)
+    } else {
+        to.serialize_unit()
+    }
+}
+
+fn read_selector<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    if from.is_human_readable() {
+        return bool::deserialize(from);
+    }
+    match remaining_bytes(from)?.as_slice() {
+        [] => Ok(false),
+        waits::TAG => Ok(true),
+        _ => Err(serde::de::Error::custom("unknown order read selector")),
+    }
+}
+
+/// The answer has no extra discriminant. The request chooses the response shape at
+/// the Gate. A form walker sees only the response, so it must consume a whole form.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum OrderAnswer {
+    Plain(OrderSeen),
+    Wait(WaitHistory),
+}
+
+impl<'de> Deserialize<'de> for OrderAnswer {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum Text {
+                Plain(OrderSeen),
+                Wait(WaitHistory),
+            }
+            return Ok(match Text::deserialize(from)? {
+                Text::Plain(value) => Self::Plain(value),
+                Text::Wait(value) => Self::Wait(value),
+            });
+        }
+        let bytes = remaining_bytes(from)?;
+        let plain = postcard::take_from_bytes::<OrderSeen>(&bytes);
+        let wait = postcard::take_from_bytes::<WaitHistory>(&bytes);
+        match (plain, wait) {
+            (Ok((_, [])), Ok((_, []))) => Err(serde::de::Error::custom("ambiguous order answer")),
+            (Ok((order, [])), _) => Ok(Self::Plain(order)),
+            (_, Ok((history, []))) => Ok(Self::Wait(history)),
+            _ => Err(serde::de::Error::custom("invalid order answer")),
+        }
+    }
+}
+
+// Postcard has no deserialize_any. At the end of a top-level form every remaining
+// byte reads as a u8, with no length or option tag before it.
+fn remaining_bytes<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+    struct Tail;
+    impl<'de> serde::de::Visitor<'de> for Tail {
+        type Value = Vec<u8>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the remaining postcard bytes")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+            let mut bytes = Vec::new();
+            while let Ok(Some(byte)) = seq.next_element::<u8>() {
+                bytes.push(byte);
+            }
+            Ok(bytes)
+        }
+    }
+    from.deserialize_tuple(usize::MAX, Tail)
+}
+
+/// A `gpu.wait_cursor` row beside an order: where its waits stand as the last placing pass that saw it left them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderWaitCursor {
+    /// The generation of its current or last spell: how many it began.
+    pub generation: u32,
+    /// The start of its current spell; `None` between spells.
+    pub since: Option<Moment>,
+    /// The current spell crossed: it crosses no more.
+    pub crossed: bool,
+    /// The last blocked pass of the spell named a condition, not only a retry's or an attempt's wait: an admission
+    /// after it is progress, and closes the spell.
+    pub held: bool,
+    /// The spell is the watch for a first start that began at such an admission: a wait the order falls back into
+    /// before any start begins a spell of its own.
+    pub cleared: bool,
+    /// A start of the order is proved: no crossing of its own follows, whatever waits later.
+    pub started: bool,
+    /// Last assignment inspected, and last proved start taken as progress. Assignments
+    /// are sequential, with one immutable key each. A retry has a new number and key.
+    pub assigned: u16,
+    pub starts_seen: u16,
+    /// Since when it is in the queue's backlog; `None` while it is not.
+    pub queued_since: Option<Moment>,
+}
+
+/// The `gpu.wait_cursor` row of the issuer queue.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueWaitCursor {
+    /// The vault-specific basis of the queue generation. Retained through turnover.
+    pub issuer: Option<Id>,
+    /// The generation of its current or last spell.
+    pub generation: u32,
+    /// The start of the backlog's current spell with no start; `None` while nobody waits.
+    pub since: Option<Moment>,
+    pub crossed: bool,
+    /// The share of the backlog at this place, by id.
+    pub members: Vec<Id>,
+    /// The issuer's time at the last write: no later pass reads its time as earlier.
+    pub at: Moment,
+}
+
+/// A `gpu.wait_history` row beside an order: one crossing as this order waited at it, written once. Of its own
+/// spell (`<order>/c<generation>`), or of the queue's (`<order>/q<incident>`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitMark {
+    pub id: Id,
+    pub generation: u32,
+    pub since: Moment,
+    pub at: Moment,
+    pub blocked: Vec<Blocker>,
+    pub earliest: Option<Moment>,
+}
+
+/// A `gpu.wait_history` row of the queue (by incident id): one crossing, its members by id. Written once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueCrossing {
+    pub id: Id,
+    pub since: Moment,
+    pub at: Moment,
+    pub members: Vec<Id>,
+}
+
+/// A `gpu.wait_history` row beside an attempt (`<order>/s<n>`): the serving side saw attempt `n` run, under this
+/// key on this machine, at `at`. Written once, before a later observation can write over the attempt's row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitStart {
+    pub key: Id,
+    pub machine: Id,
+    pub at: Moment,
+}
+
+/// A `gpu.wait_history` row beside the order it is anchored to (`<order>/n<id>`): a notice owed to the return
+/// destination of that order's binding, for these crossings. Written once; another part delivers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitNotice {
+    pub id: Id,
+    pub causes: Vec<Id>,
+}
+
 // ---- The forms of the port `gpu.scope` ----
 
 /// The bounds every launch requires by default: each workload is kept out of the others' files, signals and
@@ -967,7 +1197,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<BoundOrder>(names::BOUND_ORDER);
     w.form::<PlaceAtDoor>(names::PLACE_ARGS);
     w.form::<OrderRef>(names::ORDER_REF);
-    w.form::<OrderSeen>(names::ORDER_SEEN);
+    w.form::<OrderQuery>(names::ORDER_QUERY);
+    w.form::<OrderAnswer>(names::ORDER_SEEN);
     w.form::<CallerKey>(names::CALLER_KEY);
     w.form::<OrderFound>(names::ORDER_FOUND);
     w.form::<CancelArgs>(names::CANCEL_ARGS);

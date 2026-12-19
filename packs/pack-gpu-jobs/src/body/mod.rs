@@ -9,9 +9,10 @@ mod renting;
 mod serving;
 #[cfg(test)]
 mod tests;
+mod waits;
 
 use crate::declaration::declaration;
-use crate::forms::{AttemptRow, OrderStateRow, PlacementRow};
+use crate::forms::{AttemptRow, OrderRef, OrderStateRow, PlacementRow};
 use crate::{fleet, jobs, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -213,6 +214,27 @@ impl Call<'_> {
     }
 }
 
+/// `gpu.order.read`: the order's reference alone reads the order as before. Followed by exactly the four bytes
+/// `wait`, it reads the order's wait history, after the same read of the order let the caller see it. Any other
+/// tail is refused before anything is read.
+fn order_verb(call: &Call, name: &Name) -> Result<Answer, Refusal> {
+    if name != &verbs::ORDER_READ {
+        return waits::order_answer(call, name);
+    }
+    let why = "the arguments do not read as the verb's form";
+    let unreadable = || refuse(words::INPUT_UNREADABLE, why);
+    let read = postcard::take_from_bytes::<OrderRef>(&call.input.args);
+    let (OrderRef { order }, tail) = read.map_err(|_| unreadable())?;
+    match tail {
+        [] => orders::order_verb(call, name),
+        tail if tail == crate::forms::waits::TAG => {
+            orders::order_verb(call, name)?;
+            waits::history(call, order)
+        }
+        _ => Err(unreadable()),
+    }
+}
+
 /// What a port call that did not answer becomes for the caller: a wait on the held act, or the refusal.
 pub(crate) fn not_answered(answer: PortAnswer) -> Result<Answer, Refusal> {
     match answer {
@@ -245,12 +267,12 @@ impl CompiledBody for GpuBody {
         match name {
             n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
-            n if n.is_under(&kinds::ORDER) => orders::order_verb(&call, name),
+            n if n.is_under(&kinds::ORDER) => order_verb(&call, name),
             n if n == &fleet::REPORT => fleet::report(&call),
             n if n == &fleet::OBSERVE => fleet::observe(&call),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),
-            n if n == &jobs::LOOP_PLACE => placing::pass(&call),
-            n if n == &jobs::LOOP_SERVE => serving::pass(&call),
+            n if n == &jobs::LOOP_PLACE => waits::placed(&call, placing::pass(&call)?),
+            n if n == &jobs::LOOP_SERVE => waits::served(&call, serving::pass(&call)?),
             n if n == &verbs::ATTEMPT_WRITE_OFF => serving::write_off(&call),
             n if n == &verbs::BOX_RENT => renting::rent(&call),
             n if n == &verbs::BOX_UP_TOLD => renting::up_told(&call),

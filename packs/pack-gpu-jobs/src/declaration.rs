@@ -1,6 +1,7 @@
 //! The declaration of the GPU jobs pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
+use crate::forms::waits;
 use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
@@ -68,7 +69,11 @@ pub fn declaration() -> Declaration {
     // One operation of its own port `gpu.rent` is filled here: `gpu.rent.up_told`.
     d.ports_filled = vec![ports::RENT];
     d.words = Words {
-        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        purposes: purposes::ALL
+            .iter()
+            .chain(waits::PURPOSES)
+            .map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name"))
+            .collect(),
         // A body cannot end a receipt in a word of its own: none is declared.
         receipt_words: Vec::new(),
         error_words: words::ALL.to_vec(),
@@ -86,9 +91,16 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     kinds::ALL
         .iter()
+        .chain(waits::ALL)
         .cloned()
         .map(|name| {
-            let erased_with = if name == kinds::ORDER { kinds::OF_AN_ORDER } else if name == kinds::BOX { kinds::OF_A_BOX } else { &[] }.to_vec();
+            let erased_with = if name == kinds::ORDER {
+                [kinds::OF_AN_ORDER, waits::ALL].concat()
+            } else if name == kinds::BOX {
+                kinds::OF_A_BOX.to_vec()
+            } else {
+                Vec::new()
+            };
             KindDecl { erased_with, ..KindDecl::new(name.clone(), name, Shape::Table) }
         })
         .collect()
@@ -157,7 +169,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::LAUNCH, effects::STOP]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP, ports::SCOPE_SIGNAL, ports::SCOPE_FORGET]);
     vec![
         VerbDecl::read(verbs::WORKLOAD_READ, form::WORKLOAD_REF, form::WORKLOAD_SEEN),
-        VerbDecl::read(verbs::ORDER_READ, form::ORDER_REF, form::ORDER_SEEN),
+        VerbDecl::read(verbs::ORDER_READ, form::ORDER_QUERY, form::ORDER_SEEN),
         VerbDecl::read(verbs::ORDER_LIST, form::NOTHING, form::ORDERS_SEEN),
         // A caller learns whether its order stands without placing one.
         VerbDecl::read(verbs::ORDER_BY_KEY, form::CALLER_KEY, form::ORDER_FOUND),
@@ -286,6 +298,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::QUOTE_VALID_MS, QUOTE_VALID_MS),
         // A box that is letting go and that its provider still shows is asked to go again after this long.
         int(keys::RENT_DOWN_AGAIN_AFTER_MS, RENT_DOWN_AGAIN_AFTER_MS),
+        // How long an order waits for its first start, and the issuer queue holds a backlog with no start, before
+        // each crosses once into the wait history. Zero: at the first observation that may cross.
+        int(waits::AFTER_MS, waits::AFTER_MS_DEFAULT),
         // RISKY: it decides what is placed, what is written unconfirmed and what a machine still starts. The old
         // key it stands for counted steps and meant two; a value under two cadences of the serving loop is read
         // as two cadences, and there is no other floor.
