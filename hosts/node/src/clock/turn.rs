@@ -20,7 +20,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread;
 
 const OPENED: &str = "turn started with the vault's recall";
@@ -159,7 +159,7 @@ pub(crate) fn run_turn(t: &Turn, allow_exec: &mut dyn FnMut() -> bool) -> Outcom
     let ran = match run_harness(t, &valid, &opening) {
         Ok(r) => r,
         Err(cat) => {
-            let _ = record_unread(t, &valid, &opening, "harness failed to start");
+            let _ = record_unread(t, &valid, &opening, exec_failure_why(cat));
             return Outcome::failed(cat);
         }
     };
@@ -831,27 +831,58 @@ fn exec_harness(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|_| "harness_spawn_failed")?;
-    let mut stdin_pipe = child.stdin.take().ok_or("harness_spawn_failed")?;
+    let stdin_pipe = child.stdin.take().ok_or("harness_spawn_failed")?;
     let stdout_pipe = child.stdout.take().ok_or("harness_spawn_failed")?;
-    let mut stderr_pipe = child.stderr.take().ok_or("harness_spawn_failed")?;
+    let stderr_pipe = child.stderr.take().ok_or("harness_spawn_failed")?;
 
-    let out_res = thread::scope(|scope| {
-        scope.spawn(move || {
-            let _ = stdin_pipe.write_all(input);
+    let (stdin_res, out_res) = pump_harness_pipes(stdin_pipe, stdout_pipe, stderr_pipe, input);
+    let status = child.wait().map_err(|_| "harness_wait_failed")?;
+    build_harness_run(status, stdin_res, out_res)
+}
+
+fn exec_failure_why(category: &str) -> &'static str {
+    match category {
+        "harness_stdin_failed" => "harness prompt could not be written to stdin",
+        "harness_wait_failed" => "harness exit status could not be awaited",
+        _ => "harness failed to start",
+    }
+}
+
+fn pump_harness_pipes(
+    mut stdin_pipe: ChildStdin,
+    stdout_pipe: ChildStdout,
+    mut stderr_pipe: ChildStderr,
+    input: &[u8],
+) -> (io::Result<()>, io::Result<(Vec<u8>, bool)>) {
+    thread::scope(|scope| {
+        let stdin_handle = scope.spawn(move || {
+            let res = stdin_pipe.write_all(input);
             drop(stdin_pipe);
+            res
         });
         scope.spawn(move || {
             let _ = io::copy(&mut stderr_pipe, &mut io::sink());
         });
-        read_bounded(stdout_pipe, MAX_TRANSCRIPT_BYTES)
-    });
+        let out_res = read_bounded(stdout_pipe, MAX_TRANSCRIPT_BYTES);
+        let stdin_res = stdin_handle
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("harness stdin thread panicked")));
+        (stdin_res, out_res)
+    })
+}
 
-    let status = child.wait().map_err(|_| "harness_wait_failed")?;
-    let transcript = classify_transcript(out_res);
+fn build_harness_run(
+    status: ExitStatus,
+    stdin_res: io::Result<()>,
+    out_res: io::Result<(Vec<u8>, bool)>,
+) -> Result<HarnessRun, &'static str> {
+    if stdin_res.is_err() && status.code() == Some(0) && status.signal().is_none() {
+        return Err("harness_stdin_failed");
+    }
     Ok(HarnessRun {
         code: status.code(),
         signal: status.signal(),
-        transcript,
+        transcript: classify_transcript(out_res),
     })
 }
 

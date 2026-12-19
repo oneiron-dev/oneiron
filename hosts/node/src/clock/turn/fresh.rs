@@ -18,9 +18,9 @@
 //! failure names why. A first turn pins none and shows none.
 
 use super::{
-    OPENED, Opening, Outcome, RoomSnapshot, Turn, Validated, exec_harness, finish_turn,
-    has_unkept_message, open_turn, prompt_stdin, read_turn, record_unread, snapshot_room,
-    validate_session, validate_token, validate_with,
+    OPENED, Opening, Outcome, RoomSnapshot, Turn, Validated, exec_failure_why, exec_harness,
+    finish_turn, has_unkept_message, open_turn, prompt_stdin, read_turn, record_unread,
+    snapshot_room, validate_session, validate_token, validate_with,
 };
 use serde_json::{Value, json};
 
@@ -59,12 +59,12 @@ struct Ask<'a> {
     outcome_bytes: usize,
 }
 
-/// A fresh turn opened and verified in the room, and what its harness reads.
+/// A fresh turn opened and verified in the room, before release.
 struct Opened {
     valid: Validated,
     snapshot: RoomSnapshot,
     opening: Opening,
-    input: Vec<u8>,
+    previous: Option<String>,
 }
 
 /// Runs ONE fresh turn of `t` (whose `resume` is not read): `entry_args`, the locally approved arguments (the form
@@ -87,28 +87,27 @@ pub(crate) fn run_fresh(
         predecessor,
         outcome_bytes,
     };
-    let opened = match open_fresh(t, &ask) {
-        Ok(opened) => opened,
+    let (opened, input) = match open_fresh(t, &ask)
+        .and_then(|opened| release_fresh(t, &opened, &ask, allow_exec).map(|input| (opened, input)))
+    {
+        Ok(ready) => ready,
         Err(cat) => return Outcome::failed(cat),
     };
-    if !allow_exec() {
-        return Outcome::failed("exec_denied");
-    }
     let args: Vec<&str> = [PRINT]
         .into_iter()
         .chain(entry_args.iter().copied())
         .collect();
-    match exec_harness(t, &opened.valid, &args, &opened.input) {
+    match exec_harness(t, &opened.valid, &args, &input) {
         Ok(ran) => finish_turn(t, &opened.valid, &opened.snapshot, &opened.opening, ran),
         Err(cat) => {
-            let _ = record_unread(t, &opened.valid, &opened.opening, "harness failed to start");
+            let _ = record_unread(t, &opened.valid, &opened.opening, exec_failure_why(cat));
             Outcome::failed(cat)
         }
     }
 }
 
-/// Everything before the go-ahead: the checks, the pinned turn read and shown, the turn opened by the real start
-/// hook and verified, then the pinned turn read again at use.
+/// Everything before the go-ahead: the checks, the pinned turn read and verified, and the turn opened by the real
+/// start hook and verified.
 fn open_fresh(t: &Turn, ask: &Ask) -> Result<Opened, &'static str> {
     let model = validate_ask(ask)?;
     let valid = validate_with(t, |t| validate_session(&t.session))?;
@@ -116,19 +115,41 @@ fn open_fresh(t: &Turn, ask: &Ask) -> Result<Opened, &'static str> {
     let previous = previous_outcome(t, &valid, ask)?;
     let snapshot = snapshot_room(t, &valid)?;
     let opening = open_turn(t, &valid, &snapshot)?;
-    if let Err(cat) = recheck(t, &valid, ask, previous.as_deref()) {
-        let why = "the previous outcome did not read the same at use";
-        let _ = record_unread(t, &valid, &opening, why);
-        return Err(cat);
-    }
-    let pinned = ask.predecessor.map(|(id, _)| id);
-    let input = fresh_stdin(&opening.recall, pinned.zip(previous.as_deref()), &t.task);
     Ok(Opened {
         valid,
         snapshot,
         opening,
-        input,
+        previous,
     })
+}
+
+/// Release check tied to `allow_exec`: once release is granted, re-read the pinned turn under the lead's reach and
+/// verify it still matches before constructing harness stdin.
+fn release_fresh(
+    t: &Turn,
+    opened: &Opened,
+    ask: &Ask,
+    allow_exec: &mut dyn FnMut() -> bool,
+) -> Result<Vec<u8>, &'static str> {
+    if !allow_exec() {
+        return Err("exec_denied");
+    }
+    let verified = match recheck(t, &opened.valid, ask, opened.previous.as_deref()) {
+        Ok(block) => block,
+        Err(cat) => {
+            if cat != "predecessor_unread" {
+                let why = "the previous outcome did not read the same at use";
+                let _ = record_unread(t, &opened.valid, &opened.opening, why);
+            }
+            return Err(cat);
+        }
+    };
+    let pinned = ask.predecessor.map(|(id, _)| id);
+    Ok(fresh_stdin(
+        &opened.opening.recall,
+        pinned.zip(verified.as_deref()),
+        &t.task,
+    ))
 }
 
 /// The invocation's own inputs, checked before any effect: the entry and, with a pin, the checkout's revision and the
@@ -205,12 +226,27 @@ fn previous_outcome(t: &Turn, v: &Validated, ask: &Ask) -> Result<Option<String>
     block.map(Some).ok_or("predecessor_unfit")
 }
 
-/// Recheck at use: the pinned turn read again once the turn is open gives the same block, or nothing is released.
-fn recheck(t: &Turn, v: &Validated, ask: &Ask, previous: Option<&str>) -> Result<(), &'static str> {
+/// Recheck at release: the pinned turn read again once release is granted gives the same block, or nothing is
+/// released. Returns the freshly read block.
+fn recheck(
+    t: &Turn,
+    v: &Validated,
+    ask: &Ask,
+    previous: Option<&str>,
+) -> Result<Option<String>, &'static str> {
     let again = previous_outcome(t, v, ask)?;
     (again.as_deref() == previous)
-        .then_some(())
+        .then_some(again)
         .ok_or("predecessor_changed")
+}
+
+/// Drop only the leading opening message if present; later answer parts are kept verbatim even if they begin with
+/// [`OPENED`].
+fn strip_opening<'a>(texts: &'a [&'a str]) -> &'a [&'a str] {
+    match texts {
+        [first, rest @ ..] if first.starts_with(OPENED) => rest,
+        all => all,
+    }
 }
 
 /// The outcome the pinned turn kept, as kept: its messages after its opening, in order. `None` unless it is exactly
@@ -227,11 +263,25 @@ fn kept_outcome(turn: &Value, t: &Turn, id: &str) -> Option<String> {
         .iter()
         .map(|m| m["text"].as_str())
         .collect::<Option<_>>()?;
-    let outcome: String = texts
-        .into_iter()
-        .filter(|text| !text.starts_with(OPENED))
-        .collect();
+    let outcome: String = strip_opening(&texts).iter().copied().collect();
     (!outcome.trim().is_empty()).then_some(outcome)
+}
+
+/// Largest `shown <= limit` whose exact emitted cut block fits in `most` bytes, or `None` if even 0 does not fit.
+fn max_shown(limit: usize, most: usize, block_len: impl Fn(usize) -> usize) -> Option<usize> {
+    if block_len(0) > most {
+        return None;
+    }
+    let (mut lo, mut hi) = (0, limit);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if block_len(mid) <= most {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some(lo)
 }
 
 /// The block of the previous outcome in at most `most` bytes, its blank lines counted: labelled with the turn's full
@@ -257,7 +307,13 @@ fn fitted_block(
             outcome.len()
         )
     };
-    let left = most.checked_sub(head(outcome.len()).len() + rest.len() + 2)?;
+    let left = max_shown(outcome.len(), most, |shown| {
+        head(shown)
+            .len()
+            .saturating_add(shown)
+            .saturating_add(rest.len())
+            .saturating_add(2)
+    })?;
     let cut = &outcome[..outcome.floor_char_boundary(left)];
     Some(format!("{}\n{cut}\n{rest}", head(cut.len())))
 }
