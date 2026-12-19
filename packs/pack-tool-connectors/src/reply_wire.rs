@@ -22,7 +22,10 @@ const POLL_INTERVAL_MILLIS_PER_SEC: u64 = 1_000;
 /// The headers of one POST of a JSON body, beside the credential the broker places: the content type, what it
 /// accepts, and the session when there is one.
 pub fn json_post_headers(session: Option<&str>) -> Vec<(&'static str, String)> {
-    let mut headers = vec![("content-type", "application/json".to_owned()), ("accept", ACCEPT_BOTH.to_owned())];
+    let mut headers = vec![
+        ("content-type", "application/json".to_owned()),
+        ("accept", ACCEPT_BOTH.to_owned()),
+    ];
     if let Some(session) = session {
         headers.push((SESSION_HEADER, session.to_owned()));
     }
@@ -43,7 +46,10 @@ impl ReplyFault {
     pub fn refusal(self, unreadable: Refusal) -> Refusal {
         match self {
             ReplyFault::Unreadable => unreadable,
-            ReplyFault::ServerAsked => Refusal::new(crate::words::SERVER_ASKED, "the server asked something of its own inside its reply, which this build does not answer; nothing was sent for it"),
+            ReplyFault::ServerAsked => Refusal::new(
+                crate::words::SERVER_ASKED,
+                "the server asked something of its own inside its reply, which this build does not answer; nothing was sent for it",
+            ),
         }
     }
 }
@@ -73,7 +79,12 @@ pub struct EventStream<'a> {
 
 impl<'a> EventStream<'a> {
     pub fn new(body: &'a str) -> Self {
-        Self { rest: body, data: String::new(), id_buffer: String::new(), last_event_id: String::new() }
+        Self {
+            rest: body,
+            data: String::new(),
+            id_buffer: String::new(),
+            last_event_id: String::new(),
+        }
     }
 
     /// The next answer to `id` or server request. One pass over the body: each line is read once.
@@ -166,8 +177,13 @@ pub fn read_reply(
         }
     }
     let value: Value = serde_json::from_slice(body).map_err(|_| ReplyFault::Unreadable)?;
-    let asks = |message: &Value| message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null());
-    if value.as_array().map_or(asks(&value), |batch| batch.iter().any(asks)) {
+    let asks = |message: &Value| {
+        message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null())
+    };
+    if value
+        .as_array()
+        .map_or(asks(&value), |batch| batch.iter().any(asks))
+    {
         return Err(ReplyFault::ServerAsked);
     }
     let found = match value {
@@ -198,7 +214,10 @@ pub fn tool_result(mut message: Value) -> Option<ToolReply> {
     }
     let result = message.get_mut("result")?;
     Some(ToolReply {
-        content: result.get_mut("content").map(Value::take).unwrap_or_else(|| Value::Array(Vec::new())),
+        content: result
+            .get_mut("content")
+            .map(Value::take)
+            .unwrap_or_else(|| Value::Array(Vec::new())),
         structured_content: result.get_mut("structuredContent").map(Value::take),
         is_error: result.get("isError").and_then(Value::as_bool) == Some(true),
         rpc_error: None,
@@ -208,8 +227,14 @@ pub fn tool_result(mut message: Value) -> Option<ToolReply> {
 /// A 429 of either wire, a tool server's or a described API's (old `connector_call_host/sent.rs`, FIX 11025): the
 /// server refused for its rate before any tool ran, and its wait is read from `Retry-After` (seconds or a date).
 /// `None` for any other status.
-pub fn rate_wait(status: u16, retry_after: Option<&str>, now_unix_secs: u64) -> Option<Option<u64>> {
-    (status == 429).then(|| retry_after.and_then(|value| crate::http_call::retry_after_secs(value, now_unix_secs)))
+pub fn rate_wait(
+    status: u16,
+    retry_after: Option<&str>,
+    now_unix_secs: u64,
+) -> Option<Option<u64>> {
+    (status == 429).then(|| {
+        retry_after.and_then(|value| crate::http_call::retry_after_secs(value, now_unix_secs))
+    })
 }
 
 /// What the status of an answer to a retried call says before its body is read: a 5xx may have acted
@@ -240,12 +265,18 @@ pub fn remote_task_from_result(message: &Value) -> Option<RemoteTask> {
     if id.is_empty() {
         return None;
     }
-    let poll_after_secs = task.get("pollInterval").and_then(Value::as_u64).map(|millis| millis.div_ceil(POLL_INTERVAL_MILLIS_PER_SEC));
-    Some(RemoteTask { id: id.to_owned(), poll_after_secs })
+    let poll_after_secs = task
+        .get("pollInterval")
+        .and_then(Value::as_u64)
+        .map(|millis| millis.div_ceil(POLL_INTERVAL_MILLIS_PER_SEC));
+    Some(RemoteTask {
+        id: id.to_owned(),
+        poll_after_secs,
+    })
 }
 
 /// Reads one complete MCP Streamable HTTP reply (`application/json` or `text/event-stream`)
-/// for `expected_id` (a JSON string or integer) and returns the whole JSON-RPC 2.0 response
+/// for `expected_id` (a JSON string or number) and returns the whole JSON-RPC 2.0 response
 /// object (`result` object or well-shaped `error`). In SSE, only valid JSON-RPC notifications
 /// without `id` are ignored, every data event must be terminated, and the whole stream is
 /// validated to EOF. Any server RPC request yields [`ReplyFault::ServerAsked`].
@@ -258,11 +289,9 @@ pub fn complete_message(
     if body.len() > bounds.reply_bytes || !is_valid_request_id(expected_id) {
         return Err(ReplyFault::Unreadable);
     }
-    let media = parse_media_type(content_type).ok_or(ReplyFault::Unreadable)?;
-    let text = std::str::from_utf8(body).map_err(|_| ReplyFault::Unreadable)?;
-    match media {
-        MediaKind::Json => complete_json_message(text, expected_id),
-        MediaKind::EventStream => complete_sse_message(text, expected_id),
+    match parse_media_type(content_type).ok_or(ReplyFault::Unreadable)? {
+        MediaKind::Json => complete_json_message(body, expected_id),
+        MediaKind::EventStream => complete_sse_message(body, expected_id),
     }
 }
 
@@ -280,28 +309,35 @@ enum WireMessage {
 
 #[derive(Default)]
 struct SseBuffer {
-    data: Option<String>,
+    data: Option<Vec<u8>>,
     in_event: bool,
 }
 
+fn split_sse_field(line: &[u8]) -> (&[u8], &[u8]) {
+    match line.iter().position(|&b| b == b':') {
+        Some(pos) => (&line[..pos], &line[pos + 1..]),
+        None => (line, &[]),
+    }
+}
+
 impl SseBuffer {
-    fn push_line(&mut self, line: &str) -> Option<String> {
+    fn push_line(&mut self, line: &[u8]) -> Option<Vec<u8>> {
         if line.is_empty() {
             self.in_event = false;
             return self.data.take();
         }
-        if line.starts_with(':') {
+        if line.starts_with(b":") {
             return None;
         }
         self.in_event = true;
-        let (field, raw_value) = line.split_once(':').unwrap_or((line, ""));
-        if field == "data" {
-            let value = raw_value.strip_prefix(' ').unwrap_or(raw_value);
+        let (field, raw_value) = split_sse_field(line);
+        if field == b"data" {
+            let value = raw_value.strip_prefix(b" ").unwrap_or(raw_value);
             match &mut self.data {
-                None => self.data = Some(value.to_owned()),
+                None => self.data = Some(value.to_vec()),
                 Some(data) => {
-                    data.push('\n');
-                    data.push_str(value);
+                    data.push(b'\n');
+                    data.extend_from_slice(value);
                 }
             }
         }
@@ -333,7 +369,7 @@ fn is_json_integer(value: &Value) -> bool {
 }
 
 fn is_valid_request_id(value: &Value) -> bool {
-    value.is_string() || is_json_integer(value)
+    matches!(value, Value::String(_) | Value::Number(_))
 }
 
 fn is_error_object(value: &Value) -> bool {
@@ -360,8 +396,7 @@ fn is_server_request(value: &Value) -> bool {
     let Some(fields) = value.as_object() else {
         return false;
     };
-    fields.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-        && is_server_request_fields(fields)
+    fields.get("jsonrpc").and_then(Value::as_str) == Some("2.0") && is_server_request_fields(fields)
 }
 
 fn is_notification_fields(fields: &serde_json::Map<String, Value>) -> bool {
@@ -375,10 +410,7 @@ fn is_notification_fields(fields: &serde_json::Map<String, Value>) -> bool {
         && fields.get("params").is_none_or(Value::is_object)
 }
 
-fn is_matching_answer_fields(
-    fields: &serde_json::Map<String, Value>,
-    expected_id: &Value,
-) -> bool {
+fn is_matching_answer_fields(fields: &serde_json::Map<String, Value>, expected_id: &Value) -> bool {
     if fields.contains_key("method")
         || fields.contains_key("params")
         || fields.get("id") != Some(expected_id)
@@ -418,7 +450,8 @@ fn classify_message(value: Value, expected_id: &Value) -> WireMessage {
     }
 }
 
-fn complete_json_message(text: &str, expected_id: &Value) -> Result<Value, ReplyFault> {
+fn complete_json_message(body: &[u8], expected_id: &Value) -> Result<Value, ReplyFault> {
+    let text = std::str::from_utf8(body).map_err(|_| ReplyFault::Unreadable)?;
     let value: Value = serde_json::from_str(text).map_err(|_| ReplyFault::Unreadable)?;
     match classify_message(value, expected_id) {
         WireMessage::Answer(message) => Ok(message),
@@ -427,17 +460,16 @@ fn complete_json_message(text: &str, expected_id: &Value) -> Result<Value, Reply
     }
 }
 
-fn next_sse_line<'a>(rest: &mut &'a str) -> Option<(&'a str, bool)> {
+fn next_sse_line<'a>(rest: &mut &'a [u8]) -> Option<(&'a [u8], bool)> {
     if rest.is_empty() {
         return None;
     }
-    let bytes = rest.as_bytes();
-    let Some(pos) = bytes.iter().position(|&b| b == b'\r' || b == b'\n') else {
+    let Some(pos) = rest.iter().position(|&b| b == b'\r' || b == b'\n') else {
         let tail = std::mem::take(rest);
         return Some((tail, false));
     };
     let line = &rest[..pos];
-    let advance = if bytes[pos] == b'\r' && bytes.get(pos + 1) == Some(&b'\n') {
+    let advance = if rest[pos] == b'\r' && rest.get(pos + 1) == Some(&b'\n') {
         pos + 2
     } else {
         pos + 1
@@ -447,11 +479,14 @@ fn next_sse_line<'a>(rest: &mut &'a str) -> Option<(&'a str, bool)> {
 }
 
 fn apply_sse_payload(
-    payload: &str,
+    payload: &[u8],
     expected_id: &Value,
     answer: &mut Option<Value>,
 ) -> Result<bool, ReplyFault> {
-    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+    let Some(value) = std::str::from_utf8(payload)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
         return Ok(false);
     };
     match classify_message(value, expected_id) {
@@ -465,8 +500,8 @@ fn apply_sse_payload(
     }
 }
 
-fn complete_sse_message(text: &str, expected_id: &Value) -> Result<Value, ReplyFault> {
-    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+fn complete_sse_message(body: &[u8], expected_id: &Value) -> Result<Value, ReplyFault> {
+    let mut rest = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
     let mut buffer = SseBuffer::default();
     let mut answer = None;
     let mut unreadable = false;
@@ -476,6 +511,7 @@ fn complete_sse_message(text: &str, expected_id: &Value) -> Result<Value, ReplyF
             unreadable = true;
             break;
         }
+        unreadable |= std::str::from_utf8(line).is_err();
         if let Some(payload) = buffer.push_line(line)
             && !apply_sse_payload(&payload, expected_id, &mut answer)?
         {
@@ -503,7 +539,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn read(content_type: Option<&str>, body: &[u8], id: u64) -> Result<Option<(Value, Vec<u8>)>, ReplyFault> {
+    fn read(
+        content_type: Option<&str>,
+        body: &[u8],
+        id: u64,
+    ) -> Result<Option<(Value, Vec<u8>)>, ReplyFault> {
         read_reply(content_type, body, id, &ParseBounds::default())
     }
 
@@ -513,10 +553,19 @@ mod tests {
         let (message, bytes) = read(Some("application/json"), body, 7).unwrap().unwrap();
         assert_eq!(message["id"], 7);
         assert_eq!(bytes, body);
-        assert_eq!(read(None, br#"{"jsonrpc":"2.0","id":8,"result":{}}"#, 7).unwrap(), None);
+        assert_eq!(
+            read(None, br#"{"jsonrpc":"2.0","id":8,"result":{}}"#, 7).unwrap(),
+            None
+        );
         assert_eq!(read(None, b"not json", 7), Err(ReplyFault::Unreadable));
-        let small = ParseBounds { reply_bytes: 4, ..ParseBounds::default() };
-        assert_eq!(read_reply(None, br#"{"id":7}"#, 7, &small), Err(ReplyFault::Unreadable));
+        let small = ParseBounds {
+            reply_bytes: 4,
+            ..ParseBounds::default()
+        };
+        assert_eq!(
+            read_reply(None, br#"{"id":7}"#, 7, &small),
+            Err(ReplyFault::Unreadable)
+        );
     }
 
     /// A server's own request inside its reply refuses the read with a word of its own, in a stream before the
@@ -527,13 +576,30 @@ mod tests {
         let stream = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n\
                       data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"elicitation/create\"}\n\n\
                       data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[]}}\n\n";
-        assert_eq!(read(Some("text/event-stream"), stream.as_bytes(), 7), Err(ReplyFault::ServerAsked));
+        assert_eq!(
+            read(Some("text/event-stream"), stream.as_bytes(), 7),
+            Err(ReplyFault::ServerAsked)
+        );
         let batch = br#"[{"jsonrpc":"2.0","id":7,"result":{"content":[]}},{"jsonrpc":"2.0","id":4,"method":"sampling/createMessage"}]"#;
-        assert_eq!(read(Some("application/json"), batch, 7), Err(ReplyFault::ServerAsked));
-        assert_eq!(read(None, br#"{"jsonrpc":"2.0","id":7,"method":"x","result":{}}"#, 7), Err(ReplyFault::ServerAsked));
+        assert_eq!(
+            read(Some("application/json"), batch, 7),
+            Err(ReplyFault::ServerAsked)
+        );
+        assert_eq!(
+            read(
+                None,
+                br#"{"jsonrpc":"2.0","id":7,"method":"x","result":{}}"#,
+                7
+            ),
+            Err(ReplyFault::ServerAsked)
+        );
         let told = br#"[{"jsonrpc":"2.0","method":"notifications/progress"},{"jsonrpc":"2.0","id":7,"result":{}}]"#;
-        assert!(read(None, told, 7).unwrap().is_some(), "a notification is dropped and the answer read");
-        let refusal = ReplyFault::ServerAsked.refusal(Refusal::new(crate::words::REPLY_UNREADABLE, "unreadable"));
+        assert!(
+            read(None, told, 7).unwrap().is_some(),
+            "a notification is dropped and the answer read"
+        );
+        let refusal = ReplyFault::ServerAsked
+            .refusal(Refusal::new(crate::words::REPLY_UNREADABLE, "unreadable"));
         assert_eq!(refusal.word, crate::words::SERVER_ASKED);
     }
 
@@ -546,19 +612,31 @@ mod tests {
                     data: not json\n\n\
                     id: e4\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":7,\"result\":{\"content\":[]}}\r\n\r\n";
         let mut stream = EventStream::new(body);
-        assert_eq!(stream.next(7), StreamEvent::Request(json!({"jsonrpc":"2.0","id":3,"method":"elicitation/create"})));
+        assert_eq!(
+            stream.next(7),
+            StreamEvent::Request(json!({"jsonrpc":"2.0","id":3,"method":"elicitation/create"}))
+        );
         assert_eq!(stream.last_event_id(), Some("e1"));
         match stream.next(7) {
             StreamEvent::Answer(message, bytes) => {
                 assert_eq!(message["id"], 7);
-                assert_eq!(bytes, b"{\"jsonrpc\":\"2.0\",\n\"id\":7,\"result\":{\"content\":[]}}");
+                assert_eq!(
+                    bytes,
+                    b"{\"jsonrpc\":\"2.0\",\n\"id\":7,\"result\":{\"content\":[]}}"
+                );
             }
             other => panic!("{other:?}"),
         }
         assert_eq!(stream.last_event_id(), Some("e4"));
         assert_eq!(stream.next(7), StreamEvent::End);
         // An answer in a stream with no blank line after it still dispatches at the end.
-        let (message, _) = read(Some(" text/event-stream; charset=utf-8"), b"data: {\"id\":1,\"result\":{}}", 1).unwrap().unwrap();
+        let (message, _) = read(
+            Some(" text/event-stream; charset=utf-8"),
+            b"data: {\"id\":1,\"result\":{}}",
+            1,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(message["id"], 1);
         assert_eq!(id_field("id"), Some(""));
         assert_eq!(id_field("id: a\0b"), None);
@@ -574,7 +652,10 @@ mod tests {
         assert!(error.is_error && error.rpc_error == Some(json!({"code":-32602,"message":"bad"})));
         assert_eq!(tool_result(json!({"id":1})), None);
         assert_eq!(retry_status(502), Err((true, "connector_server_error")));
-        assert_eq!(retry_status(409), Err((false, "connector_answer_not_taken")));
+        assert_eq!(
+            retry_status(409),
+            Err((false, "connector_answer_not_taken"))
+        );
         assert_eq!(retry_status(200), Ok(()));
     }
 
@@ -582,12 +663,28 @@ mod tests {
     #[test]
     fn only_the_task_envelope_names_a_remote_task() {
         assert_eq!(
-            remote_task_from_result(&json!({"result":{"task":{"taskId":"t1","pollInterval":1500}}})),
-            Some(RemoteTask { id: "t1".into(), poll_after_secs: Some(2) })
+            remote_task_from_result(
+                &json!({"result":{"task":{"taskId":"t1","pollInterval":1500}}})
+            ),
+            Some(RemoteTask {
+                id: "t1".into(),
+                poll_after_secs: Some(2)
+            })
         );
-        assert_eq!(remote_task_from_result(&json!({"result":{"task":{"taskId":""}}})), None);
-        assert_eq!(remote_task_from_result(&json!({"result":{"content":[{"type":"text","text":"taskId t1"}]}})), None);
-        assert_eq!(json_post_headers(Some("s1"))[2], (SESSION_HEADER, "s1".to_owned()));
+        assert_eq!(
+            remote_task_from_result(&json!({"result":{"task":{"taskId":""}}})),
+            None
+        );
+        assert_eq!(
+            remote_task_from_result(
+                &json!({"result":{"content":[{"type":"text","text":"taskId t1"}]}})
+            ),
+            None
+        );
+        assert_eq!(
+            json_post_headers(Some("s1"))[2],
+            (SESSION_HEADER, "s1".to_owned())
+        );
         assert_eq!(json_post_headers(None).len(), 2);
     }
 }

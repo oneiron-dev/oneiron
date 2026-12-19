@@ -29,6 +29,9 @@ fn check_json_acceptance() {
         json!(-42),
         json!(u64::MAX),
         json!(i64::MIN),
+        json!(1.0),
+        json!(1.5),
+        json!(-3.25),
         json!("req-1"),
         json!(""),
     ];
@@ -46,6 +49,27 @@ fn check_json_acceptance() {
         assert_eq!(got, msg, "returns whole JSON-RPC object, not result alone");
         assert!(got.get("jsonrpc").is_some() && got.get("id").is_some());
     }
+
+    for (raw, id) in [
+        (
+            br#"{"jsonrpc":"2.0","id":1.0,"result":{}}"#.as_slice(),
+            json!(1.0),
+        ),
+        (
+            br#"{"jsonrpc":"2.0","id":1.5,"result":{}}"#.as_slice(),
+            json!(1.5),
+        ),
+    ] {
+        let expected = result_msg(&id, json!({}));
+        assert_eq!(complete_message(JSON_CT, raw, &id, &bounds()), Ok(expected));
+    }
+
+    let float_err = error_msg(&json!(1.5), json!({"code": -32602, "message": "bad"}));
+    let float_err_bytes = serde_json::to_vec(&float_err).unwrap();
+    assert_eq!(
+        complete_message(JSON_CT, &float_err_bytes, &json!(1.5), &bounds()),
+        Ok(float_err)
+    );
 
     let empty_result = result_msg(&json!(1), json!({}));
     let padded = format!("  {empty_result}\r\n");
@@ -199,19 +223,34 @@ fn check_sse_acceptance() {
         complete_message(SSE_CT, cr_only.as_bytes(), &json!(9), &bounds()),
         Ok(err)
     );
+
+    for (raw, id) in [
+        (
+            b"data: {\"jsonrpc\":\"2.0\",\"id\":1.0,\"result\":{}}\n\n".as_slice(),
+            json!(1.0),
+        ),
+        (
+            b"data: {\"jsonrpc\":\"2.0\",\"id\":1.5,\"result\":{}}\n\n".as_slice(),
+            json!(1.5),
+        ),
+    ] {
+        let expected = result_msg(&id, json!({}));
+        let got = complete_message(SSE_CT, raw, &id, &bounds()).unwrap();
+        assert_eq!(got, expected);
+        assert!(got.get("jsonrpc").is_some() && got.get("id").is_some());
+    }
+
+    let float_err = error_msg(&json!(1.5), json!({"code": -32601, "message": "missing"}));
+    let float_err_sse = sse_event(&float_err, "\n");
+    assert_eq!(
+        complete_message(SSE_CT, float_err_sse.as_bytes(), &json!(1.5), &bounds()),
+        Ok(float_err)
+    );
 }
 
 fn check_invalid_ids_and_envelopes() {
     let valid_body = br#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
-    for bad_expected_id in [
-        json!(null),
-        json!(true),
-        json!(false),
-        json!(1.5),
-        json!(1.0),
-        json!([]),
-        json!({}),
-    ] {
+    for bad_expected_id in [json!(null), json!(true), json!(false), json!([]), json!({})] {
         let same_body = serde_json::to_vec(&json!({
             "jsonrpc": "2.0",
             "id": bad_expected_id,
@@ -313,6 +352,26 @@ fn check_invalid_ids_and_envelopes() {
             Err(ReplyFault::Unreadable)
         );
     }
+
+    // Mismatched numeric IDs (integer vs float, distinct floats).
+    assert_eq!(
+        complete_message(
+            JSON_CT,
+            br#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            &json!(1.0),
+            &bounds()
+        ),
+        Err(ReplyFault::Unreadable)
+    );
+    assert_eq!(
+        complete_message(
+            JSON_CT,
+            br#"{"jsonrpc":"2.0","id":1.5,"result":{}}"#,
+            &json!(1.0),
+            &bounds()
+        ),
+        Err(ReplyFault::Unreadable)
+    );
 }
 
 fn check_sse_rejections() {
@@ -419,9 +478,16 @@ fn check_sse_rejections() {
         )
         .into_bytes(),
         format!("{ok_ev}{}", sse_event(&json!({"foo": "bar"}), "\n")).into_bytes(),
-        // Invalid UTF-8 in data or trailing comment
+        // Invalid UTF-8 in data, another event, field, or comment
         [ok_ev.as_bytes(), b": bad \xff comment\n"].concat(),
+        [b": bad \xff comment\n".as_slice(), ok_ev.as_bytes()].concat(),
+        [ok_ev.as_bytes(), b"data: \xff\n\n"].concat(),
+        [b"data: \xff\n\n".as_slice(), ok_ev.as_bytes()].concat(),
+        [b"event: \xff\n".as_slice(), ok_ev.as_bytes()].concat(),
         b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"x\":\"\xff\"}}\n\n".to_vec(),
+        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\ndata: \xff\ndata: \"method\":\"ping\"}\n\n"
+            .to_vec(),
+        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n".to_vec(),
         // Raw JSON without SSE framing
         b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n".to_vec(),
     ];
@@ -445,10 +511,26 @@ fn check_server_requests() {
         "method": "sampling/createMessage",
         "params": {"maxTokens": 16}
     });
+    let req_float = json!({"jsonrpc": "2.0", "id": 1.0, "method": "ping"});
+    let req_float_frac = json!({
+        "jsonrpc": "2.0",
+        "id": 1.5,
+        "method": "ping",
+        "params": {"k": 1}
+    });
     let req_hybrid = json!({"jsonrpc": "2.0", "id": 7, "method": "x", "result": {}});
     let batch_with_req = json!([result_msg(&id, json!({})), req_str]);
+    let batch_with_float_req = json!([result_msg(&id, json!({})), req_float]);
 
-    for body in [&req_num, &req_str, &req_hybrid, &batch_with_req] {
+    for body in [
+        &req_num,
+        &req_str,
+        &req_float,
+        &req_float_frac,
+        &req_hybrid,
+        &batch_with_req,
+        &batch_with_float_req,
+    ] {
         let bytes = serde_json::to_vec(body).unwrap();
         assert_eq!(
             complete_message(JSON_CT, &bytes, &id, &bounds()),
@@ -459,17 +541,23 @@ fn check_server_requests() {
 
     let req_ev = sse_event(&req_num, "\n");
     let req_str_ev = sse_event(&req_str, "\n");
+    let req_float_ev = sse_event(&req_float, "\n");
+    let req_float_frac_ev = sse_event(&req_float_frac, "\n");
     let batch_req_ev = sse_event(&batch_with_req, "\n");
+    let batch_float_req_ev = sse_event(&batch_with_float_req, "\n");
     let wrong_ev = sse_event(&result_msg(&json!(8), json!({})), "\n");
 
     let sse_server_asked = [
         req_ev.clone(),
+        req_float_ev.clone(),
+        req_float_frac_ev,
         format!("{req_ev}{ok_ev}"),
         format!("{ok_ev}{req_str_ev}"),
         format!("data: not json\n\n{req_ev}"),
         format!("{wrong_ev}{req_ev}"),
         format!("{ok_ev}{ok_ev}{req_ev}"),
         batch_req_ev,
+        batch_float_req_ev,
     ];
     for (idx, stream) in sse_server_asked.iter().enumerate() {
         assert_eq!(
@@ -478,6 +566,42 @@ fn check_server_requests() {
             "sse server asked #{idx}"
         );
     }
+
+    let raw_sse_server_asked: Vec<Vec<u8>> = vec![
+        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\ndata: \xff\n\n".to_vec(),
+        b"data: \xff\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\n".to_vec(),
+        [ok_ev.as_bytes(), b"data: \xff\n\n", req_ev.as_bytes()].concat(),
+        [ok_ev.as_bytes(), req_ev.as_bytes(), b"data: \xff\n\n"].concat(),
+        b"data: \xff\r\rdata: {\"jsonrpc\":\"2.0\",\"id\":1.0,\"method\":\"ping\"}\r\n\r\n"
+            .to_vec(),
+        [b": bad \xff comment\n".as_slice(), req_float_ev.as_bytes()].concat(),
+    ];
+    for (idx, stream) in raw_sse_server_asked.iter().enumerate() {
+        assert_eq!(
+            complete_message(SSE_CT, stream, &id, &bounds()),
+            Err(ReplyFault::ServerAsked),
+            "raw sse server asked #{idx}"
+        );
+    }
+
+    let req_then_bad =
+        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\ndata: \xff\n\n";
+    let exact = ParseBounds {
+        reply_bytes: req_then_bad.len(),
+        ..bounds()
+    };
+    let too_short = ParseBounds {
+        reply_bytes: req_then_bad.len() - 1,
+        ..bounds()
+    };
+    assert_eq!(
+        complete_message(SSE_CT, req_then_bad, &id, &exact),
+        Err(ReplyFault::ServerAsked)
+    );
+    assert_eq!(
+        complete_message(SSE_CT, req_then_bad, &id, &too_short),
+        Err(ReplyFault::Unreadable)
+    );
 }
 
 fn check_legacy_read_reply_intact() {
@@ -515,6 +639,7 @@ fn arb_id() -> impl Strategy<Value = Value> {
     prop_oneof![
         any::<i64>().prop_map(|n| json!(n)),
         any::<u64>().prop_map(|n| json!(n)),
+        (-1_000_000i32..=1_000_000i32).prop_map(|n| json!(f64::from(n) / 4.0)),
         "[a-zA-Z0-9_.:/-]{0,16}".prop_map(|s| json!(s)),
     ]
 }
@@ -594,5 +719,48 @@ proptest! {
                 bytes.len()
             );
         }
+    }
+}
+
+proptest! {
+    #[test]
+    fn sse_server_request_precedes_invalid_utf8_and_invalid_utf8_blocks_ok(
+        expected_id in arb_id(),
+        req_id in arb_id(),
+        eol1 in arb_eol(),
+        eol2 in arb_eol(),
+        req_first in any::<bool>(),
+        with_answer in any::<bool>(),
+        with_server_req in any::<bool>(),
+    ) {
+        let answer_ev = sse_event(&result_msg(&expected_id, json!({"ok": true})), eol1);
+        let req_ev = sse_event(
+            &json!({"jsonrpc": "2.0", "id": req_id, "method": "ping"}),
+            eol2,
+        );
+        let bad_ev = [b"data: \xff".as_slice(), eol1.as_bytes(), eol1.as_bytes()].concat();
+
+        let mut body = Vec::new();
+        if with_answer {
+            body.extend_from_slice(answer_ev.as_bytes());
+        }
+        if with_server_req {
+            if req_first {
+                body.extend_from_slice(req_ev.as_bytes());
+                body.extend_from_slice(&bad_ev);
+            } else {
+                body.extend_from_slice(&bad_ev);
+                body.extend_from_slice(req_ev.as_bytes());
+            }
+        } else {
+            body.extend_from_slice(&bad_ev);
+        }
+
+        let expected = if with_server_req {
+            Err(ReplyFault::ServerAsked)
+        } else {
+            Err(ReplyFault::Unreadable)
+        };
+        prop_assert_eq!(complete_message(SSE_CT, &body, &expected_id, &bounds()), expected);
     }
 }
