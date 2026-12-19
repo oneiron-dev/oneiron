@@ -147,6 +147,8 @@ proptest! {
 /// finishes); both come from facts of two machines that meet.
 mod whose_done_result_keeps {
     use super::*;
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
     use pack_tasks::facts::{Holder, Standing};
     use pack_tasks::forms::{Outcome, ResultSeen as ResultTold, TaskSeen as TaskTold, TaskState};
     use pack_tasks::state::{ResultSeen, state_of};
@@ -161,7 +163,38 @@ mod whose_done_result_keeps {
     /// counts.
     fn read_by_the_pack(standing: &Standing, result: ResultSeen) -> (TaskState, bool) {
         let state = state_of(Role::Task, standing, std::slice::from_ref(&result), &[], &BTreeSet::new(), false);
-        let told = TaskTold { task: id(b"task"), line: String::new(), role: Role::Task, state, ready: true, parent: None, waits_on: Vec::new(), due: None, type_ref: None, owner: standing.owner, assignee: standing.assignee, holder: standing.holder.map(|h| h.by), attempt: standing.holder.map(|h| h.attempt), partner: None, open_to_take: false, watch: false, blocked_on: Vec::new(), fork: standing.fork, brief: None, result: Some(ResultTold { outcome: result.outcome, text: String::new(), attempt: result.attempt, by: result.by, behind: None, judged: None }), ask: None };
+        let told = TaskTold {
+            task: id(b"task"),
+            line: String::new(),
+            role: Role::Task,
+            state,
+            ready: true,
+            parent: None,
+            waits_on: Vec::new(),
+            due: None,
+            type_ref: None,
+            owner: standing.owner,
+            assignee: standing.assignee,
+            holder: standing.holder.map(|h| h.by),
+            attempt: standing.holder.map(|h| h.attempt),
+            partner: None,
+            open_to_take: false,
+            watch: false,
+            blocked_on: Vec::new(),
+            fork: standing.fork,
+            brief: None,
+            result: Some(ResultTold {
+                outcome: result.outcome,
+                text: String::new(),
+                attempt: result.attempt,
+                by: result.by,
+                behind: None,
+                judged: None,
+            }),
+            ask: None,
+            key: RowKey::by_id(TABLE_ENTITY, id(b"task")),
+            done_at: (state == TaskState::Done).then_some(result.at),
+        };
         let bytes = postcard::to_allocvec(&told).expect("an answer encodes");
         let seen: crate::body::jobs::TaskSeen = postcard::from_bytes(&bytes).expect("the pack reads tasks' answer");
         (state, seen.done_by_its_holder())
