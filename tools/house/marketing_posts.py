@@ -23,27 +23,33 @@ def _common(route, kind, record):
 
 def _proposal(route, record):
     data = _common(route, "proposal", record)
+    proposal, sender = record["proposal"], record["sender"]
     state, review = record["state"], record["review"]
-    data.update(proposal=record["proposal"], sender=record["sender"], state=state, review=review)
+    if not (isinstance(proposal, str) and isinstance(sender, str) and isinstance(state, str)):
+        raise ValueError("invalid proposal metadata")
     if state not in ("sent", "unconfirmed"):
         return None
+    if not isinstance(review, str) or review not in ("clean", "withheld"):
+        raise ValueError("proposal review unavailable")
     if review == "withheld":
         data["text"] = None
-    elif review != "clean":
-        raise ValueError("proposal review unavailable")
+    data.update(proposal=proposal, sender=sender, state=state, review=review)
     return data
 
 
 def _owner_words(route, record):
     data = _common(route, "owner-words", record)
-    if record["source"] != "owner":
-        raise ValueError("not Owner words")
+    source = record["source"]
+    if not isinstance(source, str):
+        raise ValueError("invalid Posts source")
+    if source != "owner":
+        return None
     part, total = record["part"], record["of"]
     if type(part) is not int or type(total) is not int or not 1 <= part <= total:
         raise ValueError("invalid Owner words part")
     # The source resolves reply links. This batch alone cannot rule out historical matches.
     matches = record["matches"]
-    if not isinstance(matches, list):
+    if not isinstance(matches, list) or not all(isinstance(match, str) for match in matches):
         raise ValueError("invalid reply matches")
     candidates = sorted(set(matches))
     proposal = candidates[0] if len(candidates) == 1 else None
@@ -58,7 +64,9 @@ def _records(route, proposals, words):
             if data is not None:
                 yield data
         for record in words:
-            yield _owner_words(route, record)
+            data = _owner_words(route, record)
+            if data is not None:
+                yield data
     except (KeyError, TypeError) as error:
         raise ValueError("malformed Posts record") from error
 
