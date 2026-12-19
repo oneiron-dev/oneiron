@@ -438,7 +438,10 @@ fn an_empty_or_unreadable_list_of_levels_still_tells_at_the_default_last_level()
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 04d5fa4578f47088d7c5b9655f0c8f3f98c976cd64862ef38d68c1e15cbf241a");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 fd571f3ebff9a15b3b581c722f31be2e3949e5c5ed25cb63c0946a7bde06c42c",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
