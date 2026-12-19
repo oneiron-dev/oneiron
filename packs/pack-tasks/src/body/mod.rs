@@ -7,9 +7,12 @@ mod pauses;
 mod read;
 mod roster;
 mod rows;
+mod run_fact;
+#[cfg(test)]
+mod run_fact_tests;
+pub(crate) mod section;
 mod table;
 mod tracker;
-pub(crate) mod section;
 
 #[cfg(test)]
 pub(crate) use moves::checkin_days;
@@ -17,7 +20,10 @@ pub(crate) use moves::checkin_days;
 use crate::{declaration, jobs, keys, receipts, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -42,20 +48,40 @@ pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
 
 /// A write answers ids, counts and states, never text; a read answers the text and keeps no row.
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
-    Ok(Answer { output: postcard::to_allocvec(output).expect("an output form encodes: plain data"), batch, ..Answer::default() })
+    Ok(Answer {
+        output: postcard::to_allocvec(output).expect("an output form encodes: plain data"),
+        batch,
+        ..Answer::default()
+    })
 }
 
 impl TasksBody {
     pub fn new() -> TasksBody {
-        TasksBody { declaration: declaration() }
+        TasksBody {
+            declaration: declaration(),
+        }
     }
 
     pub(crate) fn kind(&self, name: &Name) -> &KindDecl {
-        self.declaration.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+        self.declaration
+            .kinds
+            .iter()
+            .find(|kind| &kind.name == name)
+            .expect("a kind this pack declares")
     }
 
     fn raw_args(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let decl = self.declaration.verbs.iter().find(|decl| &decl.name == verb).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the tasks pack has no verb {verb}")))?;
+        let decl = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|decl| &decl.name == verb)
+            .ok_or_else(|| {
+                refuse(
+                    words::NO_SUCH_ENTRY,
+                    format!("the tasks pack has no verb {verb}"),
+                )
+            })?;
         Ok(read_input(decl, &cx.place, input)?.args)
     }
 
@@ -66,10 +92,12 @@ impl TasksBody {
         input: &[u8],
     ) -> Result<T, Refusal> {
         let args = self.raw_args(verb, cx, input)?;
-        let unreadable = || refuse(
-            words::INPUT_UNREADABLE,
-            format!("the arguments of {verb} do not read as its input form"),
-        );
+        let unreadable = || {
+            refuse(
+                words::INPUT_UNREADABLE,
+                format!("the arguments of {verb} do not read as its input form"),
+            )
+        };
         // Read whole. Only tries reads a page after TaskRef: a move refuses one. A steer
         // refuses bytes after a carried segment rather than drop them.
         if [
@@ -101,8 +129,41 @@ impl CompiledBody for TasksBody {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let act = Act { body: self, cx, view, core, everywhere: name == &jobs::TRACKER_TELL && cx.is_own_act_of(&crate::PACK) };
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let act = Act {
+            body: self,
+            cx,
+            view,
+            core,
+            everywhere: name == &jobs::TRACKER_TELL && cx.is_own_act_of(&crate::PACK),
+        };
+        let answer = act.proposal(name, input)?;
+        if answer.waits_on.is_none() {
+            act.note_run_facts(&answer.batch);
+        }
+        Ok(answer)
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+impl Act<'_> {
+    fn proposal(&self, name: &Name, input: &[u8]) -> Result<Answer, Refusal> {
         // The word a done act's receipt ends in, for the verbs that end in one word whatever happened. The others
         // say theirs where they decide (a report that blocks, a refusal by the dial, an answer that settles).
         let ends_in = [
@@ -123,21 +184,23 @@ impl CompiledBody for TasksBody {
         ]
         .into_iter()
         .find_map(|(verb, word)| (&verb == name).then_some(word));
-        let answer = self.entry(&act, name, cx, input)?;
+        let answer = self.body.entry(self, name, self.cx, input)?;
         Ok(match ends_in {
             Some(word) if answer.waits_on.is_none() => answer.ending_in(word),
             _ => answer,
         })
     }
-
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
 }
 
 impl TasksBody {
     /// One entry per verb and job, by name.
-    fn entry(&self, act: &Act<'_>, name: &Name, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
+    fn entry(
+        &self,
+        act: &Act<'_>,
+        name: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<Answer, Refusal> {
         macro_rules! args {
             () => {
                 self.args(name, cx, input)?
@@ -147,8 +210,23 @@ impl TasksBody {
         // else: it revises a task's line and reads (old `task_verb/linear_store.rs`: the assignee, the status and the
         // description are mirror fields the tracker keeps in its own rows, "Preserve ... every engine field"). Every
         // other verb, and every verb added later, is refused to it, whatever its actor owns or its Grant holds.
-        if act.by_the_tracker() && ![verbs::REVISE, verbs::GET, verbs::LIST, verbs::TREE, verbs::BRIEF].contains(name) {
-            return Err(refuse(words::NOT_OWNER, format!("the body of the pack the key {} names revises a task's line and reads, nothing else: a tracker's status ends no task and its assignee is a mirror field in its own rows; {name} is the task's owner's or holder's move", keys::TRACKER_FILLER)));
+        if act.by_the_tracker()
+            && ![
+                verbs::REVISE,
+                verbs::GET,
+                verbs::LIST,
+                verbs::TREE,
+                verbs::BRIEF,
+            ]
+            .contains(name)
+        {
+            return Err(refuse(
+                words::NOT_OWNER,
+                format!(
+                    "the body of the pack the key {} names revises a task's line and reads, nothing else: a tracker's status ends no task and its assignee is a mirror field in its own rows; {name} is the task's owner's or holder's move",
+                    keys::TRACKER_FILLER
+                ),
+            ));
         }
         match name {
             // Every published form of a verb's arguments reads through the real type: a field added at the end of a
@@ -187,7 +265,10 @@ impl TasksBody {
             v if v == &jobs::WATCH => act.watch(input),
             v if v == &jobs::TRACKER_TELL => act.tracker_tell(input),
             v if v == &verbs::BOARD_SECTION => act.board_section(input),
-            _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the tasks pack has no verb or job {name}"))),
+            _ => Err(refuse(
+                words::NO_SUCH_ENTRY,
+                format!("the tasks pack has no verb or job {name}"),
+            )),
         }
     }
 }
