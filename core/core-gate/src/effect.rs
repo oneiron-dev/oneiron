@@ -68,7 +68,7 @@ pub(crate) use broker::{clean_request, declared, declared_by};
 pub use read::read_outside;
 #[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) use read::read_outside;
-pub(crate) use step::{proved_unsent, this_machine};
+pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine};
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
 /// (`core_pack_api::CoreCalls::call_port`). The Gate does not send it then: it is journalled with the act's commit
