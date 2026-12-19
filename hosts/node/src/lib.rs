@@ -20,37 +20,36 @@
 
 pub mod child;
 pub mod door;
-pub mod fenced_code;
-pub mod fenced_js;
-pub mod forms;
 mod handover;
+pub mod forms;
+pub mod shape;
+pub mod wants;
 pub mod heap;
 pub mod hook;
-mod host_install;
-mod init_fish_path;
-mod init_zsh_path;
-mod launchd;
 pub mod outside;
 pub mod pool_io;
 pub mod program;
-mod progress;
 pub mod runner;
+pub mod fenced_code;
+pub mod fenced_js;
 pub mod sandbox_run;
-pub mod shape;
 pub mod typecheck;
+mod host_install;
+mod launchd;
 pub mod update;
-pub mod wants;
+mod init_zsh_path;
+mod init_fish_path;
 pub mod ws;
 
 use core_base::register::{Name, Refusal};
 use core_gate::Gate;
 use core_gate::core_body::part_b::effects::OUTSIDE_USE;
-use core_gate::core_body::part_b::machine::REDEEM;
 use core_gate::effect::OutsidePort;
 use core_gate::open::{FreshSource, OpenArgs, RecoveryRoot, Start, StoreAt};
 use core_gate::receive::{Pass, ReceiveReport};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Ports, Times};
+use core_gate::core_body::part_b::machine::REDEEM;
 use core_machine::MachineId;
 use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
 use core_pack_api::{CompiledBody, Declaration, PortOperation};
@@ -157,9 +156,7 @@ struct KitFiles {
 impl Drop for KitFiles {
     fn drop(&mut self) {
         if !self.keep {
-            self.made
-                .iter()
-                .for_each(|at| drop(std::fs::remove_file(at)));
+            self.made.iter().for_each(|at| drop(std::fs::remove_file(at)));
         }
     }
 }
@@ -192,11 +189,7 @@ pub struct Carriage {
 impl Default for Carriage {
     /// 16 machines a turn; a pause of 1 s after the path refused, doubled up to 60 s.
     fn default() -> Carriage {
-        Carriage {
-            machines_a_turn: 16,
-            first_pause_ms: 1_000,
-            longest_pause_ms: 60_000,
-        }
+        Carriage { machines_a_turn: 16, first_pause_ms: 1_000, longest_pause_ms: 60_000 }
     }
 }
 
@@ -242,10 +235,7 @@ mod frame {
     /// The commit number and the count of a [`REFUSED`] frame (after its kind byte).
     pub fn refused_of(rest: &[u8]) -> Option<(u64, u32)> {
         let (commit, count) = rest.split_first_chunk::<8>()?;
-        Some((
-            u64::from_le_bytes(*commit),
-            u32::from_le_bytes(count.try_into().ok()?),
-        ))
+        Some((u64::from_le_bytes(*commit), u32::from_le_bytes(count.try_into().ok()?)))
     }
     pub fn piece(ask: &[u8], piece: &[u8]) -> Vec<u8> {
         let len = u32::try_from(ask.len()).unwrap_or(u32::MAX).to_le_bytes();
@@ -261,8 +251,7 @@ mod frame {
 
 /// The loop's answer to an ask of the Gate that no piece kept here answers yet: the ask goes to the machine that sent
 /// the row, and the row waits for its answer.
-const PIECE_ASKED: &str =
-    "asked the machine that sent the row for its large bytes: the piece comes back in a later turn";
+const PIECE_ASKED: &str = "asked the machine that sent the row for its large bytes: the piece comes back in a later turn";
 
 /// Why a machine is owed the whole vault: the hand-over it applied left rows out.
 const LEFT_OUT_OWES: &str = "a hand-over left rows out: their large bytes could not be read here";
@@ -275,14 +264,7 @@ struct UnitFrames(SharedPath);
 
 impl Port for UnitFrames {
     fn send(&mut self, from: MachineId, to: MachineId, units: Vec<Vec<u8>>) -> Result<(), Refusal> {
-        self.0.send(
-            from,
-            to,
-            units
-                .iter()
-                .map(|unit| frame::of(frame::UNIT, unit))
-                .collect(),
-        )
+        self.0.send(from, to, units.iter().map(|unit| frame::of(frame::UNIT, unit)).collect())
     }
     fn take(&mut self, _at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
         Vec::new()
@@ -322,34 +304,11 @@ impl Opening {
 /// in: no list of ports is kept by hand. A port with an awaited send (the act that sends waits for the far side's
 /// answer: a model call) sends its effects beside the host's loop ([`outside::Beside`]) once that loop serves
 /// (`serving`), so the loop serves the door and the other machines while the far side works.
-fn fill_leaving_ports(
-    outside: &mut BTreeMap<Name, Arc<dyn OutsidePort + Send + Sync>>,
-    compiled: &[Declaration],
-    port: Arc<dyn OutsidePort + Send + Sync>,
-    serving: &Arc<AtomicBool>,
-) {
-    let beside: Arc<dyn OutsidePort + Send + Sync> =
-        Arc::new(outside::Beside::new(port.clone(), serving.clone()));
-    let leaving = compiled
-        .iter()
-        .flat_map(|d| &d.ports_offered)
-        .filter(|p| p.operations.iter().any(PortOperation::leaves_vault));
-    for (name, awaited) in leaving
-        .map(|p| {
-            (
-                p.name.clone(),
-                p.operations.iter().any(PortOperation::is_awaited_send),
-            )
-        })
-        .chain([(OUTSIDE_USE, false)])
-    {
-        outside.entry(name).or_insert_with(|| {
-            if awaited {
-                beside.clone()
-            } else {
-                port.clone()
-            }
-        });
+fn fill_leaving_ports(outside: &mut BTreeMap<Name, Arc<dyn OutsidePort + Send + Sync>>, compiled: &[Declaration], port: Arc<dyn OutsidePort + Send + Sync>, serving: &Arc<AtomicBool>) {
+    let beside: Arc<dyn OutsidePort + Send + Sync> = Arc::new(outside::Beside::new(port.clone(), serving.clone()));
+    let leaving = compiled.iter().flat_map(|d| &d.ports_offered).filter(|p| p.operations.iter().any(PortOperation::leaves_vault));
+    for (name, awaited) in leaving.map(|p| (p.name.clone(), p.operations.iter().any(PortOperation::is_awaited_send))).chain([(OUTSIDE_USE, false)]) {
+        outside.entry(name).or_insert_with(|| if awaited { beside.clone() } else { port.clone() });
     }
 }
 
@@ -373,34 +332,19 @@ struct CameInFile {
 fn read_came_in(file: &Path) -> Option<(u64, u64, Vec<(u64, core_rows::store::RowKey)>)> {
     let text = std::fs::read_to_string(file).ok()?;
     let mut lines = text.split_inclusive('\n');
-    let from: u64 = lines
-        .next()?
-        .strip_suffix('\n')?
-        .strip_prefix("from ")?
-        .parse()
-        .ok()?;
+    let from: u64 = lines.next()?.strip_suffix('\n')?.strip_prefix("from ")?.parse().ok()?;
     let (mut through, mut kept, mut pending) = (from, Vec::new(), Vec::new());
     for line in lines {
         // a line with no end is cut short: what stands before it is read
-        let Some(line) = line.strip_suffix('\n') else {
-            break;
-        };
+        let Some(line) = line.strip_suffix('\n') else { break };
         if let Some(at) = line.strip_prefix("through ") {
             let Ok(at) = at.parse() else { break };
             through = at;
             kept.append(&mut pending);
         } else {
-            let Some((seq, key)) = line.split_once(' ') else {
-                break;
-            };
-            let (Ok(seq), Some(key)) = (seq.parse(), core_base::hex::decode_vec_any_case(key))
-            else {
-                break;
-            };
-            pending.push((
-                seq,
-                core_rows::store::RowKey::new(core_rows::conversation::TABLE_TURN, key),
-            ));
+            let Some((seq, key)) = line.split_once(' ') else { break };
+            let (Ok(seq), Some(key)) = (seq.parse(), core_base::hex::decode_vec_any_case(key)) else { break };
+            pending.push((seq, core_rows::store::RowKey::new(core_rows::conversation::TABLE_TURN, key)));
         }
     }
     Some((from, through, kept))
@@ -513,9 +457,7 @@ impl Handed {
         }
         match self.sent {
             None => (self.retry_at > 0).then_some(Moment(self.retry_at)),
-            Some(sent) => (self.applied.is_none_or(|applied| applied < sent)
-                && self.applied != Some(commit))
-            .then_some(Moment(self.again_at)),
+            Some(sent) => (self.applied.is_none_or(|applied| applied < sent) && self.applied != Some(commit)).then_some(Moment(self.again_at)),
         }
     }
 }
@@ -563,24 +505,8 @@ impl Host {
         configure: impl FnOnce(&mut Ports, Arc<forms::Forms>),
     ) -> Result<Host, Refusal> {
         let Opening {
-            data,
-            keys,
-            start,
-            first_person,
-            compiled,
-            bodies,
-            forms,
-            clock,
-            random,
-            path,
-            network,
-            mut ports,
-            line_raise_allowed,
-            carriage,
-            recovery_kit,
-            beside,
-            speakers,
-            read_wait,
+            data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network,
+            mut ports, line_raise_allowed, carriage, recovery_kit, beside, speakers, read_wait,
         } = opening;
         let mut keystore = Keystore::open(&keys)?;
         // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
@@ -588,59 +514,34 @@ impl Host {
         // is written where the Owner said before anything is made.
         let kit = matches!((mode, &start), (OpenMode::MakeOnEmpty, Start::OwnersKey))
             .then(|| Zeroizing::new(random.draw(b"recovery kit")));
-        let (mut recovery_root, mut kit_key, mut files) =
-            (RecoveryRoot::MadeHere, None, KitFiles::default());
+        let (mut recovery_root, mut kit_key, mut files) = (RecoveryRoot::MadeHere, None, KitFiles::default());
         if let Some(seed) = &kit {
             let (root, second) = keystore.hold_kit(seed);
-            (recovery_root, kit_key) =
-                (RecoveryRoot::Held { root, second }, keystore.public(&root));
+            (recovery_root, kit_key) = (RecoveryRoot::Held { root, second }, keystore.public(&root));
             for at in recovery_kit {
-                write_kit(&at, &kit_text(seed)).map_err(|e| {
-                    Refusal::new(
-                        RECOVERY_KIT_NOT_WRITTEN,
-                        format!(
-                            "the recovery kit was not written to {}: {e}; no vault was made",
-                            at.display()
-                        ),
-                    )
-                })?;
+                write_kit(&at, &kit_text(seed)).map_err(|e| Refusal::new(RECOVERY_KIT_NOT_WRITTEN, format!("the recovery kit was not written to {}: {e}; no vault was made", at.display())))?;
                 files.made.push(at);
             }
         }
         let core = core_gate::tables::core_decl()?;
-        let place_from_input = core
-            .verbs
-            .iter()
-            .chain(compiled.iter().flat_map(|d| &d.verbs))
-            .filter(|v| v.place == core_pack_api::PlaceFrom::Input)
-            .map(|v| v.name.clone())
-            .collect();
+        let place_from_input = core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)).filter(|v| v.place == core_pack_api::PlaceFrom::Input).map(|v| v.name.clone()).collect();
         let forms = Arc::new(forms::Forms::of(&core, &compiled, &forms));
         configure(&mut ports, forms.clone());
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(UnitFrames(path.clone())));
-        ports
-            .steady
-            .get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
+        ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
         let steps = ports.steps.clone();
         let serving = Arc::new(AtomicBool::new(false));
         // The ports the opener names for it send beside the loop as well (a program that runs on this machine).
         for name in beside {
             if let Some(port) = ports.outside.remove(&name) {
-                ports
-                    .outside
-                    .insert(name, Arc::new(outside::Beside::new(port, serving.clone())));
+                ports.outside.insert(name, Arc::new(outside::Beside::new(port, serving.clone())));
             }
         }
         // A host that reaches no destination fills no leaving port: the Gate then refuses a verb that needs one at
         // the call ("not available here"), before anything is journalled.
         if !network.leads_to.is_empty() {
-            fill_leaving_ports(
-                &mut ports.outside,
-                &compiled,
-                Arc::new(HttpPort::new(network)),
-                &serving,
-            );
+            fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)), &serving);
         }
         let linked = compiled.clone();
         let request = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
@@ -661,10 +562,7 @@ impl Host {
         files.keep = kit_key.is_some() && gate.first_recovery_root() == kit_key;
         let kit = kit.filter(|_| files.keep).map(|seed| kit_text(&seed));
         let (met, handed, owed, pieces, waiting) = Default::default();
-        let came_in = CameInFile {
-            file: keys.join(CAME_IN_FILE),
-            ..CameInFile::default()
-        };
+        let came_in = CameInFile { file: keys.join(CAME_IN_FILE), ..CameInFile::default() };
         let mut host = Host {
             gate,
             clock,
@@ -714,17 +612,9 @@ impl Host {
             text.push_str(&format!("{seq} {}\n", core_base::hex::encode(&key.key)));
         }
         text.push_str(&format!("through {through}\n"));
-        let new = self
-            .came_in
-            .file
-            .with_extension(format!("{}.new", std::process::id()));
+        let new = self.came_in.file.with_extension(format!("{}.new", std::process::id()));
         if std::fs::write(&new, text).is_ok() && std::fs::rename(&new, &self.came_in.file).is_ok() {
-            self.came_in = CameInFile {
-                file: self.came_in.file.clone(),
-                through,
-                from,
-                lines: list.len(),
-            };
+            self.came_in = CameInFile { file: self.came_in.file.clone(), through, from, lines: list.len() };
         } else {
             let _ = std::fs::remove_file(&new);
         }
@@ -749,10 +639,7 @@ impl Host {
             text.push_str(&format!("{seq} {}\n", core_base::hex::encode(&key.key)));
         }
         text.push_str(&format!("through {through}\n"));
-        let appended = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&self.came_in.file)
-            .and_then(|mut f| f.write_all(text.as_bytes()));
+        let appended = std::fs::OpenOptions::new().append(true).open(&self.came_in.file).and_then(|mut f| f.write_all(text.as_bytes()));
         match appended {
             Ok(()) => {
                 self.came_in.through = through;
@@ -782,7 +669,13 @@ impl Host {
     /// dates its rows and its receipt at this moment. The moment its challenge was made for (when one was asked)
     /// names only the challenge its proof is checked against.
     pub fn call(&mut self, req: CallReq) -> CallAnswer {
-        self.dispatch(req, false).0
+        let times = self.clock.now();
+        let asked = self.asked.remove(&req.call).unwrap_or(times);
+        let verb = req.verb.clone();
+        self.speakers_now();
+        let answer = self.gate.call_asked_at(req, asked, times);
+        self.meet_paired(&verb, &answer);
+        answer
     }
 
     /// The door's adjacent, separately proved reads. No read can change the
@@ -794,24 +687,16 @@ impl Host {
         span: &(impl Fn(CallId, &Name) -> F + Sync),
     ) -> Option<Vec<CallAnswer>> {
         self.speakers_now();
-        self.gate.recall_reads(
-            requests,
-            |call| {
-                let now = self.clock.now();
-                (self.asked.remove(&call).unwrap_or(now), now)
-            },
-            span,
-        )
+        self.gate.recall_reads(requests, |call| {
+            let now = self.clock.now();
+            (self.asked.remove(&call).unwrap_or(now), now)
+        }, span)
     }
 
     /// The acts the Gate asked the device of the caller of `call` to sign ([`core_gate::Gate::acts_to_sign`]), read by
     /// that caller alone: `presented` is its key's proof over the challenge THIS host made for `call`
     /// ([`Host::challenge`]), checked against that challenge's moment as a call's proof is.
-    pub fn acts_to_sign(
-        &mut self,
-        call: CallId,
-        presented: &core_people::Presented,
-    ) -> Vec<core_vault::ActBody> {
+    pub fn acts_to_sign(&mut self, call: CallId, presented: &core_people::Presented) -> Vec<core_vault::ActBody> {
         let asked = self.asked.remove(&call).unwrap_or_else(|| self.clock.now());
         self.gate.acts_to_sign(call, presented, asked)
     }
@@ -819,27 +704,11 @@ impl Host {
     /// One call proved by the key this machine signs with (the Owner's key on the Owner's own machine). `None`: this
     /// machine keeps no such key.
     // TRIAL[host-5]: `open` makes the Owner's key inside the keystore the host handed over and gives no handle back (the mark gate-j1-12 of `core-gate`), so only the Gate can sign with it; brief 22 says how a host holds the caller's key.
-    pub fn call_with_this_machines_key(
-        &mut self,
-        call: CallId,
-        verb: Name,
-        input: Vec<u8>,
-        place: Place,
-    ) -> Option<CallAnswer> {
+    pub fn call_with_this_machines_key(&mut self, call: CallId, verb: Name, input: Vec<u8>, place: Place) -> Option<CallAnswer> {
         let times = self.clock.now();
         let presented = self.gate.present_signing_key(call, times)?;
         self.speakers_now();
-        let answer = self.gate.call(
-            CallReq {
-                call,
-                verb: verb.clone(),
-                input,
-                presented,
-                for_whom: None,
-                place,
-            },
-            times,
-        );
+        let answer = self.gate.call(CallReq { call, verb: verb.clone(), input, presented, for_whom: None, place }, times);
         self.meet_paired(&verb, &answer);
         Some(answer)
     }
@@ -849,12 +718,7 @@ impl Host {
     /// `presented` is the Owner's key over the challenge THIS host made for `call` ([`Host::challenge`]), and the
     /// bring-in runs at that challenge's moment. The host judges nothing: the Gate refuses a copy that holds a vault,
     /// a proof that is no key's signature over this copy's challenge, and an archive that is not that Owner's.
-    pub fn bring_in_archive(
-        &mut self,
-        files: BTreeMap<String, Vec<u8>>,
-        call: CallId,
-        presented: &core_people::Presented,
-    ) -> Result<core_replica::copies::BringInReport, Refusal> {
+    pub fn bring_in_archive(&mut self, files: BTreeMap<String, Vec<u8>>, call: CallId, presented: &core_people::Presented) -> Result<core_replica::copies::BringInReport, Refusal> {
         let times = self.asked.remove(&call).unwrap_or_else(|| self.clock.now());
         self.gate.bring_in_archive(files, call, presented, times)
     }
@@ -888,15 +752,9 @@ impl Host {
     /// lacks waits (`ReceiveReport::waiting`), nothing of it written, until [`Host::receive_asking`] takes it.
     pub fn receive(&mut self) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived().0;
-        let received = arrived
-            .into_iter()
-            .map(|run| {
-                (
-                    run.from,
-                    self.gate.receive(run.from, run.units, self.clock.now()),
-                )
-            })
-            .collect();
+        let received = arrived.into_iter().map(|run| {
+            (run.from, self.gate.receive(run.from, run.units, self.clock.now()))
+        }).collect();
         self.keep_came_in();
         received
     }
@@ -905,23 +763,14 @@ impl Host {
     /// encoded ask to the machine named and gives back that machine's encoded piece ([`Host::piece_for`] there). A
     /// row then lands with its bytes in one commit or not at all; the Gate checks every piece, the carrier moves
     /// bytes only.
-    pub fn receive_asking(
-        &mut self,
-        ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>,
-    ) -> Vec<(MachineId, ReceiveReport)> {
+    pub fn receive_asking(&mut self, ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived().0;
-        let received = arrived
-            .into_iter()
-            .map(|run| {
-                let from = run.from;
-                let report =
-                    self.gate
-                        .receive_asking(from, run.units, self.clock.now(), &mut |bytes| {
-                            ask(from, bytes)
-                        });
-                (from, report)
-            })
-            .collect();
+        let received = arrived.into_iter().map(|run| {
+            let from = run.from;
+            let report = self.gate.receive_asking(from, run.units, self.clock.now(),
+                &mut |bytes| ask(from, bytes));
+            (from, report)
+        }).collect();
         self.keep_came_in();
         received
     }
@@ -961,10 +810,7 @@ impl Host {
                             last.at = frame::commit_of(at).or(last.at);
                         }
                         _ => runs.push(Run {
-                            from,
-                            at: frame::commit_of(at),
-                            units: Vec::new(),
-                            split: false,
+                            from, at: frame::commit_of(at), units: Vec::new(), split: false,
                         }),
                     }
                 }
@@ -1008,12 +854,7 @@ impl Host {
                     };
                     match runs.last_mut() {
                         Some(last) if !last.split && last.from == from => last.units.push(unit),
-                        _ => runs.push(Run {
-                            from,
-                            at: None,
-                            units: vec![unit],
-                            split: false,
-                        }),
+                        _ => runs.push(Run { from, at: None, units: vec![unit], split: false }),
                     }
                 }
             }
@@ -1035,43 +876,30 @@ impl Host {
         for run in &handed {
             self.waiting.remove(&run.from);
         }
-        handed.extend(
-            answered
-                .into_iter()
-                .filter_map(|from| self.waiting.remove(&from)),
-        );
+        handed.extend(answered.into_iter().filter_map(|from| self.waiting.remove(&from)));
         let now = self.clock.now();
         let mut received = Vec::with_capacity(handed.len());
         for run in handed {
             let (from, at) = (run.from, run.at);
             let mut missed = false;
-            let (pieces, owed) = (
-                self.pieces.entry(from).or_default(),
-                self.owed.entry(from).or_default(),
-            );
-            let mut report = handover::receive(&mut self.gate, &run, now, &mut |ask| match pieces
-                .get(ask)
-            {
-                Some(piece) => Ok(piece.clone()),
-                None => {
-                    missed = true;
-                    let ask = frame::of(frame::ASK, ask);
-                    if !owed.contains(&ask) {
-                        owed.push(ask);
+            let (pieces, owed) = (self.pieces.entry(from).or_default(), self.owed.entry(from).or_default());
+            let mut report = handover::receive(&mut self.gate, &run, now, &mut |ask| {
+                match pieces.get(ask) {
+                    Some(piece) => Ok(piece.clone()),
+                    None => {
+                        missed = true;
+                        let ask = frame::of(frame::ASK, ask);
+                        if !owed.contains(&ask) {
+                            owed.push(ask);
+                        }
+                        Err(Refusal::new(core_replica::words::PEER_UNREACHABLE, PIECE_ASKED))
                     }
-                    Err(Refusal::new(
-                        core_replica::words::PEER_UNREACHABLE,
-                        PIECE_ASKED,
-                    ))
                 }
             });
             // `receive_asking` has no answer "the piece comes later" (LEAD.md): the loop's own refusal above is a row
             // that waits, nothing of it written, and is counted so.
             let refused = report.refused.len();
-            report.refused.retain(|refusal| {
-                !(refusal.word == core_replica::words::PEER_UNREACHABLE
-                    && refusal.why == PIECE_ASKED)
-            });
+            report.refused.retain(|refusal| !(refusal.word == core_replica::words::PEER_UNREACHABLE && refusal.why == PIECE_ASKED));
             report.waiting += refused - report.refused.len();
             if missed {
                 self.waiting.insert(from, run);
@@ -1121,16 +949,7 @@ impl Host {
         self.gate.drain_waiting()?;
         let units = self.gate.units_for(peer, self.clock.now());
         let sent = units.len();
-        self.path
-            .send(
-                self.machine(),
-                peer,
-                units
-                    .iter()
-                    .map(|unit| frame::of(frame::UNIT, unit))
-                    .collect(),
-            )
-            .map(|()| sent)
+        self.path.send(self.machine(), peer, units.iter().map(|unit| frame::of(frame::UNIT, unit)).collect()).map(|()| sent)
     }
 
     /// The loop's side of `send_to`: at most [`Carriage::machines_a_turn`] machines met are looked at, from where the
@@ -1139,30 +958,14 @@ impl Host {
     /// until that machine said it applied the units handed at it: the path's taking them moves nothing, and while
     /// its word is not in the same units are handed again after a wait that doubles as the pause does. A refusal of
     /// the path keeps everything owed and starts or doubles that machine's pause.
-    fn carry_out(
-        &mut self,
-        passes: &mut Vec<(MachineId, Pass)>,
-    ) -> Vec<(MachineId, Result<usize, Refusal>)> {
-        let (me, now, commit, carriage) = (
-            self.machine(),
-            self.clock.now(),
-            self.gate.seq(),
-            self.carriage,
-        );
-        let doubled = |ms: u64| {
-            ms.saturating_mul(2)
-                .clamp(carriage.first_pause_ms, carriage.longest_pause_ms)
-        };
+    fn carry_out(&mut self, passes: &mut Vec<(MachineId, Pass)>) -> Vec<(MachineId, Result<usize, Refusal>)> {
+        let (me, now, commit, carriage) = (self.machine(), self.clock.now(), self.gate.seq(), self.carriage);
+        let doubled = |ms: u64| ms.saturating_mul(2).clamp(carriage.first_pause_ms, carriage.longest_pause_ms);
         let (machines, mut sent) = self.machines_to_carry_to(me);
         let serving = self.serving.load(std::sync::atomic::Ordering::SeqCst);
         let start = self.next % machines.len().max(1);
         let mut looked = 0;
-        for peer in machines
-            .iter()
-            .cycle()
-            .skip(start)
-            .take(machines.len().min(carriage.machines_a_turn))
-        {
+        for peer in machines.iter().cycle().skip(start).take(machines.len().min(carriage.machines_a_turn)) {
             looked += 1;
             let handed = self.handed.entry(*peer).or_default();
             if now.authority.0 < handed.retry_at {
@@ -1172,11 +975,8 @@ impl Host {
             // hand-over is not in, no new one leaves before the wait for it ends, also when the commit moved. Each holds
             // every row changed since `applied`: one a turn while that machine is behind passed the whole backlog over
             // in every turn (7.96 s a turn of `out` after a fill of 5000 turns, the door answering no line meanwhile).
-            let unanswered = handed
-                .sent
-                .is_some_and(|sent| handed.applied.is_none_or(|applied| applied < sent));
-            let due = handed.applied != Some(commit)
-                && (!unanswered || now.authority.0 >= handed.again_at);
+            let unanswered = handed.sent.is_some_and(|sent| handed.applied.is_none_or(|applied| applied < sent));
+            let due = handed.applied != Some(commit) && (!unanswered || now.authority.0 >= handed.again_at);
             // Only what changed since the commit that machine applied; the whole vault for a machine new to this open,
             // when its wants changed or the feed no longer keeps what follows (the Gate says which).
             // What a hand-over left out, what that machine refused, and a kind that started to travel are owed again:
@@ -1197,8 +997,7 @@ impl Host {
             if let Some(part) = part.as_ref().filter(|part| part.empty_pass()) {
                 // Only an entirely empty pass is current, never a filtered slice.
                 handed.note_empty(*peer, part);
-                self.gate
-                    .hold_feed_for(*peer, handed.applied, now.recording);
+                self.gate.hold_feed_for(*peer, handed.applied, now.recording);
             }
             let count = part.as_ref().map_or(0, |p| p.units.len());
             if owed.is_empty() && !part.as_ref().is_some_and(handover::Part::has_frames) {
@@ -1212,17 +1011,14 @@ impl Host {
                     // Without an applied base after open, retain the changes
                     // made during this lot for the next pass. This moves no
                     // progress: only the peer's word may set `applied`.
-                    if serving
-                        && handed.applied.is_none()
+                    if serving && handed.applied.is_none()
                         && let Some(first) = part.as_ref().filter(|p| p.starts_lot())
                     {
-                        self.gate
-                            .hold_feed_for(*peer, Some(first.at), now.recording);
+                        self.gate.hold_feed_for(*peer, Some(first.at), now.recording);
                     }
                     if let Some(end) = part.filter(|p| p.finished && !p.empty_pass()) {
                         let cost = u64::try_from(end.began.elapsed().as_millis())
-                            .unwrap_or(u64::MAX)
-                            .saturating_mul(AGAIN_PER_COST);
+                            .unwrap_or(u64::MAX).saturating_mul(AGAIN_PER_COST);
                         let longest = carriage.longest_pause_ms.max(carriage.first_pause_ms);
                         let first = cost.clamp(carriage.first_pause_ms, longest);
                         handed.again_ms = if unanswered {
@@ -1259,21 +1055,15 @@ impl Host {
         &mut self,
         me: MachineId,
     ) -> (Vec<MachineId>, Vec<(MachineId, Result<usize, Refusal>)>) {
-        let machines: Vec<MachineId> = self
-            .met
-            .iter()
-            .copied()
-            .filter(|machine| *machine != me)
-            .collect();
+        let machines: Vec<MachineId> =
+            self.met.iter().copied().filter(|machine| *machine != me).collect();
         if machines.is_empty() {
             return (machines, Vec::new());
         }
         match self.gate.drain_waiting() {
             Ok(()) => (machines, Vec::new()),
             Err(refusal) => {
-                let told = machines
-                    .into_iter()
-                    .map(|machine| (machine, Err(refusal.clone())));
+                let told = machines.into_iter().map(|machine| (machine, Err(refusal.clone())));
                 (Vec::new(), told.collect())
             }
         }
@@ -1329,13 +1119,7 @@ impl Host {
             self.carry_out(&mut passes)
         };
         let took = [carried_in - began, ticked - carried_in, ticked.elapsed()];
-        Turn {
-            received,
-            tick,
-            sent,
-            passes,
-            took,
-        }
+        Turn { received, tick, sent, passes, took }
     }
 
     /// This machine states its keys to the vault (`Gate::state_this_machines_keys`: the key it receives sealed things
@@ -1350,22 +1134,14 @@ impl Host {
         }
         self.keys_tried_at = Some(self.gate.seq());
         self.keys_pending = !self.gate.states_its_keys()
-            && self
-                .gate
-                .state_this_machines_keys(self.clock.now())
-                .is_err();
+            && self.gate.state_this_machines_keys(self.clock.now()).is_err();
     }
 
     /// The one loop: a turn, then a sleep until the next moment something is due or the path may be tried again
     /// (never longer than `longest_sleep`), for as long as `go_on` says so after each turn. No sleep while the tick's
     /// budget ran out or the Gate says that work is owed at once (`Gate::owes_work`): a host that drives calls itself
     /// turns again after a call the same way.
-    pub fn run(
-        &mut self,
-        budget: TickBudget,
-        longest_sleep: Duration,
-        mut go_on: impl FnMut(&Turn) -> bool,
-    ) {
+    pub fn run(&mut self, budget: TickBudget, longest_sleep: Duration, mut go_on: impl FnMut(&Turn) -> bool) {
         loop {
             let turn = self.turn(budget);
             if !go_on(&turn) {
@@ -1373,11 +1149,7 @@ impl Host {
             }
             if !turn.tick.more && !self.gate.owes_work() {
                 let commit = self.gate.seq();
-                let retry = self
-                    .handed
-                    .values()
-                    .filter_map(|handed| handed.next_try(commit))
-                    .min();
+                let retry = self.handed.values().filter_map(|handed| handed.next_try(commit)).min();
                 let wake = self.until(turn.tick.next_wake.into_iter().chain(retry).min());
                 std::thread::sleep(wake.min(longest_sleep).min(self.reads_wait_left()));
             }
@@ -1418,9 +1190,7 @@ impl Host {
     /// How long from now until `wake`, on the clock the tick judges what is due by (the authority clock); with nothing
     /// due, as long as can be said.
     fn until(&self, wake: Option<Moment>) -> Duration {
-        wake.map_or(Duration::MAX, |wake| {
-            Duration::from_millis(wake.0.saturating_sub(self.clock.now().authority.0))
-        })
+        wake.map_or(Duration::MAX, |wake| Duration::from_millis(wake.0.saturating_sub(self.clock.now().authority.0)))
     }
 }
 
@@ -1431,19 +1201,9 @@ mod tests {
 
     fn port(name: &'static str, reaches: &[Reach]) -> PortDecl {
         let operation = |reach: &Reach| {
-            PortOperation::new(
-                Name::new("p.op"),
-                *reach,
-                Name::new("p.in"),
-                Name::new("p.out"),
-            )
+            PortOperation::new(Name::new("p.op"), *reach, Name::new("p.in"), Name::new("p.out"))
         };
-        PortDecl {
-            name: Name::new(name),
-            input: Name::new("p.in"),
-            output: Name::new("p.out"),
-            operations: reaches.iter().map(operation).collect(),
-        }
+        PortDecl { name: Name::new(name), input: Name::new("p.in"), output: Name::new("p.out"), operations: reaches.iter().map(operation).collect() }
     }
 
     /// The door of the host's ports: a declared port is filled when one of its operations leaves the vault, a port
@@ -1452,25 +1212,12 @@ mod tests {
     #[test]
     fn the_ports_that_leave_the_vault_are_filled_from_the_declarations() {
         let mut pack = Declaration::new(Name::new("p"), Version::new(1, 0, 0));
-        pack.ports_offered = vec![
-            port("p.wire", &[Reach::Inside, Reach::EffectOutside]),
-            port("p.reads", &[Reach::ReadOutside]),
-            port("p.inside", &[Reach::Inside]),
-            port("p.whole", &[]),
-        ];
-        let mine: Arc<dyn OutsidePort + Send + Sync> =
-            Arc::new(HttpPort::new(Network::reaching_nothing()));
-        let hosts: Arc<dyn OutsidePort + Send + Sync> =
-            Arc::new(HttpPort::new(Network::reaching_nothing()));
+        pack.ports_offered = vec![port("p.wire", &[Reach::Inside, Reach::EffectOutside]), port("p.reads", &[Reach::ReadOutside]), port("p.inside", &[Reach::Inside]), port("p.whole", &[])];
+        let mine: Arc<dyn OutsidePort + Send + Sync> = Arc::new(HttpPort::new(Network::reaching_nothing()));
+        let hosts: Arc<dyn OutsidePort + Send + Sync> = Arc::new(HttpPort::new(Network::reaching_nothing()));
         let mut outside = BTreeMap::from([(Name::new("p.reads"), mine.clone())]);
         fill_leaving_ports(&mut outside, &[pack], hosts.clone(), &Arc::default());
-        assert_eq!(
-            outside.keys().map(Name::as_str).collect::<Vec<_>>(),
-            ["p.reads", "p.wire", OUTSIDE_USE.as_str()]
-        );
-        assert!(
-            Arc::ptr_eq(&outside[&Name::new("p.reads")], &mine)
-                && Arc::ptr_eq(&outside[&Name::new("p.wire")], &hosts)
-        );
+        assert_eq!(outside.keys().map(Name::as_str).collect::<Vec<_>>(), ["p.reads", "p.wire", OUTSIDE_USE.as_str()]);
+        assert!(Arc::ptr_eq(&outside[&Name::new("p.reads")], &mine) && Arc::ptr_eq(&outside[&Name::new("p.wire")], &hosts));
     }
 }
