@@ -1,4 +1,14 @@
-//! One local resident Claude Code turn driven strictly by its installed kit.
+//! One local resident Claude Code turn driven strictly by its installed kit: resumed ([`run_turn`]), or opened
+//! without local history ([`run_fresh`]).
+
+// The tests include this file by path, and a file so included looks its modules up beside it: the fresh branch is
+// declared by its own path. A test that includes this file and drives resumed turns alone leaves it unused.
+#[allow(dead_code)]
+#[path = "turn/fresh.rs"]
+mod fresh;
+
+#[allow(unused_imports)]
+pub(crate) use fresh::run_fresh;
 
 use core_rows::scope::Place;
 use host_door_client::{OwnKey, ask, call_as};
@@ -157,6 +167,14 @@ pub(crate) fn run_turn(t: &Turn, allow_exec: &mut dyn FnMut() -> bool) -> Outcom
 }
 
 fn validate(t: &Turn) -> Result<Validated, &'static str> {
+    validate_with(t, |t| validate_session_and_resume(&t.session, &t.resume))
+}
+
+/// The checks of the kit and the turn, with `session` as the check of its session (and of what it resumes).
+fn validate_with(
+    t: &Turn,
+    session: fn(&Turn) -> Result<(), &'static str>,
+) -> Result<Validated, &'static str> {
     let program_canon = validate_exec(&t.program, "invalid_program")?;
     let harness_canon = validate_exec(&t.harness, "invalid_harness")?;
     let new_canon = validate_dir(&t.new, "invalid_workspace")?;
@@ -167,7 +185,7 @@ fn validate(t: &Turn) -> Result<Validated, &'static str> {
     let table = validate_table(t.table.as_deref())?;
     validate_token(&t.room, "invalid_room")?;
     validate_token(&t.lead, "invalid_lead")?;
-    validate_session_and_resume(&t.session, &t.resume)?;
+    session(t)?;
     validate_task(&t.task)?;
     let home = validate_home()?;
     let kit_env = validate_mcp(
@@ -253,12 +271,17 @@ fn validate_token(text: &str, err: &'static str) -> Result<(), &'static str> {
     if bad { Err(err) } else { Ok(()) }
 }
 
-fn validate_session_and_resume(session: &str, resume: &str) -> Result<(), &'static str> {
+fn validate_session(session: &str) -> Result<(), &'static str> {
     validate_token(session, "invalid_session")?;
     if session.len() > 127 || session.starts_with(DOOR_SESSION) || session.starts_with(HOOK_SESSION)
     {
         return Err("invalid_session");
     }
+    Ok(())
+}
+
+fn validate_session_and_resume(session: &str, resume: &str) -> Result<(), &'static str> {
+    validate_session(session)?;
     validate_token(resume, "invalid_resume")?;
     if resume.starts_with('-') {
         return Err("invalid_resume");
@@ -785,14 +808,25 @@ fn prompt_stdin(recall: &str, task: &str) -> Vec<u8> {
 }
 
 fn run_harness(t: &Turn, v: &Validated, opening: &Opening) -> Result<HarnessRun, &'static str> {
+    let input = prompt_stdin(&opening.recall, &t.task);
+    exec_harness(t, v, &["-p", "--resume", &t.resume], &input)
+}
+
+/// The harness run once in NEW with `args`, the clean environment and the kit's variables, `input` on its standard
+/// input; its answer is its standard output.
+fn exec_harness(
+    t: &Turn,
+    v: &Validated,
+    args: &[&str],
+    input: &[u8],
+) -> Result<HarnessRun, &'static str> {
     let mut cmd = Command::new(&v.harness_canon);
-    cmd.args(["-p", "--resume", &t.resume])
+    cmd.args(args)
         .current_dir(&v.new_canon)
         .env_clear()
         .env("HOME", &v.home)
         .env("PATH", SAFE_PATH);
     apply_kit_env(&mut cmd, t, v);
-    let input = prompt_stdin(&opening.recall, &t.task);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -803,7 +837,7 @@ fn run_harness(t: &Turn, v: &Validated, opening: &Opening) -> Result<HarnessRun,
 
     let out_res = thread::scope(|scope| {
         scope.spawn(move || {
-            let _ = stdin_pipe.write_all(&input);
+            let _ = stdin_pipe.write_all(input);
             drop(stdin_pipe);
         });
         scope.spawn(move || {
