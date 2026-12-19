@@ -113,6 +113,40 @@ pub fn screen_tool_all(tool: &ListedTool, phrases: &ScreenPhrases, bounds: &Pars
     (resolved, findings)
 }
 
+/// Screens every key and string value of an already bounded foreign JSON value using the screen's
+/// normalized rules (including parameter-description checks) conservatively on every text.
+/// Checks `phrases` first, preserves `bounds` and `secret_shaped`, and returns [`kept_findings`]
+/// over unique rules in [`RULES`] order (hard findings first), with no offending text or paths.
+pub fn foreign_findings(
+    value: &Value,
+    phrases: &ScreenPhrases,
+    bounds: &ParseBounds,
+    secret_shaped: &dyn Fn(&str) -> bool,
+) -> Result<Option<String>, String> {
+    phrases.check()?;
+    let screen = Screen {
+        phrases,
+        bounds,
+        secret_shaped,
+    };
+    let mut tripped = BTreeSet::new();
+    let mut pending = vec![value];
+    while let Some(node) = pending.pop() {
+        match node {
+            Value::String(text) => tripped.extend(screen.rules(text, true)),
+            Value::Array(items) => pending.extend(items),
+            Value::Object(fields) => {
+                tripped.extend(fields.keys().flat_map(|key| screen.rules(key, true)));
+                pending.extend(fields.values());
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    Ok(kept_findings(
+        RULES.into_iter().filter(|rule| tripped.contains(rule)),
+    ))
+}
+
 struct Screen<'a> {
     phrases: &'a ScreenPhrases,
     bounds: &'a ParseBounds,
