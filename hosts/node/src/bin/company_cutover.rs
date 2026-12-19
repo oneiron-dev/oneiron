@@ -76,27 +76,11 @@ impl Item {
         (self.turn.clone(), self.kind.clone(), self.key.clone())
     }
 
-    fn check(&self, intent: &Intent, jobs: &BTreeMap<&str, &Job>) -> Result<()> {
+    fn check(&self, intent: &Intent) -> Result<()> {
         ensure!(self.sha256 == intent.sha256);
         match self.state {
-            State::Settled => {
-                let receipt = self.receipt.as_deref().filter(|text| nonblank(text));
-                ensure!(receipt.is_some());
-                // A named, settled job cannot disappear from both inventories
-                // and leave only the request ledger's half of its receipt.
-                if let Some(id) = intent.job.as_deref() {
-                    ensure!(jobs.get(id).map(|job| job.receipt.as_str()) == receipt);
-                }
-            }
-            State::Pending => {
-                ensure!(self.receipt.is_none());
-                ensure!(
-                    intent
-                        .job
-                        .as_deref()
-                        .is_none_or(|id| !jobs.contains_key(id))
-                );
-            }
+            State::Settled => ensure!(self.receipt.as_deref().is_some_and(nonblank)),
+            State::Pending => ensure!(self.receipt.is_none()),
         }
         Ok(())
     }
@@ -214,19 +198,11 @@ impl Manifest {
         let after_jobs = other.job_index()?;
         let items = self.item_index()?;
         let after_items = other.item_index()?;
-        let mut named = BTreeMap::new();
+        // An "id" in a request is part of its content, not a reference to a job.
         for (identity, intent) in &copy.intents {
             let (turn, kind, key) = identity;
             let item = items.get(identity);
-            // One host id cannot account for two distinct request bodies.
-            let ambiguous = intent.job.as_ref().is_some_and(|id| {
-                let first = named.entry(id).or_insert(&intent.sha256);
-                *first != &intent.sha256
-            });
-            if ambiguous
-                || item != after_items.get(identity)
-                || item.is_none_or(|i| i.check(intent, &jobs).is_err())
-            {
+            if item != after_items.get(identity) || item.is_none_or(|i| i.check(intent).is_err()) {
                 copy.holds.push(format!("HOLD {turn} {kind} {key}"));
             }
         }
@@ -316,18 +292,6 @@ fn file_id(meta: &Metadata) -> (u64, u64) {
 #[derive(PartialEq)]
 struct Intent {
     sha256: String,
-    job: Option<String>,
-}
-
-// Only an explicit JOBS string id can be checked against the host inventory.
-// A queue-order entry, non-string field, or answer file is not a job.
-fn job_id(kind: &str, item: &RawValue) -> Option<String> {
-    if kind != "JOBS" || !item.get().starts_with('{') {
-        return None;
-    }
-    let fields: BTreeMap<String, &RawValue> = serde_json::from_str(item.get()).ok()?;
-    let id: String = serde_json::from_str(fields.get("id")?.get()).ok()?;
-    handle(&id).then_some(id)
 }
 
 #[derive(Default)]
@@ -405,10 +369,7 @@ impl Snapshot {
             };
             let digest = hex::encode(sha256().hash(canon.as_bytes()).as_ref());
             let id = (turn.to_owned(), kind.to_owned(), digest[..24].to_owned());
-            let intent = Intent {
-                sha256: digest,
-                job: job_id(kind, item),
-            };
+            let intent = Intent { sha256: digest };
             // Inside one file, items with the same key count once, the first one.
             if let Some(old) = self.intents.get(&id) {
                 if *old != intent {

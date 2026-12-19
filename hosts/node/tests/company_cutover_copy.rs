@@ -475,12 +475,15 @@ fn verify_holds(copy: &Path, before: &Value, after: &Value) {
     check(copy, before, &lost, false);
     // Even two ledgers agreeing on just the answered part do not cover the batch.
     check(copy, &lost, &lost, false);
-    // Both item exports could lose the same receipt. The separate host job
-    // still rules out listing N-7 for reissue.
+    // A pending request can share an id with a completed job, but both
+    // exports must agree on the request's state and receipt.
     let mut replay = after.clone();
     replay["items"][0]["state"] = json!("pending");
     replay["items"][0]["receipt"] = Value::Null;
-    check(copy, &replay, &replay, false);
+    check(copy, before, &replay, false);
+    let report = check(copy, &replay, &replay, true);
+    let key = replay["items"][0]["key"].as_str().unwrap();
+    assert!(report.contains(&format!("{TURN} JOBS {key} pending: explicit lead reissue")));
     let mut interrupted = after.clone();
     interrupted["items"][0]["state"] = json!("interrupted");
     check(copy, &interrupted, &interrupted, false);
@@ -490,16 +493,19 @@ fn verify_holds(copy: &Path, before: &Value, after: &Value) {
     let mut wrong_receipt = after.clone();
     wrong_receipt["items"][0]["receipt"] = json!("another-proof");
     check(copy, before, &wrong_receipt, false);
-    // Two exports agreeing on it is not the host's own receipt for N-7.
-    check(copy, &wrong_receipt, &wrong_receipt, false);
+    // The item receipt need not be the job receipt.
+    let report = check(copy, &wrong_receipt, &wrong_receipt, true);
+    verify_report(&report, &wrong_receipt);
+    assert!(!report.contains("another-proof"));
     let mut running = after.clone();
     running["jobs"][0]["state"] = json!("accepted");
     check(copy, &running, &running, false);
     let mut unaccounted = after.clone();
     unaccounted["jobs"] = json!([]);
     check(copy, before, &unaccounted, false);
-    let report = check(copy, &unaccounted, &unaccounted, false);
+    let report = check(copy, &unaccounted, &unaccounted, true);
     assert!(report.contains(before["items"][0]["key"].as_str().unwrap()));
+    assert!(!report.lines().any(|line| line.starts_with("job ")));
     // A different copy can still have the same number of outputs, the same
     // path and the same receipt, but not the same paid result.
     let scratch = tempfile::tempdir().unwrap();
@@ -962,23 +968,114 @@ fn inventories_are_not_old_work_even_when_stored_with_the_snapshot() {
 }
 
 #[test]
-fn a_job_receipt_cannot_settle_two_different_requests() {
+fn distinct_requests_can_share_an_id_and_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("Neon");
     fixture(&copy);
     let second = r#"{"id":"N-7","what":"another"}"#;
     put(&copy, "turns/later/JOBS.json", second);
-    let mut ledger = observe(&copy);
+    let missing_later = observe(&copy);
+    let mut ledger = missing_later.clone();
     ledger["items"].as_array_mut().unwrap().push(entry(
         "later",
         "JOBS",
         second,
         Some("paid-proof"),
     ));
-    let report = check(&copy, &ledger, &ledger, false);
+    verify_report(&check(&copy, &ledger, &ledger, true), &ledger);
+    let report = check(&copy, &ledger, &missing_later, false);
     assert!(report.contains("HOLD later JOBS"));
     assert!(!report.contains("paid-proof"));
     assert!(!report.contains("reissue"));
+}
+
+#[test]
+fn jobs_json_id_is_not_coupled_to_manifest_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let done_job = |id: &str, receipt: &str| {
+        json!({
+            "id": id, "state": "done", "receipt": receipt, "charge": 17,
+            "package": digest(b"package"), "eval": digest(b"eval"), "bar": digest(b"bar"),
+            "outputs": [digest(b"output")]
+        })
+    };
+    let reconciled = |copy: &Path, items: Value, jobs: Value| {
+        let ledger = snapshot_manifest(copy, items, jobs);
+        let report = check(copy, &ledger, &ledger, true);
+        assert_eq!(report.lines().last(), Some("reconciled"), "{report}");
+        assert!(!report.contains("HOLD"), "{report}");
+        for item in ledger["items"].as_array().unwrap() {
+            let turn = item["turn"].as_str().unwrap();
+            let key = item["key"].as_str().unwrap();
+            let state = item["state"].as_str().unwrap();
+            let expected = format!("{turn} JOBS {key} {state}");
+            assert!(
+                report.lines().any(|line| line.starts_with(&expected)),
+                "{report}"
+            );
+        }
+        ledger
+    };
+
+    let copy = dir.path().join("assigned");
+    let request = r#"{"id":"req-1","package":"p"}"#;
+    put(
+        &copy,
+        "turns/t1/JOBS.json",
+        format!(r#"{{"jobs":[{request}]}}"#),
+    );
+    let items = json!([entry("t1", "JOBS", request, Some("rcpt-1"))]);
+    reconciled(&copy, items.clone(), json!([]));
+    let before = reconciled(&copy, items, json!([done_job("order-42", "rcpt-1")]));
+
+    // Each ledger must still match its counterpart, independently of the other.
+    for receipt in [None, Some("changed")] {
+        let mut after = before.clone();
+        after["items"][0] = entry("t1", "JOBS", request, receipt);
+        let report = check(&copy, &before, &after, false);
+        assert!(report.contains("HOLD t1 JOBS"));
+    }
+    for (field, value) in [
+        ("receipt", json!("changed")),
+        ("state", json!("failed")),
+        ("package", json!(digest(b"changed"))),
+    ] {
+        let mut after = before.clone();
+        after["jobs"][0][field] = value;
+        let report = check(&copy, &before, &after, false);
+        assert!(report.contains("HOLD job order-42"));
+    }
+
+    let copy = dir.path().join("repeated");
+    let repeated = r#"{"id":"N-7","what":"eval"}"#;
+    for turn in ["t1", "t2"] {
+        put(
+            &copy,
+            &format!("turns/{turn}/JOBS.json"),
+            format!("[{repeated}]"),
+        );
+    }
+    for receipt in [None, Some("r2")] {
+        let items = json!([
+            entry("t1", "JOBS", repeated, Some("r1")),
+            entry("t2", "JOBS", repeated, receipt)
+        ]);
+        reconciled(&copy, items, json!([done_job("N-7", "r1")]));
+    }
+
+    let first = r#"{"id":"bench","v":1}"#;
+    let second = r#"{"id":"bench","v":2}"#;
+    let pending = entry("t1", "JOBS", first, None);
+    let copy = dir.path().join("apart");
+    put(&copy, "turns/t1/JOBS.json", format!("[{first}]"));
+    put(&copy, "turns/t2/JOBS.json", format!("[{second}]"));
+    let items = json!([pending, entry("t2", "JOBS", second, None)]);
+    reconciled(&copy, items, json!([]));
+
+    let copy = dir.path().join("together");
+    put(&copy, "turns/t1/JOBS.json", format!("[{first},{second}]"));
+    let items = json!([pending, entry("t1", "JOBS", second, None)]);
+    reconciled(&copy, items, json!([]));
 }
 
 #[test]
