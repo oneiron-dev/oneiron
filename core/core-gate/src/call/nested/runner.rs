@@ -20,7 +20,9 @@ use crate::Gate;
 use crate::types::{LocalRunner, ReceiptEnd};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_pack_api::runner::{self, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
+use core_pack_api::runner::{
+    self, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep,
+};
 use core_pack_api::{PortAnswer, PortCall};
 use core_rows::store::{BlobHash, View};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -77,51 +79,113 @@ struct Binding {
 
 impl Bindings {
     /// The handle and the binding whose live instance is `instance`, when `act` started it.
-    fn of(&mut self, act: &[u8; 32], instance: &RunnerInstance) -> Option<([u8; 32], &mut Binding)> {
-        self.slots.iter_mut().find(|(_, b)| b.instance == *instance && b.act == *act).map(|(handle, b)| (*handle, b))
+    fn of(
+        &mut self,
+        act: &[u8; 32],
+        instance: &RunnerInstance,
+    ) -> Option<([u8; 32], &mut Binding)> {
+        self.slots
+            .iter_mut()
+            .find(|(_, b)| b.instance == *instance && b.act == *act)
+            .map(|(handle, b)| (*handle, b))
     }
 
     /// Binds a START of `act` (its call `call`) to the slot `handle` and makes the slot's new instance, ending the guest
     /// the slot left waiting. The step answered instead, and nothing started, when the START is no replay of what the slot
     /// keeps: another act or another request on a slot with kept steps, or a slot forgotten for the bounds.
-    fn start(&mut self, handle: [u8; 32], (act, call): ([u8; 32], CallId), start: &RunnerStart, boot: &[u8; 32], local: &mut dyn LocalRunner) -> Result<RunnerInstance, RunnerStep> {
-        let diverged = RunnerStep::Trapped { word: runner::REPLAY_DIVERGED };
+    fn start(
+        &mut self,
+        handle: [u8; 32],
+        (act, call): ([u8; 32], CallId),
+        start: &RunnerStart,
+        boot: &[u8; 32],
+        local: &mut dyn LocalRunner,
+    ) -> Result<RunnerInstance, RunnerStep> {
+        let diverged = RunnerStep::Trapped {
+            word: runner::REPLAY_DIVERGED,
+        };
         if self.forgotten.1.contains(&handle) {
             return Err(diverged);
         }
         let begun = digest(PURPOSE_RUNNER_START, &[&start.encode()]);
         let made = self.made;
-        let binding = self.slots.entry(handle).or_insert_with(|| Binding { act, call, made, start: begun, imports: Vec::new(), generation: 0, instance: RunnerInstance::new([0; 32]), waits: None, answered: false, steps: BTreeMap::new() });
+        let binding = self.slots.entry(handle).or_insert_with(|| Binding {
+            act,
+            call,
+            made,
+            start: begun,
+            imports: Vec::new(),
+            generation: 0,
+            instance: RunnerInstance::new([0; 32]),
+            waits: None,
+            answered: false,
+            steps: BTreeMap::new(),
+        });
         self.made += u64::from(binding.made == made);
         // A START on the slot replaces its guest: the one left waiting ends, and a new instance is made.
         if binding.waits.take().is_some() {
-            local.drop_guest(binding.act, &RunnerDrop { instance: binding.instance });
+            local.drop_guest(
+                binding.act,
+                &RunnerDrop {
+                    instance: binding.instance,
+                },
+            );
         }
         if (binding.act, binding.start) != (act, begun) && !binding.steps.is_empty() {
             return Err(diverged);
         }
         binding.generation = binding.generation.saturating_add(1);
-        (binding.act, binding.start, binding.imports, binding.answered) = (act, begun, start.imports.clone(), false);
-        binding.instance = RunnerInstance::new(*digest(PURPOSE_RUNNER_INSTANCE, &[&handle, boot, &binding.generation.to_le_bytes()]).as_bytes());
+        (
+            binding.act,
+            binding.start,
+            binding.imports,
+            binding.answered,
+        ) = (act, begun, start.imports.clone(), false);
+        binding.instance = RunnerInstance::new(
+            *digest(
+                PURPOSE_RUNNER_INSTANCE,
+                &[&handle, boot, &binding.generation.to_le_bytes()],
+            )
+            .as_bytes(),
+        );
         Ok(binding.instance)
     }
 
     /// Forgets the slots of acts whose commit has landed (an act that ends refused or held keeps them: it may run again).
     fn forget_landed(&mut self, now: &dyn View) {
         if self.slots.values().any(|b| b.answered) {
-            self.slots.retain(|_, b| !b.answered || crate::commit::find_call(now, &b.call).is_none_or(|kept| matches!(kept.end, ReceiptEnd::Refused | ReceiptEnd::Held)));
+            self.slots.retain(|_, b| {
+                !b.answered
+                    || crate::commit::find_call(now, &b.call).is_none_or(|kept| {
+                        matches!(kept.end, ReceiptEnd::Refused | ReceiptEnd::Held)
+                    })
+            });
         }
     }
 
     /// Past [`MAX_RUNNER_SLOTS`] or [`MAX_RUNNER_STEPS`], forgets the oldest slots (a slot that kept steps leaves its
     /// handle, so its re-run's START answers [`runner::REPLAY_DIVERGED`]), and the oldest forgotten handles.
     fn forget_past_the_bounds(&mut self, local: &mut dyn LocalRunner) {
-        let steps = |slots: &BTreeMap<[u8; 32], Binding>| slots.values().map(|b| b.steps.len()).sum::<usize>();
+        let steps = |slots: &BTreeMap<[u8; 32], Binding>| {
+            slots.values().map(|b| b.steps.len()).sum::<usize>()
+        };
         while self.slots.len() > MAX_RUNNER_SLOTS || steps(&self.slots) > MAX_RUNNER_STEPS {
-            let Some(oldest) = self.slots.iter().min_by_key(|(_, b)| b.made).map(|(handle, _)| *handle) else { break };
+            let Some(oldest) = self
+                .slots
+                .iter()
+                .min_by_key(|(_, b)| b.made)
+                .map(|(handle, _)| *handle)
+            else {
+                break;
+            };
             let gone = self.slots.remove(&oldest).expect("found above");
             if gone.waits.is_some() {
-                local.drop_guest(gone.act, &RunnerDrop { instance: gone.instance });
+                local.drop_guest(
+                    gone.act,
+                    &RunnerDrop {
+                        instance: gone.instance,
+                    },
+                );
             }
             if !gone.steps.is_empty() {
                 self.forgotten.0.push_back(oldest);
@@ -140,7 +204,10 @@ fn digest(purpose: Purpose, parts: &[&[u8]]) -> Id {
 }
 
 fn not_waiting(what: &str) -> Refusal {
-    Refusal::new(runner::STEP_NOT_WAITING, format!("no guest of this act waits at this step: {what}"))
+    Refusal::new(
+        runner::STEP_NOT_WAITING,
+        format!("no guest of this act waits at this step: {what}"),
+    )
 }
 
 impl GateCalls<'_> {
@@ -149,7 +216,16 @@ impl GateCalls<'_> {
     fn runner_act(&self, gate: &Gate) -> [u8; 32] {
         let pin = gate.tables.pins.iter().find(|p| p.name == self.pack);
         let first = self.chain.first().map(|h| h.id);
-        let bound = core_rows::form::encode(&(&self.pack, pin, &self.place, first, &self.work_of_try, &self.run)).expect("plain data: names, ids and a place");
+        let bound = core_rows::form::encode(&(
+            &self.pack,
+            pin,
+            &self.place,
+            first,
+            &self.work_of_try,
+            &self.run,
+            &self.run_cut,
+        ))
+        .expect("plain data: names, ids and a place");
         *Id::of(PURPOSE_RUNNER_ACT, &[&self.slot_base(&[]), &bound]).as_bytes()
     }
 
@@ -157,49 +233,101 @@ impl GateCalls<'_> {
     /// under a new instance). The steps of its slots stay until the act's commit is found landed: `answered` (the body
     /// answered and waits on nothing) marks them to go then, never sooner; an act that ends refused or held keeps them.
     pub(crate) fn end_guests(&self, answered: bool) {
-        if !self.header.declared.contains(&PortCall::new(runner::PORT, runner::START)) {
+        if !self
+            .header
+            .declared
+            .contains(&PortCall::new(runner::PORT, runner::START))
+        {
             return;
         }
-        let Ok(mut gate) = self.gate.try_borrow_mut() else { return };
+        let Ok(mut gate) = self.gate.try_borrow_mut() else {
+            return;
+        };
         let (act, now) = (self.runner_act(&gate), gate.store.snapshot());
         let Gate { ports, runner, .. } = &mut **gate;
         runner.forget_landed(&now);
         for binding in runner.slots.values_mut().filter(|b| b.act == act) {
             if let (Some(_), Some(local)) = (binding.waits.take(), ports.runner.as_deref_mut()) {
-                local.drop_guest(act, &RunnerDrop { instance: binding.instance });
+                local.drop_guest(
+                    act,
+                    &RunnerDrop {
+                        instance: binding.instance,
+                    },
+                );
             }
             binding.answered = answered;
         }
     }
 
     /// One call of the runner port, after its line was found declared and its slot taken.
-    pub(super) fn runner_call(&self, gate: &mut Gate, call: &PortCall, slot: CallId, request: &[u8]) -> Result<PortAnswer, Refusal> {
+    pub(super) fn runner_call(
+        &self,
+        gate: &mut Gate,
+        call: &PortCall,
+        slot: CallId,
+        request: &[u8],
+    ) -> Result<PortAnswer, Refusal> {
         if let Some(filler) = &call.filler {
-            return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("the port {} is filled by the host's runner of guests, and the call names the pack {filler} as its filler", call.port)));
+            return Err(Refusal::new(
+                crate::words::NOT_AVAILABLE_HERE,
+                format!(
+                    "the port {} is filled by the host's runner of guests, and the call names the pack {filler} as its filler",
+                    call.port
+                ),
+            ));
         }
         if call.at.is_some() {
-            return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("a guest of the port {} runs at the place of the act that starts it, and the call names another", call.port)));
+            return Err(Refusal::new(
+                crate::words::NOT_AVAILABLE_HERE,
+                format!(
+                    "a guest of the port {} runs at the place of the act that starts it, and the call names another",
+                    call.port
+                ),
+            ));
         }
         self.route_through(gate, &call.port, None)?;
+        if let Some(cut_ref) = &self.run_cut {
+            let read = gate.read_state(self.times);
+            let _ = super::super::run_cut::verify_ref(&read, cut_ref)?;
+        }
         let (act, boot) = (self.runner_act(gate), *gate.boot.as_bytes());
-        let unreadable = || Refusal::new(crate::words::INPUT_UNREADABLE, format!("the request of {} is not its form", call.operation));
+        let unreadable = || {
+            Refusal::new(
+                crate::words::INPUT_UNREADABLE,
+                format!("the request of {} is not its form", call.operation),
+            )
+        };
         if gate.ports.runner.is_none() {
-            return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "this host runs no guest: it handed the vault no runner"));
+            return Err(Refusal::new(
+                crate::words::NOT_AVAILABLE_HERE,
+                "this host runs no guest: it handed the vault no runner",
+            ));
         }
         let (handle, step) = if call.operation == runner::START {
             let start = RunnerStart::read(request).ok_or_else(unreadable)?;
             // The code is bytes this act staged in this act (a part whose staging was refused is none) and the Store
             // still holds staged, never bytes by a hash alone.
             let hash = BlobHash(start.guest.0);
-            let code = if self.staged.borrow().contains_key(&hash) { crate::commit::staged_blob(gate, &hash)? } else { None };
+            let code = if self.staged.borrow().contains_key(&hash) {
+                crate::commit::staged_blob(gate, &hash)?
+            } else {
+                None
+            };
             let Some(code) = code else {
-                return Err(Refusal::new(runner::GUEST_NOT_STAGED, "the guest names no bytes this act staged"));
+                return Err(Refusal::new(
+                    runner::GUEST_NOT_STAGED,
+                    "the guest names no bytes this act staged",
+                ));
             };
             let now = gate.store.snapshot();
             let Gate { ports, runner, .. } = &mut *gate;
             let local = ports.runner.as_deref_mut().expect("checked above");
             runner.forget_landed(&now);
-            let handle = *digest(PURPOSE_RUNNER_HANDLE, &[&self.random.0, &slot.0.to_stored()]).as_bytes();
+            let handle = *digest(
+                PURPOSE_RUNNER_HANDLE,
+                &[&self.random.0, &slot.0.to_stored()],
+            )
+            .as_bytes();
             match runner.start(handle, (act, self.outer), &start, &boot, local) {
                 Ok(instance) => (handle, local.start(act, instance, &start, &code)),
                 Err(diverged) => return Ok(PortAnswer::Answered(diverged.encode())),
@@ -207,7 +335,9 @@ impl GateCalls<'_> {
         } else if call.operation == runner::RESUME {
             let resume = RunnerResume::read(request).ok_or_else(unreadable)?;
             let Gate { ports, runner, .. } = &mut *gate;
-            let Some((handle, binding)) = runner.of(&act, &resume.instance) else { return Err(not_waiting("no such instance of this act")) };
+            let Some((handle, binding)) = runner.of(&act, &resume.instance) else {
+                return Err(not_waiting("no such instance of this act"));
+            };
             if binding.waits != Some(resume.step) {
                 return Err(not_waiting("the guest waits on another step, or on none"));
             }
@@ -215,18 +345,32 @@ impl GateCalls<'_> {
             // today (a `DoneNotAtHand`, a row erased during a hold) reach no guest. A replay that then asks otherwise
             // is ended by `after`.
             binding.waits = None;
-            (handle, ports.runner.as_deref_mut().expect("checked above").resume(act, &resume))
+            (
+                handle,
+                ports
+                    .runner
+                    .as_deref_mut()
+                    .expect("checked above")
+                    .resume(act, &resume),
+            )
         } else if call.operation == runner::DROP {
             let drop = RunnerDrop::read(request).ok_or_else(unreadable)?;
             let Gate { ports, runner, .. } = &mut *gate;
             if let Some((_, binding)) = runner.of(&act, &drop.instance)
                 && binding.waits.take().is_some()
             {
-                ports.runner.as_deref_mut().expect("checked above").drop_guest(act, &drop);
+                ports
+                    .runner
+                    .as_deref_mut()
+                    .expect("checked above")
+                    .drop_guest(act, &drop);
             }
             return Ok(PortAnswer::Answered(Vec::new()));
         } else {
-            return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("the port {} has no operation {}", call.port, call.operation)));
+            return Err(Refusal::new(
+                crate::words::NOT_AVAILABLE_HERE,
+                format!("the port {} has no operation {}", call.port, call.operation),
+            ));
         };
         let Gate { ports, runner, .. } = &mut *gate;
         let local = ports.runner.as_deref_mut().expect("checked above");
@@ -234,7 +378,12 @@ impl GateCalls<'_> {
         let step = binding.after(step);
         // A guest that waits on no import of the caller's is ended (one the runner ended already: nothing to do).
         if binding.waits.is_none() {
-            local.drop_guest(act, &RunnerDrop { instance: binding.instance });
+            local.drop_guest(
+                act,
+                &RunnerDrop {
+                    instance: binding.instance,
+                },
+            );
         }
         runner.forget_past_the_bounds(local);
         Ok(PortAnswer::Answered(step.encode()))
@@ -245,16 +394,33 @@ impl Binding {
     /// The step the runner answered, as the caller is handed it: an import the START does not name, or one that is
     /// not the import first asked at its step, ends the guest with its word before the caller sees it.
     fn after(&mut self, step: RunnerStep) -> RunnerStep {
-        let RunnerStep::Import { instance, step: n, import, args } = step else { return step };
+        let RunnerStep::Import {
+            instance,
+            step: n,
+            import,
+            args,
+        } = step
+        else {
+            return step;
+        };
         if instance != self.instance || !self.imports.contains(&import) {
-            return RunnerStep::Trapped { word: runner::IMPORT_NOT_NAMED };
+            return RunnerStep::Trapped {
+                word: runner::IMPORT_NOT_NAMED,
+            };
         }
         let asked = digest(PURPOSE_RUNNER_ASKED, &[import.as_str().as_bytes(), &args]);
         if *self.steps.entry(n).or_insert(asked) != asked {
-            return RunnerStep::Trapped { word: runner::REPLAY_DIVERGED };
+            return RunnerStep::Trapped {
+                word: runner::REPLAY_DIVERGED,
+            };
         }
         self.waits = Some(n);
-        RunnerStep::Import { instance, step: n, import, args }
+        RunnerStep::Import {
+            instance,
+            step: n,
+            import,
+            args,
+        }
     }
 }
 

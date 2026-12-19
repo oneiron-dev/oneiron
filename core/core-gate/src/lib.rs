@@ -38,11 +38,11 @@ macro_rules! opened {
     };
 }
 
+mod budget;
+pub mod host;
 pub mod kinds;
 pub mod life;
-mod budget;
-pub mod meter;
-pub mod host; // the answer of a call, the ports of a host and its clock
+pub mod meter; // the answer of a call, the ports of a host and its clock
 
 pub mod tables; // G2: the core's own declaration; the tables of declarations
 
@@ -84,8 +84,8 @@ pub mod call; // G6
 pub mod open; // G6
 
 pub mod effect; // G7
-mod sealed_row; // row policy-seal: a row sealed to a machine at the door, opened there
 pub mod receive; // G7
+mod sealed_row; // row policy-seal: a row sealed to a machine at the door, opened there
 pub mod tick; // G7
 
 pub use life::{ActMove, ActState, GATE_LIFE, INVARIANTS};
@@ -214,7 +214,8 @@ pub struct Gate {
     /// For each peer the host hands only what changed: the commit that peer applied last and the moment the host
     /// said so ([`Gate::hold_feed_for`]). The tick's prune keeps the Store's feed after the lowest of them that moved
     /// within the feed's retention. Memory of this open Gate only: after an open each peer is passed over in full once.
-    pub(crate) feed_held: std::collections::BTreeMap<core_machine::MachineId, (u64, core_rows::scope::Moment)>,
+    pub(crate) feed_held:
+        std::collections::BTreeMap<core_machine::MachineId, (u64, core_rows::scope::Moment)>,
     /// The turn rows that came in from another machine ([`Gate::receive`]), each with the commit that took it in, in
     /// that order, at most [`CAME_IN_MOST`] (row m3-late-carried-answer-is-recalled: a turn carried in late, at a
     /// moment older than what a reader read last, is found by its arrival). Memory of this open Gate only.
@@ -226,6 +227,9 @@ pub struct Gate {
     /// step-profile-of-notes-find-and-create): only that call's own body and commit read it, never an inner act's.
     /// Memory of this open Gate only; `None` whenever the host hands no observer.
     pub(crate) steps_now: Option<(types::CallId, core_rows::time::StepHandle)>,
+    /// Atomic launch-cut draft staged by `call::to_the_end` right before `held::hold_act` and
+    /// consumed by `commit::land_with_outcomes` in the same held commit. Memory of this call only.
+    pub(crate) pending_hold_cut: Option<(types::CallId, core_rows::store::Draft)>,
 }
 
 /// The most turn rows [`Gate::turns_came_in`] keeps in memory.
@@ -290,12 +294,16 @@ impl Gate {
             came_in: Default::default(),
             came_in_from,
             steps_now: None,
+            pending_hold_cut: None,
         }
     }
 
     /// The step profile's handle of the host's call `call`, while that call runs; `None` for any other act.
     pub(crate) fn steps_of(&self, call: &types::CallId) -> Option<core_rows::time::StepHandle> {
-        self.steps_now.as_ref().filter(|(now, _)| now == call).map(|(_, steps)| steps.clone())
+        self.steps_now
+            .as_ref()
+            .filter(|(now, _)| now == call)
+            .map(|(_, steps)| steps.clone())
     }
 
     opened! {
@@ -328,10 +336,24 @@ impl Gate {
     pub fn changed_packs(&self) -> Vec<ChangedPack> {
         let (rows, _) = core_pack::read_catalogue(&self.store.snapshot());
         let changed = rows.into_iter().filter_map(|row| {
-            let pin = row.pin_in_force().filter(|_| matches!(row.state, core_pack::PackState::Active | core_pack::PackState::Off))?;
-            let linked = self.compiled.iter().find(|d| &d.name == row.name()).filter(|d| d.pin() != pin)?;
+            let pin = row.pin_in_force().filter(|_| {
+                matches!(
+                    row.state,
+                    core_pack::PackState::Active | core_pack::PackState::Off
+                )
+            })?;
+            let linked = self
+                .compiled
+                .iter()
+                .find(|d| &d.name == row.name())
+                .filter(|d| d.pin() != pin)?;
             let asks = core_pack::widening(&row.declaration(&pin.hash).ok()?, linked);
-            Some(ChangedPack { pack: linked.name.clone(), in_force: pin.version, linked: linked.version, asks })
+            Some(ChangedPack {
+                pack: linked.name.clone(),
+                in_force: pin.version,
+                linked: linked.version,
+                asks,
+            })
         });
         changed.collect()
     }
@@ -369,18 +391,19 @@ impl Gate {
     /// The authority key of the first person's recovery root, as People's part stands: the public key that names
     /// the kit which is their way back in. `None` while they have none.
     pub fn first_recovery_root(&self) -> Option<core_secret::PublicKey> {
-        self.folded.people.recovery_root_of(&self.folded.people.first_person()?)
+        self.folded
+            .people
+            .recovery_root_of(&self.folded.people.first_person()?)
     }
 }
 
 /// The purpose of the boot number.
-pub const PURPOSE_BOOT: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("gate.boot");
+pub const PURPOSE_BOOT: core_base::fingerprint::Purpose =
+    core_base::fingerprint::Purpose::new("gate.boot");
 
 /// Two helpers of the walk (in core-gate-tests) that tests staying here also use. Tests only.
 #[cfg(test)]
 mod walk;
-
-
 
 /// One compiled pack whose declaration in this build is not the one in force in the vault ([`Gate::changed_packs`]).
 #[derive(Clone, Debug)]

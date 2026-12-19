@@ -77,6 +77,13 @@ pub const KIND_ACT_SEED: Name = Name::new("gate.act_seed");
 /// The storage id of this copy and what else is true of this one machine's store.
 pub const TABLE_LOCAL: Name = Name::new("gate.local");
 pub const KIND_LOCAL: Name = Name::new("gate.local");
+/// Immutable Gate-only records binding narrowed agent runs to their work, opening act, cut, and
+/// frozen launch-time ceiling. Travels with the work's row.
+pub const TABLE_RUN_CUT: Name = Name::new("gate.run_cut");
+pub const KIND_RUN_CUT: Name = Name::new("gate.run_cut");
+/// Gate-only pending launch cut carried atomically with a held launch call until resume or drop.
+pub const TABLE_RUN_CUT_PENDING: Name = Name::new("gate.run_cut_pending");
+pub const KIND_RUN_CUT_PENDING: Name = Name::new("gate.run_cut_pending");
 
 /// The marker a settlement leaves so that `tick` resumes or drops the held act is Check-in's
 /// (`checkin.settled`). The Gate's own markers:
@@ -138,5 +145,8 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("facts of this one copy: its storage id, whether it has joined"),
         // Need G34: one row per run of a bridge's work, written only by the Gate.
         KindDecl::new(core_gate_read::carry::KIND_CARRY_SESSION, core_gate_read::carry::TABLE_CARRY_SESSION, Shape::Table),
+        KindDecl::new(KIND_RUN_CUT, TABLE_RUN_CUT, Shape::Table),
+        KindDecl::new(KIND_RUN_CUT_PENDING, TABLE_RUN_CUT_PENDING, Shape::Table)
+            .stays_on_one_machine("a pending launch cut stays on the machine that holds the launch ask"),
     ]
 }

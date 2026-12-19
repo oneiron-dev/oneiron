@@ -22,28 +22,36 @@
 //! ([`HookWork`]). Left to build before the verb (each refuses with `gate.not_built`): a hook's
 //! ask (it needs an `AskPlan`, which only Check-in's `decide` makes) and a proposal.
 
-use core_grant::HolderPerson;
 use super::measurement::HookNote;
 use super::{Flight, judge_flight};
+use crate::Gate;
 use crate::judge::Judged;
 use crate::types::ReadState;
 use crate::view::{BodyOf, NarrowedView, Reader};
-use crate::Gate;
-use core_pack_api::{ActorClass, CompiledBody, HookDecl, HookOutcome, HookPoint, Phase};
+use core_base::register::{Name, Refusal};
+use core_grant::HolderPerson;
 use core_pack::HookEntry;
 use core_pack::hooks::blocks;
+use core_pack_api::{ActorClass, CompiledBody, HookDecl, HookOutcome, HookPoint, Phase};
 use core_people::PersonKind;
-use core_base::register::{Name, Refusal};
 use core_scope::ScopeValue;
 use std::sync::Arc;
 
 fn not_built(what: &str) -> Refusal {
-    Refusal::new(crate::words::NOT_BUILT, format!("{what} is not built in the trial"))
+    Refusal::new(
+        crate::words::NOT_BUILT,
+        format!("{what} is not built in the trial"),
+    )
 }
 
 /// The class of the actor a hook's declaration may name.
 fn actor_class(read: &ReadState, judged: &Judged) -> ActorClass {
-    match judged.actor.holder().as_person().and_then(|p| read.folded.people.kind(&p)) {
+    match judged
+        .actor
+        .holder()
+        .as_person()
+        .and_then(|p| read.folded.people.kind(&p))
+    {
         Some(PersonKind::Human) => ActorClass::Human,
         Some(PersonKind::Agent) => ActorClass::Agent,
         None => ActorClass::System,
@@ -67,74 +75,152 @@ fn reaches(read: &ReadState, judged: &Judged, pack: &Name) -> bool {
 /// what the verb does, and needs the verb's own power), it is not taken before a verb of the core (whose input may
 /// carry what only the core is handed), and a hook after the verb, which is handed the result, is not run under it.
 fn reaches_before(read: &ReadState, judged: &Judged, pack: &Name) -> bool {
-    reaches(read, judged, pack) || (judged.owner != core_pack::CORE && holds(read, judged, pack, &core_pack::hooks::run_before(&judged.verb.name)))
+    reaches(read, judged, pack)
+        || (judged.owner != core_pack::CORE
+            && holds(
+                read,
+                judged,
+                pack,
+                &core_pack::hooks::run_before(&judged.verb.name),
+            ))
 }
 
 /// Grant's judgement of the pack as the holder of `power`, at the level the act was judged at.
 fn holds(read: &ReadState, judged: &Judged, pack: &Name, power: &Name) -> bool {
     let actor = crate::judge::ProvedActor::Pack(pack.clone());
-    crate::judge::judge_power_under(read, &judged.verb, power, judged.power.reach.clone(), &actor, None, &judged.power.place).is_ok()
+    crate::judge::judge_power_under(
+        read,
+        &judged.verb,
+        power,
+        judged.power.reach.clone(),
+        &actor,
+        None,
+        &judged.power.place,
+    )
+    .is_ok()
 }
 
 /// The context a hook's body is called with: the act's own, with the Settings of the HOOK's pack's keys in place of
 /// those of the verb's pack (the packs' need CR-outside-rules-2), read at the act's place and for the person the
 /// act is for, as the verb's own are. A hook of the verb's own pack is handed the act's context as it is. A hook
 /// reads no key of another pack here: not the verb's pack's, not a third's.
-fn context_for(read: &ReadState, judged: &Judged, owner: &Name) -> Result<core_pack_api::ActContext, Refusal> {
+fn context_for(
+    read: &ReadState,
+    judged: &Judged,
+    owner: &Name,
+) -> Result<core_pack_api::ActContext, Refusal> {
     let mut context = judged.context();
     if judged.owner != *owner {
-        let person = Some(judged.for_whom).filter(|holder| holder.kind == core_decls::grant::HolderKind::Person).map(|holder| holder.id);
-        context.settings = crate::judge::settings_in_force(read, owner, &judged.power.chain, person)?;
+        let person = Some(judged.for_whom)
+            .filter(|holder| holder.kind == core_decls::grant::HolderKind::Person)
+            .map(|holder| holder.id);
+        context.settings =
+            crate::judge::settings_in_force(read, owner, &judged.power.chain, person)?;
     }
     Ok(context)
 }
 
 fn not_reached(hook: &HookEntry) -> HookNote {
-    HookNote::of(&hook.decl.name, "the hook was not run: its pack's own Grant does not reach this act".into())
+    HookNote::of(
+        &hook.decl.name,
+        "the hook was not run: its pack's own Grant does not reach this act".into(),
+    )
 }
 
 /// The core's verbs no hook runs before: the ones that install, switch and remove a pack, and that give a Grant
 /// and take one back. A hook that could stop or rewrite them could keep its own pack in force against the Owner.
 fn never_stopped(judged: &Judged) -> bool {
-    judged.owner == core_pack::CORE && [Name::new("pack"), Name::new("grant")].iter().any(|notion| judged.verb.name.is_under(notion))
+    judged.owner == core_pack::CORE
+        && [Name::new("pack"), Name::new("grant")]
+            .iter()
+            .any(|notion| judged.verb.name.is_under(notion))
 }
 
 /// The body of the hook's pack, when it is here and is the pin in force (PK-4). A hook whose body
 /// is not here could not start; it did not fail, and the act goes on (step 2, D5).
 pub(crate) fn body_here(
-    gate: &Gate, read: &ReadState, owner: &Name,
+    gate: &Gate,
+    read: &ReadState,
+    owner: &Name,
 ) -> Option<Arc<dyn CompiledBody + Send + Sync>> {
     if !read.verbs.runs_here(owner) {
         return None;
     }
-    gate.bodies.iter().find(|b| {
-        let pin = b.pin();
-        &pin.name == owner && read.tables.pins.contains(&pin)
-    }).cloned()
+    gate.bodies
+        .iter()
+        .find(|b| {
+            let pin = b.pin();
+            &pin.name == owner && read.tables.pins.contains(&pin)
+        })
+        .cloned()
 }
 
 /// The hook's view: narrowed to the act's readers, for the hook's own pack.
-fn view_for(read: &ReadState, judged: &Judged, owner: &Name) -> NarrowedView {
+fn view_for(
+    read: &ReadState,
+    judged: &Judged,
+    owner: &Name,
+    active: Option<&super::run_cut::ActiveCut>,
+) -> NarrowedView {
     let mut readers = judged.readers.iter().cloned();
-    let caller = readers.next().unwrap_or_else(|| Reader::Value(ScopeValue::nothing(judged.actor.holder().id, judged.times.authority)));
+    let caller = readers.next().unwrap_or_else(|| {
+        Reader::Value(ScopeValue::nothing(
+            judged.actor.holder().id,
+            judged.times.authority,
+        ))
+    });
     let mut others: Vec<Reader> = readers.collect();
     others.extend(judged.audience.readers.iter().cloned());
-    NarrowedView::new(read, BodyOf::Pack(owner.clone()), caller, others)
+    super::run_cut::apply_sight(
+        NarrowedView::new(read, BodyOf::Pack(owner.clone()), caller, others),
+        active,
+    )
 }
 
 /// The view of a hook after a READ that may enqueue: its one reader sees nothing, so it gives no Memory row and no
 /// row of another pack's, and no byte the read was served can reach the pack's work through it (work keeps no
 /// sources: an erase would not follow them). It gives the pack's own plain rows of a kind with no reader rule, as
 /// every view of the pack's body does.
-fn view_seeing_no_reader(read: &ReadState, judged: &Judged, owner: &Name) -> NarrowedView {
-    NarrowedView::new(read, BodyOf::Pack(owner.clone()), Reader::Value(ScopeValue::nothing(judged.actor.holder().id, judged.times.authority)), Vec::new())
+fn view_seeing_no_reader(
+    read: &ReadState,
+    judged: &Judged,
+    owner: &Name,
+    active: Option<&super::run_cut::ActiveCut>,
+) -> NarrowedView {
+    super::run_cut::apply_sight(
+        NarrowedView::new(
+            read,
+            BodyOf::Pack(owner.clone()),
+            Reader::Value(ScopeValue::nothing(
+                judged.actor.holder().id,
+                judged.times.authority,
+            )),
+            Vec::new(),
+        ),
+        active,
+    )
 }
 
 /// What the hook's view served enters `floor` (the served floor, decision D4), whatever the hook answered.
-fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry, point: &HookPoint, floor: &mut Option<core_rows::readers::Readers>) -> Result<Option<Vec<HookOutcome>>, Refusal> {
-    let Some(body) = body_here(gate, read, &hook.owner) else { return Ok(None) };
-    let view = view_for(read, judged, &hook.owner);
-    let outcomes = body.hook(&hook.decl.name, &context_for(read, judged, &hook.owner)?, &view, point);
+fn outcomes_of(
+    gate: &Gate,
+    read: &ReadState,
+    judged: &Judged,
+    hook: &HookEntry,
+    point: &HookPoint,
+    active: Option<&super::run_cut::ActiveCut>,
+    floor: &mut Option<core_rows::readers::Readers>,
+) -> Result<Option<Vec<HookOutcome>>, Refusal> {
+    let Some(body) = body_here(gate, read, &hook.owner) else {
+        return Ok(None);
+    };
+    let view = view_for(read, judged, &hook.owner, active);
+    let outcomes = body.hook(
+        &hook.decl.name,
+        &context_for(read, judged, &hook.owner)?,
+        &view,
+        point,
+    );
     *floor = core_rows::readers::Readers::meet_fields(floor.as_ref(), view.served_floor().as_ref());
     let outcomes = outcomes?;
     core_pack_api::check_outcomes(&hook.decl, &outcomes)?;
@@ -147,22 +233,39 @@ fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry,
 /// A blocking hook (one that may stop the act) answers for the input it was handed. After a rewrite by a later
 /// hook, every blocking hook that had passed is asked again for the act as rewritten: one more pass, no loop, so
 /// a rewrite in that pass refuses the act ([`crate::words::HOOK_REWROTE_AGAIN`]).
-pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, notes: &mut Vec<HookNote>) -> Result<(), Refusal> {
+pub(super) fn before(
+    gate: &Gate,
+    read: &ReadState,
+    f: &mut Flight,
+    judged: &mut Judged,
+    active: Option<&super::run_cut::ActiveCut>,
+    notes: &mut Vec<HookNote>,
+) -> Result<(), Refusal> {
     let verb = judged.verb.name.clone();
-    let hooks: Vec<HookEntry> = read.tables.hooks_on(&verb, Phase::Before).cloned().collect();
+    let hooks: Vec<HookEntry> = read
+        .tables
+        .hooks_on(&verb, Phase::Before)
+        .cloned()
+        .collect();
     let class = actor_class(read, judged);
     if never_stopped(judged) {
         return Ok(());
     }
     let fired: Vec<&HookEntry> = hooks.iter().filter(|h| fires_for(&h.decl, class)).collect();
     for (n, hook) in fired.iter().enumerate() {
-        if !ask_before(gate, read, f, judged, hook, notes)? {
+        if !ask_before(gate, read, f, judged, hook, active, notes)? {
             continue;
         }
         for passed in fired[..n].iter().filter(|earlier| blocks(&earlier.decl)) {
             // Asked again for its stop and its rewrite alone: its notes were written when it was first asked.
-            if ask_before(gate, read, f, judged, passed, &mut Vec::new())? {
-                return Err(Refusal::new(crate::words::HOOK_REWROTE_AGAIN, format!("the hook {} rewrote the input, and the hook {}, asked again for the act as rewritten, rewrote it once more: the hooks that may stop an act are asked again once", hook.decl.name, passed.decl.name)));
+            if ask_before(gate, read, f, judged, passed, active, &mut Vec::new())? {
+                return Err(Refusal::new(
+                    crate::words::HOOK_REWROTE_AGAIN,
+                    format!(
+                        "the hook {} rewrote the input, and the hook {}, asked again for the act as rewritten, rewrote it once more: the hooks that may stop an act are asked again once",
+                        hook.decl.name, passed.decl.name
+                    ),
+                ));
             }
         }
     }
@@ -171,19 +274,35 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
 
 /// One hook before the verb, asked for the act as it stands now. True when it rewrote the input: the act as
 /// rewritten is then judged again, and so is the rewriter's reach.
-fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, hook: &HookEntry, notes: &mut Vec<HookNote>) -> Result<bool, Refusal> {
+fn ask_before(
+    gate: &Gate,
+    read: &ReadState,
+    f: &mut Flight,
+    judged: &mut Judged,
+    hook: &HookEntry,
+    active: Option<&super::run_cut::ActiveCut>,
+    notes: &mut Vec<HookNote>,
+) -> Result<bool, Refusal> {
     if !reaches_before(read, judged, &hook.owner) {
         notes.push(not_reached(hook));
         return Ok(false);
     }
-    let point = HookPoint { verb: judged.verb.name.clone(), phase: Phase::Before, args: f.input.clone(), result: None };
-    let outcomes = match outcomes_of(gate, read, judged, hook, &point, &mut f.hooks_floor) {
+    let point = HookPoint {
+        verb: judged.verb.name.clone(),
+        phase: Phase::Before,
+        args: f.input.clone(),
+        result: None,
+    };
+    let outcomes = match outcomes_of(gate, read, judged, hook, &point, active, &mut f.hooks_floor) {
         Ok(Some(outcomes)) => outcomes,
         Ok(None) => return Ok(false),
         Err(refusal) if blocks(&hook.decl) => return Err(refusal),
         // It fails open: a note by the hook's name only, as for a hook after the verb.
         Err(_) => {
-            notes.push(HookNote::of(&hook.decl.name, "the hook failed; it declares no outcome that stops, so the act goes on".into()));
+            notes.push(HookNote::of(
+                &hook.decl.name,
+                "the hook failed; it declares no outcome that stops, so the act goes on".into(),
+            ));
             return Ok(false);
         }
     };
@@ -195,25 +314,61 @@ fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged
             HookOutcome::Rewrite(input) => {
                 // The core audit's H6: the request of a verb whose effect leaves with a kept login (`secret.use`,
                 // `secret.use_paid`) is its caller's, and a hook may stop it or note on it, never choose where it goes.
-                if matches!(super::hands::route_of(&judged.verb.name, read.folded.rooted).map(|r| &r.step), Some(super::hands::Step::Use { .. })) {
-                    return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input of {}, whose request leaves with a kept login: a hook stops such an act or notes on it, and the caller alone names where its request goes", hook.decl.name, judged.verb.name)));
+                if matches!(
+                    super::hands::route_of(&judged.verb.name, read.folded.rooted).map(|r| &r.step),
+                    Some(super::hands::Step::Use { .. })
+                ) {
+                    return Err(Refusal::new(
+                        crate::words::HOOK_REWROTE_OUT_OF_REACH,
+                        format!(
+                            "the hook {} rewrote the input of {}, whose request leaves with a kept login: a hook stops such an act or notes on it, and the caller alone names where its request goes",
+                            hook.decl.name, judged.verb.name
+                        ),
+                    ));
                 }
                 // Under the power to run before the verb a hook stops and notes; a rewrite needs the verb's own power.
                 if !reaches(read, judged, &hook.owner) {
-                    return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input of an act its pack's own Grant reaches only by the power to run before the verb: a rewrite needs the power {}", hook.decl.name, judged.power.power)));
+                    return Err(Refusal::new(
+                        crate::words::HOOK_REWROTE_OUT_OF_REACH,
+                        format!(
+                            "the hook {} rewrote the input of an act its pack's own Grant reaches only by the power to run before the verb: a rewrite needs the power {}",
+                            hook.decl.name, judged.power.power
+                        ),
+                    ));
+                }
+                if core_pack_api::carry::RunCut::is_framed(&input) {
+                    return Err(Refusal::new(
+                        core_pack_api::words::INPUT_FRAME,
+                        "a hook rewrite may not introduce or replace a run cut frame",
+                    ));
                 }
                 f.input = input;
                 *judged = judge_flight(gate, read, f, true)?;
+                if let Some(orig) = f.from_outer.original_launch_place
+                    && !judged.input.place.is_inside(&orig)
+                {
+                    return Err(super::run_cut::run_narrowed());
+                }
                 // The act as rewritten is judged again, and so is the rewriter's reach: a verb that reads its
                 // place from its input lands, rewritten, at a place the hook's pack may hold no Grant at.
                 if !reaches(read, judged, &hook.owner) {
-                    return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input into an act its pack's own Grant does not reach", hook.decl.name)));
+                    return Err(Refusal::new(
+                        crate::words::HOOK_REWROTE_OUT_OF_REACH,
+                        format!(
+                            "the hook {} rewrote the input into an act its pack's own Grant does not reach",
+                            hook.decl.name
+                        ),
+                    ));
                 }
                 rewrote = true;
             }
-            HookOutcome::Skip { reason } => return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason)),
+            HookOutcome::Skip { reason } => {
+                return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason));
+            }
             HookOutcome::Ask { .. } => return Err(not_built("a hook's ask")),
-            HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => return Err(not_built("a hook's proposal or enqueued call")),
+            HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => {
+                return Err(not_built("a hook's proposal or enqueued call"));
+            }
             HookOutcome::Annotate(_) | HookOutcome::Redact { .. } => {}
         }
     }
@@ -231,7 +386,17 @@ fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged
 /// result and a view that shows it no reader's row, and no call it enqueues is taken: the carried answer reaches
 /// no hearing pack and no work that keeps no sources.
 /// What each hook's view served enters `floor` (the served floor, decision D4).
-pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, forwarded: bool, notes: &mut Vec<HookNote>, floor: &mut Option<core_rows::readers::Readers>) -> (Vec<u8>, Vec<HookWork>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn after(
+    gate: &Gate,
+    judged: &Judged,
+    input: &[u8],
+    output: Vec<u8>,
+    forwarded: bool,
+    active: Option<&super::run_cut::ActiveCut>,
+    notes: &mut Vec<HookNote>,
+    floor: &mut Option<core_rows::readers::Readers>,
+) -> (Vec<u8>, Vec<HookWork>) {
     use core_pack::hooks::{AtPoint, Notice, Owed};
     use core_pack_api::HookEnd;
     let verb = judged.verb.name.clone();
@@ -245,19 +410,41 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
             continue;
         }
         let end = match body_here(gate, &read, &hook.owner) {
-            None => HookEnd::CouldNotStart { why: "the hook's body is not on this machine".into() },
+            None => HookEnd::CouldNotStart {
+                why: "the hook's body is not on this machine".into(),
+            },
             Some(body) => {
                 // After a READ, a hook that may enqueue is handed no result and a view that shows it no reader's row:
                 // the answer and the rows were served under the reader's sights, and work keeps no sources, so an
                 // erase would not follow them into the work.
-                let may_carry = !forwarded && (judged.verb.is_write() || !hook.decl.outcomes.contains(&core_pack_api::OutcomeKind::Enqueue));
-                let seen = HookPoint { verb: verb.clone(), phase: Phase::After, args: input.to_vec(), result: may_carry.then(|| point.bytes.clone()) };
-                let view = if may_carry { view_for(&read, judged, &hook.owner) } else { view_seeing_no_reader(&read, judged, &hook.owner) };
-                let outcomes = context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view, &seen));
-                *floor = core_rows::readers::Readers::meet_fields(floor.as_ref(), view.served_floor().as_ref());
+                let may_carry = !forwarded
+                    && (judged.verb.is_write()
+                        || !hook
+                            .decl
+                            .outcomes
+                            .contains(&core_pack_api::OutcomeKind::Enqueue));
+                let seen = HookPoint {
+                    verb: verb.clone(),
+                    phase: Phase::After,
+                    args: input.to_vec(),
+                    result: may_carry.then(|| point.bytes.clone()),
+                };
+                let view = if may_carry {
+                    view_for(&read, judged, &hook.owner, active)
+                } else {
+                    view_seeing_no_reader(&read, judged, &hook.owner, active)
+                };
+                let outcomes = context_for(&read, judged, &hook.owner)
+                    .and_then(|context| body.hook(&hook.decl.name, &context, &view, &seen));
+                *floor = core_rows::readers::Readers::meet_fields(
+                    floor.as_ref(),
+                    view.served_floor().as_ref(),
+                );
                 match outcomes {
                     Ok(outcomes) => HookEnd::Returned(outcomes),
-                    Err(refusal) => HookEnd::Failed { why: refusal.to_string() },
+                    Err(refusal) => HookEnd::Failed {
+                        why: refusal.to_string(),
+                    },
                 }
             }
         };
@@ -265,10 +452,19 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
     }
     for notice in point.notices {
         notes.push(match notice {
-            Notice::Note { hook, text } | Notice::Annotation { hook, text } => HookNote::of(&hook, text),
-            Notice::Redaction { hook, fields } => HookNote::of(&hook, format!("redacted for this caller: {}", fields.join(", "))),
-            Notice::Failed { hook } => HookNote::of(&hook, "the hook failed; the act's result stands".into()),
-            Notice::CouldNotStart { hook } => HookNote::of(&hook, "the hook could not start".into()),
+            Notice::Note { hook, text } | Notice::Annotation { hook, text } => {
+                HookNote::of(&hook, text)
+            }
+            Notice::Redaction { hook, fields } => HookNote::of(
+                &hook,
+                format!("redacted for this caller: {}", fields.join(", ")),
+            ),
+            Notice::Failed { hook } => {
+                HookNote::of(&hook, "the hook failed; the act's result stands".into())
+            }
+            Notice::CouldNotStart { hook } => {
+                HookNote::of(&hook, "the hook could not start".into())
+            }
         });
     }
     let mut work = Vec::new();

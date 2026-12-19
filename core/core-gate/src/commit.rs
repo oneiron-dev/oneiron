@@ -81,7 +81,13 @@ pub(crate) fn refuse_drafts_naming_readers(batch: &Batch) -> Result<(), Refusal>
         _ => None,
     }) {
         None => Ok(()),
-        Some(key) => Err(Refusal::new(words::DRAFT_NAMES_READERS, format!("the body's draft of a row of {} names its readers; the Gate alone sets them", key.table))),
+        Some(key) => Err(Refusal::new(
+            words::DRAFT_NAMES_READERS,
+            format!(
+                "the body's draft of a row of {} names its readers; the Gate alone sets them",
+                key.table
+            ),
+        )),
     }
 }
 /// THE SERVED FLOOR AT THE COMMIT (decisions D3 and D5): every put of a BODY'S batch, a core body's as a pack's, is
@@ -96,9 +102,18 @@ pub(crate) fn refuse_drafts_naming_readers(batch: &Batch) -> Result<(), Refusal>
 /// Left as they come (they hold no words of a row, or are a later run's): Memory's index entries (`memory.index.*`:
 /// an entry carries the field on its own row in run 4) and holders lists (`memory.holders`: a list of persons,
 /// which run 6 removes). It can NOT widen a field, and reads no served key again: the floor is the values at the serve.
-pub(crate) fn with_served_floor(seen: &dyn View, kinds: &Register<KindDecl>, batch: Batch, floor: Option<&core_rows::readers::Readers>, writer: Option<Id>) -> Result<Batch, Refusal> {
+pub(crate) fn with_served_floor(
+    seen: &dyn View,
+    kinds: &Register<KindDecl>,
+    batch: Batch,
+    floor: Option<&core_rows::readers::Readers>,
+    writer: Option<Id>,
+) -> Result<Batch, Refusal> {
     use core_rows::readers::Readers;
-    let words_free = |table: &Name| table.is_under(&core_memory::index::INDEX_PREFIX) || *table == core_rows::memory::TABLE_HOLDERS;
+    let words_free = |table: &Name| {
+        table.is_under(&core_memory::index::INDEX_PREFIX)
+            || *table == core_rows::memory::TABLE_HOLDERS
+    };
     // A row born held in this batch is a row put earlier in the same batch (D4): every put of the batch (its side rows,
     // its document's words, a row written from it) is no wider. Born held only at the birth: a rewrite keeps the field
     // that stands (the Owner's edit of a held row leaves its holder reading it).
@@ -110,7 +125,9 @@ pub(crate) fn with_served_floor(seen: &dyn View, kinds: &Register<KindDecl>, bat
             .filter(|_| seen.get(&d.key).is_none()),
         _ => None,
     });
-    let born = born.map(|core_rows::store::BirthTerm::TheProvedWriter| Readers::named(writer)).reduce(|a, b| a.meet(&b));
+    let born = born
+        .map(|core_rows::store::BirthTerm::TheProvedWriter| Readers::named(writer))
+        .reduce(|a, b| a.meet(&b));
     let floor = Readers::meet_fields(floor, born.as_ref());
     let mut wants = Vec::with_capacity(batch.wants.len());
     for want in batch.wants {
@@ -121,11 +138,20 @@ pub(crate) fn with_served_floor(seen: &dyn View, kinds: &Register<KindDecl>, bat
         if !words_free(&d.key.table) {
             let stands = seen.get(&d.key);
             if floor.is_some() && stands.as_ref().is_some_and(|row| row.readers.is_none()) {
-                return Err(Refusal::new(words::HELD_FLOOR_NARROWS_SHARED_ROW, format!("the act was served a held row and would rewrite a row of {} that stands for every reader of its place: a shared row is never narrowed in passing", d.key.table)));
+                return Err(Refusal::new(
+                    words::HELD_FLOOR_NARROWS_SHARED_ROW,
+                    format!(
+                        "the act was served a held row and would rewrite a row of {} that stands for every reader of its place: a shared row is never narrowed in passing",
+                        d.key.table
+                    ),
+                ));
             }
             // The draft's own field is met too: a body's draft names none (`refuse_drafts_naming_readers`); a copy the
             // Gate lets through that check (an import's rows) keeps the readers it came with, never widened here.
-            let kept = Readers::meet_fields(d.readers.as_ref(), stands.as_ref().and_then(|row| row.readers.as_ref()));
+            let kept = Readers::meet_fields(
+                d.readers.as_ref(),
+                stands.as_ref().and_then(|row| row.readers.as_ref()),
+            );
             d.readers = Readers::meet_fields(kept.as_ref(), floor.as_ref());
         }
         wants.push(Want::Put(d));
@@ -136,22 +162,31 @@ pub(crate) fn with_served_floor(seen: &dyn View, kinds: &Register<KindDecl>, bat
 /// The refusal of an act that was served a held row and would carry its words into a later act ([`words::HELD_FLOOR_NOT_CARRIED`]),
 /// naming the carrier and nothing of what was served.
 pub(crate) fn held_floor_not_carried(carrier: &str) -> Refusal {
-    Refusal::new(words::HELD_FLOOR_NOT_CARRIED, format!("the act was served a held row, so it may not {carrier} until those carriers are stamped"))
+    Refusal::new(
+        words::HELD_FLOOR_NOT_CARRIED,
+        format!(
+            "the act was served a held row, so it may not {carrier} until those carriers are stamped"
+        ),
+    )
 }
 pub(crate) use hook::hook_rows;
-pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 pub use receipt::{
-    KIND_RECEIPT_PLACE_OPENING, KIND_RECEIPT_SIGNATURE, PlaceOpening, ReceiptJudged, ReceiptSignature, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, read_receipt_signature,
+    KIND_RECEIPT_PLACE_OPENING, KIND_RECEIPT_SIGNATURE, PlaceOpening, ReceiptJudged,
+    ReceiptSignature, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, read_receipt_signature,
     receipt_verdict, sign_receipt, verify_receipt,
 };
+pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 
+use crate::Gate;
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{CommitDone, CommitPlan, Origin, ReadState, Receipt, ReceiptEnd, Times};
-use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
-use core_rows::store::{Batch, BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, RowKey, Stamp, View, Want};
+use core_rows::store::{
+    Batch, BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, RowKey, Stamp, View,
+    Want,
+};
 use core_store::{Compacted, ProofOfCommit};
 use core_vault::SignedAct;
 
@@ -198,15 +233,34 @@ pub mod words {
     pub const HELD_FLOOR_NOT_CARRIED: Name = Name::new("gate.held_floor_not_carried");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE, KEPT_ROW_BELOW_ITS_READING, KEPT_ROW_OUTSIDE_ITS_READING, DRAFT_NAMES_READERS, HELD_FLOOR_NARROWS_SHARED_ROW, HELD_FLOOR_NOT_CARRIED]
+        vec![
+            NO_CLOCK,
+            REFUSAL_WITH_EFFECT,
+            KIND_NOT_DECLARED,
+            WRITER_MISMATCH,
+            ALREADY_APPLIED,
+            ACT_NOT_COUNTED,
+            OUTSIDE_THE_PLACE,
+            NO_KEEPER,
+            NOT_THE_KEEPER,
+            KEPT_ROW_BORN_ONCE,
+            KEPT_ROW_BELOW_ITS_READING,
+            KEPT_ROW_OUTSIDE_ITS_READING,
+            DRAFT_NAMES_READERS,
+            HELD_FLOOR_NARROWS_SHARED_ROW,
+            HELD_FLOOR_NOT_CARRIED,
+        ]
     }
 }
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     vec![
-        call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE,
-        receipt::PURPOSE_LINE, receipt::PURPOSE_RECEIPT_SIGNATURE, crate::budget::PURPOSE,
+        call_key::PURPOSE_REQUEST,
+        crate::types::ReceiptId::PURPOSE,
+        receipt::PURPOSE_LINE,
+        receipt::PURPOSE_RECEIPT_SIGNATURE,
+        crate::budget::PURPOSE,
     ]
 }
 
@@ -251,26 +305,45 @@ pub fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<Comm
 /// [`commit`], and the key of the call is written for `request` ([`request_digest`] of the request
 /// as the host sent it): GA-3.
 // TRIAL[gate-g5-10]: CommitPlan holds no input, so the request's digest that GA-3 keeps is handed in beside the plan.
-pub(crate) fn commit_call(gate: &mut Gate, plan: CommitPlan, request: Id) -> Result<CommitDone, Refusal> {
+pub(crate) fn commit_call(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    request: Id,
+) -> Result<CommitDone, Refusal> {
     let times = read_clock(gate)?;
     land(gate, plan, times, Some(request))
 }
 
 /// [`commit_at`], and the key of the call is written for `request`.
-pub(crate) fn commit_call_at(gate: &mut Gate, plan: CommitPlan, times: Times, request: Id) -> Result<CommitDone, Refusal> {
+pub(crate) fn commit_call_at(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+    request: Id,
+) -> Result<CommitDone, Refusal> {
     land(gate, plan, times, Some(request))
 }
 
 /// [`commit_at`], and the fold's outcome of each act of `plan.acts`, in order (`receive`: an act
 /// that arrived may be held aside or count for nothing and still lands).
-pub(crate) fn commit_acts_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
+pub(crate) fn commit_acts_at(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
     land_with_outcomes(gate, plan, times, None, None, false)
 }
 
 /// [`commit_at`], or with a `request` [`commit_call_at`], for an act a body ran for: its receipt says what made
 /// the act's words (need N4), as `call` read it from the body's answer and the try the act is a step of
 /// (`call::made_with`). Every other commit's receipt says none.
-pub(crate) fn commit_made_with_at(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>, made_with: Option<core_rows::act::MadeWith>) -> Result<CommitDone, Refusal> {
+pub(crate) fn commit_made_with_at(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+    request: Option<Id>,
+    made_with: Option<core_rows::act::MadeWith>,
+) -> Result<CommitDone, Refusal> {
     land_with_outcomes(gate, plan, times, request, made_with, false).map(|(done, _)| done)
 }
 
@@ -301,7 +374,12 @@ pub(crate) fn verdict_word(step: &FoldStep) -> Option<Name> {
 
 /// The refusal of a plan whose act number `n` (of `of`), made on this machine, did not count.
 fn not_counted(step: &FoldStep, act: &SignedAct, n: usize, of: usize) -> Refusal {
-    let why = format!("the signed act {} of {of} ({}) does not count in the fold ({:?}); nothing of the plan lands", n + 1, act.body.kind, step.outcome);
+    let why = format!(
+        "the signed act {} of {of} ({}) does not count in the fold ({:?}); nothing of the plan lands",
+        n + 1,
+        act.body.kind,
+        step.outcome
+    );
     Refusal::new(verdict_word(step).unwrap_or(words::ACT_NOT_COUNTED), why)
 }
 
@@ -324,7 +402,10 @@ fn is_joining_first_commit(plan: &CommitPlan) -> bool {
 fn read_clock(gate: &Gate) -> Result<Times, Refusal> {
     match &gate.ports.clock {
         Some(clock) => Ok(clock.now()),
-        None => Err(Refusal::new(words::NO_CLOCK, "the Gate has no clock port; hand the moment in with commit_at")),
+        None => Err(Refusal::new(
+            words::NO_CLOCK,
+            "the Gate has no clock port; hand the moment in with commit_at",
+        )),
     }
 }
 
@@ -351,7 +432,12 @@ pub(crate) fn receipt_only(plan: &CommitPlan, word: Name) -> Result<CommitPlan, 
 }
 
 /// The one function in the crate that applies a change of rows (steps a to h of the brief).
-fn land(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>) -> Result<CommitDone, Refusal> {
+fn land(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+    request: Option<Id>,
+) -> Result<CommitDone, Refusal> {
     land_with_outcomes(gate, plan, times, request, None, false).map(|(done, _)| done)
 }
 
@@ -372,12 +458,16 @@ fn land_with_outcomes(
     // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
     let before = gate.store.snapshot();
     if gate.folded.store_seq != before.seq() {
-        return Err(Refusal::new(crate::words::STALE, "the folded state is behind the store; fold before a commit"));
+        return Err(Refusal::new(
+            crate::words::STALE,
+            "the folded state is behind the store; fold before a commit",
+        ));
     }
     let closing = matches!(plan.end, ReceiptEnd::Refused | ReceiptEnd::Dropped);
     let with_receipt = !is_joining_first_commit(&plan);
     // TRIAL[gate-g5-11]: one Batch holds the body's rows and the Gate's own alike, so "nothing of the act's batch" on a refusal rests on the plan's maker; the door checks the rest.
-    if closing && (!plan.acts.is_empty() || !plan.arrived.is_empty() || plan.keep_answer.is_some()) {
+    if closing && (!plan.acts.is_empty() || !plan.arrived.is_empty() || plan.keep_answer.is_some())
+    {
         return Err(Refusal::new(
             words::REFUSAL_WITH_EFFECT,
             "a refusal or a drop carries no signed act, no arriving row and no answer to keep",
@@ -388,7 +478,12 @@ fn land_with_outcomes(
     // is known before the commit; the receipt's id is made from it.
     let seq = before.seq() + 1;
     let receipt_id = receipt::receipt_id(&before, &gate.machine, &plan.header.call, plan.end);
-    let stamp = Stamp { who: plan.header.actor.id, when: times.recording, basis: receipt_id.0, machine: gate.machine };
+    let stamp = Stamp {
+        who: plan.header.actor.id,
+        when: times.recording,
+        basis: receipt_id.0,
+        machine: gate.machine,
+    };
 
     // c. The signed acts, folded as ONE run in the plan's order: each on the log and the state the
     // ones before it leave (G4's overlay), so a chain made in one commit counts whole (g5-1, g6-14).
@@ -442,8 +537,24 @@ fn land_with_outcomes(
     // checked against the store before the commit whatever the order of the ops.
     let links = crate::meter::transition(gate, &before, &plan, receipt_id, times.authority)?;
     let mut batch = batch.and(plan.batch).and(links);
+    if plan.end == ReceiptEnd::Held
+        && let Some((call, draft)) = gate.pending_hold_cut.take()
+    {
+        if call == plan.header.call {
+            let key = draft.key.clone();
+            batch = batch
+                .expect(key, core_rows::store::Expected::Absent)
+                .put(draft);
+        }
+    }
     let budgets = crate::budget::changes(
-        gate, &before, &plan.header, &batch, &plan.arrived, receipt_id, times,
+        gate,
+        &before,
+        &plan.header,
+        &batch,
+        &plan.arrived,
+        receipt_id,
+        times,
     )?;
     batch = batch.and(budgets);
 
@@ -459,17 +570,34 @@ fn land_with_outcomes(
     check::check_writers(&before, &batch, &stamp.who)?;
 
     // f. What a changed key's hook owes: for the batch, the fold's views and the arriving rows.
-    let owed = hook::owed(&before, &gate.tables, &batch, &plan.arrived, times.recording)?;
+    let owed = hook::owed(
+        &before,
+        &gate.tables,
+        &batch,
+        &plan.arrived,
+        times.recording,
+    )?;
     batch = batch.and(owed);
     // Need MQ-N2: an erase in this commit, or one that arrives with it, ends a pack's open work about the erased rows
     // and takes the input of its ended work (Run's index).
-    let erased_work = erased_work(&before, &crate::open::run_here(gate, times), &batch, &plan.arrived)?;
+    let erased_work = erased_work(
+        &before,
+        &crate::open::run_here(gate, times),
+        &batch,
+        &plan.arrived,
+    )?;
     batch = batch.and(erased_work);
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);
     // Need G81: what is armed about a row ends in the commit by which the row leaves.
-    let disarmed = crate::call::arming::disarmed_with(&before, &gate.tables, &batch, &plan.arrived, times.recording);
+    let disarmed = crate::call::arming::disarmed_with(
+        &before,
+        &gate.tables,
+        &batch,
+        &plan.arrived,
+        times.recording,
+    );
     batch = batch.and(disarmed);
     // What a redaction owes the acts that are held or wait on this machine (the packs' need TAG-N8).
     let swept = crate::call::owed_by_a_redaction(&before, &batch, &plan.arrived);
@@ -478,7 +606,15 @@ fn land_with_outcomes(
     // e. The key of the call.
     if let Some(request) = request {
         let keep = plan.keep_answer.clone();
-        batch = batch.and(call_key::rows(&before, &plan.header, plan.end, request, receipt_id, seq, keep)?);
+        batch = batch.and(call_key::rows(
+            &before,
+            &plan.header,
+            plan.end,
+            request,
+            receipt_id,
+            seq,
+            keep,
+        )?);
     }
 
     // g. The clears first (a clear is checked against the moment being built: store's notes), then
@@ -486,13 +622,20 @@ fn land_with_outcomes(
     let mut ops: Vec<Op> = plan
         .clear
         .iter()
-        .map(|m| Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token })
+        .map(|m| Op::Clear {
+            work: m.work.clone(),
+            key: m.key.clone(),
+            token: m.token,
+        })
         .collect();
     ops.extend(plan.arrived);
     // The stamp's moment, raised for the whole batch whatever door made it (an act, a tick, an open, an arrival): past
     // a delete mark ordered by stamps at a key it puts under and past the row held there (need ART-N5,
     // `core_replica::stamp_from`), so a row written again after its delete is not taken away on any machine.
-    let stamp = Stamp { when: core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording), ..stamp };
+    let stamp = Stamp {
+        when: core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording),
+        ..stamp
+    };
     let stamped = Change::from_batch(batch, &stamp);
     ops.extend(stamped.ops);
     let mut expects = stamped.expects;
@@ -527,17 +670,30 @@ fn land_with_outcomes(
     };
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);
-        expects.push(Expectation { key: rows[0].0.clone(), is: Expected::Absent });
+        expects.push(Expectation {
+            key: rows[0].0.clone(),
+            is: Expected::Absent,
+        });
         ops.extend(rows.into_iter().map(|(key, row)| Op::Put { key, row }));
         // The owner's ruling ENC-SWITCH-SIGNATURES: the machine signs the receipt's head with its own key, Ed25519 +
         // ML-DSA-87 (a receipt names the machine; `receipt::sign_receipt` signs only with that machine's key).
         // The key is the one this machine made before its first commit, and on a machine that joined later (it has
         // no such row: it made its key when it answered its pairing) the key Machine's record names for it.
-        let of_the_record = || gate.folded.machine.record(&core_machine::MachineId(gate.machine)).map(|record| record.key);
-        let machine_key = crate::open::read_machine_key(&before).or_else(of_the_record).map(|key| core_secret::KeyHandle(key.id())).filter(|key| gate.keystore.holds(key));
+        let of_the_record = || {
+            gate.folded
+                .machine
+                .record(&core_machine::MachineId(gate.machine))
+                .map(|record| record.key)
+        };
+        let machine_key = crate::open::read_machine_key(&before)
+            .or_else(of_the_record)
+            .map(|key| core_secret::KeyHandle(key.id()))
+            .filter(|key| gate.keystore.holds(key));
         // The signature binds the lines that travel to the head (card T21): what every machine is sent.
         let travelling = receipt::travelling_lines_of(&receipt, &changed, &gate.tables.kinds);
-        let signed = machine_key.map(|key| receipt::signature_rows(&receipt, &travelling, &gate.keystore, &key, &stamp)).unwrap_or_default();
+        let signed = machine_key
+            .map(|key| receipt::signature_rows(&receipt, &travelling, &gate.keystore, &key, &stamp))
+            .unwrap_or_default();
         ops.extend(signed.into_iter().map(|(key, row)| Op::Put { key, row }));
     }
 
@@ -546,7 +702,10 @@ fn land_with_outcomes(
     let steps = gate.steps_of(&plan.header.call);
     gate.writer.handle.carry_steps(steps);
     // A plain read's commit may wait for the disk, checked on these final ops (`read_wait`).
-    match gate.writer.apply(change, may_wait.then_some((&receipt.id, &plan.header.call))) {
+    match gate
+        .writer
+        .apply(change, may_wait.then_some((&receipt.id, &plan.header.call)))
+    {
         Ok(committed) => {
             // h. Only now does the live folded state move.
             if let Some(next) = folded {
@@ -574,14 +733,24 @@ fn land_with_outcomes(
 /// the store as the commit left it. `done.receipt` names every key the commit changed and is the Gate's own; what
 /// leaves the Gate for a caller is this. A commit that stored no receipt (a joining copy's first) gives its head
 /// with no line.
-pub(crate) fn receipt_for_caller(gate: &Gate, done: &CommitDone, reader: &crate::view::Reader) -> Receipt {
-    receipt_as_seen(&gate.store.snapshot(), &done.receipt.id, reader).unwrap_or_else(|| Receipt { changed: Vec::new(), ..done.receipt.clone() })
+pub(crate) fn receipt_for_caller(
+    gate: &Gate,
+    done: &CommitDone,
+    reader: &crate::view::Reader,
+) -> Receipt {
+    receipt_as_seen(&gate.store.snapshot(), &done.receipt.id, reader).unwrap_or_else(|| Receipt {
+        changed: Vec::new(),
+        ..done.receipt.clone()
+    })
 }
 
 /// True when the commit changed a row of a table under `prefix`: the one question the Gate's own steps ask of a
 /// commit's whole receipt (the door: is a constraint of the Store changed; `call`: which parts to make again).
 pub(crate) fn changed_under(done: &CommitDone, prefix: &Name) -> bool {
-    done.receipt.changed.iter().any(|key| key.table.is_under(prefix))
+    done.receipt
+        .changed
+        .iter()
+        .any(|key| key.table.is_under(prefix))
 }
 
 /// Setting's tables: a commit that changes a row of one may have changed a constraint of the Store.
@@ -596,7 +765,10 @@ const SETTING: Name = Name::new("setting");
 pub(crate) fn relax_store(gate: &mut Gate) {
     let view = gate.store.snapshot();
     let keys = &gate.tables.keys;
-    let off = |key: &Name| crate::tables::value_at_vault(&view, keys, key) == Some(core_decls::setting::Value::Bool(false));
+    let off = |key: &Name| {
+        crate::tables::value_at_vault(&view, keys, key)
+            == Some(core_decls::setting::Value::Bool(false))
+    };
     let relaxed = core_store::Relaxed {
         second_reader: false,
         stale_change: off(&core_store::KEY_REFUSE_A_STALE_CHANGE),
@@ -608,13 +780,23 @@ pub(crate) fn relax_store(gate: &mut Gate) {
 /// A Grant the folded state knows and holds as ended refuses the write (`gate.power_ended`). A
 /// Grant it does not know (start C, a pass) is the judgement's to have found; the door cannot tell more.
 // TRIAL[gate-g5-8]: GA-2 says the power is looked up again inside the commit; the Store's door takes a finished change and judges nothing, so only this check and row pins can be inside it.
-pub(crate) fn power_still_stands(folded: &crate::folded::Folded, under: &[Id]) -> Result<(), Refusal> {
+pub(crate) fn power_still_stands(
+    folded: &crate::folded::Folded,
+    under: &[Id],
+) -> Result<(), Refusal> {
     use core_grant::{GrantId, GrantState};
     for id in under {
         let grant = GrantId(*id);
-        let state = folded.grant.grant(&grant).map(|(_, s)| s).or_else(|| folded.grant.own_data_grant(&grant).map(|(_, s)| s));
+        let state = folded
+            .grant
+            .grant(&grant)
+            .map(|(_, s)| s)
+            .or_else(|| folded.grant.own_data_grant(&grant).map(|(_, s)| s));
         if state == Some(GrantState::Ended) {
-            return Err(Refusal::new(crate::words::POWER_ENDED, "a Grant the act runs under has ended"));
+            return Err(Refusal::new(
+                crate::words::POWER_ENDED,
+                "a Grant the act runs under has ended",
+            ));
         }
     }
     Ok(())
@@ -639,20 +821,35 @@ pub(crate) fn set_kinds(gate: &mut Gate, kinds: &Register<KindDecl>) -> Result<C
 /// Drops the feed no reader needs any more (ST-8), at `tick`; `retention` is `feeds.retention`.
 /// The feed after the commit a peer applied last is kept while the host's word of it moved within `retention`
 /// ([`Gate::hold_feed_for`]).
-pub(crate) fn prune_feed(gate: &mut Gate, now: core_rows::scope::Moment, retention: u64) -> Result<u64, Refusal> {
-    let held = gate.feed_held.values().filter(|(_, at)| now.0.saturating_sub(at.0) <= retention).map(|(commit, _)| *commit).min();
+pub(crate) fn prune_feed(
+    gate: &mut Gate,
+    now: core_rows::scope::Moment,
+    retention: u64,
+) -> Result<u64, Refusal> {
+    let held = gate
+        .feed_held
+        .values()
+        .filter(|(_, at)| now.0.saturating_sub(at.0) <= retention)
+        .map(|(commit, _)| *commit)
+        .min();
     gate.writer.handle.prune_feed_held(now, retention, held)
 }
 
 /// Compacts the log when it holds more than `limit` bytes (store's notes, second pass), at `tick`.
-pub(crate) fn compact_when_larger(gate: &mut Gate, limit: u64) -> Result<Option<Compacted>, Refusal> {
+pub(crate) fn compact_when_larger(
+    gate: &mut Gate,
+    limit: u64,
+) -> Result<Option<Compacted>, Refusal> {
     gate.writer.handle.compact_when_larger(limit)
 }
 
 /// The tick's compaction: when the log holds more than the larger of `floor` (the Setting) and the last image's
 /// bytes, so a compaction's bytes for each act stay flat as the vault grows.
 /// The image is written beside the loop's thread (q178): a write that comes in meanwhile does not wait for it.
-pub(crate) fn compact_past_image(gate: &mut Gate, floor: u64) -> Result<Option<Compacted>, Refusal> {
+pub(crate) fn compact_past_image(
+    gate: &mut Gate,
+    floor: u64,
+) -> Result<Option<Compacted>, Refusal> {
     gate.writer.handle.compact_past_image_beside(floor)
 }
 
@@ -681,8 +878,20 @@ pub(crate) fn staged_blob(gate: &Gate, hash: &BlobHash) -> Result<Option<Vec<u8>
 /// Need MQ-N2: Run's batch that ends a pack's OPEN work and takes the key, bytes and left-over of its ENDED work
 /// about every row whose erase mark `batch` puts or `arrived` brings from another machine
 /// (`core_run::pack_work_erased`); empty when nothing is erased.
-fn erased_work(before: &dyn View, here: &core_run::Here, batch: &Batch, arrived: &[Op]) -> Result<Batch, Refusal> {
-    let erased_at = |key: &RowKey, body: &[u8]| matches!(postcard::from_bytes::<core_memory::Mark>(body), Ok(core_memory::Mark::Erased { .. })).then(|| core_memory::row_of_mark_key(key)).flatten();
+fn erased_work(
+    before: &dyn View,
+    here: &core_run::Here,
+    batch: &Batch,
+    arrived: &[Op],
+) -> Result<Batch, Refusal> {
+    let erased_at = |key: &RowKey, body: &[u8]| {
+        matches!(
+            postcard::from_bytes::<core_memory::Mark>(body),
+            Ok(core_memory::Mark::Erased { .. })
+        )
+        .then(|| core_memory::row_of_mark_key(key))
+        .flatten()
+    };
     let put = batch.wants.iter().filter_map(|w| match w {
         Want::Put(m) => erased_at(&m.key, &m.body),
         _ => None,

@@ -1,0 +1,815 @@
+//! Private Gate module for narrowed agent runs: immutable run-cut records, resolution, and
+//! enforcement (`open_cut`, `cut_for`, `admit_cut`).
+//!
+//! Plain existing starts with no cut and no parent take the unchanged old path (no `RunCutRecord`,
+//! no `PackWorkRow::run_cut`, no `LaunchCeiling`, no `RunSight`).
+
+pub(crate) mod ceiling;
+
+use self::ceiling::LaunchCeiling;
+use super::Flight;
+use crate::judge::{self, Judged, ProvedActor};
+use crate::kinds::{KIND_RUN_CUT, KIND_RUN_CUT_PENDING, TABLE_RUN_CUT, TABLE_RUN_CUT_PENDING};
+use crate::types::{CallId, CallReq, Origin, ReadState};
+use crate::verbs::VerbRow;
+use crate::view::NarrowedView;
+use crate::view::run_sight::RunSight;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_decls::grant::{Holder, OwnerAccess};
+use core_gate_read::carry::words::RUN_NARROWED;
+use core_gate_read::carry::{self, RUN_NARROWED_WHY};
+use core_pack_api::body::AgentRun;
+use core_pack_api::carry::{CarryLive, CarrySessionId, RunCut};
+use core_pack_api::{InputRead, Pin};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View, Want};
+use core_run::{PackWorkRow, TryState, WorkId};
+use serde::{Deserialize, Serialize};
+
+/// Purpose of the deterministic binding id connecting a `PackWorkRow` and its `RunCutRecord`.
+pub(crate) const PURPOSE_RUN_CUT: Purpose = Purpose::new("gate.run_cut");
+/// Purpose of child agent-run ids minted for descendant work without a carry session of its own.
+pub(crate) const PURPOSE_AGENT_RUN: Purpose = Purpose::new("gate.agent_run");
+
+pub(crate) fn run_narrowed() -> Refusal {
+    Refusal::new(RUN_NARROWED, RUN_NARROWED_WHY)
+}
+
+/// Deterministic binding id for one `(work, opening_act)` pair.
+pub(crate) fn binding_id(work: WorkId, opening_act: Id) -> Id {
+    Id::of(
+        PURPOSE_RUN_CUT,
+        &[&work.0.to_stored(), &opening_act.to_stored()],
+    )
+}
+
+/// Gate-only storage key of an immutable `RunCutRecord`: keyed by work AND opening act.
+pub(crate) fn record_key(work: WorkId, opening_act: Id) -> RowKey {
+    let mut k = Vec::with_capacity(66);
+    k.extend_from_slice(&work.0.to_stored());
+    k.extend_from_slice(&opening_act.to_stored());
+    RowKey::new(TABLE_RUN_CUT, k)
+}
+
+/// Gate-only storage key of a pending launch cut held across Check-in approval.
+pub(crate) fn pending_key(call: CallId) -> RowKey {
+    RowKey::by_id(TABLE_RUN_CUT_PENDING, call.0)
+}
+
+/// In-memory Gate-only reference carried down nested calls (`FromOuter::run_cut`, `GateCalls`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RunCutRef {
+    pub(crate) work: Id,
+    pub(crate) opening_act: Id,
+    pub(crate) binding: Id,
+}
+
+/// Immutable Gate-only record written atomically with a narrowed work start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RunCutRecord {
+    pub(crate) binding: Id,
+    pub(crate) work: Id,
+    pub(crate) opening_act: Id,
+    pub(crate) run_id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parent: Option<Id>,
+    pub(crate) agent: Id,
+    pub(crate) starter: Holder,
+    pub(crate) pack: Name,
+    pub(crate) pin: Pin,
+    pub(crate) work_kind: Name,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session: Option<CarrySessionId>,
+    pub(crate) launch_place: Place,
+    pub(crate) cut: RunCut,
+    pub(crate) ceilings: Vec<LaunchCeiling>,
+    pub(crate) opening_request: Id,
+    pub(crate) opening_seq: u64,
+    pub(crate) opened_at: Moment,
+}
+
+/// Pending launch cut stored atomically alongside `HeldAct` so a cut survives launch approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PendingLaunchCut {
+    pub(crate) call: Id,
+    pub(crate) request: Id,
+    pub(crate) verb: Name,
+    pub(crate) actor: Holder,
+    pub(crate) launch_place: Place,
+    pub(crate) cut: RunCut,
+    pub(crate) hold_ceiling: LaunchCeiling,
+}
+
+/// Resolved, verified active cut for the current snapshot.
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveCut {
+    pub(crate) record: RunCutRecord,
+}
+
+impl ActiveCut {
+    pub(crate) fn reference(&self) -> RunCutRef {
+        RunCutRef {
+            work: self.record.work,
+            opening_act: self.record.opening_act,
+            binding: self.record.binding,
+        }
+    }
+
+    pub(crate) fn agent_run(&self) -> AgentRun {
+        AgentRun {
+            id: self.record.run_id,
+            agent: self.record.agent,
+            parent: self.record.parent,
+        }
+    }
+
+    /// True when this act is the carry bridge's own work try (whose job is to forward/orchestrate
+    /// target acts, while its own view, writes, arming, and nested/forwarded calls stay bound).
+    pub(crate) fn is_carrier_work_try(&self, f: &Flight) -> bool {
+        matches!(
+            &f.origin,
+            Origin::Work { pack, work }
+                if self.record.session.is_some()
+                    && self.record.work == *work
+                    && self.record.pack == *pack
+                    && self.record.work_kind == f.row.entry.decl.name
+        )
+    }
+
+    /// Builds the negative [`RunSight`] filter for `NarrowedView`.
+    pub(crate) fn run_sight(&self) -> RunSight {
+        let mut frozen_readers = Vec::new();
+        for c in &self.record.ceilings {
+            frozen_readers.extend(c.frozen_readers());
+        }
+        RunSight {
+            places: self.record.cut.places.clone(),
+            frozen_readers,
+            incarnation: self.record.binding,
+        }
+    }
+}
+
+/// Consumes an optional `RunCut` wrapper on `req.input` ONLY on the valid declared Run entry path
+/// for the proved person acting for themselves (after actor proof and full-byte request binding).
+/// Malformed, duplicate, trailing, or misapplied wrappers return `Err(pack.input_frame)` and are
+/// never retried as legacy.
+pub(crate) fn consume_launch_cut(
+    read: &ReadState,
+    req: &mut CallReq,
+    origin: &Origin,
+    actor: &ProvedActor,
+    row: &VerbRow,
+) -> Result<Option<RunCut>, Refusal> {
+    if !RunCut::is_framed(&req.input) {
+        return Ok(None);
+    }
+    let is_declared_run = is_declared_run_entry(read, origin, actor, req.for_whom, row);
+    if !is_declared_run {
+        return Err(Refusal::new(
+            core_pack_api::words::INPUT_FRAME,
+            "a run cut frame is accepted only at a declared Run entry for the proved caller itself",
+        ));
+    }
+    let Some((cut, inner)) = RunCut::unframe(&req.input)? else {
+        return Err(Refusal::new(
+            core_pack_api::words::INPUT_FRAME,
+            "malformed run cut frame",
+        ));
+    };
+    req.input = inner;
+    Ok(Some(cut))
+}
+
+/// True when the call is a direct host call by a proved person acting for themselves to a declared
+/// `CarryLive::Run` entry of `row.owner`.
+pub(crate) fn is_declared_run_entry(
+    read: &ReadState,
+    origin: &Origin,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    row: &VerbRow,
+) -> bool {
+    matches!(origin, Origin::Host)
+        && matches!(actor, ProvedActor::Person(_))
+        && for_whom.is_none()
+        && read
+            .tables
+            .carries
+            .get(&row.entry.decl.name)
+            .is_some_and(|(owner, carry)| owner == &row.owner && carry.live == CarryLive::Run)
+}
+
+/// Re-validates launch-cut eligibility right before enqueue on the fresh pre-commit state.
+pub(crate) fn validate_launch_before_enqueue(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+) -> Result<Pin, Refusal> {
+    if !is_declared_run_entry(read, &f.origin, &f.actor, f.for_whom, &f.row) {
+        return Err(run_narrowed());
+    }
+    if let Some(orig) = f.from_outer.original_launch_place
+        && !judged.input.place.is_inside(&orig)
+    {
+        return Err(run_narrowed());
+    }
+    read.tables
+        .pins
+        .iter()
+        .find(|p| p.name == judged.owner)
+        .cloned()
+        .ok_or_else(run_narrowed)
+}
+
+/// Builds the atomic `PendingLaunchCut` draft when a launch call carrying a `RunCut` is held for
+/// approval.
+pub(crate) fn pending_launch_draft(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    cut: &RunCut,
+) -> Result<Draft, Refusal> {
+    let hold_ceiling = LaunchCeiling::freeze(
+        read,
+        f.actor.holder(),
+        f.actor.holder(),
+        Some(&judged.owner),
+    )?;
+    let pending = PendingLaunchCut {
+        call: f.call.0,
+        request: f.request,
+        verb: judged.verb.name.clone(),
+        actor: f.actor.holder(),
+        launch_place: f
+            .from_outer
+            .original_launch_place
+            .unwrap_or(judged.input.place),
+        cut: cut.clone(),
+        hold_ceiling,
+    };
+    Draft::in_form(
+        pending_key(f.call),
+        KIND_RUN_CUT_PENDING,
+        judged.input.place,
+        &pending,
+    )
+    .map_err(|_| run_narrowed())
+}
+
+/// Reads and verifies a pending launch cut for a held act on resume. Returns `Ok(None)` when no
+/// pending cut row exists; returns `Err` on corrupt or mismatched binding (never resumes bare).
+pub(crate) fn read_pending_launch(
+    view: &dyn View,
+    call: CallId,
+    request: Id,
+    verb: &Name,
+    actor: Holder,
+) -> Result<Option<PendingLaunchCut>, Refusal> {
+    let Some(row) = view.get(&pending_key(call)) else {
+        return Ok(None);
+    };
+    let pending: PendingLaunchCut = row.read_in_form().map_err(|_| run_narrowed())?;
+    if pending.call != call.0
+        || pending.request != request
+        || pending.verb != *verb
+        || pending.actor != actor
+    {
+        return Err(run_narrowed());
+    }
+    Ok(Some(pending))
+}
+
+/// Deletes any pending launch cut row for `call` in the commit that closes or applies the held act.
+pub(crate) fn delete_pending_launch(view: &dyn View, call: CallId) -> Batch {
+    let key = pending_key(call);
+    match view.get(&key) {
+        Some(row) => Batch::new()
+            .expect(key.clone(), Expected::Version(row.version()))
+            .delete(key),
+        None => Batch::new(),
+    }
+}
+
+/// Returns the most recent existing `RunCutRecord` for `work` (if any prior start of `work` had a
+/// cut), or fails closed if a corrupt record exists under `work`'s prefix.
+pub(crate) fn prior_cut_for_work(
+    view: &dyn View,
+    work: WorkId,
+) -> Result<Option<RunCutRecord>, Refusal> {
+    let prefix = work.0.to_stored();
+    let rows = view.scan(&TABLE_RUN_CUT, &prefix);
+    let mut latest: Option<RunCutRecord> = None;
+    for (_, row) in rows {
+        let rec: RunCutRecord = row.read_in_form().map_err(|_| run_narrowed())?;
+        if rec.work != work.0 {
+            return Err(run_narrowed());
+        }
+        let newer = latest
+            .as_ref()
+            .is_none_or(|prev| rec.opening_seq >= prev.opening_seq);
+        if newer {
+            latest = Some(rec);
+        }
+    }
+    Ok(latest)
+}
+
+/// Parameters for [`open_cut`] when constructing an immutable `RunCutRecord` at fresh enqueue.
+pub(crate) struct OpenCutArgs<'a> {
+    pub(crate) work: WorkId,
+    pub(crate) opening_act: Id,
+    pub(crate) opening_request: Id,
+    pub(crate) pack: &'a Name,
+    pub(crate) work_kind: &'a Name,
+    pub(crate) launch_place: Place,
+    pub(crate) starter: Holder,
+    pub(crate) agent: Id,
+    pub(crate) session: Option<CarrySessionId>,
+    pub(crate) cut: RunCut,
+    pub(crate) parent: Option<&'a ActiveCut>,
+    pub(crate) prior: Option<&'a RunCutRecord>,
+    pub(crate) hold_ceiling: Option<LaunchCeiling>,
+}
+
+/// Constructs and drafts an immutable Gate-only [`RunCutRecord`] at fresh enqueue, bound by
+/// `Expected::Absent` so a live record is never overwritten.
+pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch, Refusal> {
+    let pin = read
+        .tables
+        .pins
+        .iter()
+        .find(|p| p.name == *args.pack)
+        .cloned()
+        .ok_or_else(run_narrowed)?;
+    let mut effective_cut = args.cut;
+    let mut ceilings = Vec::new();
+    let mut parent_id = None;
+    let mut starter = args.starter;
+    let mut agent = args.agent;
+
+    if let Some(parent) = args.parent {
+        effective_cut = parent.record.cut.meet(&effective_cut);
+        ceilings.extend(parent.record.ceilings.iter().cloned());
+        parent_id = Some(parent.record.run_id);
+        starter = parent.record.starter;
+        agent = parent.record.agent;
+    }
+    if let Some(prev) = args.prior {
+        // A retry cannot rebase or shed the old cut or switch starter/agent.
+        if prev.starter != starter || prev.agent != agent {
+            return Err(run_narrowed());
+        }
+        effective_cut = prev.cut.meet(&effective_cut);
+        ceilings.extend(prev.ceilings.iter().cloned());
+        if parent_id.is_none() {
+            parent_id = prev.parent;
+        }
+    }
+    if let Some(hc) = args.hold_ceiling {
+        ceilings.push(hc);
+    }
+    let agent_holder = Holder::person(core_people::PersonId(agent));
+    ceilings.push(LaunchCeiling::freeze(
+        read,
+        starter,
+        agent_holder,
+        Some(args.pack),
+    )?);
+
+    let binding = binding_id(args.work, args.opening_act);
+    let run_id = match args.session {
+        Some(sid) => sid.0,
+        None => Id::of(
+            PURPOSE_AGENT_RUN,
+            &[&args.work.0.to_stored(), &args.opening_act.to_stored()],
+        ),
+    };
+    let rec = RunCutRecord {
+        binding,
+        work: args.work.0,
+        opening_act: args.opening_act,
+        run_id,
+        parent: parent_id,
+        agent,
+        starter,
+        pack: args.pack.clone(),
+        pin,
+        work_kind: args.work_kind.clone(),
+        session: args.session,
+        launch_place: args.launch_place,
+        cut: effective_cut,
+        ceilings,
+        opening_request: args.opening_request,
+        opening_seq: read.snapshot.seq(),
+        opened_at: read.times.authority,
+    };
+    let key = record_key(args.work, args.opening_act);
+    let draft = Draft::in_form(key.clone(), KIND_RUN_CUT, args.launch_place, &rec)
+        .map_err(|_| run_narrowed())?;
+    Ok(Batch::new().expect(key, Expected::Absent).put(draft))
+}
+
+/// Resolves and verifies the active [`ActiveCut`] for `f` in snapshot `read`.
+///
+/// Returns `Ok(None)` for genuinely plain acts (no cut binding and no cut record).
+/// Fails closed with `Err(gate.run_narrowed)` on any missing, corrupt, mismatched, superseded,
+/// ended, unpinned, or unfenced cut context.
+pub(crate) fn cut_for(read: &ReadState, f: &Flight) -> Result<Option<ActiveCut>, Refusal> {
+    match &f.origin {
+        Origin::Work { pack, work } => resolve_work_cut(read, WorkId(*work), Some(pack)),
+        Origin::Nested { carried, .. } => resolve_nested_cut(read, f, carried.as_ref()),
+        _ => match f.from_outer.run_cut {
+            Some(cut_ref) => resolve_ref(read, &cut_ref).map(Some),
+            None => Ok(None),
+        },
+    }
+}
+
+/// Verifies a [`RunCutRef`] directly in snapshot `read` (used by runner guest calls).
+pub(crate) fn verify_ref(read: &ReadState, cut_ref: &RunCutRef) -> Result<ActiveCut, Refusal> {
+    resolve_ref(read, cut_ref)
+}
+
+fn resolve_nested_cut(
+    read: &ReadState,
+    f: &Flight,
+    carried: Option<&crate::types::CarriedBy>,
+) -> Result<Option<ActiveCut>, Refusal> {
+    let from_outer = match f.from_outer.run_cut {
+        Some(cut_ref) => Some(resolve_ref(read, &cut_ref)?),
+        None => None,
+    };
+    let Some(carried_by) = carried else {
+        return Ok(from_outer);
+    };
+    let work_cut = resolve_work_cut(read, WorkId(carried_by.work), Some(&carried_by.bridge))?;
+    match (from_outer, work_cut) {
+        (None, None) => Ok(None),
+        (Some(outer), Some(work_c)) if outer.record.binding == work_c.record.binding => {
+            Ok(Some(work_c))
+        }
+        // Mismatch or missing outer ref when carried work has a cut: fail closed.
+        _ => Err(run_narrowed()),
+    }
+}
+
+fn resolve_work_cut(
+    read: &ReadState,
+    work: WorkId,
+    expected_pack: Option<&Name>,
+) -> Result<Option<ActiveCut>, Refusal> {
+    let view = &read.snapshot;
+    let pack_work: Option<PackWorkRow> = core_run::read_pack_work(view, work);
+    let run = core_run::read_work(view, work);
+    let started_act = run.as_ref().map(|r| r.started_under().act);
+    let has_record_row = started_act.is_some_and(|act| view.get(&record_key(work, act)).is_some());
+    let bound_ref = pack_work.as_ref().and_then(|pw| pw.run_cut);
+
+    if bound_ref.is_none() && !has_record_row {
+        // Also ensure no undecodable queued row hid a binding when a cut record exists for this work.
+        if pack_work.is_none() && prior_cut_for_work(view, work)?.is_some() {
+            return Err(run_narrowed());
+        }
+        return Ok(None);
+    }
+    let Some(expected_binding) = bound_ref else {
+        return Err(run_narrowed());
+    };
+    let Some(opening_act) = started_act else {
+        return Err(run_narrowed());
+    };
+    let cut_ref = RunCutRef {
+        work: work.0,
+        opening_act,
+        binding: expected_binding,
+    };
+    let active = resolve_ref(read, &cut_ref)?;
+    if let Some(pack) = expected_pack
+        && active.record.pack != *pack
+    {
+        return Err(run_narrowed());
+    }
+    Ok(Some(active))
+}
+
+fn resolve_ref(read: &ReadState, cut_ref: &RunCutRef) -> Result<ActiveCut, Refusal> {
+    let view = &read.snapshot;
+    let work = WorkId(cut_ref.work);
+    let expected = binding_id(work, cut_ref.opening_act);
+    if cut_ref.binding != expected {
+        return Err(run_narrowed());
+    }
+    let Some(row) = view.get(&record_key(work, cut_ref.opening_act)) else {
+        return Err(run_narrowed());
+    };
+    let rec: RunCutRecord = row.read_in_form().map_err(|_| run_narrowed())?;
+    if rec.binding != expected || rec.work != cut_ref.work || rec.opening_act != cut_ref.opening_act
+    {
+        return Err(run_narrowed());
+    }
+    let Some(pw) = core_run::read_pack_work(view, work) else {
+        return Err(run_narrowed());
+    };
+    if pw.run_cut != Some(expected) || pw.pack != rec.pack || pw.kind != rec.work_kind {
+        return Err(run_narrowed());
+    }
+    let Some(work_row) = core_run::read_work(view, work) else {
+        return Err(run_narrowed());
+    };
+    if work_row.outcome().is_some() || work_row.started_under().act != rec.opening_act {
+        return Err(run_narrowed());
+    }
+    // Compare live try and executor fence before use.
+    let Some(open_try) = core_run::open_try_of(view, work) else {
+        return Err(run_narrowed());
+    };
+    let Some(executor) = work_row.executor() else {
+        return Err(run_narrowed());
+    };
+    if open_try.state() != TryState::Running
+        || open_try.work() != work
+        || open_try.fence() != executor.fence
+    {
+        return Err(run_narrowed());
+    }
+    if !read.tables.pins.contains(&rec.pin) {
+        return Err(run_narrowed());
+    }
+    if let Some(sid) = rec.session {
+        let session = carry::live_session(read, work).map_err(|_| run_narrowed())?;
+        if session.id != sid
+            || session.work != rec.work
+            || session.opened_by != rec.opening_act
+            || session.bridge != rec.pack
+            || session.pin != rec.pin
+            || session.caller != rec.starter
+            || session.place != rec.launch_place
+        {
+            return Err(run_narrowed());
+        }
+    }
+    if rec.ceilings.is_empty() {
+        return Err(run_narrowed());
+    }
+    Ok(ActiveCut { record: rec })
+}
+
+/// Step 1 of meeting the cut for one act (`judge_flight`): checks the explicit `RunCut` (exact
+/// verbs and union of places via `Place::is_inside`, rejecting vault-level acts under an `At`-only
+/// cut) BEFORE ordinary Grant power judgement and BEFORE any hook, ask, reserve, or effect.
+pub(crate) fn admit_cut(
+    active: &ActiveCut,
+    f: &Flight,
+    input: &InputRead,
+    firing: Option<&judge::FiringPower>,
+) -> Result<(), Refusal> {
+    if active.is_carrier_work_try(f) {
+        return Ok(());
+    }
+    let verb = &f.row.entry.decl.name;
+    if !active.record.cut.allows_verb(verb) {
+        return Err(run_narrowed());
+    }
+    let reach = firing.map_or(core_grant::Reach::At(input.place), |fp| fp.reach.clone());
+    admit_cut_reach(&active.record.cut, &reach)?;
+    if let Origin::Nested {
+        fills: Some(fill), ..
+    } = &f.origin
+    {
+        admit_cut_reach(&active.record.cut, &fill.on_the_way.reach)?;
+    }
+    Ok(())
+}
+
+fn admit_cut_reach(cut: &RunCut, reach: &core_grant::Reach) -> Result<(), Refusal> {
+    let Some(allowed) = &cut.places else {
+        return Ok(());
+    };
+    match reach {
+        // No vault-level act through an `At`-only cut.
+        core_grant::Reach::Vault => Err(run_narrowed()),
+        core_grant::Reach::At(place) => {
+            if allowed.iter().any(|outer| place.is_inside(outer)) {
+                Ok(())
+            } else {
+                Err(run_narrowed())
+            }
+        }
+    }
+}
+
+/// Step 2 of meeting the cut (`judge_flight`, AFTER ordinary live power/money verdict succeeded):
+/// verifies coverage under EVERY frozen launch-time ceiling layer.
+pub(crate) fn admit_cut_after_power(
+    read: &ReadState,
+    active: &ActiveCut,
+    f: &Flight,
+    judged: &Judged,
+) -> Result<(), Refusal> {
+    if active.is_carrier_work_try(f) {
+        return Ok(());
+    }
+    for c in &active.record.ceilings {
+        c.admit_act(
+            read,
+            &judged.owner,
+            &judged.verb,
+            &f.origin,
+            &judged.power,
+            &judged.power.allowed,
+            &judged.money,
+        )?;
+    }
+    Ok(())
+}
+
+/// Step 3 of meeting the cut (`judge_flight`, AFTER live Check-in wait decision): rejects writes
+/// that went without asking solely because of post-launch wider mode/guard settings.
+pub(crate) fn admit_cut_wait(
+    active: &ActiveCut,
+    f: &Flight,
+    facts: &judge::WaitFacts,
+    judged: &Judged,
+) -> Result<(), Refusal> {
+    if active.is_carrier_work_try(f) {
+        return Ok(());
+    }
+    for c in &active.record.ceilings {
+        c.admit_wait(facts, &judged.power, &judged.wait)?;
+    }
+    Ok(())
+}
+
+/// Checks every data write in `batch` against the cut's allowed places, including both new draft
+/// places AND existing old rows' places on overwrite or delete.
+pub(crate) fn check_write_places(
+    seen: &dyn View,
+    active: &ActiveCut,
+    batch: &Batch,
+) -> Result<(), Refusal> {
+    if active.record.cut.places.is_none() {
+        return Ok(());
+    }
+    for want in &batch.wants {
+        match want {
+            Want::Put(draft) => {
+                if !active.record.cut.allows_place(&draft.place) {
+                    return Err(run_narrowed());
+                }
+                if let Some(old) = seen.get(&draft.key)
+                    && !active.record.cut.allows_place(&old.place)
+                {
+                    return Err(run_narrowed());
+                }
+            }
+            Want::Delete(key) => {
+                if let Some(old) = seen.get(key)
+                    && !active.record.cut.allows_place(&old.place)
+                {
+                    return Err(run_narrowed());
+                }
+                if let Some(about) = core_memory::keys::row_of_side_key(key)
+                    && let Some(old_about) = seen.get(&about)
+                    && !active.record.cut.allows_place(&old_about.place)
+                {
+                    return Err(run_narrowed());
+                }
+            }
+            Want::Owe { .. } => {}
+        }
+    }
+    for used in &batch.uses {
+        if let Some(old) = seen.get(&used.key)
+            && !active.record.cut.allows_place(&old.place)
+        {
+            return Err(run_narrowed());
+        }
+    }
+    Ok(())
+}
+
+/// Resolves the active cut for `f` on `read` and checks all body writes against its place cut.
+pub(crate) fn check_body_writes(
+    read: &ReadState,
+    f: &Flight,
+    batch: &Batch,
+) -> Result<Option<ActiveCut>, Refusal> {
+    let active = cut_for(read, f)?;
+    if let Some(a) = &active {
+        check_write_places(&read.snapshot, a, batch)?;
+    }
+    Ok(active)
+}
+
+/// Resolves the active cut on fresh pre-commit `read` and enforces full pre-commit cut admission.
+pub(crate) fn check_pre_commit_cut(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    allowed: &core_grant::Allowed,
+    batch: &Batch,
+    owner_access_used: Option<OwnerAccess>,
+) -> Result<Option<ActiveCut>, Refusal> {
+    let active = cut_for(read, f)?;
+    if let Some(a) = &active {
+        admit_cut_pre_commit(read, a, f, judged, allowed, batch, owner_access_used)?;
+    }
+    Ok(active)
+}
+
+/// Deletes any pending launch cut row for `f.call` when `f` is resuming from a hold.
+pub(crate) fn delete_pending_if_resumed(view: &dyn View, f: &Flight) -> Batch {
+    if f.resumed.is_some() {
+        delete_pending_launch(view, f.call)
+    } else {
+        Batch::new()
+    }
+}
+
+/// Fresh pre-commit recheck (`call::write`, on fresh pre-commit `read`): re-verifies explicit cut,
+/// all frozen ceiling layers against the freshly re-judged `allowed`, `owner_access_used`, and
+/// actual touched write places on the fresh snapshot.
+pub(crate) fn admit_cut_pre_commit(
+    read: &ReadState,
+    active: &ActiveCut,
+    f: &Flight,
+    judged: &Judged,
+    allowed: &core_grant::Allowed,
+    batch: &Batch,
+    owner_access_used: Option<OwnerAccess>,
+) -> Result<(), Refusal> {
+    check_write_places(&read.snapshot, active, batch)?;
+    let firing = judge::firing_power(read, &f.origin, &judged.verb, &judged.input.place);
+    admit_cut(active, f, &judged.input, firing.as_ref())?;
+    if !active.is_carrier_work_try(f) {
+        for c in &active.record.ceilings {
+            c.admit_act(
+                read,
+                &judged.owner,
+                &judged.verb,
+                &f.origin,
+                &judged.power,
+                allowed,
+                &judged.money,
+            )?;
+            c.admit_owner_open(&judged.verb.name, owner_access_used)?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies the negative [`RunSight`] filter to a [`NarrowedView`] when an active cut is present;
+/// returns `view` unchanged on plain paths.
+pub(crate) fn apply_sight(view: NarrowedView, active: Option<&ActiveCut>) -> NarrowedView {
+    match active {
+        Some(active) => view.with_run_sight(active.run_sight()),
+        None => view,
+    }
+}
+
+/// Computes `CoreCalls::agent_run` from Gate-only context:
+/// - For a cut run (carrier try, forwarded act, nested/fill act, descendant work): returns
+///   `Some(active.agent_run())`.
+/// - For a plain run started via a declared `CarryLive::Run` entry (no cut, no parent): returns
+///   `Some(AgentRun { id: session.id.0, agent: session.caller.id, parent: None })` after verifying
+///   the live carry session.
+/// - For direct calls, lookalike work enqueued by a non-entry verb, and unrelated work: `None`.
+pub(crate) fn agent_run_of(
+    read: &ReadState,
+    f: &Flight,
+    active: Option<&ActiveCut>,
+) -> Option<AgentRun> {
+    if let Some(active) = active {
+        return Some(active.agent_run());
+    }
+    let work = match &f.origin {
+        Origin::Work { work, .. } => Some(WorkId(*work)),
+        Origin::Nested {
+            carried: Some(c), ..
+        } => Some(WorkId(c.work)),
+        Origin::Nested { .. } => f.from_outer.plain_carry_work,
+        _ => None,
+    }?;
+    let session = carry::live_session(read, work).ok()?;
+    Some(AgentRun {
+        id: session.id.0,
+        agent: session.caller.id,
+        parent: None,
+    })
+}
+
+/// The plain carry work id to hand down to nested acts when no cut is active (so `agent_run` is
+/// still observed accurately inside nested/fill acts of a plain Run carry session).
+pub(crate) fn plain_carry_work_of(read: &ReadState, f: &Flight) -> Option<WorkId> {
+    let work = match &f.origin {
+        Origin::Work { work, .. } => Some(WorkId(*work)),
+        Origin::Nested {
+            carried: Some(c), ..
+        } => Some(WorkId(c.work)),
+        Origin::Nested { .. } => f.from_outer.plain_carry_work,
+        _ => None,
+    }?;
+    carry::live_session(read, work).ok().map(|_| work)
+}

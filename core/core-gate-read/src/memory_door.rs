@@ -18,7 +18,10 @@ use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
-use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
+use core_rows::memory::{
+    ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId,
+    Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
+};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
@@ -49,21 +52,58 @@ impl NarrowedView {
 impl ActMemory<'_> {
     /// Need C-7: Memory's supersede of a claim of the calling pack's own claim kind (`CoreCalls::supersede_own_claim`),
     /// over the act's own view and the act's proved writer.
-    pub fn supersede_own_claim(&self, kind: &KindDecl, cx: &WriteContext, old: &RowKey, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-        self.kept(core_memory::supersede_claim_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), old, new), |(_, batch)| batch)
+    pub fn supersede_own_claim(
+        &self,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        old: &RowKey,
+        new: NewClaim,
+    ) -> Result<(ClaimId, Batch), Refusal> {
+        self.kept(
+            core_memory::supersede_claim_shown(
+                self.0,
+                &|key| self.shown(key),
+                self.own_kind(kind)?,
+                &self.proved(cx),
+                old,
+                new,
+            ),
+            |(_, batch)| batch,
+        )
     }
     /// Need TASK-DEL: [`MemoryCalls::delete_own_kind`] of an entity whose kind names its parent in `field` (the calling
     /// pack's `Declaration::parent_fields`), with the caller's pick for its children. It can NOT reach more than
     /// `delete_own_kind` can: every row a cascade takes and every child a promote writes again is judged as that row.
-    pub fn delete_own_kind_picked(&self, cx: &WriteContext, key: &RowKey, field: &str, pick: Option<core_memory::ChildPick>) -> Result<Batch, Refusal> {
-        let deleted = core_memory::delete_of_own_kind_with_children(SideRows(&self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), &self.0.tables().kinds, &self.proved(cx), key, field, pick);
+    pub fn delete_own_kind_picked(
+        &self,
+        cx: &WriteContext,
+        key: &RowKey,
+        field: &str,
+        pick: Option<core_memory::ChildPick>,
+    ) -> Result<Batch, Refusal> {
+        let deleted = core_memory::delete_of_own_kind_with_children(
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &|kind| self.own_kind_named(kind),
+            &self.0.tables().kinds,
+            &self.proved(cx),
+            key,
+            field,
+            pick,
+        );
         self.kept(deleted, |batch| batch)
     }
     /// Need TASK-ABOUT-READ: an erase-only bind of an entity or a Record of the calling pack's own kind to rows the
     /// act's readers are shown (`core_memory::bind_goes_with`). It can NOT narrow or widen a reader, nor name a row
     /// the act's view does not give.
     pub fn bind_goes_with(&self, entity: &RowKey, rows: &[RowKey]) -> Result<Batch, Refusal> {
-        let bound = core_memory::bind_goes_with(SideRows(&self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), entity, rows);
+        let bound = core_memory::bind_goes_with(
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &|kind| self.own_kind_named(kind),
+            entity,
+            rows,
+        );
         self.kept(bound, |batch| batch)
     }
     /// The view the Gate made for the act: for the Gate's own reads on the body's behalf, never handed to the body
@@ -77,10 +117,26 @@ impl ActMemory<'_> {
     fn own_kind(&self, handed: &KindDecl) -> Result<&KindDecl, Refusal> {
         let pack = match self.0.body() {
             BodyOf::Pack(pack) => pack,
-            BodyOf::Core => return Err(Refusal::new(words::WRONG_SHAPE, "this door is a pack's body's")),
+            BodyOf::Core => {
+                return Err(Refusal::new(
+                    words::WRONG_SHAPE,
+                    "this door is a pack's body's",
+                ));
+            }
         };
         let kinds = &self.0.tables().kinds;
-        kinds.get(&handed.name).filter(|_| kinds.owner_of(&handed.name) == Some(pack)).ok_or_else(|| Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a kind the pack {pack} declares", handed.name)))
+        kinds
+            .get(&handed.name)
+            .filter(|_| kinds.owner_of(&handed.name) == Some(pack))
+            .ok_or_else(|| {
+                Refusal::new(
+                    words::WRONG_SHAPE,
+                    format!(
+                        "the kind {} is not a kind the pack {pack} declares",
+                        handed.name
+                    ),
+                )
+            })
     }
 
     /// The kinds a move that reads its sources from the body's batch (`put_table_row_in_batch` and its kin) takes a
@@ -91,14 +147,20 @@ impl ActMemory<'_> {
     /// Memory's move made it in this act (`MadeByMemory::only_by_a_move`), with the handed batch whole.
     fn source_kind_in_batch(&self, name: &Name) -> bool {
         let kinds = &self.0.tables().kinds;
-        (self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner)) || *name == core_memory::text_ops::KIND_DOCUMENT_OP
+        (self.own_kind_named(name)
+            && kinds
+                .get(name)
+                .is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner))
+            || *name == core_memory::text_ops::KIND_DOCUMENT_OP
     }
 
     /// Need DOCED-KIND: [`Self::own_kind`], or a kind of ANOTHER pack whose `writer_admission` admits the power this
     /// act was judged on (`KindDecl::admits_writer`), for the moves that write a text document or a record. A door
     /// made with no facts of its act admits no other pack's kind.
     fn writable_kind(&self, handed: &KindDecl) -> Result<&KindDecl, Refusal> {
-        let (BodyOf::Pack(pack), Some(facts)) = (self.0.body(), &self.1) else { return self.own_kind(handed) };
+        let (BodyOf::Pack(pack), Some(facts)) = (self.0.body(), &self.1) else {
+            return self.own_kind(handed);
+        };
         match self.0.tables().kinds.get(&handed.name) {
             Some(kind) if kind.admits_writer(pack, &facts.judged) => Ok(kind),
             _ => self.own_kind(handed),
@@ -119,11 +181,24 @@ impl ActMemory<'_> {
             });
             put.or_else(|| self.0.whole().get(&key).map(|row| row.kind))
         };
-        let writable = |draft: &Draft| core_memory::text_ops::op_of_key(&draft.key).is_none_or(|(entity, _)| kind_of(entity).and_then(|name| kinds.get(&name)).is_some_and(|kind| self.writable_kind(kind).is_ok()));
-        if batch.wants.iter().all(|want| !matches!(want, core_rows::store::Want::Put(d) if !writable(d))) {
+        let writable = |draft: &Draft| {
+            core_memory::text_ops::op_of_key(&draft.key).is_none_or(|(entity, _)| {
+                kind_of(entity)
+                    .and_then(|name| kinds.get(&name))
+                    .is_some_and(|kind| self.writable_kind(kind).is_ok())
+            })
+        };
+        if batch
+            .wants
+            .iter()
+            .all(|want| !matches!(want, core_rows::store::Want::Put(d) if !writable(d)))
+        {
             return Ok(());
         }
-        Err(Refusal::new(words::SOURCE_NOT_SHOWN, "a text operation of the batch is of a document this act does not write"))
+        Err(Refusal::new(
+            words::SOURCE_NOT_SHOWN,
+            "a text operation of the batch is of a document this act does not write",
+        ))
     }
 
     /// True when the calling pack declared the kind of this name.
@@ -141,18 +216,52 @@ impl ActMemory<'_> {
     /// a value there was written by its stamp's actor directly), by a slot that waits or conflicts, or for a row the
     /// act is not shown.
     fn import_admitted(&self, source: &RowKey) -> bool {
-        let (BodyOf::Pack(pack), Some(facts)) = (self.0.body(), &self.1) else { return false };
-        let Ok(key) = Name::parse(&format!("{pack}.{}", core_decls::setting::IMPORT_SETTLES)) else { return false };
+        let (BodyOf::Pack(pack), Some(facts)) = (self.0.body(), &self.1) else {
+            return false;
+        };
+        let Ok(key) = Name::parse(&format!("{pack}.{}", core_decls::setting::IMPORT_SETTLES))
+        else {
+            return false;
+        };
         let keys = &self.0.tables().keys;
-        let declared_as_admission = keys.owner_of(&key) == Some(pack) && keys.require(&key).is_ok_and(core_decls::setting::is_import_settles_key);
-        let Some(row) = self.0.get(source).filter(|_| declared_as_admission) else { return false };
-        let Ok((_, slot)) = core_setting::slot_at_row(keys, &key, &row.kind, source, Some(&row), None, None) else { return false };
-        let set_by_an_owner = self.0.whole().get(&core_setting::value_row_key(&key, &slot)).is_some_and(|set| {
-            let read = set.read::<core_setting::ValueRow>();
-            facts.owners.contains(&set.stamp.who)
-                && read.is_some_and(|v| v.key == key && v.place == slot && v.value == core_setting::RowValue::Set(core_setting::Value::Bool(true)) && v.standing == core_decls::setting::SlotStanding::Settled)
-        });
-        set_by_an_owner && crate::judge::setting_at_row(self.0, facts.machine, pack, &key, &row.kind, source, None, &|_, _| Ok(())) == Ok(core_setting::Value::Bool(true))
+        let declared_as_admission = keys.owner_of(&key) == Some(pack)
+            && keys
+                .require(&key)
+                .is_ok_and(core_decls::setting::is_import_settles_key);
+        let Some(row) = self.0.get(source).filter(|_| declared_as_admission) else {
+            return false;
+        };
+        let Ok((_, slot)) =
+            core_setting::slot_at_row(keys, &key, &row.kind, source, Some(&row), None, None)
+        else {
+            return false;
+        };
+        let set_by_an_owner = self
+            .0
+            .whole()
+            .get(&core_setting::value_row_key(&key, &slot))
+            .is_some_and(|set| {
+                let read = set.read::<core_setting::ValueRow>();
+                facts.owners.contains(&set.stamp.who)
+                    && read.is_some_and(|v| {
+                        v.key == key
+                            && v.place == slot
+                            && v.value
+                                == core_setting::RowValue::Set(core_setting::Value::Bool(true))
+                            && v.standing == core_decls::setting::SlotStanding::Settled
+                    })
+            });
+        set_by_an_owner
+            && crate::judge::setting_at_row(
+                self.0,
+                facts.machine,
+                pack,
+                &key,
+                &row.kind,
+                source,
+                None,
+                &|_, _| Ok(()),
+            ) == Ok(core_setting::Value::Bool(true))
     }
 
     /// The erase's word at a key an erase closed is told only for a row of the calling pack's own kind that every
@@ -170,11 +279,20 @@ impl ActMemory<'_> {
     /// The ARCHIVED row at `key` of the calling pack's own kind that EVERY reader of the act would be given but for
     /// its archive, each with that reader's own value (`core_memory::read::read_row_ignoring_archive`), read from the
     /// whole view: the act's view gives no archived row (needs ENTRES-N5, LENS-N5).
-    fn archived_of_own_kind(&self, key: &RowKey) -> Option<(Row, Vec<core_rows::scope::ScopeValue>)> {
+    fn archived_of_own_kind(
+        &self,
+        key: &RowKey,
+    ) -> Option<(Row, Vec<core_rows::scope::ScopeValue>)> {
         let whole = &self.0.whole();
         let row = whole.get(key)?;
+        if !self.0.run_sight_admits_archived(key, &row) {
+            return None;
+        }
         let values = self.0.values_for_row(key, &row);
-        let given = !values.is_empty() && values.iter().all(|scope| core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some());
+        let given = !values.is_empty()
+            && values.iter().all(|scope| {
+                core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some()
+            });
         let given = given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind);
         given.then(|| self.0.record_given(key, &row));
         given.then_some((row, values))
@@ -183,7 +301,11 @@ impl ActMemory<'_> {
     /// What a move of Memory's answered, kept by the act's view before the body is handed it
     /// (`view::MadeByMemory`): the commit check takes the move's own expectations and its claim and edge rows
     /// from there, never from the body's word. Every move of this door that answers with a batch passes through it.
-    fn kept<T>(&self, answered: Result<T, Refusal>, batch: impl Fn(&T) -> &Batch) -> Result<T, Refusal> {
+    fn kept<T>(
+        &self,
+        answered: Result<T, Refusal>,
+        batch: impl Fn(&T) -> &Batch,
+    ) -> Result<T, Refusal> {
         if let Ok(answer) = &answered {
             self.0.keep_made(batch(answer));
         }
@@ -193,7 +315,12 @@ impl ActMemory<'_> {
     /// [`Self::kept`], and need DOCED-KIND: where `kind` is ANOTHER pack's (admitted by [`Self::writable_kind`]), the
     /// move's batch is kept as admitted too (`view::MadeByMemory::admitted`): the commit takes a step naming that
     /// pack's row only as a step of such a move, held whole.
-    fn kept_for<T>(&self, kind: &Name, answered: Result<T, Refusal>, batch: impl Fn(&T) -> &Batch) -> Result<T, Refusal> {
+    fn kept_for<T>(
+        &self,
+        kind: &Name,
+        answered: Result<T, Refusal>,
+        batch: impl Fn(&T) -> &Batch,
+    ) -> Result<T, Refusal> {
         if let Ok(answer) = &answered {
             if !self.own_kind_named(kind) {
                 self.0.keep_admitted(batch(answer));
@@ -207,7 +334,11 @@ impl ActMemory<'_> {
     /// key is replaced by the move of the kind the key was made from, and by nothing else: no other kind's move makes
     /// that key. A record needs no such keep: Memory puts one only where nothing stands. An edit is not kept so: it
     /// names an entity, it keys none.
-    fn kept_keyed<T>(&self, answered: Result<T, Refusal>, batch: impl Fn(&T) -> &Batch) -> Result<T, Refusal> {
+    fn kept_keyed<T>(
+        &self,
+        answered: Result<T, Refusal>,
+        batch: impl Fn(&T) -> &Batch,
+    ) -> Result<T, Refusal> {
         if let Ok(answer) = &answered {
             self.0.keep_admitted(batch(answer));
         }
@@ -221,19 +352,40 @@ impl ActMemory<'_> {
     /// A view made for no act (a bench of this crate's own tests) has no proved writer: the context passes as handed.
     // CHOICE[writer-class]: built as the lead ruled (option A); option B, the proved class always whatever the body wrote, is in NOTES.md under "Not built as designed" (fo-gate4-1).
     fn proved(&self, cx: &WriteContext) -> WriteContext {
-        let Some(proved) = self.0.writer() else { return *cx };
-        let claims_a_person = cx.writer.class == WriterClass::Human && proved.class != WriterClass::Human;
-        WriteContext { writer: Writer { id: proved.id, class: if claims_a_person { proved.class } else { cx.writer.class } }, at: cx.at }
+        let Some(proved) = self.0.writer() else {
+            return *cx;
+        };
+        let claims_a_person =
+            cx.writer.class == WriterClass::Human && proved.class != WriterClass::Human;
+        WriteContext {
+            writer: Writer {
+                id: proved.id,
+                class: if claims_a_person {
+                    proved.class
+                } else {
+                    cx.writer.class
+                },
+            },
+            at: cx.at,
+        }
     }
 
     /// The act's view gives every edit of a document or none, so through it a document its readers are not shown
     /// reads as empty: a body replaces a document whole, and must not write over one it is not shown.
     fn document_shown(&self, kind: &KindDecl, new: &NewEntity) -> Result<(), Refusal> {
-        let edits_of = core_memory::entity_id(&kind.name, &new.origin).0.to_stored();
-        if new.document.is_none() || self.0.whole().scan(&TABLE_DOCUMENT, &edits_of).len() == self.0.scan(&TABLE_DOCUMENT, &edits_of).len() {
+        let edits_of = core_memory::entity_id(&kind.name, &new.origin)
+            .0
+            .to_stored();
+        if new.document.is_none()
+            || self.0.whole().scan(&TABLE_DOCUMENT, &edits_of).len()
+                == self.0.scan(&TABLE_DOCUMENT, &edits_of).len()
+        {
             return Ok(());
         }
-        Err(Refusal::new(words::NOT_SHOWN, "the document has an edit this reader is not shown, and a body replaces a document whole"))
+        Err(Refusal::new(
+            words::NOT_SHOWN,
+            "the document has an edit this reader is not shown, and a body replaces a document whole",
+        ))
     }
 
     /// Need G37: true when the act's own view gives the entity and EVERY row of its document (each old-door edit and
@@ -241,7 +393,11 @@ impl ActMemory<'_> {
     /// a count against the whole view tells; one row withheld answers false, never a shorter document.
     fn document_given(&self, entity: EntityId) -> bool {
         let rows_of = entity.0.to_stored();
-        self.0.document_given_once(entity, || self.shown(&core_memory::entity_key(entity)) && self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len() == self.0.scan(&TABLE_DOCUMENT, &rows_of).len())
+        self.0.document_given_once(entity, || {
+            self.shown(&core_memory::entity_key(entity))
+                && self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len()
+                    == self.0.scan(&TABLE_DOCUMENT, &rows_of).len()
+        })
     }
 
     /// Need G37: [`Self::document_given`] for a write, with the one word; and every source the write names is a row
@@ -250,57 +406,195 @@ impl ActMemory<'_> {
         if self.document_given(entity) && written_from.iter().all(|key| self.shown(key)) {
             return Ok(());
         }
-        Err(Refusal::new(words::NOT_SHOWN, "no document this reader is given whole, or a source this reader is not shown"))
+        Err(Refusal::new(
+            words::NOT_SHOWN,
+            "no document this reader is given whole, or a source this reader is not shown",
+        ))
     }
 }
 
 impl MemoryCalls for ActMemory<'_> {
-    fn put_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
+    fn put_record(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewRecord,
+    ) -> Result<(RecordId, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
-        self.kept_for(&kind.name, core_memory::put_record(self.0, kind, &self.proved(cx), new), |(_, batch)| batch)
+        self.kept_for(
+            &kind.name,
+            core_memory::put_record(self.0, kind, &self.proved(cx), new),
+            |(_, batch)| batch,
+        )
     }
-    fn archive(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
-        self.kept(core_memory::archive(self.0, &self.proved(cx), key), |batch| batch)
+    fn archive(
+        &self,
+        _handed: &dyn View,
+        cx: &WriteContext,
+        key: &RowKey,
+    ) -> Result<Batch, Refusal> {
+        self.kept(
+            core_memory::archive(self.0, &self.proved(cx), key),
+            |batch| batch,
+        )
     }
-    fn put_entity(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
-        self.put_entity_with_claims(_handed, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
+    fn put_entity(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewEntity,
+    ) -> Result<(EntityId, Batch), Refusal> {
+        self.put_entity_with_claims(_handed, kind, cx, new, Vec::new())
+            .map(|(id, _, batch)| (id, batch))
     }
     /// At an entity's key an erase closed: the erase's word only where [`Self::erase_word_seen`] holds, else the one word.
-    fn put_entity_with_claims(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+    fn put_entity_with_claims(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewEntity,
+        claims: Vec<(&KindDecl, NewClaim)>,
+    ) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
-        let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
+        let claims = claims
+            .into_iter()
+            .map(|(kind, claim)| Ok((self.own_kind(kind)?, claim)))
+            .collect::<Result<Vec<_>, Refusal>>()?;
         // A source in the pack's own plain table is taken as `put_table_row_in_batch` takes one that stands (need
         // SI-ENTITY-FROM-OWN-ROW), never of a kind read by its subject and the Owner.
         let kinds = &self.0.tables().kinds;
-        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
-        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
-        self.kept_keyed(core_memory::put_entity_with_claims_from_own_rows(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
+        let own = |name: &Name| {
+            self.own_kind_named(name)
+                && kinds
+                    .get(name)
+                    .is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner)
+        };
+        let sees_reading =
+            |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        self.kept_keyed(
+            core_memory::put_entity_with_claims_from_own_rows(
+                self.0,
+                SideRows(&self.0.whole()),
+                &|key| self.shown(key),
+                &|kind, place| self.erase_word_seen(kind, place),
+                &sees_reading,
+                &own,
+                &|key| self.import_admitted(key),
+                kind,
+                &self.proved(cx),
+                new,
+                claims,
+            ),
+            |(_, _, batch)| batch,
+        )
     }
-    fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-        self.kept(core_memory::state_claim_from_shown_for(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
+    fn state_claim(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewClaim,
+    ) -> Result<(ClaimId, Batch), Refusal> {
+        self.kept(
+            core_memory::state_claim_from_shown_for(
+                self.0,
+                SideRows(&self.0.whole()),
+                &|key| self.shown(key),
+                &|kind, place| self.erase_word_seen(kind, place),
+                &|key| self.import_admitted(key),
+                self.own_kind(kind)?,
+                &self.proved(cx),
+                new,
+            ),
+            |(_, batch)| batch,
+        )
     }
     /// Need CHAN-R3: over the act's own view, read as `state_claim` reads it; a record the act's reader is not shown
     /// answers the one word.
-    fn state_claim_about_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, record: &RowKey, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-        self.kept(core_memory::state_claim_about_record(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), record, new), |(_, batch)| batch)
+    fn state_claim_about_record(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        record: &RowKey,
+        new: NewClaim,
+    ) -> Result<(ClaimId, Batch), Refusal> {
+        self.kept(
+            core_memory::state_claim_about_record(
+                self.0,
+                SideRows(&self.0.whole()),
+                &|key| self.shown(key),
+                &|kind, place| self.erase_word_seen(kind, place),
+                &|key| self.import_admitted(key),
+                self.own_kind(kind)?,
+                &self.proved(cx),
+                record,
+                new,
+            ),
+            |(_, batch)| batch,
+        )
     }
     /// At a key an erase closed: the erase's word only for a row of the pack's own kind that every reader of the act
     /// could have been shown ([`Self::erase_word_seen`]), else the one word.
-    fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-        self.kept(core_memory::put_table_row_for(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), self.own_kind(kind)?, &self.proved(cx), row, written_from), |batch| batch)
+    fn put_table_row(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        row: Draft,
+        written_from: &[RowKey],
+    ) -> Result<Batch, Refusal> {
+        self.kept(
+            core_memory::put_table_row_for(
+                self.0,
+                SideRows(&self.0.whole()),
+                &|key| self.shown(key),
+                &|kind, place| self.erase_word_seen(kind, place),
+                self.own_kind(kind)?,
+                &self.proved(cx),
+                row,
+                written_from,
+            ),
+            |batch| batch,
+        )
     }
     /// Over the act's own view. A source the batch puts, and one in a plain table, is taken only of a kind the calling
     /// pack declared, and never of a kind read by its subject and the Owner: a source's reading carries no subject,
     /// so the row written from it would be read more widely than its source. The handed batch is kept beside the
     /// answer: the commit takes the act's batch only where it holds the handed one as the move read it, and reads
     /// every source the batch puts at the moment the Gate stamps (`core_memory::sources_read_as_the_batch_writes`).
-    fn put_table_row_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], batch: &Batch) -> Result<Batch, Refusal> {
+    fn put_table_row_in_batch(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        row: Draft,
+        written_from: &[RowKey],
+        batch: &Batch,
+    ) -> Result<Batch, Refusal> {
         self.ops_writable(batch)?;
         let own = |name: &Name| self.source_kind_in_batch(name);
         // An older reading of a source written again in place since is handed only to readers shown it as written.
-        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
-        let answered = core_memory::put_table_row_in_batch_judged(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|_| true, &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), row, written_from, batch);
+        let sees_reading =
+            |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_table_row_in_batch_judged(
+            self.0,
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &|_| true,
+            &|kind, place| self.erase_word_seen(kind, place),
+            &sees_reading,
+            &own,
+            self.own_kind(kind)?,
+            &self.proved(cx),
+            row,
+            written_from,
+            batch,
+        );
         if answered.is_ok() {
             self.0.keep_handed(batch);
         }
@@ -308,11 +602,29 @@ impl MemoryCalls for ActMemory<'_> {
     }
     /// Over the act's own view, with the sources read as [`Self::put_table_row_in_batch`] reads them; the handed batch
     /// is kept beside the answer the same way.
-    fn put_record_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord, batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
+    fn put_record_in_batch(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewRecord,
+        batch: &Batch,
+    ) -> Result<(RecordId, Batch), Refusal> {
         self.ops_writable(batch)?;
         let own = |name: &Name| self.source_kind_in_batch(name);
-        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
-        let answered = core_memory::put_record_in_batch(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
+        let sees_reading =
+            |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_record_in_batch(
+            self.0,
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &sees_reading,
+            &own,
+            self.own_kind(kind)?,
+            &self.proved(cx),
+            new,
+            batch,
+        );
         if answered.is_ok() {
             self.0.keep_handed(batch);
         }
@@ -320,35 +632,98 @@ impl MemoryCalls for ActMemory<'_> {
     }
     /// Need SI-EDGE: over the act's own view, the ends read as [`Self::put_table_row_in_batch`] reads a source; the
     /// handed batch is kept beside the answer the same way.
-    fn put_edge_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
+    fn put_edge_in_batch(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewEdge,
+        batch: &Batch,
+    ) -> Result<Batch, Refusal> {
         self.ops_writable(batch)?;
         let own = |name: &Name| self.source_kind_in_batch(name);
-        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
-        let answered = core_memory::put_edge_in_batch(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
+        let sees_reading =
+            |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_edge_in_batch(
+            self.0,
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &sees_reading,
+            &own,
+            self.own_kind(kind)?,
+            &self.proved(cx),
+            new,
+            batch,
+        );
         if answered.is_ok() {
             self.0.keep_handed(batch);
         }
         self.kept(answered, |batch| batch)
     }
     /// Over the whole view, for a row of the calling pack's kinds that the act's own view gives, whoever wrote it.
-    fn delete_own_kind(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
-        let deleted = core_memory::delete_of_own_kind(SideRows(&self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), &self.0.tables().kinds, &self.proved(cx), key);
+    fn delete_own_kind(
+        &self,
+        _handed: &dyn View,
+        cx: &WriteContext,
+        key: &RowKey,
+    ) -> Result<Batch, Refusal> {
+        let deleted = core_memory::delete_of_own_kind(
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &|kind| self.own_kind_named(kind),
+            &self.0.tables().kinds,
+            &self.proved(cx),
+            key,
+        );
         self.kept(deleted, |batch| batch)
     }
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
     /// document with an edit its readers are not shown is answered `None`, not as an empty text.
     fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
-        self.document_given(entity).then(|| narrowed::read_document(self.0, entity)).flatten()
+        self.document_given(entity)
+            .then(|| narrowed::read_document(self.0, entity))
+            .flatten()
     }
     /// Over the act's own view, and for a kind the calling pack declared. Memory's rule "a person accepts" reads a
     /// class no body can raise to a person's ([`Self::proved`]): an agent's act accepts nothing, whatever its body wrote.
-    fn accept_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, subject: EntityId, id: ClaimId) -> Result<Batch, Refusal> {
-        self.kept(core_memory::accept_claim_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), subject, id), |batch| batch)
+    fn accept_claim(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        subject: EntityId,
+        id: ClaimId,
+    ) -> Result<Batch, Refusal> {
+        self.kept(
+            core_memory::accept_claim_shown(
+                self.0,
+                &|key| self.shown(key),
+                self.own_kind(kind)?,
+                &self.proved(cx),
+                subject,
+                id,
+            ),
+            |batch| batch,
+        )
     }
     /// Over the act's own view; a claim of a kind the calling pack did not declare answers as one that is not shown.
-    fn withdraw_claim(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
-        let own = |key: &RowKey| self.shown(key) && self.0.get(key).is_some_and(|claim| self.own_kind_named(&claim.kind));
-        self.kept(core_memory::withdraw_claim_shown(self.0, &own, &self.proved(cx), key), |batch| batch)
+    fn withdraw_claim(
+        &self,
+        _handed: &dyn View,
+        cx: &WriteContext,
+        key: &RowKey,
+    ) -> Result<Batch, Refusal> {
+        let own = |key: &RowKey| {
+            self.shown(key)
+                && self
+                    .0
+                    .get(key)
+                    .is_some_and(|claim| self.own_kind_named(&claim.kind))
+        };
+        self.kept(
+            core_memory::withdraw_claim_shown(self.0, &own, &self.proved(cx), key),
+            |batch| batch,
+        )
     }
     /// The act's proved actor, with the class the Gate read for it from People's part: never a word of the body's.
     fn writer(&self) -> Option<Writer> {
@@ -357,8 +732,15 @@ impl MemoryCalls for ActMemory<'_> {
     /// For a row of a kind the calling pack declared whose own place admits every reader of the act, read through
     /// the act's whole shown view: three counts.
     fn sources_seen(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesSeen> {
-        let stands = self.0.whole().get(row).filter(|stands| self.own_kind_named(&stands.kind))?;
-        core_memory::sources_seen(SideRows(&self.0.whole()), &|key| self.shown(key), &self.0.values_for_row(row, &stands), row)
+        let stands = self.0.whole().get(row).filter(|stands| {
+            self.own_kind_named(&stands.kind) && self.0.run_sight_admits_row(row, stands)
+        })?;
+        core_memory::sources_seen(
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &self.0.values_for_row(row, &stands),
+            row,
+        )
     }
     /// The sources of a row the act's own view gives, read through the act's whole shown view: each by its key
     /// where the act's view gives it, counted where not.
@@ -368,9 +750,19 @@ impl MemoryCalls for ActMemory<'_> {
     /// The rows of a kind the calling pack declared that the act's own view gives and that were written from a
     /// source it gives.
     fn rows_written_from(&self, _handed: &dyn View, source: &RowKey) -> Vec<RowKey> {
-        core_memory::rows_written_from(SideRows(&self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), source)
+        core_memory::rows_written_from(
+            SideRows(&self.0.whole()),
+            &|key| self.shown(key),
+            &|kind| self.own_kind_named(kind),
+            source,
+        )
     }
-    fn restore(&self, _handed: &dyn View, _cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+    fn restore(
+        &self,
+        _handed: &dyn View,
+        _cx: &WriteContext,
+        key: &RowKey,
+    ) -> Result<Batch, Refusal> {
         self.archived_of_own_kind(key).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no archived row of this pack's kind that this act's readers are shown stands at this key"))?;
         self.kept(core_memory::restore(&self.0.whole(), key), |batch| batch)
     }
@@ -378,25 +770,57 @@ impl MemoryCalls for ActMemory<'_> {
         self.archived_of_own_kind(key).map(|(row, _)| row)
     }
     fn read_archived_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        if !self.0.run_sight_admits_archived_document(entity) {
+            return None;
+        }
         let (_, values) = self.archived_of_own_kind(&core_memory::entity_key(entity))?;
         // As `read_document`: every reader of the act reads the same text, or the act is answered none.
-        let texts = values.iter().map(|scope| core_memory::read::read_document_ignoring_archive(&self.0.whole(), scope, entity)).collect::<Option<Vec<String>>>()?;
-        texts.windows(2).all(|pair| pair[0] == pair[1]).then(|| texts.into_iter().next()).flatten()
+        let texts = values
+            .iter()
+            .map(|scope| {
+                core_memory::read::read_document_ignoring_archive(&self.0.whole(), scope, entity)
+            })
+            .collect::<Option<Vec<String>>>()?;
+        texts
+            .windows(2)
+            .all(|pair| pair[0] == pair[1])
+            .then(|| texts.into_iter().next())
+            .flatten()
     }
     /// Need G37: over the act's own view, never the view handed in, and only where it gives the document whole
     /// ([`Self::document_given`]); a version with an operation that is erased, not of this entity or not here is
     /// missing (`core_memory::text_ops::read_at`).
-    fn read_at(&self, _handed: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
-        self.document_given(document.entity).then(|| narrowed::NarrowedMemory.read_at(self.0, document, at)).flatten()
+    fn read_at(
+        &self,
+        _handed: &dyn View,
+        document: DocumentId,
+        at: Option<&Version>,
+    ) -> Option<DocumentRead> {
+        self.document_given(document.entity)
+            .then(|| narrowed::NarrowedMemory.read_at(self.0, document, at))
+            .flatten()
     }
     /// Row hole-list-by-edit: over the act's own view, only where it gives the document whole, as [`Self::read_at`]
     /// is (no fold: a list asks it of every note).
-    fn document_edited(&self, _handed: &dyn View, entity: EntityId) -> Option<(core_rows::scope::Moment, core_base::fingerprint::Id)> {
-        self.document_given(entity).then(|| core_memory::moves::document_edited(self.0, entity)).flatten()
+    fn document_edited(
+        &self,
+        _handed: &dyn View,
+        entity: EntityId,
+    ) -> Option<(core_rows::scope::Moment, core_base::fingerprint::Id)> {
+        self.document_given(entity)
+            .then(|| core_memory::moves::document_edited(self.0, entity))
+            .flatten()
     }
     /// Row m3-notes-reads-flat-in-old-vault (q111): [`Self::read_at`]'s version of the head and
     /// [`Self::document_edited`], judged as they are and over one scan of the document's rows.
-    fn head_edited(&self, _handed: &dyn View, entity: EntityId) -> (Option<Version>, Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>) {
+    fn head_edited(
+        &self,
+        _handed: &dyn View,
+        entity: EntityId,
+    ) -> (
+        Option<Version>,
+        Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>,
+    ) {
         // The judge of `document_given` scans the document's rows through the act's view; those same rows serve the
         // read (each row served once, as before), where the judgement is made here and not kept from earlier.
         let rows_of = entity.0.to_stored();
@@ -415,48 +839,133 @@ impl MemoryCalls for ActMemory<'_> {
             return (None, None);
         }
         let (version, edited) = core_memory::text_ops::head_edited_scanned(self.0, entity, scanned);
-        (version.filter(|_| core_memory::narrowed::read_entity_seen(self.0, entity).is_some()), edited)
+        (
+            version.filter(|_| core_memory::narrowed::read_entity_seen(self.0, entity).is_some()),
+            edited,
+        )
     }
     /// Over the act's own view: the ids of the operations it gives and of those `batch` puts.
-    fn version_written(&self, _handed: &dyn View, batch: &Batch, entity: EntityId) -> Option<Version> {
+    fn version_written(
+        &self,
+        _handed: &dyn View,
+        batch: &Batch,
+        entity: EntityId,
+    ) -> Option<Version> {
         core_memory::text_ops::version_written(self.0, batch, entity)
     }
     /// Need G37: every read through the ONE view of the act (a pin of many files of one moment).
-    fn read_many_at(&self, handed: &dyn View, at: &[(DocumentId, Option<Version>)]) -> Vec<Option<DocumentRead>> {
-        at.iter().map(|(document, version)| self.read_at(handed, *document, version.as_ref())).collect()
+    fn read_many_at(
+        &self,
+        handed: &dyn View,
+        at: &[(DocumentId, Option<Version>)],
+    ) -> Vec<Option<DocumentRead>> {
+        at.iter()
+            .map(|(document, version)| self.read_at(handed, *document, version.as_ref()))
+            .collect()
     }
     /// Need G37: Memory's `edit_text` over the act's own view, for a kind the calling pack declared, on a document the
     /// view gives whole, with the act's proved writer; its batch kept for the commit (an operation row enters only as
     /// a move of Memory's made it in this act).
     #[allow(clippy::too_many_arguments)]
-    fn edit(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
+    fn edit(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        at: &Version,
+        changes: Vec<TextChange>,
+        source: Source,
+        written_from: &[RowKey],
+    ) -> Result<(Version, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
-        self.kept_for(&kind.name, core_memory::edit_text(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, batch)| batch)
+        self.kept_for(
+            &kind.name,
+            core_memory::edit_text(
+                self.0,
+                kind,
+                &self.proved(cx),
+                document,
+                at,
+                changes,
+                source,
+                written_from,
+            ),
+            |(_, batch)| batch,
+        )
     }
     /// Need G37: Memory's `fork_document`, judged as [`Self::edit`] is: a fork never starts at a version the act's
     /// readers could not read.
-    fn fork_at(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, Batch), Refusal> {
+    fn fork_at(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        at: &Version,
+    ) -> Result<(DocumentId, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, &[])?;
-        self.kept_for(&kind.name, core_memory::fork_document(self.0, kind, &self.proved(cx), document, at), |(_, batch)| batch)
+        self.kept_for(
+            &kind.name,
+            core_memory::fork_document(self.0, kind, &self.proved(cx), document, at),
+            |(_, batch)| batch,
+        )
     }
     /// Need DOCED-FORK-TEXT: Memory's `fork_and_edit` (a fork opened with its first changes in ONE batch), judged as
     /// [`Self::edit`] is: a kind the calling pack declared or one whose `writer_admission` admits the act, a document
     /// the view gives whole, every source shown; its batch kept for the commit. It can NOT open a fork at a version
     /// the act's readers could not read, nor reach another entity's line.
     #[allow(clippy::too_many_arguments)]
-    fn fork_at_and_edit(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(DocumentId, Version, Batch), Refusal> {
+    fn fork_at_and_edit(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        at: &Version,
+        changes: Vec<TextChange>,
+        source: Source,
+        written_from: &[RowKey],
+    ) -> Result<(DocumentId, Version, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
-        self.kept_for(&kind.name, core_memory::fork_and_edit(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, _, batch)| batch)
+        self.kept_for(
+            &kind.name,
+            core_memory::fork_and_edit(
+                self.0,
+                kind,
+                &self.proved(cx),
+                document,
+                at,
+                changes,
+                source,
+                written_from,
+            ),
+            |(_, _, batch)| batch,
+        )
     }
     /// Need G48: Memory's `read_layout` over the act's own view, under the layout the REGISTERED kind declares (never
     /// the one a body hands in), only where the view gives the document whole (one withheld row withholds it all).
     /// Memory's read refuses an entity stored as another kind (`memory.layout_mismatch`).
-    fn read_layout(&self, _handed: &dyn View, kind: &KindDecl, document: DocumentId, at: Option<&Version>, text_at: Option<&Version>) -> Result<core_rows::layout::LayoutRead, Refusal> {
-        let registered = self.0.tables().kinds.get(&kind.name).filter(|_| self.document_given(document.entity));
-        let registered = registered.ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no document this reader is given whole"))?;
+    fn read_layout(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        document: DocumentId,
+        at: Option<&Version>,
+        text_at: Option<&Version>,
+    ) -> Result<core_rows::layout::LayoutRead, Refusal> {
+        let registered = self
+            .0
+            .tables()
+            .kinds
+            .get(&kind.name)
+            .filter(|_| self.document_given(document.entity));
+        let registered = registered.ok_or_else(|| {
+            Refusal::new(words::NOT_SHOWN, "no document this reader is given whole")
+        })?;
         core_memory::layout_ops::read_layout(self.0, registered, document, at, text_at)
     }
     /// Need G48: Memory's `edit_layout` over the act's own view, for a kind the calling pack declared (no other pack's
@@ -464,20 +973,57 @@ impl MemoryCalls for ActMemory<'_> {
     /// source shown, by the proved writer; its batch kept for the commit (a layout operation enters only as Memory's
     /// move made it in this act).
     #[allow(clippy::too_many_arguments)]
-    fn edit_layout(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<core_rows::layout::LayoutChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
+    fn edit_layout(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        at: &Version,
+        changes: Vec<core_rows::layout::LayoutChange>,
+        source: Source,
+        written_from: &[RowKey],
+    ) -> Result<(Version, Batch), Refusal> {
         let kind = self.own_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
-        self.kept(core_memory::layout_ops::edit_layout(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, batch)| batch)
+        self.kept(
+            core_memory::layout_ops::edit_layout(
+                self.0,
+                kind,
+                &self.proved(cx),
+                document,
+                at,
+                changes,
+                source,
+                written_from,
+            ),
+            |(_, batch)| batch,
+        )
     }
     /// Need G37: Memory's `import_document`, judged as [`Self::edit`] is, for two lines of ONE entity: a line of
     /// another entity answers the one word, whoever holds its handle.
-    fn import(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, Batch), Refusal> {
+    fn import(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        into: DocumentId,
+        from: DocumentId,
+        at: &Version,
+    ) -> Result<(Version, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         if from.entity != into.entity {
-            return Err(Refusal::new(words::NOT_SHOWN, "an import brings a line of the same entity only"));
+            return Err(Refusal::new(
+                words::NOT_SHOWN,
+                "an import brings a line of the same entity only",
+            ));
         }
         self.document_writable(into.entity, &[])?;
-        self.kept_for(&kind.name, core_memory::import_document(self.0, kind, &self.proved(cx), into, from, at), |(_, batch)| batch)
+        self.kept_for(
+            &kind.name,
+            core_memory::import_document(self.0, kind, &self.proved(cx), into, from, at),
+            |(_, batch)| batch,
+        )
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)
@@ -485,7 +1031,15 @@ impl MemoryCalls for ActMemory<'_> {
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         narrowed::read_rows(view, table, filter, limit)
     }
-    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+    fn read_rows_after(
+        &self,
+        view: &dyn View,
+        table: &Name,
+        filter: &Filter,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<Seen> {
         narrowed::read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
@@ -512,7 +1066,19 @@ impl MemoryCalls for ActMemory<'_> {
         }
         narrowed::search_each(view, query, each)
     }
-    fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
-        core_memory::index::order_kept().then(|| self.0.over_base(|base| narrowed::newest(base, at, after, limit, &|_| true, &|key| narrowed::read_row(view, key))))
+    fn newest(
+        &self,
+        view: &dyn View,
+        at: &core_rows::memory::Newest,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
+        core_memory::index::order_kept().then(|| {
+            self.0.over_base(|base| {
+                narrowed::newest(base, at, after, limit, &|_| true, &|key| {
+                    narrowed::read_row(view, key)
+                })
+            })
+        })
     }
 }
