@@ -120,6 +120,15 @@ pub enum FrozenOrigin {
     /// below it bound to one goes under the yes ([`Cover`]). A case of its own, the last, written only when the call
     /// named such a row.
     CalleeRows { act: Box<FrozenOrigin>, pack: Name, rows: Vec<(RowKey, Option<Id>)> },
+    /// Row gate-run-session-lanes: an act that keeps the run it belongs to (`session::kept`): the
+    /// act as one of the cases above keeps it, and that run, which its resume hands on, so its sends
+    /// share the run's session lanes while the run still stands. Every judgement reads the act it
+    /// keeps. A case of its own, the last, written only for an act that names a run: a row written
+    /// before reads as before, and shares no lane.
+    Scoped {
+        act: Box<FrozenOrigin>,
+        run: super::RunScope,
+    },
 }
 
 /// The called pack's side of a held call's named rows (need MR-11): the pack, the tables of its kinds it declares
@@ -195,6 +204,7 @@ impl FrozenOrigin {
                 other => other,
             },
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
+            FrozenOrigin::Scoped { act, .. } => act.thaw(),
         }
     }
     }
@@ -212,6 +222,7 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::CalledBy { pack, .. } => Some(pack.clone()),
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.called_by(),
+            FrozenOrigin::Scoped { act, .. } => act.called_by(),
             _ => None,
         }
     }
@@ -273,6 +284,7 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::NamedRows { rows, .. } => rows.clone(),
             FrozenOrigin::CalleeRows { act, .. } => act.named_rows(),
+            FrozenOrigin::Scoped { act, .. } => act.named_rows(),
             _ => Vec::new(),
         }
     }
@@ -283,6 +295,7 @@ impl FrozenOrigin {
     pub(crate) fn callee_rows(&self) -> Option<(&Name, &[(RowKey, Option<Id>)])> {
         match self {
             FrozenOrigin::CalleeRows { pack, rows, .. } => Some((pack, rows)),
+            FrozenOrigin::Scoped { act, .. } => act.callee_rows(),
             _ => None,
         }
     }
@@ -303,6 +316,7 @@ impl FrozenOrigin {
             FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedCarrying { outer, .. } => Some(*outer),
             FrozenOrigin::BoundFill { fill, .. } => fill.outer(),
             FrozenOrigin::ReadRows { act, .. } | FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.outer(),
+            FrozenOrigin::Scoped { act, .. } => act.outer(),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
     }
@@ -318,6 +332,7 @@ impl FrozenOrigin {
             FrozenOrigin::ReadRows { act, rows } => rows.iter().all(|(row, revision)| read_stands(view, row, revision)) && act.rows_stand(view),
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.rows_stand(view),
             FrozenOrigin::CalledBy { act, .. } => act.rows_stand(view),
+            FrozenOrigin::Scoped { act, .. } => act.rows_stand(view),
             _ => true,
         }
     }
@@ -329,12 +344,38 @@ impl FrozenOrigin {
             FrozenOrigin::ReadRows { act, rows } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
             FrozenOrigin::NamedRows { act, rows } | FrozenOrigin::CalleeRows { act, rows, .. } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
             FrozenOrigin::CalledBy { act, .. } => act.names_row(key),
+            FrozenOrigin::Scoped { act, .. } => act.names_row(key),
             _ => false,
         }
     }
 }
 
 impl FrozenOrigin {
+    /// Row gate-run-session-lanes: the origin with the run its act names, when it names one
+    /// (`session::kept`); as it is when it names none.
+    pub(crate) fn scoped(self, run: Option<super::RunScope>) -> FrozenOrigin {
+        match run {
+            Some(run) => FrozenOrigin::Scoped {
+                act: Box::new(self),
+                run,
+            },
+            None => self,
+        }
+    }
+
+    /// The run the frozen act named ([`Self::scoped`]); `None` for a row written before.
+    pub(crate) fn scope(&self) -> Option<super::RunScope> {
+        match self {
+            FrozenOrigin::Scoped { run, .. } => Some(*run),
+            FrozenOrigin::BoundFill { fill, .. } => fill.scope(),
+            FrozenOrigin::ReadRows { act, .. }
+            | FrozenOrigin::NamedRows { act, .. }
+            | FrozenOrigin::CalledBy { act, .. }
+            | FrozenOrigin::CalleeRows { act, .. } => act.scope(),
+            _ => None,
+        }
+    }
+
     /// The rows the act is BOUND to (a fill bound to a row keeps the request made from that row's version), at
     /// any depth of the act that carries it; not the rows it only read or named.
     pub(crate) fn bound_rows(&self, out: &mut BTreeSet<RowKey>) {
@@ -344,6 +385,7 @@ impl FrozenOrigin {
                 fill.bound_rows(out);
             }
             FrozenOrigin::ReadRows { act, .. } | FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } | FrozenOrigin::CalledBy { act, .. } => act.bound_rows(out),
+            FrozenOrigin::Scoped { act, .. } => act.bound_rows(out),
             _ => {}
         }
     }
@@ -608,7 +650,7 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
     let callees_view = judged.view(read);
     let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| CalleeSight { pack, nameable, others_refused, view: &callees_view });
     let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(&f.input, &judged.callers_view(read, by_pack), core_verb_by_no_pack, callee) {
-        Ok(origin) => origin,
+        Ok(origin) => origin.scoped(super::session::kept(gate, f)),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
     let pack = match &f.actor {

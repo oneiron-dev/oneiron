@@ -266,7 +266,10 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
         for_whom: f.for_whom,
         // With the pack whose body called this act, as a held act keeps it, so its run again is told the same calling
         // pack (`run_again`).
-        origin: FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref()),
+        // And with the run it belongs to, so its run again shares the run's session lanes.
+        origin: FrozenOrigin::freeze(&f.origin)
+            .calling(f.from_outer.by_pack.as_ref())
+            .scoped(super::session::kept(gate, f)),
         request: f.request,
         inner,
         inner_dropped: None,

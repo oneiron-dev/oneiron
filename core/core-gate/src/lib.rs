@@ -145,6 +145,9 @@ pub struct Gate {
     /// The guests of the runner port and the act each is bound to (need G23): memory of this open Gate only, so a
     /// reopen ends every instance.
     pub(crate) runner: call::nested::runner::Bindings,
+    /// Row gate-run-session-lanes: the session lanes the sends of live runs share, keyed by this
+    /// boot: memory of this open Gate only, so a reopen holds no ticket or cursor of an earlier one.
+    pub(crate) sessions: call::session::SessionBook,
 
     /// The compiled packs of this build: their declarations and their bodies (the bodies this
     /// machine has). Kept so that the tables and the table of verbs can be built again after an
@@ -265,6 +268,7 @@ impl Gate {
             renewed: Default::default(),
             own_key: Default::default(),
             runner: Default::default(),
+            sessions: Default::default(),
             compiled: Vec::new(),
             bodies: Vec::new(),
             line_raise_allowed: false,

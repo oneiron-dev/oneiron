@@ -209,6 +209,9 @@ pub(crate) struct GateCalls<'g> {
     carried_answer: Cell<bool>,
     /// Call-bound per-run Owner-access decision and usage tracker for this body.
     owner_access: super::owner_access::Tracker,
+    /// Row gate-run-session-lanes: the run this act belongs to (`session::run_of`), handed to the
+    /// acts its body starts (`FromOuter::scope`).
+    scope: Option<super::session::RunScope>,
 }
 
 impl<'g> GateCalls<'g> {
@@ -249,6 +252,7 @@ impl<'g> GateCalls<'g> {
             owner_access: super::owner_access::Tracker::new(
                 core_decls::grant::OwnerAccess::Closed,
             ),
+            scope: None,
         }
     }
 
@@ -259,6 +263,10 @@ impl<'g> GateCalls<'g> {
     /// The act's own: the seed of its random bytes, the pack whose body called it and the run it belongs to.
     pub(crate) fn of_act(self, random: [u8; 32], calling: Option<Name>, run: Option<core_pack_api::ActRun>) -> GateCalls<'g> {
         GateCalls { random: (random, Cell::new(0)), calling, run, ..self }
+    }
+    /// Row gate-run-session-lanes: the run the act belongs to, which the acts its body starts share.
+    pub(crate) fn in_run(self, scope: Option<super::session::RunScope>) -> GateCalls<'g> {
+        GateCalls { scope, ..self }
     }
 
     /// Binds this run's Owner-access decision to the call-bound tracker.
@@ -576,6 +584,10 @@ impl<'g> GateCalls<'g> {
         };
         let body_began = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), random: Some(self.random.0), run: self.run.clone(), work_of_try: self.work_of_try, made_with: self.made_with.clone(), body_began: body_began.clone(), ..Default::default() };
+        let from_outer = super::FromOuter {
+            scope: self.scope,
+            ..from_outer
+        };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called

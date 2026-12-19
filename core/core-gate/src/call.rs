@@ -63,6 +63,7 @@ pub(crate) mod nested;
 pub(crate) mod owner_access;
 mod plain_read;
 mod recall;
+pub(crate) mod session;
 pub(crate) mod sign;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
@@ -90,6 +91,7 @@ pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 pub(crate) use held::owed_by_a_redaction;
 pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
+pub use session::RunScope;
 pub use waiting::{WaitingAct, parked_of, read_waiting, waiting_key};
 pub use sign::signature_use_of; // the use a caller's own device signs a frame for ("sign this first")
 pub(crate) use waiting::{send_decided, wake_parked};
@@ -557,6 +559,23 @@ pub(crate) struct FromOuter {
     /// Need G34: set once this act's body began ([`run_body`]). The forward that started the act reads it when the act
     /// ends: a refusal from then on is the target's, and the step is handed the Gate's word in its place.
     pub(crate) body_began: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Row gate-run-session-lanes: the run the act whose body called this one belongs to
+    /// ([`session::run_of`]), or the run a held or waiting act's frozen origin keeps: the key its
+    /// sends share session lanes by. No byte of a request makes it.
+    pub(crate) scope: Option<session::RunScope>,
+}
+
+impl FromOuter {
+    /// What a held or waiting act carries as it goes on, read from its frozen origin: the pack whose
+    /// body called it, and the run the origin keeps (none for a row written before).
+    fn of_row(origin: &FrozenOrigin) -> FromOuter {
+        let by_pack = origin.called_by();
+        FromOuter {
+            by_pack,
+            scope: origin.scope(),
+            ..FromOuter::default()
+        }
+    }
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -1472,8 +1491,10 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
         Ok(binding) => binding,
         Err(r) => return unstored(r),
     };
+    let direct = session::direct_run(gate, &f);
     let answer = to_the_end(gate, f, times, asked);
     gate.metered = previous;
+    session::retire_direct(gate, direct, call, &answer);
     for part in gate.staged_parts.split_off(staged_before) {
         commit::unstage_blob(gate, &part);
     }
@@ -1887,12 +1908,14 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
             let owner_decision = owner_access::decide(&read, f, judged);
+            let lanes = session::run_of(gate, f);
             let calls = nested::GateCalls::new(
                 gate, judged.owner.clone(), f.call, f.request, holders, runs_caller_program,
                 f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports,
             )
             .of_act(random, f.from_outer.by_pack.clone(), run)
             .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f))
+            .in_run(lanes)
             .with_owner_access(owner_decision);
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, &f.input, &calls);
@@ -2670,7 +2693,7 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
         clear: Vec::new(),
         waited: None,
         notes: Vec::new(),
-        from_outer: FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() },
+        from_outer: FromOuter::of_row(&row.origin),
         heard: None,
         hooks_floor: None,
     };
@@ -2715,7 +2738,7 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
         return unstored(r);
     }
     // The pack whose body called the held act is still its caller at the resume.
-    let from_outer = FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() };
+    let from_outer = FromOuter::of_row(&row.origin);
     let flight = Flight {
         call: row.call,
         row: verb,
@@ -2787,7 +2810,7 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
         clear,
         waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed, random: row.random }),
         notes: Vec::new(),
-        from_outer: FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() },
+        from_outer: FromOuter::of_row(&row.origin),
         heard: None,
         hooks_floor: None,
     };
@@ -2882,5 +2905,7 @@ pub(crate) fn drop_held_clearing(gate: &mut Gate, held: HeldId, word: Name, clea
     };
     // The key of the call keeps the drop, with its receipt (TEAM-27): the same request told again
     // under this call id is told how the act ended; called under a new id, it asks again.
-    commit::commit_call_at(gate, plan, times, row.request).map(|done| done.receipt)
+    let receipt = commit::commit_call_at(gate, plan, times, row.request).map(|done| done.receipt)?;
+    session::retire_dropped_direct(gate, &row.origin, row.call);
+    Ok(receipt)
 }
