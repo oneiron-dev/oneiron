@@ -29,7 +29,7 @@ use pack_model_routing::forms::{
 use pack_model_routing::{ModelBody, body, keys, kinds, model_facts, port, verbs};
 use proptest::prelude::*;
 use serde::Serialize;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::BTreeMap;
 
 fn id(tag: &str) -> Id {
@@ -287,6 +287,24 @@ impl<'a> CaptureCore<'a> {
             slots: RefCell::new(Vec::new()),
             slot_answers: RefCell::new(slot_answers),
         }
+    }
+
+    #[track_caller]
+    fn checked_slots(
+        &self,
+        kind: CallKind,
+        expected_bound: &(RowKey, Row),
+    ) -> Ref<'_, Vec<CapturedSlot>> {
+        let slots = self.slots.borrow();
+        for slot in slots.iter() {
+            assert_eq!((&slot.port, &slot.operation), (&port::SLOT, &port::SERVE));
+            assert_eq!(slot.bound.row, expected_bound.0);
+            assert_eq!(slot.bound.revision, expected_bound.1.version());
+            let sent: SlotRequestOnRoute =
+                postcard::from_bytes(&slot.request_bytes).expect("captured slot request decodes");
+            assert_eq!(sent.request.kind, kind);
+        }
+        slots
     }
 
     fn apply_batch(&self, batch: &core_pack_api::rows::store::Batch) {
@@ -802,19 +820,32 @@ impl Fixture {
     }
 }
 
-fn verify_direct_entries(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &Fixture) {
+fn verify_direct_kind(
+    model_body: &ModelBody,
+    codec: &dyn WindowCodec,
+    fx: &Fixture,
+    kind: CallKind,
+    with_turn: bool,
+) {
     let call = rich_call("chat", Some("prov-alpha/nova"));
-    for (verb, with_turn, expected_report) in [
-        (verbs::ATTEMPT_FREE, false, None),
+    let entries = fx.base_entries(with_turn);
+    let view = MemView::from_entries(&entries);
+    let cx = act_context(fx.inner, &[("chat", &["offer-alpha"])]);
+    let expected_bound = if with_turn {
+        &fx.turn_inner
+    } else {
+        &fx.offer_alpha_inner
+    };
+    for (verb, expected_report) in [
+        (verbs::ATTEMPT_FREE, None),
         (
             verbs::ATTEMPT_FREE_UNKEPT,
-            true,
             Some(source_of(&fx.here_alpha_new)),
         ),
     ] {
         let asked = AttemptAsked {
             offer: "offer-alpha".to_string(),
-            kind: CallKind::Generate,
+            kind,
             call: call.clone(),
             ends_when_held: !with_turn,
         };
@@ -824,27 +855,14 @@ fn verify_direct_entries(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &F
             ..ActInput::default()
         }
         .encode();
-        let entries = fx.base_entries(with_turn);
-        let view = MemView::from_entries(&entries);
-        let cx = act_context(fx.inner, &[("chat", &["offer-alpha"])]);
         let core = CaptureCore::new(model_body, cx.clone(), view.clone(), vec![served_ok("hi")]);
         model_body
             .call(&verb, &cx, &view, &frame, &core)
             .expect("direct attempt succeeds");
 
-        let slots = core.slots.borrow();
+        let slots = core.checked_slots(kind, expected_bound);
         assert_eq!(slots.len(), 1);
         let slot = &slots[0];
-        assert_eq!((&slot.port, &slot.operation), (&port::SLOT, &port::SERVE));
-        let expected_bound = if with_turn {
-            source_of(&fx.turn_inner)
-        } else {
-            source_of(&fx.offer_alpha_inner)
-        };
-        assert_eq!(
-            (slot.bound.row.clone(), slot.bound.revision),
-            (expected_bound.key, expected_bound.revision)
-        );
         let payload = resolve_payload(
             &verb,
             &entry_args,
@@ -856,7 +874,9 @@ fn verify_direct_entries(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &F
         );
         let facts = codec
             .resolve(&fx.inner, &payload, &entries)
-            .expect("direct attempt resolves");
+            .unwrap_or_else(|| {
+                panic!("direct {verb} failed to resolve {kind:?} (turn: {with_turn})")
+            });
         assert_eq!(
             facts,
             Facts {
@@ -895,6 +915,13 @@ fn verify_direct_entries(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &F
         );
         assert!(codec.resolve(&fx.inner, &bad_zero, &entries).is_none());
     }
+}
+
+fn verify_direct_entries(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &Fixture) {
+    for kind in all_kinds() {
+        verify_direct_kind(model_body, codec, fx, kind, true);
+        verify_direct_kind(model_body, codec, fx, kind, false);
+    }
 
     // Outside-agent offer is allowed on direct attempt, refused on walked entry.
     let outside_asked = AttemptAsked {
@@ -921,7 +948,9 @@ fn verify_direct_entries(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &F
             &core,
         )
         .expect("direct outside_agent succeeds");
-    let slot = &core.slots.borrow()[0];
+    let slots = core.checked_slots(outside_asked.kind, &fx.offer_outside);
+    assert_eq!(slots.len(), 1);
+    let slot = &slots[0];
     let direct_payload = resolve_payload(
         &verbs::ATTEMPT_FREE,
         &entry_args,
@@ -931,10 +960,15 @@ fn verify_direct_entries(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &F
         &slot.filler,
         &slot.request_bytes,
     );
-    assert!(
-        codec
-            .resolve(&fx.inner, &direct_payload, &entries)
-            .is_some()
+    assert_eq!(
+        codec.resolve(&fx.inner, &direct_payload, &entries),
+        Some(Facts {
+            offer: source_of(&fx.offer_outside),
+            provider: source_of(&fx.provider_alpha_inner),
+            model: source_of(&fx.model_alpha_inner),
+            report: None,
+            turn: None,
+        })
     );
 
     let walked_outside_rung = RungAsked {
@@ -990,7 +1024,7 @@ fn verify_walked_and_fallback(model_body: &ModelBody, codec: &dyn WindowCodec, f
             .unwrap_or_else(|err| panic!("walked {verb} failed: {err}"));
 
         let rungs = core.rungs.borrow();
-        let slots = core.slots.borrow();
+        let slots = core.checked_slots(expected_kind, &fx.turn_inner);
         assert_eq!(
             (rungs.len(), slots.len()),
             (1, 1),
@@ -1002,10 +1036,6 @@ fn verify_walked_and_fallback(model_body: &ModelBody, codec: &dyn WindowCodec, f
             verbs::ATTEMPT_FREE
         };
         assert_eq!(rungs[0].attempt_verb, expected_attempt);
-        assert_eq!(
-            (slots[0].bound.row.clone(), slots[0].bound.revision),
-            (fx.turn_inner.0.clone(), fx.turn_inner.1.version())
-        );
 
         let payload = resolve_payload(
             &verb,
@@ -1078,7 +1108,7 @@ fn verify_walked_and_fallback(model_body: &ModelBody, codec: &dyn WindowCodec, f
         .expect("fallback walk succeeds");
 
     let rungs = core.rungs.borrow();
-    let slots = core.slots.borrow();
+    let slots = core.checked_slots(CallKind::Generate, &fx.turn_inner);
     assert_eq!((rungs.len(), slots.len()), (2, 2));
 
     let payload_first = resolve_payload(
@@ -1095,6 +1125,7 @@ fn verify_walked_and_fallback(model_body: &ModelBody, codec: &dyn WindowCodec, f
         .expect("first rung resolves");
     assert_eq!(first_facts.offer, source_of(&fx.offer_alpha_inner));
     assert_eq!(first_facts.report, None);
+    assert_eq!(first_facts.turn, Some(source_of(&fx.turn_inner)));
 
     let payload_second = resolve_payload(
         &verbs::GENERATE,
@@ -1171,7 +1202,7 @@ fn verify_choose_entry(model_body: &ModelBody, codec: &dyn WindowCodec, fx: &Fix
         .expect("choose succeeds");
 
     let rungs = core.rungs.borrow();
-    let slots = core.slots.borrow();
+    let slots = core.checked_slots(CallKind::Generate, &fx.turn_inner);
     assert_eq!((rungs.len(), slots.len()), (1, 1));
     let payload = resolve_payload(
         &verbs::CHOOSE,
@@ -1910,7 +1941,8 @@ fn verify_fragments_and_projection(model_body: &ModelBody, codec: &dyn WindowCod
         )
         .expect("projected call runs");
     let rungs = core.rungs.borrow();
-    let slots = core.slots.borrow();
+    let slots = core.checked_slots(CallKind::Generate, &fx.turn_inner);
+    assert_eq!((rungs.len(), slots.len()), (1, 1));
     let resolved_projected = resolve_payload(
         &verbs::GENERATE,
         &projected_0_2,
@@ -1962,70 +1994,69 @@ fn verify_fragments_and_projection(model_body: &ModelBody, codec: &dyn WindowCod
     };
     assert!(!codec.validate(&plan2, &split_tool_values, &encode(&split_tool_joined)));
 
-    // Split own_server_only control across fragments -> refused.
-    let split_own_meta = CallAsked {
-        messages: frag0.messages.clone(),
-        params: BTreeMap::from([(OWN_SERVER_ONLY_PARAM.to_string(), "[\"top_k\"]".to_string())]),
-        ..frag0.clone()
+    let both = report.record(&plan2, &[]).expect("select both fragments");
+    let pair = |left: &CallAsked, right: &CallAsked| {
+        [
+            (Input::Ingress(0), encode(left)),
+            (Input::Ingress(1), encode(right)),
+        ]
     };
-    let split_own_val = CallAsked {
-        messages: frag2.messages.clone(),
-        params: BTreeMap::from([("top_k".to_string(), "24".to_string())]),
-        ..frag0.clone()
+
+    // Move only the own_server_only list away from top_k. The joined call would be unchanged.
+    let own_joined = codec
+        .project(&both, &pair(&frag0, &frag1))
+        .expect("own_server_only and top_k together");
+    let mut split_own_meta = frag0.clone();
+    let mut split_own_val = frag1.clone();
+    let names = split_own_val
+        .params
+        .remove(OWN_SERVER_ONLY_PARAM)
+        .expect("own_server_only list");
+    split_own_meta
+        .params
+        .insert(OWN_SERVER_ONLY_PARAM.to_string(), names);
+    let split_own_values = pair(&split_own_meta, &split_own_val);
+    assert_eq!(codec.project(&both, &split_own_values), None);
+    assert!(!codec.validate(&plan2, &split_own_values, &own_joined));
+
+    // Re-key [0, 2] to the two-group plan, then introduce just one conflict per projection.
+    let check_conflict = |rule: &str, change: fn(&mut CallAsked, &mut CallAsked)| {
+        let mut left = frag0.clone();
+        let mut right = frag2.clone();
+        assert_eq!(
+            codec.project(&both, &pair(&left, &right)),
+            Some(projected_0_2.clone()),
+            "{rule} control"
+        );
+        change(&mut left, &mut right);
+        let conflicting = pair(&left, &right);
+        assert_eq!(codec.project(&both, &conflicting), None, "{rule}");
+        assert!(
+            !codec.validate(&plan2, &conflicting, &projected_0_2),
+            "{rule}"
+        );
     };
-    let split_own_values = vec![
-        (Input::Ingress(0), encode(&split_own_meta)),
-        (Input::Ingress(1), encode(&split_own_val)),
-    ];
-    let split_own_joined = CallAsked {
-        messages: [frag0.messages.clone(), frag2.messages.clone()].concat(),
-        params: BTreeMap::from([
-            (OWN_SERVER_ONLY_PARAM.to_string(), "[\"top_k\"]".to_string()),
-            ("top_k".to_string(), "24".to_string()),
-        ]),
-        ..frag0.clone()
-    };
-    assert!(!codec.validate(&plan2, &split_own_values, &encode(&split_own_joined)));
-
-    // Duplicate param key, two schemas, two voices, mismatched bind/deadline/nobody_waits -> refused.
-    let dup_param = vec![
-        (Input::Ingress(0), encode(&frag0)),
-        (Input::Ingress(1), encode(&frag0)),
-    ];
-    assert!(!codec.validate(&plan2, &dup_param, &encode(&frag0)));
-
-    let mut second_schema = frag0.clone();
-    second_schema.schema = frag2.schema.clone();
-    assert!(!codec.validate(
-        &plan2,
-        &[
-            (Input::Ingress(0), encode(&second_schema)),
-            (Input::Ingress(1), encode(&frag2)),
-        ],
-        &encode(&full_expected),
-    ));
-
-    let mut second_voice = frag0.clone();
-    second_voice.voice = Some("prov-alpha/bass".to_string());
-    assert!(!codec.validate(
-        &plan2,
-        &[
-            (Input::Ingress(0), encode(&second_voice)),
-            (Input::Ingress(1), encode(&frag2)),
-        ],
-        &encode(&full_expected),
-    ));
-
-    let mut other_bind = frag2.clone();
-    other_bind.bind = Bind::Role("other".to_string());
-    assert!(!codec.validate(
-        &plan2,
-        &[
-            (Input::Ingress(0), encode(&frag0)),
-            (Input::Ingress(1), encode(&other_bind)),
-        ],
-        &encode(&full_expected),
-    ));
+    check_conflict("duplicate parameter key", |left, right| {
+        left.params.extend(right.params.clone());
+    });
+    check_conflict("duplicate schema", |left, right| {
+        left.schema = right.schema.clone();
+    });
+    check_conflict("conflicting schema", |left, _| {
+        left.schema = Some(r#"{"type":"string"}"#.into());
+    });
+    check_conflict("conflicting voice", |left, _| {
+        left.voice = Some("prov-alpha/bass".to_string());
+    });
+    check_conflict("conflicting bind", |_, right| {
+        right.bind = Bind::Role("other".to_string());
+    });
+    check_conflict("conflicting deadline", |_, right| {
+        right.deadline = Some(Moment(60_000));
+    });
+    check_conflict("conflicting nobody_waits", |_, right| {
+        right.nobody_waits = false;
+    });
 
     // Extra unmapped input key in values -> refused.
     let mut extra_values = values.clone();
@@ -2086,7 +2117,8 @@ proptest! {
             )
             .expect("call succeeds");
         let rungs = core.rungs.borrow();
-        let slots = core.slots.borrow();
+        let slots = core.checked_slots(CallKind::Generate, &fx.turn_inner);
+        assert_eq!((rungs.len(), slots.len()), (1, 1));
         let payload = resolve_payload(
             &verbs::GENERATE,
             &entry_args,
