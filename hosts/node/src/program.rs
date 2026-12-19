@@ -38,6 +38,9 @@
 //! - `<program> host init zsh [--to <engine-home>] [--no-shell-changes]`: puts
 //!   `<engine-home>/bin` first on `PATH` in `$ZDOTDIR/.zshrc` (or `$HOME/.zshrc`)
 //!   ([`crate::init_zsh_path`]), or prints the managed line with `--no-shell-changes`.
+//! - `<program> host init fish [--to <engine-home>] [--no-shell-changes]`: writes
+//!   `<engine-home>/bin` first on `PATH` in `fish/conf.d/oneiron.fish`
+//!   ([`crate::init_fish_path`]), or prints the managed snippet with `--no-shell-changes`.
 //! - `<program> host init --to <dest-dir> [--from <release-file>]`: installs one user copy.
 //! - `<program> host update --mode automatic|on-press | --pin | --unpin`: sets the update mode
 //!   kept in `$HOME/.oneiron/update-mode.json` ([`crate::update`]); `--status [--json]` reads it
@@ -156,6 +159,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
         ["--as", folder, "hook", event, rest @ ..] => crate::hook::main(Some(folder), event, rest),
         ["host", "init", "launchd", rest @ ..] => crate::launchd::main(rest),
         ["host", "init", "zsh", rest @ ..] => crate::init_zsh_path::main(program.name, rest),
+        ["host", "init", "fish", rest @ ..] => crate::init_fish_path::main(program.name, rest),
         ["host", "init", rest @ ..] => crate::host_install::main(rest),
         ["host", "update", rest @ ..] => crate::update::main(rest),
         ["key", "new", folder] => key_new(folder, None),
@@ -246,6 +250,7 @@ impl Program {
              --data <path> --keys <path> --seats <path> [--unit] [--no-run-at-load] [--to <file>]"
         );
         eprintln!("usage: {p} host init zsh [--to <engine-home>] [--no-shell-changes]");
+        eprintln!("usage: {p} host init fish [--to <engine-home>] [--no-shell-changes]");
         eprintln!("usage: {p} host init --to <dest-dir> [--from <release-file>]");
         eprintln!("usage: {p} host update --mode automatic|on-press | --pin | --unpin");
         eprintln!("usage: {p} host update --status [--json] | --now");
