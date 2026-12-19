@@ -46,3 +46,16 @@ verbs for the lead, a person or an agent.
   with its revisions; an edit is made at the workflow's own place. A run names the revision and carries no
   money; it makes one task for each step, each waiting on the one before, and starts the first step.
   `plan.launch` of the plan the run answers starts each later step once the step before it has its result.
+
+## Peer work (`team-peer`)
+
+Choose `peer` for near-identical local jobs at small width (`peer:2` means two peers). Small is advice, not a
+width cap. The project leader owns a milestone and its child tasks. Peers use the shared task board instead of
+ballots: take separate children and finish each with its own result. There is no submission to pick. The leader
+checks the combined result. To switch shape, account for open work first, then put only the remaining work on a
+fresh parent task. Do not change the shape of a team in place.
+
+The workflow ships as `skills/team-peer/SKILL.md`. Installing `plan` does not activate it. For a personal copy,
+call `skills.save` as a person with the file alone. Edit the instructions and save again under the same name,
+without a version label. The content names each version; `skills.get` can still read the old one by id.
+`plan.shape` reads the compiled seed, not your personal versions.

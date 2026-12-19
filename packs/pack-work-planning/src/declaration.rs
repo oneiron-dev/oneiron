@@ -58,7 +58,13 @@ pub fn declaration() -> Declaration {
     // call must hold the inner power): the five of other packs, its own three that a workflow's run calls, and the
     // first half of a launch.
     d.grant_asked = GrantAsked { powers: [powers::READ, leans_on::TASKS_CREATE, leans_on::TASKS_GET, leans_on::TASKS_FINISH, leans_on::DISPATCH_SPAWN, leans_on::AGENTDEF_GET, verbs::CUT, verbs::APPLY, verbs::LAUNCH, verbs::LAUNCH_OPEN].into_iter().collect() };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of(
+            "skills/team-peer/SKILL.md",
+            include_bytes!("../skills/team-peer/SKILL.md"),
+        ),
+    ];
     d
 }
 
