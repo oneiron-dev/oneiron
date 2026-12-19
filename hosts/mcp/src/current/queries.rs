@@ -72,25 +72,35 @@ fn listed(
     }
 }
 
-/// What makes a tool's schemas no JSON Schema 2020-12 (its input an object at the root, in that dialect), by name.
+/// What makes a tool's schemas no JSON Schema 2020-12 (both roots objects in that dialect; its input with type
+/// `"object"` at the root), by name.
 fn tool_fault(tool: &Value) -> Option<String> {
-    let input = &tool["inputSchema"];
-    let fault = if input["type"] != "object" {
-        Some("inputSchema has no type \"object\" at its root".to_string())
-    } else if input
+    let fault = root_fault(&tool["inputSchema"], "inputSchema", true).or_else(|| {
+        tool.get("outputSchema")
+            .and_then(|output| root_fault(output, "outputSchema", false))
+    });
+    let name = tool["name"].as_str().unwrap_or("-");
+    fault.map(|why| format!("the tool {name} has no JSON Schema 2020-12 to list: {why}"))
+}
+
+/// What makes a tool's root schema (`inputSchema` or `outputSchema`) no JSON Schema 2020-12 object.
+fn root_fault(schema: &Value, at: &str, object_type: bool) -> Option<String> {
+    if !schema.is_object() {
+        return Some(format!(
+            "{at} is {}: a tool schema is an object",
+            kind(schema)
+        ));
+    }
+    if object_type && schema.get("type").and_then(Value::as_str) != Some("object") {
+        return Some(format!("{at} has no type \"object\" at its root"));
+    }
+    if schema
         .get("$schema")
         .is_some_and(|dialect| dialect != DIALECT)
     {
-        Some(format!("inputSchema names another dialect than {DIALECT}"))
-    } else {
-        let output = || {
-            tool.get("outputSchema")
-                .and_then(|output| schema_fault(output, "outputSchema"))
-        };
-        schema_fault(input, "inputSchema").or_else(output)
-    };
-    let name = tool["name"].as_str().unwrap_or("-");
-    fault.map(|why| format!("the tool {name} has no JSON Schema 2020-12 to list: {why}"))
+        return Some(format!("{at} names another dialect than {DIALECT}"));
+    }
+    schema_fault(schema, at)
 }
 
 /// What makes `schema` (at `at`) no JSON Schema 2020-12 by the rules of its meta-schema: a schema is an object or a
@@ -113,9 +123,10 @@ fn schema_fault(schema: &Value, at: &str) -> Option<String> {
 fn keyword_fault(keyword: &str, value: &Value, at: &str) -> Option<String> {
     let at = format!("{at}.{keyword}");
     let fits = match keyword {
-        "properties" | "patternProperties" | "$defs" | "dependentSchemas" => {
+        "properties" | "patternProperties" | "$defs" | "dependentSchemas" | "definitions" => {
             return map_fault(value, &at);
         }
+        "dependencies" => return dependencies_fault(value, &at),
         "allOf" | "anyOf" | "oneOf" | "prefixItems" => return list_fault(value, &at),
         "items"
         | "additionalProperties"
@@ -126,24 +137,144 @@ fn keyword_fault(keyword: &str, value: &Value, at: &str) -> Option<String> {
         | "else"
         | "propertyNames"
         | "unevaluatedItems"
-        | "unevaluatedProperties" => return schema_fault(value, &at),
-        "$schema" | "$id" | "$ref" | "$anchor" | "$dynamicRef" | "$dynamicAnchor" | "$comment"
-        | "title" | "description" | "pattern" | "format" | "contentEncoding"
+        | "unevaluatedProperties"
+        | "contentSchema" => return schema_fault(value, &at),
+        "$schema" => value.as_str().is_some_and(is_uri),
+        "$id" => value.as_str().is_some_and(is_id),
+        "$ref" | "$dynamicRef" | "$recursiveRef" => value.as_str().is_some_and(uri_reference),
+        "$anchor" | "$dynamicAnchor" | "$recursiveAnchor" => {
+            value.as_str().is_some_and(anchor_fits)
+        }
+        "$vocabulary" => vocabulary_fits(value),
+        "$comment" | "title" | "description" | "pattern" | "format" | "contentEncoding"
         | "contentMediaType" => value.is_string(),
         "type" => types_fit(value),
         "required" => unique_texts(value),
         "enum" | "examples" => value.is_array(),
         "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
-        "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0),
+        "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0 && n.is_finite()),
         "minItems" | "maxItems" | "minLength" | "maxLength" | "minProperties" | "maxProperties"
         | "minContains" | "maxContains" => value.is_u64(),
         "uniqueItems" | "deprecated" | "readOnly" | "writeOnly" => value.is_boolean(),
         "dependentRequired" => value
             .as_object()
             .is_some_and(|names| names.values().all(unique_texts)),
+        "const" | "default" => true,
         _ => true,
     };
     (!fits).then(|| format!("{at} is not of its kind: {}", head(&value.to_string())))
+}
+
+/// Whether `text` matches the JSON Schema 2020-12 anchor syntax `^[A-Za-z_][A-Za-z0-9._-]*$`.
+fn anchor_fits(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let tail = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && bytes[1..].iter().all(tail)
+}
+
+/// Whether `value` is a `$vocabulary` map: an object mapping RFC 3986 URIs to booleans.
+fn vocabulary_fits(value: &Value) -> bool {
+    value.as_object().is_some_and(|vocab| {
+        vocab
+            .iter()
+            .all(|(uri, required)| is_uri(uri) && required.is_boolean())
+    })
+}
+
+/// Whether `text` is a valid `$id`: a URI-reference with no non-empty fragment (`^[^#]*#?$`).
+fn is_id(text: &str) -> bool {
+    uri_reference(text) && text.split_once('#').is_none_or(|(_, frag)| frag.is_empty())
+}
+
+/// Whether `text` is an RFC 3986 URI (`scheme:rest`).
+fn is_uri(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return false;
+    };
+    let s = scheme.as_bytes();
+    let valid_scheme = s.first().is_some_and(u8::is_ascii_alphabetic)
+        && s.iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    valid_scheme && !rest.is_empty() && rest != "//" && uri_reference(rest)
+}
+
+/// Whether `text` is an RFC 3986 URI-reference (at most one `#`, valid URI bytes and `%HH` escapes).
+fn uri_reference(text: &str) -> bool {
+    match text.split_once('#') {
+        Some((before, after)) => uri_part(before) && uri_part(after),
+        None => uri_part(text),
+    }
+}
+
+/// Whether `part` holds only valid RFC 3986 URI bytes (excluding `#`) and well-formed `%HH` escapes.
+fn uri_part(part: &str) -> bool {
+    let mut bytes = part.bytes();
+    while let Some(b) = bytes.next() {
+        if !uri_step(b, &mut bytes) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates one byte (or `%HH` escape) of a URI segment.
+fn uri_step(b: u8, rest: &mut std::str::Bytes<'_>) -> bool {
+    match b {
+        b'%' => {
+            rest.next().is_some_and(|x| x.is_ascii_hexdigit())
+                && rest.next().is_some_and(|x| x.is_ascii_hexdigit())
+        }
+        other => uri_byte(other),
+    }
+}
+
+/// Whether `b` is an allowed unescaped RFC 3986 URI byte (excluding `#`).
+fn uri_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b':'
+                | b'/'
+                | b'?'
+                | b'['
+                | b']'
+                | b'@'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+        )
+}
+
+/// What makes `value` (at `at`) no `dependencies` map (each value a subschema or a list of unique field names).
+fn dependencies_fault(value: &Value, at: &str) -> Option<String> {
+    let Some(entries) = value.as_object() else {
+        return Some(format!(
+            "{at} is {}: it maps names to schemas or field lists",
+            kind(value)
+        ));
+    };
+    entries.iter().find_map(|(name, entry)| {
+        let here = format!("{at}.{name}");
+        match entry {
+            Value::Array(_) => (!unique_texts(entry))
+                .then(|| format!("{here} is not a list of unique field names")),
+            other => schema_fault(other, &here),
+        }
+    })
 }
 
 /// Whether `value` is a `type`: one of the seven names, or a list of them, one at least, each once.
@@ -236,6 +367,128 @@ mod tests {
             json!({"name": "a", "inputSchema": {"type": "object"}, "outputSchema": {"type": 1}}),
         ] {
             assert!(tool_fault(&wrong).is_some(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn july_schema_check_enforces_2020_12_keywords_and_object_roots() {
+        let valid_tool = json!({
+            "name": "valid_tool",
+            "inputSchema": {
+                "$schema": DIALECT,
+                "$id": "https://example.com/tool/input",
+                "$anchor": "root_Anchor.1-x",
+                "$dynamicAnchor": "_dyn.A-2",
+                "$vocabulary": {
+                    "https://json-schema.org/draft/2020-12/vocab/core": true,
+                    "https://json-schema.org/draft/2020-12/vocab/content": false
+                },
+                "type": "object",
+                "properties": {
+                    "args": {
+                        "type": "string",
+                        "contentMediaType": "application/json",
+                        "contentSchema": {"type": "object", "additionalProperties": false},
+                        "readOnly": true
+                    },
+                    "flag": true
+                },
+                "additionalProperties": false,
+                "x-custom": 42
+            },
+            "outputSchema": {
+                "$schema": DIALECT,
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}},
+                "additionalProperties": false
+            }
+        });
+        assert_eq!(tool_fault(&valid_tool), None);
+
+        let draft = "http://json-schema.org/draft-07/schema#";
+        for wrong in [
+            json!({
+                "name": "bad_content_schema",
+                "inputSchema": {"type": "object", "properties": {"args": {"type": "string", "contentSchema": 1}}}
+            }),
+            json!({
+                "name": "bad_nested_content_schema",
+                "inputSchema": {"type": "object", "properties": {"args": {"type": "string", "contentSchema": {"type": 1}}}}
+            }),
+            json!({
+                "name": "bad_anchor_space",
+                "inputSchema": {"type": "object", "$anchor": "bad anchor"}
+            }),
+            json!({
+                "name": "bad_anchor_digit",
+                "inputSchema": {"type": "object", "$anchor": "1abc"}
+            }),
+            json!({
+                "name": "bad_anchor_empty",
+                "inputSchema": {"type": "object", "$anchor": ""}
+            }),
+            json!({
+                "name": "bad_dynamic_anchor",
+                "inputSchema": {"type": "object", "$dynamicAnchor": "bad anchor"}
+            }),
+            json!({
+                "name": "bad_vocabulary_value",
+                "inputSchema": {"type": "object", "$vocabulary": {"https://json-schema.org/draft/2020-12/vocab/core": 1}}
+            }),
+            json!({
+                "name": "bad_vocabulary_uri",
+                "inputSchema": {"type": "object", "$vocabulary": {"not a uri": true}}
+            }),
+            json!({
+                "name": "bad_vocabulary_type",
+                "inputSchema": {"type": "object", "$vocabulary": []}
+            }),
+            json!({
+                "name": "bad_readonly",
+                "inputSchema": {"type": "object", "readOnly": "yes"}
+            }),
+            json!({
+                "name": "bad_additional_properties",
+                "inputSchema": {"type": "object", "additionalProperties": 1}
+            }),
+            json!({
+                "name": "bad_id_fragment",
+                "inputSchema": {"type": "object", "$id": "https://example.com/s#frag"}
+            }),
+            json!({
+                "name": "bad_definitions",
+                "inputSchema": {"type": "object", "definitions": {"x": 1}}
+            }),
+            json!({
+                "name": "bad_dependencies",
+                "inputSchema": {"type": "object", "dependencies": {"a": ["b", "b"]}}
+            }),
+            json!({
+                "name": "bool_output_false",
+                "inputSchema": {"type": "object"},
+                "outputSchema": false
+            }),
+            json!({
+                "name": "bool_output_true",
+                "inputSchema": {"type": "object"},
+                "outputSchema": true
+            }),
+            json!({
+                "name": "null_output",
+                "inputSchema": {"type": "object"},
+                "outputSchema": null
+            }),
+            json!({
+                "name": "wrong_dialect_output",
+                "inputSchema": {"type": "object"},
+                "outputSchema": {"$schema": draft, "type": "object"}
+            }),
+            json!({
+                "name": "bool_input_false",
+                "inputSchema": false
+            }),
+        ] {
+            assert!(tool_fault(&wrong).is_some(), "expected rejection: {wrong}");
         }
     }
 }

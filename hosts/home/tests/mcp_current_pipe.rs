@@ -772,3 +772,457 @@ fn budget_includes_current_envelope() {
     }
     assert_eq!(joined, text);
 }
+
+fn board_door(
+    payload: Value,
+) -> (
+    PathBuf,
+    Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("door");
+    let listener = UnixListener::bind(&path).unwrap();
+    let bases = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = bases.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_err() {
+                continue;
+            }
+            let Ok(asked) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let verb = asked["params"]["verb"].as_str().unwrap_or_default();
+            let output = match verb {
+                "board.frame.build" => {
+                    let base = asked["params"]["args"]["base"].as_str().map(str::to_string);
+                    recorded.lock().unwrap().push(base);
+                    json!({
+                        "frame": "frame-1",
+                        "none": false,
+                        "state_text": "KEYFRAME-BOARD-1",
+                        "sections": [],
+                        "delta": null,
+                        "cut": {"sections_left_out": []},
+                    })
+                }
+                "board.frame.read" => {
+                    json!({"frame": asked["params"]["args"]["frame"]})
+                }
+                "pack.list_verbs" => json!([]),
+                _ => payload.clone(),
+            };
+            let result = json!({"answer": "done", "output": output, "receipt": {"verb": verb}});
+            let answer = json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
+            let _ = writeln!(&stream, "{answer}");
+        }
+    });
+    (path, bases, dir)
+}
+
+fn verbs_door(verbs: Value) -> (PathBuf, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("door");
+    let listener = UnixListener::bind(&path).unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_err() {
+                continue;
+            }
+            let Ok(asked) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let verb = asked["params"]["verb"].as_str().unwrap_or_default();
+            let output = if verb == "pack.list_verbs" {
+                verbs.clone()
+            } else {
+                json!({})
+            };
+            let result = json!({"answer": "done", "output": output, "receipt": {"verb": verb}});
+            let answer = json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
+            let _ = writeln!(&stream, "{answer}");
+        }
+    });
+    (path, dir)
+}
+
+fn july_with_id_and_meta(id: Value, method: &str, mut params: Value, meta: Value) -> String {
+    params["_meta"] = meta;
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+}
+
+fn reassemble_pages(
+    server: &host_mcp::Server,
+    replies: &host_mcp::Replies,
+    first_part: &str,
+    budget: usize,
+    meta: &Value,
+) -> String {
+    let mut joined = first_part.split_once('\n').unwrap().1.to_string();
+    let mut next = cursor(first_part);
+    let mut id = 100u64;
+    while let Some(handle) = next {
+        let req = july_with_id_and_meta(json!(id), "tools/call", more(&handle), meta.clone());
+        let sent = server.answer_within(replies, &req).unwrap();
+        assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
+        let page = read(&sent);
+        assert_eq!(
+            (&page["result"]["isError"], &page["result"]["resultType"]),
+            (&json!(false), &json!("complete")),
+            "{page}"
+        );
+        let part = page["result"]["content"][0]["text"].as_str().unwrap();
+        joined.push_str(part.split_once('\n').unwrap().1);
+        next = cursor(part);
+        id += 1;
+    }
+    joined
+}
+
+#[test]
+fn keyless_cursor_binds_reader_source() {
+    let folder_a = tempfile::tempdir().unwrap();
+    let folder_b = tempfile::tempdir().unwrap();
+    let map: String = (0..60)
+        .map(|n| format!("alpha-map-line {n}: secret-slice-{n} \"quoted\"\n"))
+        .collect();
+    std::fs::write(folder_a.path().join(hook::START_MAP), &map).unwrap();
+    std::fs::write(folder_b.path().join(hook::START_MAP), "beta-map-only\n").unwrap();
+
+    let payload: String = (0..40)
+        .map(|n| format!("board-payload-line {n}: visible-to-owner-only\n"))
+        .collect();
+    let (door_a, bases, _door_a_dir) = board_door(json!({"text": payload}));
+    let other_door = FakeDoor::open(json!({"text": "other"}));
+
+    let same_place = Some(r#"{"room":"shared"}"#.to_string());
+    let reader_a = host_mcp::Server {
+        door: door_a.clone(),
+        key: None,
+        folder: Some(folder_a.path().to_path_buf()),
+        place: same_place.clone(),
+        forms: Forms::default(),
+    };
+    let reader_no_folder = host_mcp::Server {
+        door: door_a.clone(),
+        key: None,
+        folder: None,
+        place: same_place.clone(),
+        forms: Forms::default(),
+    };
+    let reader_other_folder = host_mcp::Server {
+        door: door_a.clone(),
+        key: None,
+        folder: Some(folder_b.path().to_path_buf()),
+        place: same_place.clone(),
+        forms: Forms::default(),
+    };
+    let reader_other_door = host_mcp::Server {
+        door: other_door.path.clone(),
+        key: None,
+        folder: Some(folder_a.path().to_path_buf()),
+        place: same_place,
+        forms: Forms::default(),
+    };
+
+    let budget = 600;
+    let replies = host_mcp::Replies::new(budget);
+    let first = reader_a
+        .answer_within(
+            &replies,
+            &july(1, "tools/call", json!({"name": "start_map"})),
+        )
+        .unwrap();
+    assert!(first.len() <= budget, "{} > {budget}: {first}", first.len());
+    let first_val = read(&first);
+    assert_eq!(first_val["result"]["isError"], false, "{first_val}");
+    let first_part = first_val["result"]["content"][0]["text"].as_str().unwrap();
+    let map_handle = cursor(first_part).expect("long start_map must page");
+
+    for other in [&reader_no_folder, &reader_other_folder, &reader_other_door] {
+        let sent = other
+            .answer_within(&replies, &july(2, "tools/call", more(&map_handle)))
+            .unwrap();
+        assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
+        let refused = read(&sent);
+        assert_eq!(
+            (
+                &refused["result"]["isError"],
+                &refused["result"]["resultType"]
+            ),
+            (&json!(true), &json!("complete")),
+            "{refused}"
+        );
+        let msg = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            !msg.is_empty() && !msg.contains("secret-slice-"),
+            "changed keyless reader must not receive any slice: {msg}"
+        );
+    }
+
+    // Client metadata changes do not affect the trusted reader scope.
+    let changed_meta = json!({
+        "io.modelcontextprotocol/protocolVersion": REVISION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "other-client", "version": "9.0.0"},
+    });
+    let joined_map = reassemble_pages(&reader_a, &replies, first_part, budget, &changed_meta);
+    assert_eq!(joined_map, map);
+
+    // Refusing a changed keyless reader on a paged tool reply must not advance the board.
+    let call = json!({"name": "notes.find", "arguments": {"args": {"words": "alpha"}}});
+    let first_find = reader_a
+        .answer_within(&replies, &july(10, "tools/call", call.clone()))
+        .unwrap();
+    assert!(first_find.len() <= budget, "{first_find}");
+    let first_find_part = read(&first_find)["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let find_handle = cursor(&first_find_part).expect("long notes.find must page");
+    assert_eq!(*bases.lock().unwrap(), vec![None]);
+
+    let refused = read(
+        &reader_no_folder
+            .answer_within(&replies, &july(11, "tools/call", more(&find_handle)))
+            .unwrap(),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let joined_find =
+        reassemble_pages(&reader_a, &replies, &first_find_part, budget, &changed_meta);
+    let parsed_find: Value = serde_json::from_str(&joined_find).unwrap();
+    assert_eq!(parsed_find["board"]["keyframe"], "KEYFRAME-BOARD-1");
+
+    // Only after the legitimate reader finished paging does the next call see base = frame-1.
+    let _ = reader_a
+        .answer_within(&replies, &july(20, "tools/call", call))
+        .unwrap();
+    assert_eq!(
+        *bases.lock().unwrap(),
+        vec![None, Some("frame-1".to_string())]
+    );
+}
+
+#[test]
+fn reply_more_refusal_obeys_budget() {
+    let payload: String = (0..40)
+        .map(|n| format!("budget-refusal-line {n}: body text for paging\n"))
+        .collect();
+    let (door_path, bases, _door_dir) = board_door(json!({"text": payload}));
+    let reader = host_mcp::Server {
+        door: door_path,
+        key: None,
+        folder: None,
+        place: Some(r#"{"room":"budget"}"#.to_string()),
+        forms: Forms::default(),
+    };
+    let budget = 600;
+    let replies = host_mcp::Replies::new(budget);
+    let call = json!({"name": "notes.find", "arguments": {"args": {"words": "budget"}}});
+    let first = reader
+        .answer_within(&replies, &july(1, "tools/call", call.clone()))
+        .unwrap();
+    assert!(first.len() <= budget, "{} > {budget}: {first}", first.len());
+    let first_part = read(&first)["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let handle = cursor(&first_part).expect("long reply must page");
+
+    // Wrong-scope refusal with a long ASCII letter ID exceeds 600 bytes if structuredContent stays,
+    // but fits when the structured copy is dropped.
+    let long_id = "a".repeat(300);
+    let req = july_with_id_and_meta(
+        json!(long_id),
+        "tools/call",
+        more("x@0"),
+        envelope(REVISION),
+    );
+    let sent = reader.answer_within(&replies, &req).unwrap();
+    assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
+    let refused = read(&sent);
+    assert_eq!(refused["id"], long_id);
+    assert_eq!(
+        (
+            &refused["result"]["isError"],
+            &refused["result"]["resultType"]
+        ),
+        (&json!(true), &json!("complete")),
+        "{refused}"
+    );
+    assert!(
+        refused["result"].get("structuredContent").is_none(),
+        "structured copy must be dropped to stay within budget: {refused}"
+    );
+    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("reply_more.refused:"), "{text}");
+
+    // Even when a cursor is oversized so text-only exceeds the budget, the refusal still obeys it.
+    let oversized_cursor = format!("{}@0", "z".repeat(450));
+    let tight = reader
+        .answer_within(&replies, &july(2, "tools/call", more(&oversized_cursor)))
+        .unwrap();
+    assert!(tight.len() <= budget, "{} > {budget}: {tight}", tight.len());
+    let tight_val = read(&tight);
+    assert_eq!(tight_val["result"]["isError"], true, "{tight_val}");
+    assert_eq!(tight_val["result"]["resultType"], "complete");
+    assert!(tight_val["result"].get("structuredContent").is_none());
+    assert!(
+        !tight_val["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Neither refusal advanced the held reply or the pending board frame.
+    let joined = reassemble_pages(&reader, &replies, &first_part, budget, &envelope(REVISION));
+    let parsed: Value = serde_json::from_str(&joined).unwrap();
+    assert_eq!(parsed["board"]["keyframe"], "KEYFRAME-BOARD-1");
+    let _ = reader
+        .answer_within(&replies, &july(3, "tools/call", call))
+        .unwrap();
+    assert_eq!(
+        *bases.lock().unwrap(),
+        vec![None, Some("frame-1".to_string())]
+    );
+}
+
+#[test]
+fn july_catalogue_rejects_invalid_schemas() {
+    use core_pack_api::forms::FormWalker;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    struct DuplicateResume {
+        run: String,
+        run_ref: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct ValidArgs {
+        query: String,
+        limit: Option<u64>,
+        labels: std::collections::BTreeMap<String, String>,
+    }
+
+    // Case 1: non-object root inputSchema (String -> {"type": "string"}) rejected in July, kept in legacy.
+    let mut non_object_forms = Forms::default();
+    non_object_forms.form::<String>(host_node::forms::form_name("bad.scalar").unwrap());
+    let (door_scalar, _dir_scalar) = verbs_door(json!([{
+        "name": "codemode.execute",
+        "owner": "codemode",
+        "power": "act",
+        "writes": true,
+        "input": "bad.scalar",
+        "output": "bad.scalar",
+        "granted": true,
+    }]));
+    let server_scalar = host_mcp::Server {
+        door: door_scalar,
+        key: None,
+        folder: None,
+        place: None,
+        forms: non_object_forms,
+    };
+    let replies = host_mcp::Replies::new(0);
+    let legacy_scalar = read(
+        &server_scalar
+            .answer_within(&replies, &legacy(1, "tools/list", json!({})))
+            .unwrap(),
+    );
+    assert!(
+        legacy_scalar["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["name"] == "execute")),
+        "legacy catalogue stays untouched: {legacy_scalar}"
+    );
+    let july_scalar = read(
+        &server_scalar
+            .answer_within(&replies, &july(2, "tools/list", json!({})))
+            .unwrap(),
+    );
+    assert!(
+        july_scalar.get("result").is_none() && july_scalar["error"]["code"] == -32603,
+        "July catalogue must reject non-object inputSchema: {july_scalar}"
+    );
+
+    // Case 2: invalid 2020-12 keyword (duplicate required entry after run -> run_ref rename).
+    let mut dup_forms = Forms::default();
+    dup_forms.form::<DuplicateResume>(host_node::forms::form_name("bad.dup").unwrap());
+    let (door_dup, _dir_dup) = verbs_door(json!([{
+        "name": "codemode.resume",
+        "owner": "codemode",
+        "power": "act",
+        "writes": true,
+        "input": "bad.dup",
+        "output": "bad.dup",
+        "granted": true,
+    }]));
+    let server_dup = host_mcp::Server {
+        door: door_dup,
+        key: None,
+        folder: None,
+        place: None,
+        forms: dup_forms,
+    };
+    let legacy_dup = read(
+        &server_dup
+            .answer_within(&replies, &legacy(3, "tools/list", json!({})))
+            .unwrap(),
+    );
+    assert!(
+        legacy_dup["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["name"] == "resume")),
+        "legacy catalogue stays untouched: {legacy_dup}"
+    );
+    let july_dup = read(
+        &server_dup
+            .answer_within(&replies, &july(4, "tools/list", json!({})))
+            .unwrap(),
+    );
+    assert!(
+        july_dup.get("result").is_none() && july_dup["error"]["code"] == -32603,
+        "July catalogue must reject invalid 2020-12 required list: {july_dup}"
+    );
+
+    // Case 3: valid 2020-12 catalogue passes both legacy and July tools/list identically.
+    let mut valid_forms = Forms::default();
+    valid_forms.form::<ValidArgs>(host_node::forms::form_name("good.args").unwrap());
+    let (door_valid, _dir_valid) = verbs_door(json!([{
+        "name": "notes.find",
+        "owner": "notes",
+        "power": "read",
+        "writes": false,
+        "input": "good.args",
+        "output": "good.args",
+        "granted": true,
+    }]));
+    let server_valid = host_mcp::Server {
+        door: door_valid,
+        key: None,
+        folder: None,
+        place: None,
+        forms: valid_forms,
+    };
+    let legacy_valid = read(
+        &server_valid
+            .answer_within(&replies, &legacy(5, "tools/list", json!({})))
+            .unwrap(),
+    );
+    let july_valid = read(
+        &server_valid
+            .answer_within(&replies, &july(6, "tools/list", json!({})))
+            .unwrap(),
+    );
+    assert_eq!(july_valid["result"]["resultType"], "complete");
+    assert_eq!(
+        july_valid["result"]["tools"],
+        legacy_valid["result"]["tools"]
+    );
+}

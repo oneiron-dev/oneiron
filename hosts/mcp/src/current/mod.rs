@@ -401,24 +401,42 @@ fn identity() -> Value {
     json!({"name": "oneiron", "version": env!("CARGO_PKG_VERSION")})
 }
 
-/// THE SCOPE OF A PAGE: a domain-separated BLAKE3 digest of the tuple of the reader, each part framed by its length:
-/// the seat that proves the server's calls (its key's id; none when the door is asked without a key) and the place the
-/// server works at (its JSON as one text; none without one). Never the client's identity, which it reports itself.
-/// Its head ends every handle of a page cut for that reader, and a page is released to a reader of the same scope
-/// alone.
+/// THE SCOPE OF A PAGE: a domain-separated BLAKE3 digest of the server's trusted reader and source context, each part
+/// tagged for presence and framed by its length: the seat that proves calls (its key's id; none without a key), the
+/// place it works at (its JSON as one text; none without one), the key folder it reads local maps from (canonical
+/// path; none without one), and the door it asks (canonical path). Never client-supplied metadata. Its head ends every
+/// handle of a page cut for that reader, and a page is released to a reader of the same scope alone.
 fn scope(server: &Server) -> String {
-    let seat = server
-        .key
-        .as_ref()
-        .map(|key| key.public().id().to_hex())
-        .unwrap_or_default();
-    let place = server.place.as_deref().map(canonical).unwrap_or_default();
+    let seat = server.key.as_ref().map(|key| key.public().id().to_hex());
+    let place = server.place.as_deref().map(canonical);
+    let folder = server.folder.as_deref().map(path_bytes);
+    let door = path_bytes(&server.door);
     let mut digest = blake3::Hasher::new_derive_key(PAGE_SCOPE);
-    for part in [seat.as_bytes(), place.as_bytes()] {
-        digest.update(&(part.len() as u64).to_le_bytes());
-        digest.update(part);
-    }
+    hash_part(&mut digest, seat.as_deref().map(str::as_bytes));
+    hash_part(&mut digest, place.as_deref().map(str::as_bytes));
+    hash_part(&mut digest, folder.as_deref());
+    hash_part(&mut digest, Some(door.as_slice()));
     digest.finalize().to_hex()[..SCOPE_HEX].to_string()
+}
+
+/// Feeds one optional part into `digest` with a presence tag (`0` absent, `1` present) and length framing.
+fn hash_part(digest: &mut blake3::Hasher, part: Option<&[u8]>) {
+    match part {
+        Some(bytes) => {
+            digest.update(&[1]);
+            digest.update(&(bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        }
+        None => {
+            digest.update(&[0]);
+        }
+    }
+}
+
+/// Canonical path bytes when `path` resolves on disk, else the encoded bytes of `path`.
+fn path_bytes(path: &std::path::Path) -> Vec<u8> {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolved.as_os_str().as_encoded_bytes().to_vec()
 }
 
 /// A place's JSON as one text, however it was spaced.
@@ -955,5 +973,144 @@ mod tests {
         for id in ["tasks", "1io/x", "io./x", "io-/x", "io/_x", "io/x."] {
             assert!(!namespaced(id), "{id}");
         }
+    }
+
+    #[test]
+    fn keyless_pages_bind_the_trusted_folder_and_door_not_client_metadata() {
+        let dir_a = folder("keyless-a");
+        let dir_b = folder("keyless-b");
+        let map = map_text();
+        std::fs::write(dir_a.join(START_MAP), &map).unwrap();
+        let reader_a = Server {
+            folder: Some(dir_a.clone()),
+            place: Some(r#"{"room":"same"}"#.into()),
+            ..server()
+        };
+        let no_folder = Server {
+            folder: None,
+            place: reader_a.place.clone(),
+            ..server()
+        };
+        let other_folder = Server {
+            folder: Some(dir_b.clone()),
+            place: reader_a.place.clone(),
+            ..server()
+        };
+        let other_door = Server {
+            door: PathBuf::from("/nonexistent/other-door"),
+            folder: Some(dir_a.clone()),
+            place: reader_a.place.clone(),
+            ..server()
+        };
+        for changed in [&no_folder, &other_folder, &other_door] {
+            assert_ne!(scope(&reader_a), scope(changed));
+        }
+        let replies = Replies::new(700);
+        let first = reader_a
+            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
+            .unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        let text = first["result"]["content"][0]["text"].as_str().unwrap();
+        let handle = cursor(text).expect("long start_map comes in pages");
+        let more_call = format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}"#);
+        for changed in [&no_folder, &other_folder, &other_door] {
+            let refused = answer(changed, &replies, &request(2, "tools/call", &more_call));
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+            let msg = refused["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(!msg.contains("part 20:"), "no map slice leaked: {msg}");
+        }
+        let other_meta = concat!(
+            r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{},"#,
+            r#""io.modelcontextprotocol/clientInfo":{"name":"other-client","version":"9.9"}}"#
+        );
+        let mut joined = text.split_once('\n').unwrap().1.to_string();
+        let (mut next, mut id) = (Some(handle), 10);
+        while let Some(handle) = next {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}},{other_meta}}}}}"#
+            );
+            let sent = reader_a.answer_within(&replies, &line).unwrap();
+            assert!(sent.len() <= 700, "{} > 700: {sent}", sent.len());
+            let page: Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(page["result"]["isError"], false, "{page}");
+            let part = page["result"]["content"][0]["text"].as_str().unwrap();
+            joined.push_str(part.split_once('\n').unwrap().1);
+            next = cursor(part);
+            id += 1;
+        }
+        assert_eq!(joined, map);
+        let _ = (
+            std::fs::remove_dir_all(&dir_a),
+            std::fs::remove_dir_all(&dir_b),
+        );
+    }
+
+    #[test]
+    fn reply_more_refusals_obey_the_reply_budget() {
+        let dir = folder("refusal-budget");
+        let map = map_text();
+        std::fs::write(dir.join(START_MAP), &map).unwrap();
+        let reader = Server {
+            folder: Some(dir.clone()),
+            ..server()
+        };
+        let budget = 600;
+        let replies = Replies::new(budget);
+        let first = reader
+            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
+            .unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        let first_text = first["result"]["content"][0]["text"].as_str().unwrap();
+        let handle = cursor(first_text).unwrap();
+
+        let long_id = "a".repeat(300);
+        let call = format!(
+            r#"{{"jsonrpc":"2.0","id":"{long_id}","method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"x@0"}},{META}}}}}"#
+        );
+        let sent = reader.answer_within(&replies, &call).unwrap();
+        assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
+        let refused: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(refused["id"], long_id);
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(refused["result"]["resultType"], "complete");
+        assert!(refused["result"].get("structuredContent").is_none());
+        let msg = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(msg.starts_with("reply_more.refused:"), "{msg}");
+
+        let huge_cursor = format!("{}@0", "x".repeat(450));
+        let tight_call = request(
+            2,
+            "tools/call",
+            &format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{huge_cursor}"}}"#),
+        );
+        let sent = reader.answer_within(&replies, &tight_call).unwrap();
+        assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
+        let refused: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(refused["result"].get("structuredContent").is_none());
+        assert!(
+            !refused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
+
+        let next = reader
+            .answer_within(
+                &replies,
+                &request(
+                    3,
+                    "tools/call",
+                    &format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}"#),
+                ),
+            )
+            .unwrap();
+        let next: Value = serde_json::from_str(&next).unwrap();
+        assert_eq!(
+            next["result"]["isError"], false,
+            "held reply intact: {next}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

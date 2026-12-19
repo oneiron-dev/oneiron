@@ -11,7 +11,7 @@ use super::{Group, Refusal, Replies, Request, Server, arguments, framed, scope, 
 use crate::{
     HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part, part_line_width,
 };
-use crate::{part_said, refused_result, sent_width, start_carried};
+use crate::{part_said, refused_result, sent_len, sent_width, start_carried};
 use host_node::hook::MAP_TOOL;
 use serde_json::{Value, json};
 
@@ -71,26 +71,34 @@ fn delivered(server: &Server, pages: &Pages, asked: &Value, mut result: Value) -
 }
 
 /// What `reply_more` answers the reader of `pages` for `cursor`: the next page of a reply cut for this reader, or a
-/// refusal that says why. A handle of another reader is refused before its page is even looked up.
+/// refusal obeying the reply budget without advancing any held reply or board. A handle of another reader is refused
+/// before its page is even looked up.
 fn more(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Value {
-    let refused =
-        |why: String| refused_result(&why, json!({"word": "reply_more.refused", "message": why}));
+    match next_page(server, pages, asked, cursor) {
+        Ok(page) => page,
+        Err(why) => pages.refused(asked, &why),
+    }
+}
+
+/// Resolves `cursor` for `pages` into the next page, or returns the refusal reason without mutating held replies or
+/// the board.
+fn next_page(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Result<Value, String> {
     let Some((id, at)) = cursor
         .rsplit_once('@')
         .and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?)))
     else {
-        return refused(format!(
+        return Err(format!(
             "reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a page names"
         ));
     };
     if !id.ends_with(&format!("-{}", pages.scope)) {
-        return refused(format!(
+        return Err(format!(
             "reply_more.refused: the cursor {cursor} names no page cut for this reader: a page goes to the seat and place it was cut for alone. Call the tool again"
         ));
     }
     let held = pages.replies.pages.borrow();
     let Some(reply) = held.1.iter().find(|held| held.id == id) else {
-        return refused(format!(
+        return Err(format!(
             "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
         ));
     };
@@ -99,10 +107,10 @@ fn more(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Value {
         .as_ref()
         .is_some_and(|board| !board::readable(server, board))
     {
-        return refused("reply_more.refused: board no longer readable; call the tool again".into());
+        return Err("reply_more.refused: board no longer readable; call the tool again".into());
     }
     if at > reply.text.len() || !reply.text.is_char_boundary(at) {
-        return refused(format!(
+        return Err(format!(
             "reply_more.refused: the cursor {cursor} names no part of its reply"
         ));
     }
@@ -110,7 +118,7 @@ fn more(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Value {
     drop(held);
     let page = json!({"content": [{"type": "text", "text": text}], "isError": false});
     pages.replies.board.borrow_mut().page(cursor, &page);
-    page
+    Ok(page)
 }
 
 /// The bytes of the answer to `asked` for `result`, as it is sent: the line [`framed`] writes.
@@ -214,9 +222,67 @@ impl Pages<'_> {
         json!({"content": content, "isError": failed})
     }
 
+    /// A `reply_more` refusal shaped to the reply budget, counting the final line as sent: whole with its structured
+    /// copy when that fits; primary text alone without the structured copy when that fits; else fitted to the remaining
+    /// room without holding a new page or advancing any held reply or board.
+    fn refused(&self, asked: &Value, why: &str) -> Value {
+        let whole = refused_result(why, json!({"word": "reply_more.refused", "message": why}));
+        let budget = self.replies.budget;
+        if budget == 0 || sent(asked, &whole) <= budget {
+            return whole;
+        }
+        let alone = json!({"content": [{"type": "text", "text": why}], "isError": true});
+        if sent(asked, &alone) <= budget {
+            return alone;
+        }
+        let fitted = fit_text(why, self.room(asked, &json!(true)));
+        json!({"content": [{"type": "text", "text": fitted}], "isError": true})
+    }
+
     /// The bytes a page's text may take, escaped as it is sent, in the line of the answer to `asked`.
     fn room(&self, asked: &Value, failed: &Value) -> usize {
         let empty = json!({"content": [{"type": "text", "text": ""}], "isError": failed});
         self.replies.budget.saturating_sub(sent(asked, &empty))
     }
+}
+
+/// The longest prefix of `text` whose JSON-escaped bytes fit within `room` (with a trailing ellipsis when truncated
+/// and room allows), preserving at least one character when `text` is nonempty.
+fn fit_text(text: &str, room: usize) -> String {
+    if sent_len(text) <= room {
+        return text.to_string();
+    }
+    let ellipsis = sent_width('…');
+    let limit = if room > ellipsis {
+        room - ellipsis
+    } else {
+        room
+    };
+    let (end, used) = fit_prefix(text, limit);
+    let mut out = text[..end].to_string();
+    if room > ellipsis && used + ellipsis <= room {
+        out.push('…');
+    }
+    out
+}
+
+/// The byte end and JSON-escaped width of the longest prefix of `text` within `limit`, or the first character when
+/// none fits.
+fn fit_prefix(text: &str, limit: usize) -> (usize, usize) {
+    let (mut end, mut used) = (0, 0);
+    for (at, ch) in text.char_indices() {
+        let width = sent_width(ch);
+        if used + width > limit {
+            break;
+        }
+        used += width;
+        end = at + ch.len_utf8();
+    }
+    if end == 0 {
+        return text
+            .chars()
+            .next()
+            .map_or((0, 0), |ch| (ch.len_utf8(), sent_width(ch)));
+    }
+    (end, used)
 }
