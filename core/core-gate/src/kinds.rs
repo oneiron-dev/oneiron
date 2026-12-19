@@ -94,6 +94,14 @@ pub const WORK_INNER_DECIDED: Name = Name::new("gate.inner_decided");
 /// and waiting act, and takes what the Gate kept of the acts that are done and had read that row.
 pub const WORK_REDACTION_SWEEP: Name = Name::new("gate.redaction_sweep");
 
+opened! {
+    #[cfg_attr(
+        not(feature = "opened_for_its_tests"),
+        expect(dead_code, reason = "the opening batches are not yet wired into Gate calls")
+    )]
+    pub mod opening;
+}
+
 pub fn kinds() -> Vec<KindDecl> {
     vec![
         KindDecl::new(KIND_RECEIPT, TABLE_RECEIPT, Shape::Table),
@@ -108,6 +116,7 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("only the issuer executes a metered call and links its receipts"),
         KindDecl::new(KIND_HELD, TABLE_HELD, Shape::Table)
             .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
+        opening::declaration(),
         KindDecl::new(KIND_WAITING, TABLE_WAITING, Shape::Table)
             .stays_on_one_machine("an act that waits on a held inner act is run again by the machine that keeps both"),
         KindDecl::new(KIND_MEASUREMENT, TABLE_MEASUREMENT, Shape::Table)
