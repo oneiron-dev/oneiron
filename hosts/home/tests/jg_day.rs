@@ -1233,7 +1233,11 @@ fn holds_or_refuses_without_consuming() {
         "scope.add_to_room",
         json!({"room": home.room, "who": lead.id, "history": "Full", "role": null}),
     );
-    let shipped = repo_root().join(DAY_REL);
+    let kit = home.machine.folder().join("no-peers");
+    fs::create_dir(&kit).unwrap();
+    let shipped = kit.join("day.py");
+    fs::copy(repo_root().join(DAY_REL), &shipped).unwrap();
+    fs::copy(repo_root().join(DEFAULTS_REL), kit.join("defaults.json")).unwrap();
     let clock = [("JG_NOW_MS", ((JUN19_0830 + 60) * 1000).to_string())];
     let mut cmd = home.day_command(
         &shipped,
