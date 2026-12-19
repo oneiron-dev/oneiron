@@ -6,6 +6,8 @@ probe nor its lockfile update is part of the index used for the answer.
 """
 
 from collections import Counter
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -28,6 +30,23 @@ _COPY = re.compile(
     r'assert_eq!\(\s*line,\s*)'
     rf'"({_PIN})"', re.M
 )
+# Paths no hand-in edits: a VERSION file, the pin helper, and dotfiles (such as
+# .gitattributes or .cargo/, which decide how Git and Cargo read the tree).
+_LANDING = re.compile(r"(?:^|/)(?:VERSION$|\.)|^packs/declaration_pin\.rs$")
+# What keeps a pin checked, each with the attributes in front of it: the pin
+# test, `mod tests;`, the pin helper's module; any inner `cfg`; Cargo's `test`
+# and `autotests` switches. A hand-in may add tests around them but must keep
+# their text.
+_GUARD = re.compile(
+    r"^(?:[ \t]*(?:#!?\[.*|//.*)?\n)*[ \t]*(?:mod (?:tests|declaration_pin);"
+    rf"|fn declaration_pin\(\) \{{\s*{_HOLDS.pattern}\s*\}})$|^[ \t]*#!\[\s*cfg.*$"
+    r"|^[ \t]*(?:auto)?tests?[ \t]*=.*$", re.M)
+# A function with the attributes in front of it, up to the brace that closes it
+# at its own indentation (the layout rustfmt writes).
+_FN = re.compile(r"^(?:[ \t]*(?:#!?\[.*|//.*)?\n)*([ \t]*)(?:pub(?:\([a-z]+\))? )?fn \w+", re.M)
+_OWN = re.compile(r"packs/(pack-[a-z0-9-]+)/.+")
+# The workspace's own build files: a change to one can change every pack.
+_BUILD = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 
 
 def _require(condition, reason):
@@ -63,21 +82,20 @@ class _Scratch:
     def checkout(self, tree):
         self.git("read-tree", "--reset", "-u", tree)
 
+    def blob(self, oid):
+        # The text of a blob, or "" for the zero id of a side without the file.
+        return self.git("cat-file", "blob", oid) if oid.strip("0") else ""
+
     def contribution(self, commit):
         # Check protected inputs against the hand-in's *own* parent, even if an
         # edit would disappear when merged with the newer base.
         tip, parent = self.git("rev-list", "-1", "--parents", commit).split()
         _require(tip == commit, "not a commit")
-        paths = self.git("diff-tree", "--no-renames", "-r", "-z", "--name-only", parent, tip)
-        packs = set()
-        for path in paths.split("\0")[:-1]:
-            match = re.fullmatch(r"packs/(pack-[a-z0-9-]+)/(.+)", path)
-            _require(match, f"outside pack inputs: {path}")
-            pack, part = match.groups()
-            _require(not part.startswith(("tests/", ".")) and
-                     part not in ("src/tests.rs", "build.rs", "Cargo.toml", "Cargo.lock"),
-                     f"protected path: {path}")
-            packs.add(pack)
+        raw = self.git("diff-tree", "--no-renames", "-r", "-z", parent, tip).split("\0")[:-1]
+        for entry, path in zip(raw[::2], raw[1::2]):
+            _require(not _LANDING.search(path), f"protected path: {path}")
+            if path.endswith((".rs", "Cargo.toml")):
+                _keeps_pins(path, *map(self.blob, entry.split()[2:4]))
         patch = self.patch(parent, tip)
         protected = r"\bconst\s+VERSION\s*:\s*Version\b|declaration_pin::|^[-+]mod tests;$|" + _PIN
         for line in patch.splitlines():
@@ -85,7 +103,41 @@ class _Scratch:
                 _require(not re.search(protected, line), "hand-edited version or pin")
             _require(not line.startswith(("new mode", "old mode", "new file mode 12",
                                           "new file mode 16")), "not a regular pack edit")
-        return patch, packs
+        return patch, raw[1::2]
+
+
+def _keeps_pins(path, before, after):
+    # A NUL byte would make Git hide the lines from the patch. What checks a pin
+    # or its copy, and what keeps it checked, stays as the landing wrote it; the
+    # rest of the file, around them, is the hand-in's.
+    _require("\0" not in before + after, f"not a text edit: {path}")
+    _require(_guarded(before) == _guarded(after), f"pin check: {path}")
+
+
+def _guarded(text):
+    items = [match[0] for match in _GUARD.finditer(text)] + _pin_checks(text)
+    return Counter(map(_code, items))
+
+
+def _code(item):
+    # Comments and blank lines may move with an edit beside an item; its
+    # attributes and its code may not.
+    return "\n".join(line.strip() for line in item.splitlines()
+                     if line.strip() and not line.lstrip().startswith("//"))
+
+
+def _pin_checks(text):
+    # The functions that hold a pin's copy, or use a constant that holds one
+    # (`const PIN`, `PIN_LINE`), such as the pin assertion of a caller's test.
+    names = re.findall(rf'\bconst (\w+): &str = "{_PIN}"', text)
+    copy = re.compile("|".join([_PIN, *(rf"\b{name}\b" for name in names)]))
+    checks = []
+    for fn in _FN.finditer(text):
+        end = text.find(f"\n{fn[1]}}}", fn.end())
+        item = text[fn.start():None if end < 0 else end + len(fn[1]) + 2]
+        if copy.search(_code(item)):
+            checks.append(item)
+    return checks
 
 
 class _Pack:
@@ -137,6 +189,43 @@ class _Pack:
 def _replace(text, span, value):
     start, end = span
     return text[:start] + value + text[end:]
+
+
+def _affected(root, paths):
+    """Name the packs whose declaration the changed paths can move: a pack's
+    own files move it; the build files, or a crate packs build on, move all."""
+    names = {match[1] for match in map(_OWN.fullmatch, paths) if match}
+    shared = _shared(root) if paths else ()
+    if paths & _BUILD or any(path.startswith(shared) for path in paths):
+        names.update(toml.parent.name for toml in (root / "packs").glob("pack-*/Cargo.toml"))
+    return sorted(name for name in names if _declares(root / "packs" / name))
+
+
+def _declares(folder):
+    # A pack with a pin or a VERSION is measured (and refused by _Pack when it
+    # lacks the other). One with neither, such as a pack of plain forms, has no
+    # declaration a change could move and nothing to stamp.
+    texts = [path.read_text() for path in (folder / "src").rglob("*.rs")]
+    return any(_VERSION.search(text) or "declaration_pin::holds" in text for text in texts)
+
+
+def _shared(root):
+    # Cargo's own graph: the folders of the workspace crates under the packs
+    # (normal and build dependencies; a test of a pack moves no declaration).
+    meta = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"], cwd=root))
+    top = Path(meta["workspace_root"])
+    uses = {Path(p["manifest_path"]).parent: {Path(d["path"]) for d in p["dependencies"]
+                                              if "path" in d and d["kind"] != "dev"}
+            for p in meta["packages"]}
+    todo = [folder for folder in uses if folder.parent == top / "packs"]
+    seen = set()
+    while todo:
+        new = uses.get(todo.pop(), set()) - seen
+        seen |= new
+        todo += new
+    return tuple(f"{folder.relative_to(top).as_posix()}/" for folder in seen
+                 if folder.is_relative_to(top))
 
 
 # Ask Rust for both the real line (including the ordered hash of hashes) and
@@ -254,15 +343,15 @@ def _merge(scratch, base, handins, intents):
     tree = scratch.git("rev-parse", base + "^{tree}").strip()
     scratch.checkout(tree)
     steps = []
-    touched = set()
+    paths = set()
     for tip, intent in zip(handins, intents):
         _require(isinstance(intent, dict), "expected intent map")
         for name, claim in intent.items():
             _require(re.fullmatch("pack-[a-z0-9-]+", name) and
                      (scratch.root / "packs" / name / "Cargo.toml").is_file(), "unknown pack")
             _require(claim in ("none", "adds", "changes"), "invalid intent")
-        patch, names = scratch.contribution(tip)
-        touched.update(names)
+        patch, changed = scratch.contribution(tip)
+        paths.update(changed)
         # Use the parent blobs in the full-index patch for a three-way merge.
         # No branch, HEAD or cherry-pick state is needed in the caller.
         if patch:
@@ -270,12 +359,12 @@ def _merge(scratch, base, handins, intents):
             tree = scratch.git("write-tree").strip()
         steps.append((tree, intent))
     scratch.checkout(base)
-    return tree, steps, touched
+    return tree, steps, paths
 
 
 def _prepare(scratch, base, handins, intents):
-    tree, steps, touched = _merge(scratch, base, handins, intents)
-    packs = {name: _Pack(scratch, name) for name in sorted(touched)}
+    tree, steps, paths = _merge(scratch, base, handins, intents)
+    packs = {name: _Pack(scratch, name) for name in _affected(scratch.root, paths)}
     if packs:
         _install_probe(scratch.root, packs)
     original = current = _measure(scratch.root, packs, "base")
@@ -296,10 +385,23 @@ def _prepare(scratch, base, handins, intents):
             "check_input_digest": hashlib.sha256(inputs).hexdigest()}
 
 
+def _one_at_a_time():
+    # Cargo names a scratch's crates by their paths inside the workspace, so two
+    # merges that share a target folder would build over each other's crates.
+    # Without a shared folder, each scratch builds into its own.
+    target = os.environ.get("CARGO_TARGET_DIR", "")
+    if not os.path.isabs(target):
+        return contextlib.nullcontext()
+    Path(target).mkdir(parents=True, exist_ok=True)
+    lock = open(Path(target) / "lane-stamp.lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
 def prepare(base, ordered_handins, intents):
     """Return a replayable stamp and tree, or a conflict without a tree."""
     try:
-        with tempfile.TemporaryDirectory() as folder:
+        with _one_at_a_time(), tempfile.TemporaryDirectory() as folder:
             return _prepare(_Scratch(Path(folder)), base, ordered_handins, intents)
     except (ValueError, TypeError, OSError, subprocess.CalledProcessError) as error:
         return {"conflict": True, "reason": str(error)}
