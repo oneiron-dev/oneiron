@@ -28,6 +28,7 @@ pub mod forms;
 pub mod leave;
 pub mod outside;
 pub mod roster;
+pub mod run_evidence;
 pub mod runner;
 pub mod setting_read;
 

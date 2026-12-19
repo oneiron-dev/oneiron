@@ -369,6 +369,8 @@ pub mod powers {
     pub const SHARE_OWN: Name = Name::new("memory.share_own");
     /// Outbound send under a delegated identity.
     pub const SEND_AS_IDENTITY: Name = Name::new("gate.send_as_identity");
+    /// Read typed run evidence across the core evidence boundary (held by no non-Owner preset).
+    pub const READ_RUN_EVIDENCE: Name = Name::new("gate.read_run_evidence");
     /// Add a member.
     pub const INVITE: Name = Name::new("people.invite");
     /// Remove a member.
@@ -389,6 +391,7 @@ pub mod powers {
     pub const CORE: &[Name] = &[
         READ, WORK, DERIVE, ARCHIVE, DELETE_OWN, DELETE, ERASE, SHARE_OWN, SEND_AS_IDENTITY, INVITE, REMOVE,
         ASSIGN_ROLE, GIVE, TAKE_BACK, SPEND_ABOVE_CAP, BILLING, SIGN_AS_VAULT, VAULT_DELETE,
+        READ_RUN_EVIDENCE,
     ];
 
     // Second pass: powers the core's verbs declare as their own names (the Gate's notes

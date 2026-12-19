@@ -378,8 +378,19 @@ fn the_role_table_names_the_powers_the_cores_verbs_declare() {
     let of = |r: &Name| t.powers_of(r).expect("a preset").clone();
     assert_eq!(of(&roles::OWNER), unique, "the Owner's row shows every power Grant knows");
     let others = [roles::DEPUTY, roles::ADMIN, roles::STEWARD, roles::MEMBER, roles::DELEGATE, roles::GUEST];
-    for p in &all {
-        assert!(others.iter().any(|r| of(r).contains(p)), "{p} is held by no role but the Owner");
+    let owner_only_presets = [powers::READ_RUN_EVIDENCE];
+    for p in &owner_only_presets {
+        assert!(unique.contains(p), "{p} is not in crate::powers()");
+        assert!(
+            others.iter().all(|r| !of(r).contains(p)),
+            "{p} is held by a preset below the Owner",
+        );
+    }
+    for p in all.iter().filter(|p| !owner_only_presets.contains(p)) {
+        assert!(
+            others.iter().any(|r| of(r).contains(p)),
+            "{p} is held by no role but the Owner",
+        );
     }
     for r in [roles::DEPUTY, roles::ADMIN, roles::MEMBER] {
         assert!(of(&r).contains(&START_PROJECT), "{r} starts a project");

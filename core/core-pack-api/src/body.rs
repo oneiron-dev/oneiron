@@ -16,6 +16,7 @@ use crate::declaration::{
 use crate::leave::{Plan, Report, WaitMode, Window, WindowCodec};
 use crate::outside::PortAnswer;
 use crate::outside::named;
+use crate::run_evidence::{EvidenceRef, ProducerFact, RunPage, RunWindow};
 use crate::words;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -970,6 +971,33 @@ pub trait CoreCalls {
     fn preview_window(&self, verb: &Name, input: &[u8], plan: &Plan) -> Option<Report> {
         let _ = (verb, input, plan);
         None
+    }
+    /// Write-side typed run observation emitted by a producer body (`ProducerFact::Task`,
+    /// `::Start`, `::Finish`, `::Plan`). The core binds it to the current act's receipt, proved
+    /// actor, place, and moment. Default is a no-op on hosts that record no measurements.
+    fn note_run_fact(&self, fact: ProducerFact) {
+        let _ = fact;
+    }
+    /// Reads one page of eligible receipt-grouped typed run evidence inside `ask`, gated by the
+    /// explicit `gate.read_run_evidence` power (`core_decls::grant::powers::READ_RUN_EVIDENCE`).
+    /// Kept separate from `run_of_act` and personal model consent (`models_of_persons_acts`).
+    /// Closed default refuses with `pack.no_receipt_read` (`words::NO_RECEIPT_READ`).
+    fn run_evidence(&self, ask: &RunWindow) -> Result<RunPage, Refusal> {
+        let _ = ask;
+        Err(Refusal::new(
+            words::NO_RECEIPT_READ,
+            "this core reads no run evidence for a body",
+        ))
+    }
+    /// Binds derived rows at `anchor` to the opaque backing sources named by `refs` so an erase
+    /// of those sources reaches the anchor. Closed default refuses with `pack.no_receipt_read`
+    /// (`words::NO_RECEIPT_READ`) and grants no permission by default.
+    fn bind_run_source(&self, anchor: &RowKey, refs: &[EvidenceRef]) -> Result<Batch, Refusal> {
+        let _ = (anchor, refs);
+        Err(Refusal::new(
+            words::NO_RECEIPT_READ,
+            "this core binds no run evidence source for a body",
+        ))
     }
 }
 
