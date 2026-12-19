@@ -12,6 +12,7 @@ pub mod body;
 pub mod cards;
 mod declaration;
 pub mod forms;
+pub mod review_fold;
 pub mod signs;
 pub mod style;
 
