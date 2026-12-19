@@ -8,7 +8,7 @@ use core_base::register::Name;
 use core_gate_read::model_routes::{self, Destination, Endpoint, KEY_MODEL_ROUTES, PURPOSE_TARGET};
 use core_rows::act::{ActParts, FoldRule};
 use core_rows::scope::{Axis, Moment, Place, level};
-use core_rows::store::{Batch, Change, Draft, Stamp};
+use core_rows::store::{Batch, Change, Draft, Stamp, View};
 use core_secret::FileKey;
 use core_setting::{
     ACT_MOVE_MARK, ACT_SET, ActProofs, Actor, CompareRule, Doubt, KIND_VALUE, KeyDecl, KeyTable,
@@ -467,13 +467,19 @@ fn check_unrooted_provenance_and_standing() {
     apply(&mut writer, 3, "set-v1", set_batch);
 
     let snap1 = store.snapshot();
-    let (r1, rev1) = model_routes::read(&snap1, &keys, &alpha, Destination::External(t_alpha), &[]);
+    let (r1, rev1) = model_routes::read(
+        &snap1,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1, p_w2],
+    );
     let (r1_again, rev1_again) = model_routes::read(
         &snap1,
         &keys,
         &alpha,
         Destination::External(t_alpha),
-        &[p_w1],
+        &[p_w1, p_w2],
     );
     assert_eq!(r1, r1_again);
     assert!(rev1.is_some());
@@ -1706,4 +1712,311 @@ fn gate_reads_chosen_model_places() {
     check_preview_and_authoring();
     check_malformed_maps_rejected();
     check_folded_slot_reads_and_restart();
+}
+
+#[test]
+fn external_read_respects_visible_places() {
+    let (store, mut writer) = Store::open_in_memory();
+    let keys = key_table();
+    apply(&mut writer, 1, "init", first_commit(&keys));
+
+    let alpha = route_name("model.route.alpha");
+    let t_alpha = model_routes::target(&alpha, &sample_endpoint());
+
+    let w1 = id("vis-world-1");
+    let w2 = id("vis-world-2");
+    let w3 = id("vis-world-3");
+    let p_w1 = Place::whole_world(w1);
+    let p_w2 = Place::whole_world(w2);
+    let p_w3 = Place::whole_world(w3);
+
+    let f1 = id("vis-facet-1");
+    let f2 = id("vis-facet-2");
+    let r1 = id("vis-rel-1");
+    let r2 = id("vis-rel-2");
+    let pr1 = id("vis-proj-1");
+    let pr2 = id("vis-proj-2");
+
+    let p_w1_f1 = Place {
+        facet: Axis::One(f1),
+        ..p_w1
+    };
+    let p_w1_f2 = Place {
+        facet: Axis::One(f2),
+        ..p_w1
+    };
+    let p_w1_pr1 = Place {
+        project: Axis::One(pr1),
+        ..p_w1
+    };
+    let p_w1_f1_pr1 = Place {
+        facet: Axis::One(f1),
+        project: Axis::One(pr1),
+        ..p_w1
+    };
+    let p_w1_r1_pr1 = Place {
+        relationship: Axis::One(r1),
+        project: Axis::One(pr1),
+        ..p_w1
+    };
+    let p_w1_f1_r1_pr1 = Place {
+        facet: Axis::One(f1),
+        relationship: Axis::One(r1),
+        project: Axis::One(pr1),
+        ..p_w1
+    };
+    let p_w1_f1_r2_pr1 = Place {
+        facet: Axis::One(f1),
+        relationship: Axis::One(r2),
+        project: Axis::One(pr1),
+        ..p_w1
+    };
+    let p_w2_pr1 = Place {
+        project: Axis::One(pr1),
+        ..p_w2
+    };
+    let p_w2_pr2 = Place {
+        project: Axis::One(pr2),
+        ..p_w2
+    };
+
+    // 1. Multi-world selection: empty and disjoint visibility return empty carries and None rev.
+    let (multi_world, _) = model_routes::preview(
+        &Value::Map(BTreeMap::new()),
+        &alpha,
+        t_alpha,
+        &[(p_w1, Some(level::SENSITIVE)), (p_w2, Some(level::PUBLIC))],
+        &[],
+    )
+    .expect("valid multi-world selection");
+    let batch1 = set(
+        &store.snapshot(),
+        &keys,
+        &KEY_MODEL_ROUTES,
+        SettingPlace::Vault,
+        multi_world,
+    )
+    .expect("set multi-world");
+    apply(&mut writer, 2, "set-multi-world", batch1);
+
+    let snap1 = store.snapshot();
+    let row_ver1 = snap1
+        .get(&value_row_key(&KEY_MODEL_ROUTES, &SettingPlace::Vault))
+        .expect("settled vault row")
+        .version();
+
+    let (empty_vis, rev_empty) =
+        model_routes::read(&snap1, &keys, &alpha, Destination::External(t_alpha), &[]);
+    assert_eq!(empty_vis.name, alpha);
+    assert!(empty_vis.carries.is_empty());
+    assert!(!empty_vis.may_carry(&p_w1, level::PUBLIC));
+    assert!(!empty_vis.may_carry(&p_w2, level::PUBLIC));
+    assert_eq!(rev_empty, None);
+
+    let (disjoint_world, rev_disjoint_world) = model_routes::read(
+        &snap1,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w3],
+    );
+    assert!(disjoint_world.carries.is_empty());
+    assert_eq!(rev_disjoint_world, None);
+
+    // 2. Visibility limited to world 1 denies world 2 while keeping world 1 and Some(rev).
+    let (w1_only, rev_w1) = model_routes::read(
+        &snap1,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1],
+    );
+    assert_eq!(rev_w1, Some(row_ver1));
+    assert_eq!(w1_only.carries.len(), 1);
+    assert_eq!(w1_only.carries[0].bound, p_w1);
+    assert_eq!(w1_only.carries[0].floor, level::SENSITIVE);
+    assert!(w1_only.may_carry(&p_w1, level::SENSITIVE));
+    assert!(!w1_only.may_carry(&p_w1, level::RESTRICTED));
+    assert!(!w1_only.may_carry(&p_w2, level::PUBLIC));
+
+    // 3. Narrower visible subplace narrows stored whole-world carry without widening and keeps floor.
+    let (narrowed, rev_narrowed) = model_routes::read(
+        &snap1,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1_f1],
+    );
+    assert_eq!(rev_narrowed, Some(row_ver1));
+    assert_eq!(narrowed.carries.len(), 1);
+    assert_eq!(narrowed.carries[0].bound, p_w1_f1);
+    assert_eq!(narrowed.carries[0].floor, level::SENSITIVE);
+    assert!(narrowed.may_carry(&p_w1_f1, level::SENSITIVE));
+    assert!(narrowed.may_carry(&p_w1_f1_pr1, level::SENSITIVE));
+    assert!(!narrowed.may_carry(&p_w1_f1, level::RESTRICTED));
+    assert!(!narrowed.may_carry(&p_w1_f2, level::PUBLIC));
+    assert!(!narrowed.may_carry(&p_w1, level::PUBLIC));
+    assert!(!narrowed.may_carry(&p_w2, level::PUBLIC));
+
+    // Duplicate and unsorted visible places deduplicate and preserve canonical Place order.
+    let (dedup_a, rev_a) = model_routes::read(
+        &snap1,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w2, p_w1_f2, p_w1_f1, p_w1_f2, p_w2],
+    );
+    let (dedup_b, rev_b) = model_routes::read(
+        &snap1,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1_f1, p_w1_f2, p_w2],
+    );
+    assert_eq!(rev_a, Some(row_ver1));
+    assert_eq!(rev_b, Some(row_ver1));
+    assert_eq!(dedup_a, dedup_b);
+    assert_eq!(dedup_a.carries.len(), 3);
+    assert!(
+        dedup_a
+            .carries
+            .windows(2)
+            .all(|pair| pair[0].bound < pair[1].bound)
+    );
+
+    // 4. Disjoint same-world axes, wider visible not widening narrow bound, and crossing axes.
+    let (narrow_bounds, _) = model_routes::preview(
+        &Value::Map(BTreeMap::new()),
+        &alpha,
+        t_alpha,
+        &[
+            (p_w1_f1, Some(level::PRIVATE)),
+            (p_w2_pr1, Some(level::PUBLIC)),
+        ],
+        &[],
+    )
+    .expect("valid narrow bounds");
+    let batch2 = set(
+        &store.snapshot(),
+        &keys,
+        &KEY_MODEL_ROUTES,
+        SettingPlace::Vault,
+        narrow_bounds,
+    )
+    .expect("set narrow bounds");
+    apply(&mut writer, 3, "set-narrow-bounds", batch2);
+
+    let snap2 = store.snapshot();
+    let row_ver2 = snap2
+        .get(&value_row_key(&KEY_MODEL_ROUTES, &SettingPlace::Vault))
+        .expect("settled vault row v2")
+        .version();
+
+    let (disjoint_axes, rev_disjoint_axes) = model_routes::read(
+        &snap2,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1_f2, p_w2_pr2],
+    );
+    assert!(disjoint_axes.carries.is_empty());
+    assert_eq!(rev_disjoint_axes, None);
+
+    let (no_widen, rev_no_widen) = model_routes::read(
+        &snap2,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1],
+    );
+    assert_eq!(rev_no_widen, Some(row_ver2));
+    assert_eq!(no_widen.carries.len(), 1);
+    assert_eq!(no_widen.carries[0].bound, p_w1_f1);
+    assert_eq!(no_widen.carries[0].floor, level::PRIVATE);
+    assert!(no_widen.may_carry(&p_w1_f1, level::PRIVATE));
+    assert!(!no_widen.may_carry(&p_w1_f1, level::SENSITIVE));
+    assert!(!no_widen.may_carry(&p_w1_f2, level::PUBLIC));
+    assert!(!no_widen.may_carry(&p_w1, level::PUBLIC));
+
+    let (crossed, rev_crossed) = model_routes::read(
+        &snap2,
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1_r1_pr1],
+    );
+    assert_eq!(rev_crossed, Some(row_ver2));
+    assert_eq!(crossed.carries.len(), 1);
+    assert_eq!(crossed.carries[0].bound, p_w1_f1_r1_pr1);
+    assert_eq!(crossed.carries[0].floor, level::PRIVATE);
+    assert!(crossed.may_carry(&p_w1_f1_r1_pr1, level::PRIVATE));
+    assert!(!crossed.may_carry(&p_w1_f1_r1_pr1, level::SENSITIVE));
+    assert!(!crossed.may_carry(&p_w1_f1, level::PUBLIC));
+    assert!(!crossed.may_carry(&p_w1_r1_pr1, level::PUBLIC));
+    assert!(!crossed.may_carry(&p_w1_f1_r2_pr1, level::PUBLIC));
+
+    // Overlapping same-floor stored carries intersecting to the same place deduplicate cleanly.
+    let (overlapping_same_floor, _) = model_routes::preview(
+        &Value::Map(BTreeMap::new()),
+        &alpha,
+        t_alpha,
+        &[(p_w1_f1, None), (p_w1_pr1, Some(level::PRIVATE))],
+        &[],
+    )
+    .expect("valid overlapping same-floor bounds");
+    let batch3 = set(
+        &store.snapshot(),
+        &keys,
+        &KEY_MODEL_ROUTES,
+        SettingPlace::Vault,
+        overlapping_same_floor,
+    )
+    .expect("set overlapping same-floor");
+    apply(&mut writer, 4, "set-overlap-same-floor", batch3);
+
+    let (dedup_overlap, rev_overlap) = model_routes::read(
+        &store.snapshot(),
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1_f1_pr1],
+    );
+    assert!(rev_overlap.is_some());
+    assert_eq!(dedup_overlap.carries.len(), 1);
+    assert_eq!(dedup_overlap.carries[0].bound, p_w1_f1_pr1);
+    assert_eq!(dedup_overlap.carries[0].floor, level::PRIVATE);
+
+    // 5. Malformed sibling route still invalidates the whole map even for a visible matching route.
+    let valid_entry = entry_map(
+        Value::Text(t_alpha.to_hex()),
+        Value::List(vec![bound_map(&w1.to_hex(), "*", "*", "*", None)]),
+    );
+    let bad_sibling = entry_map(
+        Value::Text("not-a-valid-target".into()),
+        Value::List(vec![]),
+    );
+    let malformed_map = routes_map(vec![
+        (alpha.as_str(), valid_entry),
+        ("model.route.broken", bad_sibling),
+    ]);
+    let batch4 = set(
+        &store.snapshot(),
+        &keys,
+        &KEY_MODEL_ROUTES,
+        SettingPlace::Vault,
+        malformed_map,
+    )
+    .expect("set malformed sibling map");
+    apply(&mut writer, 5, "set-malformed-sibling", batch4);
+
+    let (from_malformed, rev_malformed) = model_routes::read(
+        &store.snapshot(),
+        &keys,
+        &alpha,
+        Destination::External(t_alpha),
+        &[p_w1],
+    );
+    assert!(from_malformed.carries.is_empty());
+    assert!(!from_malformed.may_carry(&p_w1, level::PUBLIC));
+    assert_eq!(rev_malformed, None);
 }

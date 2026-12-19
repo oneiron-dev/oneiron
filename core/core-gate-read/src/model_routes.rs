@@ -4,8 +4,9 @@
 //! ([`Destination::Home`]) are never external sends and carry whole-world `SEALED` bounds for
 //! just the proved reader-visible worlds. External paths ([`Destination::External`]) read only a
 //! settled, actual Vault row of `scope.model_routes`, parse the entire map strictly on every use,
-//! require an exact route and target match, and return the Vault row's version as revision
-//! evidence.
+//! require an exact route and target match, restrict carries to proved reader-visible places, and
+//! return the Vault row's version as revision evidence only when at least one effective carry
+//! remains.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -91,7 +92,9 @@ pub fn read(
 ) -> (Route, Option<Id>) {
     match destination {
         Destination::Home => (home_route(route, visible), None),
-        Destination::External(expected_target) => read_external(view, keys, route, expected_target),
+        Destination::External(expected_target) => {
+            read_external(view, keys, route, expected_target, visible)
+        }
     }
 }
 
@@ -176,8 +179,9 @@ fn read_external(
     keys: &KeyTable,
     route: &Name,
     expected_target: Id,
+    visible: &[Place],
 ) -> (Route, Option<Id>) {
-    match external_selection(view, keys, route, expected_target) {
+    match external_selection(view, keys, route, expected_target, visible) {
         Some((carries, revision)) => (
             Route {
                 name: route.clone(),
@@ -194,6 +198,7 @@ fn external_selection(
     keys: &KeyTable,
     route: &Name,
     expected_target: Id,
+    visible: &[Place],
 ) -> Option<(Vec<Carry>, Id)> {
     if keys.owner_of(&KEY_MODEL_ROUTES) != Some(&CORE) {
         return None;
@@ -212,8 +217,28 @@ fn external_selection(
         .flatten()?;
     let mut routes = parse_routes_map(&in_force.value)?;
     let entry = routes.remove(route)?;
-    let matched = entry.target == expected_target && !entry.carries.is_empty();
-    matched.then(|| (entry.carries, row.version()))
+    (entry.target == expected_target)
+        .then(|| restrict_to_visible(&entry.carries, visible))
+        .filter(|carries| !carries.is_empty())
+        .map(|carries| (carries, row.version()))
+}
+
+fn restrict_to_visible(carries: &[Carry], visible: &[Place]) -> Vec<Carry> {
+    let unique: BTreeSet<(Place, u8)> = carries
+        .iter()
+        .flat_map(|carry| {
+            visible.iter().filter_map(|place| {
+                carry
+                    .bound
+                    .stricter(place)
+                    .map(|bound| (bound, carry.floor))
+            })
+        })
+        .collect();
+    unique
+        .into_iter()
+        .map(|(bound, floor)| Carry { bound, floor })
+        .collect()
 }
 
 fn is_derived_route_name(name: &Name) -> bool {
