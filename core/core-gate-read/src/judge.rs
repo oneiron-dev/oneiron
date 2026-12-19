@@ -50,7 +50,7 @@ use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
 use core_scope::audience::{AudienceBound, Shown, judge_audience};
 use core_scope::contact::{ContactScope, contact_scope_value};
-use core_scope::reader::{Proved as ProvedReader, Sources, reader_scope};
+use core_scope::reader::{Proved as ProvedReader, Source, Sources, reader_scope};
 use core_scope::room::RoomRoster;
 use core_scope::route::Route;
 use core_scope::thread::PrivateThread;
@@ -1193,6 +1193,64 @@ impl Audience {
             Sources::Unproved => Err(Refusal::new(words::SOURCE_UNPROVED, "a row that was served, or a source of its words, cannot be found; it is shown to nobody")),
         }
     }
+
+    /// After a model call whose route carried a Gate-projected subset of what the view served:
+    /// requires both `served` and `carried` to be proved, a route bound on this audience, and
+    /// `carried` to be a nonempty exact subset of `served` (same id, place, written moment, band
+    /// and address). [`Route::check_all`] admits `carried`, while Scope's audience rule judges
+    /// every row in `served` (not just carried survivors), returning that full [`AudienceBound`]
+    /// with rows sorted and distinct (R5, A18). The Gate supplies both sets; packs cannot assert
+    /// them.
+    pub fn bind_model(
+        &self,
+        served: &Sources,
+        carried: &Sources,
+        at: Moment,
+    ) -> Result<AudienceBound, Refusal> {
+        let (Sources::Proved(served), Sources::Proved(carried)) = (served, carried) else {
+            return refuse(
+                words::SOURCE_UNPROVED,
+                "a served or carried source cannot be found; it is shown to nobody",
+            );
+        };
+        let Some(route) = &self.route else {
+            return refuse(
+                crate::words::ROUTE_REFUSED,
+                "a model call requires a bound route",
+            );
+        };
+        if carried.is_empty() {
+            return refuse(
+                crate::words::ROUTE_REFUSED,
+                "a model call must carry at least one proved served source",
+            );
+        }
+        if !is_exact_source_subset(served, carried) {
+            return refuse(
+                words::SOURCE_UNPROVED,
+                "a carried source does not match any proved served source",
+            );
+        }
+        let carried_shown: Vec<Shown> = carried.iter().map(|source| source.shown).collect();
+        route.check_all(&carried_shown)?;
+        let served_shown: Vec<Shown> = served.iter().map(|source| source.shown).collect();
+        let worlds: BTreeSet<Id> = served_shown.iter().map(|s| s.place.world).collect();
+        let values: Vec<ScopeValue> = self.readers.iter().map(|r| r.value_over(&worlds)).collect();
+        judge_audience(&served_shown, &self.destination, &self.contacts, &values, at)
+            .map_err(Refusal::from)
+    }
+}
+
+fn is_exact_source_subset(served: &[Source], carried: &[Source]) -> bool {
+    let mut by_row: BTreeMap<Id, Vec<&Source>> = BTreeMap::new();
+    for source in served {
+        by_row.entry(source.shown.row).or_default().push(source);
+    }
+    carried.iter().all(|source| {
+        by_row
+            .get(&source.shown.row)
+            .is_some_and(|known| known.contains(&source))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
