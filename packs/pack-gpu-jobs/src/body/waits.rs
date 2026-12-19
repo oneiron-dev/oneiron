@@ -20,8 +20,9 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::form;
+use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, Want};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, Want};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +44,17 @@ fn queue_cursor_key(place: Place) -> RowKey {
 
 fn queue_crossing_key(id: Id) -> RowKey {
     RowKey::new(HISTORY, [QUEUE, &id.to_stored()].concat())
+}
+
+fn queue_member_prefix(incident: Id) -> Vec<u8> {
+    [QUEUE, &incident.to_stored(), b"/"].concat()
+}
+
+fn queue_member_key(incident: Id, order: Id) -> RowKey {
+    RowKey::new(
+        HISTORY,
+        [queue_member_prefix(incident), order.to_stored().to_vec()].concat(),
+    )
 }
 
 fn cursor_key(order: Id) -> RowKey {
@@ -552,6 +564,40 @@ fn once<T: Serialize>(
     Ok(batch.expect(key, Expected::Absent).put(draft))
 }
 
+/// A row of the history written from one order, written once: Memory lineage ties its life to
+/// that order's erase even when its key is indexed by a queue incident first.
+fn once_from_order<T: Serialize>(
+    call: &Call,
+    batch: Batch,
+    order: Id,
+    key: RowKey,
+    row: &T,
+) -> Result<Batch, Refusal> {
+    if call.view.get(&key).is_some() {
+        return Ok(batch);
+    }
+    let source = order_key(order);
+    let draft = call.draft_beside(&source, key, row)?;
+    let writer = call.core.memory().writer().unwrap_or(Writer {
+        id: call.cx.actor.id,
+        class: WriterClass::Outside,
+    });
+    let cx = WriteContext {
+        writer,
+        at: call.cx.at,
+    };
+    let kind = KindDecl::new(HISTORY, HISTORY, Shape::Table);
+    let put = call.core.memory().put_table_row_in_batch(
+        call.view,
+        &kind,
+        &cx,
+        draft,
+        &[source],
+        &Batch::new(),
+    )?;
+    Ok(batch.and(put))
+}
+
 fn member(order: Id, mark: &WaitMark) -> WaitMember {
     WaitMember {
         order,
@@ -754,6 +800,13 @@ fn write_order(
                 history_key(seen.id, IN_QUEUE, &id.to_stored()),
                 &row,
             )?;
+            batch = once_from_order(
+                call,
+                batch,
+                seen.id,
+                queue_member_key(id, seen.id),
+                &seen.id,
+            )?;
             wrote = true;
         }
     }
@@ -905,7 +958,7 @@ fn observed(call: &Call, mut batch: Batch) -> Result<Batch, Refusal> {
             id,
             since,
             at: now,
-            members: spell.members.clone(),
+            members: Vec::new(),
         };
         batch = once(call, batch, None, queue_crossing_key(id), &row)?;
         spell.crossed = true;
@@ -1008,15 +1061,33 @@ fn visible(call: &Call, id: Id, owner: bool) -> bool {
     })
 }
 
-fn queue_members(call: &Call, order: Id, incident: Id, owner: bool) -> Vec<WaitMember> {
-    let target = destination(call, order);
-    let crossing = call
+fn queue_member_ids(call: &Call, order: Id, incident: Id) -> Vec<Id> {
+    let prefix = queue_member_prefix(incident);
+    let mut ids: Vec<Id> = call
+        .rows::<Id>(&HISTORY, &prefix)
+        .into_iter()
+        .filter_map(|(key, id)| {
+            let stored = key.strip_prefix(prefix.as_slice())?;
+            (Id::from_stored(stored) == Some(id)).then_some(id)
+        })
+        .collect();
+    if let Some(crossing) = call
         .view
         .get(&queue_crossing_key(incident))
-        .and_then(|row| row.read_in_form::<QueueCrossing>().ok());
-    let ids = crossing
+        .and_then(|row| row.read_in_form::<QueueCrossing>().ok())
         .filter(|crossing| crossing.id == incident)
-        .map_or_else(|| vec![order], |crossing| crossing.members);
+    {
+        ids.extend(crossing.members);
+    }
+    if ids.is_empty() {
+        ids.push(order);
+    }
+    ids
+}
+
+fn queue_members(call: &Call, order: Id, incident: Id, owner: bool) -> Vec<WaitMember> {
+    let target = destination(call, order);
+    let ids = queue_member_ids(call, order, incident);
     let shown = ids.into_iter().filter(|id| {
         visible(call, *id, owner)
             && (owner || *id == order || (target.is_some() && destination(call, *id) == target))

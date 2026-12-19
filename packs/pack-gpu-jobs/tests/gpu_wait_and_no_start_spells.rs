@@ -12,6 +12,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{PlaceKind, Value, ValueType};
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
 use pack_gpu_jobs::forms::waits::{self, AFTER_MS};
 use pack_gpu_jobs::forms::{
     Blocker, CancelArgs, DeviceClaim, Limits, NETWORK_NONE, OrderClass, OrderOutcome, OrderRef,
@@ -831,4 +832,155 @@ fn fast_start_resets_the_backlog_once_even_after_the_order_closes() {
     direct(&mut vault, LOOP_PLACE);
     assert_eq!(history(&mut vault, waiting), current);
     assert!(history(&mut vault, fast).events.is_empty());
+}
+
+fn placed_at(vault: &mut Vault, limits: Limits, place: Place) -> Id {
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(), place);
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &order_of(workload, limits), place);
+    outcome.order
+}
+
+fn bytes_contain_id(bytes: &[u8], id: Id) -> bool {
+    let needle = id.to_stored();
+    bytes.windows(needle.len()).any(|window| window == needle)
+}
+
+fn stored_rows_in_tables_holding(vault: &mut Vault, tables: &[Name], id: Id) -> usize {
+    let count = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(key, row)| tables.contains(&key.table) || tables.contains(&row.kind))
+        .filter(|(key, row)| bytes_contain_id(&key.key, id) || bytes_contain_id(&row.body, id))
+        .count();
+    vault.reopen();
+    count
+}
+
+#[test]
+fn erased_member_leaves_no_stale_queue_crossing_reference() {
+    use pack_gpu_jobs::jobs::LOOP_PLACE;
+
+    let mut vault = vault();
+    after_ms(&mut vault, MARK);
+    cap(&mut vault, 0);
+    let (a, _) = placed(&mut vault, under_the_cap());
+    let (b, _) = placed(&mut vault, under_the_cap());
+    passes(&mut vault, 4);
+
+    let before = history(&mut vault, b);
+    let [crossing] = queued(&before)[..] else {
+        panic!("one queue crossing before erase: {before:?}")
+    };
+    let mut expected_before = vec![a, b];
+    expected_before.sort();
+    let members_before: Vec<Id> = crossing.members.iter().map(|m| m.order).collect();
+    assert!(crossing.queue);
+    assert_eq!(members_before, expected_before);
+
+    let receipts = vault.erase(&RowKey::by_id(kinds::ORDER, a), home());
+    assert!(
+        !receipts.iter().any(|r| r.verb == LOOP_PLACE),
+        "immediate check runs before any subsequent placing pass"
+    );
+    assert_eq!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY], a),
+        0,
+        "no surviving gpu.wait_history row may retain erased order A"
+    );
+    assert!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY], b) > 0,
+        "surviving order B remains indexed in gpu.wait_history"
+    );
+
+    let after_erase = history(&mut vault, b);
+    let [surviving] = queued(&after_erase)[..] else {
+        panic!("surviving order B still reads the queue crossing: {after_erase:?}")
+    };
+    assert_eq!(
+        (surviving.id, surviving.queue, surviving.since, surviving.at),
+        (crossing.id, true, crossing.since, crossing.at)
+    );
+    let members_after: Vec<Id> = surviving.members.iter().map(|m| m.order).collect();
+    assert_eq!(members_after, vec![b]);
+
+    direct(&mut vault, LOOP_PLACE);
+    assert_eq!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY, waits::CURSOR], a),
+        0,
+        "no gpu.wait_history or gpu.wait_cursor row may retain erased order A after placing pass"
+    );
+
+    vault.erase(&RowKey::by_id(kinds::ORDER, b), home());
+    assert_eq!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY], a),
+        0
+    );
+    assert_eq!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY], b),
+        0,
+        "no surviving gpu.wait_history row may retain erased order B"
+    );
+    direct(&mut vault, LOOP_PLACE);
+    assert_eq!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY, waits::CURSOR], b),
+        0
+    );
+}
+
+#[test]
+fn erased_member_keeps_other_surviving_members_and_place_isolation() {
+    use pack_gpu_jobs::jobs::LOOP_PLACE;
+
+    let mut vault = vault();
+    after_ms(&mut vault, MARK);
+    cap(&mut vault, 0);
+    let (a, _) = placed(&mut vault, under_the_cap());
+    let (b, _) = placed(&mut vault, under_the_cap());
+    let (c, _) = placed(&mut vault, under_the_cap());
+    let away = placed_at(&mut vault, under_the_cap(), elsewhere());
+    passes(&mut vault, 4);
+
+    let before = history(&mut vault, b);
+    let [crossing] = queued(&before)[..] else {
+        panic!("one queue crossing before erase: {before:?}")
+    };
+    let mut expected_before = vec![a, b, c];
+    expected_before.sort();
+    let members_before: Vec<Id> = crossing.members.iter().map(|m| m.order).collect();
+    assert_eq!(members_before, expected_before);
+
+    let receipts = vault.erase(&RowKey::by_id(kinds::ORDER, a), home());
+    assert!(!receipts.iter().any(|r| r.verb == LOOP_PLACE));
+    assert_eq!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY], a),
+        0
+    );
+
+    let mut expected_after = vec![b, c];
+    expected_after.sort();
+    for surviving_order in [b, c] {
+        let after = history(&mut vault, surviving_order);
+        let [event] = queued(&after)[..] else {
+            panic!("surviving order still reads the queue crossing: {after:?}")
+        };
+        assert_eq!(
+            (event.id, event.queue, event.since, event.at),
+            (crossing.id, true, crossing.since, crossing.at)
+        );
+        let members: Vec<Id> = event.members.iter().map(|m| m.order).collect();
+        assert_eq!(members, expected_after);
+    }
+
+    let receipts_away = vault.erase(&RowKey::by_id(kinds::ORDER, away), elsewhere());
+    assert!(!receipts_away.iter().any(|r| r.verb == LOOP_PLACE));
+    assert_eq!(
+        stored_rows_in_tables_holding(&mut vault, &[waits::HISTORY], away),
+        0
+    );
+    let after_away = history(&mut vault, c);
+    let [event] = queued(&after_away)[..] else {
+        panic!("other place erase leaves home members intact: {after_away:?}")
+    };
+    let members: Vec<Id> = event.members.iter().map(|m| m.order).collect();
+    assert_eq!(members, expected_after);
 }
