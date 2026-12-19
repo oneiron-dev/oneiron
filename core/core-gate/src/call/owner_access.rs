@@ -61,6 +61,7 @@ struct Told {
     closable: bool,
     checked: Option<OwnerAccess>,
     denial: Option<Refusal>,
+    bound: Option<(Name, Refusal)>,
 }
 
 impl Told {
@@ -69,14 +70,17 @@ impl Told {
             closable,
             checked: None,
             denial: None,
+            bound: None,
         }
     }
 }
 
 thread_local! {
-    /// The body runs open on this thread, innermost last, above one for a family called outside
-    /// any run: an inner act's check and denial never reach the act whose body called it.
-    static RUNS: RefCell<Vec<Told>> = RefCell::new(vec![Told::new(true)]);
+    /// The body runs open on this thread, innermost last: an inner act's check and denial never
+    /// reach the act whose body called it.
+    static RUNS: RefCell<Vec<Told>> = const { RefCell::new(Vec::new()) };
+    /// Single-use denial signal for standalone hook calls outside any Gate body run.
+    static STANDALONE_DENIAL: RefCell<Option<Refusal>> = const { RefCell::new(None) };
 }
 
 /// The denial adapter of the call-bound transport for one body run: opened before the family's
@@ -88,6 +92,7 @@ pub(crate) struct BoundRun {
 impl BoundRun {
     /// `closable`: an opening of the verb's key would open its branch ([`opening_would_open`]).
     pub(crate) fn open(closable: bool) -> BoundRun {
+        STANDALONE_DENIAL.with_borrow_mut(|slot| *slot = None);
         RUNS.with_borrow_mut(|runs| {
             runs.push(Told::new(closable));
             BoundRun { depth: runs.len() }
@@ -97,6 +102,26 @@ impl BoundRun {
     /// The decision the family's bound check answered in this run, when it checked.
     pub(crate) fn checked(&self) -> Option<OwnerAccess> {
         RUNS.with_borrow(|runs| runs.get(self.depth - 1).and_then(|told| told.checked))
+    }
+
+    /// True when `refusal` was bound on this run for `verb` after a closed bound check, consuming
+    /// that bound record.
+    pub(crate) fn take_bound(&self, verb: &Name, refusal: &Refusal) -> bool {
+        RUNS.with_borrow_mut(|runs| {
+            let Some(told) = runs.get_mut(self.depth - 1) else {
+                return false;
+            };
+            let matched = told.closable
+                && told.checked == Some(OwnerAccess::Closed)
+                && told
+                    .bound
+                    .as_ref()
+                    .is_some_and(|(v, r)| v == verb && r == refusal);
+            if matched {
+                told.bound = None;
+            }
+            matched
+        })
     }
 }
 
@@ -115,30 +140,54 @@ fn bound_check(decision: OwnerAccess) {
 }
 
 /// The family's terminal signal after its bound check: `family` ends the innermost run's
-/// missing-opening branch.
+/// missing-opening branch, or arms one standalone hook call when no run is open.
 pub(crate) fn signal_denial(family: &Refusal) {
-    innermost(|told| told.denial = Some(family.clone()));
+    let signalled = innermost(|told| {
+        told.denial = Some(family.clone());
+        told.bound = None;
+    });
+    if signalled.is_none() {
+        STANDALONE_DENIAL.with_borrow_mut(|slot| *slot = Some(family.clone()));
+    }
 }
 
-/// True when `refusal` is the denial the innermost run's family signalled, and an opening of
-/// the verb's key would open its branch.
-pub(crate) fn is_denial(refusal: &Refusal) -> bool {
-    innermost(|told| told.closable && told.denial.as_ref() == Some(refusal)).unwrap_or(false)
+/// Consumes the matching denial signal when eligible for binding: inside an open run, the run
+/// must be closable with a closed bound check; outside any run, the standalone signal is consumed
+/// once so a later unsignalled refusal never inherits it.
+pub(crate) fn take_denial(refusal: &Refusal) -> bool {
+    if let Some(matched) = innermost(|told| take_run_denial(told, refusal)) {
+        return matched;
+    }
+    STANDALONE_DENIAL.with_borrow_mut(|slot| {
+        if slot.as_ref() == Some(refusal) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    })
 }
 
-/// True when `verb`'s `owner_open` key is declared as one and is not `true` in force at the
+fn take_run_denial(told: &mut Told, refusal: &Refusal) -> bool {
+    let matched = told.closable
+        && told.checked == Some(OwnerAccess::Closed)
+        && told.denial.as_ref() == Some(refusal);
+    if matched {
+        told.denial = None;
+    }
+    matched
+}
+
+/// Records that the innermost open run bound `refusal` for `verb` via `closed_write`.
+pub(crate) fn record_bound(verb: &Name, refusal: &Refusal) {
+    innermost(|told| told.bound = Some((verb.clone(), refusal.clone())));
+}
+
+/// True when `verb`'s `owner_open` key is declared as one and is not open in force at the
 /// vault: an opening of that key would open the verb's Owner-only branch. It reads the table of
 /// keys and the vault's Setting alone, no row of the act's target.
 pub(crate) fn opening_would_open(read: &ReadState, verb: &Name) -> bool {
-    declared_owner_open_key(&read.tables.keys, verb).is_some_and(|key| !true_in_force(read, &key))
-}
-
-/// True when `key` is `true` in force at the vault, settled or not: no act of its verb ends in
-/// `gate.opening_required` then.
-fn true_in_force(read: &ReadState, key: &Name) -> bool {
-    let at = core_setting::ReadAt::vault();
-    let in_force = core_setting::value_in_force(&read.snapshot, &read.tables.keys, key, &at);
-    in_force.is_ok_and(|in_force| in_force.value == Value::Bool(true))
+    declared_owner_open_key(&read.tables.keys, verb).is_some_and(|key| !setting_is_open(read, &key))
 }
 
 /// True when `decl` has the exact shape of a valid vault-level risky `owner_open` key.
@@ -153,23 +202,22 @@ pub(crate) fn is_valid_owner_open_decl(decl: &KeyDecl) -> bool {
 
 /// Evaluates the single Owner-access policy freshly on `read` for `(f, judged)`.
 pub(crate) fn decide(read: &ReadState, f: &Flight, judged: &Judged) -> OwnerAccess {
-    let Some(person) = direct_person(read, f, judged) else {
-        return OwnerAccess::Closed;
-    };
+    if let Some(person) = direct_person(read, f, judged) {
+        return decide_direct(read, person, judged);
+    }
+    if nested_setting_open(read, f, judged) {
+        return OwnerAccess::SettingOpen;
+    }
+    OwnerAccess::Closed
+}
+
+fn decide_direct(read: &ReadState, person: PersonId, judged: &Judged) -> OwnerAccess {
     if is_owner(person, &read.folded.grant, &read.folded.people) {
         return OwnerAccess::Direct;
     }
-    let Some(key) = owner_open_key(judged.verb.name.as_str()) else {
+    let Some(key) = declared_owner_open_key(&read.tables.keys, &judged.verb.name) else {
         return OwnerAccess::Closed;
     };
-    if !read
-        .tables
-        .keys
-        .get(&key)
-        .is_some_and(is_valid_owner_open_decl)
-    {
-        return OwnerAccess::Closed;
-    }
     let Ok(chain) = crate::judge::parent_chain_of(read, &judged.power.place) else {
         return OwnerAccess::Closed;
     };
@@ -191,6 +239,27 @@ pub(crate) fn decide(read: &ReadState, f: &Flight, judged: &Judged) -> OwnerAcce
     owner_access(&input, |id| {
         core_grant::access::last_use_of(&read.snapshot, id)
     })
+}
+
+/// True when a non-forwarded nested call for a live person acting for self has its verb's
+/// declared `owner_open` key settled `true` at the vault: `K = true` opens the bound branch at
+/// the bound check itself once ordinary Grants stand on the call chain.
+fn nested_setting_open(read: &ReadState, f: &Flight, judged: &Judged) -> bool {
+    let Origin::Nested { carried: None, .. } = f.origin else {
+        return false;
+    };
+    let ProvedActor::Carried { first, chain, .. } = &f.actor else {
+        return false;
+    };
+    if first.kind != HolderKind::Person
+        || judged.for_whom != *first
+        || judged.power.holders != *chain
+        || !read.folded.people.is_in(&PersonId(first.id))
+    {
+        return false;
+    }
+    declared_owner_open_key(&read.tables.keys, &judged.verb.name)
+        .is_some_and(|key| setting_is_open(read, &key))
 }
 
 /// Revalidates an opening used by a body freshly on `read` at commit time.
@@ -319,6 +388,13 @@ fn receipt_last_is_owner_opening(
         .is_some_and(|(g, _)| named_grant_has_owner_provenance(grants, g, receipt.actor, &power))
 }
 
+fn is_person_self_receipt(receipt: &Receipt) -> bool {
+    matches!(receipt.end, ReceiptEnd::Applied | ReceiptEnd::IntentWritten)
+        && receipt.carried.is_none()
+        && receipt.actor == receipt.for_whom
+        && receipt.actor.kind == HolderKind::Person
+}
+
 /// Narrow read-back predicate for whether a making receipt head recorded an Owner-opened act
 /// (`Direct`, `Named`, or `SettingOpen`) for a verb with a declared valid `owner_open` key,
 /// exposing no other field of the receipt.
@@ -330,15 +406,11 @@ pub(crate) fn receipt_head_made_by_owner_access(
     let Some(key) = declared_owner_open_key(keys, &receipt.verb) else {
         return false;
     };
-    if !matches!(receipt.end, ReceiptEnd::Applied | ReceiptEnd::IntentWritten) {
+    if !is_person_self_receipt(receipt) {
         return false;
     }
-    if receipt.outer.is_some()
-        || receipt.carried.is_some()
-        || receipt.actor != receipt.for_whom
-        || receipt.actor.kind != HolderKind::Person
-    {
-        return false;
+    if receipt.outer.is_some() {
+        return receipt.under.last() == Some(&owner_open_setting_basis(&key));
     }
     if receipt_last_is_owner_opening(grants, receipt, &key) {
         return true;

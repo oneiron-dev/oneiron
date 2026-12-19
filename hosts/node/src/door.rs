@@ -896,9 +896,27 @@ impl Host {
                 "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
             })),
             CallAnswer::Refused { refusal, receipt } => {
-                Err(refused_call(&called, refusal, receipt))
+                Err(refused_call_for_declared(&called, refusal, receipt, |key| {
+                    self.key_admitted_by_known_decl(&called, key)
+                }))
             }
         }
+    }
+
+    fn key_admitted_by_known_decl(&self, called: &Name, key: &Name) -> bool {
+        if let Some(decl) = self
+            .linked
+            .iter()
+            .find(|d| d.verbs.iter().any(|v| v.name == *called))
+        {
+            return decl.keys.iter().any(|k| k.name == *key);
+        }
+        if let Ok(core) = core_gate::tables::core_decl()
+            && core.verbs.iter().any(|v| v.name == *called)
+        {
+            return core.keys.iter().any(|k| k.name == *key);
+        }
+        true
     }
 }
 
@@ -983,15 +1001,38 @@ fn refused(refusal: core_base::register::Refusal) -> (i64, String, Option<Value>
     (1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))
 }
 
+fn opening_key_for_refusal(
+    called: &Name,
+    refusal: &core_base::register::Refusal,
+    receipt: Option<&core_gate::types::Receipt>,
+) -> Option<Name> {
+    let key = core_gate::call::opening_key(refusal, called)?;
+    let receipt_matches = receipt.is_none_or(|r| {
+        r.verb == *called && r.word.as_ref() == Some(&core_gate::words::OPENING_REQUIRED)
+    });
+    receipt_matches.then_some(key)
+}
+
 /// A refused call, as the door gives it: the word, the why and the receipt in `data`; and for
 /// `gate.opening_required`, `opening_key`: the Setting key that opens the branch, made from the
 /// word and the verb called alone (`core_gate::call::opening_key`), as a request takes it.
+#[cfg(test)]
 fn refused_call(
     called: &Name,
     refusal: core_base::register::Refusal,
     receipt: Option<core_gate::types::Receipt>,
 ) -> (i64, String, Option<Value>) {
-    let (message, key) = (refusal.to_string(), core_gate::call::opening_key(&refusal, called));
+    refused_call_for_declared(called, refusal, receipt, |_| true)
+}
+
+fn refused_call_for_declared(
+    called: &Name,
+    refusal: core_base::register::Refusal,
+    receipt: Option<core_gate::types::Receipt>,
+    is_declared: impl FnOnce(&Name) -> bool,
+) -> (i64, String, Option<Value>) {
+    let key = opening_key_for_refusal(called, &refusal, receipt.as_ref()).filter(is_declared);
+    let message = refusal.to_string();
     let receipt = receipt.map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
     let mut data = json!({"word": refusal.word.as_str(), "why": refusal.why, "receipt": receipt});
     if let Some(key) = key {
@@ -1562,5 +1603,105 @@ mod tests {
         let data = data.expect("a refused call has data");
         assert_eq!(data.get("opening_key"), None);
         assert_eq!(data["word"], "gate.stale");
+    }
+
+    #[test]
+    fn undeclared_or_propagated_refusal_derives_no_opening_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pack = Name::new("opening_probe");
+        let write = Name::new("opening_probe.write");
+        let nested = Name::new("opening_probe.nested");
+        let mut decl = core_pack_api::Declaration::new(pack, core_pack_api::Version::new(1, 0, 0));
+        decl.body = core_pack_api::BodyForm::Compiled;
+        let tag = Name::new("opening_probe.tag");
+        let out = Name::new("opening_probe.out");
+        decl.verbs = vec![
+            core_pack_api::VerbDecl::read(write.clone(), tag.clone(), out.clone()),
+            core_pack_api::VerbDecl::read(nested.clone(), tag, out),
+        ];
+        decl.keys = vec![
+            core_setting::KeyDecl::new(
+                Name::new("opening_probe.owner_open.write"),
+                core_setting::Value::Bool(false),
+                core_setting::Value::Bool(false),
+                core_setting::CompareRule::FalseIsStricter,
+            )
+            .at(&[core_setting::PlaceKind::Vault])
+            .risky(),
+        ];
+        let opening = crate::Opening {
+            first_person: "Ann".into(),
+            compiled: vec![decl],
+            ..crate::Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"))
+        };
+        let host = crate::Host::open(opening).expect("host opens");
+        let why = "An Owner opening is required for opening_probe.owner_open.write.";
+
+        let propagated = Refusal::new(core_grant::words::OWNER_ONLY, why);
+        let (_, _, data) = host
+            .call_answer(
+                nested.clone(),
+                core_gate::types::CallAnswer::Refused {
+                    refusal: propagated,
+                    receipt: None,
+                },
+            )
+            .expect_err("refused");
+        assert_eq!(data.expect("data").get("opening_key"), None);
+
+        let raw_opening = Refusal::new(OPENING_REQUIRED, why);
+        let (_, _, data) = host
+            .call_answer(
+                nested,
+                core_gate::types::CallAnswer::Refused {
+                    refusal: raw_opening.clone(),
+                    receipt: None,
+                },
+            )
+            .expect_err("refused");
+        assert_eq!(
+            data.expect("data").get("opening_key"),
+            None,
+            "door must not derive a non-existent opening_key for an undeclared outer verb"
+        );
+
+        let (_, _, data) = host
+            .call_answer(
+                write,
+                core_gate::types::CallAnswer::Refused {
+                    refusal: raw_opening.clone(),
+                    receipt: None,
+                },
+            )
+            .expect_err("refused");
+        assert_eq!(
+            data.expect("data")["opening_key"],
+            "opening_probe.owner_open.write"
+        );
+
+        let (_, _, data) = host
+            .call_answer(
+                Name::new("memory.owner_access"),
+                core_gate::types::CallAnswer::Refused {
+                    refusal: raw_opening.clone(),
+                    receipt: None,
+                },
+            )
+            .expect_err("refused");
+        assert_eq!(
+            data.expect("data")["opening_key"],
+            "memory.owner_open.owner_access"
+        );
+
+        let (_, _, data) = host
+            .call_answer(
+                Name::new("checkin.open_asks"),
+                core_gate::types::CallAnswer::Refused {
+                    refusal: raw_opening,
+                    receipt: None,
+                },
+            )
+            .expect_err("refused");
+        assert_eq!(data.expect("data").get("opening_key"), None);
     }
 }

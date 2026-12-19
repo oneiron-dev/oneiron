@@ -44,10 +44,15 @@ pub fn deny_opening(family: Refusal) -> Refusal {
 /// read, an open branch, a refusal that is not the denial the running act's family signalled, and
 /// a verb whose key is not declared or is `true` in force.
 pub fn closed_write(verb: &VerbDecl, access: OwnerAccess, denial: &Refusal) -> Option<Refusal> {
-    if !verb.is_write() || access.is_open() || !owner_access::is_denial(denial) {
+    if !verb.is_write() || access.is_open() {
         return None;
     }
-    required(&verb.name)
+    let bound = required(&verb.name)?;
+    if !owner_access::take_denial(denial) {
+        return None;
+    }
+    owner_access::record_bound(&verb.name, &bound);
+    Some(bound)
 }
 
 /// The refusal a closed write of `verb` ends in: the word, and the why that names `K` alone.
@@ -81,14 +86,40 @@ impl<'v> Exit<'v> {
     }
 
     /// The run's end as the Gate hands it on: a denial its family signalled is bound where the
-    /// Owner branch was decisive; any other answer passes as it is.
+    /// Owner branch was decisive; any other answer passes as it is, except an unbound
+    /// `gate.opening_required` from an inner verb, which never leaks onto this verb.
     pub(crate) fn of<T>(self, ran: Result<T, Refusal>) -> Result<T, Refusal> {
         ran.map_err(|refusal| self.bind(refusal))
     }
 
     fn bind(&self, refusal: Refusal) -> Refusal {
-        let checked = self.run.checked();
-        let bound = checked.and_then(|access| closed_write(self.verb, access, &refusal));
-        bound.unwrap_or(refusal)
+        let bound = self
+            .bound_in_body(&refusal)
+            .or_else(|| self.bind_at_exit(&refusal));
+        bound.unwrap_or_else(|| self.strip_unbound_opening(refusal))
+    }
+
+    fn bound_in_body(&self, refusal: &Refusal) -> Option<Refusal> {
+        (self.verb.is_write() && self.run.take_bound(&self.verb.name, refusal))
+            .then(|| refusal.clone())
+    }
+
+    fn bind_at_exit(&self, refusal: &Refusal) -> Option<Refusal> {
+        self.run
+            .checked()
+            .and_then(|access| closed_write(self.verb, access, refusal))
+    }
+
+    fn strip_unbound_opening(&self, refusal: Refusal) -> Refusal {
+        if refusal.word != OPENING_REQUIRED {
+            return refusal;
+        }
+        Refusal::new(
+            core_grant::words::OWNER_ONLY,
+            format!(
+                "an inner Owner-only branch refused {}; no Owner opening is bound to this verb",
+                self.verb.name
+            ),
+        )
     }
 }
