@@ -108,6 +108,7 @@ pub mod verbs {
     pub const ORDER_AUTHORIZE: Name = Name::new("gpu.order.authorize");
     pub const ORDER_PLACE_BOUND: Name = Name::new("gpu.order.place_bound");
     pub const ORDER_BOUND: Name = Name::new("gpu.order.bound");
+    pub const ORDER_FOR_TICKET: Name = Name::new("gpu.order.for_ticket");
     /// The same body as `place`, for a workload that opens a network: a send, which asks.
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");

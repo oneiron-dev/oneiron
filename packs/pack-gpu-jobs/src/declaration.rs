@@ -182,6 +182,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
             &rows,
         ),
         VerbDecl::read(verbs::ORDER_BOUND, form::ORDER_REF, form::BOUND_ORDER),
+        VerbDecl::read(
+            verbs::ORDER_FOR_TICKET,
+            form::TICKET_ID,
+            form::TICKET_SEEN,
+        ),
         // The same body for a workload that opens a network: a send, which asks.
         VerbDecl::write(verbs::ORDER_PLACE_OPEN, form::PLACE_ARGS, form::ORDER_OUTCOME, OUTBOUND_SEND, by(verbs::ORDER_CANCEL), &rows),
         // A cancelled order is not opened again: a new order is placed.

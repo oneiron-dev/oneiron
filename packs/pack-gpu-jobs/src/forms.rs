@@ -20,6 +20,7 @@ pub mod names {
     pub const WORKLOAD_SEEN: Name = Name::new("gpu.form.workload_seen");
     pub const JOB_TICKET: Name = Name::new("gpu.form.job_ticket");
     pub const TICKET_ID: Name = Name::new("gpu.form.ticket_id");
+    pub const TICKET_SEEN: Name = Name::new("gpu.form.ticket_seen");
     pub const REDEMPTION: Name = Name::new("gpu.form.redemption");
     pub const BOUND_ORDER: Name = Name::new("gpu.form.bound_order");
     pub const PLACE_ARGS: Name = Name::new("gpu.form.place_args");
@@ -275,6 +276,12 @@ pub struct BoundOrder {
     pub order: OrderSeen,
     pub ticket: JobTicket,
     pub authorised_by: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketSeen {
+    pub authorised_at: Moment,
+    pub order: Option<Id>,
 }
 
 /// A `gpu.order` row. Written once.
@@ -924,6 +931,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<WorkloadSeen>(names::WORKLOAD_SEEN);
     w.form::<JobTicket>(names::JOB_TICKET);
     w.form::<Id>(names::TICKET_ID);
+    w.form::<TicketSeen>(names::TICKET_SEEN);
     w.form::<Redemption>(names::REDEMPTION);
     w.form::<BoundOrder>(names::BOUND_ORDER);
     w.form::<PlaceAtDoor>(names::PLACE_ARGS);

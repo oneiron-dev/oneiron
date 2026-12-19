@@ -2,7 +2,9 @@
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
 use crate::forms::{CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
-use crate::forms::{BoundOrder, DispatchQuery, DispatchSeen, JobTicket, Redemption, ReturnPath};
+use crate::forms::{
+    BoundOrder, DispatchQuery, DispatchSeen, JobTicket, Redemption, ReturnPath, TicketSeen,
+};
 use core_pack_api::base::fingerprint::file_hash;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
@@ -102,6 +104,7 @@ pub(super) fn order_verb(call: &Call, name: &Name) -> Result<Answer, Refusal> {
         n if n == &verbs::ORDER_AUTHORIZE => authorize(call),
         n if n == &verbs::ORDER_PLACE_BOUND => place_bound(call),
         n if n == &verbs::ORDER_BOUND => bound(call),
+        n if n == &verbs::ORDER_FOR_TICKET => for_ticket(call),
         n if n == &verbs::ORDER_CANCEL => cancel(call),
         n if n == &verbs::ORDER_READ => order_read(call),
         n if n == &verbs::ORDER_LIST => order_list(call),
@@ -691,6 +694,36 @@ fn bound(call: &Call) -> Result<Answer, Refusal> {
         order: order_seen(call, id)?,
         ticket: authority.ticket,
         authorised_by: authority.authorised_by,
+    }))
+}
+
+fn stored_row<T: Serialize + DeserializeOwned>(
+    call: &Call,
+    key: &RowKey,
+) -> Result<(Moment, T), Refusal> {
+    let row = call
+        .view
+        .get(key)
+        .filter(|row| row.kind == key.table && row.place == call.cx.place)
+        .ok_or_else(invalid)?;
+    Ok((row.stamp.when, row.read_in_form().map_err(|_| invalid())?))
+}
+
+fn for_ticket(call: &Call) -> Result<Answer, Refusal> {
+    let ticket: Id = exact(&call.input.args)?;
+    let caller = person(call)?;
+    let (authorised_at, id) = stored_row::<Id>(call, &ticket_key(call, ticket))?;
+    let (_, authority) = stored_row::<Binding>(call, &binding_key(id))?;
+    if authority.ticket.target.place != call.cx.place
+        || ticket_order(&authority.ticket) != id
+        || authority.ticket.ticket != ticket
+        || caller != authority.ticket.target.lead
+    {
+        return Err(invalid());
+    }
+    Ok(answer(&TicketSeen {
+        authorised_at,
+        order: authority.placed.then_some(id),
     }))
 }
 
