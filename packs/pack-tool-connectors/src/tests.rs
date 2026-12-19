@@ -212,7 +212,10 @@ fn a_read_with_the_servers_kept_login_sorts_as_a_read_at_its_destination_and_a_w
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 68612cec795c8c88e43f69a274946f0d9bbd95f930598a3975488ac1bde75fce");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 e6c4480664753f6753935c6361192dc95bf6356a8bb33c5a715efdbe8c0f21ec",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
