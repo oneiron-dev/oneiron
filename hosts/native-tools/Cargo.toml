@@ -1,0 +1,31 @@
+[package]
+name = "host-native-tools"
+description = "Single-step builder tools over a caller's TypeScript code mode."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "host"
+
+# The sandbox entry holds no test of its own: it is not linked a second time as a test program.
+[[bin]]
+name = "native-tools-sandbox"
+path = "src/bin/native-tools-sandbox.rs"
+test = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+pack-code-mode = { path = "../../packs/pack-code-mode" }
+pack-notes = { path = "../../packs/pack-notes" }
+pack-program = { path = "../../packs/pack-program" }
+pack-tasks = { path = "../../packs/pack-tasks" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+host-node = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+tempfile = { workspace = true }

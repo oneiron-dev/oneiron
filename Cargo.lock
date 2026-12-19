@@ -2369,6 +2369,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-native-tools"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "core-vault",
+ "host-node",
+ "pack-code-mode",
+ "pack-notes",
+ "pack-program",
+ "pack-tasks",
+ "proofs-host",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "host-node"
 version = "0.0.1"
 dependencies = [
