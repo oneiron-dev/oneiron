@@ -7,14 +7,18 @@ use core_pack_api::rows::scope::{Axis, Place};
 use host_node::forms::Forms;
 use pack_program::forms::{
     HandInArgs, HandInCut, HandInCutArgs, HandInCutSeen, HandInProof, HandInReply, HandInSeen,
-    LandState, LandingBefore, LandingSeen, ReadingRow, RestoreLandingArgs,
+    LandArgs, LandState, LandingBefore, LandingSeen, ProcessAnswer, ProcessRequest, ReadingRow,
+    ReadingSeen, RestoreLandingArgs, RunArgs, Tree,
 };
-use pack_program::{HAND_IN_ROW, LANDING_ROW, READING_ROW, verbs, words};
+use pack_program::{
+    HAND_IN_ROW, HOST, LAND_SCRIPT, LANDING_ROW, PATH, READING_ROW, SCAN_HIT, verbs, words,
+};
 use pack_tasks::forms::{CreateArgs, Created, FinishArgs, Moved, NoteArgs, TaskRef, TaskState};
 use pack_tasks::verbs as tasks;
-use proofs_host::{Build, LetIn, Vault, decode, done, refused};
+use proofs_host::{Answer, Build, LetIn, Route, Seen, Service, Vault, decode, done, refused};
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Lane {
     vault: Vault,
@@ -552,4 +556,630 @@ fn hand_in_basis() {
     assert_eq!(lane.standing(place, task, &history).cut, updated);
 
     settle_and_close(&mut lane, place, task, history);
+}
+
+fn process_service(head: &'static str, land_lines: Vec<String>) -> Service {
+    let calls = AtomicUsize::new(0);
+    Service::start(vec![Route::new("POST", PATH, move |seen: &Seen| {
+        let req: ProcessRequest = serde_json::from_slice(&seen.body).unwrap();
+        let reply = if req.command == LAND_SCRIPT {
+            let idx = calls.fetch_add(1, Ordering::SeqCst);
+            let line = land_lines
+                .get(idx)
+                .or_else(|| land_lines.last())
+                .cloned()
+                .unwrap_or_else(|| "LAND landed c0 | ran before the push: 0 hits".into());
+            ProcessAnswer {
+                exit: Some(0),
+                millis: 1,
+                out: vec![line],
+                err: Vec::new(),
+                tree: None,
+                fence: None,
+                refused: None,
+                admitted: None,
+            }
+        } else {
+            ProcessAnswer {
+                exit: Some(0),
+                millis: 1,
+                out: vec!["green".into()],
+                err: Vec::new(),
+                tree: Some(Tree {
+                    commit: head.into(),
+                    changed: false,
+                }),
+                fence: (!req.owners).then(|| "host.fence.linux_landlock_run".into()),
+                refused: None,
+                admitted: None,
+            }
+        };
+        Answer::new(200, serde_json::to_vec(&reply).unwrap())
+    })])
+}
+
+fn open_with_service(place: Place, service: &Service) -> (Vault, LetIn, LetIn) {
+    let program = pack_program::declaration();
+    let tasks_decl = pack_tasks::declaration();
+    let build = Build::default()
+        .with_pack(tasks_decl.clone(), pack_tasks::body())
+        .with_pack(program.clone(), pack_program::body())
+        .reaching(HOST, service);
+    let mut vault = Vault::open(build);
+    vault.install(&tasks_decl);
+    vault.install(&program);
+    let holder = vault.let_in("Builder", Some(place));
+    let reader = vault.let_in("Reader", None);
+    vault.give(
+        Holder::person(reader.person),
+        None,
+        &[powers::READ, verbs::HAND_IN_CUT],
+        Reach::At(place),
+    );
+    vault.never_ask_for_reversible_work();
+    (vault, holder, reader)
+}
+
+fn run_args(work: String) -> RunArgs {
+    RunArgs {
+        work,
+        worktree: "/r".into(),
+        command: "check".into(),
+        expect: "green".into(),
+        env: Vec::new(),
+    }
+}
+
+fn land_args(work: String) -> LandArgs {
+    LandArgs {
+        work,
+        target: "main".into(),
+        remote: "origin".into(),
+        private: String::new(),
+    }
+}
+
+fn drain_ticks(vault: &mut Vault) {
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(
+        refusals.is_empty(),
+        "unexpected tick refusals: {refusals:?}"
+    );
+}
+
+#[test]
+fn owner_accepted_slot_without_attempt_is_protected_from_same_place_non_holder() {
+    let id = |label| Id::of(Purpose::new("program.test.owner_slot"), &[label]);
+    let place = Place::whole_world(id(b"world"));
+    let inner = Place {
+        facet: Axis::One(id(b"facet")),
+        ..place
+    };
+    let mut lane = Lane::open(place);
+    let (task, attempt) = lane.take(place);
+
+    let owner_args = HandInArgs {
+        work: task.to_hex(),
+        repo: "/r".into(),
+        branch: "row/owner".into(),
+        head: "owner-head".into(),
+        route: Some("owner-route".into()),
+    };
+    let owner_ans = lane.vault.owner_answer(verbs::HAND_IN, &owner_args, place);
+    let (owner_bytes, _) = done(owner_ans, &verbs::HAND_IN);
+    let owner_reply: HandInReply = decode(&owner_bytes);
+    assert!(owner_reply.attempt.is_none());
+    let proof = owner_reply
+        .proof
+        .expect("Owner hand-in while member holds open try records acceptance proof");
+    assert_eq!(proof.task, task);
+    assert_eq!(proof.holder, lane.holder.person.into());
+    assert_eq!(proof.attempt, attempt);
+    assert_eq!(proof.head, "owner-head");
+
+    let before_cut = lane.standing(place, task, std::slice::from_ref(&proof));
+
+    // Non-holder with no place of their own and only `program.hand_in` + `tasks.get` at `place`:
+    // reads neither `tasks.task` nor `program.hand_in_kept`.
+    let limited = lane.vault.let_in("Hidden non-holder", None);
+    lane.vault.give(
+        Holder::person(limited.person),
+        None,
+        &[verbs::HAND_IN, tasks::GET],
+        Reach::At(place),
+    );
+    lane.vault.never_ask_for_reversible_work();
+
+    for spelling in [task.to_hex(), task.to_hex().to_ascii_uppercase()] {
+        let attempt_args = HandInArgs {
+            work: spelling,
+            repo: "/evil".into(),
+            branch: "evil".into(),
+            head: "forged".into(),
+            route: Some("evil-route".into()),
+        };
+        let denied = lane
+            .vault
+            .call_signed(&limited.key, verbs::HAND_IN, &attempt_args, place);
+        assert_eq!(refused(denied).word, words::NOT_THE_HOLDER);
+    }
+
+    // Same limited caller from a child facet is refused with CLAIM_UNREAD.
+    let wrong_place = lane.vault.call_signed(
+        &limited.key,
+        verbs::HAND_IN,
+        &hand_in(task.to_hex(), "from-facet"),
+        inner,
+    );
+    assert_eq!(refused(wrong_place).word, words::CLAIM_UNREAD);
+
+    // Owner's landing, reading, standing proof, and cut remain intact before and after reopen.
+    let landing: LandingSeen =
+        lane.vault
+            .done_by(Some(lane.holder.key), verbs::LANDING, &task.to_hex(), place);
+    assert_eq!(landing.head, "owner-head");
+    assert!(landing.attempt.is_none());
+    let reading: ReadingSeen =
+        lane.vault
+            .done_by(Some(lane.holder.key), verbs::READING, &task.to_hex(), place);
+    assert_eq!(reading.builder_route.as_deref(), Some("owner-route"));
+    assert_eq!(lane.cut(place, Some(task)), before_cut);
+    assert_eq!(lane.cut(place, None).cut, before_cut.cut);
+
+    lane.vault.reopen();
+    assert_eq!(lane.cut(place, Some(task)), before_cut);
+}
+
+#[test]
+fn scan_hit_on_second_no_proof_landing_does_not_resurrect_superseded_proof() {
+    let id = |label| Id::of(Purpose::new("program.test.scan_hit"), &[label]);
+    let place = Place::whole_world(id(b"world"));
+    let service = process_service(
+        "aaaa",
+        vec![
+            "LAND scan-hit the scan exited 1; nothing was pushed | a.rs:1".into(),
+            "LAND scan-hit the scan exited 1; nothing was pushed | a.rs:2".into(),
+        ],
+    );
+    let (mut vault, holder, reader) = open_with_service(place, &service);
+
+    let made: Created = vault.owner(
+        tasks::CREATE,
+        &CreateArgs {
+            open_to_take: Some(true),
+            ..CreateArgs::line("Scan hit check")
+        },
+        place,
+    );
+    let task = made.task;
+    let take_ans = vault.call_signed(&holder.key, tasks::TAKE, &TaskRef { task }, place);
+    let moved: Moved = decode(&done(take_ans, &tasks::TAKE).0);
+    let open_try = moved.attempt.unwrap();
+
+    // Act 1: Owner hands in A while member holds open try -> proof1 recorded, landing.attempt == None.
+    let args = HandInArgs {
+        work: task.to_hex(),
+        repo: "/r".into(),
+        branch: "row/a".into(),
+        head: "aaaa".into(),
+        route: None,
+    };
+    let (bytes1, _) = done(
+        vault.owner_answer(verbs::HAND_IN, &args, place),
+        &verbs::HAND_IN,
+    );
+    let reply1: HandInReply = decode(&bytes1);
+    assert!(reply1.attempt.is_none());
+    let proof1 = reply1.proof.expect("first Owner hand-in has proof");
+    assert_eq!(proof1.attempt, open_try);
+
+    // Passing run and scan hit on the first (accepted) landing keeps proof1 as current.
+    let _ = done(
+        vault.owner_answer(verbs::RUN, &run_args(task.to_hex()), place),
+        &verbs::RUN,
+    );
+    drain_ticks(&mut vault);
+    let (land1_bytes, _) = done(
+        vault.owner_answer(verbs::LAND, &land_args(task.to_hex()), place),
+        &verbs::LAND,
+    );
+    assert_eq!(
+        decode::<LandingSeen>(&land1_bytes).state,
+        LandState::Landing
+    );
+    drain_ticks(&mut vault);
+    let cut1: HandInCutSeen = vault.done_by(
+        Some(reader.key),
+        verbs::HAND_IN_CUT,
+        &HandInCutArgs {
+            work: Some(task.to_hex()),
+        },
+        place,
+    );
+    assert_eq!(cut1.history.as_deref(), Some(std::slice::from_ref(&proof1)));
+    assert_eq!(cut1.current.as_ref(), Some(&proof1));
+
+    // Holder gives the task back, so no open try exists.
+    let given: Moved = vault.done_by(
+        Some(holder.key),
+        tasks::GIVE_BACK,
+        &NoteArgs {
+            task,
+            attempt: Some(open_try),
+            text: "relinquish".into(),
+        },
+        place,
+    );
+    assert_eq!(given.state, TaskState::Open);
+
+    // Act 2: Same Owner hands in identical repo/branch/head with NO open try -> no proof.
+    let (bytes2, _) = done(
+        vault.owner_answer(verbs::HAND_IN, &args, place),
+        &verbs::HAND_IN,
+    );
+    let reply2: HandInReply = decode(&bytes2);
+    assert!(reply2.attempt.is_none());
+    assert!(reply2.proof.is_none());
+
+    // Land this second no-proof landing and hit the scan.
+    let (land2_bytes, _) = done(
+        vault.owner_answer(verbs::LAND, &land_args(task.to_hex()), place),
+        &verbs::LAND,
+    );
+    assert_eq!(
+        decode::<LandingSeen>(&land2_bytes).state,
+        LandState::Landing
+    );
+    drain_ticks(&mut vault);
+
+    let after_landing: LandingSeen = vault.owner(verbs::LANDING, &task.to_hex(), place);
+    assert_eq!(after_landing.state, LandState::HandedIn);
+    assert!(after_landing.receipt.is_some());
+    assert!(
+        after_landing
+            .why
+            .as_deref()
+            .is_some_and(|why| why.starts_with(SCAN_HIT))
+    );
+
+    let cut2: HandInCutSeen = vault.done_by(
+        Some(reader.key),
+        verbs::HAND_IN_CUT,
+        &HandInCutArgs {
+            work: Some(task.to_hex()),
+        },
+        place,
+    );
+    assert_eq!(cut2.history.as_deref(), Some(std::slice::from_ref(&proof1)));
+    assert_eq!(
+        cut2.current, None,
+        "scan hit on a no-proof landing must never resurrect a superseded proof"
+    );
+}
+
+#[test]
+fn mixed_case_task_id_replacement_keeps_single_canonical_cut_and_blocks_stale_outcome() {
+    let id = |label| Id::of(Purpose::new("program.test.mixed_case"), &[label]);
+    let place = Place::whole_world(id(b"world"));
+    let service = process_service(
+        "aaaa",
+        vec![
+            "LAND landed c1 | ran before the push: 0 hits".into(),
+            "LAND landed c2 | ran before the push: 0 hits".into(),
+        ],
+    );
+    let (mut vault, holder, reader) = open_with_service(place, &service);
+
+    let made: Created = vault.owner(
+        tasks::CREATE,
+        &CreateArgs {
+            open_to_take: Some(true),
+            ..CreateArgs::line("Mixed-case hex supersession")
+        },
+        place,
+    );
+    let task = made.task;
+    let take_ans = vault.call_signed(&holder.key, tasks::TAKE, &TaskRef { task }, place);
+    let moved: Moved = decode(&done(take_ans, &tasks::TAKE).0);
+    let open_try = moved.attempt.unwrap();
+
+    let lower = task.to_hex();
+    let mixed: String = lower
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if i % 2 == 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        })
+        .collect();
+    assert_ne!(mixed, lower);
+
+    // Passing fenced run on canonical lowercase work id.
+    let run_ans = vault.call_signed(&holder.key, verbs::RUN, &run_args(lower.clone()), place);
+    let _ = done(run_ans, &verbs::RUN);
+    drain_ticks(&mut vault);
+
+    // First hand-in (lowercase) and start landing (stays in flight until ticked).
+    let (hi1_bytes, _) = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::HAND_IN,
+            &hand_in(lower.clone(), "aaaa"),
+            place,
+        ),
+        &verbs::HAND_IN,
+    );
+    let proof1 = decode::<HandInSeen>(&hi1_bytes).proof;
+    let (land1_bytes, _) = done(
+        vault.call_signed(&holder.key, verbs::LAND, &land_args(lower.clone()), place),
+        &verbs::LAND,
+    );
+    assert_eq!(
+        decode::<LandingSeen>(&land1_bytes).state,
+        LandState::Landing
+    );
+
+    // Replace in-flight landing using mixed-case hex spelling of the same task and open try.
+    let (hi2_bytes, _) = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::HAND_IN,
+            &hand_in(mixed.clone(), "aaaa"),
+            place,
+        ),
+        &verbs::HAND_IN,
+    );
+    let proof2 = decode::<HandInSeen>(&hi2_bytes).proof;
+    assert_eq!(proof2.task, task);
+    assert_eq!(proof2.attempt, open_try);
+    assert_ne!(proof2.id, proof1.id);
+
+    let utf8_landing_keys: Vec<String> = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(k, _)| k.table == LANDING_ROW)
+        .filter_map(|(k, _)| String::from_utf8(k.key).ok())
+        .collect();
+    vault.reopen();
+    assert_eq!(
+        utf8_landing_keys,
+        vec![lower.clone()],
+        "only the single canonical task landing slot may exist"
+    );
+
+    let read_cut = |v: &mut Vault, work: Option<String>| -> HandInCutSeen {
+        v.done_by(
+            Some(reader.key),
+            verbs::HAND_IN_CUT,
+            &HandInCutArgs { work },
+            place,
+        )
+    };
+    let cut_before_stale = read_cut(&mut vault, Some(lower.clone()));
+    assert_eq!(
+        cut_before_stale.history,
+        Some(vec![proof1.clone(), proof2.clone()])
+    );
+    assert_eq!(cut_before_stale.current.as_ref(), Some(&proof2));
+    assert_eq!(read_cut(&mut vault, None).cut, cut_before_stale.cut);
+
+    // Deliver the stale in-flight outcome (`LAND landed c1`): cut and replacement MUST NOT move.
+    drain_ticks(&mut vault);
+    assert_eq!(read_cut(&mut vault, Some(lower.clone())), cut_before_stale);
+    assert_eq!(read_cut(&mut vault, None).cut, cut_before_stale.cut);
+    for spelling in [&lower, &mixed] {
+        let kept: LandingSeen = vault.done_by(Some(holder.key), verbs::LANDING, spelling, place);
+        assert_eq!(kept.state, LandState::HandedIn);
+        assert_eq!(kept.commit, None);
+    }
+
+    // Landing the mixed-case replacement settles cleanly on the same canonical slot.
+    let (land2_bytes, _) = done(
+        vault.call_signed(&holder.key, verbs::LAND, &land_args(mixed.clone()), place),
+        &verbs::LAND,
+    );
+    assert_eq!(
+        decode::<LandingSeen>(&land2_bytes).state,
+        LandState::Landing
+    );
+    drain_ticks(&mut vault);
+    for spelling in [&lower, &mixed] {
+        let settled: LandingSeen = vault.done_by(Some(holder.key), verbs::LANDING, spelling, place);
+        assert_eq!(settled.state, LandState::Landed);
+        assert_eq!(settled.commit.as_deref(), Some("c2"));
+    }
+    let settled_cut = read_cut(&mut vault, Some(lower));
+    assert_eq!(settled_cut.history, Some(vec![proof1, proof2]));
+    assert_eq!(settled_cut.current, None);
+}
+
+#[test]
+fn plain_work_non_task_id_remains_allowed_across_facet_and_enclosing_place() {
+    let id = |label| Id::of(Purpose::new("program.test.plain_non_task"), &[label]);
+    let place = Place::whole_world(id(b"world"));
+    let inner = Place {
+        facet: Axis::One(id(b"facet")),
+        ..place
+    };
+    let service = process_service(
+        "beef",
+        vec!["LAND landed c-plain | ran before the push: 0 hits".into()],
+    );
+    let (mut vault, holder, reader) = open_with_service(place, &service);
+
+    let plain_hand_in = id(b"valid-id-plain-hand-in").to_hex();
+    let plain_land = id(b"valid-id-plain-land").to_hex();
+    let plain_restore = id(b"valid-id-plain-restore").to_hex();
+    let empty_place = vault
+        .done_by::<_, HandInCutSeen>(
+            Some(reader.key),
+            verbs::HAND_IN_CUT,
+            &HandInCutArgs { work: None },
+            place,
+        )
+        .cut;
+
+    // Hand in plain non-task Id at the facet, then hand it in again from the enclosing place.
+    let (first_bytes, first_receipt) = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::HAND_IN,
+            &hand_in(plain_hand_in.clone(), "beef"),
+            inner,
+        ),
+        &verbs::HAND_IN,
+    );
+    assert!(first_receipt.changed.iter().all(|k| k.table != HAND_IN_ROW));
+    assert!(decode::<HandInReply>(&first_bytes).proof.is_none());
+
+    let (second_bytes, second_receipt) = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::HAND_IN,
+            &hand_in(plain_hand_in.clone(), "beef"),
+            place,
+        ),
+        &verbs::HAND_IN,
+    );
+    assert!(
+        second_receipt
+            .changed
+            .iter()
+            .all(|k| k.table != HAND_IN_ROW)
+    );
+    assert!(decode::<HandInReply>(&second_bytes).proof.is_none());
+
+    // Hand in at the facet, then `program.land` from the enclosing place where prior landing is visible.
+    let _ = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::HAND_IN,
+            &hand_in(plain_land.clone(), "beef"),
+            inner,
+        ),
+        &verbs::HAND_IN,
+    );
+    let _ = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::RUN,
+            &run_args(plain_land.clone()),
+            place,
+        ),
+        &verbs::RUN,
+    );
+    drain_ticks(&mut vault);
+    let (land_bytes, _) = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::LAND,
+            &land_args(plain_land.clone()),
+            place,
+        ),
+        &verbs::LAND,
+    );
+    assert_eq!(decode::<LandingSeen>(&land_bytes).state, LandState::Landing);
+    drain_ticks(&mut vault);
+    let landed: LandingSeen = vault.done_by(Some(holder.key), verbs::LANDING, &plain_land, place);
+    assert_eq!(landed.state, LandState::Landed);
+    assert_eq!(landed.commit.as_deref(), Some("c-plain"));
+
+    // Hand in at the facet, then `program.restore_landing` from the enclosing place.
+    let _ = done(
+        vault.call_signed(
+            &holder.key,
+            verbs::HAND_IN,
+            &hand_in(plain_restore.clone(), "beef"),
+            inner,
+        ),
+        &verbs::HAND_IN,
+    );
+    let restored: LandingSeen = vault.owner(
+        verbs::RESTORE_LANDING,
+        &RestoreLandingArgs {
+            work: plain_restore.clone(),
+            branch: "change".into(),
+            commit: "restored-plain".into(),
+        },
+        place,
+    );
+    assert_eq!(restored.state, LandState::Landed);
+    assert_eq!(restored.commit.as_deref(), Some("restored-plain"));
+
+    // Plain work never enters the cut.
+    for work in [plain_hand_in, plain_land, plain_restore] {
+        let still_empty = vault.done_by::<_, HandInCutSeen>(
+            Some(reader.key),
+            verbs::HAND_IN_CUT,
+            &HandInCutArgs { work: Some(work) },
+            place,
+        );
+        assert_eq!(
+            (still_empty.cut, still_empty.history, still_empty.current),
+            (empty_place, Some(Vec::new()), None)
+        );
+    }
+
+    // Real task slot at `inner` (even Owner-accepted with `attempt: None`) MUST remain protected
+    // from `place` for both visible callers and a limited caller without read sight.
+    let real: Created = vault.owner(
+        tasks::CREATE,
+        &CreateArgs {
+            open_to_take: Some(true),
+            ..CreateArgs::line("Real facet task")
+        },
+        inner,
+    );
+    let _ = done(
+        vault.call_signed(
+            &holder.key,
+            tasks::TAKE,
+            &TaskRef { task: real.task },
+            inner,
+        ),
+        &tasks::TAKE,
+    );
+    let (owner_bytes, _) = done(
+        vault.owner_answer(verbs::HAND_IN, &hand_in(real.task.to_hex(), "beef"), inner),
+        &verbs::HAND_IN,
+    );
+    let owner_reply: HandInReply = decode(&owner_bytes);
+    assert!(owner_reply.attempt.is_none());
+    assert!(owner_reply.proof.is_some());
+
+    let limited = vault.let_in("Hidden enclosing caller", None);
+    vault.give(
+        Holder::person(limited.person),
+        None,
+        &[verbs::HAND_IN, verbs::LAND, tasks::GET],
+        Reach::At(place),
+    );
+    for denied in [
+        vault.call_signed(
+            &limited.key,
+            verbs::HAND_IN,
+            &hand_in(real.task.to_hex(), "hijack"),
+            place,
+        ),
+        vault.call_signed(
+            &limited.key,
+            verbs::LAND,
+            &land_args(real.task.to_hex()),
+            place,
+        ),
+        vault.owner_answer(
+            verbs::RESTORE_LANDING,
+            &RestoreLandingArgs {
+                work: real.task.to_hex(),
+                branch: "change".into(),
+                commit: "hijack".into(),
+            },
+            place,
+        ),
+    ] {
+        assert_eq!(refused(denied).word, words::CLAIM_UNREAD);
+    }
 }

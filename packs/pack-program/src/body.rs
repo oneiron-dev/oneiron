@@ -1,13 +1,25 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptFenced, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskBriefed, TaskHead, TaskRef};
-use crate::{AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
-use core_pack_api::decls::setting::Value;
+use crate::forms::{
+    Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore,
+    LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptFenced,
+    ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskBriefed,
+    TaskHead, TaskRef,
+};
+use crate::{
+    AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW,
+    METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks,
+    verbs, words,
+};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::store::Row;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::Row;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame};
+use core_pack_api::{
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint,
+    InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame,
+};
 
 pub struct ProgramBody;
 
@@ -29,7 +41,10 @@ fn run_key(work: &str) -> RowKey {
 }
 
 pub(crate) fn landing_key(work: &str) -> RowKey {
-    RowKey::new(LANDING_ROW, work.as_bytes().to_vec())
+    match ProgramBody::task_named(work) {
+        Some(task) => RowKey::new(LANDING_ROW, task.to_hex().into_bytes()),
+        None => RowKey::new(LANDING_ROW, work.as_bytes().to_vec()),
+    }
 }
 
 /// The receipts of a work id share this prefix: the work id and a zero byte.
@@ -52,13 +67,17 @@ fn receipt_key(work: &str, number: u32, act: &[u8]) -> RowKey {
 fn receipts(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
     view.scan(&RECEIPT_ROW, &receipts_of(work))
         .into_iter()
-        .filter_map(|(key, row)| receipt_of_row(&row).map(|receipt| (RowKey::new(RECEIPT_ROW, key), row, receipt)))
+        .filter_map(|(key, row)| {
+            receipt_of_row(&row).map(|receipt| (RowKey::new(RECEIPT_ROW, key), row, receipt))
+        })
         .collect()
 }
 
 /// A receipt row, as it is kept now or as it was kept before runs were fenced (no fence).
 fn receipt_of_row(row: &Row) -> Option<ReceiptRow> {
-    row.read::<ReceiptRow>().or_else(|| row.read::<ReceiptFenced>().map(ReceiptRow::from)).or_else(|| row.read::<ReceiptBefore>().map(ReceiptRow::from))
+    row.read::<ReceiptRow>()
+        .or_else(|| row.read::<ReceiptFenced>().map(ReceiptRow::from))
+        .or_else(|| row.read::<ReceiptBefore>().map(ReceiptRow::from))
 }
 
 /// A landing row, as it is kept now or as it was kept before receipts.
@@ -71,7 +90,11 @@ pub(crate) fn landing_of_row(row: &Row) -> Option<LandingSeen> {
 
 /// How a run reads, and the first line that differs. PASSED is exit 0 WITH the expected lines printed last.
 fn verdict(run: &RunRow) -> (String, Option<Differs>) {
-    let differs = if run.state == State::Ended && run.not_started.is_none() { held_against(&run.asked.expect, &run.last_lines) } else { None };
+    let differs = if run.state == State::Ended && run.not_started.is_none() {
+        held_against(&run.asked.expect, &run.last_lines)
+    } else {
+        None
+    };
     let reads = match (run.state, run.exit) {
         (State::Running, _) => "running".to_string(),
         (State::Cut, _) => "cut".to_string(),
@@ -94,7 +117,13 @@ fn seen(work: String, run: RunRow, kept: &Row, receipt: Option<&ReceiptRow>) -> 
     let printed = run.state == State::Ended && run.not_started.is_none() && differs.is_none();
     let passed = reads == "done command passed";
     let tree = receipt.and_then(|r| r.tree.clone());
-    let last = run.last_lines.iter().rev().chain(run.last_error_lines.iter().rev()).find(|l| !l.trim().is_empty()).cloned();
+    let last = run
+        .last_lines
+        .iter()
+        .rev()
+        .chain(run.last_error_lines.iter().rev())
+        .find(|l| !l.trim().is_empty())
+        .cloned();
     let fence = receipt.and_then(|r| r.fence.clone());
     let admitted = receipt.and_then(|r| r.admitted.clone());
     RunSeen {
@@ -139,10 +168,18 @@ fn reads_of(state: LandState) -> &'static str {
 
 /// What the landing program's last `LAND ...` line says, kept on the row.
 pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
-    let told = ended.out.iter().rev().find_map(|line| line.trim_end().strip_prefix("LAND "));
+    let told = ended
+        .out
+        .iter()
+        .rev()
+        .find_map(|line| line.trim_end().strip_prefix("LAND "));
     let Some(told) = told else {
         landing.state = LandState::Failed;
-        landing.why = Some(format!("the landing program printed no LAND line (exit {:?}): {}", ended.exit, ended.err.last().cloned().unwrap_or_default()));
+        landing.why = Some(format!(
+            "the landing program printed no LAND line (exit {:?}): {}",
+            ended.exit,
+            ended.err.last().cloned().unwrap_or_default()
+        ));
         return;
     };
     let (word, rest) = told.split_once(' ').unwrap_or((told, ""));
@@ -150,33 +187,53 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
         Some((head, tail)) => (head.trim(), tail.trim()),
         None => (rest.trim_end_matches(" |").trim(), ""),
     };
-    let list = |text: &str, sep: &str| text.split(sep).map(str::trim).filter(|item| !item.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let list = |text: &str, sep: &str| {
+        text.split(sep)
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
     match word {
         // the record before the push, then the after and the grade the Owner set, then what of them failed (each part
         // a line of its own, a " | " between two; an older landing program said the first part alone)
         "landed" => {
             let mut parts = tail.trim_end_matches('|').split(" | ").map(str::trim);
-            let mut part = || parts.next().filter(|part| !part.is_empty()).map(str::to_string);
+            let mut part = || {
+                parts
+                    .next()
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+            };
             landing.state = LandState::Landed;
             landing.commit = Some(head.to_string());
             landing.scan = Some(part().unwrap_or_default());
             landing.after = part();
             landing.grade = part();
-            landing.why = part().filter(|named| named.starts_with(AFTER_FAILED) || named.starts_with(GRADE_RED));
+            landing.why = part()
+                .filter(|named| named.starts_with(AFTER_FAILED) || named.starts_with(GRADE_RED));
         }
         "stopped" => {
             landing.state = LandState::Stopped;
             landing.hits = list(tail, ", ");
-            landing.scan = Some(format!("ran before the push: {head} hit(s): {tail}; nothing was pushed"));
+            landing.scan = Some(format!(
+                "ran before the push: {head} hit(s): {tail}; nothing was pushed"
+            ));
         }
         // THE OWNER'S SCAN HIT: refused by name, nothing published, the row stays handed in; the hits are files and
         // lines, never the text
         "scan-hit" => {
             landing.state = LandState::HandedIn;
             landing.hits = list(tail, ", ");
-            let named = if landing.hits.is_empty() { "; it named no file and line of the merged tree".to_string() } else { format!("; at {}", landing.hits.join(", ")) };
+            let named = if landing.hits.is_empty() {
+                "; it named no file and line of the merged tree".to_string()
+            } else {
+                format!("; at {}", landing.hits.join(", "))
+            };
             landing.why = Some(format!("{SCAN_HIT}: {head}{named}"));
-            landing.scan = Some("ran before the push: the scan the Owner set hit; nothing was pushed".to_string());
+            landing.scan = Some(
+                "ran before the push: the scan the Owner set hit; nothing was pushed".to_string(),
+            );
         }
         "handed-back" => {
             landing.state = LandState::HandedBack;
@@ -187,9 +244,17 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
         // published, the row handed back with the compiler's or the guard's own lines
         "build-red" | "guard-red" => {
             landing.state = LandState::HandedBack;
-            let name = if word == "build-red" { BUILD_RED } else { GUARD_RED };
+            let name = if word == "build-red" {
+                BUILD_RED
+            } else {
+                GUARD_RED
+            };
             let lines = list(tail, "\t");
-            let named = if lines.is_empty() { String::new() } else { format!("; its lines: {}", lines.join("; ")) };
+            let named = if lines.is_empty() {
+                String::new()
+            } else {
+                format!("; its lines: {}", lines.join("; "))
+            };
             landing.why = Some(format!("{name}: {head}{named}"));
         }
         _ => {
@@ -202,12 +267,18 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
 /// Environment pairs as shell words, `'NAME=value'` each, a space between two: what land.sh hands `env` before the done
 /// command it runs on the merged tree (a quote inside a pair is closed, escaped and opened again).
 pub fn shell_pairs(env: &[(String, String)]) -> String {
-    env.iter().map(|(name, value)| format!("'{}'", format!("{name}={value}").replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ")
+    env.iter()
+        .map(|(name, value)| format!("'{}'", format!("{name}={value}").replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The lines of a text that say something, without the blanks at their ends.
 fn lines_of(text: &str) -> Vec<&str> {
-    text.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect()
+    text.lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 /// THE REQUIRED TEST of a task (TEAM4-06): the command its brief's `done_means` names first, and the expected output
@@ -221,28 +292,47 @@ struct Required {
 impl Required {
     /// The required test a brief's `done_means` names; none when it names no command.
     fn of(done_means: &[String]) -> Option<Required> {
-        let command = done_means.first().map(|command| command.trim()).filter(|command| !command.is_empty())?;
-        Some(Required { command: command.to_string(), expect: done_means.get(1).cloned().unwrap_or_default() })
+        let command = done_means
+            .first()
+            .map(|command| command.trim())
+            .filter(|command| !command.is_empty())?;
+        Some(Required {
+            command: command.to_string(),
+            expect: done_means.get(1).cloned().unwrap_or_default(),
+        })
     }
 
     /// A run is of the required test: the same command (spaces around it aside), and an expected output that is the
     /// brief's or ends with the brief's lines (a run that passed printed them last, so it held the brief's too; the
     /// brief's empty output asks for no line).
     fn is_run_of(&self, run: &RunRow) -> bool {
-        run.asked.command.trim() == self.command && lines_of(&run.asked.expect).ends_with(&lines_of(&self.expect))
+        run.asked.command.trim() == self.command
+            && lines_of(&run.asked.expect).ends_with(&lines_of(&self.expect))
     }
 }
 
 /// The output held against the expected output: the expected lines must be the last lines printed. None: it passed.
 pub fn held_against(expect: &str, printed: &[String]) -> Option<Differs> {
     let expected = lines_of(expect);
-    let printed: Vec<&str> = printed.iter().map(|line| line.trim_end()).filter(|line| !line.is_empty()).collect();
+    let printed: Vec<&str> = printed
+        .iter()
+        .map(|line| line.trim_end())
+        .filter(|line| !line.is_empty())
+        .collect();
     let skip = printed.len().saturating_sub(expected.len());
     let missing = expected.len() - (printed.len() - skip);
     for (i, want) in expected.iter().enumerate() {
-        let got = if i < missing { "" } else { printed[skip + i - missing] };
+        let got = if i < missing {
+            ""
+        } else {
+            printed[skip + i - missing]
+        };
         if got != *want {
-            return Some(Differs { line: i as u32 + 1, expected: (*want).to_string(), printed: got.to_string() });
+            return Some(Differs {
+                line: i as u32 + 1,
+                expected: (*want).to_string(),
+                printed: got.to_string(),
+            });
         }
     }
     None
@@ -255,34 +345,99 @@ impl ProgramBody {
         Ok(cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body())
     }
 
-    fn run(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn run(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         let asked: RunArgs = args(input)?;
         // Each run is its own receipt: the next number under the work id (a run kept before receipts counts as one).
         let before = u32::from(view.get(&run_key(&asked.work)).is_some());
-        let number = receipts(view, &asked.work).last().map_or(before, |(_, _, r)| r.number) + 1;
+        let number = receipts(view, &asked.work)
+            .last()
+            .map_or(before, |(_, _, r)| r.number)
+            + 1;
         let keep = lines_of(&asked.expect).len().max(KEEP) as u32;
         let owners = Self::owners_own(cx, core)?;
         // A seat's run goes behind the fence, through the host's sandbox runner (row program-run-fenced); the Owner's
         // own runs as the host's user, as he runs his programs.
         // What the fence admits beyond itself is the Owner's Setting at the act's place (row
         // fence-carries-real-done-command), never the seat's: a seat cannot set it (it is RISKY) nor ask for more here.
-        let admit = if owners { String::new() } else { Self::command_set(cx, &keys::RUN_ADMIT) };
-        let request = ProcessRequest { worktree: asked.worktree.clone(), command: asked.command.clone(), env: asked.env.clone(), keep, tree: true, owners, fenced: !owners, admit, actor: cx.actor.id.to_hex() };
-        let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
-        core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None).journalled()?;
-        let started = Started { work: asked.work.clone(), state: State::Running };
+        let admit = if owners {
+            String::new()
+        } else {
+            Self::command_set(cx, &keys::RUN_ADMIT)
+        };
+        let request = ProcessRequest {
+            worktree: asked.worktree.clone(),
+            command: asked.command.clone(),
+            env: asked.env.clone(),
+            keep,
+            tree: true,
+            owners,
+            fenced: !owners,
+            admit,
+            actor: cx.actor.id.to_hex(),
+        };
+        let frame = RequestFrame {
+            host: HOST.into(),
+            method: METHOD.into(),
+            path: PATH.into(),
+            body: serde_json::to_vec(&request).expect("plain data"),
+            ..RequestFrame::default()
+        };
+        core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None)
+            .journalled()?;
+        let started = Started {
+            work: asked.work.clone(),
+            state: State::Running,
+        };
         let work = asked.work.clone();
-        let row = RunRow { asked, who: cx.actor.id, machine: None, state: State::Running, exit: None, millis: 0, last_lines: Vec::new(), last_error_lines: Vec::new(), not_started: None };
-        let receipt = ReceiptRow { receipt: cx.act.to_hex(), number, run: row, tree: None, fence: None, admitted: None };
+        let row = RunRow {
+            asked,
+            who: cx.actor.id,
+            machine: None,
+            state: State::Running,
+            exit: None,
+            millis: 0,
+            last_lines: Vec::new(),
+            last_error_lines: Vec::new(),
+            not_started: None,
+        };
+        let receipt = ReceiptRow {
+            receipt: cx.act.to_hex(),
+            number,
+            run: row,
+            tree: None,
+            fence: None,
+            admitted: None,
+        };
         let batch = Batch::new()
-            .put(Draft::of(receipt_key(&work, number, &cx.act.to_stored()), RECEIPT_ROW, cx.place, &receipt))
-            .put(Draft::of(RowKey::new(SENT_ROW, cx.act.to_stored().to_vec()), SENT_ROW, cx.place, &work));
-        Ok(Answer { batch, output: out(&started), ..Answer::default() })
+            .put(Draft::of(
+                receipt_key(&work, number, &cx.act.to_stored()),
+                RECEIPT_ROW,
+                cx.place,
+                &receipt,
+            ))
+            .put(Draft::of(
+                RowKey::new(SENT_ROW, cx.act.to_stored().to_vec()),
+                SENT_ROW,
+                cx.place,
+                &work,
+            ));
+        Ok(Answer {
+            batch,
+            output: out(&started),
+            ..Answer::default()
+        })
     }
 
     /// The task a work id names: its id's full hex text (66 characters, either case). Any other work id is plain work.
     pub(crate) fn task_named(work: &str) -> Option<Id> {
-        core_pack_api::base::hex::decode_any_case::<33>(work.trim()).and_then(|stored| Id::from_stored(&stored))
+        core_pack_api::base::hex::decode_any_case::<33>(work.trim())
+            .and_then(|stored| Id::from_stored(&stored))
     }
 
     /// The head of `tasks.get`'s answer for the task a work id names, read inside the caller's
@@ -372,7 +527,12 @@ impl ProgramBody {
         // states 5 to 7 of `tasks`' TaskState) is handed in by nobody, its holder's try set aside by the close.
         if (5..=7).contains(&seen.state) {
             let state = ["done", "failed", "cancelled"][seen.state as usize - 5];
-            return Err(Refusal::new(words::NOT_THE_HOLDER, format!("the task {work} is closed (it reads as {state}): nobody holds it to hand in; nothing was handed in")));
+            return Err(Refusal::new(
+                words::NOT_THE_HOLDER,
+                format!(
+                    "the task {work} is closed (it reads as {state}): nobody holds it to hand in; nothing was handed in"
+                ),
+            ));
         }
         if seen.holder == Some(cx.actor.id) {
             let attempt = seen.attempt.ok_or_else(|| {
@@ -391,8 +551,13 @@ impl ProgramBody {
         Err(Refusal::new(
             words::NOT_THE_HOLDER,
             match seen.holder {
-                Some(holder) => format!("the task {work} is held by {}: only its holder hands it in; nothing was handed in", holder.to_hex()),
-                None => format!("nobody holds the task {work}: take it first (tasks.take), then hand it in; nothing was handed in"),
+                Some(holder) => format!(
+                    "the task {work} is held by {}: only its holder hands it in; nothing was handed in",
+                    holder.to_hex()
+                ),
+                None => format!(
+                    "nobody holds the task {work}: take it first (tasks.take), then hand it in; nothing was handed in"
+                ),
             },
         ))
     }
@@ -434,17 +599,34 @@ impl ProgramBody {
         // The builder's route goes with the hand-in, and a hand-in again reads with no reading yet (M3 piece 7).
         let reading = crate::reading::handed_in(&asked.work, asked.route);
         let batch = Batch::new()
-            .put(Draft::of(landing_key(&asked.work), LANDING_ROW, cx.place, &landing))
-            .put(Draft::of(crate::reading::reading_key(&asked.work), crate::READING_ROW, cx.place, &reading));
+            .put(Draft::of(
+                landing_key(&asked.work),
+                LANDING_ROW,
+                cx.place,
+                &landing,
+            ))
+            .put(Draft::of(
+                crate::reading::reading_key(&asked.work),
+                crate::READING_ROW,
+                cx.place,
+                &reading,
+            ));
         crate::hand_ins::accept(cx, view, claim, owners, landing, batch)
     }
 
     /// The landing kept under a work id, as it reads now; none when nothing is handed in.
     fn handed(view: &dyn View, work: &str) -> Option<LandingSeen> {
-        view.get(&landing_key(work)).and_then(|kept| landing_of_row(&kept))
+        view.get(&landing_key(work))
+            .and_then(|kept| landing_of_row(&kept))
     }
 
-    fn second_reading(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn second_reading(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         let asked: crate::forms::ReadingArgs = args(input)?;
         let handed = Self::handed(view, &asked.work);
         crate::reading::second_reading(cx, view, core, asked, handed)
@@ -456,11 +638,23 @@ impl ProgramBody {
         crate::reading::read(view, work, handed)
     }
 
-    fn land(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn land(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         let asked: LandArgs = args(input)?;
         crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
-        let not_in = || Refusal::new(words::NOT_HANDED_IN, format!("nothing is handed in under the work id {}", asked.work));
-        let kept = view.get(&landing_key(&asked.work)).ok_or_else(not_in)?;
+        let not_in = || {
+            Refusal::new(
+                words::NOT_HANDED_IN,
+                format!("nothing is handed in under the work id {}", asked.work),
+            )
+        };
+        let slot_key = landing_key(&asked.work);
+        let kept = view.get(&slot_key).ok_or_else(not_in)?;
         let mut landing = landing_of_row(&kept).ok_or_else(not_in)?;
         // The same landing asked again (as after a lost reply): the hand-in stands landed onto that target and remote,
         // so the landed commit stands and is answered again; or it is still in flight onto them, and it is answered as
@@ -470,7 +664,10 @@ impl ProgramBody {
         if Self::landed_already(&landing, &asked) || Self::in_flight_already(&landing, &asked) {
             landing.machine = landing.machine.or(Some(kept.stamp.machine));
             landing.reads = reads_of(landing.state).to_string();
-            return Ok(Answer { output: out(&landing), ..Answer::default() });
+            return Ok(Answer {
+                output: out(&landing),
+                ..Answer::default()
+            });
         }
         let owners = Self::owners_own(cx, core)?;
         // THE REQUIRED TEST (TEAM4-06): a pass of the handed-in head counts only when it is the test the task's brief
@@ -478,6 +675,7 @@ impl ProgramBody {
         let required = Self::required_test(core, &landing.work)?;
         let taken = Self::passed_receipt(view, &landing, owners, required.as_ref())?;
         let receipt = taken.receipt.clone();
+        let sent_accepted = crate::hand_ins::slot_accepted(view, &kept, &landing.work);
         // THE MERGED TREE (TEAM2-12): the done command of the receipt taken, its expected output and its environment
         // pairs go with the landing, which runs that command on the merged tree before each push (land.sh)
         let env = vec![
@@ -489,28 +687,72 @@ impl ProgramBody {
             ("LAND_PRIVATE".to_string(), asked.private.clone()),
             ("LAND_CHECK".to_string(), taken.run.asked.command.clone()),
             ("LAND_EXPECT".to_string(), taken.run.asked.expect.clone()),
-            ("LAND_CHECK_ENV".to_string(), shell_pairs(&taken.run.asked.env)),
+            (
+                "LAND_CHECK_ENV".to_string(),
+                shell_pairs(&taken.run.asked.env),
+            ),
             // THE FENCE (row program-run-fenced): the done command runs on the merged tree behind the fence its receipt
             // names, through the host's sandbox runner; empty: the Owner's own receipt, run as his own program
-            ("LAND_FENCE".to_string(), taken.fence.clone().unwrap_or_default()),
+            (
+                "LAND_FENCE".to_string(),
+                taken.fence.clone().unwrap_or_default(),
+            ),
             // and with the set the Owner admitted for that run (row fence-carries-real-done-command); empty: none
-            ("LAND_ADMIT".to_string(), taken.admitted.clone().unwrap_or_default()),
+            (
+                "LAND_ADMIT".to_string(),
+                taken.admitted.clone().unwrap_or_default(),
+            ),
             // THE OWNER'S SCAN: the command he set (program.land.scan), run on the merged tree before each push; empty:
             // none set, and the landed record says so
-            ("LAND_SCAN_CMD".to_string(), Self::command_set(cx, &keys::LAND_SCAN)),
+            (
+                "LAND_SCAN_CMD".to_string(),
+                Self::command_set(cx, &keys::LAND_SCAN),
+            ),
             // THE BUILD AND THE GUARD OF THE MERGED TREE (TEAM3-07): the guard he set (program.land.guard), run on the
             // merged tree after its workspace build, before each push; empty: none set
-            ("LAND_GUARD_CMD".to_string(), Self::command_set(cx, &keys::LAND_GUARD)),
+            (
+                "LAND_GUARD_CMD".to_string(),
+                Self::command_set(cx, &keys::LAND_GUARD),
+            ),
             // THE STEPS AFTER THE PUBLISH: the after and the grade he set (program.land.after, program.land.grade), each
             // run with the published commit once the merge is pushed; empty: none set, and the landed record says so
-            ("LAND_AFTER_CMD".to_string(), Self::command_set(cx, &keys::LAND_AFTER)),
-            ("LAND_GRADE_CMD".to_string(), Self::command_set(cx, &keys::LAND_GRADE)),
+            (
+                "LAND_AFTER_CMD".to_string(),
+                Self::command_set(cx, &keys::LAND_AFTER),
+            ),
+            (
+                "LAND_GRADE_CMD".to_string(),
+                Self::command_set(cx, &keys::LAND_GRADE),
+            ),
             // THE TRY IT CARRIES (TEAM3-02): the one the step after the landing closes, and no other; empty: none
-            ("LAND_ATTEMPT".to_string(), landing.attempt.map(|attempt| attempt.to_hex()).unwrap_or_default()),
+            (
+                "LAND_ATTEMPT".to_string(),
+                landing
+                    .attempt
+                    .map(|attempt| attempt.to_hex())
+                    .unwrap_or_default(),
+            ),
         ];
-        let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners, fenced: false, admit: String::new(), actor: cx.actor.id.to_hex() };
-        let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
-        core.call_port(&PortCall::new(PORT, PORT_LAND), &frame.encode(), None).journalled()?;
+        let request = ProcessRequest {
+            worktree: landing.repo.clone(),
+            command: LAND_SCRIPT.to_string(),
+            env,
+            keep: KEEP as u32,
+            tree: false,
+            owners,
+            fenced: false,
+            admit: String::new(),
+            actor: cx.actor.id.to_hex(),
+        };
+        let frame = RequestFrame {
+            host: HOST.into(),
+            method: METHOD.into(),
+            path: PATH.into(),
+            body: serde_json::to_vec(&request).expect("plain data"),
+            ..RequestFrame::default()
+        };
+        core.call_port(&PortCall::new(PORT, PORT_LAND), &frame.encode(), None)
+            .journalled()?;
         landing.state = LandState::Landing;
         landing.reads = reads_of(LandState::Landing).to_string();
         landing.target = Some(asked.target);
@@ -525,11 +767,26 @@ impl ProgramBody {
         landing.after = None;
         landing.grade = None;
         // the landing as sent goes with the act (TEAM3-01): its outcome is that hand-in's, whatever was handed in since
-        let sent = LandSent { work: landing.work.clone(), landing: landing.clone() };
+        let sent = LandSent {
+            work: landing.work.clone(),
+            landing: landing.clone(),
+        };
+        let sent_record = crate::hand_ins::sent_record(sent, sent_accepted);
         let batch = Batch::new()
-            .put(Draft::of(landing_key(&landing.work), LANDING_ROW, cx.place, &landing))
-            .put(Draft::of(RowKey::new(LAND_SENT_ROW, cx.act.to_stored().to_vec()), LAND_SENT_ROW, cx.place, &sent));
-        Ok(Answer { batch, output: out(&landing), ..Answer::default() })
+            .put(Draft::of(slot_key, LANDING_ROW, cx.place, &landing))
+            .put(Draft::of(
+                RowKey::new(LAND_SENT_ROW, cx.act.to_stored().to_vec()),
+                LAND_SENT_ROW,
+                cx.place,
+                &sent_record,
+            ));
+        let batch =
+            crate::hand_ins::sync_slot_meta(view, batch, cx.place, &landing.work, sent_accepted);
+        Ok(Answer {
+            batch,
+            output: out(&landing),
+            ..Answer::default()
+        })
     }
 
     /// A command the Owner set for the landing (the Setting in force at the act: program.land.scan, .after or .grade);
@@ -545,22 +802,45 @@ impl ProgramBody {
     /// finished yet; it is kept under the row's work id here and reads `landed`, landed by the caller's act (the
     /// restore). Nothing is merged or pushed. A landing that stands landed at that commit from that branch is answered
     /// as it stands and nothing is written.
-    fn restore_landing(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+    fn restore_landing(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+    ) -> Result<Answer, Refusal> {
         let asked: RestoreLandingArgs = args(input)?;
         crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
         if asked.work.trim().is_empty() || asked.commit.trim().is_empty() {
-            return Err(Refusal::new(words::INPUT_UNREADABLE, "a restored landing names its work id and its landed commit"));
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                "a restored landing names its work id and its landed commit",
+            ));
         }
         if let Some(kept) = view.get(&landing_key(&asked.work)) {
-            if let Some(mut landing) = landing_of_row(&kept).filter(|landing| Self::restored_already(landing, &asked)) {
+            if let Some(mut landing) =
+                landing_of_row(&kept).filter(|landing| Self::restored_already(landing, &asked))
+            {
                 landing.machine = landing.machine.or(Some(kept.stamp.machine));
                 landing.reads = reads_of(landing.state).to_string();
-                return Ok(Answer { output: out(&landing), ..Answer::default() });
+                return Ok(Answer {
+                    output: out(&landing),
+                    ..Answer::default()
+                });
             }
         }
         let landing = Self::restored(asked, cx.actor.id);
-        let batch = Batch::new().put(Draft::of(landing_key(&landing.work), LANDING_ROW, cx.place, &landing));
-        Ok(Answer { batch, output: out(&landing), ..Answer::default() })
+        let batch = Batch::new().put(Draft::of(
+            landing_key(&landing.work),
+            LANDING_ROW,
+            cx.place,
+            &landing,
+        ));
+        let batch = crate::hand_ins::sync_slot_meta(view, batch, cx.place, &landing.work, None);
+        Ok(Answer {
+            batch,
+            output: out(&landing),
+            ..Answer::default()
+        })
     }
 
     /// The landing a restore keeps: landed at the copy's commit from its branch, by `by`.
@@ -591,20 +871,27 @@ impl ProgramBody {
 
     /// The kept landing stands landed at the commit, from the branch, that a restore asks to keep.
     fn restored_already(landing: &LandingSeen, asked: &RestoreLandingArgs) -> bool {
-        landing.state == LandState::Landed && landing.commit.as_deref() == Some(asked.commit.trim()) && landing.branch == asked.branch
+        landing.state == LandState::Landed
+            && landing.commit.as_deref() == Some(asked.commit.trim())
+            && landing.branch == asked.branch
     }
 
     /// The kept landing already stands landed, with its commit, onto the target and the remote asked now.
     fn landed_already(landing: &LandingSeen, asked: &LandArgs) -> bool {
         landing.state == LandState::Landed
-            && landing.commit.as_deref().is_some_and(|commit| !commit.is_empty())
+            && landing
+                .commit
+                .as_deref()
+                .is_some_and(|commit| !commit.is_empty())
             && landing.target.as_deref() == Some(asked.target.as_str())
             && landing.remote.as_deref() == Some(asked.remote.as_str())
     }
 
     /// The kept landing is in flight onto the target and the remote asked now: its program runs and tells its outcome.
     fn in_flight_already(landing: &LandingSeen, asked: &LandArgs) -> bool {
-        landing.state == LandState::Landing && landing.target.as_deref() == Some(asked.target.as_str()) && landing.remote.as_deref() == Some(asked.remote.as_str())
+        landing.state == LandState::Landing
+            && landing.target.as_deref() == Some(asked.target.as_str())
+            && landing.remote.as_deref() == Some(asked.remote.as_str())
     }
 
     /// THE REQUIRED TEST (TEAM4-06) of the task a work id names: its brief's `done_means`, the command first and the
@@ -613,16 +900,56 @@ impl ProgramBody {
     /// no command; the landing then takes any passed run of the head, as before. A `tasks.get` that answers otherwise
     /// is refused [`words::REQUIRED_TEST_UNREAD`]: the landing does not guess.
     fn required_test(core: &dyn CoreCalls, work: &str) -> Result<Option<Required>, Refusal> {
-        let Some(task) = Self::task_named(work) else { return Ok(None) };
-        let unread = |why: String| Refusal::new(words::REQUIRED_TEST_UNREAD, format!("the required test of the task {work} was not read: {why}; nothing was merged or pushed"));
-        let frame = ActInput { args: out(&TaskRef { task }), ..ActInput::default() };
+        let Some(task) = Self::task_named(work) else {
+            return Ok(None);
+        };
+        let unread = |why: String| {
+            Refusal::new(
+                words::REQUIRED_TEST_UNREAD,
+                format!(
+                    "the required test of the task {work} was not read: {why}; nothing was merged or pushed"
+                ),
+            )
+        };
+        let frame = ActInput {
+            args: out(&TaskRef { task }),
+            ..ActInput::default()
+        };
         let seen: TaskBriefed = match core.call_verb(&tasks::GET, &frame.encode()) {
-            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
-            InnerCall::Refused(refusal) if [tasks::NO_SUCH_TASK, tasks::NO_SUCH_VERB, tasks::PACK_NOT_INSTALLED].contains(&refusal.word) => return Ok(None),
-            InnerCall::Refused(refusal) => return Err(unread(format!("tasks.get was refused, {}: {}", refusal.word, refusal.why))),
-            InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(unread("tasks.get gave no answer at hand".to_string())),
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes)
+                .map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
+            InnerCall::Refused(refusal)
+                if [
+                    tasks::NO_SUCH_TASK,
+                    tasks::NO_SUCH_VERB,
+                    tasks::PACK_NOT_INSTALLED,
+                ]
+                .contains(&refusal.word) =>
+            {
+                return Ok(None);
+            }
+            InnerCall::Refused(refusal) => {
+                return Err(unread(format!(
+                    "tasks.get was refused, {}: {}",
+                    refusal.word, refusal.why
+                )));
+            }
+            InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => {
+                return Err(unread("tasks.get gave no answer at hand".to_string()));
+            }
         };
         Ok(seen.brief.and_then(|brief| Required::of(&brief.done_means)))
+    }
+
+    fn receipts_for_landing(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
+        let mut all = receipts(view, work);
+        if let Some(canonical) = Self::task_named(work).map(|task| task.to_hex()) {
+            if canonical != work {
+                all.extend(receipts(view, &canonical));
+                all.sort_by_key(|(_, row, receipt)| (row.stamp.when, receipt.number));
+            }
+        }
+        all
     }
 
     /// The receipt a landing takes: the newest passed run (exit 0 with the expected output) under the row's work id
@@ -632,17 +959,40 @@ impl ProgramBody {
     /// [`words::NOT_THE_REQUIRED_TEST`], naming the required test and what each ran; a passed run of it that names no
     /// fence (the Owner's own, or one kept before runs were fenced: it is kept, not deleted) is refused
     /// [`words::RUN_NOT_FENCED`]: the seat runs again. The Owner's own landing takes his own run's receipt as before.
-    fn passed_receipt(view: &dyn View, landing: &LandingSeen, owners: bool, required: Option<&Required>) -> Result<ReceiptRow, Refusal> {
+    fn passed_receipt(
+        view: &dyn View,
+        landing: &LandingSeen,
+        owners: bool,
+        required: Option<&Required>,
+    ) -> Result<ReceiptRow, Refusal> {
         let head = landing.head.trim().to_ascii_lowercase();
-        let all = receipts(view, &landing.work);
-        let of_head: Vec<&ReceiptRow> = all.iter().map(|(_, _, r)| r).filter(|r| r.tree.as_ref().is_some_and(|t| t.commit == head)).collect();
-        let passing: Vec<&&ReceiptRow> = of_head.iter().filter(|r| !r.tree.as_ref().is_some_and(|t| t.changed) && passed(&r.run)).collect();
-        let of_test: Vec<&&&ReceiptRow> = passing.iter().filter(|r| required.is_none_or(|test| test.is_run_of(&r.run))).collect();
+        let all = Self::receipts_for_landing(view, &landing.work);
+        let of_head: Vec<&ReceiptRow> = all
+            .iter()
+            .map(|(_, _, r)| r)
+            .filter(|r| r.tree.as_ref().is_some_and(|t| t.commit == head))
+            .collect();
+        let passing: Vec<&&ReceiptRow> = of_head
+            .iter()
+            .filter(|r| !r.tree.as_ref().is_some_and(|t| t.changed) && passed(&r.run))
+            .collect();
+        let of_test: Vec<&&&ReceiptRow> = passing
+            .iter()
+            .filter(|r| required.is_none_or(|test| test.is_run_of(&r.run)))
+            .collect();
         if let Some(taken) = of_test.iter().rev().find(|r| owners || r.fence.is_some()) {
             return Ok((***taken).clone());
         }
         if let (Some(test), true, false) = (required, of_test.is_empty(), passing.is_empty()) {
-            let ran: Vec<String> = passing.iter().map(|r| format!("run {} ran {:?} expecting {:?}", r.number, r.run.asked.command, r.run.asked.expect)).collect();
+            let ran: Vec<String> = passing
+                .iter()
+                .map(|r| {
+                    format!(
+                        "run {} ran {:?} expecting {:?}",
+                        r.number, r.run.asked.command, r.run.asked.expect
+                    )
+                })
+                .collect();
             return Err(Refusal::new(
                 words::NOT_THE_REQUIRED_TEST,
                 format!(
@@ -664,14 +1014,43 @@ impl ProgramBody {
                 ),
             ));
         }
-        let refuse = |why: String| Err(Refusal::new(words::NO_PASSED_RUN, format!("no passed run of the handed-in head {} under the work id {}: {why}; nothing was merged or pushed", landing.head, landing.work)));
+        let refuse = |why: String| {
+            Err(Refusal::new(
+                words::NO_PASSED_RUN,
+                format!(
+                    "no passed run of the handed-in head {} under the work id {}: {why}; nothing was merged or pushed",
+                    landing.head, landing.work
+                ),
+            ))
+        };
         if of_head.is_empty() {
-            let ran: Vec<String> = all.iter().map(|(_, _, r)| format!("run {} at {}", r.number, r.tree.as_ref().map_or("no commit read", |t| t.commit.as_str()))).collect();
-            return refuse(if ran.is_empty() { "no run is kept under it".to_string() } else { format!("no run started on that commit ({})", ran.join(", ")) });
+            let ran: Vec<String> = all
+                .iter()
+                .map(|(_, _, r)| {
+                    format!(
+                        "run {} at {}",
+                        r.number,
+                        r.tree
+                            .as_ref()
+                            .map_or("no commit read", |t| t.commit.as_str())
+                    )
+                })
+                .collect();
+            return refuse(if ran.is_empty() {
+                "no run is kept under it".to_string()
+            } else {
+                format!("no run started on that commit ({})", ran.join(", "))
+            });
         }
         let said: Vec<String> = of_head
             .iter()
-            .map(|r| if r.tree.as_ref().is_some_and(|t| t.changed) { format!("run {} had changes beside the commit", r.number) } else { format!("run {} {}", r.number, verdict(&r.run).0) })
+            .map(|r| {
+                if r.tree.as_ref().is_some_and(|t| t.changed) {
+                    format!("run {} had changes beside the commit", r.number)
+                } else {
+                    format!("run {} {}", r.number, verdict(&r.run).0)
+                }
+            })
             .collect();
         refuse(said.join(", "))
     }
@@ -679,16 +1058,27 @@ impl ProgramBody {
     /// The landing a told outcome belongs to: by the act it was sent under, else the one landing in flight when no
     /// run is running.
     fn landing_of(view: &dyn View, told: &OutcomeTold) -> Option<String> {
-        if let Some(work) = view.get(&RowKey::new(LAND_SENT_ROW, told.act.to_stored().to_vec())).and_then(|row| row.read::<String>()) {
+        if let Some(work) = view
+            .get(&RowKey::new(LAND_SENT_ROW, told.act.to_stored().to_vec()))
+            .and_then(|row| row.read::<String>())
+        {
             return Some(work);
         }
-        if view.get(&RowKey::new(SENT_ROW, told.act.to_stored().to_vec())).is_some() {
+        if view
+            .get(&RowKey::new(SENT_ROW, told.act.to_stored().to_vec()))
+            .is_some()
+        {
             return None;
         }
         if Self::running(view).next().is_some() {
             return None;
         }
-        let mut landing = view.scan(&LANDING_ROW, b"").into_iter().filter_map(|(_, row)| landing_of_row(&row)).filter(|landing| landing.state == LandState::Landing);
+        let mut landing = view
+            .scan(&LANDING_ROW, b"")
+            .into_iter()
+            .filter(|(key, _)| !crate::hand_ins::is_slot_meta_key(key))
+            .filter_map(|(_, row)| landing_of_row(&row))
+            .filter(|landing| landing.state == LandState::Landing);
         match (landing.next(), landing.next()) {
             (Some(landing), None) => Some(landing.work),
             _ => None,
@@ -710,30 +1100,58 @@ impl ProgramBody {
     /// is still that hand-in in flight. A hand-in that replaced it (or a later landing of it) stands as it reads, its
     /// own landing still to come; the outcome is kept with the landing as sent, under its act. A landing sent before
     /// the sent row kept it ends on the work id's landing, as before.
-    fn land_outcome(&self, view: &dyn View, work: &str, told: OutcomeTold) -> Result<Answer, Refusal> {
+    fn land_outcome(
+        &self,
+        view: &dyn View,
+        work: &str,
+        told: OutcomeTold,
+    ) -> Result<Answer, Refusal> {
         let sent_key = RowKey::new(LAND_SENT_ROW, told.act.to_stored().to_vec());
-        let sent = view.get(&sent_key).and_then(|row| row.read::<LandSent>().map(|sent| (row, sent)));
-        let Some(kept) = view.get(&landing_key(work)) else { return Ok(Answer::default()) };
-        let Some(mut landing) = landing_of_row(&kept) else { return Ok(Answer::default()) };
+        let sent = view.get(&sent_key).and_then(|row| {
+            crate::hand_ins::read_sent_record(&row).map(|(sent, accepted)| (row, sent, accepted))
+        });
+        let slot_key = landing_key(work);
+        let Some(kept) = view.get(&slot_key) else {
+            return Ok(Answer::default());
+        };
+        let Some(mut landing) = landing_of_row(&kept) else {
+            return Ok(Answer::default());
+        };
         // The same head, receipt and try can all recur. Only the landing written with
         // this send can take its outcome.
-        let superseded = sent.filter(|(row, sent)| {
-            row.stamp != kept.stamp || !Self::still_sent(&landing, &sent.landing)
-        });
-        if let Some((row, mut sent)) = superseded {
-            sent.landing.machine = Some(row.stamp.machine);
-            Self::told_on(&mut sent.landing, told.outcome);
-            return Ok(Answer { batch: Batch::new().put(Draft::of(sent_key, LAND_SENT_ROW, row.place, &sent)), output: out(&()), ..Answer::default() });
-        }
+        let sent_accepted = match sent {
+            Some((row, mut sent, accepted))
+                if row.stamp != kept.stamp || !Self::still_sent(&landing, &sent.landing) =>
+            {
+                sent.landing.machine = Some(row.stamp.machine);
+                Self::told_on(&mut sent.landing, told.outcome);
+                let record = crate::hand_ins::sent_record(sent, accepted);
+                return Ok(Answer {
+                    batch: Batch::new().put(Draft::of(sent_key, LAND_SENT_ROW, row.place, &record)),
+                    output: out(&()),
+                    ..Answer::default()
+                });
+            }
+            Some((_, _, accepted)) => accepted,
+            None => crate::hand_ins::slot_accepted(view, &kept, work),
+        };
         landing.machine = Some(kept.stamp.machine);
         Self::told_on(&mut landing, told.outcome);
-        Ok(Answer { batch: Batch::new().put(Draft::of(landing_key(work), LANDING_ROW, kept.place, &landing)), output: out(&()), ..Answer::default() })
+        let batch = Batch::new().put(Draft::of(slot_key, LANDING_ROW, kept.place, &landing));
+        let batch = crate::hand_ins::sync_slot_meta(view, batch, kept.place, work, sent_accepted);
+        Ok(Answer {
+            batch,
+            output: out(&()),
+            ..Answer::default()
+        })
     }
 
     /// What a landing program's outcome makes of the landing it was sent for.
     fn told_on(landing: &mut LandingSeen, outcome: OutsideOutcome) {
         match outcome {
-            OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer).and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok()) {
+            OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer)
+                .and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok())
+            {
                 Some(ended) => landing_told(landing, &ended),
                 None => {
                     landing.state = LandState::Cut;
@@ -742,13 +1160,20 @@ impl ProgramBody {
             },
             OutsideOutcome::Failed { word } if word.as_str() == "gate.send_failed" => {
                 landing.state = LandState::Failed;
-                landing.why = Some(format!("the landing program was not started in {}: {}", landing.repo, word.as_str()));
+                landing.why = Some(format!(
+                    "the landing program was not started in {}: {}",
+                    landing.repo,
+                    word.as_str()
+                ));
             }
             // A CUT SAYS WHY (row m3-landing-survives-restart): its host stopped while it ran and it was not finished
             // after the start; the next landing finds what it published and keeps its place in the turn
             OutsideOutcome::Failed { word } => {
                 landing.state = LandState::Cut;
-                landing.why = Some(format!("cut: the landing ended without its answer ({}), as when its host stops while it runs; land it again (what it published stands and is found)", word.as_str()));
+                landing.why = Some(format!(
+                    "cut: the landing ended without its answer ({}), as when its host stops while it runs; land it again (what it published stands and is found)",
+                    word.as_str()
+                ));
             }
             OutsideOutcome::NotConfirmed => {
                 landing.state = LandState::Cut;
@@ -760,17 +1185,30 @@ impl ProgramBody {
 
     fn landing(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let work: String = args(input)?;
-        let not_in = || Refusal::new(words::NOT_HANDED_IN, format!("nothing is handed in under the work id {work}"));
+        let not_in = || {
+            Refusal::new(
+                words::NOT_HANDED_IN,
+                format!("nothing is handed in under the work id {work}"),
+            )
+        };
         let kept = view.get(&landing_key(&work)).ok_or_else(not_in)?;
         let mut landing = landing_of_row(&kept).ok_or_else(not_in)?;
         landing.machine = landing.machine.or(Some(kept.stamp.machine));
         landing.reads = reads_of(landing.state).to_string();
-        Ok(Answer { output: out(&landing), ..Answer::default() })
+        Ok(Answer {
+            output: out(&landing),
+            ..Answer::default()
+        })
     }
 
     /// The runs still running, as the key of the row each is kept in: its receipt, or a run kept before receipts.
     fn running(view: &dyn View) -> impl Iterator<Item = RowKey> {
-        let before = view.scan(&RUN_ROW, b"").into_iter().filter_map(|(_, row)| row.read::<RunRow>()).filter(|run| run.state == State::Running).map(|run| run_key(&run.asked.work));
+        let before = view
+            .scan(&RUN_ROW, b"")
+            .into_iter()
+            .filter_map(|(_, row)| row.read::<RunRow>())
+            .filter(|run| run.state == State::Running)
+            .map(|run| run_key(&run.asked.work));
         let receipts = view
             .scan(&RECEIPT_ROW, b"")
             .into_iter()
@@ -782,9 +1220,15 @@ impl ProgramBody {
     /// The row of the run a told outcome belongs to: the receipt of the act it was sent under (or the run kept before
     /// receipts under that act's work), else the one run that is still running.
     fn run_of(view: &dyn View, told: &OutcomeTold) -> Option<RowKey> {
-        if let Some(work) = view.get(&RowKey::new(SENT_ROW, told.act.to_stored().to_vec())).and_then(|row| row.read::<String>()) {
+        if let Some(work) = view
+            .get(&RowKey::new(SENT_ROW, told.act.to_stored().to_vec()))
+            .and_then(|row| row.read::<String>())
+        {
             let act = told.act.to_hex();
-            if let Some((key, _, _)) = receipts(view, &work).into_iter().find(|(_, _, r)| r.receipt == act) {
+            if let Some((key, _, _)) = receipts(view, &work)
+                .into_iter()
+                .find(|(_, _, r)| r.receipt == act)
+            {
                 return Some(key);
             }
             return Some(run_key(&work));
@@ -801,16 +1245,32 @@ impl ProgramBody {
         if let Some(work) = Self::landing_of(view, &told) {
             return self.land_outcome(view, &work, told);
         }
-        let Some(key) = Self::run_of(view, &told) else { return Ok(Answer::default()) };
-        let Some(kept) = view.get(&key) else { return Ok(Answer::default()) };
-        let mut receipt = if key.table == RECEIPT_ROW { receipt_of_row(&kept) } else { None };
-        let Some(mut run) = receipt.as_ref().map(|r| r.run.clone()).or_else(|| kept.read::<RunRow>()) else { return Ok(Answer::default()) };
+        let Some(key) = Self::run_of(view, &told) else {
+            return Ok(Answer::default());
+        };
+        let Some(kept) = view.get(&key) else {
+            return Ok(Answer::default());
+        };
+        let mut receipt = if key.table == RECEIPT_ROW {
+            receipt_of_row(&kept)
+        } else {
+            None
+        };
+        let Some(mut run) = receipt
+            .as_ref()
+            .map(|r| r.run.clone())
+            .or_else(|| kept.read::<RunRow>())
+        else {
+            return Ok(Answer::default());
+        };
         run.machine = Some(kept.stamp.machine);
         let mut tree = None;
         let mut fence = None;
         let mut admitted = None;
         match told.outcome {
-            OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer).and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok()) {
+            OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer)
+                .and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok())
+            {
                 Some(ended) => {
                     run.state = State::Ended;
                     run.exit = ended.exit;
@@ -843,21 +1303,37 @@ impl ProgramBody {
             }
             None => Batch::new().put(Draft::of(key, RUN_ROW, kept.place, &run)),
         };
-        Ok(Answer { batch, output: out(&()), ..Answer::default() })
+        Ok(Answer {
+            batch,
+            output: out(&()),
+            ..Answer::default()
+        })
     }
 
     fn read(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let work: String = args(input)?;
-        let no_run = || Refusal::new(words::NO_SUCH_RUN, format!("no run is kept under the work id {work}"));
+        let no_run = || {
+            Refusal::new(
+                words::NO_SUCH_RUN,
+                format!("no run is kept under the work id {work}"),
+            )
+        };
         let seen = match receipts(view, &work).pop() {
-            Some((_, kept, receipt)) => seen(work.clone(), receipt.run.clone(), &kept, Some(&receipt)),
+            Some((_, kept, receipt)) => {
+                seen(work.clone(), receipt.run.clone(), &kept, Some(&receipt))
+            }
             None => {
                 let kept = view.get(&run_key(&work)).ok_or_else(no_run)?;
-                let run: RunRow = kept.read().ok_or_else(|| Refusal::new(words::NO_SUCH_RUN, "the kept run does not read"))?;
+                let run: RunRow = kept.read().ok_or_else(|| {
+                    Refusal::new(words::NO_SUCH_RUN, "the kept run does not read")
+                })?;
                 seen(work.clone(), run, &kept, None)
             }
         };
-        Ok(Answer { output: out(&seen), ..Answer::default() })
+        Ok(Answer {
+            output: out(&seen),
+            ..Answer::default()
+        })
     }
 
     /// Every run under a work id, each its own receipt, the first first (a run kept before receipts is the first).
@@ -870,12 +1346,23 @@ impl ProgramBody {
             }
         }
         for (_, kept, receipt) in receipts(view, &work) {
-            all.push(seen(work.clone(), receipt.run.clone(), &kept, Some(&receipt)));
+            all.push(seen(
+                work.clone(),
+                receipt.run.clone(),
+                &kept,
+                Some(&receipt),
+            ));
         }
         if all.is_empty() {
-            return Err(Refusal::new(words::NO_SUCH_RUN, format!("no run is kept under the work id {work}")));
+            return Err(Refusal::new(
+                words::NO_SUCH_RUN,
+                format!("no run is kept under the work id {work}"),
+            ));
         }
-        Ok(Answer { output: out(&all), ..Answer::default() })
+        Ok(Answer {
+            output: out(&all),
+            ..Answer::default()
+        })
     }
 }
 
@@ -883,7 +1370,14 @@ impl CompiledBody for ProgramBody {
     fn pin(&self) -> Pin {
         crate::declaration().pin()
     }
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         match name {
             _ if name == &verbs::RUN => self.run(cx, view, input, core),
             _ if name == &verbs::READ => self.read(view, input),
@@ -901,7 +1395,13 @@ impl CompiledBody for ProgramBody {
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, "not a verb of program")),
         }
     }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
 }
@@ -914,46 +1414,188 @@ mod tests {
 
     fn told(line: &str) -> LandingSeen {
         let mut landing = LandingSeen {
-            work: "row-a".into(), repo: "/r".into(), branch: "row/a".into(), head: "abc".into(), handed_in_by: Id::of(Purpose::new("test.person"), &[b"a"]),
-            state: LandState::Landing, reads: "landing".into(), target: None, remote: None, landed_by: None, machine: None,
-            commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: None, after: None, grade: None, attempt: None,
+            work: "row-a".into(),
+            repo: "/r".into(),
+            branch: "row/a".into(),
+            head: "abc".into(),
+            handed_in_by: Id::of(Purpose::new("test.person"), &[b"a"]),
+            state: LandState::Landing,
+            reads: "landing".into(),
+            target: None,
+            remote: None,
+            landed_by: None,
+            machine: None,
+            commit: None,
+            scan: None,
+            hits: Vec::new(),
+            files: Vec::new(),
+            why: None,
+            receipt: None,
+            after: None,
+            grade: None,
+            attempt: None,
         };
-        landing_told(&mut landing, &ProcessAnswer { exit: Some(0), millis: 1, out: vec!["noise".into(), line.into()], err: Vec::new(), tree: None, fence: None, refused: None, admitted: None });
+        landing_told(
+            &mut landing,
+            &ProcessAnswer {
+                exit: Some(0),
+                millis: 1,
+                out: vec!["noise".into(), line.into()],
+                err: Vec::new(),
+                tree: None,
+                fence: None,
+                refused: None,
+                admitted: None,
+            },
+        );
         landing
     }
 
     #[test]
     fn the_landing_line_is_kept_on_the_row() {
         let landed = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
-        assert_eq!((landed.state, landed.commit.as_deref(), landed.scan.as_deref()), (LandState::Landed, Some("0123abcd"), Some("ran before the push: text scan, 0 hits")));
+        assert_eq!(
+            (
+                landed.state,
+                landed.commit.as_deref(),
+                landed.scan.as_deref()
+            ),
+            (
+                LandState::Landed,
+                Some("0123abcd"),
+                Some("ran before the push: text scan, 0 hits")
+            )
+        );
         let stopped = told("LAND stopped 1 | secret.txt (a key shape)");
-        assert_eq!((stopped.state, stopped.hits.clone()), (LandState::Stopped, vec!["secret.txt (a key shape)".to_string()]));
-        let back = told("LAND handed-back the merge with main at e4174e0 conflicts | README\tsrc/a.rs\tthe plan.md");
-        assert_eq!((back.state, back.files.clone()), (LandState::HandedBack, vec!["README".to_string(), "src/a.rs".to_string(), "the plan.md".to_string()]));
-        let hit = told("LAND scan-hit the scan exited 1 on the merged tree with main at e4174e0; nothing was pushed | notes/token.txt:3, src/a.rs:12");
-        assert_eq!((hit.state, hit.hits.clone(), hit.commit.clone()), (LandState::HandedIn, vec!["notes/token.txt:3".to_string(), "src/a.rs:12".to_string()], None));
+        assert_eq!(
+            (stopped.state, stopped.hits.clone()),
+            (
+                LandState::Stopped,
+                vec!["secret.txt (a key shape)".to_string()]
+            )
+        );
+        let back = told(
+            "LAND handed-back the merge with main at e4174e0 conflicts | README\tsrc/a.rs\tthe plan.md",
+        );
+        assert_eq!(
+            (back.state, back.files.clone()),
+            (
+                LandState::HandedBack,
+                vec![
+                    "README".to_string(),
+                    "src/a.rs".to_string(),
+                    "the plan.md".to_string()
+                ]
+            )
+        );
+        let hit = told(
+            "LAND scan-hit the scan exited 1 on the merged tree with main at e4174e0; nothing was pushed | notes/token.txt:3, src/a.rs:12",
+        );
+        assert_eq!(
+            (hit.state, hit.hits.clone(), hit.commit.clone()),
+            (
+                LandState::HandedIn,
+                vec!["notes/token.txt:3".to_string(), "src/a.rs:12".to_string()],
+                None
+            )
+        );
         let why = hit.why.clone().unwrap_or_default();
-        assert!(why.starts_with("land.scan_hit: the scan exited 1") && why.ends_with("at notes/token.txt:3, src/a.rs:12"), "{why}");
-        let unnamed = told("LAND scan-hit the scan exited 2 on the merged tree with main at e4174e0; nothing was pushed |");
-        assert_eq!((unnamed.state, unnamed.hits.len()), (LandState::HandedIn, 0));
-        assert!(unnamed.why.unwrap_or_default().ends_with("it named no file and line of the merged tree"));
-        let parity = told("LAND landed 0123abcd | ran before the push: scan: 0 hits, 0 hits | after: ran at 0123abcd | grade: 8 of 8 |");
-        assert_eq!((parity.state, parity.after.as_deref(), parity.grade.as_deref(), parity.why.clone()), (LandState::Landed, Some("after: ran at 0123abcd"), Some("grade: 8 of 8"), None));
-        assert_eq!(parity.scan.as_deref(), Some("ran before the push: scan: 0 hits, 0 hits"));
-        let red = told("LAND landed 0123abcd | ran before the push: 0 hits | after: not set | grade: 7 of 8 | land.grade_red: the grade exited 1 on 0123abcd");
-        assert_eq!((red.state, red.commit.as_deref(), red.after.as_deref(), red.grade.as_deref()), (LandState::Landed, Some("0123abcd"), Some("after: not set"), Some("grade: 7 of 8")));
-        assert_eq!(red.why.as_deref(), Some("land.grade_red: the grade exited 1 on 0123abcd"), "a red grade is named and the row stays landed");
-        let failed = told("LAND landed 0123abcd | ran before the push: 0 hits | after: broke | grade: not set | land.after_failed: the after exited 2 on 0123abcd");
-        assert_eq!((failed.state, failed.why.as_deref()), (LandState::Landed, Some("land.after_failed: the after exited 2 on 0123abcd")));
+        assert!(
+            why.starts_with("land.scan_hit: the scan exited 1")
+                && why.ends_with("at notes/token.txt:3, src/a.rs:12"),
+            "{why}"
+        );
+        let unnamed = told(
+            "LAND scan-hit the scan exited 2 on the merged tree with main at e4174e0; nothing was pushed |",
+        );
+        assert_eq!(
+            (unnamed.state, unnamed.hits.len()),
+            (LandState::HandedIn, 0)
+        );
+        assert!(
+            unnamed
+                .why
+                .unwrap_or_default()
+                .ends_with("it named no file and line of the merged tree")
+        );
+        let parity = told(
+            "LAND landed 0123abcd | ran before the push: scan: 0 hits, 0 hits | after: ran at 0123abcd | grade: 8 of 8 |",
+        );
+        assert_eq!(
+            (
+                parity.state,
+                parity.after.as_deref(),
+                parity.grade.as_deref(),
+                parity.why.clone()
+            ),
+            (
+                LandState::Landed,
+                Some("after: ran at 0123abcd"),
+                Some("grade: 8 of 8"),
+                None
+            )
+        );
+        assert_eq!(
+            parity.scan.as_deref(),
+            Some("ran before the push: scan: 0 hits, 0 hits")
+        );
+        let red = told(
+            "LAND landed 0123abcd | ran before the push: 0 hits | after: not set | grade: 7 of 8 | land.grade_red: the grade exited 1 on 0123abcd",
+        );
+        assert_eq!(
+            (
+                red.state,
+                red.commit.as_deref(),
+                red.after.as_deref(),
+                red.grade.as_deref()
+            ),
+            (
+                LandState::Landed,
+                Some("0123abcd"),
+                Some("after: not set"),
+                Some("grade: 7 of 8")
+            )
+        );
+        assert_eq!(
+            red.why.as_deref(),
+            Some("land.grade_red: the grade exited 1 on 0123abcd"),
+            "a red grade is named and the row stays landed"
+        );
+        let failed = told(
+            "LAND landed 0123abcd | ran before the push: 0 hits | after: broke | grade: not set | land.after_failed: the after exited 2 on 0123abcd",
+        );
+        assert_eq!(
+            (failed.state, failed.why.as_deref()),
+            (
+                LandState::Landed,
+                Some("land.after_failed: the after exited 2 on 0123abcd")
+            )
+        );
         let older = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
-        assert_eq!((older.after, older.grade, older.why), (None, None, None), "an older landing program said the scan's part alone");
-        let red_build = told("LAND build-red the merged tree with main at e4174e0 does not build (Cargo.toml: cargo build --workspace --all-targets exited 101); nothing was pushed | uses/src/lib.rs:1:35: error[E0425]: cannot find function `value` in crate `corex`");
-        assert_eq!((red_build.state, red_build.commit.clone()), (LandState::HandedBack, None));
+        assert_eq!(
+            (older.after, older.grade, older.why),
+            (None, None, None),
+            "an older landing program said the scan's part alone"
+        );
+        let red_build = told(
+            "LAND build-red the merged tree with main at e4174e0 does not build (Cargo.toml: cargo build --workspace --all-targets exited 101); nothing was pushed | uses/src/lib.rs:1:35: error[E0425]: cannot find function `value` in crate `corex`",
+        );
+        assert_eq!(
+            (red_build.state, red_build.commit.clone()),
+            (LandState::HandedBack, None)
+        );
         let why = red_build.why.clone().unwrap_or_default();
         assert!(why.starts_with("land.build_red: the merged tree with main at e4174e0 does not build") && why.ends_with("its lines: uses/src/lib.rs:1:35: error[E0425]: cannot find function `value` in crate `corex`"), "{why}");
-        let red_guard = told("LAND guard-red the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed | step 2 red: no answer\tguard: 4 of 5");
+        let red_guard = told(
+            "LAND guard-red the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed | step 2 red: no answer\tguard: 4 of 5",
+        );
         assert_eq!(red_guard.state, LandState::HandedBack);
-        assert_eq!(red_guard.why.as_deref(), Some("land.guard_red: the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed; its lines: step 2 red: no answer; guard: 4 of 5"));
+        assert_eq!(
+            red_guard.why.as_deref(),
+            Some(
+                "land.guard_red: the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed; its lines: step 2 red: no answer; guard: 4 of 5"
+            )
+        );
         let moved = told("LAND handed-back the branch row/a is not in the repository |");
         assert_eq!((moved.state, moved.files.len()), (LandState::HandedBack, 0));
         assert_eq!(told("nothing").state, LandState::Failed);
@@ -965,14 +1607,41 @@ mod tests {
         use crate::forms::LandingReceipt;
         let now = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
         let kept = LandingReceipt {
-            work: now.work.clone(), repo: now.repo.clone(), branch: now.branch.clone(), head: now.head.clone(), handed_in_by: now.handed_in_by, state: now.state,
-            reads: now.reads.clone(), target: None, remote: None, landed_by: None, machine: None, commit: now.commit.clone(), scan: now.scan.clone(),
-            hits: Vec::new(), files: Vec::new(), why: None, receipt: Some("r".into()),
+            work: now.work.clone(),
+            repo: now.repo.clone(),
+            branch: now.branch.clone(),
+            head: now.head.clone(),
+            handed_in_by: now.handed_in_by,
+            state: now.state,
+            reads: now.reads.clone(),
+            target: None,
+            remote: None,
+            landed_by: None,
+            machine: None,
+            commit: now.commit.clone(),
+            scan: now.scan.clone(),
+            hits: Vec::new(),
+            files: Vec::new(),
+            why: None,
+            receipt: Some("r".into()),
         };
         let bytes = postcard::to_allocvec(&kept).expect("plain data");
-        assert!(postcard::from_bytes::<LandingSeen>(&bytes).is_err(), "the older form does not read as the new one");
-        let read = LandingSeen::from(postcard::from_bytes::<LandingReceipt>(&bytes).expect("the older form reads"));
-        assert_eq!((read.receipt.as_deref(), read.after, read.grade, read.commit.as_deref()), (Some("r"), None, None, Some("0123abcd")));
+        assert!(
+            postcard::from_bytes::<LandingSeen>(&bytes).is_err(),
+            "the older form does not read as the new one"
+        );
+        let read = LandingSeen::from(
+            postcard::from_bytes::<LandingReceipt>(&bytes).expect("the older form reads"),
+        );
+        assert_eq!(
+            (
+                read.receipt.as_deref(),
+                read.after,
+                read.grade,
+                read.commit.as_deref()
+            ),
+            (Some("r"), None, None, Some("0123abcd"))
+        );
     }
 
     #[test]
@@ -980,22 +1649,54 @@ mod tests {
         let mut landed = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
         landed.target = Some("main".into());
         landed.remote = Some("origin".into());
-        let asked = |target: &str, remote: &str| LandArgs { work: "row-a".into(), target: target.into(), remote: remote.into(), private: String::new() };
-        assert!(ProgramBody::landed_already(&landed, &asked("main", "origin")));
-        assert!(!ProgramBody::landed_already(&landed, &asked("next", "origin")), "another target is a landing of its own");
-        assert!(!ProgramBody::landed_already(&landed, &asked("main", "elsewhere")), "another remote is a landing of its own");
+        let asked = |target: &str, remote: &str| LandArgs {
+            work: "row-a".into(),
+            target: target.into(),
+            remote: remote.into(),
+            private: String::new(),
+        };
+        assert!(ProgramBody::landed_already(
+            &landed,
+            &asked("main", "origin")
+        ));
+        assert!(
+            !ProgramBody::landed_already(&landed, &asked("next", "origin")),
+            "another target is a landing of its own"
+        );
+        assert!(
+            !ProgramBody::landed_already(&landed, &asked("main", "elsewhere")),
+            "another remote is a landing of its own"
+        );
         let back = told("LAND handed-back the merge with main at e4174e0 conflicts | README");
-        assert!(!ProgramBody::landed_already(&back, &asked("main", "origin")), "a landing handed back lands again");
+        assert!(
+            !ProgramBody::landed_already(&back, &asked("main", "origin")),
+            "a landing handed back lands again"
+        );
         let mut handed_in = landed.clone();
         handed_in.state = LandState::HandedIn;
-        assert!(!ProgramBody::landed_already(&handed_in, &asked("main", "origin")), "a new hand-in lands anew");
+        assert!(
+            !ProgramBody::landed_already(&handed_in, &asked("main", "origin")),
+            "a new hand-in lands anew"
+        );
         let mut in_flight = handed_in.clone();
         in_flight.state = LandState::Landing;
         in_flight.commit = None;
-        assert!(ProgramBody::in_flight_already(&in_flight, &asked("main", "origin")), "a landing in flight is not started twice");
-        assert!(!ProgramBody::in_flight_already(&in_flight, &asked("next", "origin")), "another target is a landing of its own");
-        assert!(!ProgramBody::in_flight_already(&in_flight, &asked("main", "elsewhere")), "another remote is a landing of its own");
-        assert!(!ProgramBody::in_flight_already(&landed, &asked("main", "origin")) && !ProgramBody::in_flight_already(&handed_in, &asked("main", "origin")));
+        assert!(
+            ProgramBody::in_flight_already(&in_flight, &asked("main", "origin")),
+            "a landing in flight is not started twice"
+        );
+        assert!(
+            !ProgramBody::in_flight_already(&in_flight, &asked("next", "origin")),
+            "another target is a landing of its own"
+        );
+        assert!(
+            !ProgramBody::in_flight_already(&in_flight, &asked("main", "elsewhere")),
+            "another remote is a landing of its own"
+        );
+        assert!(
+            !ProgramBody::in_flight_already(&landed, &asked("main", "origin"))
+                && !ProgramBody::in_flight_already(&handed_in, &asked("main", "origin"))
+        );
     }
 
     /// TEAM3-01: an outcome is written on the kept landing only while it is the hand-in that was sent, in flight; the
@@ -1005,32 +1706,107 @@ mod tests {
         use crate::forms::{LandSent, LandingAfter};
         let by = Id::of(Purpose::new("test.person"), &[b"a"]);
         let sent = LandingSeen {
-            work: "row-a".into(), repo: "/r".into(), branch: "row/a".into(), head: "h1".into(), handed_in_by: by,
-            state: LandState::Landing, reads: "landing".into(), target: Some("main".into()), remote: Some("origin".into()), landed_by: Some(by), machine: None,
-            commit: None, scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: Some("r1".into()), after: None, grade: None,
+            work: "row-a".into(),
+            repo: "/r".into(),
+            branch: "row/a".into(),
+            head: "h1".into(),
+            handed_in_by: by,
+            state: LandState::Landing,
+            reads: "landing".into(),
+            target: Some("main".into()),
+            remote: Some("origin".into()),
+            landed_by: Some(by),
+            machine: None,
+            commit: None,
+            scan: None,
+            hits: Vec::new(),
+            files: Vec::new(),
+            why: None,
+            receipt: Some("r1".into()),
+            after: None,
+            grade: None,
             attempt: Some(Id::of(Purpose::new("test.try"), &[b"1"])),
         };
-        assert!(ProgramBody::still_sent(&sent, &sent), "the landing sent, still in flight, takes its outcome");
+        assert!(
+            ProgramBody::still_sent(&sent, &sent),
+            "the landing sent, still in flight, takes its outcome"
+        );
         let mut replaced = sent.clone();
-        (replaced.head, replaced.receipt, replaced.state, replaced.target, replaced.remote) = ("h2".into(), None, LandState::HandedIn, None, None);
-        assert!(!ProgramBody::still_sent(&replaced, &sent), "a hand-in that replaced it does not take its outcome");
+        (
+            replaced.head,
+            replaced.receipt,
+            replaced.state,
+            replaced.target,
+            replaced.remote,
+        ) = ("h2".into(), None, LandState::HandedIn, None, None);
+        assert!(
+            !ProgramBody::still_sent(&replaced, &sent),
+            "a hand-in that replaced it does not take its outcome"
+        );
         let mut sent_again = replaced.clone();
-        (sent_again.state, sent_again.receipt, sent_again.target, sent_again.remote) = (LandState::Landing, Some("r2".into()), Some("main".into()), Some("origin".into()));
-        assert!(!ProgramBody::still_sent(&sent_again, &sent), "nor its own landing in flight");
+        (
+            sent_again.state,
+            sent_again.receipt,
+            sent_again.target,
+            sent_again.remote,
+        ) = (
+            LandState::Landing,
+            Some("r2".into()),
+            Some("main".into()),
+            Some("origin".into()),
+        );
+        assert!(
+            !ProgramBody::still_sent(&sent_again, &sent),
+            "nor its own landing in flight"
+        );
         let mut other_try = sent.clone();
         other_try.attempt = Some(Id::of(Purpose::new("test.try"), &[b"2"]));
-        assert!(!ProgramBody::still_sent(&other_try, &sent), "nor the same head handed in under another try");
-        let body = postcard::to_allocvec(&LandSent { work: "row-a".into(), landing: sent.clone() }).expect("plain data");
-        assert_eq!(postcard::from_bytes::<String>(&body).expect("the work id reads"), "row-a");
+        assert!(
+            !ProgramBody::still_sent(&other_try, &sent),
+            "nor the same head handed in under another try"
+        );
+        let body = postcard::to_allocvec(&LandSent {
+            work: "row-a".into(),
+            landing: sent.clone(),
+        })
+        .expect("plain data");
+        assert_eq!(
+            postcard::from_bytes::<String>(&body).expect("the work id reads"),
+            "row-a"
+        );
         let before = LandingAfter {
-            work: sent.work.clone(), repo: sent.repo.clone(), branch: sent.branch.clone(), head: sent.head.clone(), handed_in_by: by, state: sent.state,
-            reads: sent.reads.clone(), target: sent.target.clone(), remote: sent.remote.clone(), landed_by: sent.landed_by, machine: None, commit: None,
-            scan: None, hits: Vec::new(), files: Vec::new(), why: None, receipt: sent.receipt.clone(), after: Some("after: not set".into()), grade: None,
+            work: sent.work.clone(),
+            repo: sent.repo.clone(),
+            branch: sent.branch.clone(),
+            head: sent.head.clone(),
+            handed_in_by: by,
+            state: sent.state,
+            reads: sent.reads.clone(),
+            target: sent.target.clone(),
+            remote: sent.remote.clone(),
+            landed_by: sent.landed_by,
+            machine: None,
+            commit: None,
+            scan: None,
+            hits: Vec::new(),
+            files: Vec::new(),
+            why: None,
+            receipt: sent.receipt.clone(),
+            after: Some("after: not set".into()),
+            grade: None,
         };
         let bytes = postcard::to_allocvec(&before).expect("plain data");
-        assert!(postcard::from_bytes::<LandingSeen>(&bytes).is_err(), "a landing kept before the try does not read as one with a try");
-        let read = LandingSeen::from(postcard::from_bytes::<LandingAfter>(&bytes).expect("it reads in its own form"));
-        assert_eq!((read.attempt, read.after.as_deref(), read.receipt.as_deref()), (None, Some("after: not set"), Some("r1")));
+        assert!(
+            postcard::from_bytes::<LandingSeen>(&bytes).is_err(),
+            "a landing kept before the try does not read as one with a try"
+        );
+        let read = LandingSeen::from(
+            postcard::from_bytes::<LandingAfter>(&bytes).expect("it reads in its own form"),
+        );
+        assert_eq!(
+            (read.attempt, read.after.as_deref(), read.receipt.as_deref()),
+            (None, Some("after: not set"), Some("r1"))
+        );
     }
 
     /// TEAM2-05: a landing kept at a restore reads landed at the copy's commit from its branch; asked again it stands.
@@ -1038,29 +1814,75 @@ mod tests {
     fn a_restored_landing_reads_landed_at_the_copys_commit_and_branch() {
         use crate::forms::RestoreLandingArgs;
         let by = Id::of(Purpose::new("test.person"), &[b"owner"]);
-        let asked = RestoreLandingArgs { work: "row-a".into(), branch: "row/a".into(), commit: "0123abcd".into() };
+        let asked = RestoreLandingArgs {
+            work: "row-a".into(),
+            branch: "row/a".into(),
+            commit: "0123abcd".into(),
+        };
         let kept = ProgramBody::restored(asked.clone(), by);
-        assert_eq!((kept.state, kept.reads.as_str(), kept.commit.as_deref(), kept.branch.as_str(), kept.landed_by), (LandState::Landed, "landed", Some("0123abcd"), "row/a", Some(by)));
-        assert!(ProgramBody::restored_already(&kept, &asked), "the same restore again keeps what stands");
-        let other = RestoreLandingArgs { commit: "4567ef01".into(), ..asked.clone() };
-        assert!(!ProgramBody::restored_already(&kept, &other), "another commit is kept anew");
+        assert_eq!(
+            (
+                kept.state,
+                kept.reads.as_str(),
+                kept.commit.as_deref(),
+                kept.branch.as_str(),
+                kept.landed_by
+            ),
+            (
+                LandState::Landed,
+                "landed",
+                Some("0123abcd"),
+                "row/a",
+                Some(by)
+            )
+        );
+        assert!(
+            ProgramBody::restored_already(&kept, &asked),
+            "the same restore again keeps what stands"
+        );
+        let other = RestoreLandingArgs {
+            commit: "4567ef01".into(),
+            ..asked.clone()
+        };
+        assert!(
+            !ProgramBody::restored_already(&kept, &other),
+            "another commit is kept anew"
+        );
         let mut handed_in = kept.clone();
         handed_in.state = LandState::HandedIn;
-        assert!(!ProgramBody::restored_already(&handed_in, &asked), "a row handed in is not a landing that stands");
+        assert!(
+            !ProgramBody::restored_already(&handed_in, &asked),
+            "a row handed in is not a landing that stands"
+        );
     }
 
     #[test]
     fn a_run_passes_only_at_exit_zero_with_the_expected_lines_printed_last() {
         let run = |exit: Option<i32>, out: &[&str]| RunRow {
-            asked: RunArgs { work: "w".into(), worktree: "/w".into(), command: "c".into(), expect: "green".into(), env: Vec::new() },
-            who: Id::of(Purpose::new("test.person"), &[b"a"]), machine: None, state: State::Ended, exit, millis: 1,
-            last_lines: printed(out), last_error_lines: Vec::new(), not_started: None,
+            asked: RunArgs {
+                work: "w".into(),
+                worktree: "/w".into(),
+                command: "c".into(),
+                expect: "green".into(),
+                env: Vec::new(),
+            },
+            who: Id::of(Purpose::new("test.person"), &[b"a"]),
+            machine: None,
+            state: State::Ended,
+            exit,
+            millis: 1,
+            last_lines: printed(out),
+            last_error_lines: Vec::new(),
+            not_started: None,
         };
         assert_eq!(verdict(&run(Some(0), &["green"])).0, "done command passed");
         assert_eq!(verdict(&run(Some(7), &["green"])).0, "exited 7");
         assert_eq!(verdict(&run(None, &["green"])).0, "ended by a signal");
         let (reads, differs) = verdict(&run(Some(0), &["red"]));
-        assert_eq!((reads.as_str(), differs.map(|d| d.printed)), ("did not print what it should", Some("red".to_string())));
+        assert_eq!(
+            (reads.as_str(), differs.map(|d| d.printed)),
+            ("did not print what it should", Some("red".to_string()))
+        );
     }
 
     /// TEAM-21: the hand-in reads the claim from `tasks.get`'s own answer; its copies of the input and of the answer's
@@ -1072,19 +1894,66 @@ mod tests {
         let id = |what: &[u8]| Id::of(Purpose::new("test.task"), &[what]);
         let task = id(b"task");
         let ours = postcard::to_allocvec(&TaskRef { task }).expect("plain data");
-        assert_eq!(ours, postcard::to_allocvec(&pack_tasks::forms::TaskRef { task }).expect("plain data"));
-        for (holder, state) in [(Some(id(b"holder")), TaskState::Taken), (None, TaskState::Open), (Some(id(b"other")), TaskState::Blocked)] {
+        assert_eq!(
+            ours,
+            postcard::to_allocvec(&pack_tasks::forms::TaskRef { task }).expect("plain data")
+        );
+        for (holder, state) in [
+            (Some(id(b"holder")), TaskState::Taken),
+            (None, TaskState::Open),
+            (Some(id(b"other")), TaskState::Blocked),
+        ] {
             let seen = TaskSeen {
-                task, line: "t21".into(), role: Role::Ask, state, ready: true, parent: Some(id(b"parent")), waits_on: vec![id(b"dep")],
-                due: Some(core_pack_api::rows::scope::Moment(7)), type_ref: None, owner: Some(id(b"owner")), assignee: Some(id(b"assignee")),
-                holder, attempt: Some(id(b"try")), partner: None, open_to_take: true, watch: false, blocked_on: vec![id(b"b")], fork: None,
-                brief: None, result: None, ask: None,
+                task,
+                line: "t21".into(),
+                role: Role::Ask,
+                state,
+                ready: true,
+                parent: Some(id(b"parent")),
+                waits_on: vec![id(b"dep")],
+                due: Some(core_pack_api::rows::scope::Moment(7)),
+                type_ref: None,
+                owner: Some(id(b"owner")),
+                assignee: Some(id(b"assignee")),
+                holder,
+                attempt: Some(id(b"try")),
+                partner: None,
+                open_to_take: true,
+                watch: false,
+                blocked_on: vec![id(b"b")],
+                fork: None,
+                brief: None,
+                result: None,
+                ask: None,
                 key: super::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task),
                 done_at: None,
             };
-            let head: TaskHead = postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data")).expect("the head reads");
-            assert_eq!((head.task, head.holder, head.assignee, head.owner, head.role, head.state), (task, holder, Some(id(b"assignee")), Some(id(b"owner")), Role::Ask as u32, state as u32));
-            assert_eq!(head.attempt, Some(id(b"try")), "the hand-in reads the open try it carries (TEAM3-02)");
+            let head: TaskHead =
+                postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data"))
+                    .expect("the head reads");
+            assert_eq!(
+                (
+                    head.task,
+                    head.holder,
+                    head.assignee,
+                    head.owner,
+                    head.role,
+                    head.state
+                ),
+                (
+                    task,
+                    holder,
+                    Some(id(b"assignee")),
+                    Some(id(b"owner")),
+                    Role::Ask as u32,
+                    state as u32
+                )
+            );
+            assert_eq!(
+                head.attempt,
+                Some(id(b"try")),
+                "the hand-in reads the open try it carries (TEAM3-02)"
+            );
         }
     }
 
@@ -1096,19 +1965,62 @@ mod tests {
         use pack_tasks::forms::{Brief, Role, TaskSeen, TaskState};
         let id = |what: &[u8]| Id::of(Purpose::new("test.task"), &[what]);
         let task = id(b"task");
-        let done_means = vec!["bash tools/m2/check.sh".to_string(), "check: green".to_string()];
-        for brief in [Some(Brief { objective: "the piece".into(), intent: "unblocks step 7".into(), limits: vec!["no more".into()], read_first: vec!["h".into()], done_means: done_means.clone(), ask_when: vec!["stuck".into()] }), None] {
+        let done_means = vec![
+            "bash tools/m2/check.sh".to_string(),
+            "check: green".to_string(),
+        ];
+        for brief in [
+            Some(Brief {
+                objective: "the piece".into(),
+                intent: "unblocks step 7".into(),
+                limits: vec!["no more".into()],
+                read_first: vec!["h".into()],
+                done_means: done_means.clone(),
+                ask_when: vec!["stuck".into()],
+            }),
+            None,
+        ] {
             let seen = TaskSeen {
-                task, line: "row".into(), role: Role::Task, state: TaskState::Taken, ready: true, parent: None, waits_on: vec![id(b"dep")],
-                due: Some(core_pack_api::rows::scope::Moment(7)), type_ref: Some(id(b"type")), owner: Some(id(b"owner")), assignee: None,
-                holder: Some(id(b"holder")), attempt: Some(id(b"try")), partner: Some(id(b"partner")), open_to_take: true, watch: true,
-                blocked_on: vec![id(b"b")], fork: Some((id(b"x"), id(b"y"))), brief: brief.clone(), result: None, ask: None,
+                task,
+                line: "row".into(),
+                role: Role::Task,
+                state: TaskState::Taken,
+                ready: true,
+                parent: None,
+                waits_on: vec![id(b"dep")],
+                due: Some(core_pack_api::rows::scope::Moment(7)),
+                type_ref: Some(id(b"type")),
+                owner: Some(id(b"owner")),
+                assignee: None,
+                holder: Some(id(b"holder")),
+                attempt: Some(id(b"try")),
+                partner: Some(id(b"partner")),
+                open_to_take: true,
+                watch: true,
+                blocked_on: vec![id(b"b")],
+                fork: Some((id(b"x"), id(b"y"))),
+                brief: brief.clone(),
+                result: None,
+                ask: None,
                 key: super::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task),
                 done_at: None,
             };
-            let read: TaskBriefed = postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data")).expect("the answer reads to its brief");
-            assert_eq!((read.task, read.holder, read.attempt, read.fork), (task, Some(id(b"holder")), Some(id(b"try")), Some((id(b"x"), id(b"y")))));
-            assert_eq!(read.brief.map(|b| b.done_means), brief.map(|b| b.done_means));
+            let read: TaskBriefed =
+                postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data"))
+                    .expect("the answer reads to its brief");
+            assert_eq!(
+                (read.task, read.holder, read.attempt, read.fork),
+                (
+                    task,
+                    Some(id(b"holder")),
+                    Some(id(b"try")),
+                    Some((id(b"x"), id(b"y")))
+                )
+            );
+            assert_eq!(
+                read.brief.map(|b| b.done_means),
+                brief.map(|b| b.done_means)
+            );
         }
     }
 
@@ -1120,19 +2032,50 @@ mod tests {
         assert_eq!(Required::of(&means(&[])), None);
         assert_eq!(Required::of(&means(&["  ", "green"])), None);
         let test = Required::of(&means(&[" sh test.sh ", "test: ok"])).expect("a required test");
-        assert_eq!((test.command.as_str(), test.expect.as_str()), ("sh test.sh", "test: ok"));
+        assert_eq!(
+            (test.command.as_str(), test.expect.as_str()),
+            ("sh test.sh", "test: ok")
+        );
         let ran = |command: &str, expect: &str| RunRow {
-            asked: RunArgs { work: "w".into(), worktree: "/w".into(), command: command.into(), expect: expect.into(), env: Vec::new() },
-            who: Id::of(Purpose::new("test.person"), &[b"a"]), machine: None, state: State::Ended, exit: Some(0), millis: 1,
-            last_lines: vec![expect.into()], last_error_lines: Vec::new(), not_started: None,
+            asked: RunArgs {
+                work: "w".into(),
+                worktree: "/w".into(),
+                command: command.into(),
+                expect: expect.into(),
+                env: Vec::new(),
+            },
+            who: Id::of(Purpose::new("test.person"), &[b"a"]),
+            machine: None,
+            state: State::Ended,
+            exit: Some(0),
+            millis: 1,
+            last_lines: vec![expect.into()],
+            last_error_lines: Vec::new(),
+            not_started: None,
         };
         assert!(test.is_run_of(&ran("sh test.sh", "test: ok")));
-        assert!(test.is_run_of(&ran("sh test.sh  ", "3 passed\ntest: ok\n")), "an expectation that ends with the brief's holds it");
-        assert!(!test.is_run_of(&ran("echo test: ok", "test: ok")), "another command");
-        assert!(!test.is_run_of(&ran("sh test.sh", "")), "an expectation the brief's is not part of");
-        assert!(!test.is_run_of(&ran("sh test.sh", "test: ok\nmore")), "the brief's lines are not the last");
+        assert!(
+            test.is_run_of(&ran("sh test.sh  ", "3 passed\ntest: ok\n")),
+            "an expectation that ends with the brief's holds it"
+        );
+        assert!(
+            !test.is_run_of(&ran("echo test: ok", "test: ok")),
+            "another command"
+        );
+        assert!(
+            !test.is_run_of(&ran("sh test.sh", "")),
+            "an expectation the brief's is not part of"
+        );
+        assert!(
+            !test.is_run_of(&ran("sh test.sh", "test: ok\nmore")),
+            "the brief's lines are not the last"
+        );
         let any = Required::of(&means(&["sh test.sh"])).expect("a command alone");
-        assert!(any.is_run_of(&ran("sh test.sh", "")) && any.is_run_of(&ran("sh test.sh", "test: ok, 1 passed")), "no expected output: any");
+        assert!(
+            any.is_run_of(&ran("sh test.sh", ""))
+                && any.is_run_of(&ran("sh test.sh", "test: ok, 1 passed")),
+            "no expected output: any"
+        );
         assert!(!any.is_run_of(&ran("true", "")));
     }
 
@@ -1140,16 +2083,26 @@ mod tests {
     fn a_work_id_names_a_task_only_by_its_full_id() {
         let task = Id::of(Purpose::new("test.task"), &[b"task"]);
         assert_eq!(super::ProgramBody::task_named(&task.to_hex()), Some(task));
-        assert_eq!(super::ProgramBody::task_named(&task.to_hex().to_ascii_uppercase()), Some(task));
+        assert_eq!(
+            super::ProgramBody::task_named(&task.to_hex().to_ascii_uppercase()),
+            Some(task)
+        );
         assert_eq!(super::ProgramBody::task_named("land-row-a-20261207"), None);
         assert_eq!(super::ProgramBody::task_named(&task.to_hex()[..64]), None);
     }
 
     #[test]
     fn the_environment_pairs_go_to_the_landing_as_shell_words() {
-        let pairs = |list: &[(&str, &str)]| list.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect::<Vec<_>>();
+        let pairs = |list: &[(&str, &str)]| {
+            list.iter()
+                .map(|(n, v)| ((*n).to_string(), (*v).to_string()))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(shell_pairs(&[]), "");
-        assert_eq!(shell_pairs(&pairs(&[("A", "1"), ("B", "x y")])), "'A=1' 'B=x y'");
+        assert_eq!(
+            shell_pairs(&pairs(&[("A", "1"), ("B", "x y")])),
+            "'A=1' 'B=x y'"
+        );
         assert_eq!(shell_pairs(&pairs(&[("Q", "it's")])), "'Q=it'\\''s'");
     }
 
@@ -1159,10 +2112,27 @@ mod tests {
 
     #[test]
     fn the_expected_lines_are_the_last_lines_printed_or_the_first_line_that_differs_is_named() {
-        assert_eq!(held_against("7 of 7 green\n", &printed(&["building", "7 of 7 green", ""])), None);
-        let differs = held_against("7 of 7 green", &printed(&["building", "6 of 7 green"])).expect("it differs");
-        assert_eq!((differs.line, differs.expected.as_str(), differs.printed.as_str()), (1, "7 of 7 green", "6 of 7 green"));
+        assert_eq!(
+            held_against(
+                "7 of 7 green\n",
+                &printed(&["building", "7 of 7 green", ""])
+            ),
+            None
+        );
+        let differs = held_against("7 of 7 green", &printed(&["building", "6 of 7 green"]))
+            .expect("it differs");
+        assert_eq!(
+            (
+                differs.line,
+                differs.expected.as_str(),
+                differs.printed.as_str()
+            ),
+            (1, "7 of 7 green", "6 of 7 green")
+        );
         let short = held_against("a\nb", &printed(&["b"])).expect("a line is missing");
-        assert_eq!((short.line, short.expected.as_str(), short.printed.as_str()), (1, "a", ""));
+        assert_eq!(
+            (short.line, short.expected.as_str(), short.printed.as_str()),
+            (1, "a", "")
+        );
     }
 }

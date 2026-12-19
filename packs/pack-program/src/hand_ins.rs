@@ -4,24 +4,141 @@
 
 use crate::body::{ProgramBody, landing_key, landing_of_row, out};
 use crate::forms::{
-    HandInCut, HandInCutArgs, HandInCutSeen, HandInProof, HandInSeen, LandState, LandingSeen,
+    HandInCut, HandInCutArgs, HandInCutSeen, HandInProof, HandInSeen, LandSent, LandState,
+    LandingSeen,
 };
 use crate::{HAND_IN_ROW, LANDING_ROW, SCAN_HIT, tasks, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, Answer};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const PURPOSE: Purpose = Purpose::new("program.hand_in_basis");
+
+// Invalid UTF-8 prefix (`0xff`) keeps slot metadata disjoint from work-id keys in `LANDING_ROW`
+// while staying readable under `LANDING_ROW`'s table rule (even when `HAND_IN_ROW` is narrowed).
+const SLOT_META_KEY_PREFIX: &[u8] = b"\xffslot\0";
+// First 5 bytes decode in postcard as a ~536 MB varint length, so `landing_of_row` rejects it.
+const SLOT_META_MAGIC: [u8; 5] = [0xff, 0xff, 0xff, 0xff, 0x01];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SlotMeta {
+    magic: [u8; 5],
+    accepted: Option<Id>,
+}
+
+/// `LAND_SENT_ROW` payload: legacy `LandSent` prefix followed by the sent landing's exact
+/// acceptance id (`None` when the landing carried no acceptance proof).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SentRecord {
+    sent: LandSent,
+    accepted: Option<Id>,
+}
 
 /// A verified open-try task claim carried into [`accept`].
 pub(crate) struct AcceptedTask {
     pub task: Id,
     pub holder: Id,
     pub attempt: Id,
+}
+
+pub(crate) fn is_slot_meta_key(key: &[u8]) -> bool {
+    key.starts_with(SLOT_META_KEY_PREFIX)
+}
+
+fn slot_meta_key(task: Id) -> RowKey {
+    let mut key = Vec::with_capacity(SLOT_META_KEY_PREFIX.len() + 33);
+    key.extend_from_slice(SLOT_META_KEY_PREFIX);
+    key.extend_from_slice(&task.to_stored());
+    RowKey::new(LANDING_ROW, key)
+}
+
+fn slot_meta(view: &dyn View, task: Id) -> Option<(Row, SlotMeta)> {
+    let row = view.get(&slot_meta_key(task))?;
+    let meta = row
+        .read::<SlotMeta>()
+        .filter(|meta| meta.magic == SLOT_META_MAGIC)?;
+    Some((row, meta))
+}
+
+fn put_slot_meta(batch: Batch, place: Place, task: Id, accepted: Option<Id>) -> Batch {
+    let meta = SlotMeta {
+        magic: SLOT_META_MAGIC,
+        accepted,
+    };
+    batch.put(Draft::of(slot_meta_key(task), LANDING_ROW, place, &meta))
+}
+
+pub(crate) fn sync_slot_meta(
+    view: &dyn View,
+    batch: Batch,
+    place: Place,
+    work: &str,
+    accepted: Option<Id>,
+) -> Batch {
+    let Some(task) = ProgramBody::task_named(work) else {
+        return batch;
+    };
+    if accepted.is_some()
+        || slot_meta(view, task).is_some()
+        || task_place(view, task) == Some(place)
+    {
+        return put_slot_meta(batch, place, task, accepted);
+    }
+    batch
+}
+
+pub(crate) fn sent_record(sent: LandSent, accepted: Option<Id>) -> SentRecord {
+    SentRecord { sent, accepted }
+}
+
+pub(crate) fn read_sent_record(row: &Row) -> Option<(LandSent, Option<Id>)> {
+    row.read::<SentRecord>()
+        .map(|record| (record.sent, record.accepted))
+        .or_else(|| row.read::<LandSent>().map(|sent| (sent, None)))
+}
+
+fn is_proof_of(key: &[u8], row: &Row, place: Place, task: Id) -> bool {
+    row.place == place
+        && postcard::from_bytes::<(Place, Id, [u8; 8], Id)>(key)
+            .is_ok_and(|(key_place, key_task, _, _)| key_place == place && key_task == task)
+}
+
+fn has_visible_proof(view: &dyn View, place: Place, task: Id) -> bool {
+    view.scan(&HAND_IN_ROW, &out(&(place, task)))
+        .into_iter()
+        .any(|(key, row)| is_proof_of(&key, &row, place, task))
+}
+
+fn proof_at_stamp(view: &dyn View, place: Place, task: Id, stamp: &Stamp) -> Option<Id> {
+    view.scan(&HAND_IN_ROW, &out(&(place, task)))
+        .into_iter()
+        .find(|(key, row)| is_proof_of(key, row, place, task) && &row.stamp == stamp)
+        .and_then(|(_, row)| row.read::<HandInProof>())
+        .map(|proof| proof.id)
+}
+
+pub(crate) fn slot_accepted(view: &dyn View, kept: &Row, work: &str) -> Option<Id> {
+    let task = ProgramBody::task_named(work)?;
+    if let Some((meta_row, meta)) = slot_meta(view, task) {
+        if meta_row.stamp == kept.stamp {
+            return meta.accepted;
+        }
+    }
+    proof_at_stamp(view, kept.place, task, &kept.stamp)
+}
+
+fn is_task_slot(view: &dyn View, place: Place, work: &str, task: Id) -> bool {
+    slot_meta(view, task).is_some()
+        || view
+            .get(&landing_key(work))
+            .and_then(|row| landing_of_row(&row))
+            .is_some_and(|kept| kept.attempt.is_some())
+        || has_visible_proof(view, place, task)
 }
 
 // `tasks.get` includes descendants of the call place. Confirm the exact place against the
@@ -40,16 +157,18 @@ fn not_here() -> Refusal {
 }
 
 // A work id still has one legacy landing slot. A plain write elsewhere must not replace
-// a task's landing there, even when `tasks.get` hides that task from the writer.
+// a task's landing there, even when `tasks.get` hides that task from the writer, while
+// plain work under a non-task Id remains allowed across places.
 pub(crate) fn check_slot(view: &dyn View, place: Place, work: &str) -> Result<(), Refusal> {
     let Some(task) = ProgramBody::task_named(work) else {
         return Ok(());
     };
-    if task_place(view, task).is_some_and(|here| here != place)
-        || view
-            .get(&landing_key(work))
-            .is_some_and(|row| row.place != place)
-    {
+    let task_elsewhere = task_place(view, task).is_some_and(|here| here != place);
+    let slot_elsewhere = slot_meta(view, task).is_some_and(|(row, _)| row.place != place);
+    let legacy_task_elsewhere = view.get(&landing_key(work)).is_some_and(|row| {
+        row.place != place && landing_of_row(&row).is_some_and(|kept| kept.attempt.is_some())
+    });
+    if task_elsewhere || slot_elsewhere || legacy_task_elsewhere {
         return Err(not_here());
     }
     Ok(())
@@ -75,7 +194,7 @@ fn next_number(view: &dyn View, place: Place, task: Id) -> u64 {
 
 // Mirror `core_replica::stamp_from`: when overwriting an existing row at an equal clock
 // moment, the Gate raises the commit stamp (and receipt.at) by one millisecond.
-fn effective_at(view: &dyn View, cx_at: Moment, work: &str) -> Moment {
+fn effective_at(view: &dyn View, cx_at: Moment, work: &str, task: Id) -> Moment {
     let past = |key: RowKey| {
         view.get(&key)
             .map(|row| Moment(row.stamp.when.0.saturating_add(1)))
@@ -84,6 +203,7 @@ fn effective_at(view: &dyn View, cx_at: Moment, work: &str) -> Moment {
         Some(cx_at),
         past(landing_key(work)),
         past(crate::reading::reading_key(work)),
+        past(slot_meta_key(task)),
     ]
     .into_iter()
     .flatten()
@@ -108,7 +228,7 @@ pub(crate) fn accept(
         }
         let proof = HandInProof {
             id: cx.act,
-            at: effective_at(view, cx.at, &landing.work),
+            at: effective_at(view, cx.at, &landing.work, accepted.task),
             work: landing.work.clone(),
             task: accepted.task,
             place: cx.place,
@@ -123,24 +243,23 @@ pub(crate) fn accept(
         batch = batch
             .expect(record.clone(), Expected::Absent)
             .put(Draft::of(record, HAND_IN_ROW, cx.place, &proof));
+        batch = put_slot_meta(batch, cx.place, accepted.task, Some(proof.id));
         out(&HandInSeen { landing, proof })
     } else {
         // `tasks.get` also says "no such task" when the writer lacks read reach. An existing
-        // task landing must not be overwritten as if the work were plain by a non-Owner.
-        if !owners
-            && ProgramBody::task_named(&landing.work).is_some()
-            && view.get(&landing_key(&landing.work)).is_some_and(|row| {
-                row.place != cx.place
-                    || landing_of_row(&row).is_some_and(|kept| kept.attempt.is_some())
-            })
-        {
-            return Err(Refusal::new(
-                words::NOT_THE_HOLDER,
-                format!(
-                    "the task {} is held by another: only its holder hands it in; nothing was handed in",
-                    landing.work
-                ),
-            ));
+        // task slot must not be overwritten as if the work were plain by a non-Owner, even
+        // when the legacy landing row carries `attempt: None` (such as an Owner hand-in).
+        if let Some(task) = ProgramBody::task_named(&landing.work) {
+            if !owners && is_task_slot(view, cx.place, &landing.work, task) {
+                return Err(Refusal::new(
+                    words::NOT_THE_HOLDER,
+                    format!(
+                        "the task {} is held by another: only its holder hands it in; nothing was handed in",
+                        landing.work
+                    ),
+                ));
+            }
+            batch = sync_slot_meta(view, batch, cx.place, &landing.work, None);
         }
         out(&landing)
     };
@@ -180,25 +299,30 @@ fn canonical_task(work: &str) -> Option<Id> {
     ProgramBody::task_named(work).filter(|id| id.to_hex() == work)
 }
 
-fn is_standing(kept: &Row, landing: &LandingSeen, last_row: &Row, last: &HandInProof) -> bool {
+fn is_standing(
+    view: &dyn View,
+    kept: &Row,
+    landing: &LandingSeen,
+    last_row: &Row,
+    last: &HandInProof,
+) -> bool {
     if landing.state != LandState::HandedIn {
         return false;
     }
     if kept.stamp == last_row.stamp {
         return true;
     }
-    // A scan hit returns the landing to HandedIn without creating a new acceptance.
+    // A scan hit returns the landing to HandedIn without creating a new acceptance; only
+    // the exact acceptance identity carried by the sent landing can stand again.
     kept.stamp.when > last_row.stamp.when
         && landing
             .why
             .as_deref()
             .is_some_and(|why| why.starts_with(SCAN_HIT))
         && landing.receipt.is_some()
-        && landing.handed_in_by == last_row.stamp.who
-        && landing.repo == last.repo
-        && landing.branch == last.branch
-        && landing.head == last.head
-        && landing.attempt.is_none_or(|a| a == last.attempt)
+        && slot_meta(view, last.task).is_some_and(|(meta_row, meta)| {
+            meta_row.stamp == kept.stamp && meta.accepted == Some(last.id)
+        })
 }
 
 fn scan_proofs(
@@ -242,7 +366,6 @@ fn scan_landings(
     view: &dyn View,
     place: Place,
     wanted: Option<Id>,
-    last_proof: Option<&(Row, HandInProof)>,
     basis: &mut Basis,
 ) -> Result<Option<(Row, LandingSeen)>, Refusal> {
     let mut wanted_landing = None;
@@ -253,15 +376,14 @@ fn scan_landings(
         let Ok(work) = std::str::from_utf8(&key) else {
             continue;
         };
-        let Some(task) = ProgramBody::task_named(work) else {
+        let Some(task) = canonical_task(work) else {
             continue;
         };
         if task_place(view, task) != Some(place) {
             continue;
         }
-        let matches_last = last_proof.map_or(work == task.to_hex(), |(_, last)| last.work == work);
         basis.include(RowKey::new(LANDING_ROW, key), &row);
-        if Some(task) == wanted && matches_last {
+        if Some(task) == wanted {
             let landing = landing_of_row(&row).ok_or_else(not_here)?;
             wanted_landing = Some((row, landing));
         }
@@ -281,10 +403,10 @@ pub(crate) fn read(view: &dyn View, place: Place, args: HandInCutArgs) -> Result
         .filter(|task| task_place(view, *task) == Some(place));
     let mut basis = Basis::default();
     let (history, last_proof) = scan_proofs(view, place, wanted, &mut basis)?;
-    let wanted_landing = scan_landings(view, place, wanted, last_proof.as_ref(), &mut basis)?;
+    let wanted_landing = scan_landings(view, place, wanted, &mut basis)?;
     let current = match (&wanted_landing, &last_proof) {
         (Some((kept, landing)), Some((last_row, last)))
-            if is_standing(kept, landing, last_row, last) =>
+            if is_standing(view, kept, landing, last_row, last) =>
         {
             Some(last.clone())
         }
