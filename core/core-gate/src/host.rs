@@ -8,7 +8,6 @@ use core_pack_api::runner::{RunnerDrop, RunnerInstance, RunnerResume, RunnerStar
 use core_secret::custody::{NoRecipient, NoSandbox, RevealRecipient, Sandbox};
 use std::sync::Arc;
 
-pub mod model_channel;
 pub mod named;
 
 /// What a host gets back from `call`.
@@ -19,10 +18,7 @@ pub enum CallAnswer {
     /// The act waits for an ask (the held act and its ask are rows).
     Held { held: HeldId, receipt: Receipt },
     /// The act was refused; the refusal's receipt, when one could be written.
-    Refused {
-        refusal: Refusal,
-        receipt: Option<Receipt>,
-    },
+    Refused { refusal: Refusal, receipt: Option<Receipt> },
 }
 
 /// The clock port: read again inside a commit to stamp its rows.
@@ -46,13 +42,7 @@ pub trait SteadyClock {
 /// A step's bounds (fuel, time) are the host's, set when it makes the runner.
 pub trait LocalRunner: Send {
     /// The first step of a guest of `code` (the bytes `start.guest` names, which the act staged) under `instance`.
-    fn start(
-        &mut self,
-        act: [u8; 32],
-        instance: RunnerInstance,
-        start: &RunnerStart,
-        code: &[u8],
-    ) -> RunnerStep;
+    fn start(&mut self, act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, code: &[u8]) -> RunnerStep;
     /// The next step of the act's guest, with the answer to the import it waits on.
     fn resume(&mut self, act: [u8; 32], resume: &RunnerResume) -> RunnerStep;
     /// Ends the act's guest; another act's instance and one that is gone are left as they are.
@@ -80,8 +70,7 @@ pub struct Ports {
     pub embedder: Option<Arc<dyn core_memory::index::Embedder + Send + Sync>>,
     /// The ports through which an effect leaves the vault's machines, by declared name (empty:
     /// a verb that needs one is reported as not available here).
-    pub outside:
-        std::collections::BTreeMap<Name, Arc<dyn crate::effect::OutsidePort + Send + Sync>>,
+    pub outside: std::collections::BTreeMap<Name, Arc<dyn crate::effect::OutsidePort + Send + Sync>>,
     /// The path between machines (empty: nothing travels; one driver in memory ships with the
     /// bare host).
     pub path: Option<Box<dyn core_replica::path::Port + Send>>,
@@ -107,9 +96,6 @@ pub struct Ports {
     /// its evidence, or a refusal. Empty: no named send is authorized, and nothing stands in for
     /// it: no implicit permit, no reader, no other sender.
     pub named_issuer: Option<Arc<dyn named::Issuer + Send + Sync>>,
-    /// Immutable host registry of trusted model channel links ([`model_channel::Registry`]).
-    /// Empty by default: no model operation resolves or dispatches without explicit host wiring.
-    pub model_channels: model_channel::Registry,
 }
 
 impl Ports {
@@ -171,12 +157,7 @@ mod tests {
 
     struct Kept(Vec<u8>);
     impl RevealRecipient for Kept {
-        fn take_revealed_bytes(
-            &mut self,
-            _secret: SecretId,
-            _version: u32,
-            bytes: &[u8],
-        ) -> Result<(), Refusal> {
+        fn take_revealed_bytes(&mut self, _secret: SecretId, _version: u32, bytes: &[u8]) -> Result<(), Refusal> {
             self.0 = bytes.to_vec();
             Ok(())
         }
@@ -188,30 +169,19 @@ mod tests {
     fn a_host_that_fills_no_port_gets_secrets_refusal_and_a_length_that_is_not_measured() {
         let mut ports = Ports::default();
         let secret = SecretId(Id::of(Purpose::new("test.gate.host"), &[b"a secret"]));
-        let refused = ports
-            .with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes"))
-            .expect_err("no recipient, no reveal");
+        let refused = ports.with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes")).expect_err("no recipient, no reveal");
         assert_eq!(refused.word, core_secret::words::NO_RECIPIENT);
         assert_eq!(ports.steady_micros(), None);
-        assert_eq!(
-            ports.measured_since(None),
-            Measured::NotMeasured(NotMeasured::NotSupportedHere)
-        );
+        assert_eq!(ports.measured_since(None), Measured::NotMeasured(NotMeasured::NotSupportedHere));
     }
 
     /// A door: what the host fills is what the Gate hands on. The recipient the host gave takes the bytes, and a
     /// step is measured by the host's steady clock.
     #[test]
     fn the_ports_a_host_fills_take_the_bytes_and_measure_the_step() {
-        let mut ports = Ports {
-            reveal_recipient: Some(Box::new(Kept(Vec::new()))),
-            steady: Some(Arc::new(Steps(AtomicU64::new(1_000)))),
-            ..Ports::default()
-        };
+        let mut ports = Ports { reveal_recipient: Some(Box::new(Kept(Vec::new()))), steady: Some(Arc::new(Steps(AtomicU64::new(1_000)))), ..Ports::default() };
         let secret = SecretId(Id::of(Purpose::new("test.gate.host"), &[b"a secret"]));
-        ports
-            .with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes"))
-            .expect("the host's recipient takes the bytes");
+        ports.with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes")).expect("the host's recipient takes the bytes");
         let started = ports.steady_micros();
         assert_eq!(ports.measured_since(started), Measured::Micros(250));
     }
