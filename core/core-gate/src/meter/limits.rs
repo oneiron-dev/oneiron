@@ -195,7 +195,7 @@ fn meters(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> 
 
 fn occupied(all: &[Meter], q: &Quote) -> Result<u32, Refusal> {
     let using = all.iter().filter(|m| {
-        m.terminal().is_none() && m.quote.slots().is_some() && m.quote.account == q.account
+        m.closed.is_none() && m.quote.slots().is_some() && m.quote.account == q.account
     });
     u32::try_from(using.count()).map_err(|_| no_room())
 }
@@ -207,25 +207,6 @@ pub(super) fn slots(view: &dyn View, q: &Quote, payer: Id) -> Result<u32, Refusa
 }
 
 impl Meter {
-    fn blocks(&self, q: &Quote) -> bool {
-        self.suspended()
-            && (self.quote.account == q.account
-                || self.quote.person == q.person
-                || self
-                    .quote
-                    .restrictions
-                    .iter()
-                    .any(|r| self.quote.includes(&r.scope, q)))
-    }
-    // A capped settlement and its adjustment are two separately durable legs.
-    fn spent(&self) -> Option<u64> {
-        if let Some(d) = &self.dispute
-            && d.adjustment.is_some()
-        {
-            return Some(d.reported);
-        }
-        self.terminal().map(|h| h.charged)
-    }
     pub(super) fn live(&self, gate: &Gate, view: &dyn View, now: Moment) -> Result<(), Refusal> {
         self.current(view)?;
         let q = &self.quote;
@@ -280,10 +261,6 @@ fn policy(
     now: Moment,
 ) -> Result<(Batch, budget::Room), Refusal> {
     let all = meters(view, q, line.payer)?;
-    // Recheck at use: the issuer may have suspended this scope since reservation.
-    if all.iter().any(|m| m.blocks(q)) {
-        return Err(no_room());
-    }
     if !all.iter().all(|m| retained(q, &m.quote)) {
         return Err(unavailable());
     }
@@ -383,8 +360,8 @@ fn require_window(
 fn scoped(all: &[Meter], q: &Quote, scope: &Scope) -> Result<LineCount, Refusal> {
     let mut count = LineCount::default();
     for m in all.iter().filter(|m| q.includes(scope, &m.quote)) {
-        if let Some(amount) = m.spent() {
-            count.spent = count.spent.checked_add(amount).ok_or_else(no_room)?;
+        if let Some((_, h)) = &m.closed {
+            count.spent = count.spent.checked_add(h.charged).ok_or_else(no_room)?;
         } else {
             let amount = m.quote.request.hold.amount;
             count.held = count.held.checked_add(amount).ok_or_else(no_room)?;
@@ -667,7 +644,7 @@ pub(super) fn closed(view: &dyn View, m: &Meter) -> Result<Batch, Refusal> {
     };
     let mut value: Exposure = row.read().ok_or_else(unavailable)?;
     value.held = 0;
-    value.spent = m.spent().ok_or_else(conflict)?;
+    value.spent = m.closed.as_ref().ok_or_else(conflict)?.1.charged;
     Ok(budget::pin(view, k.clone()).put(Draft::of(k, budget::FACT, row.place, &value)))
 }
 

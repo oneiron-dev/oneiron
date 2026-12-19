@@ -49,7 +49,7 @@ pub(crate) fn continuation(gate: &Gate, f: &call::Flight) -> Result<Option<Id>, 
         return Ok(None);
     };
     let (m, _) = load(&view, effect)?;
-    if m.terminal().is_some() || (f.call == m.call && m.request != f.request) {
+    if m.closed.is_some() || (f.call == m.call && m.request != f.request) {
         return Err(conflict());
     }
     Ok(Some(effect))
@@ -92,59 +92,7 @@ impl Meter {
         }
         Ok(())
     }
-    // Incrementing tries before a send keeps the intent written. The issuer treats
-    // a crash there conservatively, but the start receipt is not an unknown outcome.
-    fn recorded_stage(&self, intent: Option<&IntentRow>) -> Stage {
-        match intent {
-            Some(i) if i.state == IntentState::IntentWritten => Stage::Intended,
-            _ => self.stage(intent),
-        }
-    }
-    fn advance(
-        &mut self,
-        gate: &Gate,
-        view: &dyn View,
-        plan: &CommitPlan,
-        receipt: ReceiptId,
-        times: Times,
-    ) -> Result<Batch, Refusal> {
-        let now = times.authority;
-        let call = plan.header.call;
-        let mut current = self.intent(view)?;
-        let before = self.recorded_stage(current.as_ref());
-        for d in drafts(&plan.batch).filter(|d| d.kind == crate::kinds::KIND_INTENT) {
-            let intent: IntentRow = core_rows::form::decode(&d.body).map_err(|_| unavailable())?;
-            self.note_intent(&intent, now)?;
-            current = Some(intent);
-        }
-        if plan.end == ReceiptEnd::Applied
-            && call != self.call
-            && gate
-                .verbs
-                .get(&plan.header.verb)
-                .is_some_and(|v| v.entry.decl.money.is_some())
-        {
-            self.one_bill(call)?;
-        }
-        if plan.end == ReceiptEnd::Applied
-            && self.intent.is_none()
-            && (call == self.call || self.bill == Some(call))
-        {
-            self.started.get_or_insert(now);
-        }
-        let after = self.recorded_stage(current.as_ref());
-        if after == before {
-            return Ok(Batch::new());
-        }
-        let transition = match after {
-            Stage::Intended => Transition::Intended,
-            Stage::Accepted => Transition::Accepted,
-            Stage::Unknown => Transition::Unknown,
-            _ => return Err(conflict()),
-        };
-        self.append(view, (call, receipt, times.recording), transition)
-    }
-    fn note_intent(&mut self, i: &IntentRow, now: Moment) -> Result<(), Refusal> {
+    fn note_intent(&mut self, i: IntentRow, now: Moment) -> Result<(), Refusal> {
         if self.intent.is_none() && self.started.is_some() {
             return Err(conflict());
         }
@@ -170,7 +118,7 @@ pub(crate) fn transition(
     view: &dyn View,
     plan: &CommitPlan,
     receipt: ReceiptId,
-    times: Times,
+    now: Moment,
 ) -> Result<Batch, Refusal> {
     let batch = &plan.batch;
     if drafts(batch).any(|d| d.kind == TABLE) {
@@ -191,12 +139,30 @@ pub(crate) fn transition(
         return Ok(Batch::new());
     };
     let (mut m, version) = load(view, effect)?;
-    if m.terminal().is_some() || linked.is_some_and(|id| id != effect) {
+    if m.closed.is_some() || linked.is_some_and(|id| id != effect) {
         return Err(conflict());
     }
-    let change = m.advance(gate, view, plan, receipt, times)?;
+    for d in drafts(batch).filter(|d| d.kind == crate::kinds::KIND_INTENT) {
+        let intent: IntentRow = core_rows::form::decode(&d.body).map_err(|_| unavailable())?;
+        m.note_intent(intent, now)?;
+    }
+    if plan.end == ReceiptEnd::Applied
+        && call != m.call
+        && gate
+            .verbs
+            .get(&plan.header.verb)
+            .is_some_and(|v| v.entry.decl.money.is_some())
+    {
+        m.one_bill(call)?;
+    }
+    if plan.end == ReceiptEnd::Applied
+        && m.intent.is_none()
+        && (call == m.call || m.bill == Some(call))
+    {
+        m.started.get_or_insert(now);
+    }
     m.receipts.push(receipt);
-    let mut extra = m.write(Expected::Version(version))?.and(change);
+    let mut extra = m.write(Expected::Version(version))?;
     if linked.is_none() {
         extra = extra.expect(k.clone(), Expected::Absent).put(m.link(k))
     }

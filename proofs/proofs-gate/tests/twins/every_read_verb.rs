@@ -72,21 +72,6 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         // The line of the garden, the line of the cellar that only the woven vault holds, and an id no line has.
         let hidden = scene.hidden_line.map(|line| encode(&LineArgs { line }));
         [encode(&LineArgs { line: scene.line })].into_iter().chain(hidden).chain([encode(&id("no line of the bench"))]).collect()
-    } else if *name == line_verbs::SPEND {
-        use core_pack_api::rows::scope::Moment;
-        items(scene)
-            .into_iter()
-            .map(|item| {
-                encode(&line_verbs::SpendAsk {
-                    line: core_line::LineId(item),
-                    from: Moment(0),
-                    to: Moment(1),
-                    under: None,
-                    after: None,
-                    size: 1,
-                })
-            })
-            .collect()
     } else if [project_verbs::DRAFT_REVISION, project_verbs::READ_PARENT_CHAIN, project_verbs::READ_SEATS].contains(name) {
         // The project of the garden's world, the project that only the woven vault holds, and an id no project has.
         [encode(&scene.project)].into_iter().chain(scene.hidden_project.map(|project| encode(&project))).chain([encode(&id("no project of the bench"))]).collect()
