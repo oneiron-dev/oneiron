@@ -92,7 +92,7 @@ pub(crate) struct BoundRun {
 impl BoundRun {
     /// `closable`: an opening of the verb's key would open its branch ([`opening_would_open`]).
     pub(crate) fn open(closable: bool) -> BoundRun {
-        STANDALONE_DENIAL.with_borrow_mut(|slot| *slot = None);
+        clear_standalone_denial();
         RUNS.with_borrow_mut(|runs| {
             runs.push(Told::new(closable));
             BoundRun { depth: runs.len() }
@@ -151,21 +151,24 @@ pub(crate) fn signal_denial(family: &Refusal) {
     }
 }
 
+/// Discards any unconsumed standalone denial signal on this thread.
+pub(crate) fn clear_standalone_denial() {
+    STANDALONE_DENIAL.with_borrow_mut(|slot| *slot = None);
+}
+
+/// Unconditionally takes and clears the standalone denial signal on this thread.
+pub(crate) fn take_standalone_denial() -> Option<Refusal> {
+    STANDALONE_DENIAL.with_borrow_mut(Option::take)
+}
+
 /// Consumes the matching denial signal when eligible for binding: inside an open run, the run
-/// must be closable with a closed bound check; outside any run, the standalone signal is consumed
-/// once so a later unsignalled refusal never inherits it.
-pub(crate) fn take_denial(refusal: &Refusal) -> bool {
+/// must be closable with a closed bound check; outside any run, the standalone signal taken at the
+/// start of `closed_write` is matched once so no unconsumed signal leaks to a later call.
+pub(crate) fn take_denial(refusal: &Refusal, standalone: Option<Refusal>) -> bool {
     if let Some(matched) = innermost(|told| take_run_denial(told, refusal)) {
         return matched;
     }
-    STANDALONE_DENIAL.with_borrow_mut(|slot| {
-        if slot.as_ref() == Some(refusal) {
-            *slot = None;
-            true
-        } else {
-            false
-        }
-    })
+    standalone.as_ref() == Some(refusal)
 }
 
 fn take_run_denial(told: &mut Told, refusal: &Refusal) -> bool {
@@ -328,6 +331,7 @@ pub(crate) fn kept_opening_stands(
     kept: &KeptCall,
     f: &Flight,
 ) -> Result<(), AnswerNotAtHand> {
+    clear_standalone_denial();
     let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
         return Err(AnswerNotAtHand::Withheld);
     };

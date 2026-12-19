@@ -891,3 +891,64 @@ fn standalone_closed_write_consumes_denial_signal_once() {
     let third = Refusal::new(WORD_CLOSED, "closed");
     assert_eq!(closed_write(&write, OwnerAccess::Closed, &third), None);
 }
+
+#[test]
+fn standalone_denial_does_not_leak_past_ineligible_call() {
+    let read = decl_of(&VERB_READ);
+    let write = decl_of(&VERB_WRITE);
+    let hook = decl_of(&VERB_HOOK);
+    let hook_key = owner_open_key(VERB_HOOK.as_str()).expect("hook key");
+    let unkeyed = VerbDecl::write(
+        Name::new("unkeyed"),
+        Name::new("opening_probe.tag"),
+        Name::new("opening_probe.out"),
+        REVERSIBLE_WORK,
+        Undo::ByVerb { verb: VERB_WRITE },
+        &[EFFECT_MARK],
+    );
+    assert_eq!(owner_open_key(unkeyed.name.as_str()), None);
+
+    // 1. Ineligible read (`!verb.is_write()`): must clear the standalone denial slot.
+    let denial = deny_opening(Refusal::new(WORD_CLOSED, "closed"));
+    assert_eq!(closed_write(&read, OwnerAccess::Closed, &denial), None);
+    let fresh = Refusal::new(WORD_CLOSED, "closed");
+    assert_eq!(closed_write(&hook, OwnerAccess::Closed, &fresh), None);
+
+    // 2. Ineligible open access (`OwnerAccess::Direct` and `OwnerAccess::SettingOpen`): must clear
+    // the standalone denial slot.
+    let denial = deny_opening(Refusal::new(WORD_CLOSED, "closed"));
+    assert_eq!(closed_write(&write, OwnerAccess::Direct, &denial), None);
+    let fresh = Refusal::new(WORD_CLOSED, "closed");
+    assert_eq!(closed_write(&hook, OwnerAccess::Closed, &fresh), None);
+
+    let denial = deny_opening(Refusal::new(WORD_CLOSED, "closed"));
+    assert_eq!(
+        closed_write(&write, OwnerAccess::SettingOpen, &denial),
+        None
+    );
+    let fresh = Refusal::new(WORD_CLOSED, "closed");
+    assert_eq!(closed_write(&hook, OwnerAccess::Closed, &fresh), None);
+
+    // 3. Ineligible unkeyed write (`owner_open_key` is `None`): must clear the standalone denial
+    // slot.
+    let denial = deny_opening(Refusal::new(WORD_CLOSED, "closed"));
+    assert_eq!(closed_write(&unkeyed, OwnerAccess::Closed, &denial), None);
+    let fresh = Refusal::new(WORD_CLOSED, "closed");
+    assert_eq!(closed_write(&hook, OwnerAccess::Closed, &fresh), None);
+
+    // 4. Mismatched refusal on an eligible write: must also clear the standalone denial slot.
+    let _denial = deny_opening(Refusal::new(WORD_CLOSED, "closed"));
+    let other = Refusal::new(WORD_OTHER, "other");
+    assert_eq!(closed_write(&write, OwnerAccess::Closed, &other), None);
+    let fresh = Refusal::new(WORD_CLOSED, "closed");
+    assert_eq!(closed_write(&hook, OwnerAccess::Closed, &fresh), None);
+
+    // Direct signalled standalone path still works identically and consumes once.
+    let signalled = deny_opening(Refusal::new(WORD_CLOSED, "closed"));
+    assert_eq!(
+        closed_write(&hook, OwnerAccess::Closed, &signalled),
+        Some(required(&hook_key))
+    );
+    let after = Refusal::new(WORD_CLOSED, "closed");
+    assert_eq!(closed_write(&hook, OwnerAccess::Closed, &after), None);
+}

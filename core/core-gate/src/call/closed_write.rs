@@ -44,11 +44,12 @@ pub fn deny_opening(family: Refusal) -> Refusal {
 /// read, an open branch, a refusal that is not the denial the running act's family signalled, and
 /// a verb whose key is not declared or is `true` in force.
 pub fn closed_write(verb: &VerbDecl, access: OwnerAccess, denial: &Refusal) -> Option<Refusal> {
+    let standalone = owner_access::take_standalone_denial();
     if !verb.is_write() || access.is_open() {
         return None;
     }
     let bound = required(&verb.name)?;
-    if !owner_access::take_denial(denial) {
+    if !owner_access::take_denial(denial, standalone) {
         return None;
     }
     owner_access::record_bound(&verb.name, &bound);
@@ -65,6 +66,7 @@ fn required(verb: &Name) -> Option<Refusal> {
 /// A refused call told again (TEAM-27: the end a held act kept on its key): `gate.opening_required`
 /// is told with the same word, key and why as when the act ended; any other word as `told` says.
 pub(crate) fn retold(verb: &Name, told: Refusal) -> Refusal {
+    owner_access::clear_standalone_denial();
     if told.word != OPENING_REQUIRED {
         return told;
     }
