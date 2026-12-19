@@ -46,6 +46,8 @@ pub mod names {
     pub const CARRY_ARGS: Name = Name::new("talk.form.carry_args");
     pub const READ_LAST_ACTIVITY_ARGS: Name = Name::new("talk.form.read_last_activity_args");
     pub const LAST_ACTIVITIES: Name = Name::new("talk.form.last_activities");
+    pub const SAMPLE: Name = Name::new("talk.form.watch_sample");
+    pub const SAMPLED: Name = Name::new("talk.form.watch_sampled");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -903,6 +905,10 @@ pub struct WakeLine {
     /// Absent on old answers and wherever automatic wakes are not authorized.
     #[serde(default)]
     pub clock: Option<WakeClock>,
+    /// The watch hits due for the lead (`talk.watch.rules`), each checked again at this call; a
+    /// take that took spent them. Empty when no rule is set, on old answers and while paused.
+    #[serde(default)]
+    pub watch_ids: Vec<Id>,
 }
 
 /// The limits and Owner decision seen by this read or winning take. The due token
@@ -1063,6 +1069,29 @@ pub struct LastActivities {
     pub rooms: Vec<RoomLastActivity>,
 }
 
+/// `talk.watch.sample`: one row of a watch rule's stored read, as its reader read it. `rule` and
+/// `revision`: the rule of `talk.watch.rules` and its revision; `cut`: the vault time, in
+/// milliseconds, the read was cut at, no earlier than the write of the version it read and no
+/// later than the call; `subject`: the note the row is about; `values`: the read's typed values,
+/// its `count` alone; `versions`: the version of the note it was read from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sample {
+    pub rule: String,
+    pub revision: u64,
+    pub cut: u64,
+    pub subject: Id,
+    pub values: std::collections::BTreeMap<String, i64>,
+    pub versions: Vec<Id>,
+}
+
+/// `talk.watch.sample`'s answer: whether the sample was taken (a sample that is not is written
+/// nowhere), and `current`, the revision of the rule it names (0 when there is no such rule).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sampled {
+    pub accepted: bool,
+    pub current: u64,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The idle
 /// end's input is the core's frame of the armed row: its `args` are that row's key.
@@ -1104,6 +1133,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<CarryArgs>(names::CARRY_ARGS);
     w.form::<ReadLastActivityArgs>(names::READ_LAST_ACTIVITY_ARGS);
     w.form::<LastActivities>(names::LAST_ACTIVITIES);
+    w.form::<Sample>(names::SAMPLE);
+    w.form::<Sampled>(names::SAMPLED);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }

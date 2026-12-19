@@ -259,6 +259,7 @@ fn line(text: &str, taken: bool, rows: u64, takes: u64) -> WakeLine {
         rows,
         takes,
         clock: None,
+        watch_ids: Vec::new(),
     }
 }
 

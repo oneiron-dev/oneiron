@@ -82,6 +82,10 @@ pub mod kinds {
     pub const STREAM_PART: Name = Name::new("talk.stream.part");
     /// The newest take of a room's wake (`forms::WakeMark`), keyed under the room's conversation.
     pub const WAKE_MARK: Name = Name::new("talk.wake.mark");
+    /// A watch rule's last sample of each subject it watches, and each hit that made the lead's
+    /// wake due: one for each rule, subject and episode or civil slot. Keyed under the room's
+    /// conversation, so it goes with the conversation's erase.
+    pub const WATCH_HIT: Name = Name::new("talk.watch.hit");
 }
 
 /// Its verbs.
@@ -144,6 +148,9 @@ pub mod verbs {
     /// Write: the Owner's answer on ONE ask or request, carried (`forms::CarryArgs` to `forms::Posted`): a turn of
     /// the carrier's marked `forms::TurnMark::Carried`, addressed to who asked (q84; row m3-carried-answer-on-one-ask).
     pub const TURN_CARRY_ANSWER: Name = Name::new("talk.turn.carry_answer");
+    /// Write: one attested sample of a watch rule's stored read (`forms::Sample` to
+    /// `forms::Sampled`), by the rule's reader at the rule's exact place, under a power of its own.
+    pub const WATCH_SAMPLE: Name = Name::new("talk.watch.sample");
 }
 
 /// The three powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
@@ -159,9 +166,11 @@ pub mod powers {
     pub const PLACE_ASKS: Name = super::verbs::READ_PLACE_ASKS;
     /// The carried answer, under its own power that no role preset holds (row m3-carried-answer-on-one-ask).
     pub const CARRY_ANSWER: Name = super::verbs::TURN_CARRY_ANSWER;
+    /// A watch rule's reader, under its own power that no role preset holds.
+    pub const WATCH_SAMPLE: Name = super::verbs::WATCH_SAMPLE;
 }
 
-/// Its Setting keys. The wake clock and lead kit are Risky.
+/// Its Setting keys. The wake clock, lead kit and watch rules are Risky.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// The Owner's limits for automatic wakes at one whole world. Empty by default.
@@ -170,6 +179,9 @@ pub mod keys {
     pub const LEAD_DEFAULTS: Name = Name::new("talk.lead.defaults");
     /// Explicit enrolment by whole world id, independent of the wake clock. Empty by default.
     pub const LEAD_PLACES: Name = Name::new("talk.lead.places");
+    /// The Owner's watch rules: typed saved reads, their predicates and exact targets, each rule a
+    /// map (`body::watch`). Only a rule's reader makes a lead's wake due by them. Empty by default.
+    pub const WATCH_RULES: Name = Name::new("talk.watch.rules");
     /// Seconds of quiet after which the next turn opens a new session. Refuses nothing.
     pub const SESSION_IDLE_AFTER: Name = Name::new("talk.session.idle_after");
     /// Seconds after the last part at which an idle stream is ended as incomplete, its text kept.

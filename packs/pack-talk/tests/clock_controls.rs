@@ -2,7 +2,7 @@
 use core_pack_api::base::hex;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::{Declaration, Version};
-use pack_talk::{declaration, keys, verbs};
+use pack_talk::{declaration, keys, kinds, verbs};
 use serde_json::{Value, json};
 use std::env;
 use std::fs;
@@ -220,6 +220,10 @@ fn upgraded() -> Vault {
         keys::CARRY,
     ];
     old.keys.retain(|k| !added_since_0_8.contains(&k.name));
+    // The watch rules came after 0.8.0 too: their key, their verb and their kind.
+    old.keys.retain(|k| k.name != keys::WATCH_RULES);
+    old.verbs.retain(|verb| verb.name != verbs::WATCH_SAMPLE);
+    old.kinds.retain(|kind| kind.name != kinds::WATCH_HIT);
     old.version = Version::new(0, 8, 0);
     let mut v = standing(
         &old,

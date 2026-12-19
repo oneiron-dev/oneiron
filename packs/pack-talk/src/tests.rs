@@ -73,7 +73,23 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_value() {
     let d = declaration();
     let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART, kinds::HEAD, kinds::LINE, kinds::TURN_TAIL, kinds::TURN_ONCE, kinds::SESSION_CLOSED, kinds::ROOM_INDEX, kinds::ROOM_BY_PLACE, kinds::WAKE_MARK], "a kind is declared with the code that writes it");
+    assert_eq!(
+        declared,
+        [
+            kinds::STREAM,
+            kinds::STREAM_PART,
+            kinds::HEAD,
+            kinds::LINE,
+            kinds::TURN_TAIL,
+            kinds::TURN_ONCE,
+            kinds::SESSION_CLOSED,
+            kinds::ROOM_INDEX,
+            kinds::ROOM_BY_PLACE,
+            kinds::WAKE_MARK,
+            kinds::WATCH_HIT,
+        ],
+        "a kind is declared with the code that writes it"
+    );
     assert!(declared.iter().all(|kind| !core_pack_api::rows::conversation::KEPT_TABLES.contains(kind)), "none of the core's four");
     assert!(d.ports_filled.contains(&core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER), "it fills the keeper's port");
     assert!(d.hears.is_empty() && d.hooks.is_empty() && d.ports_offered.is_empty());
@@ -83,7 +99,13 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             .filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky)
             .map(|k| &k.name)
             .collect::<Vec<_>>(),
-        [&keys::WAKE_CLOCK, &keys::LEAD_DEFAULTS, &keys::LEAD_PLACES, &keys::CARRY]
+        [
+            &keys::WAKE_CLOCK,
+            &keys::LEAD_DEFAULTS,
+            &keys::LEAD_PLACES,
+            &keys::CARRY,
+            &keys::WATCH_RULES,
+        ]
     );
     let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());
     use core_pack_api::decls::setting::Value::Int;
@@ -93,7 +115,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     );
     // The four ceilings are keys at today's numbers (the old constants in code), and a smaller value is stricter.
     assert_eq!([keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX].map(int), [4_096, 4_096, 1_048_576, 256].map(|n| Some(Int(n))));
-    assert_eq!(d.keys.len(), 14, "no key that no code reads");
+    assert_eq!(d.keys.len(), 15, "no key that no code reads");
     // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();

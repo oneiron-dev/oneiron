@@ -357,6 +357,9 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
         }
     }
     let paused = matches!(control, Control::Paused);
+    // A watch rule's hits due for this lead, each checked again now; none while paused.
+    let watched = super::watch::due(call, &args, paused);
+    let due = due.or_else(|| watched.reason());
     let clock = match control {
         Control::Resumed(mut clock) => {
             clock.due_token = due_token(wake_due, took.last().copied());
@@ -367,9 +370,10 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
     let mut answer = WakeLine {
         line: wake_line(paused, due.as_deref(), later),
         taken: false,
-        rows,
+        rows: rows + watched.rows,
         takes: mark.takes,
         clock,
+        watch_ids: watched.ids(),
     };
     if !take || paused {
         return Ok(done(&answer, Batch::new()));
@@ -399,7 +403,11 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
     } else {
         return Ok(done(&answer, Batch::new()));
     }
-    Ok(done(&answer, target.put(call.cx.place, &mark)?))
+    // The hits are spent in the mark's commit, each expected as it was read.
+    Ok(done(
+        &answer,
+        watched.spend(target.put(call.cx.place, &mark)?),
+    ))
 }
 
 /// `talk.read.place_asks`: every visible open ask and request at the act's ONE place, oldest first;

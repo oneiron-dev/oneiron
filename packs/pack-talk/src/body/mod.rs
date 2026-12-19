@@ -4,6 +4,7 @@
 mod carrier;
 mod kept;
 mod stream;
+mod watch;
 
 use crate::forms::{AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs};
 use crate::turn_plan::Ceilings;
@@ -214,6 +215,8 @@ impl CompiledBody for TalkBody {
             carrier::wake(&call, self.args(name, cx, input)?, true)
         } else if is(&verbs::READ_PLACE_ASKS) {
             carrier::place_asks(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::WATCH_SAMPLE) {
+            watch::sample(&call, self.args(name, cx, input)?)
         } else if is(&verbs::TURN_CARRY_ANSWER) {
             let ceilings = self.ceilings(cx)?;
             kept::keep(&call, carrier::carry(&call, self.args(name, cx, input)?, ceilings)?)

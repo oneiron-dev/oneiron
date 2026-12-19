@@ -44,6 +44,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
+    d.kinds.push(watch_hit());
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -81,6 +82,13 @@ fn declared_kinds() -> Vec<KindDecl> {
     // with its turn's.
     let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
     vec![stream(kinds::STREAM), stream(kinds::STREAM_PART), mine(kinds::HEAD).goes_with(&conversation), KindDecl { travel: one_machine("made again from this machine's head"), ..under_turn(kinds::LINE) }, under_turn(kinds::TURN_TAIL), under_turn(kinds::TURN_ONCE), KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table).goes_with(&session), KindDecl::new(kinds::ROOM_INDEX, kinds::ROOM_INDEX, Shape::Table).goes_with(&conversation), KindDecl::new(kinds::ROOM_BY_PLACE, kinds::ROOM_BY_PLACE, Shape::Table).goes_with(&conversation), KindDecl::new(kinds::WAKE_MARK, kinds::WAKE_MARK, Shape::Table).goes_with(&conversation)]
+}
+
+/// A watch's rows (`body::watch`): a subject's last sample and each hit it made due, keyed under
+/// the room's conversation key, so they go with the conversation's erase, as the wake's mark does.
+fn watch_hit() -> KindDecl {
+    let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
+    KindDecl::new(kinds::WATCH_HIT, kinds::WATCH_HIT, Shape::Table).goes_with(&conversation)
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -151,6 +159,16 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl { power: powers::WAKE_READ, ..VerbDecl::read(verbs::WAKE_READ, form::WAKE_ARGS, form::WAKE_LINE) },
         write(verbs::WAKE_TAKE, form::WAKE_ARGS, form::WAKE_LINE, Undo::Unstated, powers::WAKE_TAKE),
         VerbDecl { power: powers::PLACE_ASKS, ..VerbDecl::read(verbs::READ_PLACE_ASKS, form::PLACE_ASKS_ARGS, form::PLACE_ASKS) },
+        // A watch rule's reader samples its stored read at the place its frame names, which must be
+        // the rule's exact place, under a power of its own that no role preset holds. It writes the
+        // watch's rows and nothing else: no turn, and no clock of its own.
+        at_the_room(write(
+            verbs::WATCH_SAMPLE,
+            form::SAMPLE,
+            form::SAMPLED,
+            Undo::Unstated,
+            powers::WATCH_SAMPLE,
+        )),
         VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(board_section::PORT, board_section::FILL),
     ]
 }
@@ -200,6 +218,15 @@ fn declared_keys() -> Vec<KeyDecl> {
             keys::CARRY,
             Value::Map(Default::default()),
             Value::Map(Default::default()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
+        // The Owner's watch rules, a map each (`body::watch`): none by default or when unreadable.
+        KeyDecl::new(
+            keys::WATCH_RULES,
+            Value::List(Vec::new()),
+            Value::List(Vec::new()),
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Vault])
