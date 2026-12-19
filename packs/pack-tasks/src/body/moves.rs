@@ -583,6 +583,11 @@ impl Act<'_> {
             SteerArgs::CloseWithDone { task, reason, done_means } => {
                 self.close_with_done(task, reason, done_means)
             }
+            SteerArgs::AnswerLegacyQuestion {
+                task,
+                expected_revision,
+                answer,
+            } => self.answer_legacy_question(task, expected_revision, answer),
         }
     }
 
@@ -633,6 +638,61 @@ impl Act<'_> {
             return Err(refuse(words::INPUT_UNREADABLE, "the reason must name this answer"));
         }
         let args = ReviseArgs { done_means: Some(done_means), ..ReviseArgs::of(id) };
+        let (_, batch) = self.write_revision(&task, args, before)?;
+        self.close(&task, reason, batch)
+    }
+
+    /// `tasks.steer` AnswerLegacyQuestion (row record-and-project-lane-questions): a q-numbered question of the lane's
+    /// table, kept as a task (its line the question's id, its brief's objective the question, its limits what it is
+    /// about, its done means the default and the answer), answered in ONE act against the brief revision the caller
+    /// read. The act writes the next revision of the brief, the answer whole as its second done means and every other
+    /// part as it stood, the task's line, order and wiring kept; and the steering close, its result "answered: " and
+    /// the answer. A task that is not an open question held for nobody, or a revision that moved since it was read,
+    /// is refused, and nothing is written.
+    fn answer_legacy_question(
+        &self,
+        id: Id,
+        expected_revision: u32,
+        answer: String,
+    ) -> Result<Answer, Refusal> {
+        self.not_blank("the answer", &answer)?;
+        let task = self.ordinary_task(id)?;
+        task.unpaused()?;
+        if !q_numbered(&task.line)
+            || task.state != TaskState::Open
+            || task.meta.open_to_take
+            || task.standing.holder.is_some()
+            || task.standing.assignee.is_some()
+        {
+            return Err(refuse(
+                words::NOT_IN_THAT_STATE,
+                "not an open q-numbered question held for nobody",
+            ));
+        }
+        let stands = task.meta.revision;
+        if expected_revision != stands {
+            return Err(refuse(
+                words::MOVED_SINCE_READ,
+                format!(
+                    "the answer read revision {expected_revision}; the brief stands at revision {stands}: read it again"
+                ),
+            ));
+        }
+        let before = self.checked_briefs(&task)?;
+        let default = match before.last().map(|brief| brief.done_means.as_slice()) {
+            Some([default]) | Some([default, _]) => default.clone(),
+            _ => {
+                return Err(refuse(
+                    words::NOT_IN_THAT_STATE,
+                    "not a question: its done means are not a default and an answer",
+                ));
+            }
+        };
+        let reason = format!("answered: {answer}");
+        let args = ReviseArgs {
+            done_means: Some(vec![default, answer]),
+            ..ReviseArgs::of(id)
+        };
         let (_, batch) = self.write_revision(&task, args, before)?;
         self.close(&task, reason, batch)
     }
@@ -1224,6 +1284,13 @@ pub fn checkin_days(facts: &[crate::facts::FactSeen], most: usize, stands: impl 
     });
     let days = checkins.by_ref().take(most).filter(|(_, checkin)| stands(*checkin)).map(|(day, _)| day).collect();
     (days, checkins.next().is_some())
+}
+
+/// A legacy question's id on the lane's table: `q` and its number, as q204.
+fn q_numbered(line: &str) -> bool {
+    line.strip_prefix('q').is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// The refusal of a move on a task whose assignment is forked: the task and both people, by id.

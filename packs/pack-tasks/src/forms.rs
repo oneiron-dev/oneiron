@@ -335,6 +335,18 @@ pub enum SteerArgs {
     DisposeTry { task: Id, attempt: Id, kind: TryDisposition, reason: String },
     Resume { task: Id, pause: Id },
     CloseWithDone { task: Id, reason: String, done_means: Vec<String> },
+    /// A q-numbered legacy question of the lane's table answered (row record-and-project-lane-questions): the task
+    /// `task`, its line `q` and a number, its brief's objective the question and its done means the default and the
+    /// answer, open and held for nobody, answered in ONE act against the brief revision the caller read
+    /// (`expected_revision`: `newest` of `tasks.brief`). The act writes the next revision, every part as it stood but
+    /// the answer, and the close, its result "answered: " and the answer whole, both under the steering one's name.
+    /// Any other revision, 0 too, is refused `tasks.moved_since_read` and writes nothing. It settles no ask, and
+    /// `Answer` settles no such task. (Added at the end of the form: its tag is 10, the tags above stay.)
+    AnswerLegacyQuestion {
+        task: Id,
+        expected_revision: u32,
+        answer: String,
+    },
 }
 
 /// `tasks.questions` (row m3-question-rows-inside): the questions asked at the call's place (the asks there), each
