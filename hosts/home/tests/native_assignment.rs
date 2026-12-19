@@ -1621,3 +1621,671 @@ fn door_reader_never_signs_acts_and_rejects_malformed_replies() {
     assert!(matches!(verify(&mut reader, &target), Err(Stop::Read(_))));
     let _ = handle.join().unwrap();
 }
+
+fn enrol_seat_with_powers(
+    home: &Home,
+    copy: &Machine,
+    label: &str,
+    place: Place,
+    powers: &[&str],
+) -> Seat {
+    let (id, person) = invite_agent(home, label);
+    let holder = json!({"kind": "Person", "id": person});
+    home.owner_json(
+        "grant.give",
+        json!({
+            "holder": holder,
+            "role": null,
+            "powers": powers,
+            "reach": {"At": place},
+            "kind": "Ordinary",
+            "line_maxima": {},
+            "widens": null
+        }),
+    );
+    enrol_agent_key(home, copy, label, id, person)
+}
+
+fn accept_as_seat(home: &Home, seat: &Seat, place: Place, task: Id, call_name: &str) -> Moved {
+    let raw = hex::encode(&postcard::to_allocvec(&TaskRef { task }).unwrap());
+    let req = json!({
+        "verb": verbs::ACCEPT.as_str(),
+        "place": place,
+        "args_raw": raw,
+        "call": call_name,
+    });
+    let (mut reply, _) = door::call_as(&home.seats, &seat.key, &req.to_string()).unwrap();
+    if reply["result"]["answer"] == "held" {
+        let open = home.owner_json("checkin.open_asks", Value::Null);
+        let [one] = open.as_array().unwrap().as_slice() else {
+            panic!("expected single accept hold: {open}");
+        };
+        home.owner_json(
+            "checkin.answer",
+            json!({
+                "ask": one["ask"],
+                "effect": one["effect"],
+                "reply": "ApproveOnce",
+                "proof": "ConfirmByHand"
+            }),
+        );
+        let start = Instant::now();
+        while reply["result"]["answer"] == "held" {
+            assert!(start.elapsed() < Duration::from_secs(30), "accept: {reply}");
+            std::thread::sleep(Duration::from_millis(50));
+            reply = door::call_as(&home.seats, &seat.key, &req.to_string())
+                .unwrap()
+                .0;
+        }
+    }
+    assert_eq!(reply["result"]["answer"], "done", "tasks.accept: {reply}");
+    let out_hex = reply["result"]["output_raw"].as_str().unwrap();
+    postcard::from_bytes(&hex::decode_vec_any_case(out_hex).unwrap()).unwrap()
+}
+
+fn encode_task_with_dispatch(task: &TaskSeen, dispatch: &Option<DispatchSeen>) -> String {
+    let mut bytes = postcard::to_allocvec(task).unwrap();
+    let view = postcard::to_allocvec(dispatch).unwrap();
+    let len = u32::try_from(view.len()).unwrap();
+    bytes.extend(view);
+    bytes.extend(len.to_le_bytes());
+    hex::encode(&bytes)
+}
+
+struct MockDoor {
+    sock: PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<(Vec<String>, Vec<String>)>>,
+    _dir: tempfile::TempDir,
+}
+
+impl MockDoor {
+    fn start(replies: Vec<Value>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("mock-seats");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = std::sync::Arc::clone(&stop);
+        let mut queue = std::collections::VecDeque::from(replies);
+        let challenge = json!({
+            "vault": null,
+            "machine": test_id(b"mock-machine"),
+            "nonce": vec![7u8; 32],
+            "at": 1,
+        });
+        let handle = std::thread::spawn(move || {
+            let mut methods = Vec::new();
+            let mut verbs = Vec::new();
+            for incoming in listener.incoming() {
+                if stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = incoming else {
+                    break;
+                };
+                let mut line = String::new();
+                if BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap_or(0)
+                    == 0
+                {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let method = req["method"].as_str().unwrap_or("").to_string();
+                methods.push(method.clone());
+                let reply = match method.as_str() {
+                    "beat" => json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
+                    "challenge" => json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"challenges": [{"challenge": challenge}]}
+                    }),
+                    "call" => {
+                        if let Some(verb) = req.pointer("/params/verb").and_then(Value::as_str) {
+                            verbs.push(verb.to_string());
+                        }
+                        queue.pop_front().unwrap_or_else(|| {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "error": {"code": -32601, "message": "unexpected extra call"}
+                            })
+                        })
+                    }
+                    _ => json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "error": {"code": -32601, "message": "unexpected"}
+                    }),
+                };
+                let _ = writeln!(stream, "{reply}");
+                let _ = stream.flush();
+            }
+            (methods, verbs)
+        });
+        Self {
+            sock,
+            stop,
+            handle: Some(handle),
+            _dir: dir,
+        }
+    }
+
+    fn finish(mut self) -> (Vec<String>, Vec<String>) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.sock);
+        self.handle.take().unwrap().join().unwrap()
+    }
+}
+
+impl Drop for MockDoor {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = UnixStream::connect(&self.sock);
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn seat_without_memory_read_rejects_wrong_place_and_fails_closed() {
+    let copy = make_machine();
+    let home = Home::run(&copy);
+    let table = world_place(b"table-no-mem-read");
+    let sub_place = Place {
+        facet: Axis::One(test_id(b"sub-facet-no-mem-read")),
+        ..table
+    };
+    let other_facet = Place {
+        facet: Axis::One(test_id(b"other-facet-no-mem-read")),
+        ..table
+    };
+
+    let room_reply = home.ask(
+        "call",
+        json!({"verb": "scope.make_room", "place": table, "args": Value::Null}),
+    );
+    assert_eq!(
+        room_reply["result"]["answer"], "done",
+        "scope.make_room: {room_reply}"
+    );
+    let room = room_reply["result"]["output"].clone();
+
+    let tasks_only = enrol_seat_with_powers(
+        &home,
+        &copy,
+        "tasks-only",
+        table,
+        &["tasks.get", "tasks.brief"],
+    );
+    let tasks_claim = enrol_seat_with_powers(
+        &home,
+        &copy,
+        "tasks-claim",
+        table,
+        &["tasks.get", "tasks.brief", "tasks.accept"],
+    );
+    for who in [tasks_only.id, tasks_claim.id] {
+        let added = home.ask(
+            "call",
+            json!({
+                "verb": "scope.add_to_room",
+                "place": table,
+                "args": {"room": room, "who": who, "history": "Full", "role": null}
+            }),
+        );
+        assert_eq!(added["result"]["answer"], "done", "add_to_room: {added}");
+    }
+
+    // Pure grant.give seat (no room): tasks.get/brief at T, memory.read only at sub_place (not T).
+    let (sub_read_id, sub_read_person) = invite_agent(&home, "tasks-at-t-mem-at-sub");
+    let sub_read_holder = json!({"kind": "Person", "id": sub_read_person});
+    for (powers, reach) in [
+        (vec!["tasks.get", "tasks.brief"], table),
+        (vec!["memory.read"], sub_place),
+    ] {
+        home.owner_json(
+            "grant.give",
+            json!({
+                "holder": sub_read_holder,
+                "role": null,
+                "powers": powers,
+                "reach": {"At": reach},
+                "kind": "Ordinary",
+                "line_maxima": {},
+                "widens": null
+            }),
+        );
+    }
+    let sub_read_seat = enrol_agent_key(
+        &home,
+        &copy,
+        "tasks-at-t-mem-at-sub",
+        sub_read_id,
+        sub_read_person,
+    );
+
+    let brief = sample_brief("verify place without memory.read");
+    let (digest, brief_bytes) = brief_digest(&brief).unwrap();
+
+    // Confirm neither seat holds memory.read at table T.
+    let probe_key = RowKey::by_id(TABLE_ENTITY, test_id(b"probe-entity"));
+    let read_row_req = json!({
+        "verb": "memory.read_row",
+        "place": table,
+        "args_raw": hex::encode(&postcard::to_allocvec(&probe_key).unwrap()),
+    });
+    for seat in [&tasks_only, &sub_read_seat] {
+        let (read_row_reply, _) =
+            door::call_as(&home.seats, &seat.key, &read_row_req.to_string()).unwrap();
+        assert_eq!(
+            read_row_reply
+                .pointer("/error/data/word")
+                .and_then(Value::as_str),
+            Some("grant.missing_power"),
+            "seat must not hold memory.read at T: {read_row_reply}"
+        );
+    }
+
+    // Pure grant.give seat verifying a sub_place task at T stops with WrongPlace (never Ok).
+    let sub_read_task = create_task(&home, sub_place, "sub via grant", brief.clone(), vec![]);
+    dispatch_task(&home, sub_place, sub_read_task, sub_read_seat.id);
+    let mut sub_read_reader = DoorReader::new(&home.seats, &sub_read_seat.key);
+    let sub_read_err = verify(
+        &mut sub_read_reader,
+        &Target {
+            table,
+            task: sub_read_task,
+            builder: sub_read_seat.id,
+            revision: 1,
+            digest,
+            claimed_try: None,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(sub_read_err, Stop::WrongPlace(_)),
+        "expected Stop::WrongPlace for grant-only seat without memory.read at T, got {sub_read_err:?}"
+    );
+    let sub_read_assigned = create_task(&home, sub_place, "sub assign", brief.clone(), vec![]);
+    let _: Moved = home.owner_raw(
+        verbs::ASSIGN.as_str(),
+        sub_place,
+        &AssignArgs {
+            task: sub_read_assigned,
+            to: sub_read_seat.id,
+        },
+    );
+    let sub_read_assign_err = verify(
+        &mut sub_read_reader,
+        &Target {
+            table,
+            task: sub_read_assigned,
+            builder: sub_read_seat.id,
+            revision: 1,
+            digest,
+            claimed_try: None,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(sub_read_assign_err, Stop::Door(ref d) if d.contains("grant.missing_power")),
+        "expected fail-closed Door(grant.missing_power), got {sub_read_assign_err:?}"
+    );
+
+    // 1. Dispatched task at exact table T verifies cleanly without memory.read and without writing.
+    let exact_task = create_task(&home, table, "exact place", brief.clone(), vec![]);
+    dispatch_task(&home, table, exact_task, tasks_only.id);
+    let exact_target = Target {
+        table,
+        task: exact_task,
+        builder: tasks_only.id,
+        revision: 1,
+        digest,
+        claimed_try: None,
+    };
+    let mut reader = DoorReader::new(&home.seats, &tasks_only.key);
+    let verified = verify(&mut reader, &exact_target)
+        .expect("dispatched task at exact place verifies without memory.read");
+    assert_eq!(verified.table, table);
+    assert_eq!(verified.task, exact_task);
+    assert_eq!(verified.brief_bytes, brief_bytes);
+
+    let exact_seen: TaskSeen =
+        home.owner_raw(verbs::GET.as_str(), table, &TaskRef { task: exact_task });
+    let exact_tries: TriesSeen =
+        home.owner_raw(verbs::TRIES.as_str(), table, &TaskRef { task: exact_task });
+    assert_eq!(exact_seen.state, TaskState::Assigned);
+    assert_eq!(exact_seen.holder, None);
+    assert_eq!(exact_seen.attempt, None);
+    assert!(exact_tries.tries.is_empty(), "verify must never claim");
+
+    // 2. Dispatched task at narrower sub_place verified with target.table = T stops with WrongPlace.
+    let nested_task = create_task(
+        &home,
+        sub_place,
+        "nested without mem",
+        brief.clone(),
+        vec![],
+    );
+    dispatch_task(&home, sub_place, nested_task, tasks_only.id);
+    let nested_err = verify(
+        &mut reader,
+        &Target {
+            task: nested_task,
+            ..exact_target.clone()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(nested_err, Stop::WrongPlace(_)),
+        "expected Stop::WrongPlace for sub_place task at T, got {nested_err:?}"
+    );
+    let nested_seen: TaskSeen = home.owner_raw(
+        verbs::GET.as_str(),
+        sub_place,
+        &TaskRef { task: nested_task },
+    );
+    let nested_tries: TriesSeen = home.owner_raw(
+        verbs::TRIES.as_str(),
+        sub_place,
+        &TaskRef { task: nested_task },
+    );
+    assert_eq!(nested_seen.state, TaskState::Assigned);
+    assert!(nested_tries.tries.is_empty());
+
+    // 3. Wider parent and sibling facet also fail with WrongPlace without memory.read.
+    let parent_err = verify(
+        &mut reader,
+        &Target {
+            table: sub_place,
+            ..exact_target.clone()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(parent_err, Stop::WrongPlace(_)),
+        "expected Stop::WrongPlace for wider parent task at sub_place, got {parent_err:?}"
+    );
+
+    let facet_err = verify(
+        &mut reader,
+        &Target {
+            table: other_facet,
+            task: nested_task,
+            ..exact_target.clone()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(facet_err, Stop::WrongPlace(_)),
+        "expected Stop::WrongPlace for sibling facet task, got {facet_err:?}"
+    );
+
+    // 4. Post-claim verification without memory.read accepts exact place and rejects sub_place.
+    let mut claim_reader = DoorReader::new(&home.seats, &tasks_claim.key);
+    let claimed_exact = create_task(&home, table, "claimed exact", brief.clone(), vec![]);
+    dispatch_task(&home, table, claimed_exact, tasks_claim.id);
+    let accepted_exact = accept_as_seat(&home, &tasks_claim, table, claimed_exact, "accept-exact");
+    let exact_try = accepted_exact.attempt.expect("exact try id");
+    assert!(
+        verify(
+            &mut claim_reader,
+            &Target {
+                table,
+                task: claimed_exact,
+                builder: tasks_claim.id,
+                revision: 1,
+                digest,
+                claimed_try: Some(exact_try),
+            }
+        )
+        .is_ok()
+    );
+
+    let claimed_nested = create_task(&home, sub_place, "claimed nested", brief.clone(), vec![]);
+    dispatch_task(&home, sub_place, claimed_nested, tasks_claim.id);
+    let accepted_nested = accept_as_seat(
+        &home,
+        &tasks_claim,
+        sub_place,
+        claimed_nested,
+        "accept-nested",
+    );
+    let nested_try = accepted_nested.attempt.expect("nested try id");
+    let claimed_nested_err = verify(
+        &mut claim_reader,
+        &Target {
+            table,
+            task: claimed_nested,
+            builder: tasks_claim.id,
+            revision: 1,
+            digest,
+            claimed_try: Some(nested_try),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(claimed_nested_err, Stop::WrongPlace(_)),
+        "expected Stop::WrongPlace for claimed sub_place task, got {claimed_nested_err:?}"
+    );
+
+    // 5. Ordinary assignment (no dispatch view) without memory.read fails closed, never Ok.
+    for (place, label) in [(sub_place, "assigned sub"), (table, "assigned exact")] {
+        let assigned_only = create_task(&home, place, label, brief.clone(), vec![]);
+        let _: Moved = home.owner_raw(
+            verbs::ASSIGN.as_str(),
+            place,
+            &AssignArgs {
+                task: assigned_only,
+                to: tasks_only.id,
+            },
+        );
+        let err = verify(
+            &mut reader,
+            &Target {
+                task: assigned_only,
+                ..exact_target.clone()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Stop::Door(ref d) if d.contains("grant.missing_power")),
+            "expected fail-closed Door(grant.missing_power) for {label}, got {err:?}"
+        );
+    }
+
+    home.stop();
+}
+
+#[test]
+fn unconfirmed_place_fails_closed_on_missing_power_and_no_method() {
+    let key_dir = tempfile::tempdir().unwrap();
+    let key = door::OwnKey::make(&key_dir.path().join("key")).unwrap();
+    let (target, fixture) = fake_fixture();
+    let sub_place = Place {
+        facet: Axis::One(test_id(b"mock-sub-facet")),
+        ..target.table
+    };
+    let done_reply = |verb: &str, place: Place, output_raw: String| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "answer": "done",
+                "output_raw": output_raw,
+                "receipt": {
+                    "verb": verb,
+                    "end": "Applied",
+                    "place": place,
+                    "changed": [],
+                    "acts": [],
+                }
+            }
+        })
+    };
+    let missing_power = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+            "code": 1,
+            "message": "caller lacks memory.read",
+            "data": {"word": "grant.missing_power"}
+        }
+    });
+    let no_method = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+            "code": -32601,
+            "message": "no method memory.read_row at the door"
+        }
+    });
+    let plain_task_hex = hex::encode(&postcard::to_allocvec(&fixture.task).unwrap());
+    let none_dispatch_hex = encode_task_with_dispatch(&fixture.task, &None);
+    let none_row_hex = hex::encode(&postcard::to_allocvec(&Option::<u8>::None).unwrap());
+
+    // 1. No dispatch view (None suffix or plain TaskSeen) + missing_power / no method / missing row
+    //    must fail closed and never sign acts.
+    for (task_hex, read_row_reply, expected_word) in [
+        (
+            none_dispatch_hex.clone(),
+            missing_power.clone(),
+            Some("grant.missing_power"),
+        ),
+        (
+            none_dispatch_hex.clone(),
+            no_method.clone(),
+            Some("no method"),
+        ),
+        (
+            plain_task_hex.clone(),
+            missing_power,
+            Some("grant.missing_power"),
+        ),
+        (plain_task_hex, no_method, Some("no method")),
+        (
+            none_dispatch_hex,
+            done_reply("memory.read_row", target.table, none_row_hex),
+            None,
+        ),
+    ] {
+        let mock = MockDoor::start(vec![
+            done_reply("tasks.get", target.table, task_hex),
+            read_row_reply,
+        ]);
+        let mut reader = DoorReader::new(&mock.sock, &key);
+        let err = verify(&mut reader, &target).unwrap_err();
+        let (methods, verbs) = mock.finish();
+        assert!(
+            !methods
+                .iter()
+                .any(|m| m == "acts_to_sign" || m == "hand_signed_acts")
+        );
+        assert_eq!(verbs, vec!["tasks.get", "memory.read_row"]);
+        match expected_word {
+            Some(word) => assert!(
+                matches!(err, Stop::Door(ref d) if d.contains(word)),
+                "expected Stop::Door containing {word:?}, got {err:?}"
+            ),
+            None => assert!(
+                matches!(err, Stop::Read(_)),
+                "expected Stop::Read for missing entity row, got {err:?}"
+            ),
+        }
+    }
+
+    // 2. DispatchSeen naming sub_place stops immediately with WrongPlace (no memory.read_row).
+    let sub_dispatch = DispatchSeen {
+        task: target.task,
+        place: sub_place,
+        given: test_id(b"mock-given"),
+        by: test_id(b"mock-owner"),
+        to: target.builder,
+        attempt: None,
+        revision: target.revision,
+        digest: target.digest,
+        versions: vec![],
+    };
+    let mock = MockDoor::start(vec![done_reply(
+        "tasks.get",
+        target.table,
+        encode_task_with_dispatch(&fixture.task, &Some(sub_dispatch.clone())),
+    )]);
+    let mut reader = DoorReader::new(&mock.sock, &key);
+    assert!(matches!(
+        verify(&mut reader, &target),
+        Err(Stop::WrongPlace(_))
+    ));
+    let (methods, verbs) = mock.finish();
+    assert_eq!(verbs, vec!["tasks.get"]);
+    assert!(
+        !methods
+            .iter()
+            .any(|m| m == "acts_to_sign" || m == "hand_signed_acts")
+    );
+
+    // 3. DispatchSeen naming another task id fails closed with Read.
+    let bad_task_dispatch = DispatchSeen {
+        task: test_id(b"other-dispatch-task"),
+        place: target.table,
+        ..sub_dispatch.clone()
+    };
+    let mock = MockDoor::start(vec![done_reply(
+        "tasks.get",
+        target.table,
+        encode_task_with_dispatch(&fixture.task, &Some(bad_task_dispatch)),
+    )]);
+    let mut reader = DoorReader::new(&mock.sock, &key);
+    assert!(matches!(verify(&mut reader, &target), Err(Stop::Read(_))));
+    let _ = mock.finish();
+
+    // 4. DispatchSeen naming target.table verifies without ever calling memory.read_row.
+    let good_dispatch = DispatchSeen {
+        place: target.table,
+        ..sub_dispatch
+    };
+    let brief_newest_hex = hex::encode(&postcard::to_allocvec(&fixture.newest).unwrap());
+    let brief_numbered_hex = hex::encode(&postcard::to_allocvec(&fixture.numbered).unwrap());
+    let mock = MockDoor::start(vec![
+        done_reply(
+            "tasks.get",
+            target.table,
+            encode_task_with_dispatch(&fixture.task, &Some(good_dispatch)),
+        ),
+        done_reply("tasks.brief", target.table, brief_newest_hex),
+        done_reply("tasks.brief", target.table, brief_numbered_hex),
+    ]);
+    let mut reader = DoorReader::new(&mock.sock, &key);
+    let verified = verify(&mut reader, &target).expect("matching dispatch place verifies");
+    assert_eq!(verified.table, target.table);
+    assert_eq!(verified.task, target.task);
+    let (methods, verbs) = mock.finish();
+    assert_eq!(verbs, vec!["tasks.get", "tasks.brief", "tasks.brief"]);
+    assert!(
+        !methods
+            .iter()
+            .any(|m| m == "acts_to_sign" || m == "hand_signed_acts")
+    );
+
+    // 5. Malformed dispatch view suffixes (length mismatch, trailing bytes, zero-length body) fail closed.
+    let task_bytes = postcard::to_allocvec(&fixture.task).unwrap();
+    let mut bad_len = task_bytes.clone();
+    bad_len.extend([0x00, 0x05, 0x00, 0x00, 0x00]);
+    let mut trailing_inner = task_bytes.clone();
+    trailing_inner.extend([0x00, 0x99, 0x02, 0x00, 0x00, 0x00]);
+    let mut zero_len = task_bytes;
+    zero_len.extend([0x00, 0x00, 0x00, 0x00]);
+    for malformed in [bad_len, trailing_inner, zero_len] {
+        let mock = MockDoor::start(vec![done_reply(
+            "tasks.get",
+            target.table,
+            hex::encode(&malformed),
+        )]);
+        let mut reader = DoorReader::new(&mock.sock, &key);
+        assert!(matches!(verify(&mut reader, &target), Err(Stop::Read(_))));
+        let _ = mock.finish();
+    }
+}

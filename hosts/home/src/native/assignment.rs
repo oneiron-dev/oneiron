@@ -4,10 +4,12 @@
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::hex;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::{Row, RowKey, row_positional};
 use host_node::door::{self, OwnKey};
-use pack_tasks::forms::{Brief, BriefRef, BriefSeen, TaskRef, TaskSeen, TaskState};
+use pack_tasks::forms::{
+    Brief, BriefRef, BriefSeen, DispatchQuery, DispatchSeen, TaskSeen, TaskState,
+};
 use pack_tasks::{kinds, words};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -181,17 +183,46 @@ struct ReceiptMeta {
     acts: Vec<Value>,
 }
 
+struct ConfirmedPlace(Place);
+
+fn confirm_place(expected: Place, actual: Place) -> Result<ConfirmedPlace, String> {
+    if actual != expected {
+        return Err(wrong_place_msg(expected, actual));
+    }
+    Ok(ConfirmedPlace(actual))
+}
+
+fn axis_or_whole(axis: Axis, keep: bool) -> Axis {
+    if keep { axis } else { Axis::Whole }
+}
+
+fn wider_places(table: Place) -> Vec<Place> {
+    let mut out = Vec::new();
+    for mask in 0u8..7 {
+        let place = Place {
+            world: table.world,
+            facet: axis_or_whole(table.facet, mask & 1 != 0),
+            relationship: axis_or_whole(table.relationship, mask & 2 != 0),
+            project: axis_or_whole(table.project, mask & 4 != 0),
+        };
+        if place != table && !out.contains(&place) {
+            out.push(place);
+        }
+    }
+    out
+}
+
 impl<'a> DoorReader<'a> {
     pub fn new(door: &'a Path, key: &'a OwnKey) -> Self {
         Self { door, key }
     }
 
-    fn call_raw<A: Serialize, O: DeserializeOwned>(
+    fn call_bytes<A: Serialize>(
         &mut self,
         verb: &'static str,
         place: Place,
         args: &A,
-    ) -> Result<(O, Place), String> {
+    ) -> Result<(Vec<u8>, Place), String> {
         let raw = postcard::to_allocvec(args).map_err(|err| format!("{verb} encode: {err}"))?;
         let mut proofs = door::fresh_proofs_as(self.door, self.key, 1)
             .map_err(|err| format!("door {verb} failed: {err}"))?;
@@ -207,7 +238,31 @@ impl<'a> DoorReader<'a> {
         });
         let reply = door::ask(self.door, "call", &params)
             .map_err(|err| format!("door {verb} failed: {err}"))?;
-        decode_reply(verb, &reply)
+        decode_reply_bytes(verb, &reply)
+    }
+
+    fn call_raw<A: Serialize, O: DeserializeOwned>(
+        &mut self,
+        verb: &'static str,
+        place: Place,
+        args: &A,
+    ) -> Result<(O, Place), String> {
+        let (bytes, receipt_place) = self.call_bytes(verb, place, args)?;
+        Ok((decode_exact(verb, &bytes)?, receipt_place))
+    }
+
+    fn call_task_get(
+        &mut self,
+        place: Place,
+        task: Id,
+    ) -> Result<(TaskSeen, Option<DispatchSeen>, Place), String> {
+        let query = DispatchQuery {
+            task,
+            dispatch_view: true,
+        };
+        let (bytes, receipt_place) = self.call_bytes(GET_VERB, place, &query)?;
+        let (seen, dispatch) = decode_task_reply(&bytes)?;
+        Ok((seen, dispatch, receipt_place))
     }
 
     fn read_row(&mut self, table: Place, key: &RowKey) -> Result<Option<SeenRowWire>, String> {
@@ -219,30 +274,63 @@ impl<'a> DoorReader<'a> {
         Ok(row)
     }
 
-    fn verify_task_place(&mut self, table: Place, task: Id) -> Result<(), String> {
-        let expected_key = RowKey::by_id(TABLE_ENTITY, task);
-        let stored = match self.read_row(table, &expected_key) {
-            Ok(Some(stored)) => stored,
-            Ok(None) => return Err("task entity row missing".into()),
-            Err(err) if err.contains(MISSING_POWER_WORD) || err.contains("no method") => {
-                return Ok(());
+    fn verify_task_place(
+        &mut self,
+        table: Place,
+        task: Id,
+        dispatch: Option<DispatchSeen>,
+    ) -> Result<ConfirmedPlace, String> {
+        if let Some(dispatch) = dispatch {
+            if dispatch.task != task {
+                return Err("task dispatch view does not match task id".into());
             }
-            Err(err) => return Err(err),
-        };
+            return confirm_place(table, dispatch.place);
+        }
+        let expected_key = RowKey::by_id(TABLE_ENTITY, task);
+        let stored = self
+            .read_row(table, &expected_key)?
+            .ok_or_else(|| "task entity row missing".to_string())?;
         if stored.key != expected_key || stored.row.kind != kinds::TASK {
             return Err("task entity row has unexpected key or kind".into());
         }
-        if stored.row.place != table {
-            return Err(wrong_place_msg(table, stored.row.place));
-        }
-        Ok(())
+        confirm_place(table, stored.row.place)
     }
 
     fn probe_wrong_place(&mut self, table: Place, task: Id) -> Option<Place> {
+        if let Some(actual) = self.probe_dispatch_place(table, task) {
+            return Some(actual);
+        }
         let key = RowKey::by_id(TABLE_ENTITY, task);
         let found = self.read_row(table, &key).ok().flatten()?;
         (found.key == key && found.row.kind == kinds::TASK && found.row.place != table)
             .then_some(found.row.place)
+    }
+
+    fn probe_dispatch_place(&mut self, table: Place, task: Id) -> Option<Place> {
+        let expected_key = RowKey::by_id(TABLE_ENTITY, task);
+        let whole = Place::whole_world(table.world);
+        for ancestor in wider_places(table) {
+            match self.call_task_get(ancestor, task) {
+                Ok((seen, Some(dispatch), receipt_place))
+                    if receipt_place == ancestor
+                        && seen.task == task
+                        && seen.key == expected_key
+                        && dispatch.task == task
+                        && dispatch.place != table =>
+                {
+                    return Some(dispatch.place);
+                }
+                Ok(_) => return None,
+                Err(err)
+                    if err.contains(MISSING_POWER_WORD)
+                        || (ancestor != whole && err.contains(words::NO_SUCH_TASK.as_str())) =>
+                {
+                    continue;
+                }
+                Err(_) => return None,
+            }
+        }
+        None
     }
 }
 
@@ -250,10 +338,7 @@ fn wrong_place_msg(expected: Place, actual: Place) -> String {
     format!("{WRONG_PLACE_PREFIX}expected {expected:?}, got {actual:?}")
 }
 
-fn decode_reply<O: DeserializeOwned>(
-    verb: &'static str,
-    reply: &Value,
-) -> Result<(O, Place), String> {
+fn decode_reply_bytes(verb: &'static str, reply: &Value) -> Result<(Vec<u8>, Place), String> {
     if let Some(error) = reply.get("error") {
         let word = error.pointer("/data/word").and_then(Value::as_str);
         let detail = error
@@ -276,12 +361,46 @@ fn decode_reply<O: DeserializeOwned>(
         .ok_or_else(|| format!("{verb}: missing output_raw"))?;
     let bytes = hex::decode_vec_any_case(raw_hex)
         .ok_or_else(|| format!("{verb}: invalid output_raw hex"))?;
-    let (out, rest) = postcard::take_from_bytes(&bytes)
+    Ok((bytes, receipt.place))
+}
+
+fn decode_exact<O: DeserializeOwned>(verb: &'static str, bytes: &[u8]) -> Result<O, String> {
+    let (out, rest) = postcard::take_from_bytes(bytes)
         .map_err(|err| format!("{verb}: invalid output postcard: {err}"))?;
     if !rest.is_empty() {
         return Err(format!("{verb}: trailing output bytes ({})", rest.len()));
     }
-    Ok((out, receipt.place))
+    Ok(out)
+}
+
+fn decode_task_reply(bytes: &[u8]) -> Result<(TaskSeen, Option<DispatchSeen>), String> {
+    let (seen, rest) = postcard::take_from_bytes::<TaskSeen>(bytes)
+        .map_err(|err| format!("{GET_VERB}: invalid output postcard: {err}"))?;
+    if rest.is_empty() {
+        return Ok((seen, None));
+    }
+    let Some((body, len_bytes)) = rest.split_last_chunk::<4>() else {
+        return Err(format!(
+            "{GET_VERB}: trailing output bytes ({})",
+            rest.len()
+        ));
+    };
+    let expected_len = u32::from_le_bytes(*len_bytes) as usize;
+    if body.len() != expected_len {
+        return Err(format!(
+            "{GET_VERB}: dispatch view length mismatch ({} != {expected_len})",
+            body.len()
+        ));
+    }
+    let (dispatch, tail) = postcard::take_from_bytes::<Option<DispatchSeen>>(body)
+        .map_err(|err| format!("{GET_VERB}: invalid dispatch view postcard: {err}"))?;
+    if !tail.is_empty() {
+        return Err(format!(
+            "{GET_VERB}: trailing dispatch view bytes ({})",
+            tail.len()
+        ));
+    }
+    Ok((seen, dispatch))
 }
 
 fn decode_receipt(verb: &'static str, reply: &Value) -> Result<ReceiptMeta, String> {
@@ -305,8 +424,8 @@ fn decode_receipt(verb: &'static str, reply: &Value) -> Result<ReceiptMeta, Stri
 
 impl TaskReader for DoorReader<'_> {
     fn get_task(&mut self, table: Place, task: Id) -> Result<TaskSeen, String> {
-        match self.call_raw::<TaskRef, TaskSeen>(GET_VERB, table, &TaskRef { task }) {
-            Ok((seen, receipt_place)) => {
+        match self.call_task_get(table, task) {
+            Ok((seen, dispatch, receipt_place)) => {
                 if receipt_place != table {
                     return Err(wrong_place_msg(table, receipt_place));
                 }
@@ -316,7 +435,8 @@ impl TaskReader for DoorReader<'_> {
                 if seen.key != RowKey::by_id(TABLE_ENTITY, task) {
                     return Err("task row key does not match task id".into());
                 }
-                self.verify_task_place(table, task)?;
+                let confirmed = self.verify_task_place(table, task, dispatch)?;
+                debug_assert_eq!(confirmed.0, table);
                 Ok(seen)
             }
             Err(err) if err.contains(words::NO_SUCH_TASK.as_str()) => {
