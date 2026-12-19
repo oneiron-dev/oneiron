@@ -2,6 +2,7 @@
 //! gives `pub(crate) fn verbs() -> Vec<crate::types::CoreVerb>`. Part A: Memory, Scope, Setting,
 //! Pack, Project, Schedule. Part B: People, Grant, Machine, Secret, Line, Check-in, Replica, Vault.
 
+pub mod opening;
 pub mod part_a;
 pub mod part_b;
 
@@ -50,6 +51,8 @@ pub fn reaches(
         part_a::scope::add_reaches(verb, cx, input, facts)
     } else if part_a::pack::BRING_INTO_FORCE.contains(verb) {
         part_a::pack::reaches(verb, cx, view, input, facts)
+    } else if *verb == part_b::checkin::ANSWER {
+        opening::answer_reaches(view, input)
     } else {
         Ok(std::collections::BTreeSet::new())
     }
