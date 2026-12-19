@@ -3,6 +3,8 @@
 //! no read of a room's page or a note's text. Every row is read through the act's view: a held row (a note for its
 //! writer alone, a turn the caller is not shown) is given to no carrier, as to any other reader (q39).
 
+#[path = "tool_event.rs"]
+mod tool_event;
 #[path = "wake_batch.rs"]
 mod wake_batch;
 
@@ -407,46 +409,95 @@ pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval
     })
 }
 
-/// `talk.wake.read` and `talk.wake.take`: shared controls and notes, consumed per lead.
-pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
-    let mut eval = evaluate_wake(call, &args)?;
-    let paused = matches!(eval.control, Control::Paused);
-    if !take || paused {
-        return Ok(done(&eval.answer, Batch::new()));
+impl WakeEval {
+    fn apply_tool_event(&mut self, call: &Call<'_>, args: &WakeArgs) -> tool_event::Due {
+        let automatic = matches!(self.control, Control::Resumed { .. });
+        let event = tool_event::due(
+            call,
+            args,
+            &self.target.key,
+            self.page,
+            automatic,
+            self.due.is_none(),
+        );
+        self.answer.rows += event.rows;
+        let Some(reason) = event.reason() else {
+            return event;
+        };
+        self.answer.line = format!("due now: {reason}");
+        if let Some(clock) = self.answer.clock.as_mut() {
+            clock.due_token = event.token();
+        }
+        self.due = Some(reason);
+        event
     }
-    if let Some(reason) = eval.due {
-        eval.answer.line = format!("taken: {reason}");
-        eval.answer.taken = true;
-        eval.answer.takes = eval.mark.takes.checked_add(1).ok_or_else(|| {
+
+    fn finish_take(
+        mut self,
+        call: &Call<'_>,
+        args: &WakeArgs,
+        reason: String,
+        event: tool_event::Due,
+    ) -> Result<(WakeLine, Batch), Refusal> {
+        self.answer.line = format!("taken: {reason}");
+        self.answer.taken = true;
+        self.answer.takes = self.mark.takes.checked_add(1).ok_or_else(|| {
             refuse(
                 words::INPUT_UNREADABLE,
                 "the wake's take count would overflow".into(),
             )
         })?;
-        eval.took.extend(eval.wake_due);
-        eval.took.truncate(64);
-        eval.mark = WakeMark {
-            read_on: eval.read_on,
-            wake: eval.wake_due.or(eval.mark.wake),
-            took: eval.took,
-            by: call.cx.actor.id,
-            at: call.cx.at,
-            takes: eval.answer.takes,
+        let batch = if let Some(found) = event.into_found() {
+            let next = WakeMark {
+                read_on: self.mark.read_on,
+                wake: self.mark.wake,
+                took: vec![found.id()],
+                by: call.cx.actor.id,
+                at: call.cx.at,
+                takes: self.answer.takes,
+            };
+            found.spend(call, args, self.target, &next)?
+        } else {
+            self.took.extend(self.wake_due);
+            self.took.truncate(64);
+            let next = WakeMark {
+                read_on: self.read_on,
+                wake: self.wake_due.or(self.mark.wake),
+                took: self.took,
+                by: call.cx.actor.id,
+                at: call.cx.at,
+                takes: self.answer.takes,
+            };
+            // The hits are spent in the mark's commit, each expected as it was read.
+            self.watched.spend(self.target.put(call.cx.place, &next)?)
         };
+        Ok((self.answer, batch))
+    }
+}
+
+/// `talk.wake.read` and `talk.wake.take`: shared controls and notes, consumed per lead.
+pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
+    let mut eval = evaluate_wake(call, &args)?;
+    let event = eval.apply_tool_event(call, &args);
+    let paused = matches!(eval.control, Control::Paused);
+    if !take || paused {
+        return Ok(done(&eval.answer, Batch::new()));
+    }
+    if let Some(reason) = eval.due.take() {
+        let (answer, batch) = eval.finish_take(call, &args, reason, event)?;
+        Ok(done(&answer, batch))
     } else if eval.read_on != eval.mark.read_on
         && (eval.target.expected == Expected::Absent || eval.seen > eval.page)
     {
         // Bound empty polls without counting a take or replacing the last take's record.
         eval.mark.read_on = eval.read_on;
+        let batch = eval
+            .watched
+            .spend(eval.target.put(call.cx.place, &eval.mark)?);
+        Ok(done(&eval.answer, batch))
     } else {
-        return Ok(done(&eval.answer, Batch::new()));
+        Ok(done(&eval.answer, Batch::new()))
     }
-    // The hits are spent in the mark's commit, each expected as it was read.
-    Ok(done(
-        &eval.answer,
-        eval.watched
-            .spend(eval.target.put(call.cx.place, &eval.mark)?),
-    ))
 }
 
 /// `talk.read.place_asks`: every visible open ask and request at the act's ONE place, oldest first;
