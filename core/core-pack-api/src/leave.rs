@@ -296,8 +296,6 @@ fn collect_joint_keys(items: &[Input], out: &mut Vec<RootKey>) {
 fn joint_root_key(items: &[Input]) -> Option<RootKey> {
     let mut keys = Vec::new();
     collect_joint_keys(items, &mut keys);
-    keys.sort();
-    keys.dedup();
     match keys.len() {
         0 => None,
         1 => keys.pop(),

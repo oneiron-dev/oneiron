@@ -1224,3 +1224,173 @@ fn joint_root_strips_fixed_scaffolding() {
         ]]
     );
 }
+
+#[test]
+fn joint_root_keeps_order_and_repetitions() {
+    let k_a = RowKey::new(Name::new("notes.item"), b"order-a".to_vec());
+    let r_a = test_row("notes.item", b"order-a-body", "order-a");
+    let s_a = source_of(&k_a, &r_a);
+
+    let k_b = RowKey::new(Name::new("notes.item"), b"order-b".to_vec());
+    let r_b = test_row("notes.item", b"order-b-body", "order-b");
+    let s_b = source_of(&k_b, &r_b);
+
+    // Distinct orderings Joint([Row(A), Row(B)]) and Joint([Row(B), Row(A)]) in one part stay
+    // distinct roots in rung totals.
+    let order_plan = Plan {
+        recipe: Name::new("model.recipe.joint_order"),
+        groups: vec![
+            Group {
+                part: Name::new("ordered"),
+                occurrence: 0,
+                root: Input::Joint(vec![Input::Row(s_a.clone()), Input::Row(s_b.clone())]),
+                dependencies: Vec::new(),
+            },
+            Group {
+                part: Name::new("ordered"),
+                occurrence: 1,
+                root: Input::Joint(vec![Input::Row(s_b.clone()), Input::Row(s_a.clone())]),
+                dependencies: Vec::new(),
+            },
+        ],
+        marks: Vec::new(),
+        work: Vec::new(),
+    };
+
+    let mut order_report = Report::default();
+    let order_mixed = order_report
+        .record(&order_plan, &[(0, Reason::Level), (1, Reason::Outside)])
+        .expect("order mixed record");
+    assert!(order_mixed.indices().is_empty());
+    let order_both_level = order_report
+        .record(&order_plan, &[(0, Reason::Level), (1, Reason::Level)])
+        .expect("order level record");
+    assert!(order_both_level.indices().is_empty());
+    assert_eq!(
+        order_report.rungs,
+        vec![
+            vec![
+                Total {
+                    part: Name::new("ordered"),
+                    reason: Reason::Outside,
+                    count: 1,
+                },
+                Total {
+                    part: Name::new("ordered"),
+                    reason: Reason::Level,
+                    count: 1,
+                },
+            ],
+            vec![Total {
+                part: Name::new("ordered"),
+                reason: Reason::Level,
+                count: 2,
+            }],
+        ]
+    );
+
+    // Repetitions stay distinct from bare singletons and shorter sequences, while Fixed stripping
+    // and nested Joint flattening still merge identical normalized sequences.
+    let repeat_plan = Plan {
+        recipe: Name::new("model.recipe.joint_repeat"),
+        groups: vec![
+            Group {
+                part: Name::new("repeated"),
+                occurrence: 0,
+                root: Input::Joint(vec![Input::Row(s_a.clone()), Input::Row(s_a.clone())]),
+                dependencies: Vec::new(),
+            },
+            Group {
+                part: Name::new("repeated"),
+                occurrence: 1,
+                root: Input::Row(s_a.clone()),
+                dependencies: Vec::new(),
+            },
+            Group {
+                part: Name::new("repeated"),
+                occurrence: 2,
+                root: Input::Joint(vec![
+                    Input::Row(s_a.clone()),
+                    Input::Fixed(0),
+                    Input::Joint(vec![Input::Row(s_a.clone())]),
+                ]),
+                dependencies: Vec::new(),
+            },
+            Group {
+                part: Name::new("repeated"),
+                occurrence: 3,
+                root: Input::Joint(vec![
+                    Input::Row(s_a.clone()),
+                    Input::Row(s_b.clone()),
+                    Input::Row(s_a.clone()),
+                ]),
+                dependencies: Vec::new(),
+            },
+            Group {
+                part: Name::new("repeated"),
+                occurrence: 4,
+                root: Input::Joint(vec![Input::Row(s_a), Input::Row(s_b)]),
+                dependencies: Vec::new(),
+            },
+        ],
+        marks: Vec::new(),
+        work: Vec::new(),
+    };
+
+    let mut repeat_report = Report::default();
+    let rep_mixed = repeat_report
+        .record(&repeat_plan, &[(0, Reason::Level), (1, Reason::Outside)])
+        .expect("repeat mixed record");
+    assert_eq!(rep_mixed.indices(), &[2, 3, 4]);
+    let rep_both_level = repeat_report
+        .record(&repeat_plan, &[(0, Reason::Level), (1, Reason::Level)])
+        .expect("repeat level record");
+    assert_eq!(rep_both_level.indices(), &[2, 3, 4]);
+    let rep_same_normalized = repeat_report
+        .record(&repeat_plan, &[(0, Reason::Level), (2, Reason::Outside)])
+        .expect("repeat normalized merge record");
+    assert_eq!(rep_same_normalized.indices(), &[1, 3, 4]);
+    let rep_extra_occurrence = repeat_report
+        .record(&repeat_plan, &[(3, Reason::Level), (4, Reason::Outside)])
+        .expect("repeat extra occurrence record");
+    assert_eq!(rep_extra_occurrence.indices(), &[0, 1, 2]);
+    assert_eq!(
+        repeat_report.rungs,
+        vec![
+            vec![
+                Total {
+                    part: Name::new("repeated"),
+                    reason: Reason::Outside,
+                    count: 1,
+                },
+                Total {
+                    part: Name::new("repeated"),
+                    reason: Reason::Level,
+                    count: 1,
+                },
+            ],
+            vec![Total {
+                part: Name::new("repeated"),
+                reason: Reason::Level,
+                count: 2,
+            }],
+            vec![Total {
+                part: Name::new("repeated"),
+                reason: Reason::Outside,
+                count: 1,
+            }],
+            vec![
+                Total {
+                    part: Name::new("repeated"),
+                    reason: Reason::Outside,
+                    count: 1,
+                },
+                Total {
+                    part: Name::new("repeated"),
+                    reason: Reason::Level,
+                    count: 1,
+                },
+            ],
+        ]
+    );
+}
