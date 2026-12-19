@@ -3,8 +3,8 @@
 //! The serving machine's own answer is the one that counts: a launch whose order no longer fits ends at zero
 //! seconds, and nothing starts.
 
-use super::orders::{output_key, workload_id_at};
-use crate::pin::{PinBounds, check_pin_shape};
+use super::orders::output_key;
+use super::place_exit;
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
 use crate::forms::{AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, OpenRow, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, WorkloadRow};
 use crate::{blocker, fit, keys, kinds, ports, scope_bounds, step, words, write_off};
@@ -22,18 +22,21 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) const OUTPUT_STRETCH_BYTES: u64 = 64 * 1024 * 1024;
 
 /// This machine's offer as it stands now: what its scope measures, with its own Settings as read here.
-fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
+pub(super) fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
     let names = |key: &Name| call.setting(key).and_then(Value::as_list).unwrap_or_default().iter().filter_map(|value| value.as_name().cloned()).collect();
     let texts = |key: &Name| call.setting(key).and_then(Value::as_list).unwrap_or_default().iter().filter_map(|value| value.as_text().map(str::to_string)).collect();
     let name = |key: &Name, default: &'static str| call.setting(key).and_then(Value::as_name).cloned().unwrap_or(Name::new(default));
     let free = |part: &str| call.setting(&keys::MACHINE_KEEP_FREE).and_then(Value::as_map).and_then(|map| map.get(part)).and_then(Value::as_int).unwrap_or(0).max(0) as u64;
-    let before: Option<OfferRow> = call.offers().into_iter().find(|(machine, _)| *machine == facts.machine).map(|(_, offer)| offer);
+    let before = call.offer(facts.machine);
     OfferRow {
         execution: name(&keys::MACHINE_EXECUTION, "off"),
         network: names(&keys::MACHINE_NETWORK),
         roles: texts(&keys::MACHINE_WORK_ROLES),
         accepts: name(&keys::MACHINE_ACCEPTS, "any"),
-        keep_free: KeepFree { threads: free("threads") as u32, memory_mib: free("memory_mib") },
+        keep_free: KeepFree {
+            threads: free("threads").try_into().unwrap_or(u32::MAX),
+            memory_mib: free("memory_mib"),
+        },
         // The Owner's clear is a row of its own (`gpu.drain_clear`): the offer has one writer, this loop.
         drain_cleared_at: call.view.get(&RowKey::by_id(kinds::DRAIN_CLEAR, facts.machine)).and_then(|row| row.read_in_form::<DrainClearRow>().ok()).map(|clear| clear.at),
         rented: before.and_then(|offer| offer.rented),
@@ -74,7 +77,8 @@ pub(super) fn launch_not_asked(placement: &PlacementRow, n: u16, now: Moment) ->
 
 /// The reasons inside a launch that clear by trying again: the attempt never started. Any other reason is a pin
 /// or a machine that changed, and is the attempt's cause as it is.
-const RETRYABLE_LAUNCH_REASONS: [Name; 1] = [words::DEVICE_BUSY];
+/// A closed lane is the Owner's switch, as execution is: the order waits until it opens again.
+const RETRYABLE_LAUNCH_REASONS: [Name; 2] = [words::DEVICE_BUSY, words::LANE_CLOSED];
 
 /// The core's words for a held fill it dropped because the row it was bound to changed, and for one the Owner
 /// refused. Neither is a scope's word: neither says anything of what the machine can run.
@@ -92,10 +96,107 @@ fn ended_at_zero(cause: Name) -> End {
     End { cause, occupied_ms: 0, exit: None, checkpoint: None }
 }
 
+fn already_taken(order: &OrderRow, offer: &OfferRow, key: Id) -> bool {
+    !order.wishes.role.is_empty()
+        && (offer.facts.running.iter().any(|run| run.key == key)
+            || offer.facts.ended.contains(&key))
+}
+
+// An immediate end with output has to go through the same collection pass as
+// an end learned later. Never commit that end ahead of the bytes it promises.
+fn launch_result(call: &Call, attempt: AttemptRow, state: ScopeState) -> AttemptRow {
+    if matches!(&state, ScopeState::Ended { outputs, .. } if !outputs.is_empty()) {
+        return AttemptRow {
+            phase: AttemptPhase::Asked,
+            launch_not_asked: false,
+            unconfirmed_since: None,
+            output_owed_since: Some(call.cx.at),
+            ..attempt
+        };
+    }
+    settled(&attempt, &state, call.cx.at, call.window_ms())
+}
+
+fn start_blocker(
+    call: &Call,
+    id: Id,
+    order: &OrderRow,
+    pinned: &WorkloadRow,
+    placement: &PlacementRow,
+    offer: &OfferRow,
+) -> Result<Option<Name>, Refusal> {
+    let cancel = super::part(kinds::CANCEL, id, &[]);
+    if call.row::<CancelRow>(&cancel).is_some() {
+        Ok(Some(words::STOPPED))
+    } else if fit::window_passed(placement.at, call.cx.at, call.window_ms()) {
+        Ok(Some(words::START_WINDOW_PASSED))
+    } else if offer.execution.as_str() != fit::EXECUTION_ON {
+        Ok(Some(words::EXECUTION_OFF))
+    } else if place_exit::pin_place(call, order.workload, pinned).is_none() {
+        Ok(Some(words::WORKLOAD_SHAPE))
+    } else {
+        let blocked =
+            place_exit::blockers(call, id, order, pinned, placement.machine, offer, true)?;
+        if let Some(reason) = blocked.first() {
+            return Ok(Some(refused_launch(&reason.word)));
+        }
+        // Another device might fit, but the launch will name exactly the placed ones.
+        let chosen = fit::devices_for(&order.request, offer, &placement.devices);
+        Ok((chosen.as_ref() != Some(&placement.devices)).then_some(words::NEVER_STARTED))
+    }
+}
+
+fn placement_status(call: &Call, id: Id, n: u16, filler: &Name, key: Id) -> ScopeState {
+    call.ask_port(
+        ports::SCOPE,
+        ports::SCOPE_LOOK_UP,
+        filler,
+        &ScopeKey { key },
+        Some(&numbered(kinds::PLACEMENT, id, n)),
+    )
+    .unwrap_or(ScopeState::CannotTell)
+}
+
+// A start this machine declines ends at zero seconds, a closed lane as any other cause.
+// Only past the start window is the scope asked first: "never started" is its word. A key
+// it holds or cannot tell of leaves the attempt unconfirmed for the next look-up.
+fn declined(
+    call: &Call,
+    id: Id,
+    n: u16,
+    filler: &Name,
+    placement: &PlacementRow,
+    cause: Name,
+    attempt: AttemptRow,
+) -> AttemptRow {
+    if cause != words::START_WINDOW_PASSED {
+        return AttemptRow {
+            phase: AttemptPhase::Ended,
+            end: Some(ended_at_zero(cause)),
+            ..attempt
+        };
+    }
+    let unconfirmed = launch_not_asked(placement, n, call.cx.at);
+    match placement_status(call, id, n, filler, placement.key) {
+        ScopeState::NotKnown => {
+            settled(&unconfirmed, &ScopeState::NotKnown, call.cx.at, call.window_ms())
+        }
+        _ => unconfirmed,
+    }
+}
+
 /// The launch of one placed attempt on the machine of `offer`: the attempt's row as the scope's answer leaves it,
 /// or the answer that waits on a held act of the scope's filler. Nothing starts on a machine the placement does
 /// not name, or whose own Setting does not say `on`: there the attempt ends at zero seconds.
-fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name, offer: &OfferRow) -> Result<Result<AttemptRow, Answer>, Refusal> {
+fn launched(
+    call: &Call,
+    id: Id,
+    n: u16,
+    placement: &PlacementRow,
+    filler: &Name,
+    offer: &mut OfferRow,
+    report: &mut PassReport,
+) -> Result<Result<AttemptRow, Answer>, Refusal> {
     let missing = || refuse(words::NO_SUCH_ATTEMPT, "no attempt of this number is placed here");
     let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, id)).ok_or_else(missing)?;
     let pinned: WorkloadRow = call.row(&RowKey::by_id(kinds::WORKLOAD, order.workload)).ok_or_else(missing)?;
@@ -103,32 +204,13 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
         return Err(refuse(words::NOT_THIS_MACHINE, "the placement names another machine"));
     }
     let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None, unconfirmed_since: None, launch_not_asked: false, lookup_erred_since: None, output_owed_since: None };
-    let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
-    let blocked = crate::fleet::at_offer(call, &pinned.pin, &order, placement.machine, offer)?;
-    // The pin is checked again before a machine takes it: the row another machine wrote is data, not proof. It must
-    // still be the pin its digest names, and its shape must hold.
-    let pin_place = call.view.get(&RowKey::by_id(kinds::WORKLOAD, order.workload)).map(|row| row.place);
-    let pin_stands = pin_place.is_some_and(|place| workload_id_at(&place, &pinned.pin) == order.workload) && check_pin_shape(&pinned.pin, &PinBounds::of_settings(&call.cx.settings)).is_ok();
-    let attempt = if cancelled {
-        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt }
-    } else if fit::window_passed(placement.at, call.cx.at, call.window_ms()) {
-        // The start window passed: nothing is launched any more. "Never started" is this machine's own word, its
-        // scope's "I do not hold this key". A key the scope holds (a launch whose attempt row was never committed),
-        // or cannot tell of, leaves the attempt unconfirmed: the look-up of the next pass takes the scope's state.
-        let unconfirmed = launch_not_asked(placement, n, call.cx.at);
-        match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LOOK_UP, filler, &ScopeKey { key: placement.key }, Some(&numbered(kinds::PLACEMENT, id, n))) {
-            Ok(ScopeState::NotKnown) => settled(&unconfirmed, &ScopeState::NotKnown, call.cx.at, call.window_ms()),
-            _ => unconfirmed,
-        }
-    } else if offer.execution != Name::new("on") {
-        // This machine runs no work while its own Setting `gpu.machine.execution` is not `on`, whatever the placing
-        // side read: the attempt ends at zero seconds, and the order is back among the waiting with its reason.
-        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::EXECUTION_OFF)), ..attempt }
-    } else if !pin_stands {
-        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::WORKLOAD_SHAPE)), ..attempt }
-    } else if let Some(reason) = blocked.first() {
-        // The order no longer fits here: an attempt of zero seconds, never a wrong start.
-        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(refused_launch(&reason.word))), ..attempt }
+    // A key already taken by the scope owes status, never another start.
+    if already_taken(&order, offer, placement.key) {
+        let status = placement_status(call, id, n, filler, attempt.key);
+        return Ok(Ok(launch_result(call, attempt, status)));
+    }
+    let attempt = if let Some(cause) = start_blocker(call, id, &order, &pinned, placement, offer)? {
+        declined(call, id, n, filler, placement, cause, attempt)
     } else {
         let ask = ScopeLaunch {
             key: placement.key,
@@ -150,7 +232,10 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
         // The order's row (its request, its cutoff) is written once, and the core ends a held fill of an erased
         // order by itself; the placement's row is written once as well.
         match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LAUNCH, filler, &ask, Some(&RowKey::by_id(kinds::WORKLOAD, order.workload))) {
-            Ok(state) => settled(&attempt, &state, call.cx.at, call.window_ms()),
+            Ok(state) => {
+                report.launched.push((id, n));
+                launch_result(call, attempt, state)
+            }
             Err(PortAnswer::Held(held)) => return Ok(Err(Answer::waiting_on(held))),
             // The launch was done before and its answer is not at hand: the loop's look-up settles it.
             Err(PortAnswer::DoneNotAtHand(_)) => attempt,
@@ -160,6 +245,17 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
             Err(other) => return not_answered(other).map(Err),
         }
     };
+    // Several placing passes may have seen the same free capacity. Reserve it
+    // for starts in this pass too, without rewriting the scope's measurements.
+    if attempt.end.is_none() {
+        fit::hold(
+            offer,
+            &order.request,
+            &placement.devices,
+            attempt.key,
+            attempt.cutoff_at,
+        );
+    }
     Ok(Ok(attempt))
 }
 
@@ -221,10 +317,15 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     };
     let machine = facts.machine;
     // The moment of this machine's pass before this one: what became due since is signalled now.
-    let last_pass = call.offers().into_iter().find(|(offered, _)| *offered == machine).map(|(_, offer)| offer.seen_at);
+    let last_pass = call.offer(machine).map(|offer| offer.seen_at);
     let offer = offer_now(call, facts);
     let mut report = PassReport::default();
-    let mut batch = Batch::new().put(call.draft(RowKey::by_id(kinds::OFFER, machine), &offer)?);
+    // A scheduled pass must not move a place's offer to the vault level. A later
+    // pass at that place would no longer be able to refresh it or its acknowledgement.
+    let key = RowKey::by_id(kinds::OFFER, machine);
+    let batch = Batch::new().put(call.draft_beside(&key, key.clone(), &offer)?);
+    let mut batch = place_exit::acknowledge(call, machine, &filler, batch)?;
+    let mut available = offer.clone();
     // The keys of the attempts that have an end, each with the key of the attempt's row it was read from: a stop or
     // a forget of such a key is bound to that row.
     let (mut known, mut settled_keys) = (BTreeSet::new(), BTreeMap::new());
@@ -242,10 +343,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let Some(attempt) = call.row::<AttemptRow>(&attempt_key) else {
             // A placement with no attempt: launch it. A refusal (its order or its workload is not shown to this act)
             // starts nothing and writes nothing.
-            match launched(call, id, n, &placement, &filler, &offer) {
+            match launched(call, id, n, &placement, &filler, &mut available, &mut report) {
                 Ok(Ok(attempt)) => {
                     batch = batch.expect(attempt_key.clone(), Expected::Absent).put(call.draft_beside(&order_key, attempt_key, &attempt)?);
-                    report.launched.push((id, n));
                 }
                 Ok(Err(waits)) => return Ok(waits),
                 Err(_) => {}

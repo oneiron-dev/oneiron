@@ -31,6 +31,8 @@ pub mod names {
     pub const CANCEL_ARGS: Name = Name::new("gpu.form.cancel_args");
     pub const ORDER_OUTCOME: Name = Name::new("gpu.form.order_outcome");
     pub const ORDERS_SEEN: Name = Name::new("gpu.form.orders_seen");
+    pub const ADMISSION_ARGS: Name = Name::new("gpu.form.admission_args");
+    pub const LANE_ADMISSION: Name = Name::new("gpu.form.lane_admission");
     pub const MACHINES_SEEN: Name = Name::new("gpu.form.machines_seen");
     pub const OUTPUT_ASK: Name = Name::new("gpu.form.output_ask");
     pub const OUTPUTS_SEEN: Name = Name::new("gpu.form.outputs_seen");
@@ -162,13 +164,13 @@ pub struct Limits {
     pub caps: Vec<String>,
 }
 
-/// What an order would like; a wish breaks ties and refuses nothing, except a warm input that is no cache.
+/// Machine preference, required warm inputs and the work role of a lane order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Wishes {
     pub machine: Option<Id>,
     /// The warm inputs the order needs on one machine, by name.
     pub warm: Vec<WarmInput>,
-    /// The work role the order is of (`training`, `inference`); empty: any.
+    /// A nonempty role requires lane admission. Empty is a legacy order.
     pub role: String,
 }
 
@@ -747,6 +749,35 @@ pub struct MachineRef {
     pub machine: Id,
 }
 
+/// The issuer asks at exactly this place, for one machine and work role.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionArgs {
+    pub machine: Id,
+    pub role: String,
+    pub place: Place,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneExpiry {
+    pub revision: u64,
+    pub expires_at: Moment,
+}
+
+/// Pins are scoped; retiring a machine must account for all its obligations.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneAdmission {
+    pub epoch: Option<Id>,
+    pub allowed: Vec<Id>,
+    pub blockers: Vec<Name>,
+    pub active: u32,
+    pub unconfirmed: u32,
+    pub expiry: Option<LaneExpiry>,
+    pub draining: bool,
+    pub ack: Option<Id>,
+    pub outputs_pending: u32,
+    pub accounting_pending: u32,
+}
+
 /// What one pass of a loop did: counts and ids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PassReport {
@@ -951,6 +982,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<BoxOutcome>(names::BOX_OUTCOME);
     w.form::<BoxQuote>(names::BOX_QUOTE);
     w.form::<MachineRef>(names::MACHINE_REF);
+    w.form::<AdmissionArgs>(names::ADMISSION_ARGS);
+    w.form::<LaneAdmission>(names::LANE_ADMISSION);
     w.form::<PassReport>(names::PASS_REPORT);
     w.form::<ScopeFacts>(names::SCOPE_FACTS);
     w.form::<ScopeLaunch>(names::SCOPE_LAUNCH);

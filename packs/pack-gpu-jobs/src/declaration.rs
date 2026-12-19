@@ -52,7 +52,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = effects::ALL.iter().cloned().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
-    d.direct_only = vec![verbs::ORDER_AUTHORIZE];
+    d.direct_only = vec![verbs::ORDER_AUTHORIZE, verbs::MACHINE_ADMISSION];
     // These shared tables let the outer act expect the versions returned by tasks.get.
     // The owner grants the pack tasks.get, tasks.brief and memory.read at the intake
     // place. A standalone installation needs no Tasks pack or extra powers.
@@ -81,8 +81,8 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its related kinds, and a
-/// box's erase the row of its held request to take it down.
+/// Each kind has its own unindexed table. Erasing an order erases its related rows;
+/// erasing a box erases its held request to take it down and its confirmed term.
 fn declared_kinds() -> Vec<KindDecl> {
     kinds::ALL
         .iter()
@@ -161,6 +161,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::ORDER_LIST, form::NOTHING, form::ORDERS_SEEN),
         // A caller learns whether its order stands without placing one.
         VerbDecl::read(verbs::ORDER_BY_KEY, form::CALLER_KEY, form::ORDER_FOUND),
+        VerbDecl::read(
+            verbs::MACHINE_ADMISSION,
+            form::ADMISSION_ARGS,
+            form::LANE_ADMISSION,
+        ),
         VerbDecl::read(verbs::MACHINE_LIST, form::NOTHING, form::MACHINES_SEEN),
         // An output's bytes are answered by a read: no answer of it is kept.
         VerbDecl::read(verbs::OUTPUT_READ, form::OUTPUT_ASK, form::OUTPUTS_SEEN),
@@ -230,7 +235,7 @@ fn map(entries: &[(&str, Value)]) -> Value {
     Value::Map(entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>())
 }
 
-/// The Setting keys, each with its default and its mark: seven RISKY, the others NORMAL.
+/// The Setting keys, each with its default and its mark: eight RISKY, the others NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let machine = [PlaceKind::Vault, PlaceKind::Machine];
@@ -249,6 +254,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::MACHINE_NETWORK, empty_list(), empty_list(), CompareRule::SubsetIsStricter).at(&machine).risky(),
         // RISKY: `<provider pack>/<account id in hex>` to the lines (ids in hex) that may pay under it.
         KeyDecl::new(keys::RENT_ACCOUNTS, empty_map(), empty_map(), CompareRule::SubsetPerEntryIsStricter).risky(),
+        KeyDecl::new(
+            keys::LANE_ENTRIES,
+            empty_map(),
+            empty_map(),
+            CompareRule::SubsetPerEntryIsStricter,
+        )
+        .risky(),
         // RISKY: an Owner's write-off of an unconfirmed try is refused before this long.
         KeyDecl::new(keys::WRITE_OFF_WAIT_MS, Value::Int(WRITE_OFF_WAIT_MS), Value::Int(WRITE_OFF_WAIT_MS), CompareRule::LargerIsStricter).risky(),
         // RISKY: how long a stopped box keeps its disk, inside the quote.

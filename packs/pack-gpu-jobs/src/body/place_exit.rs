@@ -1,0 +1,521 @@
+//! The issuer's read, and the same lane boundary on both sides of a placement.
+
+use super::orders::workload_id_at;
+use super::{Call, answer, encode, numbered, part, refuse};
+use crate::forms::{
+    AdmissionArgs, AttemptPhase, AttemptRow, Blocker, BoxRow, BoxState, LaneAdmission, LaneExpiry,
+    OfferRow, OrderClass, OrderRow, PlacementRow, RentLookUp, RentState, UnknownBoxRow,
+    UnknownBoxState, Wait, Wishes, WorkloadRow,
+};
+use crate::pin::{PinBounds, check_pin_shape};
+use crate::{blocker, fit, keys, kinds, ports, scope_bounds, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Batch, RowKey};
+use core_pack_api::{Answer, PortAnswer};
+use std::collections::BTreeSet;
+
+// An advert's timestamp or the text "draining" would survive a drain -> on -> drain
+// between serving passes. Only a settled signed revision identifies this particular drain.
+fn epoch(call: &Call) -> Option<Id> {
+    let origin = call.core.setting_origin(&keys::MACHINE_EXECUTION).ok()?;
+    let [head] = origin.acts.as_slice() else {
+        return None;
+    };
+    (call.setting(&keys::MACHINE_EXECUTION) == Some(&origin.value)).then_some(head.act)
+}
+
+fn execution<'a>(call: &'a Call) -> &'a str {
+    call.setting(&keys::MACHINE_EXECUTION)
+        .and_then(Value::as_name)
+        .map_or("off", Name::as_str)
+}
+
+// An offer and the execution revision its pass ran under come from one particular
+// scope. A newly configured filler has not measured this machine or seen any revision.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Observation {
+    scope: Name,
+    ack: Option<Id>,
+}
+
+/// Written with the offer and the results of this pass, never by the issuing read.
+pub(super) fn acknowledge(
+    call: &Call,
+    machine: Id,
+    filler: &Name,
+    batch: Batch,
+) -> Result<Batch, Refusal> {
+    let observed = Observation {
+        scope: filler.clone(),
+        ack: epoch(call),
+    };
+    let key = RowKey::by_id(kinds::DRAIN_ACK, machine);
+    let offer = RowKey::by_id(kinds::OFFER, machine);
+    Ok(call.put_as_read(batch, call.draft_beside(&offer, key, &observed)?))
+}
+
+fn recorded(call: &Call, machine: Id) -> Option<Observation> {
+    let key = RowKey::by_id(kinds::DRAIN_ACK, machine);
+    call.view.get(&key)?.read_in_form::<Observation>().ok()
+}
+
+fn scope_matches(call: &Call, machine: Id, serving: bool) -> bool {
+    if serving {
+        return true;
+    }
+    let Some(observed) = recorded(call, machine) else {
+        return false;
+    };
+    call.filler(&keys::SCOPE_FILLED_BY)
+        .is_none_or(|filler| observed.scope == filler)
+}
+
+fn usable(call: &Call, machine: Id, offer: &OfferRow) -> bool {
+    let facts = &offer.facts;
+    facts.machine == machine
+        && facts.ready
+        && !facts.scopes.is_empty()
+        && scope_bounds::meets_minimum_contract(&facts.bounds)
+        && offer.seen_at <= call.cx.at
+        && !fit::window_passed(offer.seen_at, call.cx.at, call.window_ms())
+}
+
+// The Owner's `gpu.machine.work_roles` must authorise the role.
+// The digests keep the order of the Owner's list, each once.
+fn entries(call: &Call, machine: Id, role: &str) -> Vec<Id> {
+    let roles = call
+        .setting(&keys::MACHINE_WORK_ROLES)
+        .and_then(Value::as_list)
+        .unwrap_or_default();
+    let in_force = roles.iter().any(|v| v.as_text() == Some(role));
+    let mut listed = Vec::new();
+    if role.is_empty() || !in_force {
+        return listed;
+    }
+    let key = format!("{}/{role}", machine.to_hex());
+    let texts = call
+        .setting(&keys::LANE_ENTRIES)
+        .and_then(Value::as_map)
+        .and_then(|m| m.get(&key))
+        .and_then(Value::as_list)
+        .unwrap_or_default();
+    for id in texts
+        .iter()
+        .filter_map(Value::as_text)
+        .filter_map(core_pack_api::base::hex::decode::<33>)
+        .filter_map(|bytes| Id::from_stored(&bytes))
+    {
+        if !listed.contains(&id) {
+            listed.push(id);
+        }
+    }
+    listed
+}
+
+// A replicated pin is data, not proof. Validate its shape and its place-bound digest.
+pub(super) fn pin_place(call: &Call, id: Id, pinned: &WorkloadRow) -> Option<Place> {
+    let place = call.view.get(&RowKey::by_id(kinds::WORKLOAD, id))?.place;
+    check_pin_shape(&pinned.pin, &PinBounds::of_settings(&call.cx.settings)).ok()?;
+    (workload_id_at(&place, &pinned.pin) == id).then_some(place)
+}
+
+fn exact_pin(call: &Call, id: Id, pinned: &WorkloadRow, place: Place) -> bool {
+    !pinned.withdrawn && pin_place(call, id, pinned) == Some(place)
+}
+
+// The offer can still be fresh after an Owner tightens a ceiling. Fit both
+// the advertised limits and the settings in force; never refresh seen_at here.
+fn fits_now(call: &Call, order: &OrderRow, pinned: &WorkloadRow, offer: &OfferRow) -> bool {
+    let machine = offer.facts.machine;
+    let current = super::serving::offer_now(call, offer.facts.clone());
+    fit::fit(order, &pinned.pin, machine, &current, call.cx.at).is_empty()
+}
+
+/// A fresh advert is necessary, not sufficient. In particular the Owner can close
+/// a lane between placement and serving. A running key never passes through here.
+pub(super) fn blockers(
+    call: &Call,
+    id: Id,
+    order: &OrderRow,
+    pinned: &WorkloadRow,
+    machine: Id,
+    offer: &OfferRow,
+    serving: bool,
+) -> Result<Vec<Blocker>, Refusal> {
+    let mut blocked = crate::fleet::at_offer(call, &pinned.pin, order, machine, offer)?;
+    if !blocked.is_empty() {
+        return Ok(blocked);
+    }
+    let reason = |word| blocker::because(word, Some(machine));
+    let role = &order.wishes.role;
+    if execution(call) == fit::EXECUTION_DRAINING {
+        blocked.push(reason(words::MACHINE_DRAINING));
+    } else if !role.is_empty() {
+        let placed = call.view.get(&RowKey::by_id(kinds::ORDER, id));
+        let has_scope = scope_matches(call, machine, serving);
+        let allowed = execution(call) == fit::EXECUTION_ON
+            && epoch(call).is_some()
+            && has_scope
+            && usable(call, machine, offer)
+            && entries(call, machine, role).contains(&order.workload)
+            && fits_now(call, order, pinned, offer)
+            && match placed {
+                Some(row) => {
+                    let args = AdmissionArgs {
+                        machine,
+                        role: role.clone(),
+                        place: row.place,
+                    };
+                    fits(call, &args, offer, order.workload, pinned)?
+                }
+                None => false,
+            };
+        if !allowed {
+            blocked.push(Blocker {
+                key: Some(keys::LANE_ENTRIES),
+                ..reason(words::LANE_CLOSED)
+            });
+        }
+    }
+    Ok(blocked)
+}
+
+// A smaller order request must not bypass the issuer's list of eligible digests.
+// Test the pin's own request in all three paths, in addition to order-specific limits.
+fn fits(
+    call: &Call,
+    args: &AdmissionArgs,
+    offer: &OfferRow,
+    id: Id,
+    row: &WorkloadRow,
+) -> Result<bool, Refusal> {
+    if !exact_pin(call, id, row, args.place) {
+        return Ok(false);
+    }
+    let order = OrderRow {
+        workload: id,
+        request: row.pin.request.clone(),
+        cutoff_ms: None,
+        limits: Default::default(),
+        wishes: Wishes {
+            role: args.role.clone(),
+            ..Default::default()
+        },
+        class: OrderClass::Normal,
+        wait: Wait::Open,
+        retry_on: Vec::new(),
+        rent_from: None,
+        after: None,
+        output_to: None,
+        network: row.pin.network.clone(),
+        placed_at: call.cx.at,
+    };
+    let live = crate::fleet::at_offer(call, &row.pin, &order, args.machine, offer)?;
+    Ok(live.is_empty() && fits_now(call, &order, row, offer))
+}
+
+pub(super) fn admission(call: &Call) -> Result<Answer, Refusal> {
+    if call.core.called_by_a_body() || !call.cx.actor_is_owner(&call.core.owners()?) {
+        return Err(refuse(
+            words::NOT_ISSUER,
+            "only a direct Owner call reads admission",
+        ));
+    }
+    let Ok((args, [])) = postcard::take_from_bytes::<AdmissionArgs>(&call.input.args) else {
+        return Err(refuse(
+            words::INPUT_UNREADABLE,
+            "expected machine, role and place",
+        ));
+    };
+    if args.place != call.cx.place {
+        return Err(refuse(
+            words::INPUT_UNREADABLE,
+            "admission requires the exact call place",
+        ));
+    }
+    let mut lane = LaneAdmission::default();
+    let scope = &call.cx.scope;
+    if !scope
+        .sights
+        .iter()
+        .any(|s| args.place.is_inside(&s.place) && s.window.contains(scope.at))
+    {
+        lane.blockers.push(words::NO_SCOPE);
+        return Ok(answer(&lane));
+    }
+    let machine = args.machine;
+    lane.epoch = epoch(call);
+    lane.draining = execution(call) == fit::EXECUTION_DRAINING;
+    let offer = call.offer(machine);
+    obligations(call, machine, offer.as_ref(), &mut lane)?;
+    lane.accounting_pending = unassigned_boxes(call, args.place)?;
+    boxes(call, &args, &mut lane)?;
+    project(call, &args, offer.as_ref(), &mut lane)?;
+    Ok(answer(&lane))
+}
+
+fn project(
+    call: &Call,
+    args: &AdmissionArgs,
+    offer: Option<&OfferRow>,
+    lane: &mut LaneAdmission,
+) -> Result<(), Refusal> {
+    let machine = args.machine;
+    if lane.draining {
+        lane.blockers.push(words::MACHINE_DRAINING);
+    } else if execution(call) != fit::EXECUTION_ON || lane.epoch.is_none() {
+        lane.blockers.push(words::EXECUTION_OFF);
+    }
+    let Some(observed) = recorded(call, machine) else {
+        lane.blockers.push(words::NO_SCOPE);
+        return Ok(());
+    };
+    let filler = call.filler(&keys::SCOPE_FILLED_BY);
+    if filler.as_ref().is_some_and(|name| *name != observed.scope) {
+        lane.blockers.push(words::NO_SCOPE);
+        return Ok(());
+    }
+    // Only a pass under the revision in force observed it. A pass under any earlier
+    // revision, a drain before an unseen `on` included, does not. What it observed
+    // stands even if the machine later stops serving or becomes unready.
+    lane.ack = lane.epoch.filter(|id| Some(*id) == observed.ack);
+    if filler.is_none() {
+        lane.blockers.push(words::NO_SCOPE);
+        return Ok(());
+    }
+    let Some(offer) = offer.filter(|row| usable(call, machine, row)) else {
+        lane.blockers.push(words::MACHINE_NOT_READY);
+        return Ok(());
+    };
+    if !lane.blockers.is_empty() {
+        return Ok(());
+    }
+    for id in entries(call, machine, &args.role) {
+        if let Some(pin) = call.row(&RowKey::by_id(kinds::WORKLOAD, id))
+            && fits(call, args, offer, id, &pin)?
+        {
+            lane.allowed.push(id);
+        }
+    }
+    if lane.allowed.is_empty() {
+        lane.blockers.push(words::LANE_CLOSED);
+    }
+    Ok(())
+}
+
+fn unknown() -> Refusal {
+    refuse(
+        words::INPUT_UNREADABLE,
+        "cannot establish the machine's obligations",
+    )
+}
+
+// Counted from the attempts, whatever any role, place or scope report says now: an
+// attempt with no end is active, or unconfirmed, until it has one. A key the scope
+// reports with no attempt row at all is active too, and its retained payload owed.
+fn obligations(
+    call: &Call,
+    machine: Id,
+    offer: Option<&OfferRow>,
+    lane: &mut LaneAdmission,
+) -> Result<(), Refusal> {
+    let mut active: BTreeSet<Id> = offer
+        .into_iter()
+        .flat_map(|row| row.facts.running.iter().map(|run| run.key))
+        .collect();
+    let mut owed: BTreeSet<Id> = offer
+        .into_iter()
+        .flat_map(|row| row.facts.ended.iter().copied())
+        .collect();
+    let mut unconfirmed = BTreeSet::new();
+    for (_, row) in call.view.scan(&kinds::ATTEMPT, &[]) {
+        let attempt = row.read_in_form::<AttemptRow>().map_err(|_| unknown())?;
+        if attempt.machine != machine {
+            continue;
+        }
+        // The attempt's own row decides for its key.
+        active.remove(&attempt.key);
+        owed.remove(&attempt.key);
+        if attempt.end.is_some() {
+            continue;
+        }
+        if attempt.output_owed_since.is_some() {
+            owed.insert(attempt.key);
+        }
+        if attempt.phase == AttemptPhase::Unconfirmed {
+            unconfirmed.insert(attempt.key);
+        } else if attempt.output_owed_since.is_none() {
+            active.insert(attempt.key);
+        }
+    }
+    let count = |keys: BTreeSet<Id>| u32::try_from(keys.len()).map_err(|_| unknown());
+    lane.outputs_pending = count(owed)?;
+    lane.unconfirmed = count(unconfirmed)?;
+    lane.active = count(active)?;
+    Ok(())
+}
+
+// A sweep can reveal a resource still billed even after its local box row
+// is gone. It names no observer, so it blocks at its place until resolved.
+fn unassigned_boxes(call: &Call, place: Place) -> Result<u32, Refusal> {
+    let mut pending = 0;
+    for (_, stored) in call.view.scan(&kinds::UNKNOWN_BOX, &[]) {
+        if stored.place.is_inside(&place) {
+            let row = stored
+                .read_in_form::<UnknownBoxRow>()
+                .map_err(|_| unknown())?;
+            if row.state != UnknownBoxState::Gone {
+                pending += 1;
+            }
+        }
+    }
+    Ok(pending)
+}
+
+// Until the provider or order identifies the machine, a create can
+// block retirement at its place, but it proves no particular machine's expiry.
+fn box_machine(call: &Call, row: &BoxRow) -> Result<Option<Id>, Refusal> {
+    let key = numbered(kinds::PLACEMENT, row.order, row.n);
+    if let Some(placement) = call.view.get(&key) {
+        let placed = placement
+            .read_in_form::<PlacementRow>()
+            .map_err(|_| unknown())?;
+        return Ok(Some(placed.machine));
+    }
+    // The rent can precede placement. A hard limit to one machine identifies
+    // the observer; a wish (merely a preference) does not.
+    let order = RowKey::by_id(kinds::ORDER, row.order);
+    let Some(stored) = call.view.get(&order) else {
+        return Ok(None);
+    };
+    let order = stored.read_in_form::<OrderRow>().map_err(|_| unknown())?;
+    Ok(match order.limits.machines.as_slice() {
+        [machine] => Some(*machine),
+        _ => None,
+    })
+}
+
+fn boxes(call: &Call, args: &AdmissionArgs, lane: &mut LaneAdmission) -> Result<(), Refusal> {
+    for (key, stored) in call.view.scan(&kinds::BOX, &[]) {
+        let row = stored.read_in_form::<BoxRow>().map_err(|_| unknown())?;
+        if row.state == BoxState::Gone || (row.state == BoxState::Lost && !row.let_go_owed) {
+            continue;
+        }
+        let placed = box_machine(call, &row)?;
+        let linked = [placed, row.machine].contains(&Some(args.machine));
+        let unknown_machine = placed.is_none() && row.machine.is_none();
+        if linked || (unknown_machine && stored.place.is_inside(&args.place)) {
+            lane.accounting_pending += 1;
+        }
+        if linked {
+            let id = Id::from_stored(&key).ok_or_else(unknown)?;
+            let term = call
+                .view
+                .get(&part(kinds::LANE_TERM, id, &[]))
+                .map(|row| row.read_in_form::<LaneExpiry>().map_err(|_| unknown()))
+                .transpose()?;
+            lane.expiry = lane
+                .expiry
+                .into_iter()
+                .chain(term)
+                .min_by_key(|t| t.expires_at);
+        }
+    }
+    Ok(())
+}
+
+pub(super) enum DownStep {
+    Sent(BoxRow),
+    Held,
+    Unavailable,
+}
+
+pub(super) fn try_down(
+    call: &Call,
+    batch: &mut Batch,
+    box_id: Id,
+    row: &BoxRow,
+    now: Moment,
+) -> Result<DownStep, Refusal> {
+    match super::renting::taken_down(call, box_id, row) {
+        Ok(state) => Ok(DownStep::Sent(super::renting::down_sent(row, state, now))),
+        Err(PortAnswer::Held(_)) => {
+            *batch = super::renting::down_held(call, std::mem::take(batch), box_id, now)?;
+            Ok(DownStep::Held)
+        }
+        Err(_) => Ok(DownStep::Unavailable),
+    }
+}
+
+/// Positive Up evidence from the provider proves a pending box exists and supplies
+/// its observer and term. Silence or absence settles nothing and sends no take-down.
+pub(super) fn pending_box(
+    call: &Call,
+    batch: &mut Batch,
+    id: Id,
+    row: &BoxRow,
+    owed: bool,
+    now: Moment,
+) -> Result<BoxRow, Refusal> {
+    if let Some(RentState::Up {
+        resource, machine, ..
+    }) = look_up(call, batch, id, row)?
+    {
+        return Ok(BoxRow {
+            state: BoxState::Up,
+            resource: row.resource.clone().or(Some(resource)),
+            machine: row.machine.or(machine),
+            up_told: Some(true),
+            let_go_owed: owed,
+            ..row.clone()
+        });
+    }
+    let late = |at: Moment| now.0 >= at.0.saturating_add(call.window_ms());
+    let state = if row.rented_at.is_some_and(late) {
+        BoxState::UpNotTold
+    } else {
+        row.state
+    };
+    Ok(BoxRow {
+        state,
+        let_go_owed: owed,
+        ..row.clone()
+    })
+}
+
+/// Decode the original answer first. Only a complete, confirmed suffix to Up can
+/// revise this box's term. It never changes the quote, the hold or machine authority.
+pub(super) fn look_up(
+    call: &Call,
+    batch: &mut Batch,
+    id: Id,
+    row: &BoxRow,
+) -> Result<Option<RentState>, Refusal> {
+    let key = RowKey::by_id(kinds::BOX, id);
+    let port = call.port_beside(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &key);
+    let ask = RentLookUp {
+        key: id,
+        account: row.account,
+        up_told: row.up_told,
+    };
+    let PortAnswer::Answered(bytes) = call.call_of(&port, &encode(&ask), Some(&key)) else {
+        return Ok(None);
+    };
+    let Ok((state, rest)) = postcard::take_from_bytes::<RentState>(&bytes) else {
+        return Ok(None);
+    };
+    if let RentState::Up { .. } = state
+        && let Ok(((true, term), [])) = postcard::take_from_bytes::<(bool, LaneExpiry)>(rest)
+    {
+        let term_key = part(kinds::LANE_TERM, id, &[]);
+        let previous = call.row::<LaneExpiry>(&term_key);
+        if previous.is_none_or(|old| term.revision > old.revision) {
+            let draft = call.draft_beside(&key, term_key, &term)?;
+            *batch = call.put_as_read(std::mem::take(batch), draft);
+        }
+    }
+    Ok(Some(state))
+}

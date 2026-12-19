@@ -81,12 +81,16 @@ pub mod kinds {
     pub const UNKNOWN_BOX: Name = Name::new("gpu.unknown_box");
     /// Beside a box (`<box id>/`): a request to take the box down is held for an ask. It goes with the box's erase.
     pub const BOX_DOWN: Name = Name::new("gpu.box_down");
+    /// The scope behind this offer and the signed execution revision its last pass ran under.
+    pub const DRAIN_ACK: Name = Name::new("gpu.drain_ack");
+    /// Last confirmed provider term, beside the box it describes.
+    pub const LANE_TERM: Name = Name::new("gpu.lane_term");
     pub const ALL: &[Name] = &[
         WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX,
-        DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN, TICKET, BINDING,
+        DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN, TICKET, BINDING, DRAIN_ACK, LANE_TERM,
     ];
     /// The rows that go with a box's erase.
-    pub const OF_A_BOX: &[Name] = &[BOX_DOWN];
+    pub const OF_A_BOX: &[Name] = &[BOX_DOWN, LANE_TERM];
     /// The rows that go with an order's erase.
     pub const OF_AN_ORDER: &[Name] =
         &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, BINDING];
@@ -100,6 +104,7 @@ pub mod verbs {
     pub const ORDER_LIST: Name = Name::new("gpu.order.list");
     /// The order that stands under a caller's key, or nothing: it places nothing.
     pub const ORDER_BY_KEY: Name = Name::new("gpu.order.by_key");
+    pub const MACHINE_ADMISSION: Name = Name::new("gpu.machine.admission");
     pub const MACHINE_LIST: Name = Name::new("gpu.machine.list");
     pub const OUTPUT_READ: Name = Name::new("gpu.output.read");
     pub const WORKLOAD_PIN: Name = Name::new("gpu.workload.pin");
@@ -148,7 +153,7 @@ pub mod effects {
     pub const ALL: &[Name] = &[ROWS, LAUNCH, STOP, RENT];
 }
 
-/// Its Setting keys. Seven are RISKY: the list `RISKY` names them.
+/// Its Setting keys. Eight are RISKY: the list `RISKY` names them.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// RISKY. `off` (default), `on`, `paused`, `draining`: pairing alone makes no machine run work.
@@ -161,7 +166,18 @@ pub mod keys {
     pub const WRITE_OFF_WAIT_MS: Name = Name::new("gpu.write_off.wait_ms");
     /// RISKY. How long a stopped box keeps its disk, inside the quote.
     pub const RENT_KEEP_OUTPUT_MS: Name = Name::new("gpu.rent.keep_output_ms");
-    pub const RISKY: &[Name] = &[MACHINE_EXECUTION, MACHINE_NETWORK, RENT_ACCOUNTS, WRITE_OFF_WAIT_MS, RENT_KEEP_OUTPUT_MS, OFFER_STALE_AFTER_MS, SCOPE_FILLED_BY];
+    /// RISKY. Workload digests allowed for one machine and work role. No entries by default.
+    pub const LANE_ENTRIES: Name = Name::new("gpu.machine.lane_entries");
+    pub const RISKY: &[Name] = &[
+        MACHINE_EXECUTION,
+        MACHINE_NETWORK,
+        RENT_ACCOUNTS,
+        LANE_ENTRIES,
+        WRITE_OFF_WAIT_MS,
+        RENT_KEEP_OUTPUT_MS,
+        OFFER_STALE_AFTER_MS,
+        SCOPE_FILLED_BY,
+    ];
 
     pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");
     pub const MACHINE_WORK_ROLES: Name = Name::new("gpu.machine.work_roles");
@@ -223,7 +239,8 @@ pub mod ports {
     pub const RENT_UP: Name = Name::new("gpu.rent.up");
     /// Take a box down: request `forms::RentDown`, answer `forms::RentState`. A write.
     pub const RENT_DOWN: Name = Name::new("gpu.rent.down");
-    /// What became of a key at the provider: request `forms::RentLookUp`, answer `forms::RentState`. A read.
+    /// Read a key at the provider: request `forms::RentLookUp`, answer `forms::RentState`.
+    /// An Up answer may append (confirmed, revision, expires_at) for that key.
     pub const RENT_LOOK_UP: Name = Name::new("gpu.rent.look_up");
     /// The core's word on a create, handed on by the provider's pack from its outcome entry: request
     /// `forms::UpTold`, no answer bytes. THIS pack fills it (entry `gpu.box.up_told`); a provider calls it.
@@ -267,6 +284,8 @@ pub mod words {
     pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
     pub const NO_SUCH_ATTEMPT: Name = Name::new("gpu.no_such_attempt");
     pub const NO_SUCH_BOX: Name = Name::new("gpu.no_such_box");
+    pub const NOT_ISSUER: Name = Name::new("gpu.not_issuer");
+    pub const LANE_CLOSED: Name = Name::new("gpu.lane_closed");
     pub const NO_SUCH_MACHINE: Name = Name::new("gpu.no_such_machine");
     // A pin or an order that is refused as it stands.
     pub const WORKLOAD_SHAPE: Name = Name::new("gpu.workload_shape");
@@ -357,6 +376,7 @@ pub mod words {
     pub const PORT_ROW_NOT_SHOWN: Name = Name::new("gpu.port_row_not_shown");
 
     pub const ALL: &[Name] = &[
+        NOT_ISSUER, LANE_CLOSED,
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_WORKLOAD, NO_SUCH_ORDER, NO_SUCH_ATTEMPT, NO_SUCH_BOX, NO_SUCH_MACHINE,
         WORKLOAD_SHAPE, WORKLOAD_WITHDRAWN, ORDER_CLOSED, NEEDS_PLACE_OPEN, REQUEST_ABOVE_WORKLOAD, REQUEST_SHAPE, CUTOFF_NEEDED,
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,

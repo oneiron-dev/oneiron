@@ -3,6 +3,7 @@
 //! place of the call: a row out of reach answers as a row that is not there.
 
 mod orders;
+mod place_exit;
 mod placing;
 mod renting;
 mod serving;
@@ -95,6 +96,10 @@ impl Call<'_> {
     pub fn rows<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
         let inside = self.view.scan(table, prefix).into_iter().filter(|(_, row)| self.own || row.place.is_inside(&self.cx.place));
         inside.filter_map(|(key, row)| Some((key, row.read_in_form().ok()?))).collect()
+    }
+
+    pub fn offer(&self, machine: Id) -> Option<crate::forms::OfferRow> {
+        self.view.get(&RowKey::by_id(kinds::OFFER, machine))?.read_in_form().ok()
     }
 
     /// Every machine's offer. An offer holds no content and lies at the vault's level: it is read wherever the
@@ -216,6 +221,19 @@ pub(crate) fn not_answered(answer: PortAnswer) -> Result<Answer, Refusal> {
     }
 }
 
+fn read(name: &Name, call: &Call) -> Result<Answer, Refusal> {
+    match name {
+        n if n == &verbs::WORKLOAD_READ => orders::workload_read(call),
+        n if n == &verbs::MACHINE_ADMISSION => place_exit::admission(call),
+        n if n == &verbs::MACHINE_LIST => orders::machine_list(call),
+        n if n == &fleet::INVENTORY => fleet::inventory(call),
+        n if n == &verbs::OUTPUT_READ => orders::output_read(call),
+        n if n == &verbs::BOX_QUOTE => renting::quote_read(call),
+        n if n == &verbs::UNKNOWN_BOX_LIST => renting::unknown_list(call),
+        _ => Err(refuse(words::NO_SUCH_ENTRY, "no such GPU read")),
+    }
+}
+
 impl CompiledBody for GpuBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
@@ -227,25 +245,20 @@ impl CompiledBody for GpuBody {
         match name {
             n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
-            n if n == &verbs::WORKLOAD_READ => orders::workload_read(&call),
             n if n.is_under(&kinds::ORDER) => orders::order_verb(&call, name),
-            n if n == &verbs::MACHINE_LIST => orders::machine_list(&call),
             n if n == &fleet::REPORT => fleet::report(&call),
             n if n == &fleet::OBSERVE => fleet::observe(&call),
-            n if n == &fleet::INVENTORY => fleet::inventory(&call),
-            n if n == &verbs::OUTPUT_READ => orders::output_read(&call),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),
             n if n == &jobs::LOOP_PLACE => placing::pass(&call),
             n if n == &jobs::LOOP_SERVE => serving::pass(&call),
             n if n == &verbs::ATTEMPT_WRITE_OFF => serving::write_off(&call),
-            n if n == &verbs::BOX_QUOTE => renting::quote_read(&call),
             n if n == &verbs::BOX_RENT => renting::rent(&call),
             n if n == &verbs::BOX_UP_TOLD => renting::up_told(&call),
             n if n == &verbs::BOX_WRITE_OFF => renting::write_off(&call),
             n if n == &verbs::BOX_REPORT => renting::report(&call),
-            n if n == &verbs::UNKNOWN_BOX_LIST => renting::unknown_list(&call),
             n if n == &verbs::UNKNOWN_BOX_LET_GO => renting::let_go_unknown(&call),
-            _ => renting::let_go(&call),
+            n if n == &verbs::BOX_LET_GO => renting::let_go(&call),
+            _ => read(name, &call),
         }
     }
 
