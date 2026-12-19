@@ -8,11 +8,13 @@ use super::{
 use crate::ends::{ActAt, stands_for};
 use crate::fold::GrantPart;
 use crate::types::{Giver, Grant, GrantId, Holder, Reach, ReachRule};
+use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_decls::grant::{OwnerAccess, owner_open_key};
+use core_decls::grant::{OwnerAccess, OwnerAccessBound, owner_open_key};
 use core_decls::setting::Value;
 use core_people::{PeoplePart, PersonId};
 use core_rows::scope::Moment;
+use core_rows::store::Batch;
 use core_scope::ParentChain;
 
 /// Live inputs for the single Owner-access decision ([`owner_access`]).
@@ -73,6 +75,53 @@ pub fn owner_access(
         return OwnerAccess::SettingOpen;
     }
     OwnerAccess::Closed
+}
+
+impl<'a> OwnerAccessIn<'a> {
+    /// Bound one-act Owner-access decision.
+    ///
+    /// Keeps [`owner_access`] unchanged whenever an ordinary opening (`Direct`, `Named`, or
+    /// `SettingOpen`) already stands. When the ordinary branch is [`OwnerAccess::Closed`], admits
+    /// a local `Once` opening only when a live caller's top-level `resume` `(ask, held_act,
+    /// effect)` matches the Gate `opening` `(ask, actor, owner_open_key, scope, held_act, effect)`
+    /// and `verify_spend` prepares a non-empty Check-in spend [`Batch`] at the current snapshot.
+    pub fn owner_access_bound<A: Copy + Eq>(
+        &self,
+        last_use_of: impl Fn(&GrantId) -> Option<Moment>,
+        resume: Option<(A, Id, Id)>,
+        opening: Option<(A, PersonId, Name, Reach, Id, Id)>,
+        verify_spend: impl FnOnce(A, Id, Id) -> Option<Batch>,
+    ) -> OwnerAccessBound<A> {
+        let ordinary = owner_access(self, last_use_of);
+        if ordinary.is_open() {
+            return OwnerAccessBound::from_ordinary(ordinary);
+        }
+        let Some((ask, held_act, effect)) = self.matched_once_evidence(resume, opening) else {
+            return OwnerAccessBound::closed();
+        };
+        match verify_spend(ask, held_act, effect) {
+            Some(spend) => OwnerAccessBound::from_once(ask, spend),
+            None => OwnerAccessBound::closed(),
+        }
+    }
+
+    fn matched_once_evidence<A: Copy + Eq>(
+        &self,
+        resume: Option<(A, Id, Id)>,
+        opening: Option<(A, PersonId, Name, Reach, Id, Id)>,
+    ) -> Option<(A, Id, Id)> {
+        let person = self.caller.filter(|p| self.people.is_in(p))?;
+        let key = owner_open_key(self.verb.as_str())?;
+        let (resume_ask, resume_act, resume_effect) = resume?;
+        let (open_ask, open_actor, open_key, open_scope, open_act, open_effect) = opening?;
+        let matched = resume_ask == open_ask
+            && open_actor == person
+            && open_key == key
+            && open_scope == *self.at
+            && resume_act == open_act
+            && resume_effect == open_effect;
+        matched.then_some((resume_ask, resume_act, resume_effect))
+    }
 }
 
 /// Historical counterpart of [`owner_access`] at an act's parents for signed-act fold checks.
@@ -791,5 +840,291 @@ mod tests {
             ),
             OwnerAccess::Closed
         );
+    }
+
+    fn sample_spend(tag: &str) -> Batch {
+        use core_rows::store::{Expected, RowKey};
+        let key = RowKey::by_id(Name::new("checkin.ask"), id(tag));
+        Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .delete(key)
+    }
+
+    #[test]
+    fn owner_access_bound_once_matching_and_precedence() {
+        let mut b = Bench::new(&["ann", "bob", "carol"], &[]);
+        let (ann, bob, carol) = (b.person("ann"), b.person("bob"), b.person("carol"));
+        let ghost = PersonId::of(&[b"ghost"]);
+        let verb = VERB;
+        let key = owner_open_key(verb.as_str()).expect("key");
+        let scope = Reach::At(world("a"));
+        let chain = ParentChain::default();
+        let pause_after = Value::Absent;
+        let (ask, held, eff) = (7u64, id("held"), id("eff"));
+        let spend = sample_spend("spend-7");
+
+        let make = |caller, direct_eligible, verb, at, chain, setting_open| OwnerAccessIn {
+            caller,
+            direct_eligible,
+            verb,
+            at,
+            grants: &b.grants,
+            people: &b.people,
+            chain,
+            authority_now: Moment(100),
+            recording_now: Moment(100),
+            pause_after: &pause_after,
+            setting_open,
+        };
+        let live_bob = make(Some(bob), true, &verb, &scope, &chain, false);
+        let resume = Some((ask, held, eff));
+        let opening = Some((ask, bob, key.clone(), scope, held, eff));
+
+        // Exact match admits Once with spend batch; repeated checks agree.
+        let r1 = live_bob.owner_access_bound(
+            |_| None,
+            resume,
+            opening.clone(),
+            |a, h, e| {
+                assert_eq!((a, h, e), (ask, held, eff));
+                Some(spend.clone())
+            },
+        );
+        let r2 = live_bob.owner_access_bound(
+            |_| None,
+            resume,
+            opening.clone(),
+            |_, _, _| Some(spend.clone()),
+        );
+        assert_eq!(r1, r2);
+        assert_eq!(r1.ordinary(), OwnerAccess::Closed);
+        assert_eq!(r1.once(), Some(ask));
+        assert!(r1.is_open());
+        assert_eq!(r1.grant(), None);
+        assert_eq!(r1.into_spend(), spend);
+
+        // No-evidence entry remains Closed.
+        assert_eq!(owner_access(&live_bob, |_| None), OwnerAccess::Closed);
+
+        // Refused or empty verify_spend stays Closed.
+        let refused =
+            live_bob.owner_access_bound(|_| None, resume, opening.clone(), |_, _, _| None);
+        assert!(!refused.is_open());
+        assert_eq!(refused.once(), None);
+        assert_eq!(refused.into_spend(), Batch::new());
+
+        let empty = live_bob.owner_access_bound(
+            |_| None,
+            resume,
+            opening.clone(),
+            |_, _, _| Some(Batch::new()),
+        );
+        assert!(!empty.is_open());
+        assert_eq!(empty.once(), None);
+        assert_eq!(empty.into_spend(), Batch::new());
+
+        // Mismatches reject without invoking verify_spend.
+        let other_key = owner_open_key("memory.owner_access").expect("other key");
+        let child_place = world("child");
+        let child_chain = ParentChain {
+            ancestors: vec![(0, child_place), (1, world("a"))],
+        };
+        let child_scope = Reach::At(child_place);
+        let vault_scope = Reach::Vault;
+        let bad_verb = Name::new("nodot");
+        let reject_cases = vec![
+            (
+                make(None, true, &verb, &scope, &chain, false),
+                resume,
+                opening.clone(),
+            ),
+            (
+                make(Some(ghost), true, &verb, &scope, &chain, false),
+                resume,
+                opening.clone(),
+            ),
+            (
+                make(Some(bob), true, &bad_verb, &scope, &chain, false),
+                resume,
+                opening.clone(),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                None,
+                opening.clone(),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                resume,
+                None,
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                Some((99, held, eff)),
+                opening.clone(),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                Some((ask, id("other-held"), eff)),
+                opening.clone(),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                Some((ask, held, id("other-eff"))),
+                opening.clone(),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                resume,
+                Some((ask, carol, key.clone(), scope, held, eff)),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                resume,
+                Some((ask, bob, other_key, scope, held, eff)),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                resume,
+                Some((ask, bob, verb.clone(), scope, held, eff)),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                resume,
+                Some((ask, bob, key.clone(), Reach::At(world("b")), held, eff)),
+            ),
+            (
+                make(Some(bob), true, &verb, &scope, &chain, false),
+                resume,
+                Some((ask, bob, key.clone(), vault_scope, held, eff)),
+            ),
+            (
+                make(Some(bob), true, &verb, &child_scope, &child_chain, false),
+                resume,
+                opening.clone(),
+            ),
+            (
+                make(Some(bob), true, &verb, &vault_scope, &chain, false),
+                resume,
+                opening.clone(),
+            ),
+        ];
+        for (input, res, open) in reject_cases {
+            let mut called = false;
+            let out = input.owner_access_bound(
+                |_| None,
+                res,
+                open,
+                |_, _, _| {
+                    called = true;
+                    Some(spend.clone())
+                },
+            );
+            assert!(!called);
+            assert_eq!(out.ordinary(), OwnerAccess::Closed);
+            assert_eq!(out.once(), None);
+            assert!(!out.is_open());
+            assert_eq!(out.into_spend(), Batch::new());
+        }
+
+        // Exact Vault scope matches Vault.
+        let vault_in = make(Some(bob), true, &verb, &vault_scope, &chain, false);
+        let vault_out = vault_in.owner_access_bound(
+            |_| None,
+            resume,
+            Some((ask, bob, key.clone(), vault_scope, held, eff)),
+            |_, _, _| Some(spend.clone()),
+        );
+        assert_eq!(vault_out.once(), Some(ask));
+        assert!(vault_out.is_open());
+
+        // Owner with direct_eligible=false can still use matched Once (sole Owner program).
+        let owner_prog = make(Some(ann), false, &verb, &scope, &chain, false);
+        let prog_out = owner_prog.owner_access_bound(
+            |_| None,
+            resume,
+            Some((ask, ann, key.clone(), scope, held, eff)),
+            |_, _, _| Some(spend.clone()),
+        );
+        assert_eq!(prog_out.ordinary(), OwnerAccess::Closed);
+        assert_eq!(prog_out.once(), Some(ask));
+        assert!(prog_out.is_open());
+
+        // Ordinary Direct, Named, and SettingOpen take precedence without invoking verify_spend.
+        let direct_in = make(Some(ann), true, &verb, &scope, &chain, false);
+        let mut called = false;
+        let direct_out = direct_in.owner_access_bound(
+            |_| None,
+            resume,
+            Some((ask, ann, key.clone(), scope, held, eff)),
+            |_, _, _| {
+                called = true;
+                Some(spend.clone())
+            },
+        );
+        assert!(!called);
+        assert_eq!(direct_out.ordinary(), OwnerAccess::Direct);
+        assert_eq!(direct_out.once(), None);
+        assert!(direct_out.is_open());
+        assert_eq!(direct_out.into_spend(), Batch::new());
+
+        let setting_in = make(Some(bob), true, &verb, &scope, &chain, true);
+        let setting_out = setting_in.owner_access_bound(
+            |_| None,
+            resume,
+            opening.clone(),
+            |_, _, _| {
+                called = true;
+                Some(spend.clone())
+            },
+        );
+        assert!(!called);
+        assert_eq!(setting_out.ordinary(), OwnerAccess::SettingOpen);
+        assert_eq!(setting_out.once(), None);
+        assert!(setting_out.is_open());
+        assert_eq!(setting_out.into_spend(), Batch::new());
+
+        let g_bob = b.give(
+            "ann",
+            "bob",
+            &[open_power()],
+            Reach::Vault,
+            GrantKind::Ordinary,
+            20,
+        );
+        let named_in = OwnerAccessIn {
+            caller: Some(bob),
+            direct_eligible: true,
+            verb: &verb,
+            at: &scope,
+            grants: &b.grants,
+            people: &b.people,
+            chain: &chain,
+            authority_now: Moment(100),
+            recording_now: Moment(100),
+            pause_after: &pause_after,
+            setting_open: false,
+        };
+        let named_out = named_in.owner_access_bound(
+            |_| None,
+            resume,
+            opening,
+            |_, _, _| {
+                called = true;
+                Some(spend.clone())
+            },
+        );
+        assert!(!called);
+        assert_eq!(
+            named_out.ordinary(),
+            OwnerAccess::Named {
+                grant: g_bob,
+                giver: ann,
+            }
+        );
+        assert_eq!(named_out.grant(), Some(g_bob));
+        assert_eq!(named_out.once(), None);
+        assert!(named_out.is_open());
+        assert_eq!(named_out.into_spend(), Batch::new());
     }
 }

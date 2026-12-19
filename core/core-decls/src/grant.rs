@@ -8,6 +8,7 @@
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
+use core_rows::store::Batch;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,6 +78,95 @@ impl OwnerAccess {
         match self {
             OwnerAccess::Named { grant, .. } => Some(grant),
             OwnerAccess::Direct | OwnerAccess::SettingOpen | OwnerAccess::Closed => None,
+        }
+    }
+}
+
+/// Internal representation enforcing by type that a bound Owner-access decision is either an
+/// ordinary [`OwnerAccess`] decision (carrying no Check-in spend) or a verified local one-act
+/// `Once` opening paired with a non-empty Check-in spend [`Batch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OwnerAccessDecision<A> {
+    Ordinary(OwnerAccess),
+    Once { ask: A, spend: Batch },
+}
+
+/// Bound one-act Owner-access result carrying either an ordinary [`OwnerAccess`] decision or a
+/// verified local one-act `Once` basis paired with its Check-in spend [`Batch`].
+///
+/// Leaves [`OwnerAccess`] unchanged so existing family adapters matching on ordinary decisions stay
+/// compatible, while [`Self::is_open`] exposes the common affirmative branch and [`Self::once`]
+/// exposes the local one-act basis.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerAccessBound<A> {
+    decision: OwnerAccessDecision<A>,
+}
+
+impl<A> OwnerAccessBound<A> {
+    /// Wraps an ordinary [`OwnerAccess`] decision with an empty Check-in spend batch.
+    pub fn from_ordinary(ordinary: OwnerAccess) -> Self {
+        Self {
+            decision: OwnerAccessDecision::Ordinary(ordinary),
+        }
+    }
+
+    /// Closed decision carrying neither an ordinary opening nor a `Once` basis.
+    pub fn closed() -> Self {
+        Self::from_ordinary(OwnerAccess::Closed)
+    }
+
+    /// Constructs a local `Once` decision paired with its verified Check-in spend [`Batch`].
+    /// Returns [`Self::closed`] if `spend` is empty so `Once` cannot stand without a Check-in
+    /// spend change.
+    pub fn from_once(ask: A, spend: Batch) -> Self {
+        if spend.is_empty() {
+            return Self::closed();
+        }
+        Self {
+            decision: OwnerAccessDecision::Once { ask, spend },
+        }
+    }
+
+    /// The ordinary [`OwnerAccess`] decision (`OwnerAccess::Closed` when opened only via `Once`).
+    pub fn ordinary(&self) -> OwnerAccess {
+        match self.decision {
+            OwnerAccessDecision::Ordinary(ordinary) => ordinary,
+            OwnerAccessDecision::Once { .. } => OwnerAccess::Closed,
+        }
+    }
+
+    /// The `Once` basis (`core_checkin::AskId` at the Gate) when opened by a verified one-act
+    /// local opening.
+    pub fn once(&self) -> Option<A>
+    where
+        A: Copy,
+    {
+        match self.decision {
+            OwnerAccessDecision::Ordinary(_) => None,
+            OwnerAccessDecision::Once { ask, .. } => Some(ask),
+        }
+    }
+
+    /// Common affirmative accessor: true for `Direct`, `Named`, `SettingOpen`, or `Once`.
+    pub fn is_open(&self) -> bool {
+        match self.decision {
+            OwnerAccessDecision::Ordinary(ordinary) => ordinary.is_open(),
+            OwnerAccessDecision::Once { .. } => true,
+        }
+    }
+
+    /// The opening Grant id when opened by a named Owner Grant; `None` for `Direct`,
+    /// `SettingOpen`, `Once`, and `Closed`.
+    pub fn grant(&self) -> Option<GrantId> {
+        self.ordinary().grant()
+    }
+
+    /// Consumes the bound decision and returns the Check-in spend [`Batch`] for `Once`, or an
+    /// empty [`Batch`] otherwise.
+    pub fn into_spend(self) -> Batch {
+        match self.decision {
+            OwnerAccessDecision::Ordinary(_) => Batch::new(),
+            OwnerAccessDecision::Once { spend, .. } => spend,
         }
     }
 }
@@ -407,5 +497,53 @@ mod owner_access_tests {
         assert_eq!(owner_open_setting_basis(&k1), owner_open_setting_basis(&k1));
         assert_ne!(owner_open_setting_basis(&k1), owner_open_setting_basis(&k2));
         assert_ne!(owner_open_setting_basis(&k1), g.0);
+    }
+
+    #[test]
+    fn owner_access_bound_preserves_ordinary_and_enforces_once_spend() {
+        use core_rows::store::{Expected, RowKey};
+
+        let g = GrantId::of(&[b"g"]);
+        let p = PersonId::of(&[b"p"]);
+        for (ordinary, open, grant) in [
+            (OwnerAccess::Direct, true, None),
+            (OwnerAccess::Named { grant: g, giver: p }, true, Some(g)),
+            (OwnerAccess::SettingOpen, true, None),
+            (OwnerAccess::Closed, false, None),
+        ] {
+            let bound = OwnerAccessBound::<u64>::from_ordinary(ordinary);
+            assert_eq!(bound.ordinary(), ordinary);
+            assert_eq!(bound.once(), None);
+            assert_eq!(bound.is_open(), open);
+            assert_eq!(bound.grant(), grant);
+            assert_eq!(bound.into_spend(), Batch::new());
+        }
+
+        let row_key = RowKey::by_id(
+            Name::new("checkin.ask"),
+            Id::of(Purpose::new("test.owner_access_bound"), &[b"ask"]),
+        );
+        let spend = Batch::new()
+            .expect(row_key.clone(), Expected::Absent)
+            .delete(row_key.clone());
+        let once = OwnerAccessBound::from_once(42u64, spend.clone());
+        assert_eq!(once.ordinary(), OwnerAccess::Closed);
+        assert_eq!(once.once(), Some(42u64));
+        assert!(once.is_open());
+        assert_eq!(once.grant(), None);
+        assert_eq!(once.into_spend(), spend);
+
+        let empty = OwnerAccessBound::from_once(42u64, Batch::new());
+        assert_eq!(empty.ordinary(), OwnerAccess::Closed);
+        assert_eq!(empty.once(), None);
+        assert!(!empty.is_open());
+        assert_eq!(empty.into_spend(), Batch::new());
+
+        let expect_only =
+            OwnerAccessBound::from_once(42u64, Batch::new().expect(row_key, Expected::Absent));
+        assert_eq!(expect_only.ordinary(), OwnerAccess::Closed);
+        assert_eq!(expect_only.once(), None);
+        assert!(!expect_only.is_open());
+        assert_eq!(expect_only.into_spend(), Batch::new());
     }
 }
