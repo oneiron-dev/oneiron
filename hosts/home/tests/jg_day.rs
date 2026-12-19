@@ -1769,3 +1769,147 @@ fn consumed_day_holds_after_owner_profile_change_without_rerunning_or_double_con
         json!(["2028-06-19", "2028-06-20"])
     );
 }
+
+fn assert_held_day_repeats_nothing(
+    home: &Home,
+    reply: &DayReply,
+    expected_handoffs: &Value,
+    expected_files: &[String],
+) {
+    reply.expect(3, "held");
+    assert!(reply.reason().contains("stale read"), "{reply:?}");
+    assert!(
+        home.peer_log().is_empty(),
+        "held day after profile/body change must invoke zero peers: {:?}",
+        home.peer_log()
+    );
+    assert_eq!(home.state_json("handoffs.json"), *expected_handoffs);
+    assert_eq!(home.state_files(), expected_files);
+}
+
+#[test]
+fn held_day_profile_change_does_not_repeat_accepted_ops() {
+    let home = Home::start();
+    let lead = home.lead();
+    let mut profile = enabled_profile("08:30");
+    home.enable(&profile);
+
+    // Path 1: mid-day paused hold after index.refresh + research.assign have been accepted,
+    // followed by an Owner profile change (without reverting!) and resume.
+    home.install_peers(&json!({"hold_at": "research.assign"}));
+    let paused_clock = [("JG_NOW_MS", ((JUN19_0830 + 60) * 1000).to_string())];
+    let child = home.spawn(Some(&lead), &lead, &["run"], &json!({}), &paused_clock);
+    home.while_peer_holds("research.assign", || home.wake_pause_note("paused"));
+    let paused = finish(child);
+    paused.expect(3, "held");
+    assert_eq!(paused.reason(), "paused");
+    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[..9]));
+    assert_eq!(home.wake_notes(), 0);
+    let handoffs_after_pause = home.state_json("handoffs.json");
+    assert_eq!(handoffs_after_pause.as_object().unwrap().len(), 2);
+    let files_after_pause = home.state_files();
+
+    // Edit profile (keeping the new value!) and resume; subsequent runs on day D repeat nothing.
+    profile["limits"]["assignments"]["pages_per_person_day"] = json!(10);
+    home.enable(&profile);
+    home.wake_pause_note("resumed");
+    home.install_peers(&json!({}));
+    for (args, req, at_s) in [
+        (&["run"][..], json!({}), JUN19_0830 + 180),
+        (
+            &["run"][..],
+            json!({"body": {"note": "changed-body"}}),
+            JUN19_0830 + 240,
+        ),
+        (
+            &["run", "--mode", "no-sync"][..],
+            json!({}),
+            JUN19_0830 + 300,
+        ),
+    ] {
+        let after = home.lead_day(&lead, args, &req, at_s);
+        assert_held_day_repeats_nothing(&home, &after, &handoffs_after_pause, &files_after_pause);
+    }
+    assert_eq!(home.wake_notes(), 0);
+
+    // Path 2: mid-day stale read hold (Owner edits profile while research.assign runs),
+    // followed by day.py run on day D WITHOUT reverting the profile back.
+    home.install_peers(&json!({"hold_at": "research.assign"}));
+    let stale_clock = [("JG_NOW_MS", ((JUN20_0830 + 60) * 1000).to_string())];
+    let batch_a = json!({"body": {"batch": "a"}});
+    let child = home.spawn(Some(&lead), &lead, &["run"], &batch_a, &stale_clock);
+    home.while_peer_holds("research.assign", || {
+        profile["limits"]["assignments"]["pages_per_person_day"] = json!(8);
+        home.enable(&profile);
+    });
+    let stale = finish(child);
+    stale.expect(3, "held");
+    assert!(stale.reason().contains("stale read"), "{stale:?}");
+    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[..9]));
+    assert_eq!(home.wake_notes(), 0);
+    let handoffs_after_stale = home.state_json("handoffs.json");
+    assert_eq!(handoffs_after_stale.as_object().unwrap().len(), 4);
+    let files_after_stale = home.state_files();
+
+    home.install_peers(&json!({}));
+    for (req, at_s) in [
+        (batch_a, JUN20_0830 + 180),
+        (json!({"body": {"batch": "b"}}), JUN20_0830 + 240),
+    ] {
+        let after = home.lead_day(&lead, &["run"], &req, at_s);
+        assert_held_day_repeats_nothing(&home, &after, &handoffs_after_stale, &files_after_stale);
+    }
+    assert_eq!(home.wake_notes(), 0);
+
+    // Path 3: mid-day pause followed by a body-only change holds, while resuming with the
+    // unchanged profile and body still finishes OPS[9..] without duplicating hand-offs.
+    home.install_peers(&json!({"hold_at": "research.assign"}));
+    let body_clock = [("JG_NOW_MS", ((JUN21_0830 + 60) * 1000).to_string())];
+    let body_v1 = json!({"body": {"batch": "v1"}});
+    let child = home.spawn(Some(&lead), &lead, &["run"], &body_v1, &body_clock);
+    home.while_peer_holds("research.assign", || home.wake_pause_note("paused"));
+    let paused_body = finish(child);
+    paused_body.expect(3, "held");
+    assert_eq!(paused_body.reason(), "paused");
+    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[..9]));
+    let handoffs_after_body_pause = home.state_json("handoffs.json");
+    assert_eq!(handoffs_after_body_pause.as_object().unwrap().len(), 6);
+    let files_after_body_pause = home.state_files();
+
+    home.wake_pause_note("resumed");
+    home.install_peers(&json!({}));
+    let changed_body = home.lead_day(
+        &lead,
+        &["run"],
+        &json!({"body": {"batch": "v2"}}),
+        JUN21_0830 + 180,
+    );
+    assert_held_day_repeats_nothing(
+        &home,
+        &changed_body,
+        &handoffs_after_body_pause,
+        &files_after_body_pause,
+    );
+    let resumed_same = home.lead_day(&lead, &["run"], &body_v1, JUN21_0830 + 240);
+    resumed_same.expect(0, "done");
+    assert_eq!(resumed_same.body["data"]["executed"], json!(OPS[9..]));
+    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[9..]));
+    assert_eq!(home.state_json("handoffs.json"), handoffs_after_body_pause);
+
+    // Next clean day still runs once under the updated profile (pages_per_person_day = 8).
+    let next_day = home.lead_day(&lead, &["run"], &json!({}), JUN22_0830);
+    next_day.expect(0, "done");
+    assert_eq!(next_day.body["data"]["day"], "2028-06-22");
+    assert_eq!(next_day.body["data"]["executed"], json!(OPS));
+    let next_log = home.take_peer_log();
+    assert_eq!(ops(&next_log), strings(&OPS));
+    let assign = next_log
+        .iter()
+        .find(|e| e["op"] == "research.assign")
+        .unwrap();
+    assert_eq!(assign["limits"]["pages_per_person_day"], json!(8));
+    assert_eq!(
+        home.state_json("handoffs.json").as_object().unwrap().len(),
+        8
+    );
+}

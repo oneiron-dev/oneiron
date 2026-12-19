@@ -1019,6 +1019,53 @@ def _check_daily_due(port):
         _fail('held', 'not due: the opening of this day has not come', data={'due': False})
 
 
+def _has_accepted(ckpt):
+    return bool(ckpt.get('accepted') or ckpt.get('assigned') or ckpt.get('outputs'))
+
+
+def _complete_one_off(ckpt):
+    needed, assigned, accepted = ckpt.get('needed'), ckpt.get('assigned'), ckpt.get('accepted')
+    if not (isinstance(needed, list) and isinstance(assigned, list) and isinstance(accepted, list)):
+        return False
+    return all(_accepted(op, ckpt) for _, op in REGISTRY)
+
+
+def _same_slot(prior, port, bucket):
+    return (
+        prior.get('place') == port.bound['place']
+        and prior.get('day') == port.day
+        and prior.get('bucket') == bucket
+    )
+
+
+def _prior_accepted_checkpoint(port, bucket, name):
+    if not os.path.isdir(port.root):
+        return None
+    prefix = f'day-{port.day}-{bucket}-'
+    for entry in sorted(os.listdir(port.root)):
+        if entry == name or not (entry.startswith(prefix) and entry.endswith('.json')):
+            continue
+        prior = port.read_state(entry)
+        if prior is None or not _same_slot(prior, port, bucket) or not _has_accepted(prior):
+            continue
+        if bucket == 'one-off' and _complete_one_off(prior):
+            continue
+        return prior
+    return None
+
+
+def _check_prior_accepted(port, bucket, name, ckpt):
+    if ckpt is not None and ckpt.get('input_revision') != port.input_revision:
+        _fail('held', 'stale read: checkpoint input revision mismatch')
+    if ckpt is not None and _has_accepted(ckpt):
+        return
+    if _prior_accepted_checkpoint(port, bucket, name) is not None:
+        _fail(
+            'held',
+            'stale read: accepted operations exist for this place, day and bucket under another input revision',
+        )
+
+
 def run_day(port, mode, resume):
     """One day of the listings skill in stage order: checkpointed, resumable by place, day and input revision."""
     if mode not in MODES or mode == 'interactive':
@@ -1039,6 +1086,7 @@ def run_day(port, mode, resume):
             _fail('held', 'stale read: no checkpoint for this place, day and input revision')
         if bucket == 'daily' and ckpt is None:
             _check_daily_due(port)
+        _check_prior_accepted(port, bucket, name, ckpt)
         return _walk(port, mode, ckpt or _fresh(port, bucket), name)
 
 
