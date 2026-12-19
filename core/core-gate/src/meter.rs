@@ -3,6 +3,7 @@
 mod binding;
 mod limits;
 
+use crate::budget::{self, Draw};
 use crate::effect::{IntentKey, IntentState};
 use crate::effect::{IntentOutcome, IntentRow};
 use crate::{CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
@@ -10,13 +11,17 @@ use crate::{CallId, CommitPlan, Origin, ReceiptEnd, call, commit, effect, judge}
 pub(crate) use binding::{at_entry, attach, before_send, continuation, metered_hold, transition};
 use core_base::register::Name;
 use core_base::{Id, register::Refusal};
-use core_line::{CallerHoldAnswer, HeldFor, HoldAnswer, HoldStage, NotHappened, UnitClass};
+use core_line::{HeldFor, HoldStage, NotHappened, UnitClass};
 use core_line::{HoldId, HoldRow, IssuerRequest, LineCount, LineId};
 use core_machine::MachineId;
 use core_rows::{scope::Moment, store::RowKey};
 use core_rows::{
     scope::Place,
     store::{Batch, Draft, Expected, View},
+};
+pub(crate) use limits::{
+    active_period, bound_window, lookup_period, parse_window, periods_key, window_count,
+    window_keys,
 };
 use serde::{Deserialize, Serialize};
 
@@ -261,6 +266,18 @@ impl Gate {
         quote: &Quote,
         times: Times,
     ) -> Result<Admission, Refusal> {
+        match self.reserve_once(req, quote, times) {
+            Err(r) if r.word == crate::words::STALE => self.reserve_once(req, quote, times),
+            result => result,
+        }
+    }
+
+    fn reserve_once(
+        &mut self,
+        req: &CallReq,
+        quote: &Quote,
+        times: Times,
+    ) -> Result<Admission, Refusal> {
         self.serves()?;
         let read = self.read_state(times);
         let view = &read.snapshot;
@@ -269,18 +286,38 @@ impl Gate {
             return Ok(meter.admission);
         }
         let (header, request, judged) = call::for_meter(self, &read, req, times)?;
-        let hold = &quote.request.hold;
         let line = limits::authorize(self, view, quote, &judged)?;
-        let mut checks = limits::reservation(view, quote, line.payer, req.call, times.authority)?;
-        let cap = core_line::cap_in_force(view, &read.tables.keys, &line)?;
+        let (mut checks, room) = limits::reservation(view, quote, self, &line, req.call, times)?;
         let permission = judge::payer_permission(&judged.power);
         let caller = judge::payer_caller(header.actor.id, &permission, &judged.power);
-        let answer = core_line::hold_as(view, &effect::this_machine(self), &caller, hold, cap)
-            .map_err(limits::hold_error)?;
-        let batch = match answer {
-            CallerHoldAnswer::Answer(HoldAnswer::Held { batch, .. }) => batch,
-            CallerHoldAnswer::Answer(HoldAnswer::Exists(_)) => return Err(conflict()),
-            _ => return Err(unavailable()),
+        let draw = budget::draw(
+            self,
+            &header,
+            &caller,
+            &quote.request.hold,
+            Some(room),
+            times,
+        )
+        .map_err(limits::hold_error)?;
+        let batch = match draw {
+            Draw::Held(batch, _) => batch,
+            Draw::Exists(_) => return Err(conflict()),
+            Draw::Blocked(batch) => {
+                let reason = no_room();
+                let suspended = limits::suspend(self, quote, times)?;
+                let plan = CommitPlan {
+                    header,
+                    end: ReceiptEnd::Refused,
+                    word: Some(reason.word.clone()),
+                    batch: batch.and(checks).and(suspended),
+                    arrived: vec![],
+                    acts: vec![],
+                    clear: vec![],
+                    keep_answer: None,
+                };
+                commit::commit_at(self, plan, times)?;
+                return Err(reason);
+            }
         };
         let row = binding::held_in(&batch)?;
         let lease = Lease {
@@ -313,7 +350,11 @@ impl Gate {
         for k in [key(b'c', req.call.0), key(b'h', row.hold.0)] {
             checks = checks.and(binding::claim(view, &meter, k)?);
         }
-        let batch = batch.and(checks).and(meter.write(Expected::Absent)?);
+        let exposure = limits::opened(view, &line, &meter, room.period)?;
+        let batch = batch
+            .and(checks)
+            .and(meter.write(Expected::Absent)?)
+            .and(exposure);
         let plan = CommitPlan {
             header,
             end,
@@ -471,6 +512,7 @@ impl Gate {
             .expect(proof.clone(), Expected::Absent)
             .put(meter.link(proof))
             .and(meter.write(Expected::Version(version))?);
+        let batch = batch.and(limits::closed(&view, &meter)?);
         let batch = core_run::settled_in(&view, lease.hold, batch);
         if let Some(row) = open {
             effect::proved_unsent(self, row, batch, times)?;

@@ -148,12 +148,19 @@ fn open_ask(
     read: &ReadState,
     judged: &Judged,
     open: core_checkin::OpenAsk,
+    owner: bool,
 ) -> Option<part_b::checkin::OpenAskSeen> {
     if open.handover {
         return handover::seen(read, judged, open);
     }
     let id = crate::types::HeldId(open.held_act);
     let mut ask = part_b::checkin::OpenAskSeen::from(open);
+    if let Some((key, row)) = crate::budget::review_of(&read.snapshot, ask.ask).ok()? {
+        ask.verb = Some(crate::budget::EVENT);
+        ask.place = Some(row.act.place);
+        ask.named.push(part_b::checkin::NamedRowShown { key, shown: None, through: None });
+        return owner.then_some(ask);
+    }
     if let Some((held, _)) = super::read_held(&read.snapshot, &id)
         && held.ask == ask.ask
     {
@@ -767,9 +774,10 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::Answer => settle_handover::answer(gate, read, judged, f, &cx, &view, &facts, times),
         Step::OpenAsks => {
             let me = part_b::person_of(&cx)?;
+            let owner = read.folded.owners().contains(&me);
             let seen: Vec<_> = core_checkin::open_asks(&view, me)
                 .into_iter()
-                .filter_map(|open| open_ask(read, judged, open))
+                .filter_map(|open| open_ask(read, judged, open, owner))
                 .collect();
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }

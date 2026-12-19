@@ -43,7 +43,7 @@ mod hands;
 pub(crate) mod heard;
 mod held;
 pub(crate) use held::{read_stands, rows_under_hold};
-mod hooks;
+pub(crate) mod hooks;
 mod made_with;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
@@ -70,7 +70,7 @@ pub(crate) mod sign;
 pub mod waiting;
 #[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) mod waiting;
-mod work;
+pub(crate) mod work;
 #[cfg(test)]
 mod bound_fill_tests;
 #[cfg(test)]
@@ -112,7 +112,7 @@ use core_checkin::{GoBasis, GuardedEffect, Here};
 use core_base::fingerprint::Id;
 use core_decls::grant::{Holder, HolderKind};
 use core_grant::Allowed;
-use core_line::{CallerHoldAnswer, HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
+use core_line::{HeldFor, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
 use core_machine::MachineId;
 use core_people::Challenge;
 use core_base::register::{Name, Refusal};
@@ -784,6 +784,9 @@ fn admit_with(
     if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
         return Err(repeat(gate, &read, &kept, &flight));
     }
+    if read.snapshot.get(&crate::budget::blocked_key(flight.call)).is_some() {
+        return Err(unstored(crate::budget::refused()).into());
+    }
     Ok(flight)
 }
 
@@ -819,6 +822,7 @@ pub(crate) fn for_meter(
             _ => conflict(),
         })?;
     let judged = judge_flight(gate, read, &f, false)?;
+    readable_draw(&f, &judged)?;
     if !judged.verb.is_write() {
         return Err(conflict());
     }
@@ -1532,7 +1536,7 @@ pub(crate) fn end_inner_acts_of(gate: &mut Gate, outer: CallId, times: Times) {
 /// From the judgement to the end: hooks, the wait, the hold, the body, the write.
 fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
     let read = gate.read_state(times);
-    let (judged, notes) = match to_the_hold(gate, &read, &mut f) {
+    let (mut judged, notes) = match to_the_hold(gate, &read, &mut f) {
         Ok(reached) => reached,
         Err((r, judged, stage)) => return refuse(gate, &f, judged.as_deref(), r, stage, times),
     };
@@ -1548,8 +1552,10 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
         }
         return held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
     }
-    if let Err(r) = hold_money(gate, &read, &mut f, &judged, times) {
-        return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+    match hold_money(gate, &read, &mut f, &mut judged, times) {
+        Ok(Funding::Ready(_)) => {}
+        Ok(Funding::Stopped(answer)) => return answer,
+        Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
     }
     if !f.went_on_before()
         && let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Go)
@@ -1639,13 +1645,38 @@ fn here(gate: &Gate, times: Times) -> Here {
 /// commit, by the line's issuer (Line's notes, C37). The answer says whether the hold was taken now (`true`) or
 /// found, as an earlier run of the act left it (`false`; also when the act holds nothing).
 // CHOICE[C37]: one hold per act, written before the act.
-fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times) -> Result<bool, Refusal> {
+fn hold_money(
+    gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, times: Times,
+) -> Result<Funding, Refusal> {
+    let first = take_money(gate, read, f, judged, times)?;
+    // A lost compare published neither the hold nor a refusal. Rejudge the frozen
+    // input once, before any body or effect, never resubmit the old batch.
+    if let Funding::Stopped(CallAnswer::Refused { refusal, receipt: None }) = &first
+        && refusal.word == crate::words::STALE
+    {
+        let fresh = gate.read_state(times);
+        let next = judge_flight(gate, &fresh, f, !f.went_on_before())?;
+        if next.wait != judged.wait || next.input != judged.input || next.power != judged.power {
+            return Ok(first);
+        }
+        *judged = next;
+        return take_money(gate, &fresh, f, judged, times);
+    }
+    Ok(first)
+}
+
+fn take_money(
+    gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times,
+) -> Result<Funding, Refusal> {
+    use crate::budget::Draw;
     if let Some(effect) = gate.metered {
         f.hold = Some(crate::meter::attach(gate, &read.snapshot, effect, judged)?);
-        return Ok(false);
+        return Ok(Funding::Ready(false));
     }
-    let Money::Hold { line, amount, unit, cap, person } = &judged.money else { return Ok(false) };
-    let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
+    let Money::Hold { line, amount, unit, person, .. } = &judged.money else {
+        return Ok(Funding::Ready(false));
+    };
+    readable_draw(f, judged)?;
     let request = HoldRequest {
         line: line.line,
         amount: *amount,
@@ -1653,20 +1684,15 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
         held_for: HeldFor::Act(f.call.0),
     };
     let permission = judge::payer_permission(&judged.power);
-    let answer = match core_line::hold_as(&read.snapshot, &here, &judge::payer_caller(*person, &permission, &judged.power), &request, cap.clone())? {
-        // The payer changed between the judgement and the hold: nothing is held.
-        CallerHoldAnswer::AskPayer(r) => return Err(judge::payer_must_be_asked(&r.payer, &line.line)),
-        CallerHoldAnswer::Answer(a) => a,
-    };
-    match answer {
-        HoldAnswer::Exists(h) => {
-            f.hold = Some(h.hold);
-            Ok(false)
+    let caller = judge::payer_caller(*person, &permission, &judged.power);
+    let header = f.header(judged.input.place, judged.under());
+    match crate::budget::draw(gate, &header, &caller, &request, None, times)? {
+        Draw::Blocked(batch) => Ok(Funding::Stopped(over_cap(gate, f, judged, batch, times))),
+        Draw::Exists(hold) => {
+            f.hold = Some(hold);
+            Ok(Funding::Ready(false))
         }
-        // TRIAL[gate-g6-4]: passing the hold to the issuer on another machine (the path between machines) is not built; refused with Line's word.
-        HoldAnswer::AskIssuer(r) => Err(core_line::issuer_unreachable(&r)),
-        HoldAnswer::Held { batch, hold } => {
-            // TRIAL[gate-g6-5]: `ReceiptEnd` has no end for "a hold before the act"; its commit leaves a receipt ending "applied" under the act's call, whose `changed` names the hold's rows.
+        Draw::Held(batch, hold) => {
             let plan = CommitPlan {
                 header: f.header(judged.input.place, judged.under()),
                 end: ReceiptEnd::Applied,
@@ -1677,11 +1703,34 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
                 clear: Vec::new(),
                 keep_answer: None,
             };
-            commit::commit_at(gate, plan, times)?;
-            f.hold = Some(hold.hold);
-            Ok(true)
+            if let Err(r) = commit::commit_at(gate, plan, times) {
+                return Ok(Funding::Stopped(unstored(r)));
+            }
+            f.hold = Some(hold);
+            Ok(Funding::Ready(true))
         }
     }
+}
+
+/// A malformed frame is not a draw, even when its price alone looks valid.
+fn readable_draw(f: &Flight, judged: &Judged) -> Result<(), Refusal> {
+    if let VerbBody::Pack(body) = &f.row.body
+        && !body.reads_input(&judged.verb.name, &f.input)
+    {
+        return Err(Refusal::new(crate::words::INPUT_UNREADABLE, "the pack cannot read this draw"));
+    }
+    Ok(())
+}
+
+enum Funding {
+    Ready(bool),
+    Stopped(CallAnswer),
+}
+
+fn over_cap(
+    gate: &mut Gate, f: &Flight, judged: &Judged, batch: Batch, times: Times,
+) -> CallAnswer {
+    refuse_with(gate, f, Some(judged), crate::budget::refused(), Stage::Judging, times, batch)
 }
 
 /// The hold of an act, taken before the act is called: the tick's firing of a job declared paid (card T17), whose
@@ -1698,12 +1747,16 @@ pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: 
         Err(_) => return Ok(false),
     };
     let read = gate.read_state(times);
-    let (judged, _) = to_the_hold(gate, &read, &mut f).map_err(|(refusal, ..)| refusal)?;
+    let (mut judged, _) = to_the_hold(gate, &read, &mut f).map_err(|(r, ..)| r)?;
     if matches!(judged.wait, Waits::Ask { .. }) {
         let why = format!("the paid job {} would wait for an ask; nothing is held on a line for a firing that waits, and it does not fire", judged.verb.name);
         return Err(Refusal::new(words::PAID_FIRING_WOULD_WAIT, why));
     }
-    hold_money(gate, &read, &mut f, &judged, times)
+    match hold_money(gate, &read, &mut f, &mut judged, times)? {
+        Funding::Ready(taken) => Ok(taken),
+        Funding::Stopped(CallAnswer::Refused { refusal, .. }) => Err(refusal),
+        Funding::Stopped(_) => unreachable!("a refusal never admits a job"),
+    }
 }
 
 /// What a body answered, with what the Gate made of it.
@@ -1803,6 +1856,9 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             },
         )),
         VerbBody::Core(body) => {
+            if *verb == crate::core_body::part_b::checkin::ANSWER {
+                crate::budget::check_reply(&read, &cx, &f.input)?;
+            }
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
@@ -1829,7 +1885,9 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
             let mut answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
-                crate::core_body::part_b::checkin::answer_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
+                crate::core_body::part_b::checkin::answer_proved(
+                    hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts,
+                )?
             } else if *verb == crate::core_body::part_b::checkin::OPEN_SUDO {
                 crate::core_body::part_b::checkin::open_sudo_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
             } else if *verb == crate::core_body::part_b::machine::RETIRE_KEY_RECORD {
@@ -2122,7 +2180,7 @@ fn receipt_word(gate: &Gate, judged: &Judged, ends_in: Option<Name>) -> Result<O
 
 /// Need SKILL-N4: the one pattern of Secret's scan that the risky Setting `secret.scan_allows_pattern`, in force at
 /// the vault, lets through; none by default.
-fn pattern_scan_allows(read: &ReadState) -> Option<Name> {
+pub(crate) fn pattern_scan_allows(read: &ReadState) -> Option<Name> {
     core_secret::scan::allowed_pattern_in_force(crate::tables::value_at_vault(&read.snapshot, &read.tables.keys, &core_secret::scan::KEY_SCAN_ALLOWS_PATTERN).as_ref())
 }
 
@@ -2262,7 +2320,12 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
     // Needs G177 and BUDGET-N2: the calls the hooks after the verb enqueued, as work of their own packs, in this act's commit.
-    let armed = armed.and(work::batch_of_hooks(gate, &read, f, judged, &hook_work, allowed_pattern.as_ref(), times, &mut notes));
+    let source = work::HookSource {
+        place: judged.input.place, actor: f.actor.holder(), act: f.call.0,
+    };
+    let armed = armed.and(work::batch_of_hooks(
+        gate, &read, source, &hook_work, allowed_pattern.as_ref(), times, &mut notes,
+    ));
     let served = match served_to_the_try(gate, &read, f, &out.served, times) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
@@ -2447,7 +2510,10 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
         Ok(mut only) => {
             only.batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&crate::words::STALE), None)).and(seed_kept(f, plan.header.place));
             only.clear = f.cleared_by_a_refusal();
-            land_refusal(gate, f, only, times)
+            match land_refusal(gate, f, only, times) {
+                Ok(receipt) => Some(receipt),
+                Err(r) => return unstored(r),
+            }
         }
         Err(_) => None,
     };
@@ -2482,7 +2548,17 @@ fn kept_seed(view: &dyn View, call: &CallId) -> Option<[u8; 32]> {
 
 /// A refusal after the proof leaves a refusal's receipt (GA-1): a commit of the receipt alone (and
 /// of the hold given back). It is not kept as the act's answer, but for a resumed act's end ([`end_awaited_inner`]).
-fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal, stage: Stage, times: Times) -> CallAnswer {
+fn refuse(
+    gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal,
+    stage: Stage, times: Times,
+) -> CallAnswer {
+    refuse_with(gate, f, judged, refusal, stage, times, Batch::new())
+}
+
+fn refuse_with(
+    gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal,
+    stage: Stage, times: Times, bookkeeping: Batch,
+) -> CallAnswer {
     // "Sign this first" is no end of the act: nothing is written, so the same call's id lands it when it is told
     // again with the device's signature. An act that held something by then (a wait, a hold of a line) ends here
     // as every refusal does, and its caller starts again under a new id. A held act resumed on its yes (q58) stays
@@ -2509,7 +2585,10 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     // The served floor, until run 3 stamps a hook's note (decision D6): a hook before the verb that was served a held row
     // leaves no note in the refusal's commit either.
     let notes: &[HookNote] = if f.hooks_floor.is_some() { &[] } else { &f.notes };
-    let batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None)).and(measurement::row(f, place, notes, allowed_pattern.as_ref(), &[], &[], false)).and(seed_kept(f, place));
+    let batch = bookkeeping.and(give_back(gate, f, times))
+        .and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None))
+        .and(measurement::row(f, place, notes, allowed_pattern.as_ref(), &[], &[], false))
+        .and(seed_kept(f, place));
     let (batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, stage, batch, times);
     let plan = CommitPlan {
         header: f.header(place, under),
@@ -2521,8 +2600,15 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
         clear: f.cleared_by_a_refusal(),
         keep_answer: None,
     };
-    let receipt = if ends_inner { commit::commit_call_at(gate, plan, times, f.request).ok().map(|done| done.receipt) } else { land_refusal(gate, f, plan, times) };
-    CallAnswer::Refused { refusal, receipt }
+    let landed = if ends_inner {
+        commit::commit_call_at(gate, plan, times, f.request).map(|done| done.receipt)
+    } else {
+        land_refusal(gate, f, plan, times)
+    };
+    match landed {
+        Ok(receipt) => CallAnswer::Refused { refusal, receipt: Some(receipt) },
+        Err(r) => unstored(r),
+    }
 }
 
 /// A resumed act that is refused after the yes ends with that refusal: the yes was spent on it (its settled marker
@@ -2590,11 +2676,12 @@ fn give_back(gate: &Gate, f: &Flight, times: Times) -> Batch {
 
 /// Lands a refusal's plan. A fresh act writes it with the key of its call (an open stage of the
 /// same request ends with it); a resumed act without, so its key stays "held" with its held row.
-fn land_refusal(gate: &mut Gate, f: &Flight, plan: CommitPlan, times: Times) -> Option<Receipt> {
-    // Need N4: a refused act of a try says what made the words of its try so far, as the act would have said done.
-    let made_with = made_with::kept(&gate.store.snapshot(), f);
-    let landed = commit::commit_made_with_at(gate, plan, times, f.resumed.is_none().then_some(f.request), made_with);
-    landed.ok().map(|done| done.receipt)
+fn land_refusal(
+    gate: &mut Gate, f: &Flight, plan: CommitPlan, times: Times,
+) -> Result<Receipt, Refusal> {
+    let made = made_with::kept(&gate.store.snapshot(), f);
+    let request = f.resumed.is_none().then_some(f.request);
+    commit::commit_made_with_at(gate, plan, times, request, made).map(|done| done.receipt)
 }
 
 /// After the commit landed: with no root, the folded state is made again from the rows (they ARE

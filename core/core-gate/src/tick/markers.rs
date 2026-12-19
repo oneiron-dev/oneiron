@@ -137,8 +137,47 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
 
 /// Step 2: every family of [`MARKERS`], in order.
 pub(super) fn drain_all(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for request in crate::budget::park_requests(gate) {
+        if !pass.take() {
+            return;
+        }
+        let planned = crate::budget::apply_park(gate, request, pass.times);
+        match planned.and_then(|c| land(gate, c, pass.times)) {
+            Ok(done) => pass.landed(done),
+            Err(r) => pass.refuse(r),
+        }
+    }
     for family in MARKERS {
         (family.drain)(gate, pass);
+    }
+    drain_budget(gate, pass);
+}
+
+fn drain_budget(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let mut tried = std::collections::BTreeSet::new();
+    loop {
+        let inputs = match crate::budget::next(gate) {
+            Ok(keys) => keys,
+            Err(r) => return pass.refuse(r),
+        };
+        let mut any = false;
+        for k in inputs {
+            if !tried.insert(k.clone()) {
+                continue;
+            }
+            if !pass.take() {
+                return;
+            }
+            any = true;
+            let planned = crate::budget::dispatch(gate, k, pass.times);
+            match planned.and_then(|c| land(gate, c, pass.times)) {
+                Ok(done) => pass.landed(done),
+                Err(r) => pass.refuse(r),
+            }
+        }
+        if !any {
+            return;
+        }
     }
 }
 
@@ -428,6 +467,9 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
     let id = Id::from_stored(&marker.key)
         .map(AskId)
         .ok_or_else(|| Refusal::new(words::MARKER_UNREADABLE, "a settled ask's marker names no ask"))?;
+    if let Some((_, ask)) = crate::budget::review_of(&gate.store.snapshot(), id)? {
+        return acknowledge(gate, marker, pass, ask);
+    }
     if let Some(routed) = crate::effect::route_settled(gate, id, pass.times) {
         return match routed {
             Ok(receipt) => {
@@ -547,6 +589,46 @@ enum Ended {
     NotYet,
 }
 
+fn acknowledge(
+    gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>, ask: AskRow,
+) -> Result<bool, Refusal> {
+    if ask.state.is_waiting() {
+        return Ok(false);
+    }
+    let mut c = CoreCommit::new(gate, Name::new("gate.budget_ack"), &marker.key);
+    c.place = ask.act.place;
+    let view = gate.store.snapshot();
+    if is_go(&ask) {
+        let here = core_checkin::Here {
+            machine: gate.machine, copy: gate.copy.storage, now: pass.times.authority,
+        };
+        c.batch = core_checkin::spend(&view, ask.id, ask.act.held_act, ask.act.effect, &here)?;
+    }
+    let ack = crate::budget::ack_key(ask.id);
+    if core_rows::store::View::get(&view, &ack).is_none() {
+        c.batch = c.batch.expect(ack.clone(), Expected::Absent).put(core_rows::store::Draft::of(
+            ack, crate::budget::FACT, c.place, &(ask.id, ask.state),
+        ));
+    }
+    for (work, key) in core_checkin::owed_markers(ask.id) {
+        c.clear.extend(gate.store.markers(&work).into_iter().filter(|m| m.key == key));
+    }
+    pass.landed(land(gate, c, pass.times)?);
+    Ok(true)
+}
+
+fn in_app(gate: &Gate, id: AskId) -> Result<bool, Refusal> {
+    let Some((_, ask)) = crate::budget::review_of(&gate.store.snapshot(), id)? else {
+        return Ok(false);
+    };
+    if !ask.reached().iter().any(|p| gate.folded.owners().contains(p)) {
+        return Err(Refusal::new(
+            Name::new("gate.budget_no_owner"), "no Owner can reach the budget review",
+        ));
+    }
+    Ok(true)
+}
+
 /// `checkin.notice`: `notice` handed to the notifier port. With no notifier the host lists the
 /// open asks (`open_asks`), so nothing is owed and the marker goes; a notifier that did not send
 /// keeps it for the next tick. An ask that no longer waits needs no notice.
@@ -559,7 +641,14 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a notice's marker names no ask"));
             continue;
         };
-        let told = match core_checkin::notice(&gate.store.snapshot(), id) {
+        let delivered = match in_app(gate, id) {
+            Ok(in_app) => in_app,
+            Err(r) => {
+                pass.refuse(r);
+                continue;
+            }
+        };
+        let told = delivered || match core_checkin::notice(&gate.store.snapshot(), id) {
             None => true,
             Some(notice) => match &gate.ports.notifier {
                 None => true,
