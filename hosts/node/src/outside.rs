@@ -11,6 +11,7 @@ pub mod job_journal;
 pub mod paired_job;
 mod process;
 pub mod rented;
+pub(crate) mod websocket;
 
 pub use beside::Beside;
 pub use confine::Confine;

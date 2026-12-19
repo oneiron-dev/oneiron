@@ -2391,6 +2391,7 @@ name = "host-node"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "core-base",
  "core-checkin",
  "core-gate",
@@ -2412,6 +2413,9 @@ dependencies = [
  "postcard",
  "proofs-harness",
  "proofs-host",
+ "proptest",
+ "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

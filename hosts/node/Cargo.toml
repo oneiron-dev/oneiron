@@ -20,6 +20,7 @@ path = "tests/door/mod.rs"
 
 [dependencies]
 anyhow = "1"
+base64 = "=0.22.1"
 core-base = { workspace = true }
 core-gate = { workspace = true }
 core-gate-bodies = { workspace = true }
@@ -36,6 +37,7 @@ core-vault = { workspace = true }
 getrandom = { workspace = true }
 host-door-client = { workspace = true }
 postcard = { workspace = true }
+ring = "0.17"
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -49,4 +51,6 @@ core-grant = { workspace = true }
 core-setting = { workspace = true }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }
+proptest = { workspace = true }
+rcgen = { workspace = true }
 tempfile = { workspace = true }
