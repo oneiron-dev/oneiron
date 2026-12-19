@@ -280,7 +280,7 @@ fn enrol_key(v: &mut Vault, folder: &Path, person: Id, place: Place) {
     v.done_or_confirmed(answer, &people::ENROL_KEY);
 }
 
-struct Lab {
+struct Lab<'a> {
     socket: PathBuf,
     place: Place,
     other_place: Place,
@@ -289,9 +289,10 @@ struct Lab {
     carol_run_only: SeatKey,
     dave_roleless: SeatKey,
     port: ProcessPortServer,
+    machine: &'a proofs_host::Machine,
 }
 
-fn with_lab(never_ask: bool, test: impl FnOnce(&Lab)) {
+fn with_lab(never_ask: bool, test: impl FnOnce(&Lab<'_>)) {
     let port = ProcessPortServer::start();
     let mut v = Vault::open(build());
     v.install(&pack_program::declaration());
@@ -373,6 +374,7 @@ fn with_lab(never_ask: bool, test: impl FnOnce(&Lab)) {
             carol_run_only,
             dave_roleless,
             port,
+            machine: &machine,
         };
         test(&lab);
     });
@@ -1348,5 +1350,234 @@ fn receipt_not_latest_and_not_authority() {
             "{held}"
         );
         assert_eq!(lab.port.request_count(), 0);
+    });
+}
+
+fn assert_task_timestamps(reply: &Value, status: &str, created: &str, updated: &str) {
+    assert!(reply.get("error").is_none(), "unexpected error: {reply}");
+    assert_eq!(reply["result"]["status"], status, "{reply}");
+    assert_eq!(reply["result"]["createdAt"], created, "{reply}");
+    assert_eq!(reply["result"]["lastUpdatedAt"], updated, "{reply}");
+}
+
+fn assert_uniform_missing(reply: &Value, expected_error: &Value, context: &str) {
+    assert!(
+        reply.get("result").is_none(),
+        "{context}: error reply must carry no result: {reply}"
+    );
+    assert_eq!(reply["error"]["code"], -32602, "{context}: {reply}");
+    assert_eq!(reply["error"], *expected_error, "{context}: {reply}");
+}
+
+fn tamper_locator_variants(task_id: &str) -> Vec<String> {
+    let parts: Vec<&str> = task_id.split('.').collect();
+    let mut variants = Vec::new();
+    for idx in 0..parts.len() {
+        let mut mutated = parts.clone();
+        let mut seg = mutated[idx].to_string();
+        if let Some(last) = seg.pop() {
+            seg.push(if last == '0' { '1' } else { '0' });
+        }
+        mutated[idx] = &seg;
+        variants.push(mutated.join("."));
+    }
+    if let Some((prefix, _)) = task_id.rsplit_once('.') {
+        variants.push(prefix.to_string());
+    }
+    variants.push(format!("{task_id}.00"));
+    variants
+}
+
+fn assert_cut_timestamps_stable(lab: &Lab<'_>, home: &Path, mcp: &mut Mcp) {
+    let (arrived, release) = lab.port.push_gated();
+    let cut_req = program_run_params(
+        "work-cut-time",
+        "echo cut-time",
+        "OK",
+        Some("call-cut-time"),
+    );
+    let created = mcp.ask(&july(200, "tools/call", cut_req, true));
+    let task = &created["result"];
+    assert_working_has_no_result_keys(task);
+    let cut_id = task["taskId"].as_str().unwrap().to_string();
+    let cut_created = task["createdAt"].as_str().unwrap().to_string();
+    let cut_working_updated = task["lastUpdatedAt"].as_str().unwrap().to_string();
+    assert_eq!(cut_working_updated, cut_created, "{created}");
+
+    let _ = arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    lab.machine.later(5_000);
+    let working_poll = mcp.ask(&july(201, "tasks/get", json!({"taskId": cut_id}), true));
+    assert_task_timestamps(&working_poll, "working", &cut_created, &cut_working_updated);
+
+    release.send((500, b"boom".to_vec())).unwrap();
+    let failed = poll_until_terminal(mcp, &cut_id);
+    assert_eq!(failed["result"]["status"], "failed", "{failed}");
+    let failed_updated = failed["result"]["lastUpdatedAt"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(failed["result"]["createdAt"], cut_created, "{failed}");
+    assert!(
+        failed_updated.as_str() >= cut_working_updated.as_str(),
+        "failed lastUpdatedAt must not precede working: {failed}"
+    );
+
+    lab.machine.later(20_000);
+    let failed_poll = mcp.ask(&july(202, "tasks/get", json!({"taskId": cut_id}), true));
+    assert_task_timestamps(&failed_poll, "failed", &cut_created, &failed_updated);
+
+    let mut restarted = Mcp::start(&lab.socket, &lab.alice.folder, &lab.place, home);
+    lab.machine.later(20_000);
+    let failed_after_restart =
+        restarted.ask(&july(203, "tasks/get", json!({"taskId": cut_id}), true));
+    assert_task_timestamps(
+        &failed_after_restart,
+        "failed",
+        &cut_created,
+        &failed_updated,
+    );
+}
+
+fn assert_tampered_locators_refused(lab: &Lab<'_>, home: &Path, alice: &mut Mcp, task_id: &str) {
+    let bogus = alice.ask(&july(300, "tasks/get", json!({"taskId": "bogus"}), true));
+    assert!(bogus.get("result").is_none(), "{bogus}");
+    assert_eq!(bogus["error"]["code"], -32602, "{bogus}");
+    let bogus_err = bogus["error"].clone();
+
+    let variants = tamper_locator_variants(task_id);
+    for (idx, tampered) in variants.iter().enumerate() {
+        let reply = alice.ask(&july(
+            310 + idx as u64,
+            "tasks/get",
+            json!({"taskId": tampered}),
+            true,
+        ));
+        assert_uniform_missing(&reply, &bogus_err, &format!("tampered[{idx}]"));
+    }
+
+    let mut bob = Mcp::start(&lab.socket, &lab.bob.folder, &lab.place, home);
+    let bob_valid = bob.ask(&july(350, "tasks/get", json!({"taskId": task_id}), true));
+    assert_uniform_missing(&bob_valid, &bogus_err, "cross-seat valid");
+    let bob_tampered = bob.ask(&july(
+        351,
+        "tasks/get",
+        json!({"taskId": variants[0]}),
+        true,
+    ));
+    assert_uniform_missing(&bob_tampered, &bogus_err, "cross-seat tampered");
+
+    let mut other = Mcp::start(&lab.socket, &lab.alice.folder, &lab.other_place, home);
+    let wrong_place = other.ask(&july(360, "tasks/get", json!({"taskId": task_id}), true));
+    assert_uniform_missing(&wrong_place, &bogus_err, "wrong-place valid");
+}
+
+#[test]
+fn task_timestamps_stay_stable_across_polls_and_restart() {
+    with_lab(true, |lab| {
+        let home = tempfile::tempdir().unwrap();
+        let mut mcp = Mcp::start(&lab.socket, &lab.alice.folder, &lab.place, home.path());
+
+        let before_count = lab.port.request_count();
+        let (arrived, release) = lab.port.push_gated();
+        let run_req = program_run_params(
+            "work-timestamps",
+            "echo timestamps",
+            "OK",
+            Some("call-timestamps"),
+        );
+        let created = mcp.ask(&july(1, "tools/call", run_req.clone(), true));
+        let task = &created["result"];
+        assert_working_has_no_result_keys(task);
+        let task_id = task["taskId"].as_str().unwrap().to_string();
+        let created_at = task["createdAt"].as_str().unwrap().to_string();
+        let working_updated = task["lastUpdatedAt"].as_str().unwrap().to_string();
+        assert!(created_at.ends_with('Z'), "{created}");
+        assert_eq!(working_updated, created_at, "{created}");
+
+        let _ = arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(lab.port.request_count(), before_count + 1);
+
+        // Polls while still working after door clock advances keep both timestamps byte-identical.
+        lab.machine.later(5_000);
+        let working_poll_1 = mcp.ask(&july(2, "tasks/get", json!({"taskId": task_id}), true));
+        assert_task_timestamps(&working_poll_1, "working", &created_at, &working_updated);
+
+        lab.machine.later(7_500);
+        let working_poll_2 = mcp.ask(&july(3, "tasks/get", json!({"taskId": task_id}), true));
+        assert_task_timestamps(&working_poll_2, "working", &created_at, &working_updated);
+
+        // Restarting the MCP server process preserves exact working timestamps across clock ticks.
+        drop(mcp);
+        let mut mcp = Mcp::start(&lab.socket, &lab.alice.folder, &lab.place, home.path());
+        lab.machine.later(12_000);
+        let working_after_restart =
+            mcp.ask(&july(4, "tasks/get", json!({"taskId": task_id}), true));
+        assert_task_timestamps(
+            &working_after_restart,
+            "working",
+            &created_at,
+            &working_updated,
+        );
+
+        // Replaying the same named call after clock progression keeps the same taskId & timestamps.
+        let replayed = mcp.ask(&july(5, "tools/call", run_req, true));
+        assert_eq!(replayed["result"]["taskId"], task_id, "{replayed}");
+        assert_task_timestamps(&replayed, "working", &created_at, &working_updated);
+        assert_eq!(lab.port.request_count(), before_count + 1);
+
+        // Transition to completed: createdAt stays exact, lastUpdatedAt advances once and freezes.
+        release
+            .send((
+                200,
+                serde_json::to_vec(&ProcessAnswer {
+                    exit: Some(0),
+                    millis: 42,
+                    out: vec!["OK".into()],
+                    err: vec![],
+                    tree: None,
+                    fence: None,
+                    refused: None,
+                    admitted: None,
+                })
+                .unwrap(),
+            ))
+            .unwrap();
+        let completed = poll_until_terminal(&mut mcp, &task_id);
+        assert_eq!(completed["result"]["status"], "completed", "{completed}");
+        assert_eq!(completed["result"]["createdAt"], created_at, "{completed}");
+        let completed_updated = completed["result"]["lastUpdatedAt"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            completed_updated.as_str() >= working_updated.as_str(),
+            "completed lastUpdatedAt must not precede working: {completed}"
+        );
+        assert_ne!(
+            completed_updated, working_updated,
+            "nonzero run millis should advance lastUpdatedAt on completion: {completed}"
+        );
+
+        lab.machine.later(15_000);
+        let done_poll_1 = mcp.ask(&july(6, "tasks/get", json!({"taskId": task_id}), true));
+        assert_task_timestamps(&done_poll_1, "completed", &created_at, &completed_updated);
+
+        lab.machine.later(25_000);
+        let done_poll_2 = mcp.ask(&july(7, "tasks/get", json!({"taskId": task_id}), true));
+        assert_task_timestamps(&done_poll_2, "completed", &created_at, &completed_updated);
+
+        drop(mcp);
+        let mut mcp = Mcp::start(&lab.socket, &lab.alice.folder, &lab.place, home.path());
+        lab.machine.later(30_000);
+        let done_after_restart = mcp.ask(&july(8, "tasks/get", json!({"taskId": task_id}), true));
+        assert_task_timestamps(
+            &done_after_restart,
+            "completed",
+            &created_at,
+            &completed_updated,
+        );
+
+        assert_cut_timestamps_stable(lab, home.path(), &mut mcp);
+        assert_tampered_locators_refused(lab, home.path(), &mut mcp, &task_id);
     });
 }

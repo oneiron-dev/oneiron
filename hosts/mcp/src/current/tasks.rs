@@ -4,9 +4,11 @@
 //! `program.receipts` granted and a valid catalogue cadence (`talk.lead.defaults` `mcp.poll_ms`)
 //! is wrapped as a task. Eligibility is checked before dispatch, `program.run` is dispatched once
 //! through the existing route, and the task id is a reversible, unambiguous locator
-//! (`v1.program-run.<place>.<receipt>.<work_hex>`) that carries no path, command, result, or
-//! secret and is never trusted as authority. Every `tasks/get`, `tasks/update`, and `tasks/cancel`
-//! re-authorizes live through `program.receipts` as the current proved seat, checks exact work,
+//! (`v1.program-run.<place>.<receipt>.<work_hex>.<created_hex>.<check_hex>`) that carries
+//! non-authoritative issued-time metadata (`created_hex`) bound by `check_hex` against tampering,
+//! carries no path, command, result, or secret, and is never trusted as authority. Every `tasks/get`,
+//! `tasks/update`, and `tasks/cancel` re-authorizes live through `program.receipts` as the current
+//! proved seat, checks exact work,
 //! receipt, scope, and `who == newly proved actor`, and answers missing, cross-seat, wrong-place,
 //! or revoked requests identically (`-32602`).
 
@@ -24,7 +26,10 @@ const CANCEL: &str = "tasks/cancel";
 const VERSION: &str = "v1";
 const ADAPTER: &str = "program-run";
 const PLACE_DOMAIN: &str = "oneiron host-mcp 2026-07-28 task place v1";
+const LOCATOR_CHECK_DOMAIN: &str = "oneiron host-mcp 2026-07-28 task locator v1";
 const PLACE_HEX: usize = 32;
+const CREATED_HEX: usize = 16;
+const CHECK_HEX: usize = 16;
 
 const RUN_VERB: &str = "program.run";
 const RUN_TOOL: &str = "program_run";
@@ -130,13 +135,14 @@ pub(super) fn wrap(server: &Server, ready: PreparedRun, result: &Value) -> Optio
         place_binding(&ready.place),
         work.to_string(),
         receipt_call.to_string(),
+        created_ms,
     )?;
     let verified = read_verified_receipt(server, &ready.place, &locator)?;
     if verified.who != actor {
         return None;
     }
     let task_id = locator.encode();
-    let updated_ms = verified.at_ms.max(created_ms);
+    let updated_ms = task_updated_ms(created_ms, &verified);
     Some(detailed_task(
         &task_id,
         &verified.outcome,
@@ -162,16 +168,24 @@ fn answer(server: &Server, _replies: &Replies, request: &Request) -> Result<Valu
 
 fn get_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
     let task_id = required_task_id(params)?;
-    let verified = resolve_task(server, task_id)?;
+    let resolved = resolve_task(server, task_id)?;
     let poll_ms = read_poll_ms(server);
-    let created_ms = verified.at_ms.saturating_sub(verified.millis);
+    let updated_ms = task_updated_ms(resolved.created_ms, &resolved.verified);
     Ok(detailed_task(
         task_id,
-        &verified.outcome,
-        created_ms,
-        verified.at_ms,
+        &resolved.verified.outcome,
+        resolved.created_ms,
+        updated_ms,
         poll_ms,
     ))
+}
+
+fn task_updated_ms(created_ms: u64, verified: &VerifiedReceipt) -> u64 {
+    match &verified.outcome {
+        RunOutcome::Running => created_ms,
+        RunOutcome::Ended(ended) => created_ms.saturating_add(ended.millis),
+        RunOutcome::Failed(_) => created_ms.saturating_add(verified.millis),
+    }
 }
 
 fn update_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
@@ -213,17 +227,20 @@ fn require_input_responses(params: &Map<String, Value>) -> Result<(), Refusal> {
     }
 }
 
-/// Reversible, unambiguous task locator: `v1.program-run.<place_hex>.<receipt_hex>.<work_hex>`.
-/// Holds no filesystem path, command, result, or secret, and confers zero authority on its own.
+/// Reversible, unambiguous task locator:
+/// `v1.program-run.<place_hex>.<receipt_hex>.<work_hex>.<created_hex>.<check_hex>`.
+/// Carries `created_ms` as non-authoritative issued-time metadata bound by `check_hex` against
+/// tampering; holds no filesystem path, command, result, or secret, and confers zero authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskLocator {
     place: String,
     work: String,
     receipt: String,
+    created_ms: u64,
 }
 
 impl TaskLocator {
-    fn new(place: String, work: String, receipt: String) -> Option<Self> {
+    fn new(place: String, work: String, receipt: String, created_ms: u64) -> Option<Self> {
         if !is_lower_hex(&place, Some(PLACE_HEX)) || !is_lower_hex(&receipt, None) {
             return None;
         }
@@ -231,48 +248,90 @@ impl TaskLocator {
             place,
             work,
             receipt,
+            created_ms,
         })
     }
 
     fn encode(&self) -> String {
+        let check = locator_check(&self.place, &self.receipt, &self.work, self.created_ms);
         format!(
-            "{VERSION}.{ADAPTER}.{}.{}.{}",
+            "{VERSION}.{ADAPTER}.{}.{}.{}.{:016x}.{check}",
             self.place,
             self.receipt,
-            hex_encode(self.work.as_bytes())
+            hex_encode(self.work.as_bytes()),
+            self.created_ms,
         )
     }
 
     fn decode(task_id: &str) -> Option<Self> {
-        let mut parts = task_id.split('.');
-        let version = parts.next()?;
-        let adapter = parts.next()?;
-        let place = parts.next()?;
-        let receipt = parts.next()?;
-        let work_hex = parts.next()?;
-        if parts.next().is_some() || version != VERSION || adapter != ADAPTER {
+        let [
+            version,
+            adapter,
+            place,
+            receipt,
+            work_hex,
+            created_hex,
+            check,
+        ] = split_locator(task_id)?;
+        if version != VERSION || adapter != ADAPTER {
             return None;
         }
-        if !is_lower_hex(place, Some(PLACE_HEX)) || !is_lower_hex(receipt, None) {
-            return None;
-        }
-        let work_bytes = hex_decode_lower(work_hex)?;
-        let work = String::from_utf8(work_bytes).ok()?;
-        Some(Self {
-            place: place.to_string(),
-            work,
-            receipt: receipt.to_string(),
-        })
+        let created_ms = parse_created_hex(created_hex)?;
+        let work = decode_work_hex(work_hex)?;
+        let locator = Self::new(place.to_string(), work, receipt.to_string(), created_ms)?;
+        let expected = locator_check(&locator.place, &locator.receipt, &locator.work, created_ms);
+        (check == expected).then_some(locator)
     }
+}
+
+fn split_locator(task_id: &str) -> Option<[&str; 7]> {
+    let mut parts = task_id.split('.');
+    let out = [
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    ];
+    parts.next().is_none().then_some(out)
+}
+
+fn parse_created_hex(text: &str) -> Option<u64> {
+    is_lower_hex(text, Some(CREATED_HEX))
+        .then(|| u64::from_str_radix(text, 16).ok())
+        .flatten()
+}
+
+fn decode_work_hex(work_hex: &str) -> Option<String> {
+    let bytes = hex_decode_lower(work_hex)?;
+    String::from_utf8(bytes).ok()
+}
+
+fn locator_check(place: &str, receipt: &str, work: &str, created_ms: u64) -> String {
+    let mut digest = blake3::Hasher::new_derive_key(LOCATOR_CHECK_DOMAIN);
+    for field in [place.as_bytes(), receipt.as_bytes(), work.as_bytes()] {
+        digest.update(&(field.len() as u64).to_be_bytes());
+        digest.update(field);
+    }
+    digest.update(&created_ms.to_be_bytes());
+    digest.finalize().to_hex()[..CHECK_HEX].to_string()
 }
 
 /// Safe projection of a verified `program.receipts` row; can only be constructed after live
 /// door re-authorization and ownership verification.
 struct VerifiedReceipt {
     who: String,
-    at_ms: u64,
     millis: u64,
     outcome: RunOutcome,
+}
+
+/// A live-authorized task together with its non-authoritative issued-time metadata from the
+/// locator.
+struct ResolvedTask {
+    created_ms: u64,
+    verified: VerifiedReceipt,
 }
 
 enum RunOutcome {
@@ -299,7 +358,7 @@ struct EndedRun {
 /// Resolves `task_id` live through `program.receipts` as the current proved seat at the server's
 /// fixed place. Every failure (malformed id, wrong place, cross-seat, revoked grant, missing
 /// receipt) maps to the exact same missing-task error so nothing is leaked.
-fn resolve_task(server: &Server, task_id: &str) -> Result<VerifiedReceipt, Refusal> {
+fn resolve_task(server: &Server, task_id: &str) -> Result<ResolvedTask, Refusal> {
     let missing = || Refusal::Params(MISSING_TASK.into());
     server.key.as_ref().ok_or_else(missing)?;
     let place = fixed_place(server).ok_or_else(missing)?;
@@ -307,7 +366,11 @@ fn resolve_task(server: &Server, task_id: &str) -> Result<VerifiedReceipt, Refus
     if locator.place != place_binding(&place) {
         return Err(missing());
     }
-    read_verified_receipt(server, &place, &locator).ok_or_else(missing)
+    let verified = read_verified_receipt(server, &place, &locator).ok_or_else(missing)?;
+    Ok(ResolvedTask {
+        created_ms: locator.created_ms,
+        verified,
+    })
 }
 
 /// Calls `program.receipts` as the current proved seat at `place`, requiring `done`, matching
@@ -336,7 +399,7 @@ fn read_verified_receipt(
     if door_receipt.get("place") != Some(place) {
         return None;
     }
-    let at_ms = door_receipt.get("at").and_then(Value::as_u64)?;
+    let _at_ms = door_receipt.get("at").and_then(Value::as_u64)?;
     let rows = result.get("output").and_then(Value::as_array)?;
     let row = unique_receipt_row(rows, &locator.work, &locator.receipt)?;
     if row.get("who").and_then(Value::as_str) != Some(actor) {
@@ -346,7 +409,6 @@ fn read_verified_receipt(
     let outcome = parse_outcome(row, &locator.work, &locator.receipt)?;
     Some(VerifiedReceipt {
         who: actor.to_string(),
-        at_ms,
         millis,
         outcome,
     })
@@ -654,6 +716,7 @@ mod tests {
     fn locator_round_trips_and_rejects_tampering() {
         let place = place_binding(&json!({"world": "w1", "facet": "Whole"}));
         let receipt = "01".to_string() + &"ab".repeat(32);
+        let created_ms = 1_709_210_096_789;
         let samples = [
             "",
             "work-1",
@@ -661,8 +724,11 @@ mod tests {
             "01fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
             "unicode-λ-日本",
         ];
-        for work in samples {
-            let loc = TaskLocator::new(place.clone(), work.to_string(), receipt.clone())
+        for (work, moment) in samples
+            .into_iter()
+            .zip([0, created_ms, 1, 951_782_400_000, u64::MAX])
+        {
+            let loc = TaskLocator::new(place.clone(), work.to_string(), receipt.clone(), moment)
                 .expect("valid locator");
             let encoded = loc.encode();
             assert_eq!(TaskLocator::decode(&encoded), Some(loc.clone()));
@@ -671,20 +737,34 @@ mod tests {
             assert!(!encoded.contains("secret"));
         }
 
-        let valid = TaskLocator::new(place.clone(), "row-7".into(), receipt.clone())
+        let valid = TaskLocator::new(place.clone(), "row-7".into(), receipt.clone(), created_ms)
             .unwrap()
             .encode();
-        for bad in [
+        let parts: Vec<&str> = valid.split('.').collect();
+        assert_eq!(parts.len(), 7);
+        let mut bad_ids = vec![
             valid.replace("v1.", "v2."),
             valid.replace("program-run", "other"),
             valid.to_uppercase(),
             format!("{valid}.extra"),
             valid.trim_end_matches(|_| true).to_string(),
-            format!("v1.program-run.{place}.{receipt}.zz"),
-            format!("v1.program-run.{place}.{receipt}.a"),
-            format!("v1.program-run.short.{receipt}.726f77"),
-            format!("v1.program-run.{place}..726f77"),
-        ] {
+            format!("v1.program-run.{place}.{receipt}.726f77"),
+            format!("v1.program-run.{place}.{receipt}.726f77.{created_ms:016x}"),
+            format!("v1.program-run.{place}.{receipt}.zz.{created_ms:016x}.0000000000000000"),
+            format!("v1.program-run.{place}.{receipt}.a.{created_ms:016x}.0000000000000000"),
+            format!("v1.program-run.short.{receipt}.726f77.{created_ms:016x}.0000000000000000"),
+            format!("v1.program-run.{place}..726f77.{created_ms:016x}.0000000000000000"),
+            format!("v1.program-run.{place}.{receipt}.726f77.1234.0000000000000000"),
+        ];
+        for idx in 0..parts.len() {
+            let mut mutated = parts.clone();
+            let mut seg = mutated[idx].to_string();
+            let last = seg.pop().unwrap();
+            seg.push(if last == '0' { '1' } else { '0' });
+            mutated[idx] = &seg;
+            bad_ids.push(mutated.join("."));
+        }
+        for bad in bad_ids {
             assert_eq!(TaskLocator::decode(&bad), None, "must reject {bad:?}");
         }
     }
@@ -697,12 +777,18 @@ mod tests {
             place.clone(),
             "w1".into(),
             "01".to_string() + &"11".repeat(32),
+            1_700_000_000_000,
         )
         .unwrap()
         .encode();
-        let other = TaskLocator::new(place, "w2".into(), "01".to_string() + &"22".repeat(32))
-            .unwrap()
-            .encode();
+        let other = TaskLocator::new(
+            place,
+            "w2".into(),
+            "01".to_string() + &"22".repeat(32),
+            1_700_000_000_000,
+        )
+        .unwrap()
+        .encode();
         let bogus = "not-a-task-id";
 
         for (method, extra) in [
@@ -870,5 +956,64 @@ mod tests {
         assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso8601_utc(951_782_400_000), "2000-02-29T00:00:00.000Z");
         assert_eq!(iso8601_utc(1_709_210_096_789), "2024-02-29T12:34:56.789Z");
+    }
+
+    #[test]
+    fn updated_ms_tracks_state_change_only() {
+        let created = 1_709_210_096_789;
+        let running = VerifiedReceipt {
+            who: "alice".into(),
+            millis: 0,
+            outcome: RunOutcome::Running,
+        };
+        assert_eq!(task_updated_ms(created, &running), created);
+
+        let ended_zero = VerifiedReceipt {
+            who: "alice".into(),
+            millis: 0,
+            outcome: RunOutcome::Ended(EndedRun {
+                work: "w1".into(),
+                receipt: "0111".into(),
+                number: 1,
+                exit: Some(0),
+                millis: 0,
+                seconds: 0,
+                reads: "done command passed".into(),
+                printed: true,
+                passed: true,
+                commit: None,
+                changed: false,
+                not_started: None,
+            }),
+        };
+        assert_eq!(task_updated_ms(created, &ended_zero), created);
+
+        let ended = VerifiedReceipt {
+            who: "alice".into(),
+            millis: 42,
+            outcome: RunOutcome::Ended(EndedRun {
+                work: "w1".into(),
+                receipt: "0111".into(),
+                number: 1,
+                exit: Some(0),
+                millis: 42,
+                seconds: 0,
+                reads: "done command passed".into(),
+                printed: true,
+                passed: true,
+                commit: None,
+                changed: false,
+                not_started: None,
+            }),
+        };
+        assert_eq!(task_updated_ms(created, &ended), created + 42);
+        assert_eq!(task_updated_ms(u64::MAX - 10, &ended), u64::MAX);
+
+        let failed = VerifiedReceipt {
+            who: "alice".into(),
+            millis: 0,
+            outcome: RunOutcome::Failed("program run cut before completion"),
+        };
+        assert_eq!(task_updated_ms(created, &failed), created);
     }
 }
