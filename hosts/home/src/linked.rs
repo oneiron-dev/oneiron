@@ -1,6 +1,7 @@
 //! The packs this program links: each declaration with its body and forms, or a declaration alone.
 //! The Gate keeps each linked body inert until the Owner installs it with `pack.install`.
 
+use core_pack_api::{FormWalker, WorkTry};
 use host_node::program::Linked;
 use pack_model_wire::Wire;
 
@@ -14,7 +15,7 @@ use pack_model_wire::Wire;
 /// Of M3 (the build moves in): `workspace`, a folder is a row (`workspace.folder.fill`, `.save`, `.read`), and `code`,
 /// whose verbs `workspace` names.
 pub fn linked() -> Linked {
-    Linked::default()
+    let mut home = Linked::default()
         .pack(
             pack_talk::declaration(),
             pack_talk::body(),
@@ -132,16 +133,27 @@ pub fn linked() -> Linked {
         )
         .pack(
             pack_budget_presets::declaration(),
-            pack_budget_presets::body(),
-            pack_budget_presets::forms,
+            pack_budget_presets::BudgetBody::new(),
+            budget_forms,
         )
         .pack(
             pack_gpu_jobs::declaration(),
             pack_gpu_jobs::body(),
             pack_gpu_jobs::forms,
-        )
+        );
+
+    // Keep the signed limits forms. At the door the input of the work entry is the core's
+    // whole try, not the hook's TellArgs payload carried inside WorkTry::bytes.
+    home.forms.push(|forms| {
+        pack_budget_presets::forms(forms);
+        forms.form::<WorkTry>(pack_budget_presets::forms::names::TELL_ARGS);
+    });
+    home
 }
 
 /// `code` is linked for the names `workspace` declares against it (the undo of a save is `code.change.withdraw`); its
 /// verbs are not read as JSON at the door yet: it walks no form.
 fn code_forms(_: &mut host_node::forms::Forms) {}
+
+/// The hook enqueues `budget.tell` internally. Its payload has no standalone caller form.
+fn budget_forms(_: &mut host_node::forms::Forms) {}
