@@ -15,10 +15,11 @@ pub mod words;
 pub mod verbs; // G2: the table of verbs for the bodies this machine has
 
 pub mod judge; // G3: fetching values and judging one call
-pub mod view; // G3: the narrowed view and the list of rows served
 pub mod memory_door; // the door to Memory a pack's body is handed for one act
+pub mod view; // G3: the narrowed view and the list of rows served
 
 pub mod crypto_policy; // the encryption switch: the one read of the policy, and the inventory's rows
+pub mod model_routes; // scope.model_routes: Gate-proved model route read, target codec and preview
 
 pub mod fold; // G4: the fold step
 pub mod folded; // G4: the folded state as one value
