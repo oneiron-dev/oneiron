@@ -122,6 +122,8 @@ pub mod keys {
     /// MW-1: how long an awaited send may wait, from the commit that journals it, before it leaves and while it
     /// is in flight: no send starts at or past it, and the port gives a request in flight up at it.
     pub const AWAITED_SEND_WAIT_MS: Name = Name::new("gate.awaited_send_wait_ms");
+    /// Vault-level map of per-scope model routes.
+    pub const MODEL_ROUTES: Name = Name::new("scope.model_routes");
 }
 
 /// The jobs the Gate declares for notions that sit below Schedule and cannot name `JobDecl`
@@ -335,10 +337,23 @@ fn register_part() -> NotionPart {
     p
 }
 
+/// Vault-level map of per-scope model routes: empty map default and strictest, unordered, risky.
+fn model_routes_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::MODEL_ROUTES,
+        Value::Map(BTreeMap::new()),
+        Value::Map(BTreeMap::new()),
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+}
+
 fn scope_part() -> NotionPart {
     let mut p = empty("scope");
     p.part.kinds = core_scope::kinds().into_iter().map(scope_kind).collect();
-    p.part.keys = owner_open::keys_for("scope");
+    p.part.keys = vec![model_routes_key()];
+    p.part.keys.extend(owner_open::keys_for("scope"));
     p.part.effects = vec![effect(effects::SCOPE)];
     p.part.words.error_words = core_scope::words();
     p.part.words.purposes = purpose_names(&[core_scope::log::ChangeId::PURPOSE]);
