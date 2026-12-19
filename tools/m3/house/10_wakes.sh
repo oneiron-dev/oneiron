@@ -13,6 +13,7 @@ import tempfile
 LABEL = 'house 10 wakes'
 ROW = 'm3-house-10-bounded-wakes'
 PROBE = 'm3-wake-read-by-mark-and-since'
+DIGEST_SINK = 'm3-exception-digest-sink'
 PROGRAM = Path(sys.argv[1])
 # In packet order. Use the directory of the supplied link, not its destination.
 TARGETS = [
@@ -169,8 +170,11 @@ def check_target(owner, source, cases):
 
 
 # The shared-room queue is an independent observation, not J5's bound job
-# intake. Exercise the landed carried-answer path for attributed words. It is
-# not a phone word or proof of priority, an opening, or digest delivery.
+# intake. Exercise the landed carried-answer path for attributed words and a
+# local stand-in sink for quiet traffic, two-exception digest grouping, and
+# durable intent / unknown-outcome no-resend across reopen, while probing
+# whether oneiron exposes a native digest verb. It is not a phone word,
+# proof of priority, an opening, or a live bridge.
 QUEUE = r"""
 . tools/m3/carrier.sh || exit 126
 . tools/m2/seat.sh || exit 126
@@ -292,6 +296,132 @@ def drained():
     for action in ('take', 'read'):
         assert wake(action, 1, 'nothing due')['clock']['due_token'] is None
 
+sink_log = Path(folder, 'digest_sink.json')
+digest_state = Path(folder, 'digest_state.json')
+digest_probe = Path(folder, 'digest_probe')
+
+def room_turns():
+    turns, head, after = [], None, None
+    while True:
+        page = call(lead, 'talk.read.room', dict(room=room, after=after, rows=64))
+        if head is None:
+            head = page.get('head')
+        turns.extend(page['turns'])
+        after = page['next_after']
+        if not after:
+            return turns, head
+
+def list_notes(tag):
+    out = call(lead, 'notes.list', dict(kind=None, tag=tag, about=None, count=None))
+    rows = out['notes'] if isinstance(out, dict) and 'notes' in out else out
+    return [n for n in rows if 'tags' not in n or tag in n['tags']]
+
+def sink_read():
+    return json.loads(sink_log.read_text()) if sink_log.is_file() else []
+
+def sink_write(entries):
+    tmp = Path(folder, 'digest_sink.tmp')
+    tmp.write_text(json.dumps(entries))
+    tmp.replace(sink_log)
+
+def probe_digest_verb():
+    raw = call(owner, 'pack.list_verbs', None)
+    verbs = raw['verbs'] if isinstance(raw, dict) and 'verbs' in raw else raw
+    names = []
+    for item in verbs:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict) and item.get('name'):
+            if item.get('granted', True) and not item.get('not_here', False):
+                names.append(item['name'])
+    present = any('digest' in name.lower() or 'sink' in name.lower() for name in names)
+    digest_probe.write_text('present' if present else 'absent')
+
+def intent_status(digest_key):
+    prefix = digest_key + ':'
+    intents = [n for n in list_notes('digest-intent') if n['title'].startswith(prefix)]
+    if not intents:
+        return None, None
+    assert len(intents) == 1
+    outcomes = [n for n in list_notes('digest-outcome') if n['title'].startswith(prefix)]
+    if not outcomes:
+        return intents[0]['note'], 'unknown'
+    assert len(outcomes) == 1
+    return intents[0]['note'], outcomes[0]['title'].split(':', 1)[1]
+
+def local_sink_deliver(digest_key, intent_note, exc_ids, lose_outcome):
+    stored_id, _ = intent_status(digest_key)
+    assert stored_id == intent_note
+    entries = sink_read()
+    entries.append(dict(digest=digest_key, intent=intent_note, exceptions=list(exc_ids)))
+    sink_write(entries)
+    return None if lose_outcome else 'delivered'
+
+def run_digest(digest_key, lose_outcome=False):
+    selected = list_notes('digest-exception')
+    if not selected:
+        return 'quiet', 0
+    existing_id, existing_outcome = intent_status(digest_key)
+    if existing_id is not None:
+        return existing_outcome, 0
+    exc_ids = [n['note'] for n in selected]
+    intent_note = control(lead, 'digest-intent', f'{digest_key}:pending',
+                          json.dumps(dict(digest=digest_key, exceptions=exc_ids)))
+    assert intent_status(digest_key) == (intent_note, 'unknown')
+    reply = local_sink_deliver(digest_key, intent_note, exc_ids, lose_outcome)
+    outcome = reply if reply is not None else 'unknown'
+    control(lead, 'digest-outcome', f'{digest_key}:{outcome}', f'sink outcome: {outcome}')
+    return outcome, 1
+
+def digest_send():
+    probe_digest_verb()
+    # 1. Quiet traffic sends nothing to the local stand-in sink (0 deliveries).
+    assert wake('read', 1, 'nothing due')['clock']['due_token'] is None
+    expected = json.loads(record.read_text())
+    _, head = room_turns()
+    quiet_turn = post(lead, 'routine ledger check complete', head=head or expected[-1])
+    turns, _ = room_turns()
+    assert quiet_turn in [t['turn'] for t in turns]
+    assert len(list_notes('digest-exception')) == 0
+    quiet_outcome, quiet_sent = run_digest('digest-quiet')
+    assert quiet_outcome == 'quiet' and quiet_sent == 0
+    assert len(list_notes('digest-intent')) == 0
+    assert len(list_notes('digest-outcome')) == 0
+    assert len(sink_read()) == 0
+    # 2. Fixture lead selects two exceptions grouped into one digest delivery.
+    exc_a = control(lead, 'digest-exception', 'exception 1: overdue invoice', 'invoice 104 overdue')
+    exc_b = control(lead, 'digest-exception', 'exception 2: crate shortage', 'south barn short by 3')
+    assert exc_a != exc_b
+    selected = list_notes('digest-exception')
+    assert len(selected) == 2 and {n['note'] for n in selected} == {exc_a, exc_b}
+    assert len(sink_read()) == 0
+    # 3. Record durable intent before local sink; lost outcome stays unknown.
+    outcome, sent = run_digest('digest-batch-1', lose_outcome=True)
+    assert outcome == 'unknown' and sent == 1
+    deliveries = sink_read()
+    assert len(deliveries) == 1
+    assert len(deliveries[0]['exceptions']) == 2
+    assert set(deliveries[0]['exceptions']) == {exc_a, exc_b}
+    intent_id, saved_outcome = intent_status('digest-batch-1')
+    assert intent_id == deliveries[0]['intent'] and saved_outcome == 'unknown'
+    digest_state.write_text(json.dumps(dict(exceptions=[exc_a, exc_b], intent=intent_id)))
+
+def digest_reopen():
+    saved = json.loads(digest_state.read_text())
+    selected = list_notes('digest-exception')
+    assert len(selected) == 2 and {n['note'] for n in selected} == set(saved['exceptions'])
+    intent_id, saved_outcome = intent_status('digest-batch-1')
+    assert intent_id == saved['intent'] and saved_outcome == 'unknown'
+    # Re-running after reopen preserves unknown and makes zero automatic resend.
+    outcome, sent = run_digest('digest-batch-1', lose_outcome=True)
+    assert outcome == 'unknown' and sent == 0
+    deliveries = sink_read()
+    assert len(deliveries) == 1
+    assert len(deliveries[0]['exceptions']) == 2
+    assert set(deliveries[0]['exceptions']) == set(saved['exceptions'])
+    assert intent_status('digest-batch-1') == (saved['intent'], 'unknown')
+    print('digest native-verb ' + digest_probe.read_text().strip())
+
 if stage == 'queue':
     arm_paused()
     queue()
@@ -300,18 +430,26 @@ elif stage == 'reopen':
     paused()
     resume()
     drained()
-else:
+elif stage == 'verify':
     drained()
     audit()
+elif stage == 'digest_send':
+    digest_send()
+else:
+    digest_reopen()
 ROOM_CHECK
 }
 
-# Reopen the same vault on both sides of the one allowed take.
+# Reopen the same vault on both sides of the one allowed take, then verify the
+# digest/local-sink flow across another reopen.
 stage queue || exit 1
 stop_a
 m1_start_a "${A_FLAGS[@]}" && stage reopen || exit 1
 stop_a
 m1_start_a "${A_FLAGS[@]}" && stage verify || exit 1
+stage digest_send || exit 1
+stop_a
+m1_start_a "${A_FLAGS[@]}" && stage digest_reopen || exit 1
 echo 'queue checked'
 """
 
@@ -321,8 +459,14 @@ def check_queue():
                  'tools/m3/move_company_in.sh', 'tools/m3/carrier.sh'):
         if not Path(path).is_file():
             fail('unrun', ROW)
-    if 'queue checked' not in run(ROW, '/bin/bash', '-c', QUEUE):
+    lines = run(ROW, '/bin/bash', '-c', QUEUE)
+    if 'queue checked' not in lines:
         fail('wrong join', ROW)
+    if 'digest native-verb present' in lines:
+        return []
+    if 'digest native-verb absent' in lines:
+        return [DIGEST_SINK]
+    fail('wrong join', ROW)
 
 
 def main():
@@ -338,7 +482,7 @@ def main():
         else:
             check_target(owner, path, cases)
     if not missing:
-        check_queue()
+        missing.extend(check_queue())
     # Neither the bound intake nor a room mark proves whose words opened the
     # turn. The three debts remain even with every target and the queue green.
     missing.extend(HOLD)
