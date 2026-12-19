@@ -199,6 +199,115 @@ fn a_concern_always_tells_an_owner_and_the_agent_is_never_told() {
 }
 
 #[test]
+fn one_changed_action_after_a_fold_under_a_standing_done() {
+    use signs::{Ran, Team};
+
+    let before = Ran {
+        at: 1,
+        try_id: id(1),
+        action: id(2),
+    };
+    let after = Ran {
+        at: 2,
+        try_id: id(3),
+        action: id(4),
+    };
+    let call = Call {
+        id: id(5),
+        verb: id(6),
+        request: id(7),
+        action: Some(after.action),
+        result: id(8),
+        refused: false,
+        failure: None,
+        waits: false,
+    };
+    assert!(signs::loops(&[call], 2).is_empty());
+    let pairs = signs::repeats(&[before, after], |_| Team::Alone);
+    assert!(pairs.is_empty());
+    assert!(signs::duplicates(&pairs, |_| None, 0).is_empty());
+
+    let (task, done) = (id(9), id(10));
+    let start = signs::TaskStart {
+        task,
+        receipt: call.id,
+        standing_done: Some((task, done)),
+    };
+    assert_eq!(signs::after_done(&[start]), [(task, done, call.id)]);
+
+    let reopened_before_start = signs::TaskStart {
+        standing_done: None,
+        ..start
+    };
+    assert!(signs::after_done(&[reopened_before_start]).is_empty());
+}
+
+proptest! {
+    #[test]
+    fn after_done_keeps_the_first_matching_witness_per_receipt_in_order(
+        rows in prop::collection::vec((0u64..3, 0u64..5, prop::option::of(0u64..3)), 0..32),
+    ) {
+        let mut starts = Vec::new();
+        let mut expected = Vec::new();
+        for (i, (task, receipt, witness)) in rows.into_iter().enumerate() {
+            let result = id(20 + i as u64);
+            let start = signs::TaskStart {
+                task: id(task),
+                receipt: id(10 + receipt),
+                standing_done: witness.map(|t| (id(t), result)),
+            };
+            starts.push(start);
+            if witness == Some(task) && !expected.iter().any(|&(_, _, r)| r == start.receipt) {
+                expected.push((start.task, result, start.receipt));
+            }
+        }
+        prop_assert_eq!(signs::after_done(&starts), expected);
+    }
+}
+
+#[test]
+fn attempt_after_done_extends_the_card_signs_without_changing_old_tags() {
+    use core_pack_api::rows::scope::Place;
+
+    let signs = [
+        Sign::Loop,
+        Sign::FailedCheckRepeat,
+        Sign::CostSpike,
+        Sign::LongWait,
+        Sign::Silent,
+        Sign::DuplicateWork,
+        Sign::UnsupportedDone,
+        Sign::Misalignment,
+        Sign::StyleDrift,
+        Sign::AttemptAfterDone,
+    ];
+    for (tag, sign) in (0u8..).zip(signs) {
+        assert_eq!(postcard::to_allocvec(&sign).unwrap(), [tag]);
+        assert_eq!(postcard::from_bytes::<Sign>(&[tag]).unwrap(), sign);
+        let card = CardRef {
+            agent: id(1),
+            sign,
+            task: Some(id(2)),
+        };
+        let key = crate::body::card_key(&card, Place::whole_world(id(3)));
+        assert_eq!(key.key[card.agent.to_stored().len() + b"/card/".len()], tag);
+    }
+    let closed: Vec<_> = signs
+        .into_iter()
+        .filter(|&s| s != Sign::StyleDrift)
+        .collect();
+    assert_eq!(closed, Sign::ALL);
+    assert_eq!(cards::tone_of(Sign::AttemptAfterDone), Tone::Struggling);
+    for confirmed in [true, false] {
+        assert_eq!(
+            cards::fitted_dial(Sign::AttemptAfterDone, 3, 4, confirmed),
+            None
+        );
+    }
+    core_pack::validate(&declaration()).expect("valid health declaration");
+}
+
+#[test]
 fn a_repeated_wait_is_no_loop() {
     let wait = |i: u64| Call { id: id(i), verb: id(1), request: id(2), action: None, result: id(3), refused: false, failure: None, waits: true };
     assert!(signs::loops(&[wait(1), wait(2), wait(3)], 3).is_empty());

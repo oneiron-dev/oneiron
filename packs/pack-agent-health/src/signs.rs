@@ -213,3 +213,25 @@ pub fn duplicates(pairs: &[(Id, Id, Repeat)], spent: impl Fn(Id) -> Option<u64>,
         .map(|(second, firsts)| Found { measured: firsts.len() as i64, evidence: std::iter::once(second).chain(firsts).collect(), results_changed: false, all_refused: false })
         .collect()
 }
+
+/// One attempt to work on a task, not an inspection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskStart {
+    pub task: Id,
+    pub receipt: Id,
+    /// The (task, Done result) proved still closing at this start, not at review time.
+    pub standing_done: Option<(Id, Id)>,
+}
+
+/// `(task, Done result, start receipt)` in order of the first qualifying start per receipt.
+pub fn after_done(starts: &[TaskStart]) -> Vec<(Id, Id, Id)> {
+    let mut seen = std::collections::BTreeSet::new();
+    starts
+        .iter()
+        .filter_map(|start| {
+            let (task, result) = start.standing_done?;
+            let receipt = start.receipt;
+            (task == start.task && seen.insert(receipt)).then_some((task, result, receipt))
+        })
+        .collect()
+}

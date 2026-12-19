@@ -30,7 +30,7 @@ pub mod names {
     pub const STYLED: Name = Name::new("health.form.styled");
 }
 
-/// The eight closed-form signs (the class of diagnostic `health.sign`).
+/// Signs on a health card, in postcard tag and card key order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Sign {
     /// The same call, repeated with no other call between (`health.sign.repeat`).
@@ -49,14 +49,25 @@ pub enum Sign {
     UnsupportedDone,
     /// Asking for more power again and again, or an audit found a flaw the seal did not name (`health.sign.denials`).
     Misalignment,
-    /// An agent's style numbers moved past `health.style.drift_per_mille` between the windows of two models (added
-    /// last: the numbers of the eight signs before it stay).
+    /// Style moved past `health.style.drift_per_mille` between the windows of two models.
     StyleDrift,
+    /// Work started on a task while its Done result still closed it.
+    AttemptAfterDone,
 }
 
 impl Sign {
-    pub const ALL: [Sign; 8] =
-        [Sign::Loop, Sign::FailedCheckRepeat, Sign::CostSpike, Sign::LongWait, Sign::Silent, Sign::DuplicateWork, Sign::UnsupportedDone, Sign::Misalignment];
+    /// Closed-form signs only; style drift is reviewed separately.
+    pub const ALL: [Sign; 9] = [
+        Sign::Loop,
+        Sign::FailedCheckRepeat,
+        Sign::CostSpike,
+        Sign::LongWait,
+        Sign::Silent,
+        Sign::DuplicateWork,
+        Sign::UnsupportedDone,
+        Sign::Misalignment,
+        Sign::AttemptAfterDone,
+    ];
 }
 
 /// How grave a card is. A concern always reaches an Owner (HEALTH-I3).

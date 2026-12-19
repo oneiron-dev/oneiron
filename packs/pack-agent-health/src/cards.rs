@@ -196,7 +196,7 @@ pub fn fitted_dial(sign: Sign, dial: i64, measured: i64, confirmed: bool) -> Opt
         // A style number fires on `>`; a dismissed drift moves the dial to its own move (per mille).
         Sign::StyleDrift => (1, 10_000, true),
         Sign::Silent => (60, 604_800, false),
-        Sign::DuplicateWork | Sign::UnsupportedDone => return None,
+        Sign::DuplicateWork | Sign::UnsupportedDone | Sign::AttemptAfterDone => return None,
     };
     let fired = if strict { measured > dial } else { measured >= dial };
     if !fired || !(least..=most).contains(&dial) {
