@@ -555,7 +555,10 @@ fn program_ticket_survives_restart() {
         assert_eq!(disc_without["result"], disc_with["result"]);
         assert_eq!(
             disc_without["result"]["capabilities"]["extensions"],
-            json!({TASKS_EXT: {}})
+            json!({
+                TASKS_EXT: {},
+                "io.modelcontextprotocol/events": {},
+            })
         );
 
         // Unsupported task methods return -32601 even with the add-on declared.

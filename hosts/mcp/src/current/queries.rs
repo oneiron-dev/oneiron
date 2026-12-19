@@ -91,7 +91,7 @@ impl Server {
 }
 
 /// What makes a tool's root schema (`inputSchema` or `outputSchema`) no JSON Schema 2020-12 object.
-fn root_fault(schema: &Value, at: &str, object_type: bool) -> Option<String> {
+pub(super) fn root_fault(schema: &Value, at: &str, object_type: bool) -> Option<String> {
     if !schema.is_object() {
         return Some(format!(
             "{at} is {}: a tool schema is an object",

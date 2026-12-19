@@ -19,6 +19,8 @@
 //! `resultType: "complete"`; every protocol error is one of this revision's codes ([`Refusal`]).
 
 mod arguments;
+mod event_reads;
+mod events;
 mod invoke;
 mod queries;
 mod tasks;
@@ -57,7 +59,7 @@ struct Group {
 }
 
 /// The three groups. What `server/discover` gives and which methods a request may name are read off them alone.
-const GROUPS: [Group; 3] = [queries::GROUP, invoke::GROUP, tasks::GROUP];
+const GROUPS: [Group; 4] = [queries::GROUP, invoke::GROUP, tasks::GROUP, events::GROUP];
 
 /// A request whose frame and envelope were checked: its id, its method, its params as read, and the line it came on
 /// (a call's arguments are read off it byte for byte).
@@ -611,7 +613,10 @@ mod tests {
         assert!(result["capabilities"]["tools"].is_object(), "{result}");
         assert_eq!(
             result["capabilities"]["extensions"],
-            json!({"io.modelcontextprotocol/tasks": {}}),
+            json!({
+                "io.modelcontextprotocol/events": {},
+                "io.modelcontextprotocol/tasks": {},
+            }),
             "discovery lists the implemented add-ons and no other"
         );
         assert_eq!(result["_meta"][SERVER_KEY], identity());
