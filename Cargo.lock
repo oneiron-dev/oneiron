@@ -5214,6 +5214,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-release"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-rented-machine-providers"
 version = "0.0.1"
 dependencies = [
