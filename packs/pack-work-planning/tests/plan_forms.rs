@@ -38,7 +38,7 @@ fn the_declaration_pin_is_unchanged() {
     assert_eq!(pin.version, pack_work_planning::VERSION);
     assert_eq!(
         core_pack_api::base::hex::encode(&pin.hash.0),
-        "da916dd9a7800ab2152540f5bd3ef888ee63d1bc721ede1fd056e4782ab9d814"
+        "5a651a2faa2f5188bab3effea96844e30297685a4581278493f543eeb1833a26"
     );
 }
 
