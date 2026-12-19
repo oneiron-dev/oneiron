@@ -23,9 +23,6 @@ use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Decla
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// A generation to a server the Owner names in `<pack>.servers`: its send and its reader.
-mod named;
-
 // NAMES[core-gate]: the word a send ends with when nobody can tell whether it reached the far side.
 const SEND_NOT_CONFIRMED: &str = "gate.send_not_confirmed";
 
@@ -280,10 +277,6 @@ impl WireBody {
 
     /// The entry for `model.slot.serve`: one request, one answer (an embedding call: one request per document).
     fn serve(&self, cx: &ActContext, request: SlotRequest, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        // A route that names an entry of `<pack>.servers` is served by a named send (`named`).
-        if let Some(answer) = self.serve_named(cx, &request, core) {
-            return answer;
-        }
         let host = match self.admit(cx, &request) {
             Ok(host) => host,
             Err(answer) => return Ok(answered(&answer)),
@@ -637,13 +630,6 @@ impl CompiledBody for WireBody {
             return self.clone_end(cx, view, ToldOf::Deleted, self.decode(name, input)?, core);
         }
         Err(self.refusal(words::NOT_CARRIED, format!("{name} is no entry of {}", wire.pack())))
-    }
-
-    fn named_reader(
-        &self,
-        frame: &core_pack_api::outside::named::Frame,
-    ) -> Option<Box<dyn core_pack_api::outside::named::Reader>> {
-        self.reader_for(frame)
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
