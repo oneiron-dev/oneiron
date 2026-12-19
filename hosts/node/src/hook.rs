@@ -111,6 +111,14 @@
 //!   said, the end says so on the standard error (`hook.transcript_unread`), no later end goes on with that turn, and
 //!   the person's next start names it.
 //!
+//! A REFUSED REPLY (row m3-end-reports-a-refused-reply): only a continuation that lost its open
+//! turn (refused as raced, or `talk.link_refused`) is told once more as a turn of its own; a
+//! refusal of the work itself is never retried as a smaller recording. When the reply is refused
+//! for good, or the scan refuses the turn's private material before any post, the end prints
+//! [`NOT_KEPT_WHOLE`] alone and the session's matching open turn gets ONE fixed line, `the end of
+//! this turn is not kept: hook.turn_not_kept_whole`, so the next start names it; another session's
+//! turn gets none. An answer that never came is no refusal: the post is not told again.
+//!
 //! THE SESSION of a start or an end: `--session <id>`, else the session id of the hook's JSON (Claude Code's
 //! `session_id`, Antigravity's `conversationId`), else `ONEIRON_SESSION`. A harness that gives none (a company's loop
 //! with `--query` and `asked: ...`) is told apart by what was asked: its end goes on with the newest open turn,
@@ -136,6 +144,7 @@
 //! every read of a start fails as before. No read is told again: an end that could not read the room keeps the turn
 //! as one of its own with one post, or says it is not kept.
 
+mod end_notice;
 mod exchange;
 mod resumed;
 mod standing;
@@ -143,6 +152,7 @@ pub use resumed::INTERRUPTED_TURNS;
 
 use crate::door::{self, OwnKey};
 use core_memory::index::channel_terms;
+use end_notice::EndPost;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -2040,7 +2050,7 @@ const POST_AGAIN: usize = 5;
 
 /// Whether a post's raw answer is a refusal of [`RACED`].
 fn raced(answer: &Value) -> bool {
-    answer.pointer("/error/data/word").and_then(Value::as_str).is_some_and(|word| RACED.contains(&word))
+    end_notice::refusal_word(answer).is_some_and(|word| RACED.contains(&word))
 }
 
 /// The pause before the `n`th post again (from 1): a few tens of milliseconds, apart for each process, never 200.
@@ -2338,6 +2348,19 @@ impl Hook {
     /// ([`RACED`]), the head is read again and the post told once more after it, at most [`POST_AGAIN`] times, a
     /// short pause before each. The post's result, and the number of times it was told.
     fn post_after_head(&self, room: &str, first: Result<Value, String>, args_after: impl Fn(&Value) -> String) -> (Result<Value, String>, usize) {
+        let (answer, tries) = self.post_after_head_raw(room, first, args_after);
+        let posted = posted_done(answer.and_then(|answer| result_of(POST, &answer)));
+        (posted, tries)
+    }
+
+    /// [`Self::post_after_head`] with the last answer as the door gave it (`result` or `error`):
+    /// an end tells a refusal from an answer that never came.
+    fn post_after_head_raw(
+        &self,
+        room: &str,
+        first: Result<Value, String>,
+        args_after: impl Fn(&Value) -> String,
+    ) -> (Result<Value, String>, usize) {
         let mut answer = first;
         let mut tries = 1;
         while tries <= POST_AGAIN && answer.as_ref().is_ok_and(raced) {
@@ -2345,7 +2368,7 @@ impl Hook {
             tries += 1;
             answer = self.head_now(room).and_then(|head| self.call_raw(POST, &args_after(&head)));
         }
-        (posted_done(answer.and_then(|answer| result_of(POST, &answer))), tries)
+        (answer, tries)
     }
 
     /// The names of `n` calls to come and the key's proof for each: ONE request at the door for all of them (none
@@ -2631,6 +2654,8 @@ impl Hook {
     }
 
     /// One post in the room: a turn after `head`, or further messages of the person's own open turn `continues`.
+    /// Told once, its answer read as an end reads it ([`EndPost`]): a refusal apart from an answer
+    /// that never came.
     fn post(
         &self,
         room: &str,
@@ -2638,8 +2663,9 @@ impl Hook {
         continues: &Value,
         texts: &[String],
         end: &str,
-    ) -> Result<Value, String> {
-        posted_done(self.call(POST, &parts_args(room, head, continues, texts, end)))
+    ) -> EndPost {
+        let args = parts_args(room, head, continues, texts, end);
+        EndPost::from_raw(self.call_raw(POST, &args))
     }
 
     fn post_at(
@@ -3787,15 +3813,9 @@ impl Hook {
                 false,
             );
         }
-        if handed.restricted() {
-            return (
-                said(&format!(
-                    "{NOT_KEPT_WHOLE}: the turn contains private material"
-                )),
-                false,
-            );
-        }
-        if handed.empty() {
+        // The scan refuses private material before any post: refused as when both posts are.
+        let restricted = handed.restricted();
+        if handed.empty() && !restricted {
             return (said("the turn is empty: nothing kept"), false);
         }
         let whole_of = |t: &Value| -> String { whole_text(t) };
@@ -3809,115 +3829,96 @@ impl Hook {
             room,
         );
         let own_open = |t: &Value, person: &Value| matcher.stops_scan(t, person);
-        let mut room_refused = false;
+        let mut partial = None;
         let (turns, head, person) = match self.room_turns(room, own_open) {
             Ok(read) => read,
+            // Private material is never posted, whatever the read: no open turn to mark.
+            Err(_) if restricted => (Vec::new(), Value::Null, Value::Null),
             Err(e) if refusal_code(&e).is_some_and(|code| !code.starts_with("host.")) => {
-                println!(
-                    "{}",
-                    partial_line(&[Unread::of(
-                        "the room's turns, so no open turn of this session is gone on with",
-                        &e,
-                    )])
-                );
-                room_refused = true;
+                partial = Some(partial_line(&[Unread::of(
+                    "the room's turns, so no open turn of this session is gone on with",
+                    &e,
+                )]));
                 (Vec::new(), Value::Null, Value::Null)
             }
             Err(e) => return (said(&e), false),
         };
+        let open = matcher.pick_open(&turns, &person);
+        if restricted {
+            return self.refused_end(room, &head, open, end_notice::PRIVATE);
+        }
+        // The writes since the open turn go on with it. With no open turn of its own, the end names
+        // the writes its session noted that no turn of the room names (row
+        // hole-end-without-start-books-its-writes: a start that never reached the vault leaves them
+        // in no turn else).
+        let room_refused = partial.is_some();
+        let wrote = match open {
+            Some(open) => self.wrote_since(&person, &open["row"]["at"], session, took),
+            None if !room_refused => {
+                self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)
+            }
+            None => String::new(),
+        };
+        let posted = self.post_end(room, &head, open, handed, &wrote, room_refused);
+        // Keep the partial-read report, but never prefix a refusal receipt with it.
+        if let Some(line) = partial {
+            match posted {
+                EndPost::Kept(_) => println!("{line}"),
+                _ => eprintln!("oneiron hook: {line}"),
+            }
+        }
+        let turn = match posted {
+            EndPost::Kept(turn) => turn,
+            EndPost::Refused(why) => return self.refused_end(room, &head, open, why),
+            // The post may stand: it is told no second time, and no turn is named kept.
+            EndPost::Unknown => {
+                let unknown = format!("{POST} not confirmed: read the room before sending again");
+                return (said(&unknown), false);
+            }
+        };
+        // An open turn of another session is left as it is; the end says so by its own session's
+        // name. With no open turn at all the end is a turn of its own, as ever, and says nothing.
+        // Said once the turn is kept: an ask is never echoed for an end the door refused.
         let open_of = |t: &Value| -> Option<String> {
             (t["end"] == "Incomplete" && t["row"]["author"] == person && unkept(t).is_none())
                 .then(|| whole_of(t))
         };
-        let open = matcher.pick_open(&turns, &person);
-        // An open turn of another session is left as it is; the end says so by its own session's name. With no open
-        // turn at all the end is a turn of its own, as ever, and says nothing.
-        let left_open = turns.iter().any(|t| open_of(t).is_some_and(|whole| whole.starts_with(OPENED)));
+        let left_open = turns
+            .iter()
+            .any(|t| open_of(t).is_some_and(|whole| whole.starts_with(OPENED)));
         if open.is_none() && left_open {
             let whose = match (session, &asked) {
                 (Some(mine), _) => format!("the session {mine}"),
-                (None, Some(asked)) => format!("the session that asked \"{}\" (it names no session id)", one_line(asked, 120)),
+                (None, Some(asked)) => format!(
+                    "the session that asked \"{}\" (it names no session id)",
+                    one_line(asked, 120)
+                ),
                 (None, None) => "this end (it names no session id and no asks)".to_string(),
             };
-            eprintln!("oneiron hook: {whose} has no open turn of its own in room {room}: it closes none, and the turn is kept as one of its own");
+            eprintln!(
+                "oneiron hook: {whose} has no open turn of its own in room {room}: \
+                 it closes none, and the turn is kept as one of its own"
+            );
         }
-        // A refused room read gives no evidence of an open turn we could safely finish.
-        let end = if handed.unread.is_some() || room_refused {
-            "Incomplete"
-        } else {
-            "Complete"
-        };
-        let seat = current_seat();
-        let mut posted = Err(String::new());
-        if let Some(open) = open {
-            let wrote = self.wrote_since(&person, &open["row"]["at"], session, took);
-            let closing = handed.recording(Some(&whole_of(open)), &wrote, &seat);
-            posted = self.post(room, &head, &open["turn"], &closing, end);
-            if let Err(e) = &posted {
-                // Only losing the open turn is a reason to post separately. A refusal
-                // of the work itself must not be retried as a smaller recording.
-                if !refusal_code(e).is_some_and(|c| RACED.contains(&c) || c == "talk.link_refused")
-                {
-                    return (said(&format!("{NOT_KEPT_WHOLE}: {e}")), false);
-                }
-                eprintln!("oneiron hook: lost the open turn; trying a separate turn: {e}");
-            }
-        }
-        // A turn of its own goes after the head; when another's turn landed since it was read, after the head then.
-        // With no open turn of its own, it names the writes its session noted that no turn of the room names (row
-        // hole-end-without-start-books-its-writes: a start that never reached the vault leaves them in no turn else).
-        let wrote = match open {
-            None if !room_refused => {
-                self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)
-            }
-            _ => String::new(),
-        };
-        let mut bytes = 0;
-        let mut told = String::new();
-        let posted = posted.or_else(|_| {
-            let parts = handed.recording(None, &wrote, &seat);
-            bytes = parts.iter().map(String::len).sum();
-            if room_refused {
-                return self.post(room, &head, &Value::Null, &parts, end);
-            }
-            let args = |head: &Value| parts_args(room, head, &Value::Null, &parts, end);
-            let first = self.call_raw(POST, &args(&head));
-            let (posted, tries) = self.post_after_head(room, first, args);
-            told = format!(" (told {tries} times)");
-            posted
-        });
-        match posted {
-            Ok(posted) if handed.unread.is_some() => (
+        if let Some(why) = &handed.unread {
+            return (
                 said(&format!(
-                    "{TRANSCRIPT_UNREAD}: turn {} in room {room} is kept NOT Complete, \
-                     its end is not known: {}; the person's next start tells it so",
-                    text_of(&posted["output"]["turn"]),
-                    handed.unread.as_deref().unwrap_or_default()
+                    "{TRANSCRIPT_UNREAD}: turn {turn} in room {room} is kept NOT Complete, \
+                     its end is not known: {why}; the person's next start tells it so"
                 )),
                 true,
-            ),
-            Ok(_) if room_refused => (
+            );
+        }
+        if room_refused {
+            return (
                 said(&format!(
                     "{NOT_KEPT_WHOLE}: the room read was refused; the turn is NOT Complete"
                 )),
                 true,
-            ),
-            Ok(posted) => {
-                println!(
-                    "kept turn {} in room {room}",
-                    text_of(&posted["output"]["turn"])
-                );
-                (ExitCode::SUCCESS, true)
-            }
-            // Nothing of the end is kept: no turn is marked Complete for it.
-            Err(e) => (
-                said(&format!(
-                    "{NOT_KEPT_WHOLE}: the turn's {bytes} bytes are not kept in room {room}, \
-                     and no turn is marked Complete for them: {e}{told}"
-                )),
-                false,
-            ),
+            );
         }
+        println!("kept turn {turn} in room {room}");
+        (ExitCode::SUCCESS, true)
     }
 }
 
