@@ -1006,6 +1006,16 @@ pub(super) fn grants_end_with_a_put_out(f: &mut Folded, act: &SignedAct) {
     }
 }
 
+#[allow(dead_code)]
+fn ancestors_of_act(ancestry: &core_vault::Ancestry, act: &SignedAct) -> BTreeSet<Id> {
+    let mut out = BTreeSet::new();
+    for parent in &act.body.parents {
+        out.insert(parent.0);
+        out.extend(ancestry.ancestors(parent).into_iter().map(|a| a.0));
+    }
+    out
+}
+
 /// Signed-act Owner-access predicate evaluated from verified signer and parent authority alone,
 /// preserving deterministic historical replay (no wall clock, no local rows).
 #[allow(dead_code)]
@@ -1015,17 +1025,14 @@ pub(crate) fn signer_owner_access(
     act: &SignedAct,
     verb: &Name,
 ) -> core_decls::grant::OwnerAccess {
+    if act.body.actor.is_some() || signer_machine(f, act).is_some() {
+        return core_decls::grant::OwnerAccess::Closed;
+    }
     let Some(proves) = signer_proves(f, act) else {
         return core_decls::grant::OwnerAccess::Closed;
     };
     let id = act.id();
-    let ancestors: BTreeSet<Id> = f
-        .values
-        .ancestry
-        .ancestors(&id)
-        .into_iter()
-        .map(|a| a.0)
-        .collect();
+    let ancestors = ancestors_of_act(&f.values.ancestry, act);
     let at = act_at(f, id, act);
     let setting_open = owner_open_setting_among(f, &cx.tables.keys, verb, &ancestors);
     let input = core_grant::judge::OwnerAccessAtIn {
@@ -3063,5 +3070,322 @@ mod tests {
         let step = refold(&m.read(), 0).expect("refolds");
         assert!(step.batch.is_empty(), "no verdict and no view moved");
         assert_same(&step.next, &m.folded);
+    }
+
+    #[test]
+    fn signer_owner_access_rejects_machine_signed_and_actor_bearing_acts() {
+        use core_decls::grant::{OwnerAccess, owner_open_key};
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+        use core_people::InvitationId;
+        use core_people::acts::KIND_INVITEE_ACCEPTED_BY_ACCOUNT;
+        use core_people::invitee::{
+            InvitationTerms, InviteeAcceptedByAccount, InviterAdmission,
+            PURPOSE_INVITER_ADMISSION_BY_ACCOUNT, secret_commitment,
+        };
+        use core_setting::{ACT_SET, SettingActPayload, SettingPlace, SlotWrite};
+
+        let verb = Name::new("probe.secret");
+        let key = owner_open_key(verb.as_str()).expect("valid owner_open key");
+        let open_power = core_grant::judge::setting_key_power(&key).expect("setting key power");
+
+        let core_decl = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        let mut probe_decl = Declaration::new(Name::new("probe"), Version::new(1, 0, 0));
+        probe_decl.keys.push(
+            KeyDecl::new(
+                key.clone(),
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        let t = Arc::new(put_together(&core_decl, &[probe_decl]).expect("tables"));
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        let outcomes = m.take_all(&a.acts);
+        assert!(
+            outcomes.iter().all(|o| *o == FoldOutcome::Counted),
+            "rooting counts: {outcomes:?}"
+        );
+
+        let home = m.folded.machine.first_machine().expect("first machine");
+        let sign_in_give = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            grant_kinds::GIVE,
+            give_payload(Holder::machine(home.0), powers::SIGN_PEOPLE_IN),
+        );
+        assert_eq!(m.take(&sign_in_give), FoldOutcome::Counted);
+
+        let bob = PersonId::of(&[b"bob-account"]);
+        let invitation = InvitationId::of(&[b"inv-bob-account"]);
+        let secret = [7u8; 32];
+        let terms = InvitationTerms {
+            vault: Some(a.vault),
+            invitation,
+            person: bob,
+            kind: PersonKind::Human,
+            inviter: first_person(),
+            machine: home.0,
+            ends_at: Moment(10_000),
+            secret: secret_commitment(&invitation, &secret),
+            invitee_key: None,
+        };
+        let admission_sig = a
+            .s
+            .ks
+            .sign(
+                &a.owner,
+                PURPOSE_INVITER_ADMISSION_BY_ACCOUNT,
+                &terms.message(),
+            )
+            .expect("owner signs admission");
+        let accepted = InviteeAcceptedByAccount {
+            admission: InviterAdmission {
+                terms,
+                key: a.owner_pub,
+                signature: admission_sig,
+            },
+            secret,
+            subject: id("bob-account-subject"),
+        };
+        let sign_with_actor = |s: &mut Signers,
+                               m: &TestMachine,
+                               signer_key: &KeyHandle,
+                               kind: Name,
+                               payload: Vec<u8>,
+                               actor: Option<Id>| {
+            let signer = s.ks.public(signer_key).expect("signer public key");
+            let seq = s.seq.entry(signer).or_insert(0);
+            *seq += 1;
+            let mut parents = log::heads(&m.view());
+            parents.sort();
+            let body = ActBody {
+                vault: Some(a.vault),
+                kind,
+                payload,
+                signer,
+                seq: *seq,
+                parents,
+                at: Moment(10 + *seq),
+                actor,
+            };
+            SignedAct::sign(body, &s.ks, signer_key).expect("signs")
+        };
+
+        let accept_act = sign_with_actor(
+            &mut a.s,
+            &m,
+            &a.machine,
+            KIND_INVITEE_ACCEPTED_BY_ACCOUNT,
+            bytes(&accepted),
+            Some(bob.0),
+        );
+        assert_eq!(m.take(&accept_act), FoldOutcome::Counted);
+        assert!(m.folded.people.is_in(&bob));
+        assert_eq!(
+            m.folded.people.account_of(&bob).expect("bob account").machine,
+            home.0
+        );
+
+        let (bob_key, bob_pub) = a.s.key();
+        let bob_poss = a
+            .s
+            .ks
+            .sign(
+                &bob_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(Some(a.vault), bob, bob_pub, KeyClass::Device),
+            )
+            .expect("bob possession");
+        let enrol_bob = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            KIND_KEY_ENROLLED,
+            bytes(&KeyEnrolment {
+                person: bob,
+                key: bob_pub,
+                class: KeyClass::Device,
+                possession: Some(bob_poss),
+            }),
+        );
+        assert_eq!(m.take(&enrol_bob), FoldOutcome::Counted);
+
+        // 1. Live Named Grant for bob: machine signing on behalf of bob must still be Closed.
+        let give_named = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            grant_kinds::GIVE,
+            give_payload(Holder::person(bob), open_power),
+        );
+        assert_eq!(m.take(&give_named), FoldOutcome::Counted);
+        let named_grant = GrantId::of(&[&give_named.id().0.to_stored()]);
+
+        let read1 = m.read();
+        let cx1 = FoldContext::of(&read1);
+        let machine_for_bob_named = sign_with_actor(
+            &mut a.s,
+            &m,
+            &a.machine,
+            Name::new("probe.act"),
+            Vec::new(),
+            Some(bob.0),
+        );
+        assert_eq!(signer_machine(&m.folded, &machine_for_bob_named), Some(home));
+        assert_eq!(
+            signer_proves(&m.folded, &machine_for_bob_named).map(|p| p.person),
+            Some(bob),
+            "standing machine holding signs_people_in resolves bob"
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx1, &machine_for_bob_named, &verb),
+            OwnerAccess::Closed,
+            "machine-signed act on behalf of bob must be Closed even with live Named Grant"
+        );
+
+        let machine_no_actor = sign_with_actor(
+            &mut a.s,
+            &m,
+            &a.machine,
+            Name::new("probe.act"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx1, &machine_no_actor, &verb),
+            OwnerAccess::Closed,
+            "machine-signed act without actor must be Closed"
+        );
+
+        let bob_with_actor = sign_with_actor(
+            &mut a.s,
+            &m,
+            &bob_key,
+            Name::new("probe.act"),
+            Vec::new(),
+            Some(bob.0),
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx1, &bob_with_actor, &verb),
+            OwnerAccess::Closed,
+            "any act carrying actor = Some(..) must be Closed"
+        );
+
+        let bob_direct_named = sign_with_actor(
+            &mut a.s,
+            &m,
+            &bob_key,
+            Name::new("probe.act"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx1, &bob_direct_named, &verb),
+            OwnerAccess::Named {
+                grant: named_grant,
+                giver: first_person(),
+            },
+            "direct person-signed act still opens via Named Grant"
+        );
+
+        // 2. Setting key true (both with Named Grant and after revoking Named Grant):
+        //    machine signing on behalf of bob must remain Closed.
+        let set_open = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    key,
+                    SettingPlace::Vault,
+                    &Value::Bool(true),
+                    Vec::new(),
+                )],
+            }
+            .encode(),
+        );
+        assert_eq!(m.take(&set_open), FoldOutcome::Counted);
+
+        let read2 = m.read();
+        let cx2 = FoldContext::of(&read2);
+        let machine_for_bob_both = sign_with_actor(
+            &mut a.s,
+            &m,
+            &a.machine,
+            Name::new("probe.act"),
+            Vec::new(),
+            Some(bob.0),
+        );
+        assert_eq!(
+            signer_proves(&m.folded, &machine_for_bob_both).map(|p| p.person),
+            Some(bob)
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx2, &machine_for_bob_both, &verb),
+            OwnerAccess::Closed,
+            "machine-signed act must be Closed when both Named Grant and SettingOpen are active"
+        );
+
+        let revoke = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            grant_kinds::TAKE_BACK,
+            grant_payload(&TakeBack { grant: named_grant }),
+        );
+        assert_eq!(m.take(&revoke), FoldOutcome::Counted);
+
+        let read3 = m.read();
+        let cx3 = FoldContext::of(&read3);
+        let machine_for_bob_setting = sign_with_actor(
+            &mut a.s,
+            &m,
+            &a.machine,
+            Name::new("probe.act"),
+            Vec::new(),
+            Some(bob.0),
+        );
+        assert_eq!(
+            signer_proves(&m.folded, &machine_for_bob_setting).map(|p| p.person),
+            Some(bob)
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx3, &machine_for_bob_setting, &verb),
+            OwnerAccess::Closed,
+            "machine-signed act must be Closed even when owner_open Setting key is true"
+        );
+
+        let bob_direct_setting = sign_with_actor(
+            &mut a.s,
+            &m,
+            &bob_key,
+            Name::new("probe.act"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx3, &bob_direct_setting, &verb),
+            OwnerAccess::SettingOpen,
+            "direct person-signed act opens via SettingOpen when key is true"
+        );
+
+        let owner_direct = sign_with_actor(
+            &mut a.s,
+            &m,
+            &a.owner,
+            Name::new("probe.act"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            signer_owner_access(&m.folded, &cx3, &owner_direct, &verb),
+            OwnerAccess::Direct,
+            "direct owner-signed act opens via Direct"
+        );
     }
 }

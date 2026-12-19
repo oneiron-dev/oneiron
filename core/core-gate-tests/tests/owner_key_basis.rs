@@ -9,6 +9,7 @@ use core_decls::grant::{
 };
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, SlotValue, Value, ValueType};
 use core_gate::call::{HandedValue, invitee::accept_on_own_proof};
+use core_gate::commit::{commit_at, find_call};
 use core_gate::core_body::part_a::memory::OWNER_ACCESS as VERB_MEMORY_OWNER_ACCESS;
 use core_gate::core_body::part_b::{
     checkin::{AnswerArgs, ModeChange, OpenAskSeen},
@@ -16,19 +17,23 @@ use core_gate::core_body::part_b::{
     people::{InviteArgs, Invited},
     vault::{RECEIPTS as VERB_VAULT_RECEIPTS, ReceiptsAsk, ReceiptsPage},
 };
+use core_gate::kinds::{KIND_CALL, TABLE_CALL};
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::tables::owner_open::CORE_OWNER_OPEN_VERBS;
 use core_gate::tick::TickBudget;
-use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, Times};
+use core_gate::{
+    ActHeader, CallAnswer, CallId, CallReq, CommitPlan, Gate, Origin, Ports, Receipt, ReceiptEnd,
+    Times,
+};
 use core_grant::fold::{Give, TakeBack};
 use core_grant::judge::setting_key_power;
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
 };
-use core_people::{PersonId, PersonKind, Presented};
+use core_people::{HowProved, PersonId, PersonKind, Presented};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use core_vault::SignedAct;
@@ -721,19 +726,30 @@ fn check_1_catalogue_and_zero_guard_delta(env: &Env) {
     let Value::Map(entries) = roles_map else {
         panic!("role table is a map");
     };
-    for powers_val in entries.values() {
+    assert!(!entries.is_empty(), "default role table must be non-empty");
+    let mut inspected_entries = 0usize;
+    let mut inspected_powers = 0usize;
+    for (role, powers_val) in &entries {
         let Value::List(list) = powers_val else {
-            continue;
+            panic!("role {role} powers must be a Value::List, got {powers_val:?}");
         };
+        inspected_entries += 1;
         for item in list {
-            if let Value::Name(p) = item {
-                assert!(
-                    !p.as_str().contains("owner_open"),
-                    "no role preset opens an owner_open key: {p}"
-                );
-            }
+            let Value::Name(p) = item else {
+                panic!("role {role} power item must be a Value::Name, got {item:?}");
+            };
+            inspected_powers += 1;
+            assert!(
+                !p.as_str().contains("owner_open"),
+                "no role preset opens an owner_open key: {p}"
+            );
         }
     }
+    assert!(
+        inspected_entries > 0,
+        "must inspect at least one role entry"
+    );
+    assert!(inspected_powers > 0, "must inspect at least one role power");
 }
 
 #[test]
@@ -1724,4 +1740,460 @@ fn owner_key_basis() {
         panic!("bob grant.pact_scoped after");
     };
     assert_eq!(bob_pact_after, bob_pact_before);
+}
+
+impl Env {
+    fn check_made(&mut self, tag: &str, version: Id, place: Place) -> bool {
+        let (raw, _) = self.owner_done(
+            VERB_CHECK_MADE,
+            &CheckMadeArgs {
+                tag: tag.into(),
+                version,
+            },
+            place,
+        );
+        postcard::from_bytes::<bool>(&raw).expect("check_made bool")
+    }
+
+    /// Commits a synthetic applied receipt for `verb` with an exact `under` basis list writing a
+    /// marker row `tag`, then points an existing `KeptCall` at that receipt so both
+    /// `version_made_by_owner_access` and `kept_opening_stands` can be exercised directly.
+    fn commit_marker_and_rebind_kept(
+        &mut self,
+        actor: PersonId,
+        verb: Name,
+        place: Place,
+        under: Vec<Id>,
+        tag: &str,
+        kept_call: CallId,
+    ) -> (Receipt, Id) {
+        let t1 = self.next_time();
+        let synthetic_call =
+            CallId::of(&[b"synthetic", tag.as_bytes(), &t1.recording.0.to_le_bytes()]);
+        let marker = Draft::of(marker_key(tag), KIND_MARKER, place, &tag.to_string());
+        let done = commit_at(
+            &mut self.gate,
+            CommitPlan {
+                header: ActHeader {
+                    call: synthetic_call,
+                    verb: verb.clone(),
+                    actor: Holder::person(actor),
+                    for_whom: Holder::person(actor),
+                    place,
+                    under,
+                    origin: Origin::Host,
+                    proved: Some(HowProved::OwnKey),
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                batch: Batch::new().put(marker),
+                arrived: Vec::new(),
+                acts: Vec::new(),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            t1,
+        )
+        .expect("synthetic marker commit");
+        let marker_version = self
+            .gate
+            .store
+            .snapshot()
+            .get(&marker_key(tag))
+            .expect("marker row present")
+            .version();
+
+        let call_row_key = RowKey::by_id(TABLE_CALL, kept_call.0);
+        let snap = self.gate.store.snapshot();
+        let stored_call = snap.get(&call_row_key).expect("kept call row");
+        let mut kept = find_call(&snap, &kept_call).expect("kept call decodes");
+        kept.receipt = done.receipt.id;
+        let rebind_batch = Batch::new()
+            .expect(
+                call_row_key.clone(),
+                Expected::Version(stored_call.version()),
+            )
+            .put(Draft::of(call_row_key, KIND_CALL, stored_call.place, &kept));
+        let t2 = self.next_time();
+        commit_at(
+            &mut self.gate,
+            CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[
+                        b"rebind-call",
+                        tag.as_bytes(),
+                        &t2.recording.0.to_le_bytes(),
+                    ]),
+                    verb,
+                    actor: Holder::person(self.owner_id),
+                    for_whom: Holder::person(self.owner_id),
+                    place,
+                    under: Vec::new(),
+                    origin: Origin::Host,
+                    proved: Some(HowProved::OwnKey),
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                batch: rebind_batch,
+                arrived: Vec::new(),
+                acts: Vec::new(),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            t2,
+        )
+        .expect("rebind kept call");
+        (done.receipt, marker_version)
+    }
+}
+
+#[test]
+fn non_grant_ordinary_basis_with_named_grant_len_1() {
+    let mut env = Env::new();
+    let world_a = world("ng-world-a");
+    let bob = env.invite_person("Bob", PersonKind::Human);
+    let carol = env.invite_person("Carol", PersonKind::Human);
+    env.set_mode(bob.id, Mode::NeverAsk);
+    env.set_mode(carol.id, Mode::NeverAsk);
+
+    let write_open_key = owner_open_key(VERB_WRITE.as_str()).expect("write open key");
+    let write_open_power = setting_key_power(&write_open_key).expect("write open power");
+    env.give(
+        None,
+        Holder::person(bob.id),
+        &[VERB_WRITE],
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+
+    // Part 1: non-Grant ordinary basis + Named Grant (under.len() == 1), then revoke Named Grant.
+    let g_ann = env.give(
+        None,
+        Holder::person(bob.id),
+        &[write_open_power.clone()],
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+    let call_revoke = CallId::of(&[b"ng-revoke-call"]);
+    let args_revoke = postcard::to_allocvec(&WriteArgs {
+        tag: "ng-revoke-orig".into(),
+    })
+    .expect("args");
+    let t_orig = env.next_time();
+    let CallAnswer::Done {
+        output: kept_revoke,
+        ..
+    } = env.device_call_with_id(
+        &bob,
+        call_revoke,
+        VERB_WRITE,
+        args_revoke.clone(),
+        world_a,
+        None,
+        t_orig,
+    )
+    else {
+        panic!("bob initial named write");
+    };
+    assert!(!kept_revoke.is_empty());
+
+    let (rec_revoke, ver_revoke) = env.commit_marker_and_rebind_kept(
+        bob.id,
+        VERB_WRITE,
+        world_a,
+        vec![g_ann.0],
+        "ng-revoke",
+        call_revoke,
+    );
+    assert_eq!(rec_revoke.under, vec![g_ann.0]);
+    assert_eq!(rec_revoke.under.len(), 1);
+    assert!(
+        env.check_made("ng-revoke", ver_revoke, world_a),
+        "non-Grant ordinary basis + Named Grant (len 1) must report true"
+    );
+
+    let t_rep1 = env.next_time();
+    let CallAnswer::Done { output: rep1, .. } = env.device_call_with_id(
+        &bob,
+        call_revoke,
+        VERB_WRITE,
+        args_revoke.clone(),
+        world_a,
+        None,
+        t_rep1,
+    ) else {
+        panic!("repeat while g_ann live");
+    };
+    assert_eq!(
+        rep1, kept_revoke,
+        "retained answer served while Named Grant still stands"
+    );
+
+    env.take_back(g_ann);
+    let t_rep2 = env.next_time();
+    let CallAnswer::Done { output: rep2, .. } = env.device_call_with_id(
+        &bob,
+        call_revoke,
+        VERB_WRITE,
+        args_revoke,
+        world_a,
+        None,
+        t_rep2,
+    ) else {
+        panic!("repeat after g_ann revoked");
+    };
+    assert!(
+        rep2.is_empty(),
+        "revoking Named Grant must withhold retained answer even when receipt.under.len() == 1"
+    );
+    assert!(
+        env.check_made("ng-revoke", ver_revoke, world_a),
+        "version_made_by_owner_access stays true after Named Grant is revoked"
+    );
+
+    // Part 2: non-Grant ordinary basis + Named Grant (under.len() == 1), then demote Owner giver.
+    let carol_owner = env.make_owner(carol.id);
+    let g_carol = env.give(
+        Some(&carol),
+        Holder::person(bob.id),
+        &[write_open_power],
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+    let call_demote = CallId::of(&[b"ng-demote-call"]);
+    let args_demote = postcard::to_allocvec(&WriteArgs {
+        tag: "ng-demote-orig".into(),
+    })
+    .expect("args");
+    let t_orig2 = env.next_time();
+    let CallAnswer::Done {
+        output: kept_demote,
+        ..
+    } = env.device_call_with_id(
+        &bob,
+        call_demote,
+        VERB_WRITE,
+        args_demote.clone(),
+        world_a,
+        None,
+        t_orig2,
+    )
+    else {
+        panic!("bob initial carol-named write");
+    };
+    assert!(!kept_demote.is_empty());
+
+    let (rec_demote, ver_demote) = env.commit_marker_and_rebind_kept(
+        bob.id,
+        VERB_WRITE,
+        world_a,
+        vec![g_carol.0],
+        "ng-demote",
+        call_demote,
+    );
+    assert_eq!(rec_demote.under, vec![g_carol.0]);
+    assert!(
+        env.check_made("ng-demote", ver_demote, world_a),
+        "non-Grant ordinary basis + Carol Named Grant (len 1) must return true"
+    );
+
+    env.take_back(carol_owner);
+    let t_rep3 = env.next_time();
+    let CallAnswer::Done { output: rep3, .. } = env.device_call_with_id(
+        &bob,
+        call_demote,
+        VERB_WRITE,
+        args_demote,
+        world_a,
+        None,
+        t_rep3,
+    ) else {
+        panic!("repeat after carol demoted");
+    };
+    assert!(
+        rep3.is_empty(),
+        "demoting Owner giver must withhold retained answer even when receipt.under.len() == 1"
+    );
+    assert!(
+        env.check_made("ng-demote", ver_demote, world_a),
+        "version_made_by_owner_access stays true after Owner giver is demoted"
+    );
+}
+
+#[test]
+fn two_ordinary_grants_without_owner_opening_not_treated_as_owner_access() {
+    let mut env = Env::new();
+    let world_a = world("ord2-world-a");
+    let bob = env.invite_person("Bob", PersonKind::Human);
+    let carol = env.invite_person("Carol", PersonKind::Human);
+    env.set_mode(bob.id, Mode::NeverAsk);
+    env.set_mode(carol.id, Mode::NeverAsk);
+
+    let write_open_key = owner_open_key(VERB_WRITE.as_str()).expect("write open key");
+    let write_open_power = setting_key_power(&write_open_key).expect("write open power");
+    let g_ord_1 = env.give(
+        None,
+        Holder::person(bob.id),
+        &[VERB_WRITE],
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+    let g_ord_2 = env.give(
+        None,
+        Holder::person(bob.id),
+        &[VERB_READ],
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+
+    // Pre-promotion Grant carrying setting.key.<K> from non-Owner Carol must NOT count.
+    env.give(
+        None,
+        Holder::person(carol.id),
+        &[powers::GIVE, write_open_power.clone()],
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+    let g_non_owner_key = env.give(
+        Some(&carol),
+        Holder::person(bob.id),
+        &[write_open_power],
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+    let _carol_owner = env.make_owner(carol.id);
+
+    // Briefly open Setting key so Bob can record a real KeptCall for VERB_WRITE, then close it.
+    env.owner_set_key(write_open_key.clone(), Value::Bool(true));
+    let call_two_ord = CallId::of(&[b"two-ord-grants-call"]);
+    let args_two_ord = postcard::to_allocvec(&WriteArgs {
+        tag: "two-ord-orig".into(),
+    })
+    .expect("args");
+    let t_orig = env.next_time();
+    let CallAnswer::Done {
+        output: kept_bytes, ..
+    } = env.device_call_with_id(
+        &bob,
+        call_two_ord,
+        VERB_WRITE,
+        args_two_ord.clone(),
+        world_a,
+        None,
+        t_orig,
+    )
+    else {
+        panic!("bob seed write");
+    };
+    assert!(!kept_bytes.is_empty());
+    env.owner_set_key(write_open_key, Value::Bool(false));
+
+    // Rebind to a receipt carrying 2 ordinary Grants (no Owner opening).
+    let (rec_two_ord, ver_two_ord) = env.commit_marker_and_rebind_kept(
+        bob.id,
+        VERB_WRITE,
+        world_a,
+        vec![g_ord_1.0, g_ord_2.0],
+        "two-ord-grants",
+        call_two_ord,
+    );
+    assert_eq!(rec_two_ord.under, vec![g_ord_1.0, g_ord_2.0]);
+    assert!(
+        !env.check_made("two-ord-grants", ver_two_ord, world_a),
+        "2+ ordinary Grants without Owner opening must return version_made_by_owner_access == false"
+    );
+
+    let t_rep = env.next_time();
+    let CallAnswer::Done { output: rep, .. } = env.device_call_with_id(
+        &bob,
+        call_two_ord,
+        VERB_WRITE,
+        args_two_ord.clone(),
+        world_a,
+        None,
+        t_rep,
+    ) else {
+        panic!("repeat of non-Owner 2-grant call");
+    };
+    assert_eq!(
+        rep, kept_bytes,
+        "retained non-Owner kept answer with 2+ ordinary Grants must NOT be wrongly withheld"
+    );
+
+    // Pre-promotion non-Owner Grant carrying setting.key.<K> in under.last() returns false.
+    let (rec_non_owner, ver_non_owner) = env.commit_marker_and_rebind_kept(
+        bob.id,
+        VERB_WRITE,
+        world_a,
+        vec![g_ord_1.0, g_non_owner_key.0],
+        "non-owner-key-grant",
+        call_two_ord,
+    );
+    assert_eq!(rec_non_owner.under, vec![g_ord_1.0, g_non_owner_key.0]);
+    assert!(
+        !env.check_made("non-owner-key-grant", ver_non_owner, world_a),
+        "non-Owner Grant carrying setting.key.<K> must return false even after giver promotion"
+    );
+    let t_rep2 = env.next_time();
+    let CallAnswer::Done { output: rep2, .. } = env.device_call_with_id(
+        &bob,
+        call_two_ord,
+        VERB_WRITE,
+        args_two_ord,
+        world_a,
+        None,
+        t_rep2,
+    ) else {
+        panic!("repeat of non-Owner-provenance call");
+    };
+    assert_eq!(
+        rep2, kept_bytes,
+        "retained answer for non-Owner-provenance Grant must NOT be withheld"
+    );
+}
+
+#[test]
+fn owner_calling_non_owner_open_verb_returns_false_from_version_made_by_owner_access() {
+    let mut env = Env::new();
+    let world_a = world("owner-plain-world");
+
+    let (_, plain_rec) = env.owner_done(
+        VERB_PLAIN_WRITE,
+        &WriteArgs {
+            tag: "owner-plain".into(),
+        },
+        world_a,
+    );
+    assert_eq!(plain_rec.verb, VERB_PLAIN_WRITE);
+    let plain_ver = env
+        .gate
+        .store
+        .snapshot()
+        .get(&marker_key("owner-plain"))
+        .expect("owner plain marker")
+        .version();
+    assert!(
+        !env.check_made("owner-plain", plain_ver, world_a),
+        "Owner calling non-owner_open verb must return version_made_by_owner_access == false"
+    );
+
+    // Positive control: Owner calling a verb with a declared valid owner_open key returns true.
+    env.owner_done(
+        VERB_WRITE,
+        &WriteArgs {
+            tag: "owner-opened".into(),
+        },
+        world_a,
+    );
+    let opened_ver = env
+        .gate
+        .store
+        .snapshot()
+        .get(&marker_key("owner-opened"))
+        .expect("owner opened marker")
+        .version();
+    assert!(
+        env.check_made("owner-opened", opened_ver, world_a),
+        "Owner calling owner_open-keyed verb returns version_made_by_owner_access == true"
+    );
 }

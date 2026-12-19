@@ -1362,7 +1362,11 @@ impl CoreCalls for GateCalls<'_> {
         else {
             return false;
         };
-        super::owner_access::receipt_head_made_by_owner_access(&gate.folded.grant, &receipt)
+        super::owner_access::receipt_head_made_by_owner_access(
+            &gate.tables.keys,
+            &gate.folded.grant,
+            &receipt,
+        )
     }
 }
 

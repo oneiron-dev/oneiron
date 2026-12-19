@@ -14,7 +14,8 @@ use core_decls::grant::{
 use core_decls::setting::{
     CompareRule, KeyDecl, PlaceKind, SetBy, SlotStanding, Source, Value, ValueType,
 };
-use core_grant::judge::{OwnerAccessIn, is_owner, is_owner_grant, owner_access};
+use core_grant::judge::{OwnerAccessIn, is_owner, is_owner_grant, owner_access, setting_key_power};
+use core_grant::{Giver, Grant};
 use core_pack_api::AnswerNotAtHand;
 use core_people::PersonId;
 use core_rows::store::{Batch, Expected, RowKey, View};
@@ -169,10 +170,7 @@ pub(crate) fn kept_opening_stands(
     let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
         return Err(AnswerNotAtHand::Withheld);
     };
-    let has_key = owner_open_key(receipt.verb.as_str())
-        .and_then(|key| read.tables.keys.get(&key))
-        .is_some_and(is_valid_owner_open_decl);
-    if !has_key || !receipt_head_made_by_owner_access(&read.folded.grant, &receipt) {
+    if !receipt_head_made_by_owner_access(&read.tables.keys, &read.folded.grant, &receipt) {
         return Ok(());
     }
     let judged = judge_flight(gate, read, f, false).map_err(|_| AnswerNotAtHand::Withheld)?;
@@ -182,12 +180,64 @@ pub(crate) fn kept_opening_stands(
     Ok(())
 }
 
+fn declared_owner_open_key(keys: &core_setting::KeyTable, verb: &Name) -> Option<Name> {
+    let key = owner_open_key(verb.as_str())?;
+    keys.get(&key)
+        .is_some_and(is_valid_owner_open_decl)
+        .then_some(key)
+}
+
+fn named_grant_has_owner_provenance(
+    grants: &core_grant::GrantPart,
+    grant: &Grant,
+    actor: Holder,
+    power: &Name,
+) -> bool {
+    let Giver::Person(giver) = grant.giver else {
+        return false;
+    };
+    let giver_holder = Holder::person(giver);
+    let Some(parent) = grant.parent else {
+        return false;
+    };
+    grant.holder == actor
+        && giver_holder != actor
+        && grant.powers.contains(power)
+        && grants
+            .grant(&parent)
+            .is_some_and(|(own, _)| is_owner_grant(own) && own.holder == giver_holder)
+}
+
+fn receipt_last_is_owner_opening(
+    grants: &core_grant::GrantPart,
+    receipt: &Receipt,
+    key: &Name,
+) -> bool {
+    let Some(last) = receipt.under.last() else {
+        return false;
+    };
+    if *last == owner_open_setting_basis(key) {
+        return true;
+    }
+    let Some(power) = setting_key_power(key) else {
+        return false;
+    };
+    grants
+        .grant(&GrantId(*last))
+        .is_some_and(|(g, _)| named_grant_has_owner_provenance(grants, g, receipt.actor, &power))
+}
+
 /// Narrow read-back predicate for whether a making receipt head recorded an Owner-opened act
-/// (`Direct`, `Named`, or `SettingOpen`), exposing no other field of the receipt.
+/// (`Direct`, `Named`, or `SettingOpen`) for a verb with a declared valid `owner_open` key,
+/// exposing no other field of the receipt.
 pub(crate) fn receipt_head_made_by_owner_access(
+    keys: &core_setting::KeyTable,
     grants: &core_grant::GrantPart,
     receipt: &Receipt,
 ) -> bool {
+    let Some(key) = declared_owner_open_key(keys, &receipt.verb) else {
+        return false;
+    };
     if !matches!(receipt.end, ReceiptEnd::Applied | ReceiptEnd::IntentWritten) {
         return false;
     }
@@ -198,18 +248,13 @@ pub(crate) fn receipt_head_made_by_owner_access(
     {
         return false;
     }
-    if let Some(key) = owner_open_key(receipt.verb.as_str())
-        && receipt.under.last() == Some(&owner_open_setting_basis(&key))
-    {
-        return true;
-    }
-    if receipt.under.len() >= 2 {
+    if receipt_last_is_owner_opening(grants, receipt, &key) {
         return true;
     }
     receipt.under.iter().any(|id| {
         grants
             .grant(&GrantId(*id))
-            .is_some_and(|(g, _)| is_owner_grant(g))
+            .is_some_and(|(g, _)| g.holder == receipt.actor && is_owner_grant(g))
     })
 }
 
