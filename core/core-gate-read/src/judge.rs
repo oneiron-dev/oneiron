@@ -63,6 +63,8 @@ use core_rows::store::{Row, RowIndex, RowKey, View};
 use core_vault::{RootedBy, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod proposal;
+
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
     use core_base::register::Name;
@@ -479,10 +481,21 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
 /// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is. Any other
 /// take-back, a call through a pack or for someone else, and every other verb are judged by [`judge_power`].
 pub fn judge_power_of_call(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, input: &InputRead) -> Result<Power, Refusal> {
-    match renounced_by_its_holder(read, verb, actor, for_whom, &input.args) {
+    match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
         Some(holder) => own_grant_given_up(read, verb, holder, &input.place),
         None => judge_power(read, verb, actor, for_whom, &input.place),
     }
+}
+
+fn holder_itself_standing(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    args: &[u8],
+) -> Option<Holder> {
+    renounced_by_its_holder(read, verb, actor, for_whom, args)
+        .or_else(|| proposal::standing_holder(read, verb, actor, for_whom, args))
 }
 
 /// The holder of the Grant a call takes back (`args`: its arguments), when that holder is the person calling for
@@ -514,6 +527,29 @@ fn own_grant_given_up(read: &ReadState, verb: &VerbDecl, holder: Holder, place: 
     let allowed = Allowed { under: vec![core_grant::Under { holder, basis: core_grant::Basis::Itself }], line_maxima: BTreeMap::new() };
     let agent = agent_reach_of(read, &holders);
     Ok(Power { power: verb.power.clone(), asked: holders.clone(), holders, on_the_way: None, place: *place, reach: Reach::At(*place), chain, role_table, allowed, agent })
+}
+
+fn recheck_holder_itself(
+    read: &ReadState,
+    judged: &Judged,
+    ended: &dyn Fn(String) -> Refusal,
+) -> Result<Allowed, Refusal> {
+    if judged.verb.name == crate::opening::REQUEST_OPENING {
+        return proposal::recheck_at_write(read, judged).ok_or_else(|| {
+            ended("the opening proposal standing no longer holds at the write".into())
+        });
+    }
+    renounced_by_its_holder(
+        read,
+        &judged.verb,
+        &judged.actor,
+        Some(judged.for_whom),
+        &judged.input.args,
+    )
+    .map(|_| judged.power.allowed.clone())
+    .ok_or_else(|| {
+        ended("the Grant given up is no longer the caller's own at the write".into())
+    })
 }
 
 /// What a pack's firing is judged under (card T17): the power its JOB declares, from the pack's own
@@ -1971,11 +2007,9 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     }
     let chain = parent_chain_of(read, &judged.power.place)?;
     let role_table = role_table_in_force(read, &chain)?;
-    // A holder's own give-up stands on the holder at the write too: the Grant is still the caller's.
+    // A holder-itself standing (own give-up or opening proposal) is rechecked at the write too.
     let allowed = if stands_on_its_holder(&judged.power) {
-        renounced_by_its_holder(read, &judged.verb, &judged.actor, Some(judged.for_whom), &judged.input.args)
-            .map(|_| judged.power.allowed.clone())
-            .ok_or_else(|| ended("the Grant given up is no longer the caller's own at the write".into()))?
+        recheck_holder_itself(read, judged, &ended)?
     } else {
         let verdict = judge_all(
             &judged.power.asked,
