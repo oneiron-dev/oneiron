@@ -17,12 +17,15 @@ struct Pending {
 pub struct Inbox {
     pending: BTreeMap<u64, Pending>,
     limit: Option<usize>,
+    unmarked_is_final: bool,
 }
 
 impl Inbox {
     pub(super) fn bounded(limit: usize) -> Self {
         Self {
             limit: Some(limit),
+            // Only the blocking Wire accepts a whole, unmarked reply at sequence zero.
+            unmarked_is_final: true,
             ..Self::default()
         }
     }
@@ -62,7 +65,7 @@ impl Inbox {
         } else {
             pending.bytes.extend(frame.payload);
         }
-        if frame.last == Some(false) {
+        if !frame.last.unwrap_or(self.unmarked_is_final) {
             pending.next += 1;
             return Ok(None);
         }
