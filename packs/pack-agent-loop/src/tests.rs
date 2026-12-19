@@ -12,7 +12,12 @@ fn the_declarations_pin_is_stable() {
 #[test]
 fn the_keys_of_one_run_sort_by_step_with_the_opened_part_first() {
     let run = Id::of(Purpose::new("loop.test.run"), &[b"one"]);
-    let keys = [step_key(&run, 0, Half::Opened), step_key(&run, 0, Half::Closed), step_key(&run, 1, Half::Opened), step_key(&run, 256, Half::Opened)];
+    let keys = [
+        step_key(&run, 0, Half::Opened),
+        step_key(&run, 0, Half::Closed),
+        step_key(&run, 1, Half::Opened),
+        step_key(&run, 256, Half::Opened),
+    ];
     assert!(keys.windows(2).all(|pair| pair[0].key < pair[1].key));
 }
 
@@ -89,16 +94,46 @@ fn a_reply_that_did_not_finish_cleanly_keeps_no_program() {
 /// the window's three reads, the report of a heal, and the core's read, and no power that gives a Grant; the pack's own
 /// effects are `loop.*`.
 #[test]
-fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read() {
+fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read()
+ {
     let d = declaration();
-    let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ, outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK, verbs::TRY, verbs::CARRY, core_pack_api::decls::grant::powers::WORK].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
+    let allowed: Vec<_> = [
+        verbs::SEAT_DESCRIBE,
+        verbs::SEAT_RUN,
+        verbs::SEAT_NOTE,
+        verbs::MOMENT_WAKE,
+        verbs::MOMENT_GENERATE,
+        verbs::MOMENT_REPLY,
+        verbs::MOMENT_REST,
+        READ,
+        outside::MODEL_HEAL_REPORT,
+        outside::RECALL_ASK,
+        outside::AGENTDEF_GET,
+        outside::BOARD_FRAME_PEEK,
+        verbs::TRY,
+        verbs::CARRY,
+        core_pack_api::decls::grant::powers::WORK,
+    ]
+    .into_iter()
+    .chain(outside::MODEL_CALL_POWERS)
+    .collect();
     // One try at the door (`body::one_try`): its entry, the work of one carried call, and the power to enqueue it.
     for power in &d.grant_asked.powers {
-        assert!(allowed.contains(power), "{power} is not a power the pack needs");
-        assert!(!power.as_str().starts_with("grant."), "{power} gives a Grant");
+        assert!(
+            allowed.contains(power),
+            "{power} is not a power the pack needs"
+        );
+        assert!(
+            !power.as_str().starts_with("grant."),
+            "{power} gives a Grant"
+        );
     }
     // Every write of the pack's own writes only `loop.*` rows: its effects are its own.
-    assert!(d.effects.iter().all(|effect| effect.name.as_str().starts_with("loop.") && !effect.guarded));
+    assert!(
+        d.effects
+            .iter()
+            .all(|effect| effect.name.as_str().starts_with("loop.") && !effect.guarded)
+    );
 }
 
 mod replay_rules {
@@ -158,8 +193,30 @@ mod the_source_of_a_step {
     }
 
     fn run_woken_by(kind: &'static str, row: RowKey) -> SeatRun {
-        let wake = WakeCarried { wake: id(b"w"), cause: Cause { kind: Name::new(kind), row }, class: MessageClass::FollowUp, caused_by: id(b"a") };
-        SeatRun { run: RunRef::OfAgent { agent: id(b"a"), n: 1 }, id: id(b"r"), agent: id(b"a"), landed: 0, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: None, left: None }
+        let wake = WakeCarried {
+            wake: id(b"w"),
+            cause: Cause {
+                kind: Name::new(kind),
+                row,
+            },
+            class: MessageClass::FollowUp,
+            caused_by: id(b"a"),
+        };
+        SeatRun {
+            run: RunRef::OfAgent {
+                agent: id(b"a"),
+                n: 1,
+            },
+            id: id(b"r"),
+            agent: id(b"a"),
+            landed: 0,
+            wakes: vec![wake],
+            line: None,
+            recipe: None,
+            wrap_at: None,
+            child: None,
+            left: None,
+        }
     }
 
     /// As agent-dispatch writes its wake: a task's fact gives the task's entity, any other cause the row itself, a
@@ -173,12 +230,34 @@ mod the_source_of_a_step {
         let by_fact = run_woken_by("tasks.fact", RowKey::new(Name::new("tasks.fact"), fact_key));
         assert_eq!(source_of(&by_fact), Some(RowKey::by_id(TABLE_ENTITY, task)));
         let message = RowKey::new(Name::new("memory.record"), vec![1, 2, 3]);
-        assert_eq!(source_of(&run_woken_by("talk.message", message.clone())), Some(message.clone()));
+        assert_eq!(
+            source_of(&run_woken_by("talk.message", message.clone())),
+            Some(message.clone())
+        );
         let prompt = RowKey::new(Name::new("memory.record"), vec![9]);
-        let child = ChildStart { definition: id(b"d"), version: 1, need: Name::new("review.code"), prompt: prompt.clone(), narrowing: None, parent: None };
-        assert_eq!(source_of(&SeatRun { child: Some(child), ..run_woken_by("talk.message", message) }), Some(prompt));
+        let child = ChildStart {
+            definition: id(b"d"),
+            version: 1,
+            need: Name::new("review.code"),
+            prompt: prompt.clone(),
+            narrowing: None,
+            parent: None,
+        };
+        assert_eq!(
+            source_of(&SeatRun {
+                child: Some(child),
+                ..run_woken_by("talk.message", message)
+            }),
+            Some(prompt)
+        );
         // A fact's key too short to hold a task's id names no source: the run fails `loop.no_source`.
-        assert_eq!(source_of(&run_woken_by("tasks.fact", RowKey::new(Name::new("tasks.fact"), vec![0; 10]))), None);
+        assert_eq!(
+            source_of(&run_woken_by(
+                "tasks.fact",
+                RowKey::new(Name::new("tasks.fact"), vec![0; 10])
+            )),
+            None
+        );
     }
 }
 
@@ -200,19 +279,66 @@ fn a_console_tag_inside_a_string_of_the_program_stays_alike_in_the_program_and_t
 fn only_an_unknown_outcome_is_not_confirmed() {
     use crate::body::run::{AfterRefusal, after_refusal};
     use core_pack_api::base::register::{Name, Refusal};
-    let refused = |word: &'static str, why: &str| after_refusal(&Refusal::new(Name::new(word), why), true);
-    for word in ["model.failure.server_error", "model.failure.empty", "model.failure.auth", "model.failure.seat_signed_out", "model.failure.rate_limited", "model.all_cooling"] {
-        assert_eq!(refused(word, "the provider answered"), AfterRefusal::Parks, "{word}");
+    let refused =
+        |word: &'static str, why: &str| after_refusal(&Refusal::new(Name::new(word), why), true);
+    for word in [
+        "model.failure.server_error",
+        "model.failure.empty",
+        "model.failure.auth",
+        "model.failure.seat_signed_out",
+        "model.failure.rate_limited",
+        "model.all_cooling",
+    ] {
+        assert_eq!(
+            refused(word, "the provider answered"),
+            AfterRefusal::Parks,
+            "{word}"
+        );
     }
-    for why in ["the call's deadline had passed when it was bound: no request was started", "the call's deadline has passed: no request was started", "every offer of the role rests past the call's deadline"] {
-        assert_eq!(refused("model.failure.timeout", why), AfterRefusal::Lands, "{why}");
+    for why in [
+        "the call's deadline had passed when it was bound: no request was started",
+        "the call's deadline has passed: no request was started",
+        "every offer of the role rests past the call's deadline",
+    ] {
+        assert_eq!(
+            refused("model.failure.timeout", why),
+            AfterRefusal::Lands,
+            "{why}"
+        );
     }
     // With no wrap there is no deadline to be past: such a timeout parks.
-    assert_eq!(after_refusal(&Refusal::new(Name::new("model.failure.timeout"), "every offer of the role rests past the call's deadline"), false), AfterRefusal::Parks);
-    assert_eq!(refused("model.failure.timeout", "no offer of the role served; the last one failed (offer-wire: Failed(Timeout))"), AfterRefusal::NotConfirmed);
-    assert_eq!(refused("model.not_confirmed", "this call was bound before and its binding is not at hand"), AfterRefusal::NotConfirmed);
-    assert_eq!(refused("model.a_word_of_a_later_build", ""), AfterRefusal::NotConfirmed);
-    assert_eq!(refused("model.failure.invalid_request", ""), AfterRefusal::Fails);
+    assert_eq!(
+        after_refusal(
+            &Refusal::new(
+                Name::new("model.failure.timeout"),
+                "every offer of the role rests past the call's deadline"
+            ),
+            false
+        ),
+        AfterRefusal::Parks
+    );
+    assert_eq!(
+        refused(
+            "model.failure.timeout",
+            "no offer of the role served; the last one failed (offer-wire: Failed(Timeout))"
+        ),
+        AfterRefusal::NotConfirmed
+    );
+    assert_eq!(
+        refused(
+            "model.not_confirmed",
+            "this call was bound before and its binding is not at hand"
+        ),
+        AfterRefusal::NotConfirmed
+    );
+    assert_eq!(
+        refused("model.a_word_of_a_later_build", ""),
+        AfterRefusal::NotConfirmed
+    );
+    assert_eq!(
+        refused("model.failure.invalid_request", ""),
+        AfterRefusal::Fails
+    );
     assert_eq!(refused("grant.missing_power", ""), AfterRefusal::Fails);
 }
 
@@ -244,30 +370,67 @@ fn the_opener_names_the_wakes_event_and_holds_no_clock_and_no_key() {
     use core_pack_api::rows::store::RowKey;
     let id = |n: &[u8]| Id::of(Purpose::new("loop.test"), &[n]);
     let woken = |kind: &'static str, class: MessageClass| SeatRun {
-        run: RunRef::OfAgent { agent: id(b"agent"), n: 1 },
+        run: RunRef::OfAgent {
+            agent: id(b"agent"),
+            n: 1,
+        },
         id: id(b"run"),
         agent: id(b"agent"),
         landed: 0,
-        wakes: vec![WakeCarried { wake: id(b"wake"), cause: Cause { kind: Name::new(kind), row: RowKey::new(Name::new(kind), id(b"row").to_stored().to_vec()) }, class, caused_by: id(b"agent") }],
+        wakes: vec![WakeCarried {
+            wake: id(b"wake"),
+            cause: Cause {
+                kind: Name::new(kind),
+                row: RowKey::new(Name::new(kind), id(b"row").to_stored().to_vec()),
+            },
+            class,
+            caused_by: id(b"agent"),
+        }],
         line: None,
         recipe: None,
         wrap_at: None,
         child: None,
         left: None,
     };
-    assert_eq!(wake_line(&woken("tasks.fact", MessageClass::FollowUp)).as_deref(), Some("<turn wake=\"task\" response=\"optional\"/>"));
-    assert_eq!(wake_line(&woken("talk.message", MessageClass::Digest)).as_deref(), Some("<turn wake=\"inbox\" response=\"optional\"/>"));
-    assert_eq!(wake_line(&woken("talk.message", MessageClass::Interrupt)).as_deref(), Some("<turn wake=\"room\" response=\"optional\"/>"));
-    let child = ChildStart { definition: id(b"definition"), version: 1, need: Name::new("loop.test_need"), prompt: RowKey::new(Name::new("talk.message"), vec![1]), narrowing: None, parent: None };
-    assert_eq!(wake_line(&SeatRun { child: Some(child), ..woken("talk.message", MessageClass::FollowUp) }), None);
+    assert_eq!(
+        wake_line(&woken("tasks.fact", MessageClass::FollowUp)).as_deref(),
+        Some("<turn wake=\"task\" response=\"optional\"/>")
+    );
+    assert_eq!(
+        wake_line(&woken("talk.message", MessageClass::Digest)).as_deref(),
+        Some("<turn wake=\"inbox\" response=\"optional\"/>")
+    );
+    assert_eq!(
+        wake_line(&woken("talk.message", MessageClass::Interrupt)).as_deref(),
+        Some("<turn wake=\"room\" response=\"optional\"/>")
+    );
+    let child = ChildStart {
+        definition: id(b"definition"),
+        version: 1,
+        need: Name::new("loop.test_need"),
+        prompt: RowKey::new(Name::new("talk.message"), vec![1]),
+        narrowing: None,
+        parent: None,
+    };
+    assert_eq!(
+        wake_line(&SeatRun {
+            child: Some(child),
+            ..woken("talk.message", MessageClass::FollowUp)
+        }),
+        None
+    );
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 c8be0f26ffb165f6bbdf9bf1429bc3054f57a28a35a61911eb346a6f1d7d73a8");
+    declaration_pin::holds(
+        &[crate::declaration(), crate::declaration_at_the_door()],
+        "0.1.0 c47c1e79c24d5c385149210235dbb321682560ab250d0703e421c3f75c854f1f",
+    );
 }
 
+#[rustfmt::skip]
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
