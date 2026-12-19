@@ -578,6 +578,11 @@ fn run_lanes() {
     drop(gate);
     let mut gate = open(vault.path(), keys.path());
     after_a_boot(&mut gate, &mut wire, before);
+    stale_finish_after_lane_reuse(&mut gate);
+    retired_close_notifications_are_not_dropped(&mut gate);
+    rejected_reserve_ages_existing_sockets(&mut gate);
+    stale_nested_fill_does_not_join_restarted_work(&mut gate);
+    concurrent_sockets_exceed_256(&mut gate);
     real_gate_end_to_end();
 }
 
@@ -1548,12 +1553,18 @@ fn a_call_from_outside_retires_its_lanes(gate: &mut Gate) {
     assert!(SessionBook::sweep(gate).contains(&busy.socket));
 }
 
-/// Before a fresh boot: a live run that sent, and a lane it still holds.
+/// Before a fresh boot: a live run that holds one lane busy and leaves a finished cursor on a
+/// different lane of the same socket.
 fn before_a_boot(gate: &mut Gate, wire: &mut Loopback) -> (WorkId, Scope, Ticket, Id) {
     let (work, _) = enqueue(gate, "across a boot", "the act that started it", 26_000);
     let before = scope(gate, &try_of(gate, work, "before the boot"), place()).expect("a run");
-    send(gate, wire, &before, "before the boot", 26_000, None);
-    let kept = reserve(gate, &before, "kept across the boot", 26_001, PAIRED, None);
+    let kept = reserve(gate, &before, "kept across the boot", 26_000, PAIRED, None);
+    let sent = send(gate, wire, &before, "before the boot", 26_001, None);
+    assert_eq!(sent.socket, kept.socket, "same socket before reboot");
+    assert_ne!(
+        sent.lane, kept.lane,
+        "finished cursor stays on a different lane from the busy ticket"
+    );
     (work, before, kept, gate.boot)
 }
 
@@ -1572,7 +1583,8 @@ fn after_a_boot(
         "no ticket of the earlier boot is released"
     );
     // The open lapsed the try of the earlier boot, and the next try of the work is ready (RN-9).
-    running(gate, work, 26_100);
+    // Probe below the 100 ms rotation boundary so idle cursors would still be live if not cleared.
+    running(gate, work, 26_050);
     let after = scope(gate, &try_of(gate, work, "after the boot"), place()).expect("still live");
     assert_eq!(after.run, before.run, "the same run");
     // Reusing `before` on the fresh Gate boot inherits no old cursor and gets a fresh socket.
@@ -1581,7 +1593,7 @@ fn after_a_boot(
         &before,
         rev("default"),
         id("fresh boot with earlier scope"),
-        26_100,
+        26_050,
         PAIRED,
         Some(id("before the boot")),
     )
@@ -1597,7 +1609,7 @@ fn after_a_boot(
         wire,
         &after,
         "after the boot",
-        26_100,
+        26_050,
         Some("before the boot"),
     );
     assert_eq!(sent.cursor, None, "no cursor of the earlier boot");
@@ -1654,6 +1666,258 @@ fn after_a_boot(
         "a ticket of another Gate instance never releases this instance's lane"
     );
     assert!(other_book.finish_at(earlier, &other_ticket, None, |_| true));
+}
+
+/// Regression 1: a duplicate or stale `finish` after lane reuse on the same healthy capacity-one
+/// socket returns `false`, leaves the current holder busy, and leaves its cursor untouched.
+fn stale_finish_after_lane_reuse(gate: &mut Gate) {
+    let (work, _) = enqueue(gate, "lane reuse", "start reuse", 27_000);
+    let lanes = scope(gate, &try_of(gate, work, "lane reuse"), place()).expect("a run");
+    let first = reserve(gate, &lanes, "reuse first", 27_000, SINGLE, None);
+    assert!(SessionBook::finish(gate, &first, Some(b"first/".to_vec())));
+    let second = reserve(
+        gate,
+        &lanes,
+        "reuse second",
+        27_001,
+        SINGLE,
+        Some("reuse first"),
+    );
+    assert_eq!(
+        (second.socket, second.lane, second.cursor.as_deref()),
+        (first.socket, first.lane, Some(&b"first/"[..])),
+        "continuation reuses the same capacity-one socket and lane"
+    );
+    assert!(
+        !SessionBook::finish(gate, &first, Some(b"stale/".to_vec())),
+        "duplicate finish of the earlier ticket is rejected after lane reuse"
+    );
+    let third = reserve(gate, &lanes, "reuse third", 27_002, SINGLE, None);
+    assert_ne!(
+        third.socket, second.socket,
+        "stale finish did not free the lane while the new holder is busy"
+    );
+    assert!(
+        SessionBook::finish(gate, &second, Some(b"second/".to_vec())),
+        "the real holder still finishes cleanly"
+    );
+    let fourth = reserve(
+        gate,
+        &lanes,
+        "reuse fourth",
+        27_003,
+        SINGLE,
+        Some("reuse second"),
+    );
+    assert_eq!(
+        (fourth.socket, fourth.lane, fourth.cursor.as_deref()),
+        (second.socket, second.lane, Some(&b"second/"[..])),
+        "the real holder's cursor was not overwritten by the stale finish"
+    );
+    assert!(SessionBook::finish(gate, &fourth, None) && SessionBook::finish(gate, &third, None));
+    let repeated_a = reserve(gate, &lanes, "repeated call", 27_004, SINGLE, None);
+    assert!(SessionBook::finish(gate, &repeated_a, None));
+    let repeated_b = reserve(gate, &lanes, "repeated call", 27_005, SINGLE, None);
+    assert_eq!(
+        (repeated_b.socket, repeated_b.lane),
+        (repeated_a.socket, repeated_a.lane)
+    );
+    assert!(
+        !SessionBook::finish(gate, &repeated_a, Some(b"stale repeat/".to_vec())),
+        "ticket identity distinguishes two reservations even with the same call id"
+    );
+    assert!(SessionBook::finish(gate, &repeated_b, None));
+}
+
+/// Regression 2: retired close notifications are retained without a 1,024-entry drop until swept.
+fn retired_close_notifications_are_not_dropped(gate: &mut Gate) {
+    let (work, _) = enqueue(gate, "retire queue", "start retire queue", 28_000);
+    let lanes = scope(gate, &try_of(gate, work, "retire queue"), place()).expect("a run");
+    let _ = SessionBook::sweep(gate);
+    let revs = [rev("alt-a"), rev("alt-b")];
+    let mut sockets = Vec::with_capacity(1_026);
+    let mut last = None;
+    for i in 0..1_026usize {
+        let ticket = reserve_under(
+            gate,
+            &lanes,
+            revs[i % 2],
+            &format!("alt-{i}"),
+            28_000,
+            SINGLE,
+            None,
+        );
+        sockets.push(ticket.socket);
+        last = Some(ticket);
+    }
+    let gone: BTreeSet<u64> = SessionBook::sweep(gate).into_iter().collect();
+    for expected in &sockets[..1_025] {
+        assert!(
+            gone.contains(expected),
+            "every retired socket generation is returned to close: missing {expected}"
+        );
+    }
+    assert!(
+        !gone.contains(&sockets[1_025]),
+        "the still-active final socket is not retired"
+    );
+    assert!(SessionBook::finish(
+        gate,
+        &last.expect("final ticket"),
+        None
+    ));
+}
+
+/// Regression 3: `reserve` advances book time and retires spent sockets even when returning `None`
+/// for a paused scope or rejected terms.
+fn rejected_reserve_ages_existing_sockets(gate: &mut Gate) {
+    let (work_a, _) = enqueue(gate, "live aging", "start live aging", 29_000);
+    let (work_b, try_b) = enqueue(gate, "paused aging", "start paused aging", 29_000);
+    let scope_a = scope(gate, &try_of(gate, work_a, "live a"), place()).expect("live a");
+    let scope_b = scope(gate, &try_of(gate, work_b, "paused b"), place()).expect("live b");
+    let live_ticket = reserve(gate, &scope_a, "live ticket", 29_000, SINGLE, None);
+    let park = core_run::park(
+        &gate.store.snapshot(),
+        &here(gate, 29_010),
+        try_b,
+        WaitFor::Person(id("person-1")),
+    );
+    write(gate, "park b for aging check", park.expect("parks"), 29_010);
+    let rejected_paused = SessionBook::reserve(
+        gate,
+        &scope_b,
+        rev("default"),
+        id("reserve paused at lifetime"),
+        29_000 + SINGLE.lifetime,
+        SINGLE,
+        None,
+    );
+    assert_eq!(rejected_paused, None, "paused scope gets no lane");
+    assert!(
+        !SessionBook::finish(gate, &live_ticket, Some(b"expired".to_vec())),
+        "rejected paused-scope reserve still aged and expired existing sockets"
+    );
+    assert!(
+        SessionBook::sweep(gate).contains(&live_ticket.socket),
+        "sweep closes the socket expired by the rejected paused-scope reserve"
+    );
+    let live_ticket_2 = reserve(gate, &scope_a, "live ticket 2", 29_400, SINGLE, None);
+    let bad_terms = Terms {
+        capacity: 0,
+        ..SINGLE
+    };
+    let rejected_terms = SessionBook::reserve(
+        gate,
+        &scope_a,
+        rev("default"),
+        id("reserve bad terms at lifetime"),
+        29_400 + SINGLE.lifetime,
+        bad_terms,
+        None,
+    );
+    assert_eq!(rejected_terms, None, "rejected terms get no lane");
+    assert!(
+        !SessionBook::finish(gate, &live_ticket_2, Some(b"expired".to_vec())),
+        "rejected-terms reserve still aged and expired existing sockets"
+    );
+    assert!(
+        SessionBook::sweep(gate).contains(&live_ticket_2.socket),
+        "sweep closes the socket expired by the rejected-terms reserve"
+    );
+}
+
+/// Regression 4: a nested fill carrying both work `W` and starting run `W/A` is rejected after `W`
+/// is refused and restarted under `B`, rather than joining `W/B`.
+fn stale_nested_fill_does_not_join_restarted_work(gate: &mut Gate) {
+    let (work, first_try) = enqueue(gate, "restarted nested", "starting act a", 30_000);
+    let try_a = try_of(gate, work, "try under act a");
+    let fill_a = inner(gate, &try_a, "fill under act a", true);
+    assert_eq!(fill_a.work_of_try(), Some(work));
+    assert_eq!(
+        run_of(gate, &fill_a),
+        Some(RunScope::Work {
+            work: work.0,
+            act: id("starting act a"),
+        }),
+        "nested fill belongs to starting run A while A is active"
+    );
+    end(
+        gate,
+        work,
+        first_try,
+        PackTryEnd::Refused {
+            word: Name::new("lanes.refused"),
+            not_before: Moment(30_010),
+        },
+        30_010,
+    );
+    let (same_work, _) = enqueue(gate, "restarted nested", "starting act b", 30_020);
+    assert_eq!(same_work, work, "same work id restarted under act B");
+    assert_eq!(
+        fill_a.work_of_try(),
+        Some(work),
+        "stale nested fill still carries the work id"
+    );
+    assert_eq!(
+        run_of(gate, &fill_a),
+        None,
+        "stale nested fill carrying W/A must not join replacement run W/B"
+    );
+    assert_eq!(
+        scope(gate, &fill_a, place()),
+        None,
+        "stale nested fill yields no session scope under replacement run W/B"
+    );
+    let try_b = try_of(gate, work, "try under act b");
+    let fill_b = inner(gate, &try_b, "fill under act b", true);
+    assert_eq!(
+        run_of(gate, &fill_b),
+        Some(RunScope::Work {
+            work: work.0,
+            act: id("starting act b"),
+        }),
+        "a fresh nested fill under replacement run W/B gets W/B"
+    );
+}
+
+/// Regression 5: independent concurrent reservations are not capped at 256 sockets.
+fn concurrent_sockets_exceed_256(gate: &mut Gate) {
+    let (work, _) = enqueue(gate, "many sockets", "start many sockets", 31_000);
+    let lanes = scope(gate, &try_of(gate, work, "many sockets"), place()).expect("a run");
+    let _ = SessionBook::sweep(gate);
+    let mut busy = Vec::with_capacity(256);
+    let mut seen = BTreeSet::new();
+    for i in 0..256usize {
+        let ticket = reserve(gate, &lanes, &format!("busy-{i}"), 31_000, SINGLE, None);
+        assert!(seen.insert(ticket.socket), "distinct socket for call {i}");
+        busy.push(ticket);
+    }
+    let extra = SessionBook::reserve(
+        gate,
+        &lanes,
+        rev("default"),
+        id("busy-256"),
+        31_000 + SINGLE.rotate,
+        SINGLE,
+        None,
+    )
+    .expect("257th independent reservation opens another socket instead of returning None");
+    assert!(
+        seen.insert(extra.socket),
+        "257th reservation gets its own distinct socket"
+    );
+    for ticket in &busy {
+        assert!(SessionBook::finish(gate, ticket, None));
+    }
+    assert!(SessionBook::finish(gate, &extra, None));
+    let gone: BTreeSet<u64> = SessionBook::sweep(gate).into_iter().collect();
+    for ticket in &busy {
+        assert!(gone.contains(&ticket.socket), "rotated busy socket closes");
+    }
+    assert!(
+        !gone.contains(&extra.socket),
+        "fresh replacement socket stays open below its rotation"
+    );
 }
 
 /// Real compiled packs run end-to-end through `call::run`, `Gate::call`, `call_port`, `hold_act`,
@@ -2439,5 +2703,73 @@ impl UsedOnce for LaneReleased {
     }
 }
 
+/// After a lane on a healthy capacity-one socket is released and reused by a second call, only the
+/// current reservation's ticket releases the lane; a stale ticket from the earlier occupancy
+/// releases nothing, whatever the order.
+struct ReusedLaneReleased;
+
+impl UsedOnce for ReusedLaneReleased {
+    type Held = (SessionBook, Vec<Ticket>);
+    type Taker = u8;
+    type Outcome = ();
+
+    fn fresh() -> (SessionBook, Vec<Ticket>) {
+        let mut book = SessionBook::default();
+        let lanes = key();
+        let stale = book
+            .reserve_at(
+                boot(),
+                &lanes,
+                rev("h3-reuse"),
+                id("first"),
+                0,
+                SINGLE,
+                None,
+            )
+            .expect("first lane");
+        assert!(book.finish_at(boot(), &stale, Some(b"first".to_vec()), |_| true));
+        let current = book
+            .reserve_at(
+                boot(),
+                &lanes,
+                rev("h3-reuse"),
+                id("second"),
+                1,
+                SINGLE,
+                Some(id("first")),
+            )
+            .expect("reused lane");
+        assert_eq!((current.socket, current.lane), (stale.socket, stale.lane));
+        let never = Ticket {
+            lane: current.lane + 1,
+            ..current.clone()
+        };
+        let elsewhere = Ticket {
+            socket: current.socket.wrapping_add(7),
+            ..current.clone()
+        };
+        (book, vec![current, stale, never, elsewhere])
+    }
+
+    fn takers() -> BoxedStrategy<u8> {
+        (0u8..4).boxed()
+    }
+
+    fn take((book, tickets): &mut (SessionBook, Vec<Ticket>), n: &u8) -> Option<()> {
+        let ticket = &tickets[usize::from(*n)];
+        let released = book.finish_at(boot(), ticket, Some(vec![*n]), |_| true);
+        if *n != 0 {
+            assert!(
+                !released,
+                "stale or foreign ticket {n} must not release the current lane"
+            );
+        }
+        released.then_some(())
+    }
+}
+
 proofs_harness::join!(h3_a_session_cursor_is_gone_on_from_once: at_most_one::<CursorGoneOnFrom>());
 proofs_harness::join!(h3_a_session_lane_is_released_once: at_most_one::<LaneReleased>());
+proofs_harness::join!(
+    h3_a_reused_lane_is_released_by_current_ticket_only: at_most_one::<ReusedLaneReleased>()
+);

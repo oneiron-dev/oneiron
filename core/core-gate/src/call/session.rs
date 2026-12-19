@@ -38,12 +38,6 @@ mod tests;
 /// generations even when built with the same boot id.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
-/// At most this many sockets stand open in one book: past it a reservation gets no lane, and its
-/// send goes on a connection of its own, outside the book.
-const OPEN_AT_MOST: usize = 256;
-/// At most this many retired sockets wait for the next sweep: past it the oldest leaves the list.
-const RETIRED_AT_MOST: usize = 1024;
-
 /// The run an act belongs to, as the Gate names it ([`run_of`]): what the sends of one run share
 /// their lanes by. A held or waiting act keeps it in its stored origin, so a new case goes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +102,7 @@ pub(crate) struct Ticket {
     pub(crate) socket: u64,
     pub(crate) lane: u16,
     pub(crate) cursor: Option<Vec<u8>>,
+    reservation: u64,
 }
 
 /// The session lanes of this open Gate.
@@ -122,6 +117,9 @@ pub(crate) struct SessionBook {
     salt: u64,
     /// How many sockets this book opened.
     opened: u64,
+    /// Monotonic id for each reservation issued by this book, binding a ticket to its exact
+    /// occupancy of a lane.
+    reservations: u64,
     sockets: Vec<Socket>,
     /// The generations of the sockets retired since the last sweep, for the carrier to close.
     retired: Vec<u64>,
@@ -134,6 +132,7 @@ impl Default for SessionBook {
             boot: None,
             salt: 0,
             opened: 0,
+            reservations: 0,
             sockets: Vec::new(),
             retired: Vec::new(),
         }
@@ -159,7 +158,7 @@ struct Socket {
 /// cursor that call left, until another call takes the lane.
 #[derive(Debug, Default)]
 struct Lane {
-    busy: Option<Id>,
+    busy: Option<(Id, u64)>,
     left: Option<(Id, Option<Vec<u8>>)>,
 }
 
@@ -204,9 +203,15 @@ impl Socket {
         }
     }
 
-    /// `call` takes the lane `at`: it is handed the cursor left there when it goes on from the call
-    /// that left it; another call drops it.
-    fn occupy(&mut self, at: usize, call: Id, from: Option<Id>) -> Option<Ticket> {
+    /// `call` takes the lane `at` under `reservation`: it is handed the cursor left there when it
+    /// goes on from the call that left it; another call drops it.
+    fn occupy(
+        &mut self,
+        at: usize,
+        call: Id,
+        reservation: u64,
+        from: Option<Id>,
+    ) -> Option<Ticket> {
         let lane = u16::try_from(at).ok()?;
         if at == self.lanes.len() {
             self.lanes.push(Lane::default());
@@ -216,11 +221,12 @@ impl Socket {
             Some((by, cursor)) if from == Some(by) => cursor,
             _ => None,
         };
-        taken.busy = Some(call);
+        taken.busy = Some((call, reservation));
         Some(Ticket {
             socket: self.generation,
             lane,
             cursor,
+            reservation,
         })
     }
 
@@ -243,7 +249,7 @@ impl SessionBook {
     /// or with sends that are not correlated, it takes another socket. Only the first call that
     /// names the predecessor is handed its cursor, and only on the lane it was left on, never
     /// across scopes, binding revisions or Gate boots. `None`: a run that no longer runs
-    /// ([`runs`]), terms that hold no lane, or a book at its bound.
+    /// ([`runs`]) or terms that hold no lane.
     pub(crate) fn reserve(
         gate: &mut Gate,
         scope: &Scope,
@@ -253,10 +259,12 @@ impl SessionBook {
         terms: Terms,
         predecessor: Option<Id>,
     ) -> Option<Ticket> {
+        let boot = gate.boot;
         if !runs(&gate.store.snapshot(), &scope.run) {
+            gate.sessions.advance(boot, now_ms);
+            gate.sessions.retire_run(boot, scope.run);
             return None;
         }
-        let boot = gate.boot;
         gate.sessions.reserve_at(
             boot,
             scope,
@@ -296,6 +304,16 @@ impl SessionBook {
         gate.sessions.sweep_at(boot, |run| runs(&view, run))
     }
 
+    /// Aligns the book to `boot`, advances every open socket's seen clock to at least `now_ms`,
+    /// and retires sockets that are now spent.
+    fn advance(&mut self, boot: Id, now_ms: u64) {
+        self.align(boot);
+        for socket in &mut self.sockets {
+            socket.seen_ms = socket.seen_ms.max(now_ms);
+        }
+        self.retire_where(Socket::spent);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn reserve_at(
         &mut self,
@@ -307,21 +325,18 @@ impl SessionBook {
         terms: Terms,
         predecessor: Option<Id>,
     ) -> Option<Ticket> {
-        self.align(boot);
+        self.advance(boot, now_ms);
         if !terms.hold() {
             return None;
         }
-        for socket in &mut self.sockets {
-            socket.seen_ms = socket.seen_ms.max(now_ms);
-        }
-        self.retire_where(|s| {
-            s.spent() || (s.key == *scope && s.binding_revision != binding_revision)
-        });
+        self.retire_where(|s| s.key == *scope && s.binding_revision != binding_revision);
         let (on, at) = match self.lane_for(scope, binding_revision, terms, predecessor.as_ref()) {
             Some(found) => found,
-            None => (self.open(scope, binding_revision, terms, now_ms)?, 0),
+            None => (self.open(scope, binding_revision, terms, now_ms), 0),
         };
-        let ticket = self.sockets[on].occupy(at, call, predecessor);
+        self.reservations += 1;
+        let reservation = self.reservations;
+        let ticket = self.sockets[on].occupy(at, call, reservation, predecessor);
         // No second call goes on from the predecessor: what it left elsewhere in its scope and
         // binding revision goes.
         if let Some(from) = predecessor {
@@ -381,7 +396,12 @@ impl SessionBook {
             return false;
         };
         let at = usize::from(ticket.lane);
-        let Some(call) = self.sockets[on].lanes.get(at).and_then(|lane| lane.busy) else {
+        let Some((call, _)) = self.sockets[on]
+            .lanes
+            .get(at)
+            .and_then(|lane| lane.busy)
+            .filter(|(_, reservation)| *reservation == ticket.reservation)
+        else {
             return false;
         };
         // Only the newest a call left is gone on from: what it left before in its scope and
@@ -422,18 +442,8 @@ impl SessionBook {
         }
     }
 
-    /// A new socket of `key` and `binding_revision` under `terms`, opened at `now_ms`; `None` when
-    /// the book is at its bound.
-    fn open(
-        &mut self,
-        key: &Scope,
-        binding_revision: Id,
-        terms: Terms,
-        now_ms: u64,
-    ) -> Option<usize> {
-        if self.sockets.len() >= OPEN_AT_MOST {
-            return None;
-        }
+    /// A new socket of `key` and `binding_revision` under `terms`, opened at `now_ms`.
+    fn open(&mut self, key: &Scope, binding_revision: Id, terms: Terms, now_ms: u64) -> usize {
         let generation = self.salt.wrapping_add(self.opened);
         self.opened += 1;
         self.sockets.push(Socket {
@@ -445,7 +455,7 @@ impl SessionBook {
             seen_ms: now_ms,
             lanes: Vec::new(),
         });
-        Some(self.sockets.len() - 1)
+        self.sockets.len() - 1
     }
 
     /// The book of `boot`: told another boot, it retires every socket it holds first (no ticket or
@@ -464,8 +474,6 @@ impl SessionBook {
         let (out, kept): (Vec<Socket>, Vec<Socket>) = all.into_iter().partition(|s| gone(s));
         self.sockets = kept;
         self.retired.extend(out.into_iter().map(|s| s.generation));
-        let over = self.retired.len().saturating_sub(RETIRED_AT_MOST);
-        self.retired.drain(..over);
     }
 }
 
@@ -513,14 +521,14 @@ pub(crate) fn reserve(
     )
 }
 
-/// The run of the act `f`, named at the Gate: for a step of a try (`Flight::work_of_try`: a try of a
-/// pack's work, a job's firing, an act a body inside one called), the run of that work while it
-/// runs ([`runs`]); for any other act, the run it names ([`named`]) while that run still runs.
+/// The run of the act `f`, named at the Gate: for a try of a pack's work or a job's firing, the
+/// run of that work while it runs ([`runs`]); for any other act (including a nested act carrying
+/// `FromOuter::scope`), the run it names ([`named`]) while that run still runs.
 pub(crate) fn run_of(gate: &Gate, f: &Flight) -> Option<RunScope> {
     let view = gate.store.snapshot();
-    let run = match f.work_of_try() {
-        Some(work) => live(&view, work.0),
-        None => named(f),
+    let run = match &f.origin {
+        Origin::Work { work, .. } | Origin::Job { work, .. } => live(&view, *work),
+        _ => named(f),
     };
     run.filter(|run| runs(&view, run))
 }
