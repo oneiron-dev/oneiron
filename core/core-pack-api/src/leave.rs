@@ -250,7 +250,6 @@ enum RootKey {
     Ingress(u32),
     Source(Source),
     Nested { call: u32, from: u64, len: u64 },
-    Fixed(u32),
     Joint(Vec<RootKey>),
 }
 
@@ -285,17 +284,40 @@ fn is_fixed_input(input: &Input) -> bool {
     }
 }
 
-fn root_key(input: &Input) -> RootKey {
+fn collect_joint_keys(items: &[Input], out: &mut Vec<RootKey>) {
+    for item in items {
+        match item {
+            Input::Joint(nested) => collect_joint_keys(nested, out),
+            other => out.extend(root_key(other)),
+        }
+    }
+}
+
+fn joint_root_key(items: &[Input]) -> Option<RootKey> {
+    let mut keys = Vec::new();
+    collect_joint_keys(items, &mut keys);
+    keys.sort();
+    keys.dedup();
+    match keys.len() {
+        0 => None,
+        1 => keys.pop(),
+        _ => Some(RootKey::Joint(keys)),
+    }
+}
+
+fn root_key(input: &Input) -> Option<RootKey> {
     match input {
-        Input::Ingress(id) => RootKey::Ingress(*id),
-        Input::Row(source) | Input::Blob { owner: source, .. } => RootKey::Source(source.clone()),
-        Input::Nested { call, range } => RootKey::Nested {
+        Input::Ingress(id) => Some(RootKey::Ingress(*id)),
+        Input::Row(source) | Input::Blob { owner: source, .. } => {
+            Some(RootKey::Source(source.clone()))
+        }
+        Input::Nested { call, range } => Some(RootKey::Nested {
             call: *call,
             from: range.from,
             len: range.len,
-        },
-        Input::Fixed(id) => RootKey::Fixed(*id),
-        Input::Joint(items) => RootKey::Joint(items.iter().map(root_key).collect()),
+        }),
+        Input::Fixed(_) => None,
+        Input::Joint(items) => joint_root_key(items),
     }
 }
 
@@ -330,13 +352,12 @@ fn build_rung_totals(plan: &Plan, rejected: &[(usize, Reason)]) -> Vec<Total> {
     let mut per_part: Vec<BTreeMap<RootKey, Reason>> = vec![BTreeMap::new(); parts.len()];
     for &(idx, reason) in rejected {
         let group = &plan.groups[idx];
-        if is_fixed_input(&group.root) {
+        let Some(key) = root_key(&group.root) else {
             continue;
-        }
+        };
         let Some(slot) = parts.iter().position(|part| part == &group.part) else {
             continue;
         };
-        let key = root_key(&group.root);
         per_part[slot]
             .entry(key)
             .and_modify(|existing| *existing = stronger_reason(*existing, reason))
