@@ -518,7 +518,13 @@ impl Responses {
             }
             "response.output_text.done" => self.snapshot(at, &json["text"])?,
             "response.refusal.done" => self.snapshot(at, &json["refusal"])?,
-            "response.content_part.added" if json["part"].is_object() => (),
+            "response.content_part.added"
+            | "response.reasoning_summary_part.added"
+            | "response.reasoning_summary_part.done"
+                if json["part"].is_object() =>
+            {
+                ()
+            }
             "response.content_part.done" => self.part(at, &json["part"])?,
             "response.output_item.done" => {
                 if let Some(parts) = json["item"]["content"].as_array() {
@@ -534,6 +540,13 @@ impl Responses {
             {
                 ()
             }
+            "response.reasoning_summary_text.done" | "response.reasoning_text.done"
+                if json["text"].is_string() =>
+            {
+                ()
+            }
+            "response.function_call_arguments.done" if json["arguments"].is_string() => (),
+            "response.output_text.annotation.added" if json["annotation"].is_object() => (),
             "response.output_item.added" | "response.failed" | "error" => (),
             _ => return Err(cut()),
         }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::body;
 use crate::body::codecs;
-use crate::forms::{CallKind, Finish, LoginHandle, ModelLimits, Role};
+use crate::forms::{CallKind, Finish, LoginHandle, ModelLimits, ReasoningKind, Role};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
@@ -662,4 +662,348 @@ fn responses_text_snapshots_check_the_delta_without_repeating_it() {
     let wrong = snapshot("wrong");
     let bad = format!("{delta}{wrong}{agreeing}{done}");
     stream_failure(Wire::Responses, &bad, FailureClass::CutAfterSend);
+}
+
+#[test]
+fn responses_sse_accepts_tool_reasoning_and_annotation_lifecycle_events() {
+    let price = Price {
+        amount: 4,
+        unit: Name::new("test.credit"),
+    };
+    let in_progress = |id| {
+        json!({
+            "id": id, "object": "response", "status": "in_progress",
+            "model": "sketch", "output": []
+        })
+    };
+    let tool_done = json!({
+        "id": "fc_1", "type": "function_call", "status": "completed",
+        "call_id": "call_1", "name": "lookup", "arguments": "{\"q\":\"book\"}"
+    });
+    let tool_stream = [
+        sse(json!({"type": "response.created", "sequence_number": 0,
+            "response": in_progress("resp_1")})),
+        sse(json!({"type": "response.in_progress", "sequence_number": 1,
+            "response": in_progress("resp_1")})),
+        sse(
+            json!({"type": "response.output_item.added", "sequence_number": 2, "output_index": 0,
+            "item": {
+                "id": "fc_1", "type": "function_call", "status": "in_progress",
+                "call_id": "call_1", "name": "lookup", "arguments": ""
+            }}),
+        ),
+        sse(
+            json!({"type": "response.function_call_arguments.delta", "sequence_number": 3,
+            "item_id": "fc_1", "output_index": 0, "delta": "{\"q\":"}),
+        ),
+        sse(
+            json!({"type": "response.function_call_arguments.delta", "sequence_number": 4,
+            "item_id": "fc_1", "output_index": 0, "delta": "\"book\"}"}),
+        ),
+        sse(
+            json!({"type": "response.function_call_arguments.done", "sequence_number": 5,
+            "item_id": "fc_1", "output_index": 0, "name": "lookup",
+            "arguments": "{\"q\":\"book\"}"}),
+        ),
+        sse(
+            json!({"type": "response.output_item.done", "sequence_number": 6, "output_index": 0,
+            "item": tool_done}),
+        ),
+        sse(
+            json!({"type": "response.completed", "sequence_number": 7, "response": {
+                "id": "resp_1", "object": "response", "status": "completed", "model": "sketch",
+                "output": [tool_done], "price": price,
+                "usage": {
+                    "input_tokens": 11, "input_tokens_details": {"cached_tokens": 3},
+                    "output_tokens": 7, "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 18
+                }
+            }}),
+        ),
+    ]
+    .concat();
+    for width in [1, 17] {
+        let (events, done) = read(
+            Wire::Responses,
+            Transport::Sse,
+            200,
+            tool_stream.as_bytes(),
+            width,
+        );
+        let SlotAnswer::Served { parts, terminal } = answer(&done) else {
+            panic!("tool stream failed: {events:?}");
+        };
+        assert_eq!(terminal.finish, Finish::ToolCalls);
+        assert_eq!(
+            parts,
+            vec![Part::ToolCall {
+                call_id: "call_1".into(),
+                name: "lookup".into(),
+                input: "{\"q\":\"book\"}".into(),
+                signature: None,
+            }]
+        );
+        assert_eq!(
+            done.reported,
+            Reported {
+                usage: Some(Usage {
+                    input_tokens: 11,
+                    cache_read_tokens: 3,
+                    cache_write_tokens: 0,
+                    output_tokens: 7,
+                    reasoning_tokens: 0,
+                }),
+                price: Some(price.clone()),
+            }
+        );
+        let deltas: String = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolCallDelta { input_fragment, .. } => Some(input_fragment.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, "{\"q\":\"book\"}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, StreamEvent::ToolCallStart { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    StreamEvent::ToolCallEnd {
+                        call_id,
+                        name,
+                        input,
+                        ..
+                    } if call_id == "call_1" && name == "lookup" && input == "{\"q\":\"book\"}"
+                ))
+                .count(),
+            1
+        );
+        assert!(matches!(events.last(), Some(StreamEvent::Done { .. })));
+    }
+
+    let note = json!({
+        "type": "url_citation", "start_index": 0, "end_index": 6,
+        "url": "https://example.com", "title": "Example"
+    });
+    let reason_done = json!({
+        "id": "rs_1", "type": "reasoning",
+        "summary": [{"type": "summary_text", "text": "plan steps"}],
+        "content": [{"type": "reasoning_text", "text": "check details"}]
+    });
+    let msg_done = json!({
+        "id": "msg_1", "type": "message", "status": "completed", "role": "assistant",
+        "content": [{"type": "output_text", "text": "answer cited", "annotations": [note]}]
+    });
+    let reasoning_stream = [
+        sse(json!({"type": "response.created", "sequence_number": 0,
+            "response": in_progress("resp_2")})),
+        sse(json!({"type": "response.in_progress", "sequence_number": 1,
+            "response": in_progress("resp_2")})),
+        sse(
+            json!({"type": "response.output_item.added", "sequence_number": 2, "output_index": 0,
+            "item": {"id": "rs_1", "type": "reasoning", "summary": [], "content": []}}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_summary_part.added", "sequence_number": 3,
+            "item_id": "rs_1", "output_index": 0, "summary_index": 0,
+            "part": {"type": "summary_text", "text": ""}}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_summary_text.delta", "sequence_number": 4,
+            "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "plan "}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_summary_text.delta", "sequence_number": 5,
+            "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "steps"}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_summary_text.done", "sequence_number": 6,
+            "item_id": "rs_1", "output_index": 0, "summary_index": 0, "text": "plan steps"}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_summary_part.done", "sequence_number": 7,
+            "item_id": "rs_1", "output_index": 0, "summary_index": 0,
+            "part": {"type": "summary_text", "text": "plan steps"}}),
+        ),
+        sse(
+            json!({"type": "response.content_part.added", "sequence_number": 8,
+            "item_id": "rs_1", "output_index": 0, "content_index": 0,
+            "part": {"type": "reasoning_text", "text": ""}}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_text.delta", "sequence_number": 9,
+            "item_id": "rs_1", "output_index": 0, "content_index": 0, "delta": "check "}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_text.delta", "sequence_number": 10,
+            "item_id": "rs_1", "output_index": 0, "content_index": 0, "delta": "details"}),
+        ),
+        sse(
+            json!({"type": "response.reasoning_text.done", "sequence_number": 11,
+            "item_id": "rs_1", "output_index": 0, "content_index": 0, "text": "check details"}),
+        ),
+        sse(
+            json!({"type": "response.content_part.done", "sequence_number": 12,
+            "item_id": "rs_1", "output_index": 0, "content_index": 0,
+            "part": {"type": "reasoning_text", "text": "check details"}}),
+        ),
+        sse(
+            json!({"type": "response.output_item.done", "sequence_number": 13, "output_index": 0,
+            "item": reason_done}),
+        ),
+        sse(
+            json!({"type": "response.output_item.added", "sequence_number": 14, "output_index": 1,
+            "item": {
+                "id": "msg_1", "type": "message", "status": "in_progress",
+                "role": "assistant", "content": []
+            }}),
+        ),
+        sse(
+            json!({"type": "response.content_part.added", "sequence_number": 15,
+            "item_id": "msg_1", "output_index": 1, "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": []}}),
+        ),
+        sse(
+            json!({"type": "response.output_text.delta", "sequence_number": 16,
+            "item_id": "msg_1", "output_index": 1, "content_index": 0, "delta": "answer "}),
+        ),
+        sse(
+            json!({"type": "response.output_text.delta", "sequence_number": 17,
+            "item_id": "msg_1", "output_index": 1, "content_index": 0, "delta": "cited"}),
+        ),
+        sse(
+            json!({"type": "response.output_text.annotation.added", "sequence_number": 18,
+            "item_id": "msg_1", "output_index": 1, "content_index": 0,
+            "annotation_index": 0, "annotation": note}),
+        ),
+        sse(
+            json!({"type": "response.output_text.done", "sequence_number": 19,
+            "item_id": "msg_1", "output_index": 1, "content_index": 0, "text": "answer cited"}),
+        ),
+        sse(
+            json!({"type": "response.content_part.done", "sequence_number": 20,
+            "item_id": "msg_1", "output_index": 1, "content_index": 0,
+            "part": {"type": "output_text", "text": "answer cited", "annotations": [note]}}),
+        ),
+        sse(
+            json!({"type": "response.output_item.done", "sequence_number": 21, "output_index": 1,
+            "item": msg_done}),
+        ),
+        sse(
+            json!({"type": "response.completed", "sequence_number": 22, "response": {
+                "id": "resp_2", "object": "response", "status": "completed", "model": "sketch",
+                "output": [reason_done, msg_done], "price": price,
+                "usage": {
+                    "input_tokens": 15, "input_tokens_details": {"cached_tokens": 4},
+                    "output_tokens": 12, "output_tokens_details": {"reasoning_tokens": 5},
+                    "total_tokens": 27
+                }
+            }}),
+        ),
+    ]
+    .concat();
+    for width in [1, 19] {
+        let (events, done) = read(
+            Wire::Responses,
+            Transport::Sse,
+            200,
+            reasoning_stream.as_bytes(),
+            width,
+        );
+        let SlotAnswer::Served { parts, terminal } = answer(&done) else {
+            panic!("reasoning stream failed: {events:?}");
+        };
+        assert_eq!(terminal.finish, Finish::Stop);
+        assert_eq!(
+            parts,
+            vec![
+                Part::Reasoning {
+                    text: "plan steps".into(),
+                    signature: None,
+                    kind: ReasoningKind::Summary,
+                    data: None,
+                },
+                Part::Reasoning {
+                    text: "check details".into(),
+                    signature: None,
+                    kind: ReasoningKind::Full,
+                    data: None,
+                },
+                Part::Text {
+                    text: "answer cited".into(),
+                    signature: None,
+                },
+            ]
+        );
+        assert_eq!(
+            done.reported,
+            Reported {
+                usage: Some(Usage {
+                    input_tokens: 15,
+                    cache_read_tokens: 4,
+                    cache_write_tokens: 0,
+                    output_tokens: 12,
+                    reasoning_tokens: 5,
+                }),
+                price: Some(price.clone()),
+            }
+        );
+        let reasoning_deltas: String = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ReasoningDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let text_deltas: String = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning_deltas, "plan stepscheck details");
+        assert_eq!(text_deltas, "answer cited");
+        assert!(matches!(events.last(), Some(StreamEvent::Done { .. })));
+    }
+
+    let prefix = sse(json!({
+        "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "ok"
+    }));
+    let done = sse(json!({"type": "response.completed", "response": {
+        "status": "completed",
+        "output": [{"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "ok"}]}]
+    }}));
+    for bad in [
+        json!({"type": "response.not_a_real_event", "output_index": 0}),
+        json!({"type": "response.function_call_arguments.done", "output_index": 0}),
+        json!({"type": "response.function_call_arguments.done", "output_index": 0, "arguments": 7}),
+        json!({"type": "response.reasoning_summary_part.added", "output_index": 0}),
+        json!({"type": "response.reasoning_summary_part.added", "output_index": 0, "part": "bad"}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "text": 9}),
+        json!({"type": "response.reasoning_summary_part.done", "output_index": 0}),
+        json!({"type": "response.reasoning_summary_part.done", "output_index": 0, "part": []}),
+        json!({"type": "response.reasoning_text.done", "output_index": 0}),
+        json!({"type": "response.reasoning_text.done", "output_index": 0, "text": {}}),
+        json!({"type": "response.output_text.annotation.added", "output_index": 0}),
+        json!({
+            "type": "response.output_text.annotation.added", "output_index": 0, "annotation": "bad"
+        }),
+    ] {
+        stream_failure(
+            Wire::Responses,
+            &format!("{prefix}{}{done}", sse(bad)),
+            FailureClass::CutAfterSend,
+        );
+    }
 }
