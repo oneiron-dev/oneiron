@@ -10,6 +10,7 @@ mod http;
 pub mod job_journal;
 pub mod paired_job;
 mod process;
+pub mod rented;
 
 pub use beside::Beside;
 pub use confine::Confine;
