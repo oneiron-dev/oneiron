@@ -244,6 +244,251 @@ pub fn remote_task_from_result(message: &Value) -> Option<RemoteTask> {
     Some(RemoteTask { id: id.to_owned(), poll_after_secs })
 }
 
+/// Reads one complete MCP Streamable HTTP reply (`application/json` or `text/event-stream`)
+/// for `expected_id` (a JSON string or integer) and returns the whole JSON-RPC 2.0 response
+/// object (`result` object or well-shaped `error`). In SSE, only valid JSON-RPC notifications
+/// without `id` are ignored, every data event must be terminated, and the whole stream is
+/// validated to EOF. Any server RPC request yields [`ReplyFault::ServerAsked`].
+pub fn complete_message(
+    content_type: Option<&str>,
+    body: &[u8],
+    expected_id: &Value,
+    bounds: &ParseBounds,
+) -> Result<Value, ReplyFault> {
+    if body.len() > bounds.reply_bytes || !is_valid_request_id(expected_id) {
+        return Err(ReplyFault::Unreadable);
+    }
+    let media = parse_media_type(content_type).ok_or(ReplyFault::Unreadable)?;
+    let text = std::str::from_utf8(body).map_err(|_| ReplyFault::Unreadable)?;
+    match media {
+        MediaKind::Json => complete_json_message(text, expected_id),
+        MediaKind::EventStream => complete_sse_message(text, expected_id),
+    }
+}
+
+enum MediaKind {
+    Json,
+    EventStream,
+}
+
+enum WireMessage {
+    Answer(Value),
+    Notification,
+    ServerRequest,
+    Invalid,
+}
+
+#[derive(Default)]
+struct SseBuffer {
+    data: Option<String>,
+    in_event: bool,
+}
+
+impl SseBuffer {
+    fn push_line(&mut self, line: &str) -> Option<String> {
+        if line.is_empty() {
+            self.in_event = false;
+            return self.data.take();
+        }
+        if line.starts_with(':') {
+            return None;
+        }
+        self.in_event = true;
+        let (field, raw_value) = line.split_once(':').unwrap_or((line, ""));
+        if field == "data" {
+            let value = raw_value.strip_prefix(' ').unwrap_or(raw_value);
+            match &mut self.data {
+                None => self.data = Some(value.to_owned()),
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
+                }
+            }
+        }
+        None
+    }
+
+    fn is_pending(&self) -> bool {
+        self.in_event || self.data.is_some()
+    }
+}
+
+fn parse_media_type(content_type: Option<&str>) -> Option<MediaKind> {
+    let raw = content_type?;
+    if raw.contains(['\r', '\n']) {
+        return None;
+    }
+    let essence = raw.split(';').next()?.trim_matches([' ', '\t']);
+    if essence.eq_ignore_ascii_case("application/json") {
+        Some(MediaKind::Json)
+    } else if essence.eq_ignore_ascii_case("text/event-stream") {
+        Some(MediaKind::EventStream)
+    } else {
+        None
+    }
+}
+
+fn is_json_integer(value: &Value) -> bool {
+    value.as_number().is_some_and(|n| n.is_i64() || n.is_u64())
+}
+
+fn is_valid_request_id(value: &Value) -> bool {
+    value.is_string() || is_json_integer(value)
+}
+
+fn is_error_object(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    fields.get("code").is_some_and(is_json_integer)
+        && fields.get("message").is_some_and(Value::is_string)
+}
+
+fn is_server_request_fields(fields: &serde_json::Map<String, Value>) -> bool {
+    let method_ok = fields
+        .get("method")
+        .and_then(Value::as_str)
+        .is_some_and(|m| !m.is_empty());
+    let id_ok = fields.get("id").is_some_and(is_valid_request_id);
+    let params_ok = fields
+        .get("params")
+        .is_none_or(|p| p.is_object() || p.is_array());
+    method_ok && id_ok && params_ok
+}
+
+fn is_server_request(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    fields.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+        && is_server_request_fields(fields)
+}
+
+fn is_notification_fields(fields: &serde_json::Map<String, Value>) -> bool {
+    !fields.contains_key("id")
+        && !fields.contains_key("result")
+        && !fields.contains_key("error")
+        && fields
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|m| !m.is_empty())
+        && fields.get("params").is_none_or(Value::is_object)
+}
+
+fn is_matching_answer_fields(
+    fields: &serde_json::Map<String, Value>,
+    expected_id: &Value,
+) -> bool {
+    if fields.contains_key("method")
+        || fields.contains_key("params")
+        || fields.get("id") != Some(expected_id)
+    {
+        return false;
+    }
+    match (fields.get("result"), fields.get("error")) {
+        (Some(result), None) => result.is_object(),
+        (None, Some(error)) => is_error_object(error),
+        _ => false,
+    }
+}
+
+fn classify_object(value: Value, expected_id: &Value) -> WireMessage {
+    let Some(fields) = value.as_object() else {
+        return WireMessage::Invalid;
+    };
+    if fields.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return WireMessage::Invalid;
+    }
+    if is_server_request_fields(fields) {
+        WireMessage::ServerRequest
+    } else if is_notification_fields(fields) {
+        WireMessage::Notification
+    } else if is_matching_answer_fields(fields, expected_id) {
+        WireMessage::Answer(value)
+    } else {
+        WireMessage::Invalid
+    }
+}
+
+fn classify_message(value: Value, expected_id: &Value) -> WireMessage {
+    match &value {
+        Value::Array(items) if items.iter().any(is_server_request) => WireMessage::ServerRequest,
+        Value::Object(_) => classify_object(value, expected_id),
+        _ => WireMessage::Invalid,
+    }
+}
+
+fn complete_json_message(text: &str, expected_id: &Value) -> Result<Value, ReplyFault> {
+    let value: Value = serde_json::from_str(text).map_err(|_| ReplyFault::Unreadable)?;
+    match classify_message(value, expected_id) {
+        WireMessage::Answer(message) => Ok(message),
+        WireMessage::ServerRequest => Err(ReplyFault::ServerAsked),
+        WireMessage::Notification | WireMessage::Invalid => Err(ReplyFault::Unreadable),
+    }
+}
+
+fn next_sse_line<'a>(rest: &mut &'a str) -> Option<(&'a str, bool)> {
+    if rest.is_empty() {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let Some(pos) = bytes.iter().position(|&b| b == b'\r' || b == b'\n') else {
+        let tail = std::mem::take(rest);
+        return Some((tail, false));
+    };
+    let line = &rest[..pos];
+    let advance = if bytes[pos] == b'\r' && bytes.get(pos + 1) == Some(&b'\n') {
+        pos + 2
+    } else {
+        pos + 1
+    };
+    *rest = &rest[advance..];
+    Some((line, true))
+}
+
+fn apply_sse_payload(
+    payload: &str,
+    expected_id: &Value,
+    answer: &mut Option<Value>,
+) -> Result<bool, ReplyFault> {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return Ok(false);
+    };
+    match classify_message(value, expected_id) {
+        WireMessage::ServerRequest => Err(ReplyFault::ServerAsked),
+        WireMessage::Notification => Ok(true),
+        WireMessage::Answer(message) if answer.is_none() => {
+            *answer = Some(message);
+            Ok(true)
+        }
+        WireMessage::Answer(_) | WireMessage::Invalid => Ok(false),
+    }
+}
+
+fn complete_sse_message(text: &str, expected_id: &Value) -> Result<Value, ReplyFault> {
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut buffer = SseBuffer::default();
+    let mut answer = None;
+    let mut unreadable = false;
+
+    while let Some((line, terminated)) = next_sse_line(&mut rest) {
+        if !terminated {
+            unreadable = true;
+            break;
+        }
+        if let Some(payload) = buffer.push_line(line)
+            && !apply_sse_payload(&payload, expected_id, &mut answer)?
+        {
+            unreadable = true;
+        }
+    }
+
+    if unreadable || buffer.is_pending() {
+        return Err(ReplyFault::Unreadable);
+    }
+    answer.ok_or(ReplyFault::Unreadable)
+}
+
 #[cfg(test)]
 mod tests {
 
