@@ -46,7 +46,7 @@ fn place_args(call: &Call) -> Result<(PlaceArgs, Option<Vec<u8>>), Refusal> {
 /// The id of the order a caller's key names: a fingerprint of the place of the call, of the one the act is for, and
 /// of the key; never of the key alone, so no caller meets another's order by a key. The key itself is stored
 /// nowhere, and the pack keeps no row of a key with no order.
-fn order_id_by_key(call: &Call, key: &[u8]) -> Result<Id, Refusal> {
+pub(super) fn order_id_by_key(call: &Call, key: &[u8]) -> Result<Id, Refusal> {
     if key.is_empty() || key.len() > CALLER_KEY_BYTES_CEILING {
         return Err(refuse(words::INPUT_UNREADABLE, format!("a caller's key holds 1 to {CALLER_KEY_BYTES_CEILING} bytes")));
     }
@@ -103,9 +103,16 @@ pub(super) fn order_verb(call: &Call, name: &Name) -> Result<Answer, Refusal> {
         }
         n if n == &verbs::ORDER_AUTHORIZE => authorize(call),
         n if n == &verbs::ORDER_PLACE_BOUND => place_bound(call),
+        n if n == &verbs::ORDER_CANCEL => cancel(call),
+        n if n == &verbs::ORDER_STEER => super::steer::steer(call),
+        _ => order_query(call, name),
+    }
+}
+
+fn order_query(call: &Call, name: &Name) -> Result<Answer, Refusal> {
+    match name {
         n if n == &verbs::ORDER_BOUND => bound(call),
         n if n == &verbs::ORDER_FOR_TICKET => for_ticket(call),
-        n if n == &verbs::ORDER_CANCEL => cancel(call),
         n if n == &verbs::ORDER_READ => order_read(call),
         n if n == &verbs::ORDER_LIST => order_list(call),
         n if n == &verbs::ORDER_BY_KEY => order_by_key(call),
@@ -132,7 +139,7 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     }
     // The same act again, or the same caller's key again, answers the order that stands, as it is now, whatever
     // changed since (a withdraw, its `Until` moment, a cancel): nothing is written.
-    if let Some(state) = call.state(id) {
+    if let Some(state) = visible_state(call, id) {
         // A key answers its own order only: the same key with another workload, request or limits is a caller's
         // mistake, and is told so instead of being answered an order it did not ask for.
         let differs = |standing: OrderRow| standing.workload != args.workload || standing.limits != args.limits || args.request.as_ref().is_some_and(|request| request != &standing.request);
@@ -669,7 +676,7 @@ fn redeemable(call: &Call, redemption: &Redemption) -> Result<(Id, Binding), Ref
 fn place_bound(call: &Call) -> Result<Answer, Refusal> {
     let (id, mut authority) = redeemable(call, &exact(&call.input.args)?)?;
     if authority.placed {
-        let state = call.state(id).ok_or_else(invalid)?.state;
+        let state = visible_state(call, id).ok_or_else(invalid)?.state;
         return Ok(answer(&OrderOutcome { order: id, state }));
     }
     if call.view.get(&RowKey::by_id(kinds::ORDER, id)).is_some() {
@@ -764,9 +771,21 @@ pub(super) fn order_read(call: &Call) -> Result<Answer, Refusal> {
     Ok(answer(&order_seen(call, id)?))
 }
 
+/// An order's state as the reads answer it: the placing side's snapshot with the caller's latest disposition
+/// (`gpu.order.steer`) laid over its blockers, so a steer shows at once, before the next pass. An order never
+/// steered reads exactly as before.
+fn visible_state(call: &Call, id: Id) -> Option<OrderStateRow> {
+    let state = call.state(id)?;
+    Some(match call.row(&part(kinds::STEER, id, &[])) {
+        Some(row) => super::steer::seen_state(state, &row),
+        None => state,
+    })
+}
+
 fn order_seen(call: &Call, id: Id) -> Result<OrderSeen, Refusal> {
     let row = order(call, id)?;
-    let state = call.state(id).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
+    let state = visible_state(call, id)
+        .ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
     Ok(OrderSeen { order: id, row, state, cancelled: call.row(&part(kinds::CANCEL, id, &[])), placements: call.placements(id), attempts: call.attempts(id), outputs: outputs_of(call, id) })
 }
 
@@ -780,7 +799,12 @@ pub(super) fn order_by_key(call: &Call) -> Result<Answer, Refusal> {
 
 pub(super) fn order_list(call: &Call) -> Result<Answer, Refusal> {
     let orders = call.rows::<OrderRow>(&kinds::ORDER, &[]).into_iter();
-    let listed: Vec<OrderListed> = orders.filter_map(|(key, row)| Id::from_stored(&key).and_then(|id| Some(OrderListed { order: id, class: row.class, state: call.state(id)?.state }))).collect();
+    let listed: Vec<OrderListed> = orders
+        .filter_map(|(key, row)| {
+            let id = Id::from_stored(&key)?;
+            Some(OrderListed { order: id, class: row.class, state: visible_state(call, id)?.state })
+        })
+        .collect();
     Ok(answer(&listed))
 }
 

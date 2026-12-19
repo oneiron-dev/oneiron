@@ -63,6 +63,8 @@ pub mod kinds {
     pub const CANCEL: Name = Name::new("gpu.cancel");
     /// An order's state, keyed by the order's id; written by the placing side.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
+    /// The caller's disposition of a waiting order, beside the order, never part of its pin.
+    pub const STEER: Name = Name::new("gpu.order_steer");
     /// A placement, keyed by the order's id, `/`, then the attempt's number; written once by the placing side.
     pub const PLACEMENT: Name = Name::new("gpu.placement");
     /// An attempt, keyed as its placement; written by the serving side, and by the placing side once, only while
@@ -86,14 +88,14 @@ pub mod kinds {
     /// Last confirmed provider term, beside the box it describes.
     pub const LANE_TERM: Name = Name::new("gpu.lane_term");
     pub const ALL: &[Name] = &[
-        WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX,
+        WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, STEER, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX,
         DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN, TICKET, BINDING, DRAIN_ACK, LANE_TERM,
     ];
     /// The rows that go with a box's erase.
     pub const OF_A_BOX: &[Name] = &[BOX_DOWN, LANE_TERM];
     /// The rows that go with an order's erase.
     pub const OF_AN_ORDER: &[Name] =
-        &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, BINDING];
+        &[OPEN, CANCEL, ORDER_STATE, STEER, PLACEMENT, ATTEMPT, OUTPUT, BINDING];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -117,6 +119,7 @@ pub mod verbs {
     /// The same body as `place`, for a workload that opens a network: a send, which asks.
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
+    pub const ORDER_STEER: Name = Name::new("gpu.order.steer");
     /// The Owner closes an attempt whose end cannot be confirmed; its order then starts nothing more.
     pub const ATTEMPT_WRITE_OFF: Name = Name::new("gpu.attempt.write_off");
     /// The provider's quote of a box for an order's next attempt: the amount the frame of a rent carries.
@@ -173,6 +176,8 @@ pub mod keys {
         Name::new("gpu.machine.pressure_high_permille");
     /// RISKY. Measured available RAM below this permille of total closes admission (default 100; larger is stricter).
     pub const MACHINE_FREE_FLOOR_PERMILLE: Name = Name::new("gpu.machine.free_floor_permille");
+    /// RISKY. Company worlds (hex ids) sharing home machines by duration. Empty by default.
+    pub const STEER_WORLDS: Name = Name::new("gpu.order.steer.worlds");
     pub const RISKY: &[Name] = &[
         MACHINE_EXECUTION,
         MACHINE_NETWORK,
@@ -182,6 +187,7 @@ pub mod keys {
         RENT_KEEP_OUTPUT_MS,
         OFFER_STALE_AFTER_MS,
         SCOPE_FILLED_BY,
+        STEER_WORLDS,
         MACHINE_PRESSURE_HIGH_PERMILLE,
         MACHINE_FREE_FLOOR_PERMILLE,
     ];
@@ -298,6 +304,14 @@ pub mod words {
     pub const WORKLOAD_SHAPE: Name = Name::new("gpu.workload_shape");
     pub const WORKLOAD_WITHDRAWN: Name = Name::new("gpu.workload_withdrawn");
     pub const ORDER_CLOSED: Name = Name::new("gpu.order_closed");
+    pub const ORDER_HELD: Name = Name::new("gpu.order_held");
+    pub const ORDER_NOT_HELD: Name = Name::new("gpu.order_not_held");
+    pub const ORDER_CLAIMED: Name = Name::new("gpu.order_claimed");
+    pub const ORDER_NOT_LOCAL: Name = Name::new("gpu.order_not_local");
+    pub const ORDER_STEER_CRITICAL: Name = Name::new("gpu.order_steer_critical");
+    pub const ORDER_STEER_HIGH: Name = Name::new("gpu.order_steer_high");
+    pub const ORDER_STEER_MIDDLE: Name = Name::new("gpu.order_steer_middle");
+    pub const ORDER_STEER_LOW: Name = Name::new("gpu.order_steer_low");
     /// The workload opens a network: place it with `gpu.order.place_open`.
     pub const NEEDS_PLACE_OPEN: Name = Name::new("gpu.needs_place_open");
     pub const REQUEST_ABOVE_WORKLOAD: Name = Name::new("gpu.request_above_workload");
@@ -390,6 +404,8 @@ pub mod words {
         NOT_ISSUER, LANE_CLOSED,
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_WORKLOAD, NO_SUCH_ORDER, NO_SUCH_ATTEMPT, NO_SUCH_BOX, NO_SUCH_MACHINE,
         WORKLOAD_SHAPE, WORKLOAD_WITHDRAWN, ORDER_CLOSED, NEEDS_PLACE_OPEN, REQUEST_ABOVE_WORKLOAD, REQUEST_SHAPE, CUTOFF_NEEDED,
+        ORDER_HELD, ORDER_NOT_HELD, ORDER_CLAIMED, ORDER_NOT_LOCAL,
+        ORDER_STEER_CRITICAL, ORDER_STEER_HIGH, ORDER_STEER_MIDDLE, ORDER_STEER_LOW,
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         PRESSURE_HIGH, FREE_MEMORY_LOW, PRESSURE_UNKNOWN, FREE_MEMORY_UNKNOWN,
