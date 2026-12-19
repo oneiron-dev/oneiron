@@ -21,6 +21,10 @@ use core_pack_api::{
     InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame,
 };
 
+mod run_fact;
+#[cfg(test)]
+mod run_fact_tests;
+
 pub struct ProgramBody;
 
 /// The fewest last lines the host is asked to keep.
@@ -290,12 +294,14 @@ struct Required {
 }
 
 impl Required {
+    fn command(text: &str) -> Option<&str> {
+        let command = text.trim();
+        (!command.is_empty()).then_some(command)
+    }
+
     /// The required test a brief's `done_means` names; none when it names no command.
     fn of(done_means: &[String]) -> Option<Required> {
-        let command = done_means
-            .first()
-            .map(|command| command.trim())
-            .filter(|command| !command.is_empty())?;
+        let command = Self::command(done_means.first()?)?;
         Some(Required {
             command: command.to_string(),
             expect: done_means.get(1).cloned().unwrap_or_default(),
@@ -306,7 +312,7 @@ impl Required {
     /// brief's or ends with the brief's lines (a run that passed printed them last, so it held the brief's too; the
     /// brief's empty output asks for no line).
     fn is_run_of(&self, run: &RunRow) -> bool {
-        run.asked.command.trim() == self.command
+        Self::command(&run.asked.command) == Some(self.command.as_str())
             && lines_of(&run.asked.expect).ends_with(&lines_of(&self.expect))
     }
 }
@@ -427,6 +433,7 @@ impl ProgramBody {
                 cx.place,
                 &work,
             ));
+        run_fact::start(core, &receipt);
         Ok(Answer {
             batch,
             output: out(&started),
@@ -1240,7 +1247,12 @@ impl ProgramBody {
         }
     }
 
-    fn outcome(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+    fn outcome(
+        &self,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         let told: OutcomeTold = args(input)?;
         if let Some(work) = Self::landing_of(view, &told) {
             return self.land_outcome(view, &work, told);
@@ -1295,6 +1307,7 @@ impl ProgramBody {
         }
         let batch = match receipt.as_mut() {
             Some(r) => {
+                run_fact::finish(core, r, &run, tree.as_ref());
                 r.run = run;
                 r.tree = tree;
                 r.fence = fence;
@@ -1382,7 +1395,7 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::RUN => self.run(cx, view, input, core),
             _ if name == &verbs::READ => self.read(view, input),
             _ if name == &verbs::RECEIPTS => self.receipts(view, input),
-            _ if name == &verbs::OUTCOME => self.outcome(view, input),
+            _ if name == &verbs::OUTCOME => self.outcome(view, input, core),
             _ if name == &verbs::HAND_IN => self.hand_in(cx, view, input, core),
             _ if name == &verbs::HAND_IN_CUT => crate::hand_ins::read(view, cx.place, args(input)?),
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
