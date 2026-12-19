@@ -19,9 +19,14 @@ use core_pack_api::FarAnswer;
 use core_rows::scope::Moment;
 use core_rows::store::{RowKey, View};
 use core_secret::CustodyRecord;
-use core_secret::broker::{AdmittedUse, PlacedRequest, RenewalRequest, place, place_renewed_for_client, renewal_request};
+use core_secret::broker::{
+    AdmittedUse, PlacedRequest, RenewalRequest, place, place_renewed_for_client, renewal_request,
+};
 use core_secret::custody::TABLE_CUSTODY;
-use core_secret::renewal::{KEY_RENEW_AHEAD_SECONDS, RenewalAnswer, expiry, read_renewal_answer, renew_ahead_in_force, renewal_due, renews_after_refusal};
+use core_secret::renewal::{
+    KEY_RENEW_AHEAD_SECONDS, RenewalAnswer, expiry, read_renewal_answer, renew_ahead_in_force,
+    renewal_due, renews_after_refusal,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
@@ -39,24 +44,41 @@ struct Held {
 /// beside it. And what [`settle`] commits: the logins the issuer ENDED since the last one, and what each renewal
 /// bought, for a kept value the issuer REPLACED in its answer. In memory only.
 #[derive(Default)]
-pub(crate) struct ShortLived(Mutex<BTreeMap<(Id, u32), Held>>, Mutex<BTreeSet<Id>>, Mutex<Vec<(Id, core_secret::renewal::Bought)>>);
+pub(crate) struct ShortLived(
+    Mutex<BTreeMap<(Id, u32), Held>>,
+    Mutex<BTreeSet<Id>>,
+    Mutex<Vec<(Id, core_secret::renewal::Bought)>>,
+);
 
 /// The verb the receipt of the core's own commit names when it keeps a value the issuer replaced.
-pub(crate) const VERB_LOGIN_REPLACED: core_base::register::Name = core_base::register::Name::new("gate.login_replaced");
+pub(crate) const VERB_LOGIN_REPLACED: core_base::register::Name =
+    core_base::register::Name::new("gate.login_replaced");
 
 /// The verb the receipt of the core's own commit names when it ends a login the issuer ended.
-pub(crate) const VERB_LOGIN_ENDED: core_base::register::Name = core_base::register::Name::new("gate.login_ended");
+pub(crate) const VERB_LOGIN_ENDED: core_base::register::Name =
+    core_base::register::Name::new("gate.login_ended");
 
 impl ShortLived {
     /// The value held for `login`, unless Secret's rule says it is due for renewal at `now` (it has ended, or
     /// ends within `ahead_seconds`). With no clock handed in, a value is held until the far side refuses it.
     fn held(&self, login: &(Id, u32), now: Option<Moment>, ahead_seconds: u64) -> Option<Vec<u8>> {
         let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.get(login).filter(|held| !now.is_some_and(|now| renewal_due(now, held.ends, ahead_seconds))).map(|held| held.value.clone())
+        held.get(login)
+            .filter(|held| !now.is_some_and(|now| renewal_due(now, held.ends, ahead_seconds)))
+            .map(|held| held.value.clone())
     }
-    fn keep(&self, login: (Id, u32), value: &[u8], ends: Option<Moment>) {
+    pub(crate) fn keep(&self, login: (Id, u32), value: &[u8], ends: Option<Moment>) {
         self.forget(&login.0);
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(login, Held { value: value.to_vec(), ends });
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                login,
+                Held {
+                    value: value.to_vec(),
+                    ends,
+                },
+            );
     }
     /// The login's kept value moved on to `version` (the issuer replaced it): the short-lived value the same answer
     /// bought stays good, and is held under the new version.
@@ -72,40 +94,72 @@ impl ShortLived {
     /// The issuer ended this login: the value it bought is forgotten, and [`settle`] commits the end.
     fn ended(&self, login: Id) {
         self.forget(&login);
-        self.1.lock().unwrap_or_else(PoisonError::into_inner).insert(login);
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(login);
     }
     fn forget(&self, login: &Id) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).retain(|held, old| {
-            let stays = held.0 != *login;
-            if !stays {
-                wipe(&mut old.value);
-            }
-            stays
-        });
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|held, old| {
+                let stays = held.0 != *login;
+                if !stays {
+                    wipe(&mut old.value);
+                }
+                stays
+            });
     }
     /// Bytes that came back from outside, as they may be shown or written: Secret's ONE release
     /// (`core_secret::broker::release_all`), handed the placed request and EVERY short-lived value held here,
     /// borrowed under the cache's lock, in one call. No keystore knows a short-lived value, so Secret reads them
     /// here; a strip of one value after another could write a mark that completes a value already looked for.
     /// `Err` is Secret's word `secret.answer_withheld`, and no byte of the answer.
-    pub(super) fn released(&self, keystore: &core_secret::Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    pub(crate) fn released(
+        &self,
+        keystore: &core_secret::Keystore,
+        placed: Option<&PlacedRequest>,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, Refusal> {
+        self.with_masks(|also| core_secret::broker::release_all(keystore, placed, also, bytes))
+    }
+
+    /// The prefix owns its masks. No cache guard follows it into a job or a reader.
+    pub(crate) fn prefix<'k>(
+        &self,
+        keystore: &'k core_secret::Keystore,
+        placed: Option<&PlacedRequest>,
+    ) -> core_secret::broker::ReleasePrefix<'k> {
+        self.with_masks(|also| core_secret::broker::ReleasePrefix::new(keystore, placed, also))
+    }
+
+    fn with_masks<T>(&self, release: impl FnOnce(&[&[u8]]) -> T) -> T {
         let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let also: Vec<&[u8]> = held.values().map(|held| held.value.as_slice()).collect();
-        core_secret::broker::release_all(keystore, placed, &also, bytes)
+        release(&also)
     }
 }
 
 impl Drop for ShortLived {
     fn drop(&mut self) {
-        self.0.get_mut().unwrap_or_else(PoisonError::into_inner).values_mut().for_each(|held| wipe(&mut held.value));
+        self.0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values_mut()
+            .for_each(|held| wipe(&mut held.value));
     }
 }
 
 /// The custody record of the secret of the login's client, read from the same custody view as the login's own
 /// record, by the handle the login's placement names. `None` for a login with a public client or none.
 fn client_of(view: &dyn View, record: &CustodyRecord) -> Option<CustodyRecord> {
-    let handle = record.placement.renewal().and_then(|(_, _, client)| client?.secret())?;
-    view.get(&RowKey::by_id(TABLE_CUSTODY, handle.0.0)).and_then(|row| row.read::<CustodyRecord>())
+    let handle = record
+        .placement
+        .renewal()
+        .and_then(|(_, _, client)| client?.secret())?;
+    view.get(&RowKey::by_id(TABLE_CUSTODY, handle.0.0))
+        .and_then(|row| row.read::<CustodyRecord>())
 }
 
 /// Places the value of an admitted use into its request: the kept value as Secret places it, or, for a login that
@@ -113,14 +167,27 @@ fn client_of(view: &dyn View, record: &CustodyRecord) -> Option<CustodyRecord> {
 /// one it holds is due (it ends within the seconds the Setting `secret.renew_ahead_seconds` has in force), or when
 /// `forced` (the far side said "not authorized" to the one it holds). The client's record is handed to Secret's
 /// request and to its checked door, which alone holds a client's secret out of the request.
-pub(super) fn place_for(gate: &Gate, view: &dyn View, port: &dyn OutsidePort, leaving: &Leaving, record: &CustodyRecord, admitted: AdmittedUse, forced: bool) -> Result<PlacedRequest, Refusal> {
+pub(super) fn place_for(
+    gate: &Gate,
+    view: &dyn View,
+    port: &dyn OutsidePort,
+    leaving: &Leaving,
+    record: &CustodyRecord,
+    admitted: AdmittedUse,
+    forced: bool,
+) -> Result<PlacedRequest, Refusal> {
     // Only a login that renews itself has a value in this memory; a forced renewal does not read it.
     let login = (record.id.0, admitted.version());
     let now = gate.ports.clock.as_ref().map(|clock| clock.now().recording);
     let ahead = crate::tables::value_at_vault(view, &gate.tables.keys, &KEY_RENEW_AHEAD_SECONDS);
     let client = client_of(view, record);
-    if let Some(mut value) = gate.renewed.held(&login, now, renew_ahead_in_force(ahead.as_ref())).filter(|_| !forced) {
-        let placed = place_renewed_for_client(&gate.keystore, record, client.as_ref(), admitted, &value);
+    if let Some(mut value) = gate
+        .renewed
+        .held(&login, now, renew_ahead_in_force(ahead.as_ref()))
+        .filter(|_| !forced)
+    {
+        let placed =
+            place_renewed_for_client(&gate.keystore, record, client.as_ref(), admitted, &value);
         wipe(&mut value);
         return placed;
     }
@@ -133,11 +200,25 @@ pub(super) fn place_for(gate: &Gate, view: &dyn View, port: &dyn OutsidePort, le
         // What was bought is handed on to [`settle`]: a kept value the issuer REPLACED in this answer is deposited
         // and committed there, by the step that holds the Gate to write, right after this send.
         RenewalAnswer::Bought(bought) => {
-            let placed = place_renewed_for_client(&gate.keystore, record, client.as_ref(), admitted, bought.short_lived());
+            let placed = place_renewed_for_client(
+                &gate.keystore,
+                record,
+                client.as_ref(),
+                admitted,
+                bought.short_lived(),
+            );
             if placed.is_ok() {
-                gate.renewed.keep(login, bought.short_lived(), now.and_then(|now| expiry(now, bought.lives_seconds)));
+                gate.renewed.keep(
+                    login,
+                    bought.short_lived(),
+                    now.and_then(|now| expiry(now, bought.lives_seconds)),
+                );
             }
-            gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner).push((login.0, bought));
+            gate.renewed
+                .2
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((login.0, bought));
             placed
         }
         // The issuer ended the login, or refused its client: Secret's word for each. The value this Gate held bought
@@ -150,7 +231,15 @@ pub(super) fn place_for(gate: &Gate, view: &dyn View, port: &dyn OutsidePort, le
                 RenewalAnswer::ClientRefused => gate.renewed.forget(&login.0),
                 RenewalAnswer::Bought(_) | RenewalAnswer::NoAnswer => {}
             }
-            Err(answer.refusal(&renewal.issuer.host).unwrap_or_else(|| Refusal::new(words::RENEWAL_FAILED, format!("renewal failed: the issuer {} gave no new value for the login", renewal.issuer.host))))
+            Err(answer.refusal(&renewal.issuer.host).unwrap_or_else(|| {
+                Refusal::new(
+                    words::RENEWAL_FAILED,
+                    format!(
+                        "renewal failed: the issuer {} gave no new value for the login",
+                        renewal.issuer.host
+                    ),
+                )
+            }))
         }
     }
 }
@@ -177,38 +266,82 @@ pub(super) fn settle(gate: &mut Gate, times: crate::types::Times) -> Result<(), 
         core_rows::store::Batch::new()
             .expect(key, core_rows::store::Expected::Version(version))
             .put(crate::core_body::part_b::secret::record_draft(next))
-            .owe(core_secret::custody::WORK_RETIRE_KEYS, next.id.0.to_stored().to_vec())
+            .owe(
+                core_secret::custody::WORK_RETIRE_KEYS,
+                next.id.0.to_stored().to_vec(),
+            )
     };
     // Each entry is settled on its own: one that fails stays in its list for the next settle, and the others behind
     // it are settled all the same (a replaced value dropped here would be lost for good: the issuer has rotated).
     let mut first_refusal = None;
-    let bought = std::mem::take(&mut *gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner));
+    let bought = std::mem::take(
+        &mut *gate
+            .renewed
+            .2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
     for (login, mut bought) in bought {
         let settled = (|| -> Result<(), Refusal> {
-            let Some((key, version, record)) = read(gate, login) else { return Ok(()) };
+            let Some((key, version, record)) = read(gate, login) else {
+                return Ok(());
+            };
             // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
-            let drawn = core_secret::renewal::deposit_replaced(&mut gate.keystore, &record, &mut bought, &mut |bytes: &mut [u8]| {
-                bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
-                Ok(())
-            })?;
+            let drawn = core_secret::renewal::deposit_replaced(
+                &mut gate.keystore,
+                &record,
+                &mut bought,
+                &mut |bytes: &mut [u8]| {
+                    bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
+                    Ok(())
+                },
+            )?;
             let Some(pending) = drawn else { return Ok(()) };
-            let (next, _) = core_secret::renewal::replace_deposited(&gate.keystore, &record, pending, times.recording)?;
+            let (next, _) = core_secret::renewal::replace_deposited(
+                &gate.keystore,
+                &record,
+                pending,
+                times.recording,
+            )?;
             let subject = [login.to_stored().as_slice(), &next.version().to_be_bytes()].concat();
-            crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject).batch(committed(key, version, &next)), times)?;
+            crate::tick::land(
+                gate,
+                crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject)
+                    .batch(committed(key, version, &next)),
+                times,
+            )?;
             gate.renewed.moved_on(login, next.version());
             Ok(())
         })();
         if let Err(refusal) = settled {
-            gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner).push((login, bought));
+            gate.renewed
+                .2
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((login, bought));
             first_refusal.get_or_insert(refusal);
         }
     }
-    let ended = std::mem::take(&mut *gate.renewed.1.lock().unwrap_or_else(PoisonError::into_inner));
+    let ended = std::mem::take(
+        &mut *gate
+            .renewed
+            .1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
     for login in ended {
         let settled = (|| -> Result<(), Refusal> {
-            let Some((key, version, record)) = read(gate, login) else { return Ok(()) };
+            let Some((key, version, record)) = read(gate, login) else {
+                return Ok(());
+            };
             let (next, _) = core_secret::renewal::end_login(&record)?;
-            crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored()).batch(committed(key, version, &next)), times).map(|_| ())
+            crate::tick::land(
+                gate,
+                crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored())
+                    .batch(committed(key, version, &next)),
+                times,
+            )
+            .map(|_| ())
         })();
         if let Err(refusal) = settled {
             gate.renewed.ended(login);
@@ -223,11 +356,21 @@ pub(super) fn settle(gate: &mut Gate, times: crate::types::Times) -> Result<(), 
 /// before it, and the second answer goes to the caller as it is), and the request may be repeated (a read, or an effect declared safe to repeat). An effect that may not be repeated
 /// is told as it is, and the value the far side refused is forgotten, so that the next use buys one. The answer
 /// of a request that is sent once more is wiped here: it is written nowhere.
-pub(super) fn sends_once_more(gate: &Gate, leaving: &Leaving, placed: Option<&PlacedRequest>, outcome: &mut SendOutcome) -> bool {
-    let refused = placed.is_some_and(PlacedRequest::renewed) && matches!(outcome, SendOutcome::Sent { answer } if FarAnswer::read(answer).is_some_and(|far| renews_after_refusal(far.status, false)));
-    let may_repeat = leaving.may_repeat.unwrap_or_else(|| gate.tables.safe_to_repeat(leaving.verb));
+pub(super) fn sends_once_more(
+    gate: &Gate,
+    leaving: &Leaving,
+    placed: Option<&PlacedRequest>,
+    outcome: &mut SendOutcome,
+) -> bool {
+    let refused = placed.is_some_and(PlacedRequest::renewed)
+        && matches!(outcome, SendOutcome::Sent { answer } if FarAnswer::read(answer).is_some_and(|far| renews_after_refusal(far.status, false)));
+    let may_repeat = leaving
+        .may_repeat
+        .unwrap_or_else(|| gate.tables.safe_to_repeat(leaving.verb));
     if refused && !may_repeat {
-        if let Some(login) = core_pack_api::RequestFrame::read(leaving.request).and_then(|frame| frame.login) {
+        if let Some(login) =
+            core_pack_api::RequestFrame::read(leaving.request).and_then(|frame| frame.login)
+        {
             gate.renewed.forget(&login.login);
         }
     }
@@ -243,18 +386,49 @@ pub(super) fn sends_once_more(gate: &Gate, leaving: &Leaving, placed: Option<&Pl
 /// refused, or no answer (the issuer was not reached, or its answer does not read). Every copy of the answer is
 /// wiped here.
 // TRIAL[cw2-g6-joins-2]: the answer's FRAME is still read by `FarAnswer::read`, which copies the body once before Secret's reader borrows it; that copy is wiped below. A frame reader that borrows is the contract's to give.
-fn buy(port: &dyn OutsidePort, leaving: &Leaving, renewal: &RenewalRequest, forced: bool) -> RenewalAnswer {
-    let act = Id::of(PURPOSE_RENEWAL, &[leaving.sent_under.to_stored().as_slice(), &leaving.number.to_be_bytes(), &[u8::from(forced)]]);
-    let headers = vec![("content-type".to_string(), "application/x-www-form-urlencoded".to_string())];
-    let mut wire = WireRequest { act, number: leaving.number, destination: renewal.issuer.host.clone(), method: "POST".to_string(), path: renewal.path.clone(), query: Vec::new(), headers, header: None, payload: renewal.body().to_vec(), is_look_up: false, within_ms: None };
+fn buy(
+    port: &dyn OutsidePort,
+    leaving: &Leaving,
+    renewal: &RenewalRequest,
+    forced: bool,
+) -> RenewalAnswer {
+    let act = Id::of(
+        PURPOSE_RENEWAL,
+        &[
+            leaving.sent_under.to_stored().as_slice(),
+            &leaving.number.to_be_bytes(),
+            &[u8::from(forced)],
+        ],
+    );
+    let headers = vec![(
+        "content-type".to_string(),
+        "application/x-www-form-urlencoded".to_string(),
+    )];
+    let mut wire = WireRequest {
+        act,
+        number: leaving.number,
+        destination: renewal.issuer.host.clone(),
+        method: "POST".to_string(),
+        path: renewal.path.clone(),
+        query: Vec::new(),
+        headers,
+        header: None,
+        payload: renewal.body().to_vec(),
+        is_look_up: false,
+        within_ms: None,
+    };
     let mut bytes = postcard::to_allocvec(&wire).expect("a wire request encodes: plain data");
     wipe(&mut wire.payload);
     let outcome = port.send(act, &bytes);
     wipe(&mut bytes);
-    let SendOutcome::Sent { mut answer } = outcome else { return RenewalAnswer::NoAnswer };
+    let SendOutcome::Sent { mut answer } = outcome else {
+        return RenewalAnswer::NoAnswer;
+    };
     let far = FarAnswer::read(&answer);
     wipe(&mut answer);
-    let Some(mut far) = far else { return RenewalAnswer::NoAnswer };
+    let Some(mut far) = far else {
+        return RenewalAnswer::NoAnswer;
+    };
     let read = read_renewal_answer(far.status, &far.body);
     wipe(&mut far.body);
     read
@@ -277,19 +451,45 @@ mod tests {
     #[test]
     fn the_short_lived_value_is_read_from_the_issuers_answer_and_a_broken_answer_gives_none() {
         let bought = |body: &[u8]| match read_renewal_answer(200, body) {
-            RenewalAnswer::Bought(bought) => Some((bought.short_lived().to_vec(), bought.lives_seconds)),
+            RenewalAnswer::Bought(bought) => {
+                Some((bought.short_lived().to_vec(), bought.lives_seconds))
+            }
             _ => None,
         };
         assert_eq!(bought(br#"{"expires_in":3599, "access_token" : "stand-in-access-0001","token_type":"Bearer"}"#), Some((b"stand-in-access-0001".to_vec(), Some(3599))));
-        for broken in [&br#"{"error":"invalid_grant"}"#[..], br#"{"access_token":""}"#, br#"{"access_token":17}"#, br#"{"access_token""#, br#"{"access_token":"stand-in-access-0001"#] {
+        for broken in [
+            &br#"{"error":"invalid_grant"}"#[..],
+            br#"{"access_token":""}"#,
+            br#"{"access_token":17}"#,
+            br#"{"access_token""#,
+            br#"{"access_token":"stand-in-access-0001"#,
+        ] {
             assert_eq!(bought(broken), None, "{}", String::from_utf8_lossy(broken));
         }
-        let (cache, login) = (ShortLived::default(), (Id::of(PURPOSE_RENEWAL, &[b"a login"]), 1));
-        cache.keep(login, b"stand-in-access-0001", expiry(Moment(1_000), Some(3_600)));
-        assert!(cache.held(&login, Some(Moment(2_000)), 60).is_some(), "far from its end, the value is placed again");
-        assert!(cache.held(&login, Some(Moment(1_000 + 3_570_000)), 60).is_none(), "30 seconds from its end it is bought again");
+        let (cache, login) = (
+            ShortLived::default(),
+            (Id::of(PURPOSE_RENEWAL, &[b"a login"]), 1),
+        );
+        cache.keep(
+            login,
+            b"stand-in-access-0001",
+            expiry(Moment(1_000), Some(3_600)),
+        );
+        assert!(
+            cache.held(&login, Some(Moment(2_000)), 60).is_some(),
+            "far from its end, the value is placed again"
+        );
+        assert!(
+            cache
+                .held(&login, Some(Moment(1_000 + 3_570_000)), 60)
+                .is_none(),
+            "30 seconds from its end it is bought again"
+        );
         cache.keep(login, b"stand-in-access-0002", expiry(Moment(1_000), None));
-        assert!(cache.held(&login, Some(Moment(u64::MAX / 2)), 60).is_some(), "no life named: held until the far side refuses it");
+        assert!(
+            cache.held(&login, Some(Moment(u64::MAX / 2)), 60).is_some(),
+            "no life named: held until the far side refuses it"
+        );
     }
 
     /// The door of the one release: every value this Gate holds in plain is handed to Secret in ONE call, so the
@@ -297,18 +497,31 @@ mod tests {
     /// value and then another login's value whole: a strip of one value after the other writes the mark that
     /// completes the first. What is given holds neither value (Secret strips both, or withholds the answer).
     #[test]
-    fn an_answer_in_which_the_mark_of_one_cached_value_would_complete_another_gives_neither_value() {
+    fn an_answer_in_which_the_mark_of_one_cached_value_would_complete_another_gives_neither_value()
+    {
         let (keystore, cache) = (core_secret::Keystore::in_memory(), ShortLived::default());
-        let (one, other) = (Id::of(PURPOSE_RENEWAL, &[b"one login"]), Id::of(PURPOSE_RENEWAL, &[b"another login"]));
+        let (one, other) = (
+            Id::of(PURPOSE_RENEWAL, &[b"one login"]),
+            Id::of(PURPOSE_RENEWAL, &[b"another login"]),
+        );
         // The cache's order: the value a strip of one after another would look for FIRST is the one completed later.
         let (first, second) = (one.min(other), one.max(other));
-        let (completed, whole): (&[u8], &[u8]) = (b"stand-in-access-0001[redac", b"stand-in-access-0002");
+        let (completed, whole): (&[u8], &[u8]) =
+            (b"stand-in-access-0001[redac", b"stand-in-access-0002");
         cache.keep((first, 1), completed, None);
         cache.keep((second, 1), whole, None);
-        let given = cache.released(&keystore, None, &[b"stand-in-access-0001".as_slice(), whole].concat());
+        let given = cache.released(
+            &keystore,
+            None,
+            &[b"stand-in-access-0001".as_slice(), whole].concat(),
+        );
         let holds = |bytes: &[u8], value: &[u8]| bytes.windows(value.len()).any(|w| w == value);
         match given {
-            Ok(bytes) => assert!(!holds(&bytes, completed) && !holds(&bytes, whole), "the answer given holds a cached value: {}", String::from_utf8_lossy(&bytes)),
+            Ok(bytes) => assert!(
+                !holds(&bytes, completed) && !holds(&bytes, whole),
+                "the answer given holds a cached value: {}",
+                String::from_utf8_lossy(&bytes)
+            ),
             Err(withheld) => assert_eq!(withheld.word, core_secret::words::ANSWER_WITHHELD),
         }
     }
