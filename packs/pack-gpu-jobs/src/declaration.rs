@@ -209,6 +209,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A cancelled order is not opened again: a new order is placed.
         // The machine that serves a running attempt stops it at its next pass, when it reads the cancel row.
         write(verbs::ORDER_CANCEL, form::CANCEL_ARGS, form::ORDER_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]),
+        // Separately granted. Release and priority are the undo, never another placement.
+        write(
+            verbs::ORDER_STEER,
+            form::STEER_ARGS,
+            form::STEER_OUTCOME,
+            by(verbs::ORDER_STEER),
+            &rows,
+        ),
         // A launch and a stop are no verbs of their own yet: the serving loop makes them inside its own act, and the
         // filler's entry of `gpu.scope` is the inner act the Gate judges, with its own class.
         // Final: a written-off attempt is never confirmed again, and its key never starts again. In no preset:
@@ -247,7 +255,7 @@ fn map(entries: &[(&str, Value)]) -> Value {
     Value::Map(entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>())
 }
 
-/// The Setting keys, each with its default and its mark: eight RISKY, the others NORMAL.
+/// The Setting keys, each with its default and its mark: RISKY or NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let machine = [PlaceKind::Vault, PlaceKind::Machine];
@@ -309,6 +317,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         // RISKY: the pack named here receives every workload's text, and its word ends an attempt and states the
         // hashes of its outputs.
         KeyDecl::new(keys::SCOPE_FILLED_BY, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&machine).risky(),
+        KeyDecl::new(
+            keys::STEER_WORLDS,
+            empty_list(),
+            empty_list(),
+            CompareRule::SubsetIsStricter,
+        )
+        .risky(),
         KeyDecl::new(keys::DECIDE_FILLED_BY, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable),
     ]
 }
