@@ -312,25 +312,6 @@ fn eval_memory(load: &Load, floor: u64) -> MeasureVerdict {
     }
 }
 
-fn check_unmeasured(machine: Id, marks: &EffectiveMarks) -> Vec<Blocker> {
-    let mut out = Vec::new();
-    if !marks.pressure_high_permille.is_valid() {
-        out.push(blocker(
-            words::PRESSURE_UNKNOWN,
-            machine,
-            keys::MACHINE_PRESSURE_HIGH_PERMILLE,
-        ));
-    }
-    if !marks.free_floor_permille.is_valid() {
-        out.push(blocker(
-            words::FREE_MEMORY_UNKNOWN,
-            machine,
-            keys::MACHINE_FREE_FLOOR_PERMILLE,
-        ));
-    }
-    out
-}
-
 fn check_published(machine: Id, load: &Load, marks: &EffectiveMarks) -> Vec<Blocker> {
     let mut out = Vec::new();
     if let Some(reason) = pressure_on_load(machine, load, marks.pressure_high_permille) {
@@ -658,15 +639,15 @@ pub fn check(
             keys::MACHINE_FREE_FLOOR_PERMILLE,
         );
     }
-    let Some(stale_after_ms) = marks.stale_after_ms.value() else {
-        return unknown_pair(machine, STALE_AFTER_MS, STALE_AFTER_MS);
-    };
     let required = observations.reading_required
         || observations.snapshot.is_some()
         || observations.pending.is_some();
     if !required {
-        return check_unmeasured(machine, marks);
+        return Vec::new();
     }
+    let Some(stale_after_ms) = marks.stale_after_ms.value() else {
+        return unknown_pair(machine, STALE_AFTER_MS, STALE_AFTER_MS);
+    };
     match classify_observations(machine, observations, stale_after_ms, now) {
         LoadSource::Published(load) => check_published(machine, load, marks),
         LoadSource::Unincorporated {

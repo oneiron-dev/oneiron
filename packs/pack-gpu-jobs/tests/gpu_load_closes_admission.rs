@@ -69,6 +69,7 @@ struct SharedScope {
 struct SharedScopeInner {
     home_id: Option<Id>,
     node_id: Option<Id>,
+    forced_machine: Option<Id>,
     by_machine: BTreeMap<Id, MachineScopeState>,
 }
 
@@ -155,13 +156,18 @@ impl SharedScope {
             .unwrap_or_default()
     }
 
+    fn force_machine(&self, machine: Option<Id>) {
+        self.inner.lock().unwrap().forced_machine = machine;
+    }
+
     fn machine_for_actor(&self, actor: Holder) -> Id {
         let g = self.inner.lock().unwrap();
-        if actor.kind == core_pack_api::decls::grant::HolderKind::Machine {
+        let default = if actor.kind == core_pack_api::decls::grant::HolderKind::Machine {
             actor.id
         } else {
             g.home_id.expect("home id set")
-        }
+        };
+        g.forced_machine.unwrap_or(default)
     }
 }
 
@@ -2301,4 +2307,552 @@ fn peer_local_machine_override_and_delegate_taint_survive_vault_reconciliation()
             panic!("Machine(node) stale_after_ms delegate taint must not be cleared: {other:?}")
         }
     }
+}
+
+struct NoopCore;
+
+impl CoreCalls for NoopCore {
+    fn call_verb(&self, _: &Name, _: &[u8]) -> core_pack_api::InnerCall {
+        core_pack_api::InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, "unused"))
+    }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
+    }
+    fn call_port(
+        &self,
+        _: &core_pack_api::PortCall,
+        _: &[u8],
+        _: Option<&core_pack_api::BoundEnvelope>,
+    ) -> core_pack_api::PortAnswer {
+        core_pack_api::PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, "unused"))
+    }
+    fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, "unused"))
+    }
+    fn read_blob(
+        &self,
+        _: &dyn View,
+        _: &RowKey,
+        _: &core_pack_api::rows::store::BlobHash,
+        _: core_pack_api::rows::store::ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, "unused"))
+    }
+    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+        unreachable!()
+    }
+}
+
+fn place_on_seeded_store(
+    rows: &[(RowKey, core_pack_api::rows::store::Row)],
+    node_id: Id,
+    order_id: Id,
+    now: u64,
+    mutate_head: impl Fn(&mut fleet::Snapshot),
+) -> (PassReport, pack_gpu_jobs::forms::OrderStateRow) {
+    let head_key = RowKey::by_id(fleet::HEAD, node_id);
+    let (store, mut write) = core_store::Store::open_in_memory();
+    let mut seed = core_pack_api::rows::store::Batch::new();
+    for (k, r) in rows {
+        if !k.table.as_str().starts_with("gpu.") {
+            continue;
+        }
+        let draft = if *k == head_key {
+            let mut snap: fleet::Snapshot = r.read_in_form().expect("snapshot head decodes");
+            mutate_head(&mut snap);
+            core_pack_api::rows::store::Draft::in_form(k.clone(), r.kind.clone(), r.place, &snap)
+                .expect("mutated snapshot encodes")
+        } else {
+            core_pack_api::rows::store::Draft::new(
+                k.clone(),
+                r.kind.clone(),
+                r.place,
+                r.body.clone(),
+            )
+        };
+        seed = seed.put(draft);
+    }
+    let stamp = core_pack_api::rows::store::Stamp {
+        who: node_id,
+        when: Moment(1),
+        basis: test_id("hold-seed"),
+        machine: node_id,
+    };
+    write
+        .apply(core_pack_api::rows::store::Change::from_batch(seed, &stamp))
+        .expect("seed applies");
+    let snap = store.snapshot();
+    let actor = core_pack_api::decls::grant::pack_holder(&pack_gpu_jobs::PACK);
+    let settings = declaration()
+        .keys
+        .into_iter()
+        .map(|k| (k.name, k.default))
+        .collect();
+    let cx = ActContext {
+        actor,
+        for_whom: actor,
+        place: world(),
+        settings,
+        at: Moment(now),
+        act: test_id("hold-place-pass"),
+        scope: core_pack_api::rows::scope::ScopeValue::nothing(actor.id, Moment(now)),
+    };
+    let ans = body()
+        .call(
+            &jobs::LOOP_PLACE,
+            &cx,
+            &snap,
+            &core_pack_api::ActInput::default().encode(),
+            &NoopCore,
+        )
+        .expect("LOOP_PLACE succeeds");
+    let report: PassReport = decode(&ans.output);
+    write
+        .apply(core_pack_api::rows::store::Change::from_batch(
+            ans.batch,
+            &core_pack_api::rows::store::Stamp {
+                when: Moment(2),
+                basis: test_id("hold-place-commit"),
+                ..stamp
+            },
+        ))
+        .expect("place batch commits");
+    let after = store.snapshot();
+    let read_input = core_pack_api::ActInput {
+        args: enc(&OrderRef { order: order_id }),
+        ..core_pack_api::ActInput::default()
+    };
+    let read_ans = body()
+        .call(
+            &verbs::ORDER_READ,
+            &cx,
+            &after,
+            &read_input.encode(),
+            &NoopCore,
+        )
+        .expect("ORDER_READ succeeds");
+    let seen: OrderSeen = decode(&read_ans.output);
+    (report, seen.state)
+}
+
+fn make_second_owner(rig: &mut Rig, name: &str) -> proofs_host::LetIn {
+    let second = rig.home.let_in(name, None);
+    let make_owner = core_gate::core_body::part_b::grant::MAKE_OWNER;
+    let made = rig.home.owner_answer(
+        make_owner.clone(),
+        &Holder::person(second.person),
+        vault_place(),
+    );
+    rig.home.done_or_confirmed(made, &make_owner);
+    second
+}
+
+fn assert_unmeasured_legacy_ignores_unproved_marks() {
+    let mut rig = Rig::open(false, false);
+    rig.serve_both();
+
+    let member = rig.home.let_in("Dan", None);
+    let powers = [
+        SETTING_SET,
+        setting_key_power(&keys::MACHINE_PRESSURE_HIGH_PERMILLE).unwrap(),
+        setting_key_power(&keys::MACHINE_FREE_FLOOR_PERMILLE).unwrap(),
+    ];
+    rig.home
+        .give(Holder::person(member.person), None, &powers, Reach::Vault);
+    for (k, v) in [
+        (fleet::STALE_AFTER_MS, Value::Int(120_000)),
+        (keys::MACHINE_PRESSURE_HIGH_PERMILLE, Value::Int(1_000)),
+        (keys::MACHINE_FREE_FLOOR_PERMILLE, Value::Int(0)),
+    ] {
+        let ans = rig.home.set_signed(Some(member.key), k, v);
+        rig.home.done_or_confirmed(ans, &SETTING_SET);
+    }
+
+    let only_node = Limits {
+        machines: vec![rig.node_id],
+        ..Limits::default()
+    };
+    let wl1 = rig.pin_workload("legacy-unproved-before-serve", Request::default(), true);
+    let ord1 = rig.place_order(wl1, only_node.clone(), Wishes::default(), Wait::Open);
+    rig.place_pass();
+    let seen1 = rig.read_order(ord1);
+    assert_eq!(seen1.state.state, OrderState::Placed { n: 1 });
+    assert_eq!(seen1.placements[0].1.machine, rig.node_id);
+    rig.sync();
+    rig.serve_node();
+    rig.sync();
+    assert_eq!(rig.scope.launches_on(rig.node_id).len(), 1);
+
+    // Even after node re-serves with Unproved marks in its PolicyObservation, legacy node still places.
+    let wl2 = rig.pin_workload("legacy-unproved-after-serve", Request::default(), true);
+    let ord2 = rig.place_order(wl2, only_node, Wishes::default(), Wait::Open);
+    rig.place_pass();
+    let seen2 = rig.read_order(ord2);
+    assert_eq!(seen2.state.state, OrderState::Placed { n: 1 });
+    assert_eq!(seen2.placements[0].1.machine, rig.node_id);
+    rig.sync();
+    rig.serve_node();
+    rig.sync();
+    assert_eq!(rig.scope.launches_on(rig.node_id).len(), 2);
+
+    // Contrast: a machine WITH a reader still refuses unproved stale_after_ms.
+    let mut reader_rig = Rig::open(false, true);
+    reader_rig.serve_both();
+    let member2 = reader_rig.home.let_in("Fay", None);
+    reader_rig.home.give(
+        Holder::person(member2.person),
+        None,
+        &[SETTING_SET],
+        Reach::Vault,
+    );
+    let stale_ans = reader_rig.home.set_signed(
+        Some(member2.key),
+        fleet::STALE_AFTER_MS,
+        Value::Int(120_000),
+    );
+    reader_rig.home.done_or_confirmed(stale_ans, &SETTING_SET);
+    let wl_r = reader_rig.pin_workload("reader-still-blocks", Request::default(), true);
+    let ord_r = reader_rig.place_order(
+        wl_r,
+        Limits {
+            machines: vec![reader_rig.node_id],
+            ..Limits::default()
+        },
+        Wishes::default(),
+        Wait::Open,
+    );
+    reader_rig.place_pass();
+    match &reader_rig.read_order(ord_r).state.state {
+        OrderState::Open { blocked, .. } => {
+            let node_b: Vec<_> = blocked
+                .iter()
+                .filter(|b| b.machine == Some(reader_rig.node_id))
+                .collect();
+            assert_eq!(node_b.len(), 2);
+            assert_eq!(node_b[0].word, words::PRESSURE_UNKNOWN);
+            assert_eq!(node_b[0].key, Some(fleet::STALE_AFTER_MS));
+            assert_eq!(node_b[1].word, words::FREE_MEMORY_UNKNOWN);
+            assert_eq!(node_b[1].key, Some(fleet::STALE_AFTER_MS));
+        }
+        other => panic!("reader node must still refuse unproved stale_after_ms: {other:?}"),
+    }
+}
+
+fn assert_widest_marks_preserve_snapshot_readiness_vetoes() {
+    // 1. Stale head stays refused with MACHINE_NOT_READY keyed STALE_AFTER_MS even under widest marks.
+    let mut rig = Rig::open(false, false);
+    rig.serve_both();
+    rig.report_and_observe(Some(100), Some(ram_cap(1_000, 500, 0)));
+    set_vault(
+        &mut rig.home,
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        Value::Int(1_000),
+    );
+    set_vault(
+        &mut rig.home,
+        keys::MACHINE_FREE_FLOOR_PERMILLE,
+        Value::Int(0),
+    );
+    rig.sync();
+    rig.serve_node();
+    rig.sync();
+
+    rig.home.machine.later(61_000);
+    let req = Request {
+        threads: 2,
+        memory_mib: 256,
+        ..Request::default()
+    };
+    let wl = rig.pin_workload("widest-stale", req.clone(), true);
+    let only_node = Limits {
+        machines: vec![rig.node_id],
+        ..Limits::default()
+    };
+    let ord = rig.place_order(wl, only_node, Wishes::default(), Wait::Open);
+    rig.place_pass();
+    match &rig.read_order(ord).state.state {
+        OrderState::Open { blocked, .. } => {
+            let node_b: Vec<_> = blocked
+                .iter()
+                .filter(|b| b.machine == Some(rig.node_id))
+                .collect();
+            assert_eq!(node_b.len(), 1);
+            assert_eq!(node_b[0].word, words::MACHINE_NOT_READY);
+            assert_eq!(node_b[0].key, Some(fleet::STALE_AFTER_MS));
+        }
+        other => panic!("stale head must refuse with machine_not_ready(stale_after_ms): {other:?}"),
+    }
+
+    // 2. Wrong-identity, future-dated, and threads-short heads stay refused under both widest marks.
+    let mut rig2 = Rig::open(false, false);
+    rig2.serve_both();
+    rig2.report_and_observe(None, None);
+    set_vault(
+        &mut rig2.home,
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        Value::Int(1_000),
+    );
+    set_vault(
+        &mut rig2.home,
+        keys::MACHINE_FREE_FLOOR_PERMILLE,
+        Value::Int(0),
+    );
+    rig2.sync();
+    rig2.serve_node();
+    rig2.sync();
+    let wl2 = rig2.pin_workload("widest-head-checks", req, true);
+    let ord2 = rig2.place_order(
+        wl2,
+        Limits {
+            machines: vec![rig2.node_id],
+            ..Limits::default()
+        },
+        Wishes::default(),
+        Wait::Open,
+    );
+    let now = rig2.home.now();
+    let node_id = rig2.node_id;
+    let rows = rig2.home.stored_rows();
+    rig2.home.reopen();
+
+    let (wrong_rep, wrong_state) = place_on_seeded_store(&rows, node_id, ord2, now, |snap| {
+        snap.stamp.machine = test_id("wrong-machine");
+    });
+    assert!(wrong_rep.placed.is_empty());
+    match wrong_state.state {
+        OrderState::Open { blocked, .. } => {
+            let b = blocked
+                .iter()
+                .find(|b| b.machine == Some(node_id))
+                .expect("wrong-identity blocker");
+            assert_eq!(b.word, words::MACHINE_NOT_READY);
+            assert_eq!(b.key, None);
+        }
+        other => panic!("wrong-identity head must refuse with machine_not_ready(None): {other:?}"),
+    }
+
+    let (future_rep, future_state) = place_on_seeded_store(&rows, node_id, ord2, now, |snap| {
+        snap.stamp.at = Moment(now + 30_000);
+    });
+    assert!(future_rep.placed.is_empty());
+    match future_state.state {
+        OrderState::Open { blocked, .. } => {
+            let b = blocked
+                .iter()
+                .find(|b| b.machine == Some(node_id))
+                .expect("future-dated blocker");
+            assert_eq!(b.word, words::MACHINE_NOT_READY);
+            assert_eq!(b.key, None);
+        }
+        other => panic!("future-dated head must refuse with machine_not_ready(None): {other:?}"),
+    }
+
+    let (threads_rep, threads_state) = place_on_seeded_store(&rows, node_id, ord2, now, |snap| {
+        snap.load.threads = Some(Capacity {
+            total: 16,
+            free: 0,
+            leased: 16,
+            ceiling: 16,
+        });
+    });
+    assert!(threads_rep.placed.is_empty());
+    match threads_state.state {
+        OrderState::Open { blocked, .. } => {
+            let b = blocked
+                .iter()
+                .find(|b| b.machine == Some(node_id))
+                .expect("threads shortage blocker");
+            assert_eq!(b.word, words::MACHINE_NOT_READY);
+            assert_eq!(b.key, None);
+        }
+        other => panic!("threads shortage must refuse with machine_not_ready(None): {other:?}"),
+    }
+
+    // Control: fresh valid head with missing pressure & RAM and sufficient threads places cleanly.
+    let (ok_rep, ok_state) = place_on_seeded_store(&rows, node_id, ord2, now, |_| {});
+    assert_eq!(ok_rep.placed, vec![(ord2, 1, node_id)]);
+    assert_eq!(ok_state.state, OrderState::Placed { n: 1 });
+}
+
+fn assert_owner_served_peer_isolated_from_issuer_machine_settings() {
+    // 1. Home never served, Second Owner runs LOOP_SERVE on node (the ONLY offer in view,
+    //    stamped by an Owner), Vault=1000, Machine(home)=500, node reports 950 -> places cleanly.
+    let mut rig = Rig::open(false, false);
+    let second = make_second_owner(&mut rig, "Gil");
+    set_vault(
+        &mut rig.home,
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        Value::Int(1_000),
+    );
+    let tight_home = rig.home.set_signed_at(
+        None,
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        SettingPlace::Machine(rig.home_id),
+        Value::Int(500),
+    );
+    rig.home.done_or_confirmed(tight_home, &SETTING_SET);
+    rig.sync();
+
+    rig.scope.force_machine(Some(rig.node_id));
+    let (bytes, _) = done(
+        rig.node
+            .call_signed(&second.key, jobs::LOOP_SERVE, &(), world()),
+        &jobs::LOOP_SERVE,
+    );
+    let _: PassReport = decode(&bytes);
+    rig.scope.force_machine(None);
+    rig.sync();
+
+    let offers: Vec<_> = rig
+        .home
+        .stored_rows()
+        .into_iter()
+        .filter(|(k, _)| k.table == pack_gpu_jobs::kinds::OFFER)
+        .collect();
+    rig.home.reopen();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(
+        offers[0].0,
+        RowKey::by_id(pack_gpu_jobs::kinds::OFFER, rig.node_id)
+    );
+    assert_eq!(offers[0].1.stamp.who, second.person.into());
+
+    rig.report_and_observe(Some(950), Some(ram_cap(1_000, 500, 0)));
+    let wl = rig.pin_workload("owner-served-peer-vault-1000", Request::default(), true);
+    let ord = rig.place_order(
+        wl,
+        Limits {
+            machines: vec![rig.node_id],
+            ..Limits::default()
+        },
+        Wishes::default(),
+        Wait::Open,
+    );
+    rig.place_pass();
+    let seen = rig.read_order(ord);
+    assert_eq!(seen.state.state, OrderState::Placed { n: 1 });
+    assert_eq!(seen.placements[0].1.machine, rig.node_id);
+
+    // 2. Vice versa: Owner sets stricter Machine(node)=500 than Vault=1000, home never served,
+    //    Second Owner runs LOOP_SERVE on node -> node is NOT opened by home's wider 1000!
+    let mut rig2 = Rig::open(false, false);
+    let second2 = make_second_owner(&mut rig2, "Hal");
+    set_vault(
+        &mut rig2.home,
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        Value::Int(1_000),
+    );
+    let powers2 = [
+        SETTING_SET,
+        setting_key_power(&keys::MACHINE_PRESSURE_HIGH_PERMILLE).unwrap(),
+    ];
+    rig2.home
+        .give(Holder::person(second2.person), None, &powers2, Reach::Vault);
+    rig2.sync();
+    let tight_node = rig2.node.set_signed_at(
+        Some(second2.key),
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        SettingPlace::Machine(rig2.node_id),
+        Value::Int(500),
+    );
+    rig2.node.done_or_confirmed(tight_node, &SETTING_SET);
+
+    rig2.scope.force_machine(Some(rig2.node_id));
+    let (bytes2, _) = done(
+        rig2.node
+            .call_signed(&second2.key, jobs::LOOP_SERVE, &(), world()),
+        &jobs::LOOP_SERVE,
+    );
+    let _: PassReport = decode(&bytes2);
+    rig2.scope.force_machine(None);
+    rig2.sync();
+
+    rig2.report_and_observe(Some(700), Some(ram_cap(1_000, 500, 0)));
+    let wl2 = rig2.pin_workload("owner-served-peer-strict-node", Request::default(), true);
+    let ord2 = rig2.place_order(
+        wl2,
+        Limits {
+            machines: vec![rig2.node_id],
+            ..Limits::default()
+        },
+        Wishes::default(),
+        Wait::Open,
+    );
+    rig2.place_pass();
+    match &rig2.read_order(ord2).state.state {
+        OrderState::Open { blocked, .. } => {
+            let ws: Vec<Name> = blocked
+                .iter()
+                .filter(|b| b.machine == Some(rig2.node_id))
+                .map(|b| b.word.clone())
+                .collect();
+            assert_eq!(ws, vec![words::PRESSURE_HIGH]);
+        }
+        other => panic!("stricter Machine(node)=500 must not be opened by Vault=1000: {other:?}"),
+    }
+
+    // 3. Delegate route: node's own machine writes Machine(node)=500, home never served,
+    //    Second Owner runs LOOP_SERVE on node -> local delegate taint is NOT erased by Vault=1000!
+    let mut rig3 = Rig::open(false, false);
+    let second3 = make_second_owner(&mut rig3, "Ivy");
+    set_vault(
+        &mut rig3.home,
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        Value::Int(1_000),
+    );
+    let powers = [
+        SETTING_SET,
+        setting_key_power(&keys::MACHINE_PRESSURE_HIGH_PERMILLE).unwrap(),
+    ];
+    rig3.home
+        .give(Holder::machine(rig3.node_id), None, &powers, Reach::Vault);
+    rig3.sync();
+    let del = rig3.node.set_signed_at(
+        None,
+        keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+        SettingPlace::Machine(rig3.node_id),
+        Value::Int(500),
+    );
+    rig3.node.done_or_confirmed(del, &SETTING_SET);
+
+    rig3.scope.force_machine(Some(rig3.node_id));
+    let (bytes3, _) = done(
+        rig3.node
+            .call_signed(&second3.key, jobs::LOOP_SERVE, &(), world()),
+        &jobs::LOOP_SERVE,
+    );
+    let _: PassReport = decode(&bytes3);
+    rig3.scope.force_machine(None);
+    rig3.sync();
+
+    rig3.report_and_observe(Some(100), Some(ram_cap(1_000, 500, 0)));
+    let wl3 = rig3.pin_workload("owner-served-peer-delegate-node", Request::default(), true);
+    let ord3 = rig3.place_order(
+        wl3,
+        Limits {
+            machines: vec![rig3.node_id],
+            ..Limits::default()
+        },
+        Wishes::default(),
+        Wait::Open,
+    );
+    rig3.place_pass();
+    match &rig3.read_order(ord3).state.state {
+        OrderState::Open { blocked, .. } => {
+            let ws: Vec<Name> = blocked
+                .iter()
+                .filter(|b| b.machine == Some(rig3.node_id))
+                .map(|b| b.word.clone())
+                .collect();
+            assert_eq!(ws, vec![words::PRESSURE_UNKNOWN]);
+        }
+        other => panic!("Machine(node) delegate taint must not be opened by Vault=1000: {other:?}"),
+    }
+}
+
+#[test]
+fn admission_hold_three_defect_regressions() {
+    assert_unmeasured_legacy_ignores_unproved_marks();
+    assert_widest_marks_preserve_snapshot_readiness_vetoes();
+    assert_owner_served_peer_isolated_from_issuer_machine_settings();
 }

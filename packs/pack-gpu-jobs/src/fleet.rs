@@ -575,18 +575,7 @@ fn peer_policy(
     if !same_commit || !same_reporter || behind_enrolled {
         return unproved;
     }
-    let unique_owner_offer = c.core.owners().ok().is_some_and(|owners| {
-        (c.cx.actor_is_owner(&owners) || c.own)
-            && owners.contains(&or.stamp.who)
-            && c.view
-                .scan(&kinds::OFFER, &[])
-                .into_iter()
-                .filter(|(_, row)| owners.contains(&row.stamp.who))
-                .count()
-                == 1
-    });
-    let actor_is_machine =
-        (c.cx.actor == Holder::machine(machine) && or.stamp.who == machine) || unique_owner_offer;
+    let actor_is_machine = c.cx.actor == Holder::machine(machine) && or.stamp.who == machine;
     PeerPolicy {
         paired: true,
         actor_is_machine,
@@ -623,18 +612,11 @@ fn compose_assessment(
         expected_generation,
     };
     let admission_reasons = admission::check(machine, &obs, &marks, c.cx.at);
-    let valid_freshness = policy_paired && marks.stale_after_ms.is_valid();
-    let both_widest = valid_freshness
-        && marks.pressure_high_permille.is_owner_widest_pressure()
+    let waive_missing_ram = policy_paired
+        && marks.stale_after_ms.is_valid()
         && marks.free_floor_permille.is_owner_widest_memory();
-    let waive_missing_ram = valid_freshness && marks.free_floor_permille.is_owner_widest_memory();
-    let skip_stale_snap = both_widest
-        && head
-            .as_ref()
-            .is_some_and(|h| h.stale || h.stamp.machine != machine || h.stamp.at > c.cx.at);
-    let assess_snap = if skip_stale_snap { None } else { head.as_ref() };
     let (origin, mut ordinary) = snapshot::assess_parts(
-        assess_snap,
+        head.as_ref(),
         pin,
         order,
         machine,
@@ -649,13 +631,20 @@ fn compose_assessment(
             ordinary
         }
         AssessOrigin::SnapshotFreshCapacity | AssessOrigin::SnapshotUnavailable => {
-            if !admission_reasons.is_empty() {
-                admission_reasons
-            } else {
+            if admission_reasons.is_empty() {
                 ordinary
+            } else {
+                admission_reasons
             }
         }
-        AssessOrigin::Fit => admission_reasons,
+        AssessOrigin::Fit if !admission_reasons.is_empty() => admission_reasons,
+        AssessOrigin::Fit if head.as_ref().is_some_and(|h| h.stamp.at > c.cx.at) => {
+            vec![crate::blocker::because(
+                crate::words::MACHINE_NOT_READY,
+                Some(machine),
+            )]
+        }
+        AssessOrigin::Fit => Vec::new(),
     }
 }
 
