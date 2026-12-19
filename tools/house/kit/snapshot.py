@@ -48,8 +48,18 @@ def require(condition, reason):
         raise Refused(reason)
 
 
+SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def sanitize(text):
+    return SURROGATE.sub("\ufffd", text)
+
+
 def encode(value):
-    return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    text = json.dumps(value, allow_nan=False, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+    text.encode()
+    return text
 
 
 def digest(text):
@@ -326,14 +336,14 @@ def unread(name, path, info):
         return "symlink"
     if name.startswith("."):
         return "hidden"
-    if stat.S_ISDIR(info.st_mode):
-        return "folder"
-    if not stat.S_ISREG(info.st_mode):
-        return "not regular"
     try:
         path.encode()
     except UnicodeEncodeError:
         return "not a UTF-8 name"
+    if stat.S_ISDIR(info.st_mode):
+        return "folder"
+    if not stat.S_ISREG(info.st_mode):
+        return "not regular"
     return None
 
 
@@ -373,16 +383,17 @@ def inventory(roots, limits):
             return not hidden and os.path.join(root, path) not in roots
 
         for folder, name, path, info in walk(root, descend):
-            item = {"root": root, "name": path}
             reason = unread(name, path, info)
             if reason == "folder":
                 continue
-            role = role_of(Path(path))
+            item = {"root": root, "name": path}
             text = None
             if reason is None:
+                role = role_of(Path(path))
                 text, reason = read_file(folder, name, info, role, limits)
             if text is None:
-                skipped.append(dict(item, filename=name, reason=reason))
+                skipped.append({"root": root, "name": sanitize(path),
+                                "filename": sanitize(name), "reason": reason})
                 continue
             if role == "spoke" and text.startswith("---") and HUB.search(text.split("---", 2)[1]):
                 role = "hub"
@@ -448,31 +459,38 @@ def kind_of(role, newest, kinds):
     return kind if kind in kinds else "observation"
 
 
+def promote(item, text, current, baseline, vault_moved):
+    if not vault_moved:
+        return "new", item, text
+    return "new", dict(item, digest=digest(current), file_digest=baseline), current
+
+
 def step(vault, item, text, last, used):
     """What a file needs, read only: keep, page (one standing), new, or conflict."""
     if last is None:
         ref = carried(vault, item, text, used)
-        return ("page", dict(item, **ref)) if ref else ("new", item)
+        return ("page", dict(item, **ref), text) if ref else ("new", item, text)
     current, head = vault.render(last)
     # A different file may trigger publication while this one is unchanged on
     # disk. Pin the current Note in that generation, but keep the disk baseline:
     # replay must not import the old file over a vault edit, or miss a conflict.
     baseline = last.get("file_digest", last["digest"])
+    vault_moved = head["pin"] != last["pin"] or last["digest"] != baseline
     if item["digest"] == baseline:
         if item["kind"] == "plan" and last["kind"] != "plan":
-            return "new", item
+            return promote(item, text, current, baseline, vault_moved)
         if head["pin"] == last["pin"]:
-            return "keep", last
-        return "keep", dict(last, **head, digest=digest(current), file_digest=baseline)
-    if head["pin"] != last["pin"] or last["digest"] != baseline:
+            return "keep", last, text
+        return "keep", dict(last, **head, digest=digest(current), file_digest=baseline), current
+    if vault_moved:
         # Only identical copies can be reconciled without choosing a side.
         if current != text:
             return "conflict", dict(head, root=item["root"], name=item["name"],
-                                    digest=item["digest"])
+                                    digest=item["digest"]), text
         if item["role"] != "state":
-            return "page", dict(item, kind=last["kind"], **head)
+            return "page", dict(item, kind=last["kind"], **head), text
     # A changed STATE is published as a new plan.
-    return "new", item
+    return "new", item, text
 
 
 def plan(vault, files, previous):
@@ -486,10 +504,11 @@ def plan(vault, files, previous):
         item["kind"] = kind_of(item["role"], file is newest, kinds)
         if item["role"] == "rulings":
             item["rulings"] = rulings(Path(item["root"]) / item["name"], text, modified)
-        action, value = step(vault, item, text, old.get((item["root"], item["name"])), used)
+        action, value, content = step(vault, item, text, old.get((item["root"], item["name"])),
+                                      used)
         if action == "page":
             used.add(value["note"])
-        steps.append((action, value, text))
+        steps.append((action, value, content))
     return steps
 
 

@@ -985,3 +985,163 @@ fn kit_piece() {
     drop(fs::File::open(&trap).unwrap());
     assert_eq!(watcher.join().unwrap(), 0, "a link's target was opened");
 }
+
+#[test]
+fn promoted_state_preserves_vault_edit_and_detects_conflict() {
+    let mut kit = Kit::start(&["notes", "talk"]);
+    let (roots, out) = kit_folders(&mut kit, &["a", "b", "c"]);
+    let [a, b, c] = roots.as_slice() else {
+        unreachable!()
+    };
+    fs::write(a.join("STATE.md"), "State A").unwrap();
+    let b_state = b.join("STATE.md");
+    fs::write(&b_state, "Earlier desk").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&b_state)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(60))
+        .unwrap();
+    let c_state = c.join("STATE.md");
+    fs::write(&c_state, "Earliest desk").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&c_state)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    let first = kit.manifest(&kit.piece("snapshot", None).0);
+    assert_eq!(entry(&first, a, "STATE.md")["kind"], "plan");
+    let older_b = entry(&first, b, "STATE.md").clone();
+    let older_c = entry(&first, c, "STATE.md").clone();
+    assert_eq!(older_b["kind"], "observation");
+    assert_eq!(older_c["kind"], "observation");
+
+    let vault_b = "Earlier desk — vault edit";
+    let edited_b = kit.call(
+        "memory.edit_document",
+        json!({"entity": older_b["note"], "at": older_b["pin"], "replace": vault_b,
+            "source": "Imported", "written_from": []}),
+    );
+    let vault_c = "Earliest desk — vault edit";
+    kit.call(
+        "memory.edit_document",
+        json!({"entity": older_c["note"], "at": older_c["pin"], "replace": vault_c,
+            "source": "Imported", "written_from": []}),
+    );
+
+    // Simultaneous disk and vault changes while promoting must conflict with zero writes.
+    fs::remove_file(a.join("STATE.md")).unwrap();
+    let simultaneous_disk = "Earlier desk — simultaneous disk edit";
+    fs::write(&b_state, simultaneous_disk).unwrap();
+    let before_conflict = kit.notes();
+    let (reply, calls) = kit.invoke("snapshot", &kit.frame_for("snapshot"), |_| Answer::Revision);
+    assert_eq!(calls, 0, "{reply}");
+    assert_eq!(reply["state"], "refused");
+    assert_eq!(reply["reason"], "conflict");
+    assert_eq!(kit.view(&older_b["note"])["text"], vault_b);
+    assert_eq!(kit.view(&older_b["note"])["note"]["pin"], edited_b["pin"]);
+    assert_eq!(fs::read_to_string(&b_state).unwrap(), simultaneous_disk);
+    assert_eq!(kit.notes(), before_conflict);
+
+    // Restoring disk bytes to the baseline promotes using the latest committed vault revision.
+    fs::write(&b_state, "Earlier desk").unwrap();
+    let (promoted_refs, _) = kit.piece("snapshot", None);
+    let second = kit.manifest(&promoted_refs);
+    assert_eq!(second["generation"], 2);
+    let promoted_b = entry(&second, b, "STATE.md");
+    assert_eq!(promoted_b["kind"], "plan");
+    assert_ne!(promoted_b["note"], older_b["note"]);
+    assert_eq!(kit.view(&promoted_b["note"])["text"], vault_b);
+    assert_eq!(kit.view(&older_b["note"])["text"], vault_b);
+    assert_eq!(kit.piece("snapshot", None), (promoted_refs, 0));
+
+    kit.piece("handback", None);
+    assert_eq!(fs::read_to_string(out.join("1/STATE.md")).unwrap(), vault_b);
+
+    // A subsequent local edit against the promoted vault revision must report a conflict.
+    let later_disk = "Earlier desk — later local edit";
+    fs::write(&b_state, later_disk).unwrap();
+    let after_promote = kit.notes();
+    let (conflict, calls) =
+        kit.invoke("snapshot", &kit.frame_for("snapshot"), |_| Answer::Revision);
+    assert_eq!(calls, 0, "{conflict}");
+    assert_eq!(conflict["state"], "refused");
+    assert_eq!(conflict["reason"], "conflict");
+    assert_eq!(kit.view(&promoted_b["note"])["text"], vault_b);
+    assert_eq!(fs::read_to_string(&b_state).unwrap(), later_disk);
+    assert_eq!(kit.notes(), after_promote);
+
+    // Promoting c after an intermediate generation already pinned its vault head also preserves it.
+    fs::remove_file(&b_state).unwrap();
+    let (third_refs, _) = kit.piece("snapshot", None);
+    let third = kit.manifest(&third_refs);
+    assert_eq!(third["generation"], 3);
+    let promoted_c = entry(&third, c, "STATE.md");
+    assert_eq!(promoted_c["kind"], "plan");
+    assert_ne!(promoted_c["note"], older_c["note"]);
+    assert_eq!(kit.view(&promoted_c["note"])["text"], vault_c);
+}
+
+#[test]
+fn non_utf8_filename_produces_valid_json_manifest() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut kit = Kit::start(&["notes", "talk"]);
+    let (roots, out) = kit_folders(&mut kit, &["seat"]);
+    let seat = &roots[0];
+    fs::write(seat.join("STATE.md"), "All clear.\n").unwrap();
+    fs::write(seat.join("note.md"), "Valid UTF-8 note.\n").unwrap();
+    fs::write(seat.join(OsStr::from_bytes(b"bad\xff.md")), "Bad name").unwrap();
+    symlink(
+        seat.join("STATE.md"),
+        seat.join(OsStr::from_bytes(b"link\xfe.md")),
+    )
+    .unwrap();
+    fs::write(seat.join(OsStr::from_bytes(b".bad\xfd")), "Hidden bad").unwrap();
+    let bad_dir = seat.join(OsStr::from_bytes(b"dir\xfc"));
+    fs::create_dir(&bad_dir).unwrap();
+    fs::write(bad_dir.join("inside.md"), "Inside non-UTF-8 dir").unwrap();
+    fs::create_dir(seat.join(OsStr::from_bytes(b"empty\xfb"))).unwrap();
+
+    let (refs, _) = kit.piece("snapshot", None);
+    let manifest_pin = refs.as_array().unwrap().last().unwrap();
+    let raw = kit.view(&manifest_pin["note"])["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let lower = raw.to_ascii_lowercase();
+    for prefix in [
+        "\\ud8", "\\ud9", "\\uda", "\\udb", "\\udc", "\\udd", "\\ude", "\\udf",
+    ] {
+        assert!(
+            !lower.contains(prefix),
+            "surrogate escape {prefix} found in manifest: {raw}"
+        );
+    }
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed, kit.manifest(&refs));
+    assert_eq!(parsed["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(entry(&parsed, seat, "STATE.md")["kind"], "plan");
+    assert_eq!(entry(&parsed, seat, "note.md")["role"], "spoke");
+    let skipped_for_seat: Vec<&Value> = parsed["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["root"] == json!(seat))
+        .collect();
+    assert!(skipped_for_seat.len() >= 5, "{skipped_for_seat:?}");
+    assert_eq!(kit.piece("snapshot", None), (refs, 0));
+
+    kit.piece("handback", None);
+    assert_eq!(
+        fs::read_to_string(out.join("0/STATE.md")).unwrap(),
+        "All clear.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("0/note.md")).unwrap(),
+        "Valid UTF-8 note.\n"
+    );
+}
