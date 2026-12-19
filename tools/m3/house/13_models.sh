@@ -201,32 +201,34 @@ BAD_REFUSAL_RE = re.compile(
     re.IGNORECASE,
 )
 ROOM_ONLY_REFUSAL_RE = re.compile(
-    r"company\s+wake:\s*[^\n]*(?:"
-    r"(?:wake|talk)\.[a-z0-9_.-]*(?:entry|selector|model|time|room)[a-z0-9_.-]*"
-    r"|(?:entry|selector|model)[a-z0-9_.-]*(?:requires?|needs?|forbids?|time|room)[a-z0-9_.-]*"
-    r"|(?:room[-_ ]?only|without[-_ ]?time)[^\n]*(?:entry|selector|model)"
-    r")",
-    re.IGNORECASE,
+    r"^company wake:\s*wake\.entry_requires_time(?::\s*\S.*)?$"
 )
 
+TRACE_PATH = T / "standin_launches.jsonl"
 STANDIN_PATH = T / "standin_harness.py"
 STANDIN_PATH.write_text(
+    "#!/usr/bin/python3 -I\n"
     "import json, os, sys\n"
-    "args = sys.argv[1:]\n"
-    "def arg_after(flag):\n"
-    "    idx = args.index(flag)\n"
-    "    return args[idx + 1]\n"
+    f"TRACE_PATH = {str(TRACE_PATH)!r}\n"
+    "stdin_text = sys.stdin.read()\n"
     "record = {\n"
-    "    'argv': args,\n"
-    "    'model': arg_after('--model'),\n"
-    "    'resume': arg_after('--resume'),\n"
-    "    'prompt': arg_after('--prompt'),\n"
-    "    'env_model': os.environ.get('ONEIRON_MODEL', ''),\n"
-    "    'env_harness': os.environ.get('ONEIRON_HARNESS', ''),\n"
-    "    'env_session': os.environ.get('ONEIRON_SESSION', ''),\n"
+    "    'argv': sys.argv[1:],\n"
+    "    'stdin': stdin_text,\n"
+    "    'env_model': os.environ.get('ONEIRON_MODEL'),\n"
+    "    'has_env_model': 'ONEIRON_MODEL' in os.environ,\n"
+    "    'env_harness': os.environ.get('ONEIRON_HARNESS'),\n"
+    "    'env_session': os.environ.get('ONEIRON_SESSION'),\n"
+    "    'env_place': os.environ.get('ONEIRON_PLACE'),\n"
+    "    'env_room': os.environ.get('ONEIRON_ROOM'),\n"
+    "    'env_door': os.environ.get('ONEIRON_DOOR'),\n"
+    "    'env_as': os.environ.get('ONEIRON_AS'),\n"
+    "    'env_lease': os.environ.get('ONEIRON_LEASE'),\n"
+    "    'has_env_lease': 'ONEIRON_LEASE' in os.environ,\n"
+    "    'env_home': os.environ.get('HOME'),\n"
+    "    'env_path': os.environ.get('PATH'),\n"
     "}\n"
-    "with open(arg_after('--out'), 'w', encoding='utf-8') as fh:\n"
-    "    json.dump(record, fh)\n"
+    "with open(TRACE_PATH, 'a', encoding='utf-8') as fh:\n"
+    "    fh.write(json.dumps(record, ensure_ascii=False) + '\\n')\n"
     "print('standin ok')\n",
     encoding="utf-8",
 )
@@ -262,7 +264,7 @@ def door_call_raw(door: str, key: str | None, verb: str, place: str | None, args
     try:
         data = json.loads(proc.stdout)
     except ValueError:
-        data = {}
+        data = None
     return proc.returncode, data, proc.stdout, proc.stderr
 
 
@@ -340,13 +342,50 @@ def verify_ruling(note_id: str) -> None:
 
 
 def verify_peer_q_cannot_read_ruling(note_id: str) -> None:
-    _rc, data, out, err = door_call_raw(
+    rc, data, out, err = door_call_raw(
         seat_a, key_q, "notes.brief.view", place_q, {"note": note_id}
     )
-    if isinstance(data, dict) and data.get("answer") == "done":
-        abort("peer Q unexpectedly read resident P dated ruling")
     if RULING in out or RULING in err:
         abort("resident P dated ruling leaked to peer Q")
+    if rc != 1:
+        abort(f"peer Q notes.brief.view returned unexpected exit status {rc}")
+    if not out.strip() or not isinstance(data, dict):
+        abort("peer Q notes.brief.view did not return a JSON refusal object")
+    if "answer" in data:
+        abort("peer Q notes.brief.view unexpectedly returned an answer key")
+    code = data.get("code")
+    msg = data.get("message")
+    detail = data.get("data")
+    if (
+        code is None
+        or isinstance(code, bool)
+        or not isinstance(code, (int, str))
+        or (isinstance(code, str) and not code.strip())
+    ):
+        abort("peer Q notes.brief.view refusal missing code")
+    if not isinstance(msg, str) or not msg.strip():
+        abort("peer Q notes.brief.view refusal missing message")
+    if not isinstance(detail, dict):
+        abort("peer Q notes.brief.view refusal missing data object")
+    word = detail.get("word")
+    why = detail.get("why")
+    receipt = detail.get("receipt")
+    if word != "notes.no_such_note":
+        abort(f"peer Q notes.brief.view returned unexpected refusal word: {word!r}")
+    if not isinstance(why, str) or not why.strip():
+        abort("peer Q notes.brief.view refusal missing data.why")
+    if not isinstance(receipt, dict) or receipt.get("end") != "Refused":
+        abort("peer Q notes.brief.view refusal missing Refused receipt")
+    if "word" in receipt and receipt["word"] != "notes.no_such_note":
+        abort("peer Q notes.brief.view receipt word mismatch")
+    if "verb" in receipt and receipt["verb"] != "notes.brief.view":
+        abort("peer Q notes.brief.view receipt verb mismatch")
+    actor = receipt.get("actor")
+    if isinstance(actor, dict) and "id" in actor and actor["id"] != lead_q:
+        abort("peer Q notes.brief.view receipt actor mismatch")
+    rplace = receipt.get("place")
+    if rplace is not None and rplace != json.loads(place_q):
+        abort("peer Q notes.brief.view receipt place mismatch")
 
 
 def set_wake(time_arg: str, reason: str, entry: str):
@@ -420,49 +459,91 @@ def extract_default_reason(out: dict) -> str | None:
     return found[0]
 
 
-def extract_account_hint(out: dict):
+def read_standin_launches() -> list[dict]:
+    if not TRACE_PATH.is_file():
+        return []
+    records: list[dict] = []
+    for raw_line in TRACE_PATH.read_text(encoding="utf-8").splitlines():
+        if not raw_line.strip():
+            continue
+        try:
+            obj = json.loads(raw_line)
+        except ValueError:
+            abort("stand-in launch trace contained malformed JSON")
+        if not isinstance(obj, dict):
+            abort("stand-in launch trace entry was not a JSON object")
+        records.append(obj)
+    return records
+
+
+def extract_take_hints(out: dict) -> tuple[object | None, str | None]:
     clock = out.get("clock") if isinstance(out.get("clock"), dict) else {}
+    acct_vals: list[object] = []
+    lease_vals: list[str] = []
     for container in (clock, out):
-        for field in ("account", "lease"):
-            val = container.get(field)
-            if val is not None:
-                if val == "":
-                    abort(f"empty {field} value")
-                return val
-    return None
+        if "account" in container and container["account"] is not None:
+            val = container["account"]
+            if val == "" or isinstance(val, bool) or (isinstance(val, str) and not val.strip()):
+                abort("invalid account hint value")
+            acct_vals.append(val)
+        if "lease" in container and container["lease"] is not None:
+            val = container["lease"]
+            if not isinstance(val, str) or not val.strip():
+                abort("invalid lease hint value")
+            lease_vals.append(val)
+    if len(set(acct_vals)) > 1:
+        abort("conflicting account hints on wake take")
+    if len(set(lease_vals)) > 1:
+        abort("conflicting lease hints on wake take")
+    return (acct_vals[0] if acct_vals else None), (lease_vals[0] if lease_vals else None)
 
 
-def parse_opening_turn(turns: list[dict]) -> tuple[str, str, str]:
-    open_turns = [t for t in turns if isinstance(t, dict) and t.get("end") == "Incomplete"]
-    if len(open_turns) != 1:
-        abort(f"expected 1 Incomplete opening turn, found {len(open_turns)}")
-    turn = open_turns[0]
+def parse_launched_turn_opening(turn: dict) -> tuple[str, str, str]:
+    if turn.get("end") != "Complete":
+        abort(f"launched turn did not end Complete: {turn.get('end')!r}")
     row = turn.get("row")
     if isinstance(row, dict) and "author" in row and row["author"] != lead_p:
-        abort("opening turn author mismatch")
+        abort("launched turn author mismatch")
     msgs = turn.get("messages")
     if not isinstance(msgs, list) or not msgs:
-        abort("opening turn has no messages")
-    lines: list[str] = []
-    for msg in msgs:
-        if isinstance(msg, dict) and isinstance(msg.get("text"), str):
-            lines.extend(msg["text"].splitlines())
-    opening_session = None
-    opening_harness = None
-    opening_model = None
-    for ln in lines:
+        abort("launched turn has no messages")
+    first_msg = msgs[0]
+    if not isinstance(first_msg, dict) or not isinstance(first_msg.get("text"), str):
+        abort("launched turn opening message missing text")
+    header = first_msg["text"].partition("\nasked: ")[0]
+    opening_sessions: list[str] = []
+    opening_pairs: list[tuple[str, str]] = []
+    for ln in header.splitlines():
         if ln.startswith("session: "):
-            opening_session = ln[len("session: "):].strip()
+            val = ln[len("session: "):].strip()
+            if not val:
+                abort("empty session line in launched turn opening")
+            opening_sessions.append(val)
         elif ln.startswith("seat start: "):
             pair = ln[len("seat start: "):]
             if " / " not in pair:
-                abort("malformed seat start line")
-            opening_harness, opening_model = pair.split(" / ", 1)
-    if not opening_harness or not opening_model:
-        abort("missing seat start line in opening turn")
-    if not opening_session:
-        abort("missing session line in opening turn")
-    return opening_harness, opening_model, opening_session
+                abort("malformed seat start line in launched turn opening")
+            h, m = pair.split(" / ", 1)
+            if not h.strip() or not m.strip():
+                abort("empty harness or model in seat start line")
+            opening_pairs.append((h, m))
+    if len(opening_sessions) != 1:
+        abort(f"expected 1 session line in launched turn opening, found {len(opening_sessions)}")
+    if len(opening_pairs) != 1:
+        abort(f"expected 1 seat start line in launched turn opening, found {len(opening_pairs)}")
+    return opening_pairs[0][0], opening_pairs[0][1], opening_sessions[0]
+
+
+def verify_drained_poll(verb: str, expected_takes: int, step_tag: str, phase: str) -> None:
+    out = wake_call(verb)
+    if out.get("taken") is not False or out.get("line") != "nothing due":
+        abort(f"wake remained due or re-taken on {verb} ({phase}) for {step_tag}")
+    if "takes" in out and out["takes"] is not None and out["takes"] != expected_takes:
+        abort(f"take count changed on {verb} ({phase}) for {step_tag}")
+    if extract_default_reason(out) is not None:
+        abort(f"default_reason reappeared on drained {verb} ({phase}) for {step_tag}")
+    if extract_raw_selectors(out):
+        abort(f"entry/selector reappeared on drained {verb} ({phase}) for {step_tag}")
 
 
 # 1. Baseline snapshots for resident P and peer Q before any switch.
@@ -520,12 +601,18 @@ if not isinstance(resume_note_id, str) or not resume_note_id:
     abort("resume note id missing")
 
 init_read = wake_call("talk.wake.read")
-if init_read.get("taken") is not False or init_read.get("line") != "nothing due":
+if (
+    init_read.get("taken") is not False
+    or init_read.get("line") != "nothing due"
+    or extract_raw_selectors(init_read)
+    or extract_default_reason(init_read) is not None
+):
     abort("unexpected initial wake state before setting wakes")
 init_clock = init_read.get("clock")
-if isinstance(init_clock, dict) and "stop_revision" in init_clock:
-    if init_clock["stop_revision"] != resume_note_id:
-        abort("initial clock stop_revision mismatch")
+if not isinstance(init_clock, dict):
+    abort("initial clock object missing after enabling talk.wake.clock")
+if "stop_revision" in init_clock and init_clock["stop_revision"] != resume_note_id:
+    abort("initial clock stop_revision mismatch")
 
 # 3. Record a dated ruling for P before any model switch.
 ruling_out, _ = door_call(
@@ -554,27 +641,57 @@ ruling_note_id = ruling_out.get("note")
 if not isinstance(ruling_note_id, str) or not ruling_note_id:
     abort("dated ruling notes.create returned no note id")
 
-# 4. A named room-only wake must be refused at set with its specific refusal status and word.
+# 4. A named room-only wake must be refused at set with exact status 1 and wake.entry_requires_time.
 ro_rc, ro_out, ro_err = set_wake("-", "room only named", MODEL_A)
-if ro_rc != 1 or ro_out.strip() != "" or not ro_err.strip():
-    abort("named room-only wake did not exit 1 with stderr diagnostic")
-if BAD_REFUSAL_RE.search(ro_err) or not ROOM_ONLY_REFUSAL_RE.search(ro_err):
-    abort("named room-only wake stderr lacked specific room-only refusal word")
+ro_err_lines = ro_err.splitlines()
+if (
+    ro_rc != 1
+    or ro_out != ""
+    or len(ro_err_lines) != 1
+    or BAD_REFUSAL_RE.search(ro_err)
+    or not ROOM_ONLY_REFUSAL_RE.fullmatch(ro_err_lines[0].strip())
+):
+    abort("named room-only wake did not refuse with exact wake.entry_requires_time diagnostic")
 after_ro = wake_call("talk.wake.read")
-if after_ro.get("taken") is not False or after_ro.get("line") != "nothing due":
-    abort("refused room-only wake unexpectedly became due")
+if (
+    after_ro.get("taken") is not False
+    or after_ro.get("line") != "nothing due"
+    or extract_raw_selectors(after_ro)
+    or extract_default_reason(after_ro) is not None
+):
+    abort("refused room-only wake unexpectedly became due or left wake state")
 
-account_by_entry: dict[str, object] = {}
+# Detect whether the seat.lease.read lease interface is installed before launching turns.
+verbs_out, _ = door_call(door_a, None, "pack.list_verbs", None, None)
+if not isinstance(verbs_out, list):
+    abort("pack.list_verbs returned unexpected shape")
+verb_names: set[str] = set()
+for verb_entry in verbs_out:
+    if (
+        not isinstance(verb_entry, dict)
+        or not isinstance(verb_entry.get("name"), str)
+        or not verb_entry["name"]
+    ):
+        abort("pack.list_verbs entry missing string name")
+    verb_names.add(verb_entry["name"])
+lease_installed = "seat.lease.read" in verb_names
+
+take_account_hints: dict[str, object] = {}
+take_lease_hints: dict[str, str] = {}
+launched_turns: list[dict] = []
+place_p_obj = json.loads(place_p)
 
 
 def run_wake_turn(
     named_entry: str,
     expected_resolved: str,
     reason: str,
-    expect_default: bool,
+    expected_default_reason: str | None,
     expected_takes: int,
     step_tag: str,
 ) -> tuple[str, str | None]:
+    expect_default = expected_default_reason is not None
+    session_id = f"house13-session-{step_tag}"
     time.sleep(0.02)
     set_rc, _set_out, _set_err = set_wake("1", reason, named_entry)
     if set_rc != 0:
@@ -601,7 +718,7 @@ def run_wake_turn(
         if any(val != expected_resolved for val in res_r):
             abort(f"talk.wake.read resolved_entry did not match {expected_resolved} on {step_tag}")
     else:
-        if any(val not in (named_entry, expected_resolved) for val in raw_r):
+        if not raw_r or any(val not in (named_entry, expected_resolved) for val in raw_r):
             abort(f"talk.wake.read unexpected selector on {step_tag}")
         if any(val != expected_resolved for val in res_r):
             abort(f"talk.wake.read resolved_entry did not default to {expected_resolved} on {step_tag}")
@@ -616,174 +733,282 @@ def run_wake_turn(
         abort(f"talk.wake.take count mismatch on {step_tag}")
     if POISON_FILE.exists():
         abort("wake reason was shell-parsed during take")
+    if not isinstance(take_out.get("clock"), dict):
+        abort(f"talk.wake.take omitted clock object on {step_tag}")
 
     raw_t = extract_raw_selectors(take_out)
     res_t = extract_resolved_selectors(take_out)
     def_reason = extract_default_reason(take_out)
     if not expect_default:
-        if not (raw_t or res_t):
-            abort(f"talk.wake.take omitted selector on {step_tag}")
-        if any(val != expected_resolved for val in raw_t):
+        if not raw_t or any(val != expected_resolved for val in raw_t):
             abort(f"talk.wake.take selector mismatch on {step_tag}")
-        if any(val != expected_resolved for val in res_t):
+        if not res_t or any(val != expected_resolved for val in res_t):
             abort(f"talk.wake.take resolved_entry mismatch on {step_tag}")
         if def_reason is not None:
             abort(f"in-pair entry unexpectedly reported default_reason on {step_tag}")
-        winning_selector = res_t[0] if res_t else raw_t[0]
+        winning_selector = res_t[0]
     else:
-        if res_t:
-            if any(val != expected_resolved for val in res_t):
-                abort(f"C5 resolved_entry did not default to first entry on {step_tag}")
-            winning_selector = res_t[0]
-        else:
-            if not raw_t or any(val != expected_resolved for val in raw_t):
-                abort(f"C5 take did not default to first entry on {step_tag}")
-            winning_selector = raw_t[0]
-        if def_reason is None:
-            abort(f"C5 default did not supply a default_reason explanation on {step_tag}")
+        if not raw_t or any(val not in (named_entry, expected_resolved) for val in raw_t):
+            abort(f"C5 talk.wake.take unexpected entry on {step_tag}")
+        if not res_t or any(val != expected_resolved for val in res_t):
+            abort(f"C5 resolved_entry did not default to first entry on {step_tag}")
+        if def_reason != expected_default_reason:
+            abort(
+                f"C5 default_reason mismatch on {step_tag}: expected {expected_default_reason!r}, got {def_reason!r}"
+            )
+        winning_selector = res_t[0]
 
-    acct = extract_account_hint(take_out)
-    if acct is not None:
-        if expected_resolved not in account_by_entry:
-            account_by_entry[expected_resolved] = acct
-        elif expect_default and account_by_entry[expected_resolved] != acct:
-            abort(f"C5 defaulted account mismatch on {step_tag}")
+    hint_acct, hint_lease = extract_take_hints(take_out)
+    if hint_acct is not None:
+        if expected_resolved not in take_account_hints:
+            take_account_hints[expected_resolved] = hint_acct
+        elif take_account_hints[expected_resolved] != hint_acct:
+            abort(f"wake take account hint changed for {expected_resolved} on {step_tag}")
+    if hint_lease is not None:
+        if expected_resolved not in take_lease_hints:
+            take_lease_hints[expected_resolved] = hint_lease
+        elif take_lease_hints[expected_resolved] != hint_lease:
+            abort(f"wake take lease hint changed for {expected_resolved} on {step_tag}")
 
-    # Verify the wake was taken once (drained, not left due for per-poll refusal).
-    drained_read = wake_call("talk.wake.read")
-    if drained_read.get("taken") is not False or drained_read.get("line") != "nothing due":
-        abort(f"wake remained due after take on {step_tag}")
-    if "takes" in drained_read and drained_read["takes"] is not None and drained_read["takes"] != expected_takes:
-        abort(f"take count changed on read after take on {step_tag}")
+    # Verify the wake was taken once and drained polls do not re-emit default_reason or entry.
+    verify_drained_poll("talk.wake.read", expected_takes, step_tag, "after_take")
     if expect_default:
-        drained_take = wake_call("talk.wake.take")
-        if drained_take.get("taken") is not False or drained_take.get("line") != "nothing due":
-            abort(f"C5 wake was re-taken or remained due on {step_tag}")
-        if "takes" in drained_take and drained_take["takes"] is not None and drained_take["takes"] != expected_takes:
-            abort(f"C5 second take mutated take count on {step_tag}")
+        verify_drained_poll("talk.wake.take", expected_takes, step_tag, "after_take")
 
-    # Run hook start with the winning selector and verify live opening turn and stand-in argv match.
-    start_model = winning_selector
-    hook_env = dict(os.environ)
-    hook_env.update(
-        {
-            "ONEIRON_DOOR": seat_a,
-            "ONEIRON_AS": key_p,
-            "ONEIRON_PLACE": place_p,
-            "ONEIRON_ROOM": room_p,
-            "ONEIRON_SESSION": RESUME_HANDLE,
-            "ONEIRON_HARNESS": HARNESS,
-            "ONEIRON_MODEL": start_model,
-        }
-    )
-    hs = subprocess.run(
-        [program, "--as", key_p, "hook", "start", "--query", reason, "--session", RESUME_HANDLE],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        env=hook_env,
-        timeout=60,
-    )
-    if hs.returncode != 0 or not hs.stdout.startswith(f"the vault recalls for {lead_p} "):
-        abort(f"hook start failed on {step_tag}")
-    if POISON_FILE.exists():
-        abort("wake reason was shell-parsed during hook start")
+    # Launch the taken wake through the product launch path without supplying expected model/lease/reason.
+    turns_before = read_room_all(key_p, place_p, room_p)
+    if any(isinstance(t, dict) and t.get("end") == "Incomplete" for t in turns_before):
+        abort(f"room had an Incomplete turn before launch on {step_tag}")
+    before_turn_ids = {t.get("turn") for t in turns_before if isinstance(t, dict)}
+    before_launches = read_standin_launches()
 
-    turns_open = read_room_all(key_p, place_p, room_p)
-    opening_harness, opening_model, opening_session = parse_opening_turn(turns_open)
-    if opening_harness != HARNESS:
-        abort(f"opening harness mismatch on {step_tag}")
-    if opening_model != winning_selector or opening_model != start_model:
-        abort(f"opening model did not match winning selector and start on {step_tag}")
-    if opening_session != RESUME_HANDLE:
-        abort(f"opening resume session mismatch on {step_tag}")
+    run_env = dict(os.environ)
+    for leaked_var in (
+        "ONEIRON_MODEL",
+        "ONEIRON_LEASE",
+        "ONEIRON_SESSION",
+        "ONEIRON_PLACE",
+        "ONEIRON_ROOM",
+    ):
+        run_env.pop(leaked_var, None)
+    run_env["ONEIRON_PROGRAM"] = program
+    run_env["ONEIRON_DOOR"] = seat_a
+    run_env["ONEIRON_AS"] = key_p
+    run_env["ONEIRON_HARNESS"] = HARNESS
 
-    cap_path = T / f"standin_{step_tag}.json"
-    sh = subprocess.run(
+    run_proc = subprocess.run(
         [
-            "/usr/bin/python3",
-            "-I",
-            str(STANDIN_PATH),
-            "--model",
-            winning_selector,
-            "--resume",
+            "/bin/bash",
+            "tools/m3/company_wake.sh",
+            "run",
+            place_p,
+            room_p,
+            lead_p,
+            session_id,
             RESUME_HANDLE,
-            "--prompt",
-            reason,
-            "--out",
-            str(cap_path),
+            str(STANDIN_PATH),
         ],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        env=hook_env,
-        timeout=30,
-    )
-    if sh.returncode != 0 or not cap_path.is_file() or POISON_FILE.exists():
-        abort(f"stand-in harness run failed on {step_tag}")
-    cap = json.loads(cap_path.read_text(encoding="utf-8"))
-    if (
-        cap.get("model") != winning_selector
-        or cap.get("model") != opening_model
-        or cap.get("model") != start_model
-        or cap.get("env_model") != winning_selector
-        or cap.get("env_harness") != opening_harness
-        or cap.get("resume") != RESUME_HANDLE
-        or cap.get("env_session") != RESUME_HANDLE
-        or cap.get("prompt") != reason
-    ):
-        abort(f"stand-in harness argv disagreed with winning selector, opening or start on {step_tag}")
-
-    end_input = f"asked: {reason}\ndone and said: completed {step_tag} on {winning_selector}\n"
-    he = subprocess.run(
-        [program, "--as", key_p, "hook", "end", "--session", RESUME_HANDLE],
-        input=end_input,
-        capture_output=True,
-        text=True,
-        env=hook_env,
+        env=run_env,
         timeout=60,
     )
-    if he.returncode != 0 or POISON_FILE.exists():
-        abort(f"hook end failed on {step_tag}")
-    turns_closed = read_room_all(key_p, place_p, room_p)
-    if any(isinstance(t, dict) and t.get("end") == "Incomplete" for t in turns_closed):
-        abort(f"opening turn remained Incomplete after hook end on {step_tag}")
+    if run_proc.returncode != 0 or run_proc.stdout.strip() != "standin ok":
+        abort(
+            f"company_wake.sh run failed on {step_tag}: rc={run_proc.returncode} "
+            f"out={run_proc.stdout[:200]!r} err={run_proc.stderr[:200]!r}"
+        )
+    if POISON_FILE.exists():
+        abort("wake reason was shell-parsed during company_wake.sh run")
 
+    after_launches = read_standin_launches()
+    if len(after_launches) != len(before_launches) + 1:
+        abort(
+            f"expected 1 stand-in launch on {step_tag}, recorded {len(after_launches) - len(before_launches)}"
+        )
+    cap = after_launches[-1]
+
+    if cap.get("argv") != ["-p", "--resume", RESUME_HANDLE]:
+        abort(f"stand-in launch argv mismatch on {step_tag}: {cap.get('argv')!r}")
+    if cap.get("has_env_model") is not True or cap.get("env_model") != expected_resolved or cap.get("env_model") != winning_selector:
+        abort(f"stand-in launch ONEIRON_MODEL mismatch on {step_tag}: {cap.get('env_model')!r}")
+    if cap.get("env_harness") != HARNESS:
+        abort(f"stand-in launch ONEIRON_HARNESS mismatch on {step_tag}: {cap.get('env_harness')!r}")
+    if cap.get("env_session") != session_id:
+        abort(f"stand-in launch ONEIRON_SESSION mismatch on {step_tag}: {cap.get('env_session')!r}")
+    if cap.get("env_room") != room_p:
+        abort(f"stand-in launch ONEIRON_ROOM mismatch on {step_tag}")
+    try:
+        cap_place_obj = json.loads(cap.get("env_place") or "")
+    except ValueError:
+        abort(f"stand-in launch ONEIRON_PLACE invalid JSON on {step_tag}")
+    if cap_place_obj != place_p_obj:
+        abort(f"stand-in launch ONEIRON_PLACE mismatch on {step_tag}")
+    if (
+        not isinstance(cap.get("env_door"), str)
+        or not cap["env_door"]
+        or os.path.realpath(cap["env_door"]) != os.path.realpath(seat_a)
+    ):
+        abort(f"stand-in launch ONEIRON_DOOR mismatch on {step_tag}")
+    if (
+        not isinstance(cap.get("env_as"), str)
+        or not cap["env_as"]
+        or os.path.realpath(cap["env_as"]) != os.path.realpath(key_p)
+    ):
+        abort(f"stand-in launch ONEIRON_AS mismatch on {step_tag}")
+    if not isinstance(cap.get("env_home"), str) or not cap["env_home"]:
+        abort(f"stand-in launch missing HOME on {step_tag}")
+    if not isinstance(cap.get("env_path"), str) or not cap["env_path"]:
+        abort(f"stand-in launch missing PATH on {step_tag}")
+
+    stdin_text = cap.get("stdin")
+    if not isinstance(stdin_text, str):
+        abort(f"stand-in launch missing stdin on {step_tag}")
+    expected_reasons = {
+        reason,
+        reason + "\n",
+        f"the wake the lead set: {reason}",
+        f"the wake the lead set: {reason}\n",
+    }
+    if stdin_text in expected_reasons:
+        pass
+    elif "\n\n" in stdin_text:
+        recall_part, _sep, reason_part = stdin_text.rpartition("\n\n")
+        if not recall_part.strip() or reason_part not in expected_reasons:
+            abort(f"stand-in launch stdin wake reason mismatch on {step_tag}")
+    else:
+        abort(f"stand-in launch stdin missing wake reason on {step_tag}")
+
+    if lease_installed:
+        if (
+            cap.get("has_env_lease") is not True
+            or not isinstance(cap.get("env_lease"), str)
+            or not cap["env_lease"].strip()
+        ):
+            abort(f"stand-in launch ran without ONEIRON_LEASE while lease interface is installed on {step_tag}")
+    else:
+        if cap.get("has_env_lease") is not False:
+            abort(f"stand-in launch unexpectedly received ONEIRON_LEASE with no lease interface on {step_tag}")
+
+    turns_after = read_room_all(key_p, place_p, room_p)
+    if any(isinstance(t, dict) and t.get("end") == "Incomplete" for t in turns_after):
+        abort(f"opening turn remained Incomplete after company_wake.sh run on {step_tag}")
+    new_turns = [t for t in turns_after if isinstance(t, dict) and t.get("turn") not in before_turn_ids]
+    if len(new_turns) != 1:
+        abort(f"expected 1 new turn after launch on {step_tag}, found {len(new_turns)}")
+    opening_harness, opening_model, opening_session = parse_launched_turn_opening(new_turns[0])
+    if opening_harness != HARNESS or opening_harness != cap.get("env_harness"):
+        abort(f"launched turn opening harness mismatch on {step_tag}")
+    if opening_model != expected_resolved or opening_model != winning_selector or opening_model != cap.get("env_model"):
+        abort(f"launched turn opening model mismatch on {step_tag}")
+    if opening_session != session_id or opening_session != cap.get("env_session"):
+        abort(f"launched turn opening session mismatch on {step_tag}")
+
+    verify_drained_poll("talk.wake.read", expected_takes, step_tag, "after_launch")
+    if expect_default:
+        verify_drained_poll("talk.wake.take", expected_takes, step_tag, "after_launch")
+
+    launched_turns.append(
+        {
+            "step": step_tag,
+            "session": session_id,
+            "entry": expected_resolved,
+            "env_lease": cap.get("env_lease"),
+        }
+    )
     return winning_selector, def_reason
 
 
 # 5. Baseline wake on first entry (model-a), switch to second entry (model-b) with shell metachars, and switch back.
-run_wake_turn(MODEL_A, MODEL_A, "baseline wake on model-a", False, 1, "base_a")
+run_wake_turn(MODEL_A, MODEL_A, "baseline wake on model-a", None, 1, "base_a")
 
 reason_b = f"$(touch {POISON_FILE}) ; 'quoted' $HOME"
-run_wake_turn(MODEL_B, MODEL_B, reason_b, False, 2, "swap_b")
+run_wake_turn(MODEL_B, MODEL_B, reason_b, None, 2, "swap_b")
 verify_ruling(ruling_note_id)
 verify_identity(key_p, place_p, lead_p)
 
-run_wake_turn(MODEL_A, MODEL_A, "return wake on model-a", False, 3, "back_a")
+run_wake_turn(MODEL_A, MODEL_A, "return wake on model-a", None, 3, "back_a")
 verify_ruling(ruling_note_id)
 verify_identity(key_p, place_p, lead_p)
 
-# 6. C5: unlisted entry defaults to first entry (taken once with explanation), invalid selector has distinct reason.
+# 6. C5: unlisted entry defaults to first entry (exact "unlisted"), invalid selector defaults with exact "invalid".
 _, unlisted_reason = run_wake_turn(
-    UNLISTED_ENTRY, MODEL_A, "unlisted entry fallback check", True, 4, "c5_unlisted"
+    UNLISTED_ENTRY, MODEL_A, "unlisted entry fallback check", "unlisted", 4, "c5_unlisted"
 )
 _, invalid_reason = run_wake_turn(
-    INVALID_ENTRY, MODEL_A, "invalid selector fallback check", True, 5, "c5_invalid"
+    INVALID_ENTRY, MODEL_A, "invalid selector fallback check", "invalid", 5, "c5_invalid"
 )
-if (
-    not unlisted_reason
-    or not invalid_reason
-    or unlisted_reason == invalid_reason
-    or unlisted_reason.lower() == "invalid"
-    or invalid_reason.lower() == "unlisted"
-):
-    abort("C5 unlisted and invalid default reasons were missing, identical or swapped")
+if unlisted_reason != "unlisted" or invalid_reason != "invalid":
+    abort(f"C5 default reasons mismatch: unlisted={unlisted_reason!r} invalid={invalid_reason!r}")
 
-# 7. Inspect installed verbs for any optional account-lease read interface without failing when absent.
-verbs_out, _ = door_call(door_a, None, "pack.list_verbs", None, None)
-if not isinstance(verbs_out, list):
-    abort("pack.list_verbs returned unexpected shape")
+# 7. When a lease interface (seat.lease.read) is installed, verify real lease and account assignments across turns.
+if lease_installed:
+    lease_out, _ = door_call(door_a, None, "seat.lease.read", place_p, {})
+    if not isinstance(lease_out, dict) or not isinstance(lease_out.get("leases"), list):
+        abort("seat.lease.read did not return output.leases list")
+    leases = lease_out["leases"]
+    if len(leases) != len(launched_turns):
+        abort(
+            f"seat.lease.read returned {len(leases)} lease entries for {len(launched_turns)} launched turns"
+        )
+    lease_by_entry: dict[str, str] = {}
+    acct_by_entry: dict[str, object] = {}
+    for rec, turn_info in zip(leases, launched_turns):
+        if not isinstance(rec, dict):
+            abort("seat.lease.read entry was not a JSON object")
+        r_lease = rec.get("lease")
+        r_acct = rec.get("account")
+        r_entry = rec.get("entry")
+        r_session = rec.get("session")
+        if not isinstance(r_lease, str) or not r_lease.strip():
+            abort(f"seat.lease.read missing lease id on {turn_info['step']}")
+        if (
+            r_acct is None
+            or r_acct == ""
+            or isinstance(r_acct, bool)
+            or (isinstance(r_acct, str) and not r_acct.strip())
+        ):
+            abort(f"seat.lease.read missing account on {turn_info['step']}")
+        if r_session != turn_info["session"]:
+            abort(f"seat.lease.read session mismatch on {turn_info['step']}")
+        if r_entry != turn_info["entry"]:
+            abort(f"seat.lease.read entry mismatch on {turn_info['step']}")
+        if r_lease != turn_info["env_lease"]:
+            abort(f"seat.lease.read lease disagreed with harness ONEIRON_LEASE on {turn_info['step']}")
+        if r_entry not in lease_by_entry:
+            lease_by_entry[r_entry] = r_lease
+            acct_by_entry[r_entry] = r_acct
+        else:
+            if lease_by_entry[r_entry] != r_lease:
+                abort(f"inconsistent lease for {r_entry} on {turn_info['step']}")
+            if acct_by_entry[r_entry] != r_acct:
+                abort(f"inconsistent account for {r_entry} on {turn_info['step']}")
+    if MODEL_A not in lease_by_entry or MODEL_B not in lease_by_entry:
+        abort("seat.lease.read did not record leases for both model-a and model-b")
+    if lease_by_entry[MODEL_A] == lease_by_entry[MODEL_B]:
+        abort("model-b turn reused model-a lease")
+    if acct_by_entry[MODEL_A] == acct_by_entry[MODEL_B]:
+        abort("model-b turn reused model-a account")
+    for entry_name, hint_acct in take_account_hints.items():
+        if entry_name in acct_by_entry and hint_acct != acct_by_entry[entry_name]:
+            abort(f"wake take account hint disagreed with seat.lease.read on {entry_name}")
+    for entry_name, hint_lease in take_lease_hints.items():
+        if entry_name in lease_by_entry and hint_lease != lease_by_entry[entry_name]:
+            abort(f"wake take lease hint disagreed with seat.lease.read on {entry_name}")
+else:
+    if (
+        MODEL_A in take_account_hints
+        and MODEL_B in take_account_hints
+        and take_account_hints[MODEL_A] == take_account_hints[MODEL_B]
+    ):
+        abort("model-b wake take account hint reused model-a account")
+    if (
+        MODEL_A in take_lease_hints
+        and MODEL_B in take_lease_hints
+        and take_lease_hints[MODEL_A] == take_lease_hints[MODEL_B]
+    ):
+        abort("model-b wake take lease hint reused model-a lease")
 
 # 8. Final preservation checks: resident P identity, place, resume handle, ruling, room turns, and unchanged peer Q.
 verify_ruling(ruling_note_id)
