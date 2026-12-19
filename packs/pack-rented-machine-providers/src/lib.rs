@@ -5,13 +5,16 @@
 //! the box's life, the place and the money's guards are `gpu-jobs`' and the core's.
 //!
 //! CHOICE[first-provider]: ONE crate, one module tree per provider; the first provider is GCE (the recorded order,
-//! "GCE first"), and nothing of a second provider is built. A host adds the GCE pack with [`declaration`] and [`body`].
+//! "GCE first"). A host adds the GCE pack with [`declaration`] and [`body`]. The second is RunPod's
+//! finite public check, [`runpod`]: a host adds it with `runpod::{declaration, body, forms}`.
 //!
 //! Where to look: [`rent_port`] holds the forms of the port this crate fills (spelled again from gpu-jobs' published
 //! names); [`gce`] is the GCE pack: its names, its declaration, its pure wire, its classes and its body.
+//! [`runpod`] is the RunPod pack: its names, declaration, forms, pure wire and body.
 
 pub mod gce;
 pub mod rent_port;
+pub mod runpod;
 
 #[cfg(test)]
 mod tests;
