@@ -2360,6 +2360,7 @@ dependencies = [
 name = "host-mcp"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "host-door-client",
  "host-node",
  "serde",

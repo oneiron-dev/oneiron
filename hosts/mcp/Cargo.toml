@@ -9,6 +9,7 @@ publish.workspace = true
 layer = "host"
 
 [dependencies]
+blake3 = { workspace = true }
 host-door-client = { workspace = true }
 host-node = { workspace = true }
 serde = { workspace = true }

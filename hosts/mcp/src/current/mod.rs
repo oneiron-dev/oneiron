@@ -1,0 +1,959 @@
+//! THE REVISION ON EACH REQUEST (row mcp-version-on-each-request): MCP `2026-07-28` beside the legacy revisions, in
+//! the same server, one message at a time. A message whose `params._meta` holds the namespaced revision
+//! (`io.modelcontextprotocol/protocolVersion`) is checked and answered here; so is one that holds part of that
+//! envelope without the revision, or names a method of this revision alone (`server/discover`) without it: each of
+//! those is refused, never served as legacy. Every other message is the legacy server's, answered as before, byte for
+//! byte. Nothing is kept between messages: no handshake, no mode of the connection, no client remembered.
+//!
+//! The check comes before the method is looked up, in this order: the frame (`jsonrpc` "2.0", an id that is a text
+//! or an integer, a method, params that are an object); the revision, a text, which is [`REVISION`] or is answered
+//! `UnsupportedProtocolVersionError` (-32022) with every revision this server speaks, before anything is listed,
+//! started or called; then the rest of the envelope, read each time from its one place, `params._meta`: the client's
+//! capabilities (an object; its add-ons, each an object under a namespaced id), its identity (optional: a name and a
+//! version, never trusted) and the W3C trace parent (optional). The trace parent is accepted and goes nowhere: no
+//! baggage is read, nothing of the envelope grants anything, and nothing of it is echoed.
+//!
+//! The methods come in two groups, each naming its methods and what it adds to the capabilities: [`queries`]
+//! (`server/discover`, `tools/list`) and [`invoke`] (`tools/call`, its raw call read by [`arguments`]). Discovery and
+//! the check of a request's method read the groups alone. Every success carries its discriminator,
+//! `resultType: "complete"`; every protocol error is one of this revision's codes ([`Refusal`]).
+
+mod arguments;
+mod invoke;
+mod queries;
+
+use super::{Failed, PROTOCOL_VERSIONS, Replies, Server, kind};
+use serde_json::{Map, Value, json};
+
+/// The revision a message declares in its own `_meta` to be answered here.
+const REVISION: &str = "2026-07-28";
+
+/// The keys of the envelope at their place in the schema, `params._meta`: the revision, the client's capabilities
+/// and its identity.
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_KEY: &str = "io.modelcontextprotocol/clientInfo";
+
+/// The W3C trace parent in `_meta`: accepted when it is one; never kept, passed on or echoed.
+const TRACE_KEY: &str = "traceparent";
+
+/// The key of the server's identity in a result's `_meta`.
+const SERVER_KEY: &str = "io.modelcontextprotocol/serverInfo";
+
+/// The context of the BLAKE3 key derivation that makes a page's scope ([`scope`]): no other digest is one.
+const PAGE_SCOPE: &str = "oneiron host-mcp 2026-07-28 page scope v1";
+
+/// How many hex digits of a page's scope its handle carries (128 bits).
+const SCOPE_HEX: usize = 32;
+
+/// A group of methods: the methods it answers, those of them new in this revision (no legacy message means them),
+/// what it adds to the server's capabilities, and its answer to a checked request.
+struct Group {
+    methods: &'static [&'static str],
+    fresh: &'static [&'static str],
+    capabilities: fn(&mut Map<String, Value>),
+    answer: fn(&Server, &Replies, &Request) -> Result<Value, Refusal>,
+}
+
+/// The two groups. What `server/discover` gives and which methods a request may name are read off them alone.
+const GROUPS: [Group; 2] = [queries::GROUP, invoke::GROUP];
+
+/// A request whose frame and envelope were checked: its id, its method, its params as read, and the line it came on
+/// (a call's arguments are read off it byte for byte).
+struct Request<'a> {
+    id: &'a Value,
+    method: &'a str,
+    params: &'a Map<String, Value>,
+    line: &'a str,
+}
+
+/// A protocol error of this revision, by its table: the frame (-32600), the method (-32601), the params and the
+/// envelope (-32602), the server's own failure (-32603), and a revision it does not speak (-32022, the one asked).
+enum Refusal {
+    Request(String),
+    Method(String),
+    Params(String),
+    Internal(String),
+    Revision(String),
+}
+
+impl Refusal {
+    /// The refusal of a failure of the legacy server's one call path, by the code it gave.
+    fn of((code, message): Failed) -> Refusal {
+        match code {
+            -32600 => Refusal::Request(message),
+            -32601 => Refusal::Method(message),
+            -32602 => Refusal::Params(message),
+            _ => Refusal::Internal(message),
+        }
+    }
+
+    /// The error object of the answer.
+    fn error(self) -> Value {
+        let (code, message) = match self {
+            Refusal::Request(message) => (-32600, message),
+            Refusal::Method(message) => (-32601, message),
+            Refusal::Params(message) => (-32602, message),
+            Refusal::Internal(message) => (-32603, message),
+            Refusal::Revision(requested) => {
+                let data = json!({"supported": supported(), "requested": requested});
+                let message = "Unsupported protocol version";
+                return json!({"code": -32022, "message": message, "data": data});
+            }
+        };
+        json!({"code": code, "message": message})
+    }
+}
+
+/// The answer to `message` (read off `line`) when it is of this revision: `Some(None)` for a notification, which
+/// nothing answers. `None`: a legacy message (no key of the envelope in `params._meta`, and no method new in this
+/// revision), which the legacy server answers as before.
+pub(super) fn answered(
+    server: &Server,
+    replies: &Replies,
+    line: &str,
+    message: &Value,
+) -> Option<Option<String>> {
+    current(message).then(|| answer(server, replies, line, message))
+}
+
+/// THE ONE DECISION A MESSAGE: this revision's when its `params._meta` holds a key of the envelope, or when it names
+/// a method new in this revision; else legacy. Nothing else is read, and nothing is kept for the next message.
+fn current(message: &Value) -> bool {
+    let meta = message
+        .get("params")
+        .and_then(|params| params.get("_meta"))
+        .and_then(Value::as_object);
+    let keys = [VERSION_KEY, CAPABILITIES_KEY, CLIENT_KEY];
+    let enveloped = meta.is_some_and(|meta| keys.iter().any(|key| meta.contains_key(*key)));
+    enveloped
+        || message
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(fresh)
+}
+
+/// Whether `method` is new in this revision, so that no legacy message names it.
+fn fresh(method: &str) -> bool {
+    GROUPS.iter().any(|group| group.fresh.contains(&method))
+}
+
+/// The answer to a message of this revision: its result with the discriminator, or the refusal of its first fault.
+/// `None` for a notification (no id), whatever it holds: nothing answers one.
+fn answer(server: &Server, replies: &Replies, line: &str, message: &Value) -> Option<String> {
+    let id = message.get("id")?;
+    let answered = checked(message, line).and_then(|request| dispatched(server, replies, &request));
+    Some(match answered {
+        Ok(result) => framed(id, &result),
+        Err(refusal) => {
+            json!({"jsonrpc": "2.0", "id": echoed(id), "error": refusal.error()}).to_string()
+        }
+    })
+}
+
+/// The line the client gets for `result`, the answer to the request `id`, as it is sent: what the budget counts.
+fn framed(id: &Value, result: &Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "result": complete(result.clone())}).to_string()
+}
+
+/// A result of this revision: its discriminator set (a result that has it keeps it where it stands).
+fn complete(mut result: Value) -> Value {
+    if let Some(fields) = result.as_object_mut() {
+        fields.insert("resultType".into(), json!("complete"));
+    }
+    result
+}
+
+/// The id an answer echoes: the request's when it is a text or an integer, else null (JSON-RPC 2.0).
+fn echoed(id: &Value) -> Value {
+    match id {
+        Value::String(_) => id.clone(),
+        Value::Number(n) if n.is_i64() || n.is_u64() => id.clone(),
+        _ => Value::Null,
+    }
+}
+
+/// The request `message` makes, its frame and then its envelope checked, or the refusal of the first fault.
+fn checked<'a>(message: &'a Value, line: &'a str) -> Result<Request<'a>, Refusal> {
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(Refusal::Request(format!(
+            "a request of revision {REVISION} names jsonrpc \"2.0\""
+        )));
+    }
+    let id = &message["id"];
+    if echoed(id).is_null() {
+        return Err(Refusal::Request(format!(
+            "the id is {}: an id is a text or an integer",
+            kind(id)
+        )));
+    }
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return Err(Refusal::Request(
+            "the message names no method: a request names one (as \"tools/call\")".into(),
+        ));
+    };
+    let Some(params) = message.get("params").and_then(Value::as_object) else {
+        return Err(Refusal::Params(format!(
+            "{method} takes params: an object whose _meta declares {REVISION}"
+        )));
+    };
+    enveloped(params)?;
+    Ok(Request {
+        id,
+        method,
+        params,
+        line,
+    })
+}
+
+/// The envelope in `params._meta`, read from there each time and from nowhere else: the revision first (a text; any
+/// other than [`REVISION`] is refused -32022), then the client's capabilities (required), its identity and the trace
+/// parent (each optional).
+fn enveloped(params: &Map<String, Value>) -> Result<(), Refusal> {
+    let Some(meta) = params.get("_meta").and_then(Value::as_object) else {
+        return Err(Refusal::Params(format!(
+            "params._meta is no object: a request of {REVISION} declares it there"
+        )));
+    };
+    match meta.get(VERSION_KEY) {
+        Some(Value::String(revision)) if revision == REVISION => {}
+        Some(Value::String(revision)) => return Err(Refusal::Revision(revision.clone())),
+        Some(other) => {
+            return Err(Refusal::Params(format!(
+                "{VERSION_KEY} is {}: a revision is a text",
+                kind(other)
+            )));
+        }
+        None => {
+            return Err(Refusal::Params(format!(
+                "params._meta holds no {VERSION_KEY}: each request declares it"
+            )));
+        }
+    }
+    let fault = match meta.get(CAPABILITIES_KEY) {
+        Some(capabilities) => capabilities_fault(capabilities),
+        None => Some(format!(
+            "params._meta holds no {CAPABILITIES_KEY}: each request declares them ({{}}: none)"
+        )),
+    };
+    let fault = fault
+        .or_else(|| meta.get(CLIENT_KEY).and_then(identity_fault))
+        .or_else(|| meta.get(TRACE_KEY).and_then(trace_fault));
+    fault.map_or(Ok(()), |why| Err(Refusal::Params(why)))
+}
+
+/// What makes `value` no client capabilities: not an object; add-ons (`extensions`) that are not each an object
+/// under a namespaced id; another capability of the schema that is not an object.
+fn capabilities_fault(value: &Value) -> Option<String> {
+    let Some(fields) = value.as_object() else {
+        return Some(format!(
+            "{CAPABILITIES_KEY} is {}: the client's capabilities are an object",
+            kind(value)
+        ));
+    };
+    fields.iter().find_map(|(name, field)| match name.as_str() {
+        "extensions" => add_ons_fault(field),
+        "experimental" | "roots" | "sampling" | "elicitation" if !field.is_object() => {
+            Some(format!(
+                "the client capability {name} is {}: it is an object",
+                kind(field)
+            ))
+        }
+        _ => None,
+    })
+}
+
+/// What makes `value` no add-ons of the client: each key a namespaced id, each value its settings, an object.
+fn add_ons_fault(value: &Value) -> Option<String> {
+    let Some(add_ons) = value.as_object() else {
+        return Some(format!(
+            "the client's extensions are {}: an object of each add-on's settings",
+            kind(value)
+        ));
+    };
+    add_ons.iter().find_map(|(id, settings)| {
+        if !namespaced(id) {
+            Some(format!(
+                "the add-on {id:?} has no namespaced id (dotted labels, a slash, a name)"
+            ))
+        } else {
+            (!settings.is_object()).then(|| {
+                format!(
+                    "the settings of the add-on {id} are {}: an object",
+                    kind(settings)
+                )
+            })
+        }
+    })
+}
+
+/// Whether `id` is a `_meta` key with its prefix: dotted labels (each a letter first, a letter or a digit last,
+/// letters, digits or hyphens between), a slash, a name (empty, or alphanumerics at both ends with letters, digits,
+/// hyphens, underscores or dots between).
+fn namespaced(id: &str) -> bool {
+    let Some((prefix, name)) = id.split_once('/') else {
+        return false;
+    };
+    prefix.split('.').all(label) && name_fits(name)
+}
+
+/// Whether `label` is one label of a prefix.
+fn label(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+/// Whether `name` is the name of a `_meta` key.
+fn name_fits(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let inner = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+    let ends = bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric);
+    bytes.is_empty() || (ends && bytes.iter().all(inner))
+}
+
+/// What makes `value` no client identity: an object with a name and a version, each a text.
+fn identity_fault(value: &Value) -> Option<String> {
+    let texts = ["name", "version"]
+        .iter()
+        .all(|field| value.get(*field).is_some_and(Value::is_string));
+    (!texts).then(|| {
+        format!("{CLIENT_KEY} is the client's identity: an object with a name and a version, texts")
+    })
+}
+
+/// What makes `value` no W3C trace parent ([`trace_parent`]).
+fn trace_fault(value: &Value) -> Option<String> {
+    let fits = value.as_str().is_some_and(trace_parent);
+    (!fits)
+        .then(|| format!("_meta.{TRACE_KEY} is no W3C trace parent (00-<32 hex>-<16 hex>-<2 hex>)"))
+}
+
+/// Whether `text` is a trace parent as W3C Trace Context writes one: a version, a trace id, a parent id and flags in
+/// lowercase hex, joined by hyphens (2, 32, 16 and 2 digits), neither id all zeros, the version not `ff`; version
+/// `00` ends there, a later one may go on.
+fn trace_parent(text: &str) -> bool {
+    let hex = |part: &str, width: usize| {
+        part.len() == width && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let some = |part: &str| part.bytes().any(|b| b != b'0');
+    match text.split('-').collect::<Vec<_>>().as_slice() {
+        [version, trace, parent, flags, rest @ ..] => {
+            let fields = hex(version, 2) && hex(trace, 32) && hex(parent, 16) && hex(flags, 2);
+            fields
+                && *version != "ff"
+                && some(trace)
+                && some(parent)
+                && (rest.is_empty() || *version != "00")
+        }
+        _ => false,
+    }
+}
+
+/// The answer of the group that names the request's method; a method no group names is -32601.
+fn dispatched(server: &Server, replies: &Replies, request: &Request) -> Result<Value, Refusal> {
+    match GROUPS
+        .iter()
+        .find(|group| group.methods.contains(&request.method))
+    {
+        Some(group) => (group.answer)(server, replies, request),
+        None => {
+            let methods: Vec<&str> = GROUPS
+                .iter()
+                .flat_map(|group| group.methods.iter().copied())
+                .collect();
+            let named = methods.join(", ");
+            Err(Refusal::Method(format!(
+                "no method {} in revision {REVISION}: it has {named}",
+                request.method
+            )))
+        }
+    }
+}
+
+/// The server's capabilities: what each group adds.
+fn capabilities() -> Value {
+    let mut all = Map::new();
+    for group in &GROUPS {
+        (group.capabilities)(&mut all);
+    }
+    Value::Object(all)
+}
+
+/// What both groups add to the capabilities: tools, whose list does not change while the server runs.
+fn tools(capabilities: &mut Map<String, Value>) {
+    capabilities.insert("tools".into(), json!({"listChanged": false}));
+}
+
+/// Every revision this server speaks, newest first: this one, then the legacy ones `initialize` negotiates.
+fn supported() -> Vec<&'static str> {
+    std::iter::once(REVISION)
+        .chain(PROTOCOL_VERSIONS.iter().copied())
+        .collect()
+}
+
+/// The server's identity, the same for every caller.
+fn identity() -> Value {
+    json!({"name": "oneiron", "version": env!("CARGO_PKG_VERSION")})
+}
+
+/// THE SCOPE OF A PAGE: a domain-separated BLAKE3 digest of the tuple of the reader, each part framed by its length:
+/// the seat that proves the server's calls (its key's id; none when the door is asked without a key) and the place the
+/// server works at (its JSON as one text; none without one). Never the client's identity, which it reports itself.
+/// Its head ends every handle of a page cut for that reader, and a page is released to a reader of the same scope
+/// alone.
+fn scope(server: &Server) -> String {
+    let seat = server
+        .key
+        .as_ref()
+        .map(|key| key.public().id().to_hex())
+        .unwrap_or_default();
+    let place = server.place.as_deref().map(canonical).unwrap_or_default();
+    let mut digest = blake3::Hasher::new_derive_key(PAGE_SCOPE);
+    for part in [seat.as_bytes(), place.as_bytes()] {
+        digest.update(&(part.len() as u64).to_le_bytes());
+        digest.update(part);
+    }
+    digest.finalize().to_hex()[..SCOPE_HEX].to_string()
+}
+
+/// A place's JSON as one text, however it was spaced.
+fn canonical(place: &str) -> String {
+    serde_json::from_str::<Value>(place)
+        .map_or_else(|_| place.to_string(), |place| place.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MORE_TOOL, OwnKey, START_MAP};
+    use host_node::forms::Forms;
+    use serde_json::value::RawValue;
+    use std::path::PathBuf;
+
+    /// The envelope of revision 2026-07-28 that declares nothing more.
+    const META: &str = concat!(
+        r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+        r#""io.modelcontextprotocol/clientCapabilities":{}}"#
+    );
+
+    fn server() -> Server {
+        Server {
+            door: PathBuf::from("/nonexistent/door"),
+            key: None,
+            folder: None,
+            place: None,
+            forms: Forms::walked(&[]),
+        }
+    }
+
+    /// A request of this revision: `params` (the fields of the params, none or more) and the envelope.
+    fn request(id: u64, method: &str, params: &str) -> String {
+        let comma = if params.is_empty() { "" } else { "," };
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{{params}{comma}{META}}}}}"#
+        )
+    }
+
+    /// A request with the envelope `meta` (the fields of `_meta`) and no other params.
+    fn declaring(method: &str, meta: &str) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":"m","method":"{method}","params":{{"_meta":{{{meta}}}}}}}"#
+        )
+    }
+
+    fn answer(server: &Server, replies: &Replies, line: &str) -> Value {
+        serde_json::from_str(
+            &server
+                .answer_within(replies, line)
+                .expect("a request is answered"),
+        )
+        .unwrap()
+    }
+
+    /// A folder of this test's own under the system's temporary one, empty.
+    fn folder(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("host-mcp-current-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// The cursor a page's first line names; `None` on the last page.
+    fn cursor(text: &str) -> Option<String> {
+        let head = text.split_once('\n').map_or(text, |(head, _)| head);
+        let named = head.split_once(", cursor ")?.1.split_once(':')?.0;
+        (named != "none").then(|| named.to_string())
+    }
+
+    /// A long text with quotes, backslashes and characters of more than one byte, as a start's map may hold.
+    fn map_text() -> String {
+        (0..60)
+            .map(|n| format!("part {n}: \"read\" \\ é 日本 {}\n", "x".repeat(n % 7)))
+            .collect()
+    }
+
+    #[test]
+    fn each_message_decides_its_own_revision_and_nothing_is_kept() {
+        let (s, replies) = (server(), Replies::new(0));
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let legacy = s.answer_within(&replies, ping).unwrap();
+        assert_eq!(legacy, r#"{"id":1,"jsonrpc":"2.0","result":{}}"#);
+        let found = answer(&s, &replies, &request(2, "server/discover", ""));
+        assert_eq!(found["result"]["resultType"], "complete", "{found}");
+        assert_eq!(
+            s.answer_within(&replies, ping).unwrap(),
+            legacy,
+            "a message of this revision leaves no mode behind"
+        );
+        for method in [
+            "ping",
+            "initialize",
+            "resources/list",
+            "prompts/list",
+            "logging/setLevel",
+        ] {
+            let refused = answer(&s, &replies, &request(3, method, ""));
+            assert_eq!(refused["error"]["code"], -32601, "{method}: {refused}");
+            assert!(refused.get("result").is_none());
+        }
+        let params = json!({"protocolVersion": REVISION, "capabilities": {}});
+        let line = json!({"jsonrpc": "2.0", "id": 4, "method": "initialize", "params": params});
+        let initialized = answer(&s, &replies, &line.to_string());
+        assert_eq!(
+            initialized["result"]["protocolVersion"], PROTOCOL_VERSIONS[0],
+            "no revision is read off initialize"
+        );
+        assert!(
+            initialized["result"].get("resultType").is_none(),
+            "{initialized}"
+        );
+        let told = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3,"#
+            .to_string()
+            + META + "}}";
+        assert!(
+            s.answer_within(&replies, &told).is_none(),
+            "a notification is answered by nothing"
+        );
+    }
+
+    #[test]
+    fn discovery_is_static_and_the_same_for_every_caller() {
+        let first = server()
+            .answer_within(&Replies::new(0), &request(1, "server/discover", ""))
+            .unwrap();
+        let placed = Server {
+            place: Some(r#"{"room":"a"}"#.into()),
+            ..server()
+        };
+        let replies = Replies::new(500);
+        assert_eq!(
+            placed
+                .answer_within(&replies, &request(1, "server/discover", ""))
+                .unwrap(),
+            first
+        );
+        let add_on = r#"{"extensions":{"io.modelcontextprotocol/tasks":{}}}"#;
+        let tasks = format!(r#""io.modelcontextprotocol/clientCapabilities":{add_on}"#);
+        let meta = format!(r#""io.modelcontextprotocol/protocolVersion":"2026-07-28",{tasks}"#);
+        let later: Value = answer(&placed, &replies, &declaring("server/discover", &meta));
+        let found: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(
+            later["result"], found["result"],
+            "an add-on declared changes nothing of the discovery"
+        );
+        let result = &found["result"];
+        let revisions = json!([
+            "2026-07-28",
+            "2025-11-25",
+            "2025-06-18",
+            "2025-03-26",
+            "2024-11-05"
+        ]);
+        assert_eq!(result["supportedVersions"], revisions);
+        assert!(result["capabilities"]["tools"].is_object(), "{result}");
+        assert!(
+            result["capabilities"].get("extensions").is_none(),
+            "no add-on is implemented, none is offered"
+        );
+        assert_eq!(result["_meta"][SERVER_KEY], identity());
+        assert_eq!(
+            (&result["resultType"], &result["cacheScope"]),
+            (&json!("complete"), &json!("public"))
+        );
+        assert!(result["ttlMs"].is_u64());
+    }
+
+    #[test]
+    fn a_revision_this_server_does_not_speak_is_refused_before_anything() {
+        let s = Server {
+            folder: Some(folder("revision")),
+            ..server()
+        };
+        std::fs::write(s.folder.as_ref().unwrap().join(START_MAP), "the map").unwrap();
+        for method in ["tools/call", "tools/list", "server/discover", "initialize"] {
+            for revision in ["2025-11-25", "2099-01-01", ""] {
+                let meta = format!(
+                    r#""io.modelcontextprotocol/protocolVersion":"{revision}","io.modelcontextprotocol/clientCapabilities":{{}}"#
+                );
+                let refused = answer(&s, &Replies::new(0), &declaring(method, &meta));
+                assert_eq!(
+                    refused["error"]["code"], -32022,
+                    "{method} {revision}: {refused}"
+                );
+                assert_eq!(refused["error"]["data"]["requested"], revision);
+                assert_eq!(refused["error"]["data"]["supported"], json!(supported()));
+                assert_eq!(refused["id"], "m");
+            }
+        }
+        let _ = std::fs::remove_dir_all(s.folder.as_ref().unwrap());
+    }
+
+    #[test]
+    fn a_partial_or_malformed_envelope_is_refused_and_never_served_as_legacy() {
+        let (s, replies) = (server(), Replies::new(0));
+        let version = r#""io.modelcontextprotocol/protocolVersion":"2026-07-28""#;
+        let none = r#""io.modelcontextprotocol/clientCapabilities":{}"#;
+        let wrong = [
+            none.to_string(),
+            r#""io.modelcontextprotocol/clientInfo":{"name":"c","version":"1"}"#.to_string(),
+            version.to_string(),
+            format!(r#""io.modelcontextprotocol/protocolVersion":20260728,{none}"#),
+            format!(r#"{version},"io.modelcontextprotocol/clientCapabilities":[]"#),
+            format!(
+                r#"{version},"io.modelcontextprotocol/clientCapabilities":{{"extensions":{{"tasks":{{}}}}}}"#
+            ),
+            format!(
+                r#"{version},"io.modelcontextprotocol/clientCapabilities":{{"extensions":{{"io.x/y":true}}}}"#
+            ),
+            format!(r#"{version},"io.modelcontextprotocol/clientCapabilities":{{"sampling":1}}"#),
+            format!(r#"{version},{none},"io.modelcontextprotocol/clientInfo":{{"name":"c"}}"#),
+            format!(r#"{version},{none},"traceparent":"00-abc-def-01""#),
+        ];
+        for meta in &wrong {
+            for method in ["tools/list", "ping"] {
+                let refused = answer(&s, &replies, &declaring(method, meta));
+                assert_eq!(
+                    refused["error"]["code"], -32602,
+                    "{method} {meta}: {refused}"
+                );
+            }
+        }
+        for line in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{}}}"#,
+        ] {
+            assert_eq!(
+                answer(&s, &replies, line)["error"]["code"],
+                -32602,
+                "{line}: a method of this revision alone"
+            );
+        }
+        let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let meta = format!(
+            r#"{version},{none},"io.modelcontextprotocol/clientInfo":{{"name":"c","version":"1"}},"traceparent":"{trace}","tracestate":"k=v","baggage":"user=root""#
+        );
+        let sent = s
+            .answer_within(&replies, &declaring("server/discover", &meta))
+            .unwrap();
+        assert!(sent.contains(r#""resultType":"complete""#), "{sent}");
+        for echo in [trace, "k=v", "user=root", "\"c\""] {
+            assert!(
+                !sent.contains(echo),
+                "nothing of the envelope is echoed: {echo}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_that_is_no_request_of_this_revision_is_refused() {
+        let (s, replies) = (server(), Replies::new(0));
+        for (line, id) in [
+            (
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":null,"method":"tools/list","params":{{{META}}}}}"#
+                ),
+                Value::Null,
+            ),
+            (
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":1.5,"method":"tools/list","params":{{{META}}}}}"#
+                ),
+                Value::Null,
+            ),
+            (
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":true,"method":"tools/list","params":{{{META}}}}}"#
+                ),
+                Value::Null,
+            ),
+            (
+                format!(r#"{{"jsonrpc":"1.0","id":7,"method":"tools/list","params":{{{META}}}}}"#),
+                json!(7),
+            ),
+            (
+                format!(r#"{{"id":"x","method":"tools/list","params":{{{META}}}}}"#),
+                json!("x"),
+            ),
+            (
+                format!(r#"{{"jsonrpc":"2.0","id":8,"params":{{{META}}}}}"#),
+                json!(8),
+            ),
+        ] {
+            let refused = answer(&s, &replies, &line);
+            assert_eq!(
+                (&refused["error"]["code"], &refused["id"]),
+                (&json!(-32600), &id),
+                "{line}: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_error_and_a_failed_list_are_answered_in_this_revision() {
+        let (s, replies) = (server(), Replies::new(0));
+        let failed = answer(
+            &s,
+            &replies,
+            &request(
+                1,
+                "tools/call",
+                r#""name":"notes.create","arguments":{"args":{}}"#,
+            ),
+        );
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        assert_eq!(failed["result"]["resultType"], "complete");
+        let map = answer(
+            &s,
+            &replies,
+            &request(2, "tools/call", r#""name":"start_map""#),
+        );
+        assert_eq!(
+            map["result"]["structuredContent"]["error"]["word"], "start_map.refused",
+            "{map}"
+        );
+        assert_eq!(map["result"]["resultType"], "complete");
+        let listed = answer(&s, &replies, &request(3, "tools/list", ""));
+        assert_eq!(
+            listed["error"]["code"], -32603,
+            "the door gives no listing here: {listed}"
+        );
+        let paged = answer(&s, &replies, &request(4, "tools/list", r#""cursor":"r1""#));
+        assert_eq!(paged["error"]["code"], -32602, "{paged}");
+        for params in [
+            r#""arguments":{}"#,
+            r#""name":1"#,
+            r#""name":"x","arguments":"{}""#,
+            r#""name":"x","arguments":null"#,
+        ] {
+            let refused = answer(&s, &replies, &request(5, "tools/call", params));
+            assert_eq!(refused["error"]["code"], -32602, "{params}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_calls_arguments_are_read_byte_for_byte() {
+        let line = request(
+            1,
+            "tools/call",
+            r#""name":"notes.create","arguments":{"args":{"z":1,"a":2.50},"call":"c"}"#,
+        );
+        let message: Value = serde_json::from_str(&line).unwrap();
+        let Ok(request) = checked(&message, &line) else {
+            panic!("{line} is a request")
+        };
+        let Ok(call) = arguments::prepared(&request) else {
+            panic!("{line} is a call")
+        };
+        assert_eq!(call.name, "notes.create");
+        assert_eq!(
+            call.arguments.as_deref().map(RawValue::get),
+            Some(r#"{"args":{"z":1,"a":2.50},"call":"c"}"#)
+        );
+    }
+
+    #[test]
+    fn the_scope_is_the_seat_and_the_place() {
+        let placed = |place: &str| Server {
+            place: Some(place.into()),
+            ..server()
+        };
+        assert_eq!(
+            scope(&placed(r#"{"room":"a"}"#)),
+            scope(&placed(r#"{ "room" : "a" }"#))
+        );
+        assert_ne!(
+            scope(&placed(r#"{"room":"a"}"#)),
+            scope(&placed(r#"{"room":"b"}"#))
+        );
+        assert_ne!(
+            scope(&placed("null")),
+            scope(&server()),
+            "a place of null is a place, none is none"
+        );
+        let keys = folder("scope-key");
+        let keyed = Server {
+            key: Some(OwnKey::make(&keys).unwrap()),
+            place: Some(r#"{"room":"a"}"#.into()),
+            ..server()
+        };
+        assert_ne!(scope(&keyed), scope(&placed(r#"{"room":"a"}"#)));
+        assert_eq!(scope(&keyed).len(), SCOPE_HEX);
+        assert!(scope(&keyed).bytes().all(|b| b.is_ascii_hexdigit()));
+        let _ = std::fs::remove_dir_all(&keys);
+    }
+
+    #[test]
+    fn a_page_is_released_to_the_reader_it_was_cut_for_alone() {
+        let at = folder("pages");
+        let map = map_text();
+        std::fs::write(at.join(START_MAP), &map).unwrap();
+        let reader = Server {
+            folder: Some(at.clone()),
+            place: Some(r#"{"room":"a"}"#.into()),
+            ..server()
+        };
+        let elsewhere = Server {
+            folder: Some(at.clone()),
+            place: Some(r#"{"room":"b"}"#.into()),
+            ..server()
+        };
+        let keys = folder("pages-key");
+        let keyed = Server {
+            key: Some(OwnKey::make(&keys).unwrap()),
+            ..Server {
+                place: reader.place.clone(),
+                ..server()
+            }
+        };
+        let budget = 700;
+        let replies = Replies::new(budget);
+        let first = reader
+            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
+            .unwrap();
+        assert!(first.len() <= budget, "{} > {budget}: {first}", first.len());
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["result"]["resultType"], "complete");
+        let text = first["result"]["content"][0]["text"].as_str().unwrap();
+        let handle = cursor(text).expect("a long reply comes in pages");
+        assert!(
+            handle.split('@').next().unwrap().ends_with(&scope(&reader)),
+            "{handle}"
+        );
+        let more = |id: u64, handle: &str| {
+            request(
+                id,
+                "tools/call",
+                &format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}"#),
+            )
+        };
+        for other in [&elsewhere, &keyed] {
+            let refused = answer(other, &replies, &more(2, &handle));
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+            assert_eq!(refused["result"]["resultType"], "complete");
+            assert_eq!(
+                refused["result"]["structuredContent"]["error"]["word"],
+                "reply_more.refused"
+            );
+            assert!(
+                refused["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("names no page cut for this reader")
+            );
+        }
+        let legacy = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}}}}}"#
+        );
+        let refused = answer(&reader, &replies, &legacy);
+        assert_eq!(
+            refused["result"]["isError"], true,
+            "the legacy server holds no page of this revision: {refused}"
+        );
+        assert!(refused["result"].get("resultType").is_none());
+        let mut joined = text.split_once('\n').unwrap().1.to_string();
+        let (mut next, mut id) = (Some(handle), 10);
+        while let Some(handle) = next {
+            let sent = reader.answer_within(&replies, &more(id, &handle)).unwrap();
+            assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
+            let page: Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(
+                (&page["result"]["isError"], &page["result"]["resultType"]),
+                (&json!(false), &json!("complete"))
+            );
+            let text = page["result"]["content"][0]["text"].as_str().unwrap();
+            joined.push_str(text.split_once('\n').unwrap().1);
+            next = cursor(text);
+            id += 1;
+        }
+        assert_eq!(joined, map, "the pages joined are the reply byte for byte");
+        let _ = (std::fs::remove_dir_all(&at), std::fs::remove_dir_all(&keys));
+    }
+
+    #[test]
+    fn the_budget_counts_the_line_as_this_revision_sends_it() {
+        let at = folder("budget");
+        std::fs::write(at.join(START_MAP), "a line of the map\n".repeat(60)).unwrap();
+        let s = Server {
+            folder: Some(at.clone()),
+            ..server()
+        };
+        let legacy =
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"start_map"}}"#;
+        let whole = s.answer_within(&Replies::new(0), legacy).unwrap();
+        let replies = Replies::new(whole.len());
+        assert_eq!(
+            s.answer_within(&replies, legacy).unwrap(),
+            whole,
+            "the legacy reply fits its budget whole"
+        );
+        let sent = s
+            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
+            .unwrap();
+        assert!(sent.len() <= whole.len(), "{sent}");
+        let page: Value = serde_json::from_str(&sent).unwrap();
+        let text = page["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("[reply_more: "),
+            "the discriminator counted, the same reply is over the budget: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    #[test]
+    fn a_trace_parent_and_an_add_on_id_are_read_as_their_rules_write_them() {
+        assert!(trace_parent(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        ));
+        assert!(trace_parent(
+            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later"
+        ));
+        for wrong in [
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later",
+            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+            "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+        ] {
+            assert!(!trace_parent(wrong), "{wrong}");
+        }
+        for id in [
+            "io.modelcontextprotocol/tasks",
+            "io.modelcontextprotocol/events",
+            "com.example-1/a_b.c",
+            "io/",
+        ] {
+            assert!(namespaced(id), "{id}");
+        }
+        for id in ["tasks", "1io/x", "io./x", "io-/x", "io/_x", "io/x."] {
+            assert!(!namespaced(id), "{id}");
+        }
+    }
+}

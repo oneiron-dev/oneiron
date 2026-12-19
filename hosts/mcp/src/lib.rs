@@ -64,6 +64,7 @@
 //! does; a server killed without an end leaves that turn open.
 
 mod board;
+mod current;
 mod projection;
 
 use host_door_client::{self as door, OwnKey};
@@ -207,6 +208,9 @@ pub struct Replies {
     pub budget: usize,
     stamp: String,
     held: RefCell<(u64, VecDeque<Held>)>,
+    /// The long replies of revision 2026-07-28 (row mcp-version-on-each-request), held apart from the legacy ones:
+    /// each handle names the reader it was cut for ([`current`]).
+    pages: RefCell<(u64, VecDeque<Held>)>,
     board: RefCell<board::Stream>,
     start: RefCell<DoorStart>,
     at_initialize: bool,
@@ -250,6 +254,7 @@ impl Replies {
             budget,
             stamp,
             held: RefCell::new((0, VecDeque::new())),
+            pages: RefCell::new((0, VecDeque::new())),
             board: RefCell::new(board::Stream::new()),
             start: RefCell::new(DoorStart::Off),
             at_initialize: false,
@@ -633,6 +638,11 @@ impl Server {
             Ok(value) => value,
             Err(e) => return Some(error(Value::Null, (-32700, format!("the line is no JSON: {e}")))),
         };
+        // THE REVISION ON EACH REQUEST (row mcp-version-on-each-request): one decision a message,
+        // before its method is looked up; a legacy message goes on below as before.
+        if let Some(answer) = current::answered(self, replies, line, &value) {
+            return answer;
+        }
         if let Err(why) = request_shape(&value) {
             return Some(error(id_of(&value), (-32600, why)));
         }
@@ -657,15 +667,7 @@ impl Server {
                 Ok(result)
             }
             Some("ping") => Ok(json!({})),
-            Some("tools/list") => self.verbs().map(|verbs| {
-                let mut tools = projection::tools(&verbs, &self.forms, replies.full);
-                tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
-                // Listed while the key folder holds a whole map to print: a start that showed every call leaves none.
-                if self.folder.as_deref().is_some_and(|folder| folder.join(START_MAP).is_file()) {
-                    tools.insert(MAP_TOOL.to_string(), map_tool());
-                }
-                json!({"tools": tools.into_values().collect::<Vec<_>>()})
-            }),
+            Some("tools/list") => self.catalogue(replies).map(|tools| json!({"tools": tools})),
             Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
                 Ok(call) if call.name == MORE_TOOL => {
                     let cursor = cursor_of(call.arguments.as_deref());
@@ -870,6 +872,19 @@ impl Server {
             }
         }
         Ok(verbs)
+    }
+
+    /// The tools `tools/list` answers in every revision, in the order of their names: the verbs projected for this
+    /// seat, mode and installation, and the server's own tools.
+    fn catalogue(&self, replies: &Replies) -> Result<Vec<Value>, Failed> {
+        let verbs = self.verbs()?;
+        let mut tools = projection::tools(&verbs, &self.forms, replies.full);
+        tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
+        // Listed while the key folder holds a whole map to print: a start that showed every call leaves none.
+        if self.folder.as_deref().is_some_and(|folder| folder.join(START_MAP).is_file()) {
+            tools.insert(MAP_TOOL.to_string(), map_tool());
+        }
+        Ok(tools.into_values().collect())
     }
 
     fn call_tool(&self, call: &CallParams) -> Result<Value, Failed> {

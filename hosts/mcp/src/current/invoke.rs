@@ -1,0 +1,222 @@
+//! The calls of revision 2026-07-28: `tools/call` through the legacy server's one call path ([`Server::call_tool`]:
+//! the raw args, the aliases of Code Mode, the dotted and the projected names, the caller's name for a write), the
+//! server's own tools (`reply_more`, `start_map`), and the delivery as the legacy server delivers a reply: the start at
+//! the door in the session's first ordinary reply, the board, then the reply budget. The budget counts each line as
+//! this revision sends it, its discriminator included, BEFORE it decides whether a reply goes whole, whole without its
+//! structured copy, or in pages. The pages are held apart from the legacy ones, and each handle ends in the scope of
+//! the reader it was cut for ([`super::scope`]): another reader is refused before anything of the page is released,
+//! as is a reader whose board no longer reads.
+
+use super::{Group, Refusal, Replies, Request, Server, arguments, framed, scope, tools};
+use crate::{
+    HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part, part_line_width,
+};
+use crate::{part_said, refused_result, sent_width, start_carried};
+use host_node::hook::MAP_TOOL;
+use serde_json::{Value, json};
+
+const CALL: &str = "tools/call";
+
+/// The calls: `tools/call`, which adds the tools to the capabilities.
+pub(super) const GROUP: Group = Group {
+    methods: &[CALL],
+    fresh: &[],
+    capabilities: tools,
+    answer,
+};
+
+/// The answer to a call: the server's own tools here, every other tool through the one call path, then delivered.
+fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value, Refusal> {
+    let call = arguments::prepared(request)?;
+    let pages = Pages {
+        replies,
+        scope: scope(server),
+    };
+    let asked = request.id;
+    match call.name.as_str() {
+        MORE_TOOL => Ok(more(
+            server,
+            &pages,
+            asked,
+            &cursor_of(call.arguments.as_deref()),
+        )),
+        MAP_TOOL => Ok(pages.budgeted(asked, server.start_map(), None, false)),
+        _ => server
+            .call_tool(&call)
+            .map(|result| delivered(server, &pages, asked, result))
+            .map_err(Refusal::of),
+    }
+}
+
+/// THE DELIVERY of an ordinary tool's reply, as the legacy server's: the board's update in both projections, the start
+/// at the door in the session's first ordinary reply (beside the reply's own text when the instructions gave it, else
+/// inside it), then the budget; the board moves on only with what was handed over.
+fn delivered(server: &Server, pages: &Pages, asked: &Value, mut result: Value) -> Value {
+    let mut board = pages.replies.board.borrow_mut();
+    let update = match result["isError"] {
+        Value::Bool(false) => board.build(server),
+        _ => None,
+    };
+    if let Some(update) = &update {
+        update.attach(&mut result);
+    }
+    let reply = match server.start_for_reply(pages.replies) {
+        Some((start, beside)) => pages.budgeted(asked, result, Some(&start), beside),
+        None => pages.budgeted(asked, result, None, false),
+    };
+    if let Some(update) = update {
+        board.sent(update, &reply);
+    }
+    reply
+}
+
+/// What `reply_more` answers the reader of `pages` for `cursor`: the next page of a reply cut for this reader, or a
+/// refusal that says why. A handle of another reader is refused before its page is even looked up.
+fn more(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Value {
+    let refused =
+        |why: String| refused_result(&why, json!({"word": "reply_more.refused", "message": why}));
+    let Some((id, at)) = cursor
+        .rsplit_once('@')
+        .and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?)))
+    else {
+        return refused(format!(
+            "reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a page names"
+        ));
+    };
+    if !id.ends_with(&format!("-{}", pages.scope)) {
+        return refused(format!(
+            "reply_more.refused: the cursor {cursor} names no page cut for this reader: a page goes to the seat and place it was cut for alone. Call the tool again"
+        ));
+    }
+    let held = pages.replies.pages.borrow();
+    let Some(reply) = held.1.iter().find(|held| held.id == id) else {
+        return refused(format!(
+            "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
+        ));
+    };
+    if reply
+        .board
+        .as_ref()
+        .is_some_and(|board| !board::readable(server, board))
+    {
+        return refused("reply_more.refused: board no longer readable; call the tool again".into());
+    }
+    if at > reply.text.len() || !reply.text.is_char_boundary(at) {
+        return refused(format!(
+            "reply_more.refused: the cursor {cursor} names no part of its reply"
+        ));
+    }
+    let text = part(id, &reply.text, at, pages.room(asked, &json!(false)));
+    drop(held);
+    let page = json!({"content": [{"type": "text", "text": text}], "isError": false});
+    pages.replies.board.borrow_mut().page(cursor, &page);
+    page
+}
+
+/// The bytes of the answer to `asked` for `result`, as it is sent: the line [`framed`] writes.
+fn sent(asked: &Value, result: &Value) -> usize {
+    framed(asked, result).len()
+}
+
+/// A reply with the start at the door (`extra`) as a legacy reply carries it: one text more after its own, and the
+/// same in its structured copy under [`START_FIELD`].
+fn with_start(mut result: Value, extra: Option<&str>) -> Value {
+    let Some(extra) = extra else { return result };
+    if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
+        content.push(json!({"type": "text", "text": extra}));
+    }
+    if let Some(copy) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        copy.insert(START_FIELD.into(), json!(extra));
+    }
+    result
+}
+
+/// The pages of one reader: the session's budget and the replies of this revision it holds, each handle ending in the
+/// scope of the reader it was cut for.
+struct Pages<'a> {
+    replies: &'a Replies,
+    scope: String,
+}
+
+impl Pages<'_> {
+    /// A reply as the client gets it in the answer to `asked`, each line counted as it is sent: whole when that line is
+    /// within the budget; its text whole without the structured copy when that line is; else its first page, the whole
+    /// text held for `reply_more`. `extra`, the start at the door, rides inside the first page, or `beside` it, as in a
+    /// legacy reply.
+    fn budgeted(&self, asked: &Value, result: Value, extra: Option<&str>, beside: bool) -> Value {
+        let budget = self.replies.budget;
+        let carried = with_start(result.clone(), extra);
+        let long = match result
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        {
+            Some([only]) if budget > 0 && sent(asked, &carried) > budget => {
+                only.get("text").and_then(Value::as_str)
+            }
+            _ => None,
+        };
+        let Some(text) = long.map(str::to_string) else {
+            return carried;
+        };
+        let mut alone = carried;
+        if let Some(fields) = alone.as_object_mut() {
+            fields.remove("structuredContent");
+        }
+        if sent(asked, &alone) <= budget {
+            return alone;
+        }
+        self.paged(asked, &result, text, extra, beside)
+    }
+
+    /// The first page of `text`, the one text of `result`, the whole of it held for `reply_more` under a handle of
+    /// this reader.
+    fn paged(
+        &self,
+        asked: &Value,
+        result: &Value,
+        text: String,
+        extra: Option<&str>,
+        beside: bool,
+    ) -> Value {
+        let failed = result.get("isError").cloned().unwrap_or(json!(false));
+        let stamp = format!("{}-{}", self.replies.stamp, self.scope);
+        let mut held = self.replies.pages.borrow_mut();
+        held.0 += 1;
+        let id = format!("r{}-{stamp}", held.0);
+        let room = self.room(asked, &failed);
+        let beside = extra.filter(|_| beside).and_then(|start| {
+            let texts = json!([{"type": "text", "text": ""}, {"type": "text", "text": start}]);
+            let both = json!({"content": texts, "isError": failed});
+            let room = self.replies.budget.saturating_sub(sent(asked, &both));
+            (room >= part_line_width(&id, &text) + MIN_SLICE).then_some((start, room))
+        });
+        let content = match beside {
+            Some((start, room)) => {
+                let first = part(&id, &text, 0, room);
+                json!([{"type": "text", "text": first}, {"type": "text", "text": start}])
+            }
+            None => {
+                let left =
+                    room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE);
+                let said = extra.map(|start| start_carried(&mut held, &stamp, start, left));
+                json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
+            }
+        };
+        let board = result.pointer("/structuredContent/board").cloned();
+        held.1.push_back(Held { id, text, board });
+        while held.1.len() > HELD_REPLIES {
+            held.1.pop_front();
+        }
+        json!({"content": content, "isError": failed})
+    }
+
+    /// The bytes a page's text may take, escaped as it is sent, in the line of the answer to `asked`.
+    fn room(&self, asked: &Value, failed: &Value) -> usize {
+        let empty = json!({"content": [{"type": "text", "text": ""}], "isError": failed});
+        self.replies.budget.saturating_sub(sent(asked, &empty))
+    }
+}
