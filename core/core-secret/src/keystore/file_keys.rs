@@ -71,7 +71,9 @@ impl FileKeyName {
         if t.len() != 66 || !t.is_ascii() {
             return None;
         }
-        let bytes: Option<Vec<u8>> = (0..33).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect();
+        let bytes: Option<Vec<u8>> = (0..33)
+            .map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok())
+            .collect();
         let id = Id::from_stored(&bytes?)?;
         (id.to_hex() == t).then_some(FileKeyName(id))
     }
@@ -95,7 +97,15 @@ impl Keystore {
         self.file_keys
             .get(&name.id())
             .map(|k| FileKey { key: k.0 })
-            .ok_or_else(|| Refusal::new(words::FILE_KEY_UNKNOWN, format!("no file key named {} is kept on this machine", name.0.short())))
+            .ok_or_else(|| {
+                Refusal::new(
+                    words::FILE_KEY_UNKNOWN,
+                    format!(
+                        "no file key named {} is kept on this machine",
+                        name.0.short()
+                    ),
+                )
+            })
     }
 
     /// The file key of the store in `folder`, found BEFORE the store opens (step 2, 4.5: "Secret
@@ -104,12 +114,19 @@ impl Keystore {
     /// is written there (after the key is saved). A folder that holds files but no name is refused
     /// with `secret.file_key_name_missing`: a new key would never open them.
     // TRIAL[secret-19]: Secret writes one file into the store's folder, which is otherwise the Store's; a store made under the first pass's key by path has no name and is refused.
-    pub fn file_key_for_folder(&mut self, folder: &Path) -> Result<(FileKeyName, FileKey), Refusal> {
+    pub fn file_key_for_folder(
+        &mut self,
+        folder: &Path,
+    ) -> Result<(FileKeyName, FileKey), Refusal> {
         let path = folder.join(FILE_KEY_NAME_FILE);
         match fs::read_to_string(&path) {
             Ok(text) => {
-                let name = FileKeyName::from_text(&text)
-                    .ok_or_else(|| Refusal::new(words::FILE_KEY_NAME_UNREADABLE, "the file key's name beside the store does not read"))?;
+                let name = FileKeyName::from_text(&text).ok_or_else(|| {
+                    Refusal::new(
+                        words::FILE_KEY_NAME_UNREADABLE,
+                        "the file key's name beside the store does not read",
+                    )
+                })?;
                 let key = self.file_key_named(&name)?;
                 Ok((name, key))
             }
@@ -132,7 +149,9 @@ impl Keystore {
 
 fn folder_holds_files(folder: &Path) -> Result<bool, Refusal> {
     match fs::read_dir(folder) {
-        Ok(mut entries) => Ok(entries.any(|e| e.is_ok_and(|e| e.file_name() != FILE_KEY_NAME_NEXT))),
+        Ok(mut entries) => {
+            Ok(entries.any(|e| e.is_ok_and(|e| e.file_name() != FILE_KEY_NAME_NEXT)))
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(io_refusal("list the store's folder", e)),
     }
@@ -145,6 +164,12 @@ fn write_name(folder: &Path, name: &FileKeyName) -> Result<(), Refusal> {
     f.write_all(format!("{}\n", name.to_text()).as_bytes())
         .and_then(|_| f.sync_all())
         .map_err(|e| io_refusal("write the file key's name", e))?;
-    fs::rename(&next, folder.join(FILE_KEY_NAME_FILE)).map_err(|e| io_refusal("place the file key's name", e))?;
-    super::sync_folder(folder).map_err(|e| io_refusal("flush the store's folder after placing the file key's name", e))
+    fs::rename(&next, folder.join(FILE_KEY_NAME_FILE))
+        .map_err(|e| io_refusal("place the file key's name", e))?;
+    super::sync_folder(folder).map_err(|e| {
+        io_refusal(
+            "flush the store's folder after placing the file key's name",
+            e,
+        )
+    })
 }

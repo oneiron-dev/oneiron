@@ -50,7 +50,11 @@ fn statement(store: &Id, seq: u64, bodies: &BTreeSet<Id>) -> Vec<u8> {
     let mut b = Vec::with_capacity(33 + 8 + 4 + bodies.len() * 33);
     b.extend_from_slice(&store.to_stored());
     b.extend_from_slice(&seq.to_le_bytes());
-    b.extend_from_slice(&u32::try_from(bodies.len()).expect("a commit puts fewer than 2^32 rows").to_le_bytes());
+    b.extend_from_slice(
+        &u32::try_from(bodies.len())
+            .expect("a commit puts fewer than 2^32 rows")
+            .to_le_bytes(),
+    );
     for d in bodies {
         b.extend_from_slice(&d.to_stored());
     }
@@ -68,8 +72,18 @@ impl CommitWitnessKey {
     /// once the change is durable and readers see it, and puts the witness in its proof.
     pub fn witness<'a>(&self, seq: u64, bodies: impl IntoIterator<Item = &'a Id>) -> CommitWitness {
         let bodies: BTreeSet<Id> = bodies.into_iter().copied().collect();
-        let tag = seal_with(&self.key.0, PURPOSE_COMMIT_WITNESS, &statement(&self.store, seq, &bodies), &[]);
-        CommitWitness { store: self.store, seq, bodies, tag }
+        let tag = seal_with(
+            &self.key.0,
+            PURPOSE_COMMIT_WITNESS,
+            &statement(&self.store, seq, &bodies),
+            &[],
+        );
+        CommitWitness {
+            store: self.store,
+            seq,
+            bodies,
+            tag,
+        }
     }
 }
 
@@ -98,7 +112,13 @@ impl CommitWitness {
 
 impl fmt::Debug for CommitWitness {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CommitWitness(store {}, commit {}, {} bodies)", self.store.short(), self.seq, self.bodies.len())
+        write!(
+            f,
+            "CommitWitness(store {}, commit {}, {} bodies)",
+            self.store.short(),
+            self.seq,
+            self.bodies.len()
+        )
     }
 }
 
@@ -119,11 +139,17 @@ impl Keystore {
         if let Some(held) = &self.witness {
             return Err(Refusal::new(
                 words::WITNESS_ALREADY_GIVEN,
-                format!("this keystore already gave its witness key, for the store {}", held.store.short()),
+                format!(
+                    "this keystore already gave its witness key, for the store {}",
+                    held.store.short()
+                ),
             ));
         }
         let key = Secret32::fresh();
-        let given = CommitWitnessKey { store, key: key.copy() };
+        let given = CommitWitnessKey {
+            store,
+            key: key.copy(),
+        };
         self.witness = Some(WitnessHeld { store, key });
         Ok(given)
     }
@@ -137,29 +163,58 @@ impl Keystore {
     /// whose body has `digest`. Refused with `secret.witness_missing` when the proof carries no
     /// witness, `secret.witness_invalid` when the tag is not this keystore's (another keystore,
     /// another store, changed), and `secret.not_committed` when the commit did not put that row.
-    pub fn verify_commit(&self, proof: &dyn CommitProof, digest: &Id) -> Result<WitnessedCommit, Refusal> {
+    pub fn verify_commit(
+        &self,
+        proof: &dyn CommitProof,
+        digest: &Id,
+    ) -> Result<WitnessedCommit, Refusal> {
         let w = self.checked_witness(proof)?;
         if !w.holds_body(digest) {
-            return Err(Refusal::new(words::NOT_COMMITTED, "the witnessed commit did not put this row; no bytes before it"));
+            return Err(Refusal::new(
+                words::NOT_COMMITTED,
+                "the witnessed commit did not put this row; no bytes before it",
+            ));
         }
-        Ok(WitnessedCommit { store: w.store, seq: w.seq })
+        Ok(WitnessedCommit {
+            store: w.store,
+            seq: w.seq,
+        })
     }
 
     /// The proof's witness, once its tag is checked.
-    pub(crate) fn checked_witness<'p>(&self, proof: &'p dyn CommitProof) -> Result<&'p CommitWitness, Refusal> {
-        let w = proof
-            .witness()
-            .ok_or_else(|| Refusal::new(words::WITNESS_MISSING, "the proof carries no witness of the store's writer (store-15)"))?;
-        let held = self
-            .witness
-            .as_ref()
-            .ok_or_else(|| Refusal::new(words::WITNESS_INVALID, "this keystore gave no witness key; it witnesses no store"))?;
+    pub(crate) fn checked_witness<'p>(
+        &self,
+        proof: &'p dyn CommitProof,
+    ) -> Result<&'p CommitWitness, Refusal> {
+        let w = proof.witness().ok_or_else(|| {
+            Refusal::new(
+                words::WITNESS_MISSING,
+                "the proof carries no witness of the store's writer (store-15)",
+            )
+        })?;
+        let held = self.witness.as_ref().ok_or_else(|| {
+            Refusal::new(
+                words::WITNESS_INVALID,
+                "this keystore gave no witness key; it witnesses no store",
+            )
+        })?;
         if w.store != held.store {
-            return Err(Refusal::new(words::WITNESS_INVALID, "the witness names another store than the one this keystore witnesses"));
+            return Err(Refusal::new(
+                words::WITNESS_INVALID,
+                "the witness names another store than the one this keystore witnesses",
+            ));
         }
-        let opened = open_with(&held.key.0, PURPOSE_COMMIT_WITNESS, &statement(&w.store, w.seq, &w.bodies), w.tag.as_bytes());
+        let opened = open_with(
+            &held.key.0,
+            PURPOSE_COMMIT_WITNESS,
+            &statement(&w.store, w.seq, &w.bodies),
+            w.tag.as_bytes(),
+        );
         if opened.is_none_or(|plain| !plain.is_empty()) {
-            return Err(Refusal::new(words::WITNESS_INVALID, "the witness's tag is not this keystore's"));
+            return Err(Refusal::new(
+                words::WITNESS_INVALID,
+                "the witness's tag is not this keystore's",
+            ));
         }
         Ok(w)
     }

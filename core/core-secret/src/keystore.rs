@@ -36,15 +36,20 @@ pub use presence::{
 };
 
 use crate::codec::{Reader, Writer};
-use crate::envelope::{Envelope, ReceivingKey, Secret32, fill_random, open_for_machine, open_with, seal_with, wipe, wipe_vec};
-use crate::{KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, sign_with, words};
+use crate::envelope::{
+    Envelope, ReceivingKey, Secret32, fill_random, open_for_machine, open_with, seal_with, wipe,
+    wipe_vec,
+};
+use crate::{
+    KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, sign_with, words,
+};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
+use leaf_keystore::PresenceGate;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use leaf_keystore::PresenceGate;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -82,11 +87,25 @@ pub(crate) struct KnownValue {
 
 /// The keyed fingerprints of every proper beginning of each value remembered in this process, by
 /// the entry of the index of known values it begins: what lets a reply that arrives in parts hold
-/// back an end that could still begin a known value, and no more (`broker::ReleasePrefix`). In
-/// this process only: no save writes them, so the form on disk is as it was, and an entry read
-/// from disk has none. They go with their entry (SE-6), and are wiped when they go or drop.
+/// back an end that could still begin a known value, and no more (`broker::ReleasePrefix`). Beside
+/// them, each framed apart, those of the value's base64 cores ([`base64_cores`]), whole and every
+/// proper beginning: what lets the release mask a core, find one in its final check and hold back
+/// an end that could still begin one. In this process only: no save writes them, so the form on
+/// disk is as it was. An entry read from disk has them only when a pending deposit holds its value
+/// ([`Keystore::open`]). They go with their entry (SE-6), and are wiped when they go or drop.
 #[derive(Default)]
 struct KnownPrefixes(BTreeMap<Id, Vec<[u8; 32]>>);
+
+/// The frames of the fingerprints [`KnownPrefixes`] holds, apart from that of a whole value and
+/// from each other: a proper beginning of a value, a base64 core of it whole, a proper beginning of
+/// such a core.
+const FRAME_BEGINNING: &[u8] = b"proper beginning";
+const FRAME_CORE: &[u8] = b"base64 core";
+const FRAME_CORE_BEGINNING: &[u8] = b"proper beginning of a base64 core";
+
+/// The standard base64 alphabet; the URL-safe one writes `-` and `_` for its last two characters.
+const BASE64_STANDARD: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 impl KnownPrefixes {
     /// Drops, wiped, the beginnings of an entry that left the index.
@@ -110,6 +129,12 @@ impl KnownPrefixes {
     /// True when `fp` is the fingerprint of a proper beginning of a remembered value.
     fn holds(&self, fp: &[u8; 32]) -> bool {
         self.0.values().any(|p| p.binary_search(fp).is_ok())
+    }
+
+    /// The entry whose remembered fingerprints hold `fp`.
+    fn entry_holding(&self, fp: &[u8; 32]) -> Option<Id> {
+        let mut entries = self.0.iter();
+        entries.find_map(|(entry, p)| p.binary_search(fp).is_ok().then_some(*entry))
     }
 }
 
@@ -208,7 +233,10 @@ impl Default for Keystore {
 }
 
 fn io_refusal(what: &str, e: std::io::Error) -> Refusal {
-    Refusal::new(words::KEYSTORE_IO, format!("the keystore could not {what}: {}", e.kind()))
+    Refusal::new(
+        words::KEYSTORE_IO,
+        format!("the keystore could not {what}: {}", e.kind()),
+    )
 }
 
 /// Why [`Keystore::make_wrapping_key_from`] made no key.
@@ -254,19 +282,27 @@ impl Keystore {
     /// Opens the keystore in `folder`, or makes a new one there. The folder must lie outside the
     /// Store and outside every backup; Secret cannot check that, the host chooses the folder.
     /// The opener is the folder's writer and holds `keystore.lock` for as long as it is open: one
-    /// writer at a time. [`Keystore::read`] takes no lock.
+    /// writer at a time. [`Keystore::read`] takes no lock. The value of each pending deposit it
+    /// reads is remembered again in this process ([`Keystore::remember_pending_values`]).
     pub fn open(folder: &Path) -> Result<Keystore, Refusal> {
         fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             // The folder is its holder's alone before the lock and the key are opened: the mode is set, then read back.
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(|e| io_refusal("make its folder private to its holder", e))?;
-            let mode = fs::metadata(folder).map_err(|e| io_refusal("read its folder's permissions", e))?.permissions().mode();
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
+            let mode = fs::metadata(folder)
+                .map_err(|e| io_refusal("read its folder's permissions", e))?
+                .permissions()
+                .mode();
             if mode & 0o077 != 0 {
                 return Err(Refusal::new(
                     words::KEYSTORE_IO,
-                    format!("the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not opened", mode & 0o777),
+                    format!(
+                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not opened",
+                        mode & 0o777
+                    ),
                 ));
             }
         }
@@ -279,14 +315,19 @@ impl Keystore {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(Refusal::new(words::KEYSTORE_LOCKED, "another process holds this keystore"));
+                return Err(Refusal::new(
+                    words::KEYSTORE_LOCKED,
+                    "another process holds this keystore",
+                ));
             }
             Err(fs::TryLockError::Error(e)) => return Err(io_refusal("lock its folder", e)),
         }
         let sealed_exists = folder.join(SEALED_FILE).exists();
         let machine_key = match read_machine_key(folder) {
             Ok(key) => key?,
-            Err(e) if e.kind() == ErrorKind::NotFound && !sealed_exists => make_machine_key(folder)?,
+            Err(e) if e.kind() == ErrorKind::NotFound && !sealed_exists => {
+                make_machine_key(folder)?
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 return Err(Refusal::new(
                     words::MACHINE_KEY_MISSING,
@@ -298,8 +339,13 @@ impl Keystore {
         let mut ks = Keystore::in_memory();
         if sealed_exists {
             ks.read_sealed(folder, &machine_key)?;
+            ks.remember_pending_values();
         }
-        ks.disk = Some(Disk { folder: folder.to_path_buf(), machine_key, _lock: lock });
+        ks.disk = Some(Disk {
+            folder: folder.to_path_buf(),
+            machine_key,
+            _lock: lock,
+        });
         if !sealed_exists {
             ks.unsaved = true;
             ks.save()?;
@@ -314,7 +360,8 @@ impl Keystore {
     /// read lives in memory ([`Keystore::is_on_disk`] is false): no change of it reaches the folder. A key of
     /// one's own, made once and then only signed with (a seat's), is read so by each of its processes.
     pub fn read(folder: &Path) -> Result<Keystore, Refusal> {
-        let machine_key = read_machine_key(folder).map_err(|e| io_refusal("read the machine key", e))??;
+        let machine_key =
+            read_machine_key(folder).map_err(|e| io_refusal("read the machine key", e))??;
         let mut ks = Keystore::in_memory();
         ks.read_sealed(folder, &machine_key)?;
         Ok(ks)
@@ -322,18 +369,35 @@ impl Keystore {
 
     /// The contents of the sealed file in `folder`, opened under `machine_key`, into this empty keystore.
     fn read_sealed(&mut self, folder: &Path, machine_key: &Secret32) -> Result<(), Refusal> {
-        let sealed = fs::read(folder.join(SEALED_FILE)).map_err(|e| io_refusal("read its file", e))?;
-        let mut plain = open_with(&machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed)
-            .ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file does not open under the machine key"))?;
+        let sealed =
+            fs::read(folder.join(SEALED_FILE)).map_err(|e| io_refusal("read its file", e))?;
+        let mut plain = open_with(
+            &machine_key.0,
+            PURPOSE_KEYSTORE_FILE,
+            &[CONTENTS_VERSION],
+            &sealed,
+        )
+        .ok_or_else(|| {
+            Refusal::new(
+                words::KEYSTORE_DAMAGED,
+                "the keystore file does not open under the machine key",
+            )
+        })?;
         // The part keys end the contents and are read last, strictly; a tail this build does not read has its own word.
         let read = match self.decode(&plain) {
-            None => Err(Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form")),
+            None => Err(Refusal::new(
+                words::KEYSTORE_DAMAGED,
+                "the keystore file is not of a known form",
+            )),
             Some(mut tail) => match part_keys::decode(&mut tail) {
                 Some(keys) => {
                     self.part_keys = keys;
                     Ok(())
                 }
-                None => Err(Refusal::new(words::KEYSTORE_PART_KEYS_NOT_READ, "the keystore file opens, and the part keys at its end are not as this build writes them (an algorithm outside its catalogue, a half of another length, entries out of their order or past their count): another build wrote them, or they are damaged; the file is left as it is, and opens under the build that wrote it")),
+                None => Err(Refusal::new(
+                    words::KEYSTORE_PART_KEYS_NOT_READ,
+                    "the keystore file opens, and the part keys at its end are not as this build writes them (an algorithm outside its catalogue, a half of another length, entries out of their order or past their count): another build wrote them, or they are damaged; the file is left as it is, and opens under the build that wrote it",
+                )),
             },
         };
         wipe_vec(&mut plain);
@@ -364,13 +428,22 @@ impl Keystore {
 
     /// [`Keystore::save`] with every random byte of the file's seal from `rng`: an entry that is handed a draw
     /// saves from that draw. Refused, with the file as it was, when `rng` gives no bytes.
-    pub(crate) fn save_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
+    pub(crate) fn save_from(
+        &mut self,
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Result<(), Refusal> {
         let Some(disk) = &self.disk else {
             self.unsaved = false;
             return Ok(());
         };
         let plain = self.encode();
-        let sealed = crate::envelope::seal_with_from(&disk.machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &plain.buf, rng);
+        let sealed = crate::envelope::seal_with_from(
+            &disk.machine_key.0,
+            PURPOSE_KEYSTORE_FILE,
+            &[CONTENTS_VERSION],
+            &plain.buf,
+            rng,
+        );
         drop(plain);
         let sealed = sealed.map_err(|_| Refusal::new(words::KEYSTORE_IO, "the draw handed in gave no random bytes for the keystore file's seal; nothing was written"))?;
         write_replace(&disk.folder, sealed.as_bytes())?;
@@ -423,7 +496,10 @@ impl Keystore {
             self.held_only.insert(handle);
             handle
         };
-        (hold(PURPOSE_KIT_AUTHORITY_KEY), hold(PURPOSE_KIT_SECOND_KEY))
+        (
+            hold(PURPOSE_KIT_AUTHORITY_KEY),
+            hold(PURPOSE_KIT_SECOND_KEY),
+        )
     }
 
     /// Lets go of every key [`Keystore::hold_kit`] holds: from here on only the kit signs with them.
@@ -448,7 +524,11 @@ impl Keystore {
     /// here.
     pub fn signer_for(&self, handle: &KeyHandle, purpose: Purpose) -> Option<PurposeSigner> {
         let (seed, public) = self.keys.get(handle)?;
-        Some(PurposeSigner { seed: seed.copy(), public: *public, purpose })
+        Some(PurposeSigner {
+            seed: seed.copy(),
+            public: *public,
+            purpose,
+        })
     }
 
     /// The pinned keys of every part of a kept signing key (format 2): its classical key and the public keys of the
@@ -460,17 +540,43 @@ impl Keystore {
 
     /// Signs `message` for `purpose` with a kept key, in the format the rule of `use_of` writes: format 2 under its
     /// dual record, or format 1 where the rule asks for the classical part alone. `None` when the key is not kept here.
-    pub fn sign_for_use(&self, handle: &KeyHandle, use_of: crate::SignatureUse, purpose: Purpose, message: &[u8]) -> Option<Signature> {
+    pub fn sign_for_use(
+        &self,
+        handle: &KeyHandle,
+        use_of: crate::SignatureUse,
+        purpose: Purpose,
+        message: &[u8],
+    ) -> Option<Signature> {
         self.sign_for_use_with(handle, use_of, purpose, message, &mut getrandom::SysRng)
     }
 
     /// [`Self::sign_for_use`] with every random byte of a format-2 record (each part's hedge) from `draw`, the host's
     /// own; `None` also when the draw fails (nothing is signed, nothing panics). Format 1 draws nothing.
-    pub fn sign_for_use_from(&self, handle: &KeyHandle, use_of: crate::SignatureUse, purpose: Purpose, message: &[u8], draw: &mut crate::Draw<'_>) -> Option<Signature> {
-        self.sign_for_use_with(handle, use_of, purpose, message, &mut crate::envelope::DrawRng(draw))
+    pub fn sign_for_use_from(
+        &self,
+        handle: &KeyHandle,
+        use_of: crate::SignatureUse,
+        purpose: Purpose,
+        message: &[u8],
+        draw: &mut crate::Draw<'_>,
+    ) -> Option<Signature> {
+        self.sign_for_use_with(
+            handle,
+            use_of,
+            purpose,
+            message,
+            &mut crate::envelope::DrawRng(draw),
+        )
     }
 
-    fn sign_for_use_with(&self, handle: &KeyHandle, use_of: crate::SignatureUse, purpose: Purpose, message: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Signature> {
+    fn sign_for_use_with(
+        &self,
+        handle: &KeyHandle,
+        use_of: crate::SignatureUse,
+        purpose: Purpose,
+        message: &[u8],
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Option<Signature> {
         let (seed, public) = self.keys.get(handle)?;
         match crate::rule_of(use_of).written {
             Some(dual) => crate::signing::sign_dual(&seed.0, public, dual, purpose, message, rng),
@@ -489,7 +595,11 @@ impl Keystore {
         }
         // Saved before it is given, also when an earlier save failed: a profile may name it at once.
         self.save_changes()?;
-        Ok(ReceivingKey::of(&self.receiving_secret().expect("the seed was made just above")))
+        Ok(ReceivingKey::of(
+            &self
+                .receiving_secret()
+                .expect("the seed was made just above"),
+        ))
     }
 
     pub(crate) fn receiving_secret(&self) -> Option<leaf_crypto::HybridSecretKey> {
@@ -508,19 +618,42 @@ impl Keystore {
     /// `secret.not_sealed_for_this_machine` when a part's header is not one this build's open takes
     /// (its payload cipher among the conditions; asked before the key too), when this keystore has no
     /// receiving key, or the envelope was sealed for another machine, purpose or thing, or was changed.
-    pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
-        let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
+    pub fn open_sealed_for_this_machine(
+        &self,
+        policy: &crate::PolicyRead,
+        purpose: Purpose,
+        binding: &[u8],
+        sealed: &Envelope,
+    ) -> Result<Vec<u8>, Refusal> {
+        let not_for_this_machine = || {
+            Refusal::new(
+                words::NOT_SEALED_FOR_THIS_MACHINE,
+                "the envelope does not open under this machine's receiving key for this purpose and thing",
+            )
+        };
         let class = crate::policy::unstamped_class(purpose);
         // Before any key, and before a ciphertext or a list is copied: every part is a capsule, and the policy
         // reads each one's point and payload cipher, asked on the borrowed frames and headers.
-        if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {
-            let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
+        if !sealed
+            .every_capsule_point(&|point| policy.reads(class, point))
+            .ok_or_else(not_for_this_machine)?
+        {
+            let why = format!(
+                "the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened",
+                crate::policy::KEY_CRYPTO_POLICY
+            );
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }
         // The receiving key is derived only when the open asks for it, which is after every header passed what the
         // leaf's open holds it to (the cipher this build opens among them): a capsule refused there derives none.
         let derived = std::cell::OnceCell::new();
-        open_for_machine(&|| derived.get_or_init(|| self.receiving_secret()).as_ref(), purpose, binding, sealed.as_bytes()).ok_or_else(not_for_this_machine)
+        open_for_machine(
+            &|| derived.get_or_init(|| self.receiving_secret()).as_ref(),
+            purpose,
+            binding,
+            sealed.as_bytes(),
+        )
+        .ok_or_else(not_for_this_machine)
     }
 
     /// Opens what [`crate::seal_for`] sealed to this machine in EITHER form, for the same `purpose` and `binding`:
@@ -537,8 +670,20 @@ impl Keystore {
     /// `secret.not_sealed_for_this_machine`, whichever part failed. A capsule of one form never opens as the other,
     /// and nothing refused is consumed. It can NOT reach a private key of another keystore, nor a record the state
     /// handed does not answer.
-    pub fn open_sealed_to_key_records(&self, policy: &crate::PolicyRead, context: &crate::OpenContext<'_>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
-        let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's keys for this purpose and thing");
+    pub fn open_sealed_to_key_records(
+        &self,
+        policy: &crate::PolicyRead,
+        context: &crate::OpenContext<'_>,
+        purpose: Purpose,
+        binding: &[u8],
+        sealed: &Envelope,
+    ) -> Result<Vec<u8>, Refusal> {
+        let not_for_this_machine = || {
+            Refusal::new(
+                words::NOT_SEALED_FOR_THIS_MACHINE,
+                "the envelope does not open under this machine's keys for this purpose and thing",
+            )
+        };
         let stamped = match sealed.stamped_class().ok_or_else(not_for_this_machine)? {
             // `0x0101` carries no class byte: its class is its purpose's (`policy::unstamped_class`), whatever class
             // the context names. While "kept for years" writes the pair (revision 1), a capsule sealed under it IS a
@@ -549,10 +694,23 @@ impl Keystore {
         };
         let class = crate::policy::class_of(context.by_role, context.declared);
         if stamped != class {
-            return Err(Refusal::new(words::CAPSULE_CLASS_DIFFERS, format!("the capsule is stamped \"{}\" and its recipient's role and its purpose give \"{}\"; nothing was opened", stamped.name(), class.name())));
+            return Err(Refusal::new(
+                words::CAPSULE_CLASS_DIFFERS,
+                format!(
+                    "the capsule is stamped \"{}\" and its recipient's role and its purpose give \"{}\"; nothing was opened",
+                    stamped.name(),
+                    class.name()
+                ),
+            ));
         }
-        if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {
-            let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
+        if !sealed
+            .every_capsule_point(&|point| policy.reads(class, point))
+            .ok_or_else(not_for_this_machine)?
+        {
+            let why = format!(
+                "the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened",
+                crate::policy::KEY_CRYPTO_POLICY
+            );
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }
         // Every part of every frame is judged by name, with no key, before the leaf is asked for anything. The private
@@ -562,9 +720,19 @@ impl Keystore {
         }
         let parts_of = |list: &leaf_crypto::CapsuleList| {
             let judged = crate::envelope::records_to_open(list, context).ok()?;
-            judged.into_iter().map(|(part, public)| Some(crate::envelope::PartToOpen { secret: self.part_secret(part.facts.id, &public)?, part, public })).collect()
+            judged
+                .into_iter()
+                .map(|(part, public)| {
+                    Some(crate::envelope::PartToOpen {
+                        secret: self.part_secret(part.facts.id, &public)?,
+                        part,
+                        public,
+                    })
+                })
+                .collect()
         };
-        crate::envelope::open_list_form(class, &parts_of, purpose, binding, sealed.as_bytes()).ok_or_else(not_for_this_machine)
+        crate::envelope::open_list_form(class, &parts_of, purpose, binding, sealed.as_bytes())
+            .ok_or_else(not_for_this_machine)
     }
 
     pub fn holds(&self, handle: &KeyHandle) -> bool {
@@ -595,7 +763,10 @@ impl Keystore {
 
     /// How many entries of the index of known values name this kept value (0 after its erase).
     pub fn known_value_count(&self, secret: &SecretId) -> usize {
-        self.known.values().filter(|k| k.holders.contains_key(secret)).count()
+        self.known
+            .values()
+            .filter(|k| k.holders.contains_key(secret))
+            .count()
     }
 
     // -- crate-private custody work --------------------------------------------------------------
@@ -603,7 +774,10 @@ impl Keystore {
     /// A new wrapping key, kept in memory; the caller saves before a row names it.
     /// The handle's seed and the key come from `rng`. Nothing is made when it gives no bytes, and when it repeats
     /// the seed of a handle that is kept: an occupied handle is refused, never replaced. The two are told apart.
-    pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<WrapKeyHandle, NoWrappingKey> {
+    pub(crate) fn make_wrapping_key_from(
+        &mut self,
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Result<WrapKeyHandle, NoWrappingKey> {
         let mut fresh = || Secret32::fresh_from(rng).ok_or(NoWrappingKey::DrawGaveNoBytes);
         let (seed, key) = (fresh()?, fresh()?);
         let handle = WrapKeyHandle::of(&[&seed.0]);
@@ -617,12 +791,29 @@ impl Keystore {
 
     /// Seals under a kept wrapping key, every random byte of the seal from `rng`. `None` when the key is not kept
     /// here, and when `rng` gives no bytes.
-    pub(crate) fn seal_under_from(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Envelope> {
-        self.wrapping.get(wrap).and_then(|k| crate::envelope::seal_with_from(&k.0, purpose, binding, plain, rng).ok())
+    pub(crate) fn seal_under_from(
+        &self,
+        wrap: &WrapKeyHandle,
+        purpose: Purpose,
+        binding: &[u8],
+        plain: &[u8],
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Option<Envelope> {
+        self.wrapping
+            .get(wrap)
+            .and_then(|k| crate::envelope::seal_with_from(&k.0, purpose, binding, plain, rng).ok())
     }
 
-    pub(crate) fn open_under(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Option<Vec<u8>> {
-        self.wrapping.get(wrap).and_then(|k| open_with(&k.0, purpose, binding, sealed.as_bytes()))
+    pub(crate) fn open_under(
+        &self,
+        wrap: &WrapKeyHandle,
+        purpose: Purpose,
+        binding: &[u8],
+        sealed: &Envelope,
+    ) -> Option<Vec<u8>> {
+        self.wrapping
+            .get(wrap)
+            .and_then(|k| open_with(&k.0, purpose, binding, sealed.as_bytes()))
     }
 
     /// True when the index of known values has its key: asked before a deposit, for its rollback.
@@ -634,7 +825,12 @@ impl Keystore {
     /// reference to the index of known values, its wrapping key goes, and the index's key goes where this
     /// deposit made it (`had_index_key`: there was one before; the key is wiped as it drops). The keystore is
     /// as it was before, also in whether it is saved, so a later save writes nothing of the deposit.
-    pub(crate) fn roll_back_deposit_just_made(&mut self, wrap: &WrapKeyHandle, had_index_key: bool, saved_before: bool) {
+    pub(crate) fn roll_back_deposit_just_made(
+        &mut self,
+        wrap: &WrapKeyHandle,
+        had_index_key: bool,
+        saved_before: bool,
+    ) {
         if let Some(deposit) = self.deposits.remove(wrap)
             && let Some(known) = deposit.known
         {
@@ -655,7 +851,9 @@ impl Keystore {
     }
 
     pub(crate) fn fingerprint(&self, value: &[u8]) -> Option<Id> {
-        self.index_key.as_ref().map(|k| Id::of_secret(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
+        self.index_key
+            .as_ref()
+            .map(|k| Id::of_secret(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
     }
 
     /// Adds a value to the index of known values (for masking, SE-4), or one more reference to its
@@ -663,13 +861,21 @@ impl Keystore {
     /// one reference of `secret`.
     /// The index's key, where this is the first value, comes from `rng`: `None`, with nothing remembered, when
     /// it gives no bytes.
-    pub(crate) fn remember_value_from(&mut self, secret: SecretId, value: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Id> {
+    pub(crate) fn remember_value_from(
+        &mut self,
+        secret: SecretId,
+        value: &[u8],
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Option<Id> {
         if self.index_key.is_none() {
             self.index_key = Some(Secret32::fresh_from(rng)?);
         }
         let len = u32::try_from(value.len()).expect("a kept value is shorter than 4 GiB");
         let fp = self.fingerprint(value)?;
-        let entry = self.known.entry(fp).or_insert_with(|| KnownValue { len, holders: BTreeMap::new() });
+        let entry = self.known.entry(fp).or_insert_with(|| KnownValue {
+            len,
+            holders: BTreeMap::new(),
+        });
         let refs = entry.holders.entry(secret).or_insert(0);
         *refs = refs.saturating_add(1);
         self.unsaved = true;
@@ -677,47 +883,132 @@ impl Keystore {
         Some(fp)
     }
 
-    /// The keyed fingerprint of a beginning of a known value, under the index key and framed apart
-    /// from the fingerprint of a whole value ([`KnownPrefixes`]).
-    fn prefix_fingerprint(&self, part: &[u8]) -> Option<[u8; 32]> {
+    /// The keyed fingerprint of `part` under the index key, in `frame` ([`FRAME_BEGINNING`] and the
+    /// frames beside it): apart from the fingerprint of a whole value ([`KnownPrefixes`]).
+    fn prefix_fingerprint(&self, frame: &[u8], part: &[u8]) -> Option<[u8; 32]> {
         let key = self.index_key.as_ref()?;
-        Some(*Id::of_secret(PURPOSE_KNOWN_VALUE, &[&key.0, b"proper beginning", part]).as_bytes())
+        Some(*Id::of_secret(PURPOSE_KNOWN_VALUE, &[&key.0, frame, part]).as_bytes())
     }
 
     /// Remembers, in this process only, the fingerprints of the proper beginnings of the value of
-    /// the entry `fp`, where they are not remembered yet (the entry may come from disk).
+    /// the entry `fp`, and of each of its base64 cores, whole and every proper beginning, where
+    /// they are not remembered yet (the entry may come from disk). The cores are wiped once read.
     fn remember_prefixes(&mut self, fp: Id, value: &[u8]) {
         if self.prefixes.0.contains_key(&fp) {
             return;
         }
+        let mut cores = base64_cores(value);
         // Sized once: a buffer that grows leaves an unwiped copy behind.
-        let mut prefixes = Vec::with_capacity(value.len());
-        prefixes.extend((1..value.len()).filter_map(|n| self.prefix_fingerprint(&value[..n])));
+        let size = value.len() + cores.iter().map(Vec::len).sum::<usize>();
+        let mut prefixes = Vec::with_capacity(size);
+        prefixes.extend(self.beginnings_of(FRAME_BEGINNING, value));
+        for core in &mut cores {
+            prefixes.extend(self.prefix_fingerprint(FRAME_CORE, core));
+            prefixes.extend(self.beginnings_of(FRAME_CORE_BEGINNING, core));
+            wipe_vec(core);
+        }
         prefixes.sort_unstable();
         self.prefixes.0.insert(fp, prefixes);
     }
 
+    /// The keyed fingerprints, in `frame`, of every proper beginning of `whole`.
+    fn beginnings_of<'a>(
+        &'a self,
+        frame: &'a [u8],
+        whole: &'a [u8],
+    ) -> impl Iterator<Item = [u8; 32]> + 'a {
+        (1..whole.len()).filter_map(move |n| self.prefix_fingerprint(frame, &whole[..n]))
+    }
+
+    /// Remembers again, in this process only, the value of each pending deposit read from disk:
+    /// its sealed bytes are opened under its own wrapping key, as custody sealed them, and are
+    /// remembered only where their fingerprint is the entry the deposit holds; the opened bytes are
+    /// wiped. Nothing is written: the form on disk is as it was. A deposit settled before leaves
+    /// no sealed bytes here, so its value stays known whole only.
+    fn remember_pending_values(&mut self) {
+        let pending: Vec<(WrapKeyHandle, Id)> = self
+            .deposits
+            .iter()
+            .filter_map(|(wrap, d)| Some((*wrap, d.known?)))
+            .collect();
+        for (wrap, fp) in pending {
+            let Some(mut value) = self.open_deposit(&wrap) else {
+                continue;
+            };
+            if self.fingerprint(&value) == Some(fp) && self.known.contains_key(&fp) {
+                self.remember_prefixes(fp, &value);
+            }
+            wipe_vec(&mut value);
+        }
+    }
+
+    /// The value a pending deposit holds, opened under its wrapping key for the purpose and the
+    /// binding custody sealed it for: the kept value's id, then the wrapping key's handle, each as
+    /// stored. `None` where the key is not kept or the bytes do not open.
+    fn open_deposit(&self, wrap: &WrapKeyHandle) -> Option<Vec<u8>> {
+        let (deposit, key) = (self.deposits.get(wrap)?, self.wrapping.get(wrap)?);
+        let binding = [deposit.secret.0.to_stored(), wrap.0.to_stored()].concat();
+        let purpose = crate::custody::PURPOSE_KEPT_VALUE_SEAL;
+        open_with(&key.0, purpose, &binding, &deposit.sealed)
+    }
+
     /// The first place of `bytes` from which the rest is a proper beginning of a value this process
-    /// remembered, by the fingerprints of its beginnings ([`KnownPrefixes`]): `bytes.len()` where
-    /// none is. A value read from disk has no beginnings here; the release reads ahead for it
+    /// remembered or of one of its base64 cores, by the fingerprints of their beginnings
+    /// ([`KnownPrefixes`]): `bytes.len()` where none is. A value read from disk that no pending
+    /// deposit holds has no beginnings here; the release reads ahead for it
     /// ([`Keystore::lengths_known_whole_only`]). It can NOT reach a value: it compares keyed
     /// fingerprints.
     pub(crate) fn known_prefix_from(&self, bytes: &[u8]) -> usize {
-        let seen = self
-            .known
-            .iter()
-            .filter(|(fp, _)| self.prefixes.0.contains_key(fp));
-        let longest = seen.map(|(_, k)| k.len as usize).max().unwrap_or(0);
+        self.remembered_beginning_from(bytes, &[FRAME_BEGINNING, FRAME_CORE_BEGINNING])
+    }
+
+    /// [`Keystore::known_prefix_from`] for the base64 cores alone: what bytes whose blanks are left
+    /// out are read for (base64 wrapped over lines).
+    pub(crate) fn known_core_prefix_from(&self, bytes: &[u8]) -> usize {
+        self.remembered_beginning_from(bytes, &[FRAME_CORE_BEGINNING])
+    }
+
+    /// The first place of `bytes` from which the rest is a remembered proper beginning in one of
+    /// `frames`: `bytes.len()` where none is.
+    fn remembered_beginning_from(&self, bytes: &[u8], frames: &[&[u8]]) -> usize {
+        let lengths = self
+            .remembered()
+            .flat_map(|k| core_lengths(k.len).chain([k.len as usize]));
+        let longest = lengths.max().unwrap_or(0);
         let end = bytes.len();
         let from = end.saturating_sub(longest.saturating_sub(1));
+        let begins = |part: &[u8]| frames.iter().any(|frame| self.begins_known(frame, part));
         // The first byte is hashed before the whole rest: most places begin no known value.
-        let may_begin =
-            |i: usize| self.begins_known(&bytes[i..=i]) && self.begins_known(&bytes[i..]);
+        let may_begin = |i: usize| begins(&bytes[i..=i]) && begins(&bytes[i..]);
         (from..end).find(|&i| may_begin(i)).unwrap_or(end)
     }
 
-    /// The lengths of the values this keystore knows whole only: read from disk, their beginnings
-    /// were never seen in this process ([`KnownPrefixes`]). None where each was remembered here.
+    /// The entries of the index whose value this process remembered ([`KnownPrefixes`]).
+    fn remembered(&self) -> impl Iterator<Item = &KnownValue> {
+        let remembered = self
+            .known
+            .iter()
+            .filter(|(fp, _)| self.prefixes.0.contains_key(fp));
+        remembered.map(|(_, k)| k)
+    }
+
+    /// The lengths of the base64 cores of the values this process remembered.
+    fn remembered_core_lengths(&self) -> BTreeSet<usize> {
+        self.remembered()
+            .flat_map(|k| core_lengths(k.len))
+            .collect()
+    }
+
+    /// The entry of the index whose value this process remembered and `bytes` are a base64 core of.
+    /// It can NOT reach a value: it compares keyed fingerprints.
+    fn core_of(&self, bytes: &[u8]) -> Option<Id> {
+        let fp = self.prefix_fingerprint(FRAME_CORE, bytes)?;
+        self.prefixes.entry_holding(&fp)
+    }
+
+    /// The lengths of the values this keystore knows whole only: read from disk with no pending
+    /// deposit that holds them, their beginnings were never seen in this process
+    /// ([`KnownPrefixes`]). None where each was remembered here.
     pub(crate) fn lengths_known_whole_only(&self) -> BTreeSet<usize> {
         let unseen = self
             .known
@@ -733,16 +1024,19 @@ impl Keystore {
             .is_some_and(|fp| self.known.contains_key(&fp))
     }
 
-    /// True when `part` is a proper beginning of a value this process remembered.
-    fn begins_known(&self, part: &[u8]) -> bool {
-        let fp = self.prefix_fingerprint(part);
+    /// True when `part` is a proper beginning, in `frame`, of a value this process remembered or of
+    /// one of its base64 cores.
+    fn begins_known(&self, frame: &[u8], part: &[u8]) -> bool {
+        let fp = self.prefix_fingerprint(frame, part);
         fp.is_some_and(|fp| self.prefixes.holds(&fp))
     }
 
     /// Gives back one reference of `secret` to an entry of the index; the id leaves the entry with
     /// its last reference, and the entry goes with its last id.
     fn release_value(&mut self, fp: &Id, secret: &SecretId) {
-        let Some(k) = self.known.get_mut(fp) else { return };
+        let Some(k) = self.known.get_mut(fp) else {
+            return;
+        };
         if let Some(refs) = k.holders.get_mut(secret) {
             *refs = refs.saturating_sub(1);
             if *refs == 0 {
@@ -758,11 +1052,30 @@ impl Keystore {
 
     /// Every pending deposit: what [`crate::custody::sweep_deposits`] settles.
     pub fn pending_deposits(&self) -> Vec<crate::custody::PendingDeposit> {
-        self.deposits.iter().map(|(wrap, d)| crate::custody::PendingDeposit { handle: crate::custody::PendingHandle(*wrap), secret: d.secret }).collect()
+        self.deposits
+            .iter()
+            .map(|(wrap, d)| crate::custody::PendingDeposit {
+                handle: crate::custody::PendingHandle(*wrap),
+                secret: d.secret,
+            })
+            .collect()
     }
 
-    pub(crate) fn add_deposit(&mut self, wrap: WrapKeyHandle, secret: SecretId, sealed: Vec<u8>, known: Option<Id>) {
-        self.deposits.insert(wrap, Deposited { secret, sealed, known });
+    pub(crate) fn add_deposit(
+        &mut self,
+        wrap: WrapKeyHandle,
+        secret: SecretId,
+        sealed: Vec<u8>,
+        known: Option<Id>,
+    ) {
+        self.deposits.insert(
+            wrap,
+            Deposited {
+                secret,
+                sealed,
+                known,
+            },
+        );
         self.unsaved = true;
     }
 
@@ -775,7 +1088,9 @@ impl Keystore {
     /// passes to the committed version. Not kept: its wrapping key is retired and its reference to
     /// the index entry given back. The caller saves.
     pub(crate) fn settle_deposit(&mut self, wrap: &WrapKeyHandle, kept: bool) {
-        let Some(d) = self.deposits.remove(wrap) else { return };
+        let Some(d) = self.deposits.remove(wrap) else {
+            return;
+        };
         self.unsaved = true;
         if !kept {
             self.retire(wrap);
@@ -800,7 +1115,12 @@ impl Keystore {
             !k.holders.is_empty()
         });
         self.prefixes.keep_only(&self.known);
-        let dropped: Vec<WrapKeyHandle> = self.deposits.iter().filter(|(_, d)| &d.secret == secret).map(|(w, _)| *w).collect();
+        let dropped: Vec<WrapKeyHandle> = self
+            .deposits
+            .iter()
+            .filter(|(_, d)| &d.secret == secret)
+            .map(|(w, _)| *w)
+            .collect();
         for wrap in &dropped {
             if let Some(mut d) = self.deposits.remove(wrap) {
                 wipe_vec(&mut d.sealed);
@@ -818,7 +1138,9 @@ impl Keystore {
     /// whose row the keystore learns of at the next sweep).
     pub(crate) fn known_secret_of(&self, value: &[u8]) -> Option<SecretId> {
         // An unknown fingerprint answers before the pass over the deposits: the scan asks once per value it finds.
-        let fp = self.fingerprint(value).filter(|fp| self.known.contains_key(fp))?;
+        let fp = self
+            .fingerprint(value)
+            .filter(|fp| self.known.contains_key(fp))?;
         self.masked_as(&fp, &self.pending_counts())
     }
 
@@ -838,8 +1160,12 @@ impl Keystore {
     /// with `pending` from [`Keystore::pending_counts`].
     fn masked_as(&self, fp: &Id, pending: &BTreeMap<(Id, SecretId), usize>) -> Option<SecretId> {
         let entry = self.known.get(fp)?;
-        let settled = entry.holders.iter().find(|(secret, refs)| **refs as usize > pending.get(&(*fp, **secret)).copied().unwrap_or(0));
-        settled.or_else(|| entry.holders.iter().next()).map(|(secret, _)| *secret)
+        let settled = entry.holders.iter().find(|(secret, refs)| {
+            **refs as usize > pending.get(&(*fp, **secret)).copied().unwrap_or(0)
+        });
+        settled
+            .or_else(|| entry.holders.iter().next())
+            .map(|(secret, _)| *secret)
     }
 
     pub(crate) fn save_changes(&mut self) -> Result<(), Refusal> {
@@ -847,8 +1173,15 @@ impl Keystore {
     }
 
     /// [`Keystore::save_changes`] with every random byte of the file's seal from `rng`.
-    pub(crate) fn save_changes_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
-        if self.unsaved { self.save_from(rng) } else { Ok(()) }
+    pub(crate) fn save_changes_from(
+        &mut self,
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Result<(), Refusal> {
+        if self.unsaved {
+            self.save_from(rng)
+        } else {
+            Ok(())
+        }
     }
 
     /// Masks every known value in `text`: each place where a value this keystore has kept (any
@@ -857,11 +1190,13 @@ impl Keystore {
     /// outside the Store and its backups, so a text restored from an old copy is masked the same.
     ///
     /// Every window of a known length is tried at every character boundary, longest first (a value that is no
-    /// text is found by [`Keystore::mask_known_bytes`], the door for bytes from outside): the
-    /// cost is (length of text) x (number of distinct known lengths) keyed hashes, plus one pass
-    /// over the pending deposits per call.
+    /// text is found by [`Keystore::mask_known_bytes`], the door for bytes from outside), and so
+    /// is each base64 core of a value this process remembered: the cost is (length of text) x
+    /// (number of distinct known lengths and core lengths) keyed hashes, plus one pass over the
+    /// pending deposits per call.
     pub fn mask_known_values(&self, text: &str) -> String {
-        String::from_utf8(self.mask_known_bytes(text.as_bytes())).expect("a mark is text and cuts no character of a text")
+        String::from_utf8(self.mask_known_bytes(text.as_bytes()))
+            .expect("a mark is text and cuts no character of a text")
     }
 
     /// [`Keystore::mask_known_values`] for bytes that need not be text (an answer from outside): a kept value is
@@ -871,14 +1206,18 @@ impl Keystore {
     /// character, one a mark completed), they give `broker::WITHHELD` and no byte of what they were handed. It
     /// can NOT reach a value: it compares keyed fingerprints and gives back bytes with handles in them.
     pub fn mask_known_bytes(&self, bytes: &[u8]) -> Vec<u8> {
-        crate::broker::released(Some(self), &[], bytes).unwrap_or_else(|_| crate::broker::withheld_bytes(Some(self), &[]))
+        crate::broker::released(Some(self), &[], bytes)
+            .unwrap_or_else(|_| crate::broker::withheld_bytes(Some(self), &[]))
     }
 
     /// The marks alone, with no check after them (`broker::released` owns it): each known value replaced by its
-    /// handle, at any byte of bytes that are no text and at whole characters of valid text.
+    /// handle, at any byte of bytes that are no text and at whole characters of valid text, and so
+    /// each base64 core of a value this process remembered ([`base64_cores`]), whole.
     pub(crate) fn with_known_masked(&self, bytes: &[u8]) -> Vec<u8> {
         let text = std::str::from_utf8(bytes).ok();
-        self.mask_known(bytes, &|at| text.is_none_or(|text| text.is_char_boundary(at)))
+        self.mask_known(bytes, &|at| {
+            text.is_none_or(|text| text.is_char_boundary(at))
+        })
     }
 
     /// True when the index of known values holds an entry.
@@ -886,10 +1225,63 @@ impl Keystore {
         !self.known.is_empty()
     }
 
-    /// True when a value this keystore knows stands at any byte of `bytes`: the final check's question.
+    /// True when a value this keystore knows stands at any byte of `bytes`, or a base64 core of one
+    /// this process remembered ([`Keystore::holds_a_core`]): the final check's question.
     pub(crate) fn holds_known_bytes(&self, bytes: &[u8]) -> bool {
         let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
-        lengths.iter().any(|&len| len > 0 && bytes.windows(len).any(|window| self.fingerprint(window).is_some_and(|fp| self.known.contains_key(&fp))))
+        lengths.iter().any(|&len| {
+            len > 0
+                && bytes.windows(len).any(|window| {
+                    self.fingerprint(window)
+                        .is_some_and(|fp| self.known.contains_key(&fp))
+                })
+        }) || self.holds_a_core(bytes)
+    }
+
+    /// True when a base64 core of a value this process remembered stands in `bytes`, as they stand
+    /// or with their blanks left out (base64 wrapped over lines). It can NOT reach a value: it
+    /// compares keyed fingerprints. The copy without blanks is wiped.
+    fn holds_a_core(&self, bytes: &[u8]) -> bool {
+        let lengths = self.remembered_core_lengths();
+        let found = |bytes: &[u8]| {
+            let mut windows = lengths.iter().flat_map(|&len| bytes.windows(len));
+            windows.any(|window| self.core_of(window).is_some())
+        };
+        if found(bytes) {
+            return true;
+        }
+        if lengths.is_empty() || !bytes.iter().any(|&b| blank(b)) {
+            return false;
+        }
+        // Sized once: a buffer that grows leaves an unwiped copy behind.
+        let mut compact = Vec::with_capacity(bytes.len());
+        compact.extend(bytes.iter().filter(|&&b| !blank(b)));
+        let held = found(&compact);
+        wipe_vec(&mut compact);
+        held
+    }
+
+    /// The windows the masking tries at each place, longest first: the length of each value this
+    /// keystore knows, and (marked `true`) of each base64 core of one this process remembered.
+    fn mask_windows(&self) -> Vec<(usize, bool)> {
+        let values = self.known.values().map(|k| (k.len as usize, false));
+        let cores = self
+            .remembered_core_lengths()
+            .into_iter()
+            .map(|len| (len, true));
+        let mut windows: Vec<(usize, bool)> = values.chain(cores).filter(|w| w.0 > 0).collect();
+        windows.sort_unstable_by(|a, b| b.cmp(a));
+        windows.dedup();
+        windows
+    }
+
+    /// The entry of the index a window of the masking may stand for: by the fingerprint of a whole
+    /// value, or where `core`, of a base64 core of a remembered one ([`Keystore::core_of`]).
+    fn window_entry(&self, window: &[u8], core: bool) -> Option<Id> {
+        if core {
+            return self.core_of(window);
+        }
+        self.fingerprint(window)
     }
 
     /// The one body of the two doors: a window is tried only where `may_cut` allows both of its ends.
@@ -897,17 +1289,20 @@ impl Keystore {
         if self.known.is_empty() {
             return bytes.to_vec();
         }
-        let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
+        let windows = self.mask_windows();
         let pending = self.pending_counts();
         // The places first, the bytes after: the output is sized before its first byte is copied, since a buffer
         // that grows frees a copy of the bytes it held, and those may hold a value no mark was written for.
         let mut marks: Vec<(usize, usize, String)> = Vec::new();
         let mut i = 0;
         'next: while i < bytes.len() {
-            for &len in lengths.iter().rev() {
+            for &(len, core) in &windows {
                 let end = i + len;
-                if len > 0 && end <= bytes.len() && may_cut(i) && may_cut(end) {
-                    if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.masked_as(&fp, &pending)) {
+                if end <= bytes.len() && may_cut(i) && may_cut(end) {
+                    if let Some(secret) = self
+                        .window_entry(&bytes[i..end], core)
+                        .and_then(|fp| self.masked_as(&fp, &pending))
+                    {
                         marks.push((i, end, crate::Handle(secret).text()));
                         i = end;
                         continue 'next;
@@ -916,7 +1311,13 @@ impl Keystore {
             }
             i += 1;
         }
-        let mut out = Vec::with_capacity(bytes.len() + marks.iter().map(|(_, _, mark)| mark.len()).sum::<usize>() - marks.iter().map(|(start, end, _)| end - start).sum::<usize>());
+        let mut out = Vec::with_capacity(
+            bytes.len() + marks.iter().map(|(_, _, mark)| mark.len()).sum::<usize>()
+                - marks
+                    .iter()
+                    .map(|(start, end, _)| end - start)
+                    .sum::<usize>(),
+        );
         let mut last = 0;
         for (start, end, mark) in &marks {
             out.extend_from_slice(&bytes[last..*start]);
@@ -931,18 +1332,37 @@ impl Keystore {
 
     fn encode(&self) -> Writer {
         let size = 1
-            + 4 + (self.keys.len() - self.held_only.len()) * (33 + 32)
-            + 4 + self.file_keys.len() * (33 + 32)
-            + 4 + self.wrapping.len() * (33 + 32)
-            + 1 + 32
-            + 4 + self.known.values().map(|k| 33 + 4 + 4 + k.holders.len() * (33 + 4)).sum::<usize>()
-            + 1 + 32
-            + 4 + self.deposits.values().map(|d| 33 + 33 + 4 + d.sealed.len() + 1 + 33).sum::<usize>()
+            + 4
+            + (self.keys.len() - self.held_only.len()) * (33 + 32)
+            + 4
+            + self.file_keys.len() * (33 + 32)
+            + 4
+            + self.wrapping.len() * (33 + 32)
+            + 1
+            + 32
+            + 4
+            + self
+                .known
+                .values()
+                .map(|k| 33 + 4 + 4 + k.holders.len() * (33 + 4))
+                .sum::<usize>()
+            + 1
+            + 32
+            + 4
+            + self
+                .deposits
+                .values()
+                .map(|d| 33 + 33 + 4 + d.sealed.len() + 1 + 33)
+                .sum::<usize>()
             + part_keys::encoded_len(&self.part_keys);
         let mut w = Writer::with_capacity(size);
         w.u8(CONTENTS_VERSION);
         w.count(self.keys.len() - self.held_only.len());
-        for (h, (seed, _)) in self.keys.iter().filter(|(h, _)| !self.held_only.contains(h)) {
+        for (h, (seed, _)) in self
+            .keys
+            .iter()
+            .filter(|(h, _)| !self.held_only.contains(h))
+        {
             w.id(&h.0);
             w.bytes32(&seed.0);
         }
@@ -1045,10 +1465,60 @@ impl Keystore {
                 1 => Some(r.id()?),
                 _ => return None,
             };
-            self.deposits.insert(wrap, Deposited { secret, sealed, known });
+            self.deposits.insert(
+                wrap,
+                Deposited {
+                    secret,
+                    sealed,
+                    known,
+                },
+            );
         }
         Some(r)
     }
+}
+
+/// The base64 cores of `value`: at each byte offset a longer base64 stream may set it at (0, 1, 2),
+/// the characters that encode its whole groups of three bytes alone, the same whatever stands
+/// around them; in the standard alphabet and, where it differs, in the URL-safe one. None at an
+/// offset that leaves no whole group. Each is sized once; the caller wipes them.
+fn base64_cores(value: &[u8]) -> Vec<Vec<u8>> {
+    let mut cores = Vec::with_capacity(6);
+    for skip in 0..3 {
+        let groups = value.len().saturating_sub(skip) / 3;
+        if groups == 0 {
+            continue;
+        }
+        let mut core = Vec::with_capacity(4 * groups);
+        for group in value[skip..skip + 3 * groups].chunks_exact(3) {
+            let bits =
+                (u32::from(group[0]) << 16) | (u32::from(group[1]) << 8) | u32::from(group[2]);
+            core.extend((0..4).map(|k| BASE64_STANDARD[((bits >> (18 - 6 * k)) & 63) as usize]));
+        }
+        if core.iter().any(|&c| matches!(c, b'+' | b'/')) {
+            let url = core.iter().map(|&c| match c {
+                b'+' => b'-',
+                b'/' => b'_',
+                c => c,
+            });
+            cores.push(url.collect());
+        }
+        cores.push(core);
+    }
+    cores
+}
+
+/// The lengths of the base64 cores of a value of `len` bytes ([`base64_cores`]).
+fn core_lengths(len: u32) -> impl Iterator<Item = usize> {
+    let len = len as usize;
+    (0..3)
+        .map(move |skip| len.saturating_sub(skip) / 3 * 4)
+        .filter(|&n| n > 0)
+}
+
+/// True for the blanks that wrap a base64 line, as the release reads them.
+fn blank(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 fn private_file(path: &Path, create_new: bool) -> std::io::Result<File> {
@@ -1072,13 +1542,21 @@ fn read_machine_key(folder: &Path) -> std::io::Result<Result<Secret32, Refusal>>
     let mut bytes = fs::read(folder.join(MACHINE_KEY_FILE))?;
     let key: Option<[u8; 32]> = bytes.as_slice().try_into().ok();
     wipe_vec(&mut bytes);
-    Ok(key.map(Secret32).ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the machine key file is not 32 bytes")))
+    Ok(key.map(Secret32).ok_or_else(|| {
+        Refusal::new(
+            words::KEYSTORE_DAMAGED,
+            "the machine key file is not 32 bytes",
+        )
+    }))
 }
 
 fn make_machine_key(folder: &Path) -> Result<Secret32, Refusal> {
     let key = Secret32::fresh();
-    let mut f = private_file(&folder.join(MACHINE_KEY_FILE), true).map_err(|e| io_refusal("make the machine key", e))?;
-    f.write_all(&key.0).and_then(|_| f.sync_all()).map_err(|e| io_refusal("write the machine key", e))?;
+    let mut f = private_file(&folder.join(MACHINE_KEY_FILE), true)
+        .map_err(|e| io_refusal("make the machine key", e))?;
+    f.write_all(&key.0)
+        .and_then(|_| f.sync_all())
+        .map_err(|e| io_refusal("write the machine key", e))?;
     Ok(key)
 }
 
@@ -1088,7 +1566,10 @@ fn write_replace(folder: &Path, sealed: &[u8]) -> Result<(), Refusal> {
     let written = private_file(&next, false)
         .and_then(|mut f| f.write_all(sealed).and_then(|_| f.sync_all()))
         .map_err(|e| io_refusal("write its file", e))
-        .and_then(|()| fs::rename(&next, folder.join(SEALED_FILE)).map_err(|e| io_refusal("replace its file", e)));
+        .and_then(|()| {
+            fs::rename(&next, folder.join(SEALED_FILE))
+                .map_err(|e| io_refusal("replace its file", e))
+        });
     if written.is_err() {
         // What could not take the file's place is not left beside it.
         let _ = fs::remove_file(&next);

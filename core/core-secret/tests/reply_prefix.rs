@@ -3,8 +3,8 @@
 //! it and the kept value behind it), a value only the keystore knows, and a short-lived value of
 //! another login that the caller holds in plain. A clean event leaves at once; a beginning of a
 //! value never leaves before the bytes that settle it, whatever the parts; the parts that leave add
-//! up to what the release of the whole reply gives. Every value here is made up; one test keeps
-//! one in a keystore in a temporary folder, to read it back as a process that starts again does.
+//! up to what the release of the whole reply gives. Every value here is made up; two tests keep
+//! some in a keystore in a temporary folder, to read them back as a process that starts again does.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -13,8 +13,9 @@ use core_secret::broker::{
     AdmittedUse, Binding, Destination, OutsideRequest, PlacedRequest, Placement, ReleasePrefix,
     RequestTable, STRIPPED, UseAsk, admit_use, percent_encoded, place_renewed, release_all,
 };
-use core_secret::custody::{PutAsk, PutBy, prepare_erase, put, resume_erases};
-use core_secret::{CustodyRecord, Keystore, SecretValue, words};
+use core_secret::custody::{PutAsk, PutBy, prepare_erase, put, resume_erases, sweep_deposits};
+use core_secret::{CustodyRecord, Keystore, SecretId, SecretValue, words};
+use std::collections::BTreeSet;
 
 /// The short-lived value a renewal bought, placed in the request.
 const ACCESS: &[u8] = b"short/lived+access\"0001";
@@ -28,12 +29,13 @@ const KNOWN: &[u8] = b"known-only-value-0004";
 const LATIN: &[u8] = b"p\xeache-disk-0012";
 /// A kept value kept after the keystore was read back from disk ([`read_back`]).
 const FRESH: &[u8] = b"fresh-kept-value-0011";
+/// A kept value whose base64 the two alphabets spell apart (`+/` against `-_`) at every offset.
+const SIGNS: &[u8] = b"plus?>?slash-value-0013";
 /// Every value no reply may give away; the last one only the keystore knows.
 const SECRETS: [&[u8]; 4] = [ACCESS, KEPT, EXTRA, KNOWN];
 /// What the stream of [`Custody`] is checked against.
 const CUSTODY: Watch<'static> = Watch {
     values: &SECRETS,
-    plain: &[ACCESS, KEPT, EXTRA],
     whole_only: None,
 };
 
@@ -133,11 +135,11 @@ impl Custody {
     }
 }
 
-/// The values the bytes that leave a stream are checked against: each as it stands, and those
-/// handed in plain also as base64 (a value only the keystore knows is not read so by the release).
+/// The values the bytes that leave a stream are checked against: each as it stands and as base64
+/// ([`base64_spellings`]: the release reads so a value handed in plain and one the keystore
+/// remembered in this process, the value of a deposit still pending at a read from disk too).
 struct Watch<'a> {
     values: &'a [&'a [u8]],
-    plain: &'a [&'a [u8]],
     /// Values the keystore knows whole only (read from disk), with that keystore: no end of the
     /// bytes can tell a beginning of one, so a beginning of one may leave once the bytes fed after
     /// it part from the value, and only then ([`assert_settled`]). None may leave whole.
@@ -146,7 +148,8 @@ struct Watch<'a> {
 
 /// What a stream gives for `parts`: each part fed in turn, then the end; after every call, all
 /// that has left so far is checked against `watch` ([`assert_gives_nothing`]: before the end,
-/// also for a beginning of a value that later parts could complete; [`assert_settled`]). The
+/// also for a beginning of a value that later parts could complete; [`assert_settled`], and where
+/// the release of what was fed by then is withheld, the stream is withheld by its end too). The
 /// bytes that left, and the refusal where the stream was withheld (checked: [`stays_withheld`]).
 fn streamed(
     mut stream: ReleasePrefix<'_>,
@@ -155,6 +158,7 @@ fn streamed(
     watch: &Watch<'_>,
 ) -> (Vec<u8>, Option<Refusal>) {
     let (mut visible, mut fed) = (Vec::new(), Vec::new());
+    let mut fed_withheld = false;
     for part in parts {
         fed.extend_from_slice(part);
         match stream.feed(part) {
@@ -162,10 +166,15 @@ fn streamed(
             Err(refusal) => return (visible, Some(stays_withheld(refusal, stream, what))),
         }
         assert_gives_nothing(&visible, what, watch, true);
-        assert_settled(&visible, &fed, what, watch);
+        fed_withheld |= assert_settled(&visible, &fed, what, watch);
     }
     match stream.finish() {
         Ok(out) => {
+            assert!(
+                !fed_withheld,
+                "{what}: the release withholds {}, the stream not",
+                show(&fed)
+            );
             visible.extend_from_slice(&out);
             assert_gives_nothing(&visible, what, watch, false);
             (visible, None)
@@ -190,9 +199,10 @@ fn stays_withheld(refusal: Refusal, mut stream: ReleasePrefix<'_>, what: &str) -
 
 /// Asserts that `visible`, all that has left a stream so far, gives no value of `watch` away: no
 /// layer of the test's own decoding (the bytes as they stand, then up to three layers of JSON and
-/// percent escapes) holds a value, nor the base64 of one handed in plain (blanks left out), and,
-/// while `more` bytes may come, no layer ends in a proper beginning of one, which they could
-/// complete. After the end, a beginning is no value.
+/// percent escapes) holds a value, nor its base64 (blanks left out): each offset core of each, in
+/// both alphabets ([`base64_spellings`]); and, while `more` bytes may come, no layer ends in a
+/// proper beginning of one, which they could complete. [`streamed`] asks it after every feed, not
+/// only of the end. After the end, a beginning is no value.
 fn assert_gives_nothing(visible: &[u8], what: &str, watch: &Watch<'_>, more: bool) {
     let mut layer = visible.to_vec();
     for depth in 0..=3 {
@@ -200,14 +210,12 @@ fn assert_gives_nothing(visible: &[u8], what: &str, watch: &Watch<'_>, more: boo
         let mut spellings: Vec<(Vec<u8>, &[u8])> = Vec::new();
         for value in watch.values {
             spellings.push((value.to_vec(), &layer));
+            for spelling in base64_spellings(value) {
+                spellings.push((spelling, &compact));
+            }
         }
         for value in watch.whole_only.map_or(&[][..], |(_, values)| values) {
             assert!(!holds(&layer, value), "{what}: depth {depth} holds a value");
-        }
-        for value in watch.plain {
-            for alphabet in [STD, URL] {
-                spellings.push((base64(value, alphabet, false), &compact));
-            }
         }
         for (spelling, seen) in &spellings {
             let (shown, spelled) = (show(visible), show(spelling));
@@ -233,12 +241,21 @@ fn assert_gives_nothing(visible: &[u8], what: &str, watch: &Watch<'_>, more: boo
 /// that has left a stream) ends in no beginning of one that the bytes `fed` after it leave open:
 /// read in the one release of all that was fed (`release_all`), of which `visible` is a beginning,
 /// the bytes after that beginning do not part from the value yet. In each layer of the test's own
-/// decoding, as [`assert_gives_nothing`] reads them.
-fn assert_settled(visible: &[u8], fed: &[u8], what: &str, watch: &Watch<'_>) {
+/// decoding, as [`assert_gives_nothing`] reads them. Where that release withholds all that was fed
+/// (it holds a value the release finds, such as a base64 core of a remembered value wrapped over
+/// lines), there is no release to read ahead in: it gives true, and the stream must be withheld
+/// before that value leaves ([`streamed`], [`stays_withheld`]).
+fn assert_settled(visible: &[u8], fed: &[u8], what: &str, watch: &Watch<'_>) -> bool {
     let Some((keystore, values)) = watch.whole_only else {
-        return;
+        return false;
     };
-    let whole = release_all(keystore, None, &[], fed).unwrap();
+    let whole = match release_all(keystore, None, &[], fed) {
+        Ok(whole) => whole,
+        Err(refusal) => {
+            assert_eq!(refusal.word, words::ANSWER_WITHHELD, "{what}");
+            return true;
+        }
+    };
     let (mut seen, mut ahead) = (visible.to_vec(), whole);
     for depth in 0..=3 {
         let shown = show(visible);
@@ -262,6 +279,7 @@ fn assert_settled(visible: &[u8], fed: &[u8], what: &str, watch: &Watch<'_>) {
         }
         (seen, ahead) = next;
     }
+    false
 }
 
 fn blank(b: u8) -> bool {
@@ -332,6 +350,27 @@ fn base64(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The base64 of `value` a reply may carry and the release reads, in each alphabet: all of it
+/// unpadded, and its core at each of the three byte offsets a longer stream may set it at
+/// ([`offset_core`]).
+fn base64_spellings(value: &[u8]) -> Vec<Vec<u8>> {
+    let mut spellings = Vec::new();
+    for alphabet in [STD, URL] {
+        spellings.push(base64(value, alphabet, false));
+        spellings.extend((0..3).map(|skip| offset_core(value, skip, alphabet)));
+    }
+    spellings.retain(|spelling| !spelling.is_empty());
+    spellings
+}
+
+/// The core of `value` where a longer base64 stream sets it `skip` bytes before a group starts:
+/// the characters that encode its whole groups of three bytes from `skip` on, whatever stands
+/// around them.
+fn offset_core(value: &[u8], skip: usize, alphabet: &[u8; 64]) -> Vec<u8> {
+    let whole = value.len().saturating_sub(skip) / 3 * 3;
+    base64(&value[skip.min(value.len())..][..whole], alphabet, false)
 }
 
 /// `bytes` as a JSON string writes them, `/` escaped too.
@@ -446,6 +485,56 @@ fn a_clean_event_leaves_at_once_and_a_cut_character_waits_only_for_its_own_bytes
 }
 
 #[test]
+fn a_byte_that_is_no_text_leaves_every_cut_character_after_it_waiting_for_its_own_bytes() {
+    let keystore = Keystore::in_memory();
+    let stream = || ReleasePrefix::new(&keystore, None, &[]);
+    // A lone 0xff, then a euro sign that the edge of a part cuts: the character still waits for
+    // its last byte, and for nothing else.
+    let mut euro = stream();
+    let mut left = euro.feed(&[0xff]).unwrap();
+    left.extend(euro.feed(&[b'x', 0xe2, 0x82]).unwrap());
+    assert_eq!(left, [0xff, b'x'], "the euro sign waits for its last byte");
+    left.extend(euro.feed(&[0xac]).unwrap());
+    left.extend(euro.finish().unwrap());
+    assert_eq!(left, [0xff, b'x', 0xe2, 0x82, 0xac]);
+    // Bytes that are no text (a lone 0xff; 0xc3 that `(` follows) among whole characters of two,
+    // three and four bytes: whatever the parts, no call ends inside a character that stands whole
+    // in the reply, and all of it leaves as it came.
+    let replies: [&[u8]; 3] = [
+        b"\xff\xe2\x82\xac",
+        b"a\xff \xc3\x28 \xe2\x82\xac \xf0\x9f\x98\x80 caf\xc3\xa9\n",
+        b"\xc3\x28\xf0\x9f\x98\x80\xff\xc3\xa9\xe2\x82\xac\xff",
+    ];
+    for reply in replies {
+        for parts in splits(reply) {
+            let what = format!("{reply:x?}, parts of {:?}", sizes(&parts));
+            let mut parted = stream();
+            let mut visible = Vec::new();
+            for part in &parts {
+                visible.extend(parted.feed(part).unwrap());
+                let at = visible.len();
+                assert!(!cuts_a_character(reply, at), "{what}: cut at {at}");
+            }
+            visible.extend(parted.finish().unwrap());
+            assert_eq!(visible, reply, "{what}");
+        }
+    }
+}
+
+/// True when `at` falls inside a character that stands whole (valid UTF-8) in `reply`.
+fn cuts_a_character(reply: &[u8], at: usize) -> bool {
+    let mut start = 0;
+    for chunk in reply.utf8_chunks() {
+        let mut characters = chunk.valid().char_indices();
+        if characters.any(|(i, c)| start + i < at && at < start + i + c.len_utf8()) {
+            return true;
+        }
+        start += chunk.valid().len() + chunk.invalid().len();
+    }
+    false
+}
+
+#[test]
 fn every_split_of_a_reply_that_carries_a_value_in_any_form_shows_no_beginning_of_it() {
     let custody = Custody::new();
     for (form, reply) in carriers() {
@@ -499,6 +588,135 @@ fn the_value_only_the_keystore_knows_leaves_as_its_handle_and_withholds_the_stre
             );
         }
     }
+}
+
+#[test]
+fn base64_of_a_value_only_the_keystore_knows_leaves_as_its_handle_and_no_beginning_of_its_core() {
+    // Values kept in a keystore in memory, placed nowhere and handed to no stream in plain; the
+    // base64 of the second spells `+/` in the standard alphabet and `-_` in the URL-safe one.
+    let mut keystore = Keystore::in_memory();
+    let records = [
+        keep(&mut keystore, KNOWN, Placement::BearerHeader),
+        keep(&mut keystore, SIGNS, Placement::BearerHeader),
+    ];
+    let watch = Watch {
+        values: &[KNOWN, SIGNS],
+        whole_only: None,
+    };
+    let stream = || ReleasePrefix::new(&keystore, None, &[]);
+    for (value, record) in [KNOWN, SIGNS].into_iter().zip(&records) {
+        let handle = record.handle().text();
+        for (form, body, core) in base64_carriers(value) {
+            let reply = in_json(&body);
+            let whole = release_all(&keystore, None, &[], &reply).unwrap();
+            let shown = show(&whole);
+            assert!(
+                holds(&whole, handle.as_bytes()),
+                "{form}: no handle: {shown}"
+            );
+            assert!(
+                !holds(&whole, &core[..4]),
+                "{form}: the core shows: {shown}"
+            );
+            for parts in splits(&reply) {
+                let what = format!("{form} of {}, parts of {:?}", show(value), sizes(&parts));
+                let total = streamed_showing_no_core(stream(), &parts, &what, &watch, &core);
+                assert_eq!(total, whole, "{what}: {}", show(&total));
+            }
+        }
+    }
+    // The base64 of a look-alike (a byte apart in the middle) leaves whole and as it came; in one
+    // part, all of it leaves at once.
+    for value in [KNOWN, SIGNS] {
+        let mut alike = value.to_vec();
+        alike[value.len() / 2] = b'Q';
+        for (form, body, _) in base64_carriers(&alike) {
+            let reply = in_json(&body);
+            assert_eq!(release_all(&keystore, None, &[], &reply).unwrap(), reply);
+            let mut once = stream();
+            assert_eq!(
+                once.feed(&reply).unwrap(),
+                reply,
+                "{form}: {}",
+                show(&reply)
+            );
+            assert_eq!(once.finish().unwrap(), b"", "{form}");
+            for parts in splits(&reply) {
+                let what = format!("look-alike {form}, parts of {:?}", sizes(&parts));
+                let (total, withheld) = streamed(stream(), &parts, &what, &watch);
+                assert!(withheld.is_none(), "{what}: withheld");
+                assert_eq!(total, reply, "{what}: {}", show(&total));
+            }
+        }
+    }
+}
+
+/// The base64 a reply may carry `value` in, each with the core of it that the release reads
+/// there: standard padded and URL-safe unpadded from the start of the stream, and either alphabet
+/// at an offset of a longer one (`base64(x || value || yz)` and `base64(xy || value || z)`, so its
+/// core starts at its third byte, or at its second).
+fn base64_carriers(value: &[u8]) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let (one, two) = (
+        [&b"x"[..], value, b"yz"].concat(),
+        [&b"xy"[..], value, b"z"].concat(),
+    );
+    let mut carriers = vec![
+        (
+            "standard padded base64".to_string(),
+            base64(value, STD, true),
+            offset_core(value, 0, STD),
+        ),
+        (
+            "URL-safe unpadded base64".to_string(),
+            base64(value, URL, false),
+            offset_core(value, 0, URL),
+        ),
+    ];
+    for (alphabet, table) in [("standard", STD), ("URL-safe", URL)] {
+        carriers.push((
+            format!("{alphabet} base64 one byte in"),
+            base64(&one, table, true),
+            offset_core(value, 2, table),
+        ));
+        carriers.push((
+            format!("{alphabet} base64 two bytes in"),
+            base64(&two, table, true),
+            offset_core(value, 1, table),
+        ));
+    }
+    carriers
+}
+
+/// [`streamed`] of a stream that must not be withheld, asserting besides after every call that
+/// what has left, its blanks left out, holds none of the first four characters of `core` and ends
+/// in no beginning of it while more may come, nor reveals it at the end. Gives all that left.
+fn streamed_showing_no_core(
+    mut stream: ReleasePrefix<'_>,
+    parts: &[&[u8]],
+    what: &str,
+    watch: &Watch<'_>,
+    core: &[u8],
+) -> Vec<u8> {
+    let shows_no_core = |visible: &[u8], more: bool| {
+        let compact: Vec<u8> = visible.iter().copied().filter(|&b| !blank(b)).collect();
+        let shown = show(visible);
+        assert!(
+            !holds(&compact, &core[..4]),
+            "{what}: shows the core's start: {shown}"
+        );
+        let begins = more && ends_in_a_beginning(&compact, core);
+        assert!(!begins, "{what}: ends in a beginning of the core: {shown}");
+    };
+    let mut visible = Vec::new();
+    for part in parts {
+        visible.extend(stream.feed(part).unwrap());
+        shows_no_core(&visible, true);
+        assert_gives_nothing(&visible, what, watch, true);
+    }
+    visible.extend(stream.finish().unwrap());
+    shows_no_core(&visible, false);
+    assert_gives_nothing(&visible, what, watch, false);
+    visible
 }
 
 #[test]
@@ -568,7 +786,6 @@ fn overlapping_and_repeated_beginnings_wait_to_settle_and_go_as_the_whole_releas
     let itself: &[u8] = b"ab+ab+ab+c";
     let watch = Watch {
         values: &[itself],
-        plain: &[itself],
         whole_only: None,
     };
     let reply = b"ab+ab+ab+ab+ab+c\n";
@@ -592,7 +809,6 @@ fn a_mark_never_shows_the_kept_value_it_would_complete_and_a_handle_that_does_wi
     keep(&mut keystore, colliding, Placement::BearerHeader);
     let watch = Watch {
         values: &[colliding, EXTRA],
-        plain: &[EXTRA],
         whole_only: None,
     };
     for tail in [&b"collide-0005 more\n"[..], b"collide-0009 more\n"] {
@@ -622,7 +838,6 @@ fn a_mark_never_shows_the_kept_value_it_would_complete_and_a_handle_that_does_wi
     keep(&mut keystore, &second, Placement::BearerHeader);
     let watch = Watch {
         values: &[colliding, EXTRA, first, &second],
-        plain: &[EXTRA],
         whole_only: None,
     };
     let reply = [&b"data: "[..], first, b"tail-0007 more\n"].concat();
@@ -658,7 +873,6 @@ fn a_value_beyond_ascii_waits_through_surrogate_escapes_cut_characters_and_per_b
     let extra = [wide, latin];
     let watch = Watch {
         values: &extra,
-        plain: &extra,
         whole_only: None,
     };
     // As it stands (its 4-byte character cut anywhere), and as JSON writes that character: a pair
@@ -793,14 +1007,25 @@ fn the_beginnings_of_a_kept_value_go_with_the_last_kept_value_that_holds_it() {
 }
 
 /// A keystore read back from a temporary folder, as a process that starts again reads it: it
-/// knows [`KNOWN`] and [`LATIN`] whole only (no save holds the beginnings of a value), and
-/// [`FRESH`], kept after it was read, by its beginnings as well. Their records, in that order; the
-/// folder goes with its guard, after the keystore.
-fn read_back() -> (tempfile::TempDir, Keystore, [CustodyRecord; 3]) {
+/// knows [`KNOWN`] and [`LATIN`], kept before it was read, and [`FRESH`], kept after it was read,
+/// by its beginnings as well. The deposits of the first two are still pending when it is read, so
+/// their values are opened again and remembered by their beginnings too; or, where `settled`, a
+/// sweep settled them before, and it knows those two whole only (no save holds the beginnings of a
+/// value). Their records, in that order; the folder goes with its guard, after the keystore.
+fn read_back(settled: bool) -> (tempfile::TempDir, Keystore, [CustodyRecord; 3]) {
     let folder = tempfile::tempdir().unwrap();
     let mut keystore = Keystore::open(folder.path()).unwrap();
     let known = keep(&mut keystore, KNOWN, Placement::BearerHeader);
     let latin = keep(&mut keystore, LATIN, Placement::BearerHeader);
+    if settled {
+        let records = [known.clone(), latin.clone()];
+        let record_of = |id: &SecretId| Ok(records.iter().find(|r| r.id == *id).cloned());
+        let swept = sweep_deposits(&mut keystore, &BTreeSet::new(), &record_of).unwrap();
+        assert_eq!(
+            swept.kept, 2,
+            "both deposits are named by their records: kept"
+        );
+    }
     drop(keystore);
     let mut keystore = Keystore::open(folder.path()).unwrap();
     let fresh = keep(&mut keystore, FRESH, Placement::BearerHeader);
@@ -809,68 +1034,116 @@ fn read_back() -> (tempfile::TempDir, Keystore, [CustodyRecord; 3]) {
 
 #[test]
 fn a_value_read_from_disk_waits_for_its_length_less_a_byte_and_never_for_the_end() {
-    let (_folder, keystore, [known, _, fresh]) = read_back();
+    let (_folder, keystore, records) = read_back(false);
     let watch = Watch {
         values: &[KNOWN, LATIN, FRESH],
-        plain: &[],
         whole_only: None,
     };
     let stream = || ReleasePrefix::new(&keystore, None, &[]);
-    // An end shorter than the longest value read from disk waits for the bytes after it, and for
-    // no more of them.
-    let mut events = stream();
+    // Pending when the keystore was read, a value is remembered again: a clean event, long or
+    // short, leaves whole at once from one call, and again from the next; the end holds nothing.
+    let events: [&[u8]; 3] = [
+        b"event: delta\ndata: {\"n\":1}\n\n",
+        b"event: delta\ndata: hi\n\n",
+        b"data: hi\n\n",
+    ];
+    for event in events {
+        let mut events = stream();
+        assert_eq!(events.feed(event).unwrap(), event, "{}", show(event));
+        assert_eq!(events.feed(event).unwrap(), event, "{}", show(event));
+        assert_eq!(events.finish().unwrap(), b"", "{}", show(event));
+    }
+    // A beginning of it, as it stands or escaped, waits for the bytes that settle it, and only
+    // it: no beginning of it shows in any layer, and the parts add up to the whole release.
+    let beginning = &KNOWN[..10];
+    let bodies = [
+        beginning.to_vec(),
+        every_byte(beginning, false),
+        every_byte(beginning, true),
+    ];
+    for body in bodies {
+        let reply = [&b"data: "[..], &body].concat();
+        let left = stream().feed(&reply).unwrap();
+        assert!(b"data: ".starts_with(&left), "{}", show(&left));
+        let whole = release_all(&keystore, None, &[], &reply).unwrap();
+        for parts in splits(&reply) {
+            let what = format!("{} from disk, parts of {:?}", show(&body), sizes(&parts));
+            let (total, withheld) = streamed(stream(), &parts, &what, &watch);
+            assert!(withheld.is_none(), "{what}: withheld");
+            assert_eq!(total, whole, "{what}: {}", show(&total));
+        }
+    }
+    // Settled before the keystore was read, a value is known whole only: an end shorter than the
+    // longest such value waits for the bytes after it, and for no more of them.
+    let (_settled_folder, settled, settled_records) = read_back(true);
+    let mut events = ReleasePrefix::new(&settled, None, &[]);
     let event: &[u8] = b"event: delta\ndata: {\"n\":1}\n\n";
     let (now, waits) = event.split_at(event.len() + 1 - KNOWN.len());
     assert_eq!(events.feed(event).unwrap(), now);
     assert_eq!(events.feed(event).unwrap(), [waits, now].concat());
     assert_eq!(events.finish().unwrap(), waits);
-    // As it stands, followed by fewer bytes than it has or by more, it leaves as its handle, and
-    // no beginning of it leaves before.
-    let reply = [&b"data: "[..], KNOWN, b" and ", FRESH, b" in a row\n"].concat();
-    let whole = release_all(&keystore, None, &[], &reply).unwrap();
-    let (known, fresh) = (known.handle().text(), fresh.handle().text());
-    let marked = format!("data: {known} and {fresh} in a row\n");
-    assert_eq!(whole, marked.as_bytes(), "{}", show(&whole));
-    for parts in splits(&reply) {
-        let what = format!("a value read from disk, parts of {:?}", sizes(&parts));
-        let (total, withheld) = streamed(stream(), &parts, &what, &watch);
-        assert!(withheld.is_none(), "{what}: withheld");
-        assert_eq!(total, whole, "{what}: {}", show(&total));
-    }
-    // Escaped, or read per byte, it has no mark: the whole reply is withheld, and the stream
-    // before a byte of it leaves.
-    let bodies = [
-        every_byte(KNOWN, false),
-        every_byte(KNOWN, true),
-        "p\u{ea}che-disk-0012".as_bytes().to_vec(),
-    ];
-    for body in bodies {
-        let reply = [&b"data: "[..], &body, b" and more\n"].concat();
-        let whole = release_all(&keystore, None, &[], &reply);
-        assert_eq!(whole.unwrap_err().word, words::ANSWER_WITHHELD);
+    // Read from disk with its deposit pending or settled alike (settled, no beginning of it can be
+    // told: one may leave once the bytes after it part from it, and no base64 of it is read):
+    let settled_watch = Watch {
+        values: &[FRESH],
+        whole_only: Some((&settled, &[KNOWN, LATIN])),
+    };
+    for (deposit, keystore, watch, [known, _, fresh]) in [
+        ("pending", &keystore, &watch, records),
+        ("settled", &settled, &settled_watch, settled_records),
+    ] {
+        let stream = || ReleasePrefix::new(keystore, None, &[]);
+        // As it stands, followed by fewer bytes than it has or by more, it leaves as its handle,
+        // and no beginning of it leaves before.
+        let reply = [&b"data: "[..], KNOWN, b" and ", FRESH, b" in a row\n"].concat();
+        let whole = release_all(keystore, None, &[], &reply).unwrap();
+        let (known, fresh) = (known.handle().text(), fresh.handle().text());
+        let marked = format!("data: {known} and {fresh} in a row\n");
+        assert_eq!(whole, marked.as_bytes(), "{deposit}: {}", show(&whole));
         for parts in splits(&reply) {
-            let what = format!("{} from disk, parts of {:?}", show(&body), sizes(&parts));
-            let (visible, withheld) = streamed(stream(), &parts, &what, &watch);
-            assert!(
-                withheld.is_some(),
-                "{what}: not withheld: {}",
-                show(&visible)
+            let what = format!(
+                "a value read from disk, {deposit}, parts of {:?}",
+                sizes(&parts)
             );
-            assert!(
-                b"data: ".starts_with(&visible),
-                "{what}: {}",
-                show(&visible)
-            );
+            let (total, withheld) = streamed(stream(), &parts, &what, watch);
+            assert!(withheld.is_none(), "{what}: withheld");
+            assert_eq!(total, whole, "{what}: {}", show(&total));
+        }
+        // Escaped, or read per byte, it has no mark: the whole reply is withheld, and the stream
+        // before a byte of it leaves.
+        let bodies = [
+            every_byte(KNOWN, false),
+            every_byte(KNOWN, true),
+            "p\u{ea}che-disk-0012".as_bytes().to_vec(),
+        ];
+        for body in bodies {
+            let reply = [&b"data: "[..], &body, b" and more\n"].concat();
+            let whole = release_all(keystore, None, &[], &reply);
+            assert_eq!(whole.unwrap_err().word, words::ANSWER_WITHHELD, "{deposit}");
+            for parts in splits(&reply) {
+                let shown = show(&body);
+                let what = format!("{shown} from disk, {deposit}, parts of {:?}", sizes(&parts));
+                let (visible, withheld) = streamed(stream(), &parts, &what, watch);
+                assert!(
+                    withheld.is_some(),
+                    "{what}: not withheld: {}",
+                    show(&visible)
+                );
+                assert!(
+                    b"data: ".starts_with(&visible),
+                    "{what}: {}",
+                    show(&visible)
+                );
+            }
         }
     }
 }
 
 #[test]
 fn a_beginning_of_a_value_read_from_disk_leaves_once_the_bytes_after_it_part_from_it() {
-    let (_folder, keystore, _) = read_back();
+    let (_folder, keystore, _) = read_back(true);
     let watch = Watch {
         values: &[FRESH],
-        plain: &[],
         whole_only: Some((&keystore, &[KNOWN, LATIN])),
     };
     let stream = || ReleasePrefix::new(&keystore, None, &[]);
@@ -906,7 +1179,9 @@ fn random_replies_in_random_parts_never_show_a_value_or_a_beginning_of_one() {
 /// `cases` replies made at random from `seed`, each fed to a fresh stream from `stream` in random
 /// parts and checked against `watch` as [`streamed`] checks them: pieces of `secrets` (as they
 /// stand, cut short, escaped, nested, as base64, wrapped or not) among noise that is no value. A
-/// reply that carries no value as the release reads it leaves whole and as it came.
+/// reply that carries no value as the release reads it leaves whole and as it came; the base64 of
+/// any secret carries it (the release reads that of a value handed in plain and of one the
+/// keystore remembered).
 fn random_replies<'k>(
     mut seed: u64,
     cases: usize,
@@ -939,7 +1214,6 @@ fn random_replies<'k>(
         let mut carries = false;
         for _ in 0..1 + next(6) {
             let secret = secrets[next(secrets.len())];
-            let plain = watch.plain.contains(&secret);
             let kind = next(9);
             let piece = match kind {
                 0 => secret.to_vec(),
@@ -955,7 +1229,7 @@ fn random_replies<'k>(
                 }
                 _ => noise[next(noise.len())].to_vec(),
             };
-            carries |= matches!(kind, 0 | 2..=4) || (plain && matches!(kind, 5 | 6));
+            carries |= matches!(kind, 0 | 2..=6);
             reply.extend(piece);
         }
         let mut parts = Vec::new();

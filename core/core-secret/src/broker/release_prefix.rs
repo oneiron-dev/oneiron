@@ -19,15 +19,19 @@ use std::fmt;
 ///
 /// [`ReleasePrefix::feed`] gives back the longest beginning of what it was handed that no bytes
 /// after it can make part of a value. Held back is only an end that could still begin one: a
-/// proper beginning of a form or of a known value, as the bytes stand or under every reading of
-/// the final check (JSON and percent escapes, nested; per byte; base64 also where blanks wrap it),
-/// an escape that more bytes complete, and a character that is not whole yet. Nothing waits for a
-/// fixed count of bytes or for the end: bytes that can begin nothing leave at once.
+/// proper beginning of a form, of a known value or of a base64 core of a value the keystore
+/// remembered, as the bytes stand or under every reading of the final check (JSON and percent
+/// escapes, nested; per byte; base64 also where blanks wrap it), an escape that more bytes
+/// complete, and a character that is not whole yet (read afresh from the last bytes at every call:
+/// a byte that is no text earlier on does not let it through). Nothing waits for a fixed count of
+/// bytes or for the end: bytes that can begin nothing leave at once.
 ///
-/// One exception, for a value the keystore read from disk and has not kept again since: no save
-/// holds the beginnings of a value, so no end can be told to begin it. Its windows are read
-/// whole, with the bytes held after the end, and an end shorter than it waits for them: such a
-/// value holds back its length less a byte, and no more (never to the end of the stream).
+/// One exception, for a value the keystore read from disk whose deposit was settled before (the
+/// value of a pending deposit is opened again at the read and remembered) and that it has not
+/// kept again since: no save holds the beginnings of a value, so no end can be told to begin it.
+/// Its windows are read whole, with the bytes held after the end, and an end shorter than it
+/// waits for them: such a value holds back its length less a byte, and no more (never to the end
+/// of the stream). Where the keystore knows no such value, nothing is read ahead.
 ///
 /// Every release is judged by the final check of the one release read with EVERY byte that left
 /// before it, so no value split over parts passes: where one stands, nothing more leaves, at that
@@ -44,8 +48,6 @@ pub struct ReleasePrefix<'k> {
     held: Vec<u8>,
     /// Every byte released so far: each release is judged with all of them.
     sent: Vec<u8>,
-    /// False once the bytes taken are no valid text: then there is no character to keep whole.
-    text: bool,
     withheld: bool,
 }
 
@@ -75,7 +77,6 @@ impl<'k> ReleasePrefix<'k> {
             b64,
             held: Vec::new(),
             sent: Vec::new(),
-            text: true,
             withheld: false,
         }
     }
@@ -232,21 +233,23 @@ impl<'k> ReleasePrefix<'k> {
     }
 
     /// The held bytes up to their last whole character: a character the end cuts waits for its
-    /// last bytes. Bytes that are no valid text have no character to cut.
-    fn whole_characters(&mut self) -> usize {
-        if self.text {
-            match std::str::from_utf8(&self.held) {
-                Ok(_) => {}
-                Err(cut) if cut.error_len().is_none() => return cut.valid_up_to(),
-                Err(_) => self.text = false,
-            }
-        }
-        self.held.len()
+    /// last bytes. Read afresh at every call from the last three bytes alone (a character has at
+    /// most four): a byte that is no text before them does not let a cut character through.
+    fn whole_characters(&self) -> usize {
+        let end = self.held.len();
+        let cut_from = |start: usize| {
+            std::str::from_utf8(&self.held[start..])
+                .is_err_and(|read| read.valid_up_to() == 0 && read.error_len().is_none())
+        };
+        (end.saturating_sub(3)..end)
+            .find(|&start| cut_from(start))
+            .unwrap_or(end)
     }
 
-    /// `at`, or the start of the character of the held bytes that `at` cuts.
+    /// `at`, or the start of the character of the held bytes that `at` cuts, read from the bytes
+    /// before it alone, whatever stands earlier.
     fn character_floor(&self, mut at: usize) -> usize {
-        while !between_characters(self.text, &self.held, at) {
+        while !between_characters(true, &self.held, at) {
             at -= 1;
         }
         at
@@ -276,8 +279,8 @@ impl<'k> ReleasePrefix<'k> {
         [unsettled].into_iter().chain(readings).flatten().min()
     }
 
-    /// Where the end of `view` begins a form (a base64 one also where blanks wrap it) or a value
-    /// the keystore knows.
+    /// Where the end of `view` begins a form (a base64 one also where blanks wrap it), a value the
+    /// keystore knows, or a base64 core of one it remembered (also where blanks wrap it).
     fn view_open_at(&self, view: &[u8]) -> Option<usize> {
         let known = self.keystore.known_prefix_from(view);
         let known = (known < view.len()).then_some(known);
@@ -291,16 +294,21 @@ impl<'k> ReleasePrefix<'k> {
         .min()
     }
 
-    /// Where the end of `view`, its blanks left out, begins a base64 form: the place of its first
-    /// character in `view`.
+    /// Where the end of `view`, its blanks left out, begins a base64 form or a base64 core of a
+    /// value the keystore remembered: the place of its first character in `view`.
     fn wrapped_open_at(&self, view: &[u8]) -> Option<usize> {
         if !view.iter().any(|&b| blank(b)) {
             return None;
         }
         let (mut compact, places) = blanks_left_out(view);
-        let open = begins_a_form_at(&compact, &self.b64).map(|k| places[k]);
+        let core = self.keystore.known_core_prefix_from(&compact);
+        let core = (core < compact.len()).then_some(core);
+        let open = begins_a_form_at(&compact, &self.b64)
+            .into_iter()
+            .chain(core)
+            .min();
         wipe_vec(&mut compact);
-        open
+        open.map(|k| places[k])
     }
 
     /// [`ReleasePrefix::view_open_at`] of the per-byte reading of `layer`, as a place of `layer`:
