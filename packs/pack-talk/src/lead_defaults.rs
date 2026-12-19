@@ -74,6 +74,7 @@ pub(super) fn default_value() -> Value {
                     ("panel_px", 1_800),
                 ],
             ),
+            group("mcp", &[("poll_ms", 5_000)]),
         ]
         .into(),
     )
