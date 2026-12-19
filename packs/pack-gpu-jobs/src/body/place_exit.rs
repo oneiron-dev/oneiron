@@ -398,45 +398,28 @@ fn box_machine(call: &Call, row: &BoxRow) -> Result<Option<Id>, Refusal> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+// Observer and expiry may arrive on different Up replies. Flatten the optional
+// expiry so confirmed terms keep their stored revision and expires_at fields.
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct RecordedTerm {
-    revision: u64,
-    expires_at: Moment,
+    #[serde(flatten)]
+    expiry: Option<LaneExpiry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     machine: Option<Id>,
 }
 
-impl RecordedTerm {
-    fn expiry(self) -> LaneExpiry {
-        LaneExpiry {
-            revision: self.revision,
-            expires_at: self.expires_at,
-        }
-    }
-}
-
 fn next_term(
-    previous: Option<&RecordedTerm>,
+    previous: Option<RecordedTerm>,
     confirmed: Option<LaneExpiry>,
     observer: Option<Id>,
 ) -> Option<RecordedTerm> {
-    match (previous, confirmed) {
-        (Some(old), Some(term)) if term.revision > old.revision => Some(RecordedTerm {
-            revision: term.revision,
-            expires_at: term.expires_at,
-            machine: old.machine.or(observer),
-        }),
-        (Some(old), _) if old.machine.is_none() && observer.is_some() => Some(RecordedTerm {
-            machine: observer,
-            ..old.clone()
-        }),
-        (None, Some(term)) => Some(RecordedTerm {
-            revision: term.revision,
-            expires_at: term.expires_at,
-            machine: observer,
-        }),
-        _ => None,
-    }
+    let old = previous.unwrap_or_default();
+    let newer = confirmed.filter(|t| old.expiry.is_none_or(|prev| t.revision > prev.revision));
+    let next = RecordedTerm {
+        expiry: newer.or(old.expiry),
+        machine: old.machine.or(observer),
+    };
+    (next != old).then_some(next)
 }
 
 fn boxes(call: &Call, args: &AdmissionArgs, lane: &mut LaneAdmission) -> Result<(), Refusal> {
@@ -451,7 +434,7 @@ fn boxes(call: &Call, args: &AdmissionArgs, lane: &mut LaneAdmission) -> Result<
             .get(&part(kinds::LANE_TERM, id, &[]))
             .map(|row| row.read_in_form::<RecordedTerm>().map_err(|_| unknown()))
             .transpose()?;
-        let observed = term.as_ref().and_then(|recorded| recorded.machine);
+        let observed = term.and_then(|recorded| recorded.machine);
         let placed = box_machine(call, &row)?;
         let linked = [placed, row.machine, observed].contains(&Some(args.machine));
         let unknown_machine = placed.is_none() && row.machine.is_none() && observed.is_none();
@@ -462,7 +445,7 @@ fn boxes(call: &Call, args: &AdmissionArgs, lane: &mut LaneAdmission) -> Result<
             lane.expiry = lane
                 .expiry
                 .into_iter()
-                .chain(term.map(RecordedTerm::expiry))
+                .chain(term.and_then(|recorded| recorded.expiry))
                 .min_by_key(|t| t.expires_at);
         }
     }
@@ -556,7 +539,7 @@ pub(super) fn look_up(
         };
         let term_key = part(kinds::LANE_TERM, id, &[]);
         let previous = call.row::<RecordedTerm>(&term_key);
-        if let Some(next) = next_term(previous.as_ref(), confirmed, row.machine.or(machine)) {
+        if let Some(next) = next_term(previous, confirmed, row.machine.or(machine)) {
             let draft = call.draft_beside(&key, term_key, &next)?;
             *batch = call.put_as_read(std::mem::take(batch), draft);
         }

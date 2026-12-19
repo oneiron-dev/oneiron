@@ -23,6 +23,29 @@ pub(super) fn attempt_key(order: Id, n: u16) -> Id {
     Id::of(purposes::ATTEMPT_KEY, &[order.as_bytes(), &n.to_be_bytes()])
 }
 
+// Only a placement with no attempt by the end of its start window can
+// take the unasked-launch cancellation path, never a serving lookup.
+fn expired_placement(
+    placement: &PlacementRow,
+    n: u16,
+    now: Moment,
+    window_ms: u64,
+) -> Option<AttemptRow> {
+    fit::window_passed(placement.at, now, window_ms).then_some(AttemptRow {
+        phase: AttemptPhase::Unconfirmed,
+        key: placement.key,
+        machine: placement.machine,
+        try_number: u32::from(n),
+        cutoff_at: None,
+        started_at: now,
+        end: None,
+        unconfirmed_since: Some(now),
+        launch_not_asked: true,
+        lookup_erred_since: None,
+        output_owed_since: None,
+    })
+}
+
 struct Waiting {
     id: Id,
     order: OrderRow,
@@ -233,9 +256,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 // may have launched the key and not yet brought its row. "Never started" is the serving machine's
                 // word alone; until then the order waits, and a cancel or the Owner's write-off is its way out.
                 None => {
-                    if fit::window_passed(placement.at, now, window_ms) {
+                    if let Some(row) = expired_placement(&placement, n, now, window_ms) {
                         let attempt_key = numbered(kinds::ATTEMPT, id, n);
-                        let row = super::serving::launch_not_asked(&placement, n, now);
                         batch = batch.expect(attempt_key.clone(), Expected::Absent).put(
                             call.draft_beside(&RowKey::by_id(kinds::ORDER, id), attempt_key, &row)?,
                         );

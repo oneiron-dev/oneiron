@@ -128,24 +128,6 @@ fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment, window_ms: u64
     }
 }
 
-/// The row of an attempt no machine's launch stands behind, as either side writes it once the start window of its
-/// placement has passed: unconfirmed, never "never started". Only the serving machine's scope can say that.
-pub(super) fn launch_not_asked(placement: &PlacementRow, n: u16, now: Moment) -> AttemptRow {
-    AttemptRow {
-        phase: AttemptPhase::Unconfirmed,
-        key: placement.key,
-        machine: placement.machine,
-        try_number: u32::from(n),
-        cutoff_at: None,
-        started_at: now,
-        end: None,
-        unconfirmed_since: Some(now),
-        launch_not_asked: true,
-        lookup_erred_since: None,
-        output_owed_since: None,
-    }
-}
-
 /// The reasons inside a launch that clear by trying again: the attempt never started. Any other reason is a pin
 /// or a machine that changed, and is the attempt's cause as it is.
 /// A closed lane is the Owner's switch, as execution is: the order waits until it opens again.
@@ -235,26 +217,61 @@ fn placement_status(call: &Call, id: Id, n: u16, filler: &Name, key: Id) -> Scop
     .unwrap_or(ScopeState::CannotTell)
 }
 
-// A start this machine declines ends at zero seconds only after the scope says it does not
-// hold the key. A key it still holds keeps its status; one it cannot tell of stays unconfirmed.
+fn declined_end(attempt: AttemptRow, cause: Name) -> AttemptRow {
+    AttemptRow {
+        phase: AttemptPhase::Ended,
+        end: Some(ended_at_zero(cause)),
+        unconfirmed_since: None,
+        lookup_erred_since: None,
+        ..attempt
+    }
+}
+
+// A quiet scope may already have taken this key. Keep the actual blocker beside
+// the order, numbered like the attempt, until a lookup resolves the decline.
 fn declined(
     call: &Call,
+    batch: &mut Batch,
     id: Id,
     n: u16,
     filler: &Name,
-    placement: &PlacementRow,
     cause: Name,
     attempt: AttemptRow,
-) -> AttemptRow {
-    match placement_status(call, id, n, filler, placement.key) {
-        ScopeState::NotKnown => AttemptRow {
-            phase: AttemptPhase::Ended,
-            end: Some(ended_at_zero(cause)),
-            ..attempt
-        },
-        ScopeState::CannotTell => launch_not_asked(placement, n, call.cx.at),
-        status => launch_result(call, attempt, status),
+) -> Result<AttemptRow, Refusal> {
+    let status = placement_status(call, id, n, filler, attempt.key);
+    match status {
+        ScopeState::NotKnown => return Ok(declined_end(attempt, cause)),
+        ScopeState::CannotTell => {
+            let key = numbered(kinds::ORDER_STATE, id, n);
+            let draft = call.draft_beside(&RowKey::by_id(kinds::ORDER, id), key, &cause)?;
+            *batch = call.put_as_read(std::mem::take(batch), draft);
+        }
+        _ => {}
     }
+    Ok(launch_result(call, attempt, status))
+}
+
+// A positive answer supersedes the decline for good, even if the scope loses
+// the key later. Only an absent key may end at zero with the saved cause.
+fn lookup_result(
+    call: &Call,
+    batch: &mut Batch,
+    id: Id,
+    n: u16,
+    attempt: &AttemptRow,
+    state: &ScopeState,
+) -> AttemptRow {
+    let key = numbered(kinds::ORDER_STATE, id, n);
+    if attempt.phase == AttemptPhase::Unconfirmed
+        && *state != ScopeState::CannotTell
+        && let Some(cause) = call.row::<Name>(&key)
+    {
+        *batch = std::mem::take(batch).delete(key);
+        if *state == ScopeState::NotKnown {
+            return declined_end(attempt.clone(), cause);
+        }
+    }
+    settled(attempt, state, call.cx.at, call.window_ms())
 }
 
 /// The launch of one placed attempt on the machine of `offer`: the attempt's row as the scope's answer leaves it,
@@ -268,6 +285,7 @@ fn launched(
     filler: &Name,
     offer: &mut OfferRow,
     report: &mut PassReport,
+    batch: &mut Batch,
 ) -> Result<Result<AttemptRow, Answer>, Refusal> {
     let missing = || {
         refuse(
@@ -308,7 +326,7 @@ fn launched(
         return Ok(Ok(launch_result(call, attempt, status)));
     }
     let attempt = if let Some(cause) = start_blocker(call, id, &order, &pinned, placement, offer)? {
-        declined(call, id, n, filler, placement, cause, attempt)
+        declined(call, batch, id, n, filler, cause, attempt)?
     } else {
         let ask = ScopeLaunch {
             key: placement.key,
@@ -570,6 +588,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 &filler,
                 &mut available,
                 &mut report,
+                &mut batch,
             ) {
                 Ok(Ok(attempt)) => {
                     batch = batch
@@ -650,10 +669,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 );
             }
         }
+        let after = lookup_result(call, &mut batch, id, n, &attempt, &state);
         if (cancelled || at_its_maximum) && matches!(state, ScopeState::Running { .. }) {
             // A stop the scope refuses leaves this attempt as it is; the pass goes on to the next placement. A stop
             // is safe to repeat: it is asked at every pass while the scope says running, and counted once.
-            match stopped(call, &attempt_key, &attempt, &filler) {
+            match stopped(call, &attempt_key, &after, &filler) {
                 Ok(Ok(after)) => {
                     if attempt.phase != AttemptPhase::Stopping {
                         report.stopped.push((id, n));
@@ -670,7 +690,6 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             }
             continue;
         }
-        let after = settled(&attempt, &state, call.cx.at, call.window_ms());
         if after == attempt {
             continue;
         }
