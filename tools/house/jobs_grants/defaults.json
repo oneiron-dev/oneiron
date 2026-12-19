@@ -1,0 +1,44 @@
+{
+  "enabled": false,
+  "timezone": "Asia/Tokyo",
+  "daily_at": "08:30",
+  "limits": {
+    "source": {
+      "open_check_top": 20,
+      "model_pass": 400,
+      "board_requests_per_run": 500,
+      "board_requests_per_board_day": 1,
+      "vendor_spacing_s": 1,
+      "new_probe_share_percent": 20,
+      "discovery_searches_per_day": 300,
+      "alexandria_credits_per_day": 30,
+      "spend": false,
+      "offers": false,
+      "paid_lookup": false
+    },
+    "assignments": {
+      "new_examples_per_person_day": 5,
+      "pages_per_person_day": 15,
+      "companies_per_person_day": 10,
+      "field_filings_per_day": 60,
+      "company_filings_per_day": 40,
+      "finds_per_client_day": 100,
+      "grouped_verdict_keys": 12,
+      "filings_per_minute_session": 10,
+      "filings_per_hour_session": 30,
+      "filings_per_hour_relayer": 30,
+      "filings_per_day_relayer": 100,
+      "task_list": 200,
+      "recent_titles_days": 7,
+      "stale_warning_s": 60
+    },
+    "digest": {
+      "preference_batch": 3,
+      "phone_matches": 10,
+      "phone_finds": 5,
+      "initial_finds_window_h": 24,
+      "recent_page_exception_h": 48,
+      "recent_page_usual": 60
+    }
+  }
+}
