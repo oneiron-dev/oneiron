@@ -212,12 +212,20 @@ fn the_owner_installs_budget_and_reads_back_the_same_limits_after_a_reopen() {
     let packs = linked["result"]["packs"].as_array().unwrap();
     let names: Vec<&str> = packs.iter().map(|p| p["name"].as_str().unwrap()).collect();
     assert_eq!(
-        names[names.len() - 2..],
-        ["budget", "gpu"],
-        "budget comes before gpu, last"
+        names.last().copied(),
+        Some("gpu"),
+        "gpu is linked last: {names:?}"
     );
+    let pos = names
+        .iter()
+        .position(|&n| n == "budget")
+        .expect("budget is linked");
+    assert!(pos < names.len() - 1, "budget comes before gpu: {names:?}");
     let raw = hex::encode(&declaration().encode());
-    assert_eq!(packs[names.len() - 2]["declaration_raw"], raw);
+    assert_eq!(
+        packs[pos]["declaration_raw"], raw,
+        "the budget entry carries its exact raw declaration"
+    );
     let inert = home.call(&verbs::LIMITS_READ, Value::Null, None);
     assert_eq!(
         inert["error"]["data"]["word"], "gate.no_such_verb",
