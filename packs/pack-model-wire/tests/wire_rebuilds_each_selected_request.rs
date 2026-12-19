@@ -1664,7 +1664,7 @@ fn verify_empty_message_wrapper_refusals(cx: &ActContext, chat_base: &SlotReques
         assert!(chat_wb.window_request(cx, &picked, &ev, &[]).is_none());
     }
 
-    // A group mixing an empty wrapper with a text message is also rejected.
+    // A group mixing an empty wrapper with a text message drops the empty wrapper and keeps the payload.
     let mixed_wrapper = vec![vec![
         Message {
             role: Role::User,
@@ -1675,8 +1675,25 @@ fn verify_empty_message_wrapper_refusals(cx: &ActContext, chat_base: &SlotReques
     let (mp, mv, mf) = slot_plan(Wire::Chat, chat_base, &mixed_wrapper, false);
     let picked = select(&mp, &[]);
     assert!(!chat_codec.validate(&mp, &mv, &mf));
-    assert!(chat_codec.project(&picked, &mv).is_none());
-    assert!(chat_wb.window_request(cx, &picked, &mv, &[]).is_none());
+    let mut expected_kept = chat_base.clone();
+    expected_kept.messages = vec![user_text("kept")];
+    let projected = chat_codec
+        .project(&picked, &mv)
+        .expect("mixed wrapper projects retained text");
+    let projected_slot: SlotRequest = decode(&projected);
+    assert_eq!(projected_slot.messages, vec![user_text("kept")]);
+    assert_eq!(projected_slot, expected_kept);
+    assert!(chat_codec.validate(&mp, &mv, &encode(&expected_kept)));
+    let (_, frame_bytes, range, positions) = chat_wb
+        .window_request(cx, &picked, &mv, &[])
+        .expect("mixed wrapper rebuilds request");
+    assert_eq!(range, 0..1);
+    assert_eq!(positions, vec![0]);
+    let frame = RequestFrame::read(&frame_bytes).expect("request frame");
+    let expected_wire =
+        pack_model_wire::chat::build_request(&expected_kept, &expected_kept.limits, false)
+            .expect("expected chat wire request");
+    assert_eq!(frame.body, expected_wire.body);
 
     // Duplicate call_id across two otherwise closed tool-pair groups is rejected on projection.
     let closed_pair = vec![
@@ -1764,6 +1781,254 @@ fn wire_rebuilds_each_selected_request() {
     verify_cloner();
     verify_exact_field_comparison_and_refusals();
     verify_unserved_and_async_wires();
+}
+
+fn empty_message(role: Role) -> Message {
+    Message {
+        role,
+        parts: Vec::new(),
+    }
+}
+
+fn assert_chat_rebuilds_only(
+    cx: &ActContext,
+    selection: &Selection<'_>,
+    values: &[(Input, Vec<u8>)],
+    expected: &SlotRequest,
+) -> Vec<u8> {
+    let chat_wb = body(Wire::Chat);
+    let chat_codec = chat_wb.window_codec().expect("chat codec");
+    let projected = chat_codec
+        .project(selection, values)
+        .expect("chat selection projects non-empty messages");
+    assert_eq!(decode::<SlotRequest>(&projected), *expected);
+    let (_, frame_bytes, range, positions) = chat_wb
+        .window_request(cx, selection, values, &[])
+        .expect("chat selection rebuilds wire request");
+    assert_eq!(range, 0..1);
+    assert_eq!(positions, vec![0]);
+    let frame = RequestFrame::read(&frame_bytes).expect("request frame");
+    let expected_wire = pack_model_wire::chat::build_request(expected, &expected.limits, false)
+        .expect("expected chat wire request");
+    assert_eq!(frame.body, expected_wire.body);
+    frame.body
+}
+
+fn verify_chat_single_run_drops_all_empty_wrappers(cx: &ActContext, chat_base: &SlotRequest) {
+    let chat_wb = body(Wire::Chat);
+    let chat_codec = chat_wb.window_codec().expect("chat codec");
+    let sys_msg = Message {
+        role: Role::System,
+        parts: vec![text_part("system-guidance")],
+    };
+    let ask_msg = user_text("selected-question");
+    let call_msg = Message {
+        role: Role::Assistant,
+        parts: vec![Part::ToolCall {
+            call_id: "call-1".into(),
+            name: "lookup".into(),
+            input: r#"{"item":"alpha"}"#.into(),
+            signature: None,
+        }],
+    };
+    let result_msg = Message {
+        role: Role::Tool,
+        parts: vec![Part::ToolResult {
+            call_id: "call-1".into(),
+            output: r#"{"found":true}"#.into(),
+            is_error: false,
+        }],
+    };
+    let reply_msg = Message {
+        role: Role::Assistant,
+        parts: vec![text_part("selected-answer")],
+    };
+    let mixed_run = vec![
+        empty_message(Role::System),
+        sys_msg.clone(),
+        empty_message(Role::User),
+        ask_msg.clone(),
+        empty_message(Role::Assistant),
+        call_msg.clone(),
+        empty_message(Role::Tool),
+        result_msg.clone(),
+        reply_msg.clone(),
+        empty_message(Role::User),
+    ];
+    let kept = vec![sys_msg, ask_msg, call_msg, result_msg, reply_msg];
+    let mut expected = chat_base.clone();
+    expected.messages = kept;
+
+    let (plan, values, raw_frame) = slot_plan(Wire::Chat, chat_base, &[mixed_run], false);
+    assert!(!chat_codec.validate(&plan, &values, &raw_frame));
+    assert!(chat_codec.validate(&plan, &values, &encode(&expected)));
+    let body_bytes = assert_chat_rebuilds_only(cx, &select(&plan, &[]), &values, &expected);
+    let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).expect("chat json");
+    let wire_messages = body_json["messages"].as_array().expect("messages array");
+    let roles: Vec<&str> = wire_messages
+        .iter()
+        .map(|item| item["role"].as_str().expect("message role"))
+        .collect();
+    assert_eq!(
+        roles,
+        vec!["system", "user", "assistant", "tool", "assistant"]
+    );
+    assert_eq!(wire_messages[0]["content"], "system-guidance");
+    assert_eq!(wire_messages[1]["content"], "selected-question");
+    assert_eq!(wire_messages[2]["tool_calls"][0]["id"], "call-1");
+    assert_eq!(wire_messages[3]["tool_call_id"], "call-1");
+    assert_eq!(wire_messages[4]["content"], "selected-answer");
+}
+
+fn verify_chat_multigroup_mixed_and_empty_refusals(cx: &ActContext, chat_base: &SlotRequest) {
+    let chat_wb = body(Wire::Chat);
+    let chat_codec = chat_wb.window_codec().expect("chat codec");
+    let multi_runs = vec![
+        vec![
+            empty_message(Role::System),
+            user_text("group-0-first"),
+            empty_message(Role::Assistant),
+            user_text("group-0-second"),
+        ],
+        vec![user_text("group-1-withheld")],
+        vec![user_text("group-2-kept"), empty_message(Role::Tool)],
+    ];
+    let (plan, values, raw_frame) = slot_plan(Wire::Chat, chat_base, &multi_runs, false);
+    let mut expected_all = chat_base.clone();
+    expected_all.messages = vec![
+        user_text("group-0-first"),
+        user_text("group-0-second"),
+        user_text("group-1-withheld"),
+        user_text("group-2-kept"),
+    ];
+    assert!(!chat_codec.validate(&plan, &values, &raw_frame));
+    assert!(chat_codec.validate(&plan, &values, &encode(&expected_all)));
+    assert_chat_rebuilds_only(cx, &select(&plan, &[]), &values, &expected_all);
+
+    let mut expected_subset = chat_base.clone();
+    expected_subset.messages = vec![
+        user_text("group-0-first"),
+        user_text("group-0-second"),
+        user_text("group-2-kept"),
+    ];
+    let subset = select(&plan, &[(1, Reason::Level)]);
+    let subset_body = assert_chat_rebuilds_only(cx, &subset, &values, &expected_subset);
+    let subset_text = String::from_utf8(subset_body).expect("utf8");
+    assert!(!subset_text.contains("group-1-withheld"));
+
+    // All-empty single group across all roles is rejected.
+    let all_empty_group = vec![vec![
+        empty_message(Role::System),
+        empty_message(Role::User),
+        empty_message(Role::Assistant),
+        empty_message(Role::Tool),
+    ]];
+    let (ap, av, af) = slot_plan(Wire::Chat, chat_base, &all_empty_group, false);
+    let all_empty_sel = select(&ap, &[]);
+    assert!(!chat_codec.validate(&ap, &av, &af));
+    assert!(chat_codec.project(&all_empty_sel, &av).is_none());
+    assert!(
+        chat_wb
+            .window_request(cx, &all_empty_sel, &av, &[])
+            .is_none()
+    );
+
+    // Multi-group plan with an empty-only group rejects selecting that group or the whole plan.
+    let empty_and_payload = vec![
+        vec![empty_message(Role::User), empty_message(Role::Assistant)],
+        vec![user_text("other-payload")],
+    ];
+    let (ep, ev, ef) = slot_plan(Wire::Chat, chat_base, &empty_and_payload, false);
+    let mut payload_only = chat_base.clone();
+    payload_only.messages = vec![user_text("other-payload")];
+    let only_empty = select(&ep, &[(1, Reason::Level)]);
+    assert!(!chat_codec.validate(&ep, &ev, &ef));
+    assert!(!chat_codec.validate(&ep, &ev, &encode(&payload_only)));
+    assert!(chat_codec.project(&select(&ep, &[]), &ev).is_none());
+    assert!(chat_codec.project(&only_empty, &ev).is_none());
+    assert!(chat_codec.project(&only_empty, &[ev[0].clone()]).is_none());
+    assert!(chat_wb.window_request(cx, &only_empty, &ev, &[]).is_none());
+}
+
+fn verify_embed_and_rerank_reject_empty_wrappers(cx: &ActContext) {
+    let embed_base = base_slot(
+        CallKind::Embed,
+        "stand-in-embed",
+        "openai.embed",
+        Some("api.openai.com"),
+        "/v1",
+        Some(login_handle()),
+        Some(Moment(500)),
+    );
+    let embed_wb = body(Wire::Embed);
+    let embed_codec = embed_wb.window_codec().expect("embed codec");
+    let mut embed_kept = embed_base.clone();
+    embed_kept.messages = vec![user_text("embed-doc")];
+    for runs in [
+        vec![vec![empty_message(Role::User)]],
+        vec![vec![empty_message(Role::User), user_text("embed-doc")]],
+    ] {
+        let (ep, ev, ef) = slot_plan(Wire::Embed, &embed_base, &runs, false);
+        let picked = select(&ep, &[]);
+        assert!(!embed_codec.validate(&ep, &ev, &ef));
+        assert!(!embed_codec.validate(&ep, &ev, &encode(&embed_kept)));
+        assert!(embed_codec.project(&picked, &ev).is_none());
+        assert!(embed_wb.window_request(cx, &picked, &ev, &[]).is_none());
+    }
+
+    let rerank_base = base_slot(
+        CallKind::Rerank,
+        "stand-in-rerank",
+        "cohere.rerank",
+        Some("api.cohere.com"),
+        "/v2",
+        Some(login_handle()),
+        Some(Moment(500)),
+    );
+    let rerank_wb = body(Wire::Rerank);
+    let rerank_codec = rerank_wb.window_codec().expect("rerank codec");
+    let mut rerank_kept = rerank_base.clone();
+    rerank_kept.messages = vec![user_text("query"), user_text("doc-0")];
+    for runs in [
+        vec![
+            vec![empty_message(Role::User), user_text("query")],
+            vec![user_text("doc-0")],
+        ],
+        vec![
+            vec![user_text("query")],
+            vec![empty_message(Role::User), user_text("doc-0")],
+        ],
+        vec![vec![user_text("query")], vec![empty_message(Role::User)]],
+    ] {
+        let (rp, rv, rf) = slot_plan(Wire::Rerank, &rerank_base, &runs, true);
+        let picked = select(&rp, &[]);
+        assert!(!rerank_codec.validate(&rp, &rv, &rf));
+        assert!(!rerank_codec.validate(&rp, &rv, &encode(&rerank_kept)));
+        assert!(rerank_codec.project(&picked, &rv).is_none());
+        assert!(rerank_wb.window_request(cx, &picked, &rv, &[]).is_none());
+    }
+}
+
+#[test]
+fn chat_drops_empty_wrapper_and_keeps_selected_text() {
+    let cx = act_cx(100, &[]);
+    let mut chat_base = base_slot(
+        CallKind::Generate,
+        "stand-in-chat",
+        "openai.chat",
+        Some("api.openai.com"),
+        "/v1",
+        Some(login_handle()),
+        Some(Moment(500)),
+    );
+    chat_base.tools.push(ToolSpec {
+        name: "lookup".into(),
+        description: "look up an item".into(),
+        input_schema: r#"{"type":"object"}"#.into(),
+    });
+    verify_chat_single_run_drops_all_empty_wrappers(&cx, &chat_base);
+    verify_chat_multigroup_mixed_and_empty_refusals(&cx, &chat_base);
+    verify_embed_and_rerank_reject_empty_wrappers(&cx);
 }
 
 proptest! {

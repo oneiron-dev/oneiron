@@ -278,6 +278,15 @@ impl WireBody {
         Some(recipe)
     }
 
+    fn normalize_slot_fragment(&self, mut fragment: SlotRequest) -> SlotRequest {
+        if self.wire == Wire::Chat {
+            fragment
+                .messages
+                .retain(|message| !message.parts.is_empty());
+        }
+        fragment
+    }
+
     fn valid_slot_group(&self, request: &SlotRequest) -> bool {
         if !kinds(self.wire).contains(&request.kind)
             || !has_nonempty_messages(&request.messages)
@@ -311,7 +320,7 @@ impl WireBody {
             let Some(bytes) = lookup_value(values, &group.root) else {
                 continue;
             };
-            let fragment: SlotRequest = decode_canonical(bytes)?;
+            let fragment = self.normalize_slot_fragment(decode_canonical(bytes)?);
             if !self.valid_slot_group(&fragment) {
                 return None;
             }
@@ -335,10 +344,7 @@ impl WireBody {
         let mut decoded = self.decode_slot_values(selection.plan(), values)?;
         let mut combined: Option<SlotRequest> = None;
         for &idx in selection.indices() {
-            let mut fragment = decoded.remove(&idx)?;
-            fragment
-                .messages
-                .retain(|message| !message.parts.is_empty());
+            let fragment = decoded.remove(&idx)?;
             match &mut combined {
                 None => combined = Some(fragment),
                 Some(base) => base.messages.extend(fragment.messages),
