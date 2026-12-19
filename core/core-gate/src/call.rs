@@ -37,6 +37,7 @@
 //! verb the job's own name, its actor the pack under its own Grant.
 
 pub(crate) mod arming;
+mod closed_write;
 pub mod connection;
 mod hands;
 pub(crate) mod heard;
@@ -82,6 +83,7 @@ mod tests_joins;
 #[cfg(test)]
 mod tests_round3;
 
+pub use closed_write::{closed_write, deny_opening, opening_key};
 pub use connection::BoundKey;
 pub use hands::HandedValue;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
@@ -1028,7 +1030,7 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
                 "this call's act was held and ended without being done ({word}); the same request \
                  told again is told that end (call it under a new id to ask again)"
             );
-            let refusal = Refusal::new(word, why);
+            let refusal = closed_write::retold(&receipt.verb, Refusal::new(word, why));
             CallAnswer::Refused { refusal, receipt: Some(receipt) }.into()
         }
         // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat; so does a
@@ -1258,8 +1260,9 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
     // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let owner_decision = owner_access::decide(read, f, judged);
-    let owner_access_of = || owner_decision;
+    // The preflight's Owner check is a bound check too: a denial here is bound at its exit (0015).
+    let owner_tracker = owner_access::Tracker::new(owner_access::decide(read, f, judged));
+    let owner_access_of = || owner_tracker.check();
     let parent_fields = crate::tables::parent_fields(gate, &read.tables);
     let core = CoreFacts {
         folded: &read.folded,
@@ -1274,11 +1277,14 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
         parent_fields: &parent_fields,
         owner_access_of: &owner_access_of,
     };
+    let exit = closed_write::Exit::open(read, &judged.verb);
     if route.is_some() {
         // The admission's own check (its step signs nothing here): who may admit, the agent's name, the Grant.
-        return core_gate_bodies::core_body::part_b::pack_tap::act_admission(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ());
+        use core_gate_bodies::core_body::part_b::pack_tap::act_admission;
+        let admitted = act_admission(&judged.context(), &judged.view(read), &f.input, &core);
+        return exit.of(admitted.map(|_| ()));
     }
-    body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
+    exit.of(body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ()))
 }
 
 /// Check-in's facts of one act, with ALL it reaches and what covers it: the effects its verb
@@ -1312,6 +1318,8 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
             parent_fields: &parent_fields,
             owner_access_of: &owner_access_of,
         };
+        // What a verb reaches ends no act: a denial signalled in it stays in its own run, bound nowhere.
+        let _reaching = owner_access::BoundRun::open(false);
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
@@ -1531,7 +1539,9 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
     if let Some(cover) = f.from_outer.cover.as_ref().filter(|_| f.from_outer.covered.get()) {
         cover.spend(&judged, &f.origin);
     }
-    let mut out = match run_body(gate, &f, &judged, times) {
+    // Ruling 0015: the shared Closed write exit binds a denial the family signalled on its bound check.
+    let exit = closed_write::Exit::open(&read, &judged.verb);
+    let mut out = match exit.of(run_body(gate, &f, &judged, times)) {
         Ok(Ran::Answered(out)) => out,
         // Need G2: an entry that hears does its stretch in ONE commit, with the cursor; it cannot wait on a held act.
         Ok(Ran::WaitsOn(..)) if f.heard.is_some() => {

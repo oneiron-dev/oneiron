@@ -895,11 +895,9 @@ impl Host {
                 "held": serde_json::to_value(held).unwrap_or(Value::Null),
                 "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
             })),
-            CallAnswer::Refused { refusal, receipt } => Err((
-                1,
-                refusal.to_string(),
-                Some(json!({"word": refusal.word.as_str(), "why": refusal.why, "receipt": receipt.map(|r| serde_json::to_value(r).unwrap_or(Value::Null))})),
-            )),
+            CallAnswer::Refused { refusal, receipt } => {
+                Err(refused_call(&called, refusal, receipt))
+            }
         }
     }
 }
@@ -983,6 +981,23 @@ fn unquoted_text(e: &serde_json::Error, text: &str) -> String {
 /// The Gate's refusal, as the door gives every refusal: the word and the why in `data`.
 fn refused(refusal: core_base::register::Refusal) -> (i64, String, Option<Value>) {
     (1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))
+}
+
+/// A refused call, as the door gives it: the word, the why and the receipt in `data`; and for
+/// `gate.opening_required`, `opening_key`: the Setting key that opens the branch, made from the
+/// word and the verb called alone (`core_gate::call::opening_key`), as a request takes it.
+fn refused_call(
+    called: &Name,
+    refusal: core_base::register::Refusal,
+    receipt: Option<core_gate::types::Receipt>,
+) -> (i64, String, Option<Value>) {
+    let (message, key) = (refusal.to_string(), core_gate::call::opening_key(&refusal, called));
+    let receipt = receipt.map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+    let mut data = json!({"word": refusal.word.as_str(), "why": refusal.why, "receipt": receipt});
+    if let Some(key) = key {
+        data["opening_key"] = key.as_str().into();
+    }
+    (1, message, Some(data))
 }
 
 /// The carriage's refusal of a call the seats' side does not take: nothing reaches the Gate.
@@ -1518,4 +1533,34 @@ fn say_steps(profile: Option<(&'static str, StepHandle)>) {
         record.push_str(&format!(" {}={}", step.name(), times.of(step)));
     }
     let _ = writeln!(io::stderr().lock(), "{record} reads={}", times.reads);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refused_call;
+    use core_base::register::{Name, Refusal};
+    use core_gate::words::{OPENING_REQUIRED, STALE};
+
+    /// Ruling 0015 at the door: a refused call's data carries `opening_key` for
+    /// `gate.opening_required` alone, made from the word and the verb called, never from the why.
+    #[test]
+    fn a_closed_write_tells_its_opening_key_from_the_verb_called() {
+        let called = Name::new("opening_probe.write");
+        let why = "An Owner opening is required for opening_probe.owner_open.write.";
+        let required = Refusal::new(OPENING_REQUIRED, why);
+        let (code, message, data) = refused_call(&called, required.clone(), None);
+        let data = data.expect("a refused call has data");
+        assert_eq!((code, message), (1, required.to_string()));
+        assert_eq!(data["word"], "gate.opening_required");
+        assert_eq!(data["why"], why);
+        assert_eq!(data["opening_key"], "opening_probe.owner_open.write");
+        let named = Name::new("opening_probe.other");
+        let (_, _, data) = refused_call(&named, required, None);
+        let data = data.expect("a refused call has data");
+        assert_eq!(data["opening_key"], "opening_probe.owner_open.other");
+        let (_, _, data) = refused_call(&called, Refusal::new(STALE, why), None);
+        let data = data.expect("a refused call has data");
+        assert_eq!(data.get("opening_key"), None);
+        assert_eq!(data["word"], "gate.stale");
+    }
 }

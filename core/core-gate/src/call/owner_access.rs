@@ -1,5 +1,6 @@
 //! Call-bound Owner-access evaluation, per-run usage tracking, commit revalidation,
-//! kept-answer opening checks, and narrow receipt read-back for the Gate.
+//! kept-answer opening checks, and narrow receipt read-back for the Gate; and the transport's
+//! denial adapter ([`BoundRun`]), by which a family signals its terminal missing-opening branch.
 
 use super::{Flight, judge_flight, words};
 use crate::Gate;
@@ -20,10 +21,11 @@ use core_pack_api::AnswerNotAtHand;
 use core_people::PersonId;
 use core_rows::store::{Batch, Expected, RowKey, View};
 use core_setting::SettingPlace;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// Call-bound per-run tracker for `owner_access()` calls inside one body execution.
 /// Coalesces repeated open checks within one call to a single slot; never records `Closed`.
+/// Each check is the run's bound check on the transport too ([`BoundRun::checked`]).
 pub(crate) struct Tracker {
     decision: OwnerAccess,
     used: Cell<Option<OwnerAccess>>,
@@ -41,12 +43,102 @@ impl Tracker {
         if self.decision.is_open() && self.used.get().is_none() {
             self.used.set(Some(self.decision));
         }
+        bound_check(self.decision);
         self.decision
     }
 
     pub(crate) fn used(&self) -> Option<OwnerAccess> {
         self.used.get()
     }
+}
+
+/// What one body run told the call-bound transport: the decision its family's bound check
+/// answered, and the refusal the family signalled after it as its terminal missing-opening
+/// branch ([`signal_denial`]). A probe (a read-back, a masking, a fallback) signals nothing.
+struct Told {
+    /// The verb's `owner_open` key is declared and not `true` in force: an opening would open
+    /// the branch ([`opening_would_open`]).
+    closable: bool,
+    checked: Option<OwnerAccess>,
+    denial: Option<Refusal>,
+}
+
+impl Told {
+    fn new(closable: bool) -> Told {
+        Told {
+            closable,
+            checked: None,
+            denial: None,
+        }
+    }
+}
+
+thread_local! {
+    /// The body runs open on this thread, innermost last, above one for a family called outside
+    /// any run: an inner act's check and denial never reach the act whose body called it.
+    static RUNS: RefCell<Vec<Told>> = RefCell::new(vec![Told::new(true)]);
+}
+
+/// The denial adapter of the call-bound transport for one body run: opened before the family's
+/// body runs, closed when dropped, so a panic closes it too.
+pub(crate) struct BoundRun {
+    depth: usize,
+}
+
+impl BoundRun {
+    /// `closable`: an opening of the verb's key would open its branch ([`opening_would_open`]).
+    pub(crate) fn open(closable: bool) -> BoundRun {
+        RUNS.with_borrow_mut(|runs| {
+            runs.push(Told::new(closable));
+            BoundRun { depth: runs.len() }
+        })
+    }
+
+    /// The decision the family's bound check answered in this run, when it checked.
+    pub(crate) fn checked(&self) -> Option<OwnerAccess> {
+        RUNS.with_borrow(|runs| runs.get(self.depth - 1).and_then(|told| told.checked))
+    }
+}
+
+impl Drop for BoundRun {
+    fn drop(&mut self) {
+        RUNS.with_borrow_mut(|runs| runs.truncate(self.depth - 1));
+    }
+}
+
+fn innermost<T>(tell: impl FnOnce(&mut Told) -> T) -> Option<T> {
+    RUNS.with_borrow_mut(|runs| runs.last_mut().map(tell))
+}
+
+fn bound_check(decision: OwnerAccess) {
+    innermost(|told| told.checked = Some(decision));
+}
+
+/// The family's terminal signal after its bound check: `family` ends the innermost run's
+/// missing-opening branch.
+pub(crate) fn signal_denial(family: &Refusal) {
+    innermost(|told| told.denial = Some(family.clone()));
+}
+
+/// True when `refusal` is the denial the innermost run's family signalled, and an opening of
+/// the verb's key would open its branch.
+pub(crate) fn is_denial(refusal: &Refusal) -> bool {
+    innermost(|told| told.closable && told.denial.as_ref() == Some(refusal)).unwrap_or(false)
+}
+
+/// True when `verb`'s `owner_open` key is declared as one and is not `true` in force at the
+/// vault: an opening of that key would open the verb's Owner-only branch. It reads the table of
+/// keys and the vault's Setting alone, no row of the act's target.
+pub(crate) fn opening_would_open(read: &ReadState, verb: &Name) -> bool {
+    declared_owner_open_key(&read.tables.keys, verb).is_some_and(|key| !true_in_force(read, &key))
+}
+
+/// True when `key` is `true` in force at the vault, settled or not: no act of its verb ends in
+/// `gate.opening_required` then.
+fn true_in_force(read: &ReadState, key: &Name) -> bool {
+    let at = core_setting::ReadAt::vault();
+    let in_force = core_setting::value_in_force(&read.snapshot, &read.tables.keys, key, &at);
+    in_force.is_ok_and(|in_force| in_force.value == Value::Bool(true))
 }
 
 /// True when `decl` has the exact shape of a valid vault-level risky `owner_open` key.

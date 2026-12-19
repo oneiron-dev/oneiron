@@ -1,0 +1,673 @@
+//! Row opening-closed-write (ruling 0015, points 2 and 3): at the shared Closed write exit the Gate surfaces ONE
+//! declared refusal word, `gate.opening_required`, and the exact key `K` of the branch, and nothing else.
+//!
+//! A probe pack's families each end their Closed Owner branch in a way of their own: a terminal denial signalled on
+//! the bound check (`deny_opening`), the program path's hook (`closed_write`), a word of their own, a narrower
+//! success, a masking read. Only the signalled denial of an actual write, with `K` declared and not `true` in force,
+//! is bound to the word; it is the same on the Gate's answer, the receipt, a nested call's result and a retell.
+
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_checkin::{Author, Mode, ModeRow, Reply, Subject, Whom, classes::REVERSIBLE_WORK};
+use core_decls::grant::{
+    GrantKind, Holder, OwnerAccess, Reach, owner_open_key, pack_holder, powers,
+};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SlotValue, Value};
+use core_gate::call::invitee::accept_on_own_proof;
+use core_gate::call::{HandedValue, closed_write, deny_opening, opening_key};
+use core_gate::commit::read_receipt;
+use core_gate::core_body::part_b::checkin::{AnswerArgs, ModeChange, OpenAskSeen};
+use core_gate::core_body::part_b::people::{InviteArgs, Invited};
+use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
+use core_gate::tick::TickBudget;
+use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, ReceiptEnd, Times};
+use core_grant::fold::Give;
+use core_grant::judge::setting_key_power;
+use core_pack_api::{
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+    HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
+};
+use core_people::{PersonId, PersonKind, Presented};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_secret::{KeyHandle, Keystore};
+use core_setting::SettingPlace;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const OPENING: Name = Name::new("gate.opening_required");
+const PACK: Name = Name::new("opening_probe");
+/// A write whose family signals its denial on the bound check.
+const VERB_WRITE: Name = Name::new("opening_probe.write");
+/// A write on a program path: the hook gives the bound denial before the family propagates it.
+const VERB_HOOK: Name = Name::new("opening_probe.hook");
+/// A write whose family refuses with its own word and signals nothing.
+const VERB_OWN_WORD: Name = Name::new("opening_probe.own_word");
+/// A write whose family falls back to a narrower success.
+const VERB_NARROW: Name = Name::new("opening_probe.narrow");
+/// A write whose family signals one refusal and returns another.
+const VERB_OTHER: Name = Name::new("opening_probe.other");
+/// A write whose family signals its denial, with no `owner_open` key declared.
+const VERB_UNKEYED: Name = Name::new("opening_probe.unkeyed");
+/// A write that calls `VERB_WRITE` through `call_verb` and answers with the inner call's refusal.
+const VERB_NESTED: Name = Name::new("opening_probe.nested");
+/// A read whose family masks: the empty answer.
+const VERB_READ: Name = Name::new("opening_probe.read");
+/// A read whose family signals the denial: it keeps its own word.
+const VERB_READ_DENIES: Name = Name::new("opening_probe.read_denies");
+const KIND_MARKER: Name = Name::new("opening_probe.marker");
+const EFFECT_MARK: Name = Name::new("opening_probe.mark");
+const WORD_CLOSED: Name = Name::new("opening_probe.closed");
+const WORD_OTHER: Name = Name::new("opening_probe.other_reason");
+const WORD_FRAME: Name = Name::new("opening_probe.frame");
+const TEST_P: Purpose = Purpose::new("test.opening_closed_write");
+
+const WRITES: [Name; 7] = [
+    VERB_WRITE,
+    VERB_HOOK,
+    VERB_OWN_WORD,
+    VERB_NARROW,
+    VERB_OTHER,
+    VERB_UNKEYED,
+    VERB_NESTED,
+];
+const READS: [Name; 2] = [VERB_READ, VERB_READ_DENIES];
+const KEYED: [Name; 7] = [
+    VERB_WRITE,
+    VERB_HOOK,
+    VERB_OWN_WORD,
+    VERB_NARROW,
+    VERB_OTHER,
+    VERB_READ,
+    VERB_READ_DENIES,
+];
+
+fn marker_key(tag: &str) -> RowKey {
+    RowKey::new(KIND_MARKER, tag.as_bytes().to_vec())
+}
+
+fn fixture_decl() -> Declaration {
+    let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds
+        .push(KindDecl::new(KIND_MARKER, KIND_MARKER, Shape::Table));
+    d.effects.push(EffectDecl {
+        name: EFFECT_MARK,
+        guarded: false,
+    });
+    d.words.error_words = vec![WORD_CLOSED, WORD_OTHER, WORD_FRAME];
+    let tag = Name::new("opening_probe.tag");
+    let out = Name::new("opening_probe.out");
+    let write = |verb: Name| {
+        let undo = Undo::ByVerb { verb: VERB_WRITE };
+        VerbDecl::write(
+            verb,
+            tag.clone(),
+            out.clone(),
+            REVERSIBLE_WORK,
+            undo,
+            &[EFFECT_MARK],
+        )
+    };
+    d.verbs = WRITES.iter().cloned().map(write).collect();
+    d.verbs.extend(
+        READS
+            .iter()
+            .map(|verb| VerbDecl::read(verb.clone(), tag.clone(), out.clone())),
+    );
+    d.keys = KEYED.iter().map(owner_open_decl).collect();
+    d
+}
+
+fn owner_open_decl(verb: &Name) -> KeyDecl {
+    let key = owner_open_key(verb.as_str()).expect("a probe verb has an owner_open key");
+    KeyDecl::new(
+        key,
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+}
+
+fn decl_of(verb: &Name) -> VerbDecl {
+    let verbs = fixture_decl().verbs;
+    verbs
+        .into_iter()
+        .find(|v| v.name == *verb)
+        .expect("a probe verb")
+}
+
+struct Probe(Pin);
+
+impl CompiledBody for Probe {
+    fn pin(&self) -> Pin {
+        self.0.clone()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let Ok(frame) = postcard::from_bytes::<ActInput>(input) else {
+            return Err(Refusal::new(WORD_FRAME, "the probe cannot read its frame"));
+        };
+        let tag: String = postcard::from_bytes(&frame.args).unwrap_or_default();
+        if *name == VERB_NESTED {
+            return Ok(nested(core, &frame));
+        }
+        let access = core.owner_access();
+        if access.is_open() {
+            return Ok(open_branch(name, cx, &tag));
+        }
+        closed_branch(name, access)
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The Owner branch: a write puts its marker, a read answers what the Owner sees.
+fn open_branch(name: &Name, cx: &ActContext, tag: &str) -> Answer {
+    if READS.contains(name) {
+        return Answer {
+            output: b"the owner's view".to_vec(),
+            ..Answer::default()
+        };
+    }
+    let row = Draft::of(marker_key(tag), KIND_MARKER, cx.place, &tag.to_string());
+    Answer {
+        batch: Batch::new().put(row),
+        ..Answer::default()
+    }
+}
+
+/// Each family's end of its Closed branch.
+fn closed_branch(name: &Name, access: OwnerAccess) -> Result<Answer, Refusal> {
+    let family = Refusal::new(
+        WORD_CLOSED,
+        "the probe's Owner branch is closed for this caller",
+    );
+    if [VERB_WRITE, VERB_UNKEYED, VERB_READ_DENIES].contains(name) {
+        return Err(deny_opening(family));
+    }
+    if *name == VERB_HOOK {
+        let denial = deny_opening(family);
+        let bound = closed_write(&decl_of(&VERB_HOOK), access, &denial);
+        return Err(bound.unwrap_or(denial));
+    }
+    if *name == VERB_OTHER {
+        let _signalled = deny_opening(family);
+        return Err(Refusal::new(WORD_OTHER, "a reason of the probe's own"));
+    }
+    if *name == VERB_NARROW {
+        return Ok(Answer {
+            output: b"narrower".to_vec(),
+            ..Answer::default()
+        });
+    }
+    if *name == VERB_READ {
+        return Ok(Answer::default());
+    }
+    Err(family)
+}
+
+/// The nested call of `VERB_WRITE`, answered with the refusal the body was handed (`None`: done).
+fn nested(core: &dyn CoreCalls, frame: &ActInput) -> Answer {
+    let inner = ActInput {
+        args: frame.args.clone(),
+        ..ActInput::default()
+    }
+    .encode();
+    let told = match core.call_verb(&VERB_WRITE, &inner) {
+        InnerCall::Refused(refusal) => Some(refusal),
+        InnerCall::Done(_) => None,
+        other => panic!("the nested write is refused or done: {other:?}"),
+    };
+    Answer {
+        output: postcard::to_allocvec(&told).expect("encodes"),
+        ..Answer::default()
+    }
+}
+
+fn at(ms: u64) -> Times {
+    Times {
+        recording: Moment(ms),
+        authority: Moment(ms),
+    }
+}
+
+fn world(label: &str) -> Place {
+    Place::whole_world(Id::of(TEST_P, &[label.as_bytes()]))
+}
+
+fn args(tag: &str) -> Vec<u8> {
+    postcard::to_allocvec(&tag.to_string()).expect("encodes")
+}
+
+/// The exact refusal of a closed write whose key is `key`.
+fn required(key: &Name) -> Refusal {
+    Refusal::new(OPENING, format!("An Owner opening is required for {key}."))
+}
+
+fn refused(answer: CallAnswer) -> (Refusal, Receipt) {
+    match answer {
+        CallAnswer::Refused {
+            refusal,
+            receipt: Some(receipt),
+        } => (refusal, receipt),
+        other => panic!("expected a refusal with its receipt, got {other:?}"),
+    }
+}
+
+struct Device {
+    id: PersonId,
+    keys: Keystore,
+    key: KeyHandle,
+}
+
+/// `who`'s request of `verb` with the probe's argument `tag`, before its proof.
+fn request(who: &Device, verb: Name, tag: &str, place: Place) -> CallReq {
+    let call = CallId::of(&[
+        who.id.0.as_bytes(),
+        verb.as_str().as_bytes(),
+        tag.as_bytes(),
+    ]);
+    let input = ActInput {
+        args: args(tag),
+        ..ActInput::default()
+    }
+    .encode();
+    CallReq {
+        call,
+        verb,
+        input,
+        presented: Presented::OneMachine,
+        for_whom: None,
+        place,
+    }
+}
+
+struct Env {
+    gate: Gate,
+    owner: PersonId,
+    clock: u64,
+}
+
+impl Env {
+    fn open() -> Env {
+        let decl = fixture_decl();
+        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(Probe(decl.pin()));
+        let gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![decl.clone()],
+            bodies: vec![body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(1_000),
+        })
+        .expect("the gate opens");
+        let owner = gate.first_person().expect("the first person");
+        let mut env = Env {
+            gate,
+            owner,
+            clock: 1_100,
+        };
+        env.owner_done(Name::new("pack.install"), decl.encode(), vault_place());
+        let t = env.next_time();
+        let report = env.gate.tick(t, TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        env
+    }
+
+    fn next_time(&mut self) -> Times {
+        self.clock += 100;
+        at(self.clock)
+    }
+
+    fn owner_call(&mut self, verb: Name, args: Vec<u8>, place: Place) -> CallAnswer {
+        let t = self.next_time();
+        let label = format!("owner-{verb}-{}", t.recording.0);
+        let call = CallId::of(&[label.as_bytes()]);
+        let input = ActInput {
+            args,
+            ..ActInput::default()
+        }
+        .encode();
+        let presented = self
+            .gate
+            .present_signing_key(call, t)
+            .expect("the owner's key is on this machine");
+        let req = CallReq {
+            call,
+            verb,
+            input,
+            presented,
+            for_whom: None,
+            place,
+        };
+        self.gate.call(req, t)
+    }
+
+    fn owner_done(&mut self, verb: Name, args: Vec<u8>, place: Place) -> (Vec<u8>, Receipt) {
+        match self.owner_call(verb.clone(), args, place) {
+            CallAnswer::Done { output, receipt } => (output, receipt),
+            other => panic!("the owner's {verb} is done: {other:?}"),
+        }
+    }
+
+    /// The owner's act, confirmed by the owner when it is held for an ask.
+    fn owner_confirmed(&mut self, verb: Name, args: Vec<u8>) {
+        match self.owner_call(verb.clone(), args, vault_place()) {
+            CallAnswer::Done { .. } => {}
+            CallAnswer::Held { .. } => self.confirm_one_open_ask(),
+            other => panic!("the owner's {verb} is done or held: {other:?}"),
+        }
+    }
+
+    fn open_asks(&mut self) -> Vec<OpenAskSeen> {
+        let none = postcard::to_allocvec(&()).expect("encodes");
+        let (raw, _) = self.owner_done(Name::new("checkin.open_asks"), none, vault_place());
+        postcard::from_bytes(&raw).expect("open asks")
+    }
+
+    fn confirm_one_open_ask(&mut self) {
+        let asks = self.open_asks();
+        assert_eq!(asks.len(), 1, "one open ask: {asks:?}");
+        let answer = AnswerArgs {
+            ask: asks[0].ask,
+            reply: Reply::ApproveOnce,
+            proof: core_checkin::ProofKind::HolderKey,
+            effect: asks[0].effect,
+        };
+        let bytes = postcard::to_allocvec(&answer).expect("encodes");
+        self.owner_done(Name::new("checkin.answer"), bytes, vault_place());
+        let t = self.next_time();
+        let report = self.gate.tick(t, TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+
+    fn invite(&mut self, label: &str) -> Device {
+        let invite = InviteArgs {
+            kind: PersonKind::Human,
+            label: label.into(),
+            lasts: 86_400_000,
+            by_link: true,
+            asks_account: false,
+        };
+        let bytes = postcard::to_allocvec(&invite).expect("encodes");
+        let (raw, _) = self.owner_done(Name::new("people.invite"), bytes, vault_place());
+        let handed: HandedValue = postcard::from_bytes(&raw).expect("handed");
+        let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
+        let secret: [u8; 32] = handed.value.as_slice().try_into().expect("secret");
+        let mut keys = Keystore::in_memory();
+        let key = keys.generate();
+        let t = self.next_time();
+        let joined = accept_on_own_proof(
+            &mut self.gate,
+            &keys,
+            &key,
+            invited.invitation,
+            secret,
+            &format!("join-{label}"),
+            vault_place(),
+            t,
+        )
+        .expect("the invitee accepts");
+        assert!(matches!(joined, CallAnswer::Done { .. }), "{joined:?}");
+        Device {
+            id: invited.person,
+            keys,
+            key,
+        }
+    }
+
+    fn give(&mut self, holder: Holder, powers: &[Name]) {
+        let give = Give {
+            holder,
+            role: None,
+            powers: powers.iter().cloned().collect(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let bytes = postcard::to_allocvec(&give).expect("encodes");
+        self.owner_done(Name::new("grant.give"), bytes, vault_place());
+    }
+
+    fn never_ask(&mut self, person: PersonId) {
+        let whom = Whom::Person(person);
+        let author = Author::PolicyHolder(self.owner);
+        let about = Subject::Class(REVERSIBLE_WORK);
+        let row = ModeRow {
+            id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author),
+            about,
+            at: Reach::Vault,
+            whom,
+            mode: Mode::NeverAsk,
+            author,
+        };
+        let bytes = postcard::to_allocvec(&ModeChange::Put(row)).expect("encodes");
+        self.owner_done(Name::new("checkin.write_mode_row"), bytes, vault_place());
+    }
+
+    fn set_key(&mut self, key: Name, value: Value) {
+        let slot = SlotValue {
+            key,
+            place: SettingPlace::Vault,
+            value,
+        };
+        let bytes = postcard::to_allocvec(&slot).expect("encodes");
+        self.owner_confirmed(Name::new("setting.set"), bytes);
+    }
+
+    /// A call of `who`'s own device, with a proof made now: the same `req` told twice is a retell.
+    fn tell(&mut self, who: &Device, req: &CallReq) -> CallAnswer {
+        let t = self.next_time();
+        let message = self.gate.challenge_for(req.call, t).message();
+        let key = who.keys.public(&who.key).expect("the device's public key");
+        let purpose = core_people::proof::PURPOSE_CALLER_PROOF;
+        let signature = who.keys.sign(&who.key, purpose, &message).expect("signs");
+        let presented = Presented::Key { key, signature };
+        self.gate.call(
+            CallReq {
+                presented,
+                ..req.clone()
+            },
+            t,
+        )
+    }
+
+    fn device_call(
+        &mut self,
+        who: &Device,
+        verb: Name,
+        tag: &str,
+        place: Place,
+    ) -> (CallReq, CallAnswer) {
+        let req = request(who, verb, tag, place);
+        let answer = self.tell(who, &req);
+        (req, answer)
+    }
+
+    fn marked(&self, tag: &str) -> bool {
+        self.gate.store.snapshot().get(&marker_key(tag)).is_some()
+    }
+}
+
+#[test]
+fn opening_closed_write() {
+    // The declaration: one more Gate word, in the Gate's one list of words.
+    assert_eq!(core_gate::words::OPENING_REQUIRED, OPENING);
+    assert!(core_gate::tables::gate_words().contains(&OPENING));
+
+    let mut env = Env::open();
+    let place = world("world-a");
+    let bob = env.invite("Bob");
+    env.never_ask(bob.id);
+    let mut bobs = WRITES.to_vec();
+    bobs.extend(READS);
+    bobs.push(powers::READ);
+    env.give(Holder::person(bob.id), &bobs);
+    env.give(pack_holder(&PACK), &[VERB_WRITE]);
+    let carol = env.invite("Carol");
+    env.never_ask(carol.id);
+    let asks_before = env.open_asks().len();
+    let write_key = owner_open_key(VERB_WRITE.as_str()).expect("the write's key");
+
+    // The Owner's own write: the branch is open, the family writes.
+    let (_, receipt) = env.owner_done(VERB_WRITE, args("ann-1"), place);
+    assert_eq!(receipt.end, ReceiptEnd::Applied);
+    assert!(env.marked("ann-1"));
+
+    // Bob's closed write: the one word, the exact why and K, on the answer, its receipt and the stored receipt.
+    let (req, answer) = env.device_call(&bob, VERB_WRITE, "bob-1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, required(&write_key));
+    assert_eq!(opening_key(&refusal, &VERB_WRITE), Some(write_key.clone()));
+    assert_eq!(
+        (receipt.verb.clone(), receipt.word.clone(), receipt.end),
+        (VERB_WRITE, Some(OPENING), ReceiptEnd::Refused)
+    );
+    let stored = read_receipt(&env.gate.store.snapshot(), &receipt.id).expect("stored");
+    assert_eq!(
+        (stored.word, stored.end),
+        (Some(OPENING), ReceiptEnd::Refused)
+    );
+    assert!(!env.marked("bob-1"), "nothing of the refused write lands");
+    // K is accepted by a request as it is: the vault's declared risky key, a name a Grant gives.
+    assert_eq!(
+        Name::parse(write_key.as_str()).ok(),
+        Some(write_key.clone())
+    );
+    assert!(env.gate.tables.keys.get(&write_key).is_some());
+    assert!(setting_key_power(&write_key).is_some());
+
+    // A retell of the same request: the same word, key and why.
+    let (again, again_receipt) = refused(env.tell(&bob, &req));
+    assert_eq!(again, refusal);
+    assert_eq!(opening_key(&again, &req.verb), Some(write_key.clone()));
+    assert_eq!(again_receipt.word, Some(OPENING));
+
+    // The nested result: a body that calls the write is handed the same word, key and why.
+    let (_, answer) = env.device_call(&bob, VERB_NESTED, "nested-1", place);
+    let CallAnswer::Done { output, .. } = answer else {
+        panic!("the nested probe answers: {answer:?}");
+    };
+    let inner: Option<Refusal> = postcard::from_bytes(&output).expect("the inner refusal");
+    assert_eq!(inner, Some(required(&write_key)));
+    assert_eq!(
+        opening_key(inner.as_ref().expect("refused"), &VERB_WRITE),
+        Some(write_key.clone())
+    );
+
+    // The program path's hook gives the bound denial before the family propagates it.
+    let hook_key = owner_open_key(VERB_HOOK.as_str()).expect("the hook's key");
+    let (_, answer) = env.device_call(&bob, VERB_HOOK, "hook-1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, required(&hook_key));
+    assert_eq!(receipt.word, Some(OPENING));
+
+    // What is no signalled denial stands: the family's own word, a narrower success, another reason than the one
+    // signalled, and a denial of a verb whose key is not declared.
+    for (verb, word) in [
+        (VERB_OWN_WORD, WORD_CLOSED),
+        (VERB_OTHER, WORD_OTHER),
+        (VERB_UNKEYED, WORD_CLOSED),
+    ] {
+        let (_, answer) = env.device_call(&bob, verb.clone(), "stands", place);
+        let (refusal, receipt) = refused(answer);
+        assert_eq!(
+            (refusal.word, receipt.word),
+            (word.clone(), Some(word)),
+            "{verb}"
+        );
+    }
+    let (_, answer) = env.device_call(&bob, VERB_NARROW, "narrow-1", place);
+    let CallAnswer::Done { output, .. } = answer else {
+        panic!("the narrower success answers: {answer:?}");
+    };
+    assert_eq!(output, b"narrower".to_vec());
+
+    // Reads stay unchanged: the masking read answers empty, applied; a read whose family signals keeps its own word.
+    let (_, answer) = env.device_call(&bob, VERB_READ, "read-1", place);
+    let CallAnswer::Done { output, receipt } = answer else {
+        panic!("the closed read answers: {answer:?}");
+    };
+    assert!(output.is_empty());
+    assert_eq!((receipt.end, receipt.word), (ReceiptEnd::Applied, None));
+    let (_, answer) = env.device_call(&bob, VERB_READ_DENIES, "read-2", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(
+        (refusal.word, receipt.word),
+        (WORD_CLOSED, Some(WORD_CLOSED))
+    );
+
+    // Independent errors are not bound: an invalid frame, and a caller with no ordinary power.
+    let frame = CallReq {
+        input: vec![0xff, 0xff, 0xff],
+        ..request(&bob, VERB_WRITE, "unreadable", place)
+    };
+    match env.tell(&bob, &frame) {
+        CallAnswer::Refused { refusal, .. } => assert_ne!(refusal.word, OPENING),
+        other => panic!("an unreadable frame is refused: {other:?}"),
+    }
+    let (_, answer) = env.device_call(&carol, VERB_WRITE, "carol-1", place);
+    match answer {
+        CallAnswer::Refused { refusal, .. } => assert_ne!(refusal.word, OPENING),
+        other => panic!("a caller with no power is refused: {other:?}"),
+    }
+
+    // Normal writes file no request: no ask came of any of them.
+    assert_eq!(env.open_asks().len(), asks_before, "no ask was filed");
+
+    // Setting K = true opens the branch: Bob's write lands, and the nested write, which stays Closed, is not
+    // refused with the word while K is true in force.
+    env.set_key(write_key.clone(), Value::Bool(true));
+    let (_, answer) = env.device_call(&bob, VERB_WRITE, "bob-open", place);
+    assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+    assert!(env.marked("bob-open"));
+    let (_, answer) = env.device_call(&bob, VERB_NESTED, "nested-open", place);
+    let CallAnswer::Done { output, .. } = answer else {
+        panic!("the nested probe answers: {answer:?}");
+    };
+    let inner: Option<Refusal> = postcard::from_bytes(&output).expect("the inner answer");
+    assert_eq!(inner.map(|refusal| refusal.word), Some(WORD_CLOSED));
+
+    // The hook on its own arguments: an actual write, a closed branch, the signalled denial.
+    let family = Refusal::new(WORD_CLOSED, "closed");
+    let denial = deny_opening(family.clone());
+    assert_eq!(denial, family, "the family's refusal comes back as it was");
+    let write = decl_of(&VERB_WRITE);
+    assert_eq!(
+        closed_write(&write, OwnerAccess::Closed, &denial),
+        Some(required(&write_key))
+    );
+    assert_eq!(
+        closed_write(&decl_of(&VERB_READ), OwnerAccess::Closed, &denial),
+        None
+    );
+    assert_eq!(
+        closed_write(&write, OwnerAccess::SettingOpen, &denial),
+        None
+    );
+    assert_eq!(closed_write(&write, OwnerAccess::Direct, &denial), None);
+    let other = Refusal::new(WORD_OTHER, "not signalled");
+    assert_eq!(closed_write(&write, OwnerAccess::Closed, &other), None);
+    assert_eq!(opening_key(&other, &VERB_WRITE), None);
+}

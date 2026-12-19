@@ -60,9 +60,17 @@ pub const OUTER_ACT_ENDED: Name = Name::new("gate.outer_act_ended");
 /// and nothing of the frame is kept.
 pub const INPUT_UNREADABLE: Name = Name::new("gate.input_unreadable");
 
+/// Ruling 0015: a write ended in its Owner-only branch, which is closed for this caller, and the risky Setting key `K`
+/// opens it (`core_decls::grant::owner_open_key` of the verb called). Its plain why is exactly
+/// `An Owner opening is required for <K>.` and names nothing else of the act or its target. A read never ends in it,
+/// and no act ends in it while `K` is `true` in force. The caller has `K` back from this word and the verb it called
+/// (`core_gate::call::opening_key`), never from the why.
+pub const OPENING_REQUIRED: Name = Name::new("gate.opening_required");
+
 pub fn words() -> Vec<Name> {
     vec![
         INPUT_UNREADABLE,
+        OPENING_REQUIRED,
         NOT_BUILT, NO_SUCH_VERB, NOT_AVAILABLE_HERE, CALL_ID_REUSED, STALE, POWER_ENDED, COPY_NOT_JOINED,
         NOT_YOUR_TABLE, READ_WROTE, HELD_ACT_GONE, NO_KEY_HERE, SIGN_THIS_FIRST, ROUTE_REFUSED, CANNOT_OPEN,
         NOT_MEMORYS_MOVE, RECEIPT_WORD_NOT_DECLARED, HOOK_REWROTE_OUT_OF_REACH, HOOK_REWROTE_AGAIN,
