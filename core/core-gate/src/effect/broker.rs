@@ -21,6 +21,10 @@ use core_secret::broker::{AdmittedUse, Binding, OutsideRequest as BrokerRequest,
 use core_secret::custody::{CustodyReceipt, TABLE_CUSTODY};
 use core_rows::store::{RowKey, View};
 
+/// A named send (`core_pack_api::outside::named`): the request bound to one entry of its own pack's
+/// `<pack>.servers`, checked, and checked again right before the port starts it.
+pub mod named;
+
 /// What a send ended in, its answer stripped; and the broker's receipt of the use of a secret.
 pub(super) struct Sent {
     pub outcome: SendOutcome,
@@ -61,6 +65,7 @@ impl<'a> Leaving<'a> {
 /// The checks that need no bytes, made before a try is made or claimed: the route (step 2, seam
 /// 4) and the admission of the secret's use (SE-3: judged at each use).
 pub(super) fn preflight(gate: &Gate, view: &dyn View, leaving: &Leaving) -> Result<(), Refusal> {
+    named::reject_named_on_legacy(leaving.request)?;
     route_check(leaving)?;
     if let Some(frame) = RequestFrame::read(leaving.request) {
         admission(gate, view, leaving, &frame)?;
@@ -186,7 +191,10 @@ pub(crate) fn clean_request(gate: &Gate, request: &[u8]) -> Result<(), Refusal> 
     let carries = |what: &str| Err(Refusal::new(words::REQUEST_CARRIES_LOGIN, format!("{what}; a request names a kept login by its handle and the broker places it at the send")));
     let known = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, None, bytes) != bytes;
     let Some(frame) = RequestFrame::read(request) else {
-        return if known(request) { carries("the request's bytes hold a value the keystore knows") } else { Ok(()) };
+        if known(request) {
+            return carries("the request's bytes hold a value the keystore knows");
+        }
+        return named::clean_if_named(gate, request);
     };
     // The request's look-up is journalled and sent with it: its headers, query and path are held to the same rule.
     let asked = frame.look_up.as_ref();
@@ -206,6 +214,7 @@ pub(crate) fn clean_request(gate: &Gate, request: &[u8]) -> Result<(), Refusal> 
 /// Gives what the port said, the placed request to strip its answer with, and the broker's receipt of the use. A
 /// refusal means nothing left: the route or the secret refused the request at the last check.
 fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort, renew: bool, ask: impl FnOnce(&[u8]) -> T) -> Result<(T, Option<PlacedRequest>, Option<CustodyReceipt>), Refusal> {
+    named::reject_named_on_legacy(leaving.request)?;
     route_check(leaving)?;
     let frame = RequestFrame::read(leaving.request);
     let admitted = match &frame {
@@ -220,20 +229,42 @@ fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn Outs
         }
         None => None,
     };
-    // The header this login is placed in is the broker's: a request whose own headers name it does not leave.
-    if let (Some(f), Some(p)) = (&frame, &placed)
-        && f.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(p.secret_header().0))
-    {
-        return Err(Refusal::new(words::REQUEST_CARRIES_LOGIN, "the request's own headers name the header its login is placed in"));
+    if let (Some(f), Some(p)) = (&frame, &placed) {
+        login_header_free(f, p)?;
     }
-    let mut wire = wire_of(leaving, frame, placed.as_ref());
+    let said = handed(leaving, frame, placed.as_ref(), ask);
+    Ok((said, placed, used))
+}
+
+/// The header a login is placed in is the broker's: a request whose own headers name it does not
+/// leave.
+fn login_header_free(frame: &RequestFrame, placed: &PlacedRequest) -> Result<(), Refusal> {
+    let header = placed.secret_header().0;
+    match frame.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(header)) {
+        true => Err(Refusal::new(
+            words::REQUEST_CARRIES_LOGIN,
+            "the request's own headers name the header its login is placed in",
+        )),
+        false => Ok(()),
+    }
+}
+
+/// The wire request of one request that leaves, its login placed, handed to `ask` with no lock held
+/// and outside any commit; then its bytes, and the copy of the value its header held, are wiped.
+fn handed<T>(
+    leaving: &Leaving,
+    frame: Option<RequestFrame>,
+    placed: Option<&PlacedRequest>,
+    ask: impl FnOnce(&[u8]) -> T,
+) -> T {
+    let mut wire = wire_of(leaving, frame, placed);
     let mut bytes = postcard::to_allocvec(&wire).expect("a wire request encodes: plain data");
     if let Some((_, value)) = wire.header.as_mut() {
         wipe(value);
     }
     let said = ask(&bytes);
     wipe(&mut bytes);
-    Ok((said, placed, used))
+    said
 }
 
 /// One send, its answer stripped. The placed request wipes its copy of the value when it is dropped here.

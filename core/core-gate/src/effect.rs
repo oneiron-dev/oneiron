@@ -38,7 +38,7 @@
 // The entries that call this module (`call`, `tick`) are built by other builders in this wave.
 #![cfg_attr(not(test), allow(dead_code))]
 
-mod broker;
+pub mod broker;
 mod read;
 pub(crate) mod renewal;
 pub mod rows;
