@@ -6,22 +6,24 @@ Documents are reached only through ``port.read(kind, ref)`` and ``port.commit(ki
 module opens no file, socket or process and keeps nothing between calls. Python 3, standard library only.
 
 Who may call (the context's ``principal``, its ``route`` "interactive", the op among its ``rights``, not ``paused``):
-  store-read   Akari, Shiori (Duet)       one whole row by ``id`` (its ``key`` or ``row_id``), or a search of the whole
+  store-read   ResidentA, ResidentB (Mika)
+                                          one whole row by ``id`` (its ``key`` or ``row_id``), or a search of the whole
                                           store, off-profile rows too: the filters intersected, then one row per
                                           cluster (its best-ranked, then newest, matching row), sorted ``newest`` or
                                           ``rate``, paged by a sealed cursor bound to the store's revision and to the
                                           caller's scope.
-  vote         Akari, Shiori (Duet)       one of six verdict levels for store keys or for a title alone, appended to the
+  vote         ResidentA, ResidentB (Mika)
+                                          one of six verdict levels for store keys or for a title alone, appended to the
                                           private history in ONE commit of ``votes``; the same event replayed with the
                                           same binding changes nothing (under any pin), with another binding it
                                           conflicts.
-  votes        Akari, Shiori (Duet); the lead or the coordinator (the desk) on its own grant
+  votes        ResidentA, ResidentB (Mika); the lead or the coordinator (the desk) on its own grant
                                           the current verdicts, newest first: a later verdict on some keys of an earlier
                                           group takes those keys and the others keep the earlier verdict.
   task-change  the lead or the coordinator
                                           ``list``, ``add``, ``edit``, ``done`` or ``drop`` an Owner reminder: ONE
                                           commit of ``tasks`` for a change, none for ``list``.
-  task-read    Akari, Shiori (Duet), the lead or the coordinator
+  task-read    ResidentA, ResidentB (Mika), the lead or the coordinator
                                           open reminders by due time (a date alone is due 23:59 Tokyo time), the titles
                                           of those closed in the recent window, newest closure first, and ``stale``.
 
@@ -46,7 +48,7 @@ HANDLE = frozenset({"ref", "rev"})
 NOT_DONE = ("held", "refused", "conflict", "unknown")
 
 ROUTE = "interactive"
-DUET = frozenset({"Akari", "Shiori", "Duet"})  # Duet is the Shiori role
+DUET = frozenset({"ResidentA", "ResidentB", "Mika"})  # Mika is the ResidentB role
 DESK = frozenset({"lead", "coordinator"})
 CALLERS = {"store-read": DUET, "vote": DUET, "votes": DUET | DESK, "task-change": DESK, "task-read": DUET | DESK}
 

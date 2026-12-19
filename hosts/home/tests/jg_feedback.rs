@@ -419,7 +419,7 @@ fn store_row(key: &str, cluster: &str, rank: Value, seen: (u64, u64), fields: Va
         "company_id": format!("co-{company}"), "rank": rank, "new": rank.is_null(),
         "href": format!("https://jobs.example/{key}"), "fields": fields,
         "readings": [{"reading": "fit", "of": key}], "raw": RAW,
-        "profile_weights": {"factor": 0.25, "remote": 2}, "assignment_rights": ["Akari"]})
+        "profile_weights": {"factor": 0.25, "remote": 2}, "assignment_rights": ["ResidentA"]})
 }
 
 /// Seven rows in five clusters, two of them off-profile (no rank): c-a's best-ranked row is k-a2
@@ -542,8 +542,8 @@ fn store_read_searches_the_whole_store_one_row_per_cluster_and_refuses_stale_pag
     let home = Home::start();
     let handle = home.put("store", &Value::Null, store());
     let inputs = json!({"store": handle});
-    let akari = context("Akari", T0);
-    let listed = read_store(&home, &akari, &inputs, json!({}));
+    let member_a = context("ResidentA", T0);
+    let listed = read_store(&home, &member_a, &inputs, json!({}));
     assert_eq!(keys_of(&listed), ["k-b", "k-c2", "k-e", "k-d", "k-a2"]);
     assert_eq!(listed["data"]["next_cursor"], Value::Null);
     let shown = &listed["data"]["rows"][0];
@@ -554,7 +554,7 @@ fn store_read_searches_the_whole_store_one_row_per_cluster_and_refuses_stale_pag
     );
     assert_eq!(shown["fields"]["title"], "Data analyst");
     assert_eq!(shown.get("raw"), None);
-    let by_rate = read_store(&home, &akari, &inputs, json!({"sort": "rate"}));
+    let by_rate = read_store(&home, &member_a, &inputs, json!({"sort": "rate"}));
     assert_eq!(keys_of(&by_rate), ["k-a2", "k-e", "k-c2", "k-b", "k-d"]);
     let filters = [
         (json!({"source": "GREEN"}), vec!["k-c2", "k-e", "k-a2"]),
@@ -582,33 +582,33 @@ fn store_read_searches_the_whole_store_one_row_per_cluster_and_refuses_stale_pag
         (json!({"id": "row-k-d"}), vec!["k-d"]),
     ];
     for (body, expected) in filters {
-        let found = read_store(&home, &akari, &inputs, body.clone());
+        let found = read_store(&home, &member_a, &inputs, body.clone());
         assert_eq!(keys_of(&found), expected, "{body}");
     }
-    only_akari_and_shiori_read_the_store(&home, &inputs);
+    only_duet_members_read_the_store(&home, &inputs);
     pages_are_bound_to_the_store_and_the_scope(&home, &handle);
 }
 
 fn pages_are_bound_to_the_store_and_the_scope(home: &Home, handle: &Value) {
     let inputs = json!({"store": handle});
-    let shiori = context("Shiori", T0);
-    let first = read_store(home, &shiori, &inputs, json!({"limit": 2}));
+    let member_b = context("ResidentB", T0);
+    let first = read_store(home, &member_b, &inputs, json!({"limit": 2}));
     assert_eq!(keys_of(&first), ["k-b", "k-c2"]);
     let cursor = first["data"]["next_cursor"].clone();
     assert!(!cursor.is_null());
     let next = json!({"limit": 2, "cursor": cursor});
-    let second = read_store(home, &shiori, &inputs, next.clone());
+    let second = read_store(home, &member_b, &inputs, next.clone());
     assert_eq!(keys_of(&second), ["k-e", "k-d"]);
     let last = json!({"limit": 2, "cursor": second["data"]["next_cursor"]});
-    let last = read_store(home, &shiori, &inputs, last);
+    let last = read_store(home, &member_b, &inputs, last);
     assert_eq!(keys_of(&last), ["k-a2"]);
     assert_eq!(last["data"]["next_cursor"], Value::Null);
     // An offset or a path of the client is no paging authority.
-    let offset = read_store(home, &shiori, &inputs, json!({"limit": 2, "offset": 2}));
+    let offset = read_store(home, &member_b, &inputs, json!({"limit": 2, "offset": 2}));
     assert_eq!(keys_of(&offset), ["k-b", "k-c2"]);
     let path = read_store(
         home,
-        &shiori,
+        &member_b,
         &inputs,
         json!({"limit": 2, "path": "/etc/passwd"}),
     );
@@ -625,18 +625,18 @@ fn pages_are_bound_to_the_store_and_the_scope(home: &Home, handle: &Value) {
     };
     // The scope changed: another principal, or the same one under another policy revision.
     stale(
-        &context("Akari", T0),
+        &context("ResidentA", T0),
         &inputs,
         &next,
         &["conflict", "refused"],
     );
-    let moved = with(shiori.clone(), "policy_revision", json!("policy-2"));
+    let moved = with(member_b.clone(), "policy_revision", json!("policy-2"));
     stale(&moved, &inputs, &next, &["conflict", "refused"]);
     let mut forged = next.clone();
     forged["cursor"] = json!(format!("{}x", cursor.as_str().unwrap()));
-    stale(&shiori, &inputs, &forged, &["refused", "conflict"]);
+    stale(&member_b, &inputs, &forged, &["refused", "conflict"]);
     stale(
-        &shiori,
+        &member_b,
         &inputs,
         &json!({"limit": 3, "cursor": cursor}),
         &["refused"],
@@ -647,47 +647,52 @@ fn pages_are_bound_to_the_store_and_the_scope(home: &Home, handle: &Value) {
     let newer = home.put("store", handle, changed);
     assert_ne!(newer["rev"], handle["rev"]);
     stale(
-        &shiori,
+        &member_b,
         &json!({"store": newer}),
         &next,
         &["conflict", "refused"],
     );
-    stale(&shiori, &inputs, &json!({"limit": 2}), &["conflict"]);
-    let fresh = read_store(home, &shiori, &json!({"store": newer}), json!({"limit": 2}));
+    stale(&member_b, &inputs, &json!({"limit": 2}), &["conflict"]);
+    let fresh = read_store(
+        home,
+        &member_b,
+        &json!({"store": newer}),
+        json!({"limit": 2}),
+    );
     assert_eq!(keys_of(&fresh), ["k-b", "k-c2"]);
 }
 
-fn only_akari_and_shiori_read_the_store(home: &Home, inputs: &Value) {
+fn only_duet_members_read_the_store(home: &Home, inputs: &Value) {
     let ask = |seat: Seat, who: &Value, body: Value| {
         let reply = home.stage(seat, who, "store-read", &args(T0, inputs, body));
         denied(&reply, &["refused", "held"]);
     };
-    let akari = context("Akari", T0);
-    let others = ["Lin", "lead", "coordinator", "akari"].map(|who| context(who, T0));
+    let member_a = context("ResidentA", T0);
+    let others = ["Ren", "lead", "coordinator", "residenta"].map(|who| context(who, T0));
     let unfit = [
-        with(akari.clone(), "route", json!("")),
-        with(akari.clone(), "rights", json!([])),
-        with(akari.clone(), "rights", json!(["vote", "votes"])),
-        with(akari.clone(), "paused", json!(true)),
+        with(member_a.clone(), "route", json!("")),
+        with(member_a.clone(), "rights", json!([])),
+        with(member_a.clone(), "rights", json!(["vote", "votes"])),
+        with(member_a.clone(), "paused", json!(true)),
     ];
     for who in others.iter().chain(&unfit) {
         ask(Seat::Owner, who, json!({}));
     }
     ask(
         Seat::Owner,
-        &context("Lin", T0),
-        json!({"principal": "Akari"}),
+        &context("Ren", T0),
+        json!({"principal": "ResidentA"}),
     );
-    ask(Seat::Owner, &akari, json!({"unknown": 1}));
+    ask(Seat::Owner, &member_a, json!({"unknown": 1}));
     // The vault itself refuses its second caller, proved by its own key, the store: no Grant
     // gives it the read. Through the port that is held or refused, never an empty store.
     let read = home.stranger_reads(&inputs["store"]["ref"]);
     assert!(!read.status.success(), "{read:?}");
     let refusal: Value = serde_json::from_slice(&read.stdout).unwrap();
     assert_eq!(refusal["data"]["word"], "grant.missing_power", "{refusal}");
-    ask(Seat::Stranger, &akari, json!({}));
-    let duet = context("Duet", T0);
-    let read = read_store(home, &duet, inputs, json!({"id": "k-b"}));
+    ask(Seat::Stranger, &member_a, json!({}));
+    let mika = context("Mika", T0);
+    let read = read_store(home, &mika, inputs, json!({"id": "k-b"}));
     assert_eq!(keys_of(&read), ["k-b"]);
 }
 
@@ -696,7 +701,7 @@ fn verdicts(home: &Home, now: u64, inputs: &Value) -> Vec<(String, Vec<String>, 
     let reply = done(
         &home.stage(
             Seat::Owner,
-            &context("Akari", now),
+            &context("ResidentA", now),
             "votes",
             &args(now, inputs, json!({})),
         ),
@@ -765,7 +770,7 @@ fn six_way_verdicts_split_groups_keep_titles_apart_and_replay_once() {
     let v0 = T0 + 10 * MINUTE;
     let keys = ["k-a1", "k-a2", "k-b", "k-c1", "k-c2", "k-d"];
     for (i, (level, key)) in LEVELS.iter().zip(keys).enumerate() {
-        let who = if i % 2 == 0 { "Akari" } else { "Duet" };
+        let who = if i % 2 == 0 { "ResidentA" } else { "Mika" };
         let words = format!("{level}, said the Owner");
         let body = json!({"level": level, "keys": [key], "words": words,
             "note": "relayed from the call"});
@@ -789,21 +794,21 @@ fn six_way_verdicts_split_groups_keep_titles_apart_and_replay_once() {
     let reply = done(
         &home.stage(
             Seat::Owner,
-            &context("Shiori", v0 + 10_000),
+            &context("ResidentB", v0 + 10_000),
             "votes",
             &args(v0, &desk.inputs, json!({})),
         ),
         &[],
     );
     let newest = &reply["data"]["rows"][0];
-    assert_eq!(newest["actor"], "Duet");
+    assert_eq!(newest["actor"], "Mika");
     assert_eq!(newest["at_ms"], v0 + 5_000);
     assert_eq!(newest["words"], "undecided, said the Owner");
     assert_eq!(newest["note"], "relayed from the call");
     for level in ["interested", "rejected", "applied", "Yes", "maybe ", ""] {
         let body = json!({"level": level, "keys": ["k-e"]});
         desk.refused(
-            &event("Akari", v0 + 20_000, "not-a-level"),
+            &event("ResidentA", v0 + 20_000, "not-a-level"),
             body,
             &["refused"],
         );
@@ -815,13 +820,13 @@ fn six_way_verdicts_split_groups_keep_titles_apart_and_replay_once() {
 
 fn groups_split_and_titles_stand_apart(desk: &mut Desk<'_>, at: u64) {
     let group = json!({"level": "maybe", "keys": ["k-e", "k-a1", "k-c1"]});
-    desk.filed(&event("Akari", at, "group"), group);
+    desk.filed(&event("ResidentA", at, "group"), group);
     desk.filed(
-        &event("Shiori", at + 1_000, "reverse"),
+        &event("ResidentB", at + 1_000, "reverse"),
         json!({"level": "no", "keys": ["k-a1"]}),
     );
     desk.filed(
-        &event("Akari", at + 2_000, "title"),
+        &event("ResidentA", at + 2_000, "title"),
         json!({"level": "yes", "title": "Rust engineer"}),
     );
     let now = verdicts(desk.home, at + 3_000, &desk.inputs);
@@ -850,22 +855,22 @@ fn replays_change_nothing(desk: &mut Desk<'_>, at: u64) {
     let before = verdicts(desk.home, at, &desk.inputs);
     let handle = desk.inputs["votes"].clone();
     let same = desk.file(
-        &event("Shiori", at, "reverse"),
+        &event("ResidentB", at, "reverse"),
         json!({"level": "no", "keys": ["k-a1"]}),
     );
     done(&same, &[]);
     assert_eq!(same.0["outputs"]["votes"], handle);
     let reordered = json!({"keys": ["k-c1", "k-a1", "k-e"], "level": "maybe"});
-    done(&desk.file(&event("Akari", at, "group"), reordered), &[]);
+    done(&desk.file(&event("ResidentA", at, "group"), reordered), &[]);
     let changed = json!({"level": "yes", "keys": ["k-a1"]});
     desk.refused(
-        &event("Shiori", at, "reverse"),
+        &event("ResidentB", at, "reverse"),
         changed,
         &["conflict", "refused"],
     );
     let other = json!({"level": "no", "keys": ["k-a1"]});
     desk.refused(
-        &event("Akari", at, "reverse"),
+        &event("ResidentA", at, "reverse"),
         other,
         &["conflict", "refused"],
     );
@@ -874,17 +879,21 @@ fn replays_change_nothing(desk: &mut Desk<'_>, at: u64) {
     let mut old = desk.inputs.clone();
     old["votes"]["rev"] = json!("1");
     let again = json!({"level": "no", "keys": ["k-a1"]});
-    let retry = (event("Shiori", at, "reverse"), args(at, &old, again));
+    let retry = (event("ResidentB", at, "reverse"), args(at, &old, again));
     let retry = desk.home.stage(Seat::Owner, &retry.0, "vote", &retry.1);
     assert_eq!(done(&retry, &[])["outputs"]["votes"], handle);
     let fresh = json!({"level": "no", "keys": ["k-a2"]});
-    let stale = (event("Akari", at, "new-on-old"), args(at, &old, fresh));
+    let stale = (event("ResidentA", at, "new-on-old"), args(at, &old, fresh));
     denied(
         &desk.home.stage(Seat::Owner, &stale.0, "vote", &stale.1),
         &["conflict"],
     );
     let unknown = json!({"level": "yes", "keys": ["k-a2", "k-nope"]});
-    desk.refused(&event("Akari", at, "unknown-key"), unknown, &["refused"]);
+    desk.refused(
+        &event("ResidentA", at, "unknown-key"),
+        unknown,
+        &["refused"],
+    );
     assert_eq!(verdicts(desk.home, at, &desk.inputs), before);
     assert_eq!(desk.inputs["votes"], handle);
 }
@@ -894,31 +903,31 @@ fn limits_and_identities_hold(desk: &mut Desk<'_>, at: u64) {
         |who: &str, now: u64, id: &str, limits: Value| with(event(who, now, id), "limits", limits);
     let two = json!({"group_max": 2});
     desk.refused(
-        &limited("Akari", at, "big", two.clone()),
+        &limited("ResidentA", at, "big", two.clone()),
         json!({"level": "no", "keys": ["k-b", "k-c2", "k-d"]}),
         &["refused", "held"],
     );
     desk.filed(
-        &limited("Akari", at, "pair", two),
+        &limited("ResidentA", at, "pair", two),
         json!({"level": "no", "keys": ["k-b", "k-c2"]}),
     );
     let minute = json!({"session_minute": 2, "relayer_hour": 4});
     desk.filed(
-        &limited("Akari", at + 1_000, "m1", minute.clone()),
+        &limited("ResidentA", at + 1_000, "m1", minute.clone()),
         json!({"level": "yes", "keys": ["k-e"]}),
     );
     desk.refused(
-        &limited("Akari", at + 2_000, "m2", minute.clone()),
+        &limited("ResidentA", at + 2_000, "m2", minute.clone()),
         json!({"level": "no", "keys": ["k-e"]}),
         &["held", "refused"],
     );
     desk.filed(
-        &limited("Akari", at + MINUTE + 1_000, "m3", minute.clone()),
+        &limited("ResidentA", at + MINUTE + 1_000, "m3", minute.clone()),
         json!({"level": "no", "keys": ["k-e"]}),
     );
     let elsewhere = |now: u64, id: &str| {
         with(
-            limited("Akari", now, id, minute.clone()),
+            limited("ResidentA", now, id, minute.clone()),
             "room",
             json!("room-call"),
         )
@@ -933,48 +942,51 @@ fn limits_and_identities_hold(desk: &mut Desk<'_>, at: u64) {
         &["held", "refused"],
     );
     desk.filed(
-        &limited("Shiori", at + MINUTE + 3_000, "s1", minute),
+        &limited("ResidentB", at + MINUTE + 3_000, "s1", minute),
         json!({"level": "yes", "keys": ["k-e"]}),
     );
     let body = json!({"level": "no", "keys": ["k-a2"]});
-    for who in ["Lin", "lead", "coordinator"] {
+    for who in ["Ren", "lead", "coordinator"] {
         desk.refused(
             &event(who, at + 2 * HOUR, "wrong"),
             body.clone(),
             &["refused", "held"],
         );
     }
-    let akari = event("Akari", at + 2 * HOUR, "wrong");
+    let member_a = event("ResidentA", at + 2 * HOUR, "wrong");
     desk.refused(
-        &akari,
-        json!({"level": "no", "keys": ["k-a2"], "actor": "Lin"}),
+        &member_a,
+        json!({"level": "no", "keys": ["k-a2"], "actor": "Ren"}),
         &["refused"],
     );
     desk.refused(
-        &with(akari.clone(), "rights", json!(["votes"])),
+        &with(member_a.clone(), "rights", json!(["votes"])),
         body.clone(),
         &["refused", "held"],
     );
     desk.refused(
-        &with(akari.clone(), "route", json!("")),
+        &with(member_a.clone(), "route", json!("")),
         body.clone(),
         &["refused", "held"],
     );
     // The vault refuses its second caller the verdicts: nothing is filed.
     let filing = args(at + 2 * HOUR, &desk.inputs, body.clone());
-    let stranger = desk.home.stage(Seat::Stranger, &akari, "vote", &filing);
+    let stranger = desk.home.stage(Seat::Stranger, &member_a, "vote", &filing);
     denied(&stranger, &["refused", "held"]);
     // A preview judges the filing in full and writes nothing.
     let preview = with(filing, "mode", json!("preview"));
-    let shown = done(&desk.home.stage(Seat::Owner, &akari, "vote", &preview), &[]);
+    let shown = done(
+        &desk.home.stage(Seat::Owner, &member_a, "vote", &preview),
+        &[],
+    );
     assert_eq!(shown["outputs"], json!({}));
     assert_eq!(shown["data"]["rows"][0]["event_id"], "wrong");
     assert_eq!(shown["data"]["rows"][0]["keys"], json!(["k-a2"]));
     let list = args(at, &desk.inputs, json!({}));
-    let lin = desk
+    let ren = desk
         .home
-        .stage(Seat::Owner, &context("Lin", at), "votes", &list);
-    denied(&lin, &["refused", "held"]);
+        .stage(Seat::Owner, &context("Ren", at), "votes", &list);
+    denied(&ren, &["refused", "held"]);
     let lead = desk
         .home
         .stage(Seat::Owner, &context("lead", at), "votes", &list);
@@ -1077,7 +1089,7 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
     let same = json!({"verb": "add", "id": "t-same", "title": "Prepare the portfolio",
         "due": "2026-12-20"});
     list.changed("lead", T0 + 3_000, same);
-    let open = list.read("Akari", T0 + 4_000);
+    let open = list.read("ResidentA", T0 + 4_000);
     assert_eq!(ids(&open), ["t-soon", "t-same", "t-late", "t-free"]);
     assert_eq!(
         open["open"][0],
@@ -1089,7 +1101,7 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
     // T0 is 12:00 on the 19th in Tokyo: 23:59 on the 20th is one minute before the 21st.
     assert_eq!(DUE_20TH + MINUTE, T0 + 36 * HOUR);
     assert_eq!(DUE_21ST, DUE_20TH + DAY);
-    assert_eq!(list.read("Duet", T0 + 4_000), open);
+    assert_eq!(list.read("Mika", T0 + 4_000), open);
     assert_eq!(list.read("coordinator", T0 + 4_000), open);
     let listed = list.change("lead", T0 + 4_000, json!({"verb": "list"}));
     assert_eq!(done(&listed, &[])["data"], open);
@@ -1107,7 +1119,7 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
     assert_eq!(shown["outputs"], json!({}));
     assert_eq!(ids(&shown["data"]), ["t-same", "t-late", "t-free"]);
     assert_eq!(
-        list.read("Akari", T0 + 4_000),
+        list.read("ResidentA", T0 + 4_000),
         open,
         "a preview writes nothing"
     );
@@ -1115,7 +1127,7 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
     let again = json!({"verb": "edit", "id": "t-free", "due": "2026-12-20",
         "title": "Ask about the visa letter again"});
     list.changed("coordinator", T0 + 6_000, again);
-    let edited = list.read("Akari", T0 + 7_000);
+    let edited = list.read("ResidentA", T0 + 7_000);
     assert_eq!(
         ids(&edited),
         ["t-free", "t-soon", "t-same", "t-late"],
@@ -1127,7 +1139,7 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
         T0 + 2 * HOUR,
         json!({"verb": "drop", "id": "t-free"}),
     );
-    let closed = list.read("Shiori", T0 + 2 * HOUR);
+    let closed = list.read("ResidentB", T0 + 2 * HOUR);
     assert_eq!(ids(&closed), ["t-same", "t-late"]);
     assert_eq!(
         closed["closed"],
@@ -1144,7 +1156,7 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
     );
     let week = T0 + 8 * DAY;
     list.changed("lead", week, json!({"verb": "done", "id": "t-late"}));
-    let recent = list.read("Akari", week + MINUTE);
+    let recent = list.read("ResidentA", week + MINUTE);
     assert_eq!(ids(&recent), ["t-same"]);
     assert_eq!(
         recent["closed"],
@@ -1154,10 +1166,10 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
         recent["stale"], false,
         "60 s after the last change is not stale yet"
     );
-    let stale = list.read("Akari", week + MINUTE + 1);
+    let stale = list.read("ResidentA", week + MINUTE + 1);
     assert_eq!(stale["stale"], true);
     assert_eq!(
-        list.read("Akari", week - 5_000)["stale"],
+        list.read("ResidentA", week - 5_000)["stale"],
         false,
         "a state time ahead of the clock is not stale"
     );
@@ -1168,14 +1180,14 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
         inputs,
     };
     assert_eq!(
-        list.read("Akari", week + MINUTE + 1),
+        list.read("ResidentA", week + MINUTE + 1),
         stale,
         "the reminders after a cold reopen"
     );
     denied(
         &home.stage(
             Seat::Owner,
-            &context("Lin", week),
+            &context("Ren", week),
             "task-read",
             &args(week, &list.inputs, json!({})),
         ),
@@ -1185,7 +1197,7 @@ fn reminders_order_by_tokyo_due_times_show_recent_closed_titles_and_survive_a_co
 
 fn only_the_lead_and_the_coordinator_change_reminders(list: &mut List<'_>, at: u64) {
     let add = json!({"verb": "add", "id": "t-mine", "title": "Mine"});
-    for who in ["Akari", "Duet", "Shiori", "Lin"] {
+    for who in ["ResidentA", "Mika", "ResidentB", "Ren"] {
         list.refused(who, at, add.clone());
     }
     for guarded in [
