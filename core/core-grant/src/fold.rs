@@ -403,6 +403,10 @@ impl GrantPart {
     pub fn pact(&self, id: &PactId) -> Option<&Pact> {
         self.pacts.get(id)
     }
+    /// Every pact, in id order.
+    pub fn pacts(&self) -> impl Iterator<Item = &Pact> {
+        self.pacts.values()
+    }
     /// The scoped read of one pact ([`crate::pact::view`], need G52): its own record, nothing else of the vault.
     pub fn pact_view(&self, id: &PactId) -> Option<core_decls::grant::PactView> {
         self.pacts.get(id).map(crate::pact::view)

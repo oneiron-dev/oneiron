@@ -719,8 +719,8 @@ fn check_1_catalogue_and_zero_guard_delta(env: &Env) {
         env.gate
             .verbs
             .get(&Name::new("grant.hosted_guests"))
-            .is_none(),
-        "no new pact verb added"
+            .is_some(),
+        "grant.hosted_guests is registered at the Gate"
     );
     let roles_map = core_grant::default_role_table();
     let Value::Map(entries) = roles_map else {
