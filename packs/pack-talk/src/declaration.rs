@@ -140,6 +140,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The next turn opens a new session: nothing brings the closed one back.
         at_the_room(write(verbs::SESSION_CLOSE, form::SESSION_CLOSE_ARGS, form::SESSION_CLOSED, Undo::Unstated, powers::POST)),
         shown_to_the_room(at_the_room(write(verbs::ROOM_LINK_ORIGIN, form::LINK_ORIGIN_ARGS, form::LINKED, Undo::Unstated, powers::POST))),
+        // The room's headers and the single turn read both resolve visible answer links.
         read(verbs::READ_ROOM, form::READ_ROOM_ARGS, form::ROOM_PAGE),
         read(verbs::READ_THREAD, form::READ_THREAD_ARGS, form::THREAD_PAGE),
         read(verbs::READ_REPLIES, form::READ_REPLIES_ARGS, form::REPLIES_PAGE),

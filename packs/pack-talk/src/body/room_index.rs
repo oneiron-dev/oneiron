@@ -284,7 +284,7 @@ struct Points<'a, 'c> {
     room: Id,
     families: Families,
     turns: RefCell<BTreeMap<Id, Option<(Turn, WrittenOn)>>>,
-    messages: RefCell<BTreeMap<Id, bool>>,
+    messages: RefCell<BTreeMap<Id, Option<Id>>>,
     sessions: RefCell<BTreeMap<Id, bool>>,
 }
 
@@ -478,7 +478,7 @@ impl Points<'_, '_> {
                 continue;
             }
             held.push((body.order, message, body.end.unwrap_or(End::Incomplete)));
-            self.messages.borrow_mut().insert(message, true);
+            self.messages.borrow_mut().insert(message, Some(id));
             texts.insert(message, (body, text));
         }
         held.sort_by_key(|(order, id, _)| (*order, *id));
@@ -488,15 +488,24 @@ impl Points<'_, '_> {
 }
 
 impl Sight for Points<'_, '_> {
-    fn turn_shown(&self, id: &Id) -> bool {
-        self.turn(*id).is_some()
+    fn shown_turn(&self, id: Id) -> Option<Turn> {
+        self.turn(id)
     }
-    fn message_shown(&self, id: &Id) -> bool {
+    fn message_turn(&self, id: &Id) -> Option<Id> {
         if let Some(held) = self.messages.borrow().get(id) {
             return *held;
         }
-        let key = RowKey::new(kinds::ROOM_INDEX, [family(self.room, MESSAGE).as_slice(), &id.to_stored()].concat());
-        let shown = self.call.view.get(&key).and_then(|row| postcard::from_bytes::<Id>(&row.body).ok()).and_then(|turn| self.kept(&message_row_key(self.room, turn, *id))).is_some_and(|row| message_of(&row).is_some());
+        // The index locates a message; only its kept row under that turn proves membership.
+        let key = RowKey::new(
+            kinds::ROOM_INDEX,
+            [family(self.room, MESSAGE).as_slice(), &id.to_stored()].concat(),
+        );
+        let shown = self.call.view.get(&key).and_then(|index| {
+            let turn = postcard::from_bytes::<Id>(&index.body).ok()?;
+            let row = self.kept(&message_row_key(self.room, turn, *id))?;
+            let (message, ..) = message_of(&row)?;
+            (message.turn == turn && self.turn_shown(&turn)).then_some(turn)
+        });
         self.messages.borrow_mut().insert(*id, shown);
         shown
     }
@@ -857,9 +866,27 @@ pub(super) fn read_named(call: &Call<'_>, room: Id, named: &[Option<Id>], messag
         }
         standing.turns.push(standing_turn);
     }
-    let read: BTreeSet<Id> = standing.turns.iter().map(|turn| turn.id).collect();
-    standing.chain_cut = standing.turns.iter().filter(|turn| turn.row.follows.is_some_and(|parent| !read.contains(&parent))).map(|turn| turn.id).collect();
-    Some(Read { standing, messages: texts })
+    let shown: BTreeMap<_, _> = standing
+        .turns
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id, i))
+        .collect();
+    standing.chain_cut = standing
+        .turns
+        .iter()
+        .filter(|turn| {
+            turn.row
+                .follows
+                .is_some_and(|parent| !shown.contains_key(&parent))
+        })
+        .map(|turn| turn.id)
+        .collect();
+    Some(Read {
+        standing,
+        shown,
+        messages: texts,
+    })
 }
 
 /// Each addressed turn that answers no message (an ask, and a carried answer to a request), oldest first; and each
@@ -888,7 +915,7 @@ pub(super) fn asks_marker_current(call: &Call<'_>, room: Id) -> bool {
 
 /// A turn that place_asks counts as an ask when it is shown: addressed to people, answering no
 /// message, asking nothing again.
-fn is_ask(turn: &Turn) -> bool {
+pub(super) fn is_ask(turn: &Turn) -> bool {
     !turn.addressed_to.is_empty() && turn.answers.is_none() && turn.asks_again.is_none()
 }
 

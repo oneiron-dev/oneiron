@@ -317,6 +317,9 @@ pub struct TurnSeen {
     pub messages: Vec<MessageSeen>,
     /// The end on its last message.
     pub end: End,
+    /// The room ask this turn answers, only when both the message and its turn are shown.
+    #[serde(default)]
+    pub answered: Option<AnsweredLink>,
 }
 
 /// Where a page of a room starts: after this time and turn.
@@ -431,7 +434,8 @@ pub struct BodyLimit(pub u64);
 const BODY_LIMIT_SAYS: &str = "a whole number: the most bytes of each message's body the read gives (absent: every turn \
     whole, every body in full). With it the turns come as headers (`turn_headers`), no body: per turn `room` and `turn` \
     (its id, the two fields talk_read_turn takes), `at`, `seat` (who wrote it: the speaker), `follows` (the id of the \
-    turn it follows) and `end`, and per message `order`, `bytes` (its body's whole length) and `text`, which shows \
+    turn it follows), `answered` (the message, turn and author of its room ask) and `end`, \
+    and per message `order`, `bytes` (its body's whole length) and `text`, which shows \
     `shown` of those bytes: with 0 (HEADERS ALONE) its first line, at most its first 60 characters, above 0 its body \
     cut to at most that many bytes. The field `order` gives the read's order: OldestFirst (absent: the default) or \
     NewestFirst (the newest turn first; `after` then pages toward older turns). FOR A LONG ROOM read headers first \
@@ -472,6 +476,14 @@ impl<'de> Deserialize<'de> for BodyLimit {
     }
 }
 
+/// A visible message of a room ask, the turn it belongs to and who asked it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsweredLink {
+    pub message: Id,
+    pub turn: Id,
+    pub author: Id,
+}
+
 /// A turn as a read of a room with `limit` gives it: where it stands and what it holds, its bodies cut.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnHeader {
@@ -487,6 +499,9 @@ pub struct TurnHeader {
     /// The turn it follows (`None`: the room's first turn, or one the reader is not shown): read it with
     /// `talk.read.turn` to walk the room back one turn at a time.
     pub follows: Option<Id>,
+    /// Its room ask, if shown, even when the ask is not on this page.
+    #[serde(default)]
+    pub answered: Option<AnsweredLink>,
 }
 
 /// The most characters of a message's first line a header with `limit` 0 shows: a header stays small whatever the
@@ -513,7 +528,16 @@ impl TurnHeader {
             let text = m.text.as_deref().map(|body| if limit.0 == 0 { first_chars(first_line(body), HEADER_CHARS) } else { cut_to(body, limit.0) });
             MessageHeader { order: m.row.order, bytes: m.text.as_ref().map(|t| t.len() as u64), shown: text.map(|t| t.len() as u64), text: text.map(str::to_string) }
         };
-        TurnHeader { room: turn.row.room, turn: turn.turn, at: turn.row.at, seat: turn.row.author, end: turn.end, messages: turn.messages.iter().map(message).collect(), follows: turn.row.follows }
+        TurnHeader {
+            room: turn.row.room,
+            turn: turn.turn,
+            at: turn.row.at,
+            seat: turn.row.author,
+            end: turn.end,
+            messages: turn.messages.iter().map(message).collect(),
+            follows: turn.row.follows,
+            answered: turn.answered,
+        }
     }
 }
 
@@ -1160,7 +1184,13 @@ mod headers {
     fn turn(texts: &[&str]) -> TurnSeen {
         let row = Turn { room: id(100), session: id(101), author: id(1), at: Moment(7), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete, mark: None };
         let message = |(order, text): (usize, &&str)| MessageSeen { message: id(200 + order as u64), row: Message { turn: id(50), order: order as u32, parent: None, answers: None, quote: None, end: None }, text: Some(text.to_string()) };
-        TurnSeen { turn: id(50), row, messages: texts.iter().enumerate().map(message).collect(), end: End::Complete }
+        TurnSeen {
+            turn: id(50),
+            row,
+            messages: texts.iter().enumerate().map(message).collect(),
+            end: End::Complete,
+            answered: None,
+        }
     }
 
     /// Limit 0 gives each message's first line and its whole length; a limit above 0 cuts between characters and

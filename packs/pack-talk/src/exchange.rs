@@ -172,6 +172,7 @@ mod tests {
             row: plan.new_turn.unwrap(),
             messages,
             end: End::Complete,
+            answered: None,
         }
     }
 

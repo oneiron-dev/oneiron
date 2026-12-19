@@ -5,7 +5,7 @@
 
 use super::{Call, done, refuse};
 use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, RoomFrom, RoomOrder, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnHeader, TurnModel, TurnModels, TurnRead, TurnSeen};
-use crate::forms::{LastActivities, ReadLastActivityArgs, RoomLastActivity};
+use crate::forms::{AnsweredLink, LastActivities, ReadLastActivityArgs, RoomLastActivity};
 use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
 use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead, WrittenOn};
 use crate::{keys, kinds, receipts, verbs, words};
@@ -113,6 +113,8 @@ const PURPOSE_UNSEEN: core_pack_api::base::fingerprint::Purpose = core_pack_api:
 /// texts its view gave.
 struct Read {
     standing: Standing,
+    /// Positions of visible turns only, never the unseen placeholders used for planning.
+    shown: BTreeMap<Id, usize>,
     /// Each message the view gave, with its text.
     messages: BTreeMap<Id, (Message, String)>,
 }
@@ -131,9 +133,11 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
         messages.insert(id, (message, text));
     }
     let mut standing = Standing::default();
+    let mut shown = BTreeMap::new();
     let mut written = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
         let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of(&row)) else { continue };
+        shown.insert(id, standing.turns.len());
         written.insert(id, WrittenOn { machine: row.stamp.machine, when: row.stamp.when });
         let mut held = by_turn.remove(&id).unwrap_or_default();
         held.sort_by_key(|(order, id, _)| (*order, *id));
@@ -170,7 +174,10 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
     // the shape alone. No input names it (the plan refuses it as it refuses an id that never was); a post with no
     // head goes on from it when it is this machine's head, and the commit checks that it stands.
     let named = standing.turns.iter().flat_map(|t| [t.row.follows, t.row.thread]).chain([standing.head]).flatten().collect::<BTreeSet<Id>>();
-    let unseen: BTreeSet<Id> = named.into_iter().filter(|id| !standing.turns.iter().any(|t| t.id == *id)).collect();
+    let unseen: BTreeSet<Id> = named
+        .into_iter()
+        .filter(|id| !shown.contains_key(id))
+        .collect();
     for id in &unseen {
         let session = Id::of(PURPOSE_UNSEEN, &[id.to_stored().as_slice()]);
         standing.closed_sessions.insert(session);
@@ -181,7 +188,11 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
         standing.roster = roster_now(call, room, roster == Roster::WithHandles)?;
     }
     standing.unseen = unseen;
-    Ok(Read { standing, messages })
+    Ok(Read {
+        standing,
+        shown,
+        messages,
+    })
 }
 
 /// What of the room's roster a read takes: none, its people, or its people with the names they carry (People's rows
@@ -528,17 +539,40 @@ fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
 /// What a link of a served row may name: a turn, a message or a session this act is shown. The whole room's read
 /// answers from what it read; the index's read by point reads of the rows named (`room_index`).
 trait Sight {
-    fn turn_shown(&self, id: &Id) -> bool;
-    fn message_shown(&self, id: &Id) -> bool;
+    fn shown_turn(&self, id: Id) -> Option<Turn>;
+    fn message_turn(&self, message: &Id) -> Option<Id>;
     fn session_shown(&self, id: &Id) -> bool;
+
+    fn turn_shown(&self, id: &Id) -> bool {
+        self.shown_turn(*id).is_some()
+    }
+
+    // Follow the filtered message to its actual turn, not the thread root or parent.
+    fn answered(&self, reply: &Turn) -> Option<AnsweredLink> {
+        let message = reply.answers?;
+        let turn = self.message_turn(&message)?;
+        let ask = self.shown_turn(turn)?;
+        // The ask index also holds addressed job ends and carried replies to requests.
+        if ask.room != reply.room || !room_index::is_ask(&ask) || ask.mark.is_some() {
+            return None;
+        }
+        Some(AnsweredLink {
+            message,
+            turn,
+            author: ask.author,
+        })
+    }
 }
 
 impl Sight for Read {
-    fn turn_shown(&self, id: &Id) -> bool {
-        self.standing.turns.iter().any(|t| t.id == *id) && !self.standing.unseen.contains(id)
+    fn shown_turn(&self, id: Id) -> Option<Turn> {
+        Some(self.standing.turns[*self.shown.get(&id)?].row.clone())
     }
-    fn message_shown(&self, id: &Id) -> bool {
-        self.messages.contains_key(id)
+    fn turn_shown(&self, id: &Id) -> bool {
+        self.shown.contains_key(id)
+    }
+    fn message_turn(&self, message: &Id) -> Option<Id> {
+        self.standing.quotable.get(message).map(|m| m.turn)
     }
     fn session_shown(&self, id: &Id) -> bool {
         self.standing.turns.iter().any(|t| t.row.session == *id && !self.standing.unseen.contains(&t.id))
@@ -548,7 +582,7 @@ impl Sight for Read {
 /// [`seen`], with the links judged by `sight` and the texts of the turn's messages from `messages`.
 fn seen_by(sight: &dyn Sight, messages: &BTreeMap<Id, (Message, String)>, turn: &StandingTurn) -> TurnSeen {
     let turn_shown = |id: &Id| sight.turn_shown(id);
-    let message_shown = |id: &Id| sight.message_shown(id);
+    let message_shown = |id: &Id| sight.message_turn(id).is_some();
     let session_shown = |id: &Id| sight.session_shown(id);
     let mut row = turn.row.clone();
     row.follows = row.follows.filter(turn_shown);
@@ -566,7 +600,17 @@ fn seen_by(sight: &dyn Sight, messages: &BTreeMap<Id, (Message, String)>, turn: 
         row.quote = row.quote.filter(|quote| message_shown(&quote.message));
         MessageSeen { message: *id, row, text: Some(text.clone()) }
     };
-    TurnSeen { turn: turn.id, row, messages: turn.messages.iter().filter_map(|id| messages.get(id).map(|held| message(id, held))).collect(), end: turn.end }
+    TurnSeen {
+        turn: turn.id,
+        answered: sight.answered(&row),
+        row,
+        messages: turn
+            .messages
+            .iter()
+            .filter_map(|id| messages.get(id).map(|held| message(id, held)))
+            .collect(),
+        end: turn.end,
+    }
 }
 
 /// The strip of one quote, under the READER's own view: the quoted words while the quoted message is shown (a message
@@ -624,7 +668,7 @@ fn answer_read(
     by_time.sort_by_key(|t| (t.row.at, t.id));
     // A read's subject this act is not shown names nothing: its replies, its thread and a span from it answer as for
     // an id that never was, so no read tells a link that `seen` clears.
-    let shown = |id: Id| by_time.iter().any(|t| t.id == id);
+    let shown = |id: Id| read.turn_shown(&id);
     let page = |list: &[&StandingTurn], after: Option<Id>| -> Result<(Vec<TurnSeen>, Option<Id>), Refusal> {
         let cut = crate::room_pages::cut_page_after(list, |t| t.id, after, rows).map_err(page_refused)?;
         Ok((list[cut.start..cut.end].iter().map(|t| seen(read, t)).collect(), cut.next_after))
@@ -662,8 +706,11 @@ fn answer_read(
             done(&RepliesPage { replies, strips, next_after }, Batch::new())
         }
         ReadAsk::Turn(args) => {
-            let shown = by_time.iter().find(|t| t.id == args.turn).map(|t| seen(read, t));
-            done(&TurnRead::of(shown), Batch::new())
+            let turn = read
+                .shown
+                .get(&args.turn)
+                .map(|&i| seen(read, &read.standing.turns[i]));
+            done(&TurnRead::of(turn), Batch::new())
         }
         ReadAsk::Span(args) => {
             if !shown(args.after) || !shown(args.through) {

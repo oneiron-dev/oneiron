@@ -115,13 +115,13 @@ pub mod verbs {
     pub const SESSION_CLOSE: Name = Name::new("talk.session.close");
     /// Write: a home room points at the turn it was born from.
     pub const ROOM_LINK_ORIGIN: Name = Name::new("talk.room.link_origin");
-    /// Read: a room by time and id.
+    /// Read: a room by time and id, with visible answer links on its headers.
     pub const READ_ROOM: Name = Name::new("talk.read.room");
     /// Read: a thread from its root.
     pub const READ_THREAD: Name = Name::new("talk.read.thread");
     /// Read: the answers to a turn and the strips of what they quote, paged.
     pub const READ_REPLIES: Name = Name::new("talk.read.replies");
-    /// Read: one turn.
+    /// Read: one turn, with the same visible answer link as on its header.
     pub const READ_TURN: Name = Name::new("talk.read.turn");
     /// Read: a span between two turns.
     pub const READ_SPAN: Name = Name::new("talk.read.span");

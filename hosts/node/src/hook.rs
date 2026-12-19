@@ -45,9 +45,9 @@
 //!   request, to its end, and shown whole, in order and once; past [`CHARTER_SHOWN`] characters it is shown to them
 //!   with one last line that says so and names the read that gives the rest.
 //!   THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): in the start's room,
-//!   every Complete turn of another whose first line begins [`ANSWER_TO`] `ask ` or `request ` (the Owner's answer, as
-//!   `tools/m3/company_asks.sh answer` posts it) that stands after the person's newest Complete turn and is addressed
-//!   to the person, read whole (with the turns read whole above), oldest first, in a block of its own before the
+//!   every Complete turn of another linked to the person's room ask or beginning with the
+//!   [`ANSWER_TO`] ask or request prefix that stands after the person's newest ended turn
+//!   and is addressed to the person, read whole, oldest first, in a block of its own before the
 //!   recall: its words whole, line by line, with what it answers, its turn, who answered and when. It is shown at each
 //!   start until a turn of the person begun after it has ended (a turn the hooks kept: opened by a start, or an end's
 //!   own; a turn the person posts in the room, an ask, ends none); an answer to another seat is never in it; a room with
@@ -146,6 +146,7 @@
 
 mod end_notice;
 mod exchange;
+mod linked_answers;
 mod resumed;
 mod standing;
 pub use resumed::INTERRUPTED_TURNS;
@@ -1992,12 +1993,22 @@ fn scored_text(t: &Value) -> String {
 }
 
 /// A room's page read as headers in the shape of a page read whole: its `turn_headers` as its `turns`, each with
-/// `turn`, `row.author` (the header's `seat`), `row.at`, `end` and its messages, each message's text its first line.
+/// `turn`, `row.author` (the header's `seat`), `row.at`, the answer link, `end` and messages.
 /// A page that gives its turns whole (a door that gives no headers) stands as it came.
 fn headed(mut page: Value) -> Value {
     if let Some(headers) = page.get("turn_headers").and_then(Value::as_array) {
-        let turns: Vec<Value> =
-            headers.iter().map(|h| json!({"turn": h["turn"], "row": {"author": h["seat"], "at": h["at"]}, "end": h["end"], "messages": h["messages"]})).collect();
+        let turns = headers
+            .iter()
+            .map(|h| {
+                json!({
+                    "turn": h["turn"], "end": h["end"], "messages": h["messages"],
+                    "row": {
+                        "author": h["seat"], "at": h["at"], "answers": h["answered"]["message"]
+                    },
+                    "answered": h["answered"]
+                })
+            })
+            .collect();
         page["turns"] = Value::Array(turns);
     }
     page
@@ -2215,14 +2226,14 @@ fn answers_until(turns: &[Value], me: &Value, through: Option<&Value>) -> (Vec<V
         })
     };
     for t in turns {
+        // The saved cursor can itself be an opening that has since completed.
+        if t["row"]["author"] == *me && t["end"] == "Complete" && kept(t) {
+            return (ids, Reach::Ended);
+        }
         if through.is_some_and(|th| t["turn"] == *th) {
             return (ids, Reach::Through);
         }
-        if t["row"]["author"] == *me {
-            if t["end"] == "Complete" && kept(t) {
-                return (ids, Reach::Ended);
-            }
-        } else if t["end"] == "Complete" && begins_as_answer(t) {
+        if linked_answers::candidate(t, me) {
             ids.push(t["turn"].clone());
         }
     }
@@ -2244,7 +2255,8 @@ fn read_back_file(folder: &std::path::Path, room: &str) -> Option<PathBuf> {
 /// (newest first) and whether it reached the person's newest ended turn. None when there is none of this person.
 fn read_back_of(folder: &std::path::Path, room: &str, me: &Value) -> Option<(Value, Vec<Value>, bool)> {
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(read_back_file(folder, room)?).ok()?).ok()?;
-    if kept["person"] != *me || kept["through"].is_null() {
+    // A prefix-only walk could have skipped prose replies behind its cursor.
+    if kept["person"] != *me || kept["through"].is_null() || kept["linked"] != true {
         return None;
     }
     Some((kept["through"].clone(), kept["answers"].as_array()?.clone(), kept["ended"].as_bool()?))
@@ -2255,7 +2267,10 @@ fn keep_read_back(folder: &std::path::Path, room: &str, me: &Value, through: &Va
     let Some(file) = read_back_file(folder, room) else { return };
     let _ = std::fs::create_dir_all(folder.join(ROOMS_READ_BACK));
     let new = file.with_extension(format!("{}.new", std::process::id()));
-    let text = json!({"person": me, "through": through, "answers": answers, "ended": ended}).to_string();
+    let text = json!({
+        "person": me, "through": through, "answers": answers, "ended": ended, "linked": true
+    })
+    .to_string();
     if std::fs::write(&new, text).is_ok() && std::fs::rename(&new, &file).is_err() {
         let _ = std::fs::remove_file(&new);
     }
@@ -2275,10 +2290,7 @@ fn answer_block(answers: &[Value], room: &str) -> Vec<String> {
     )];
     for t in answers {
         let text = whole_text(t);
-        let first = text.lines().next().unwrap_or_default();
-        let rest = first.strip_prefix(ANSWER_TO).unwrap_or(first);
-        let (what, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-        let id = rest.split(' ').next().unwrap_or_default();
+        let (what, id) = linked_answers::subject(t, &text);
         // A carried answer (talk.turn.carry_answer, q84): its turn is marked Carried, the carrier's own.
         let carried = if t["row"]["mark"].as_str() == Some("Carried") { " (carried, not signed by the Owner)" } else { "" };
         lines.push(format!(
@@ -2531,7 +2543,7 @@ impl Hook {
     /// The turns that came into `room` from another machine since this person's last start in it, as the host's
     /// store took them in (its feed by commit: the door's `arrived`, after the commit the key folder keeps in
     /// [`ROOMS_ARRIVED`]), that may be answers to the person: a turn on the room's newest page `newest` only when its
-    /// header begins as an answer, is Complete and is another's; a turn not on it, by its id (it is read whole and
+    /// header shows a possible answer; a turn not on it, by its id (it is read whole and
     /// shown only when it is an answer addressed to the person). The commit now is kept for the next start, so each
     /// comes in once. No commit kept (a first start, a missing or cut-short file): none, and the commit is kept. A
     /// feed that no longer keeps what follows the kept commit (or a host that does not answer `arrived`): none, and the
@@ -2598,9 +2610,11 @@ impl Hook {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|id| match newest.iter().find(|t| t["turn"] == **id) {
-                Some(t) => t["row"]["author"] != *me && t["end"] == "Complete" && begins_as_answer(t),
-                None => true,
+            .filter(|id| {
+                newest
+                    .iter()
+                    .find(|t| t["turn"] == **id)
+                    .is_none_or(|t| linked_answers::candidate(t, me))
             })
             .cloned()
             .collect()
@@ -2834,7 +2848,7 @@ impl Hook {
         // one of them to be read whole, as before.
         let (cut_whole, to_read) = self.scored_on_a_cut_page(room, &may_show, &terms);
         // The answers to the person's asks and requests since its newest Complete turn: from
-        // their headers (their first line), read whole with the turns above, and shown when
+        // their headers (link or first line), read whole with the turns above, and shown when
         // addressed to the person. Only a page that does not hold that turn of the person reads
         // on toward older turns.
         let (mut answer_ids, ended) = answers_since_ended(headers, me);
@@ -2848,21 +2862,16 @@ impl Hook {
         // written on another machine at a moment older than the person's newest ended turn, or
         // than the kept read back, that came in since the last start; found by its arrival,
         // shown once.
-        for id in self.arrived_answers(room, headers, me, &mut unread, arrived_asked) {
-            if !answer_ids.contains(&id) {
-                answer_ids.push(id);
-            }
-        }
+        let arrived = self.arrived_answers(room, headers, me, &mut unread, arrived_asked);
+        answer_ids.extend(arrived);
+        linked_answers::distinct(&mut answer_ids);
         let mut ids: Vec<Value> = not_kept
             .iter()
             .map(|t| t["turn"].clone())
             .chain(to_read)
+            .chain(answer_ids.iter().cloned())
             .collect();
-        for id in &answer_ids {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
+        linked_answers::distinct(&mut ids);
         let whole = match self.whole_turns(room, &ids) {
             Ok(whole) => whole,
             Err(e) => {
@@ -2870,13 +2879,7 @@ impl Hook {
                 Vec::new()
             }
         };
-        let answers: Vec<Value> = answer_ids
-            .iter()
-            .rev()
-            .filter_map(|id| whole.iter().find(|w| w["turn"] == *id))
-            .filter(|t| addressed_to(t, me) && begins_as_answer(t))
-            .cloned()
-            .collect();
+        let answers = linked_answers::select(&answer_ids, &whole, me);
         let whole_of = |t: &Value| {
             whole
                 .iter()
@@ -2932,6 +2935,9 @@ impl Hook {
                 &newest_room_args(room, &Value::Null, Some(ROOM_TURNS)),
                 None,
             ));
+            if !answers.is_empty() {
+                lines.insert(turns_at, "recalled:".into());
+            }
         }
         if let Some(first) = unkept_lines.first() {
             parts.push(Part::of(
