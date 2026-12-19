@@ -11,6 +11,8 @@ use core_decls::secret::Destination;
 use core_rows::form;
 use serde::{Deserialize, Serialize};
 
+pub mod named;
+
 // CHOICE[mail-3]: the request and its answer are forms of the pack contract, one definition the Gate also reads; a body names no crate of the Gate to build a request or to read what came back.
 /// One request to a far side, as a body builds it. Bytes handed to a port that do not read as this form leave as
 /// an opaque body, with no kept login.

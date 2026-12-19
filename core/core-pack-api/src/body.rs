@@ -12,6 +12,7 @@
 
 use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, PortCall, Quote, ShownTo, VerbDecl};
 use crate::outside::PortAnswer;
+use crate::outside::named;
 use crate::words;
 use core_base::fingerprint::{Id, Purpose};
 pub use core_decls::grant::OwnerAccess;
@@ -658,6 +659,14 @@ pub trait CoreCalls {
     /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
     /// core that answered `None` without looking would hand a pack a fill it may start a second time.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
+    /// The outcome of the named send ([`named`]) THIS filler act started before it was held, as
+    /// the core kept it for the act's run again: finished with the answer its pack's reader made,
+    /// failed before it left, or unknown. `None`: this act started no named send that stands; the
+    /// default says so, as does every core that starts none. It STARTS NOTHING and sends nothing.
+    /// It can NOT tell of a named send another act started, nor hand the far side's own bytes.
+    fn named_outcome(&self) -> Option<named::Outcome> {
+        None
+    }
     /// Needs BOOK-N3 and MR-12 of the fan-out: the outcome of the inner act of `verb` with `input` that THIS act
     /// started before (in an earlier run, before a hold), as [`CoreCalls::call_verb`] would answer it when the act runs
     /// again: done with its answer, held, done with its answer not at hand, or refused. `None`: this act started no
@@ -884,6 +893,16 @@ pub trait CompiledBody {
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
         let _ = (verb, input);
         true
+    }
+
+    /// The pack's own reader of ONE named send's answer, made for `frame` ([`named::Reader`]): it
+    /// takes the answer's head, body and end as the core released them, and yields each port
+    /// event's bytes with the content it carries, for the release checks, then one finished answer
+    /// and the usage the far side reported. The core reads no vendor's form. `None` (the default):
+    /// this pack reads no named answer, so no reader stands in for it and nothing is read for it.
+    fn named_reader(&self, frame: &named::Frame) -> Option<Box<dyn named::Reader>> {
+        let _ = frame;
+        None
     }
 }
 

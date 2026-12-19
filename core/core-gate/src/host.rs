@@ -8,6 +8,8 @@ use core_pack_api::runner::{RunnerDrop, RunnerInstance, RunnerResume, RunnerStar
 use core_secret::custody::{NoRecipient, NoSandbox, RevealRecipient, Sandbox};
 use std::sync::Arc;
 
+pub mod named;
+
 /// What a host gets back from `call`.
 #[derive(Clone, Debug)]
 pub enum CallAnswer {
@@ -88,6 +90,12 @@ pub struct Ports {
     pub runner: Option<Box<dyn LocalRunner>>,
     /// Local tools, addressed only by operations explicitly marked as host-filled.
     pub local: std::collections::BTreeMap<Name, Arc<dyn LocalPort>>,
+    /// The trusted issuer of named sends ([`named::Issuer`]), the host's own callback: it names
+    /// its read, is handed that read verified with the facts the Gate trusts of the request and its
+    /// usage, and answers with the scope it authorizes, the amount to reserve in Line's units and
+    /// its evidence, or a refusal. Empty: no named send is authorized, and nothing stands in for
+    /// it: no implicit permit, no reader, no other sender.
+    pub named_issuer: Option<Arc<dyn named::Issuer + Send + Sync>>,
 }
 
 impl Ports {

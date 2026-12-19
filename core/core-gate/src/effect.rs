@@ -51,12 +51,14 @@ pub use rows::{
 };
 
 use crate::Gate;
+use crate::host::named;
 use crate::kinds::WORK_INTENT_OPEN;
 use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{ActHeader, CallId, HeldId, Origin, Receipt, Times};
 use core_checkin::{AskId, AskState, TABLE_ASK};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_pack_api::outside::named::Endpoint;
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
@@ -152,6 +154,22 @@ pub trait OutsidePort {
     /// How the send this port runs beside the loop under `act` stands in this process.
     fn beside(&self, _act: Id) -> Beside {
         Beside::No
+    }
+    /// Starts ONE named send (`core_pack_api::outside::named`): `wire_bytes` to `endpoint`, under
+    /// `sent_under`, and answers at once with its live job ([`named::Job`]), drained without
+    /// waiting: the head, the entity's chunks in order, then the end, which tells a send that
+    /// failed before its first byte left from one whose outcome nobody can tell. The default is
+    /// CLOSED: a port that does not fill it starts nothing, sends nothing through
+    /// [`OutsidePort::send`] in its place, and refuses with `gate.not_available_here`.
+    fn start_named(
+        &self,
+        endpoint: &Endpoint,
+        sent_under: Id,
+        wire_bytes: &[u8],
+    ) -> Result<Box<dyn named::Job>, Refusal> {
+        let _ = (endpoint, sent_under, wire_bytes);
+        let why = "this port starts no named send";
+        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, why))
     }
 }
 
