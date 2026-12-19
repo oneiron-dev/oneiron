@@ -1,5 +1,8 @@
-//! The pack's input and output forms (postcard), and the key of a `budget.told` row.
+//! The pack's input and output forms (postcard), the key of a `budget.told` row and the key of a
+//! `budget.limits` row.
 
+use crate::policy::{Change, Entry, Snapshot};
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -11,6 +14,25 @@ pub mod names {
     /// The core's frame of a try of the work `budget.tell`, whose bytes are a [`super::TellArgs`].
     pub const TELL_ARGS: Name = Name::new("budget.form.tell_args");
     pub const TOLD: Name = Name::new("budget.form.told");
+    /// The input of `budget.limits.change`: a [`crate::policy::Change`] as it is, no field added.
+    pub const LIMITS_CHANGE: Name = Name::new("budget.form.limits_change");
+    /// The output of `budget.limits.change`: the [`crate::policy::Entry`] the vault keeps.
+    pub const LIMITS_ENTRY: Name = Name::new("budget.form.limits_entry");
+    /// The input of `budget.limits.read`: nothing (`()`).
+    pub const NOTHING: Name = Name::new("budget.form.nothing");
+    /// The output of `budget.limits.read`: the [`crate::policy::Snapshot`] of every entry kept.
+    pub const LIMITS_SNAPSHOT: Name = Name::new("budget.form.limits_snapshot");
+}
+
+/// Every form the pack's verbs name, once each, with its Rust type (the FormWalker seam): the door
+/// reads the arguments of a verb as JSON text through them.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<TellArgs>(names::TELL_ARGS);
+    w.form::<Told>(names::TOLD);
+    w.form::<Change>(names::LIMITS_CHANGE);
+    w.form::<Entry>(names::LIMITS_ENTRY);
+    w.form::<()>(names::NOTHING);
+    w.form::<Snapshot>(names::LIMITS_SNAPSHOT);
 }
 
 /// The line's numbers at the host moment `BudgetHit`, as the hook reads them from its point's `args`.
@@ -109,4 +131,11 @@ pub fn told_key(line: &[u8], period: u64, cap: u64, share: u8) -> RowKey {
     let mut key = cap_prefix(line, period, cap);
     key.push(share);
     RowKey::new(crate::kinds::TABLE_TOLD, key)
+}
+
+/// The key of the entry at `index` of the history of `budget.limits`: the index in eight bytes,
+/// big-endian, so that the table's key order is the order the entries were accepted in, whatever
+/// their acts' ids.
+pub fn limits_key(index: u64) -> RowKey {
+    RowKey::new(crate::kinds::TABLE_LIMITS, index.to_be_bytes().to_vec())
 }

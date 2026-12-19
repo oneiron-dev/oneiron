@@ -2,8 +2,11 @@
 
 use crate::forms::names as form;
 use crate::ladder::{default_levels, levels_value};
-use crate::{EFFECT_TOLD_ROWS, HOOK_LEVEL, PACK, keys, kinds, receipts, texts, verbs, words};
-use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
+use crate::{
+    EFFECT_LIMITS_ROWS, EFFECT_TOLD_ROWS, HOOK_LEVEL, PACK, keys, kinds, receipts, texts, verbs,
+    words,
+};
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
@@ -24,15 +27,38 @@ pub fn declaration() -> Declaration {
     // content. It travels, so that another machine does not tell again; no body deletes a row of it, so the same
     // rows stand on every machine. No reader rule: the rows go to this pack's body only.
     // NEED[BUDGET-N1]: no reader rule gives a row to the line's payer and an Owner (sentence 5's second half).
-    d.kinds = vec![KindDecl::new(kinds::TOLD, kinds::TABLE_TOLD, Shape::Table)];
-    d.effects = vec![EffectDecl { name: EFFECT_TOLD_ROWS, guarded: false }];
+    // The signed limits: a plain table, append only (no body deletes or replaces a row of it), one row for each
+    // change `policy::import` accepted. No reader rule: the rows go to this pack's body only, whoever calls.
+    d.kinds = vec![
+        KindDecl::new(kinds::TOLD, kinds::TABLE_TOLD, Shape::Table),
+        KindDecl::new(kinds::LIMITS, kinds::TABLE_LIMITS, Shape::Table),
+    ];
+    d.effects = vec![
+        EffectDecl { name: EFFECT_TOLD_ROWS, guarded: false },
+        EffectDecl { name: EFFECT_LIMITS_ROWS, guarded: false },
+    ];
     // `budget.tell` is the entry of the pack's one kind of work: the hook enqueues a piece, the core alone runs it,
     // as the pack's own act, and no caller's input reaches it. Its class is the class of such an entry. It writes
     // marks and sends nothing, so it names no way back; it moves no money and changes no count (sentence 7).
     // NEED[G84], NEED[G10]: the brief declares it one-way for the payer's notice, which has no form yet; a one-way
     // entry would ask a person at every telling.
     let tell = VerbDecl::write(verbs::TELL, form::TELL_ARGS, form::TOLD, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_TOLD_ROWS]);
-    d.verbs = vec![VerbDecl { callers: Callers::CoreOnly, ..tell }];
+    // A signed change of the limits, under its own power: it adds one row and names no way back (a later change
+    // replaces a document; no row is taken back). The body takes only a person's own direct call, for themselves.
+    let change = VerbDecl::write(
+        verbs::LIMITS_CHANGE,
+        form::LIMITS_CHANGE,
+        form::LIMITS_ENTRY,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[EFFECT_LIMITS_ROWS],
+    );
+    let read = VerbDecl::read(verbs::LIMITS_READ, form::NOTHING, form::LIMITS_SNAPSHOT);
+    d.verbs = vec![
+        VerbDecl { callers: Callers::CoreOnly, ..tell },
+        VerbDecl { callers: Callers::HoldersOfPower, ..change },
+        VerbDecl { callers: Callers::HoldersOfPower, ..read },
+    ];
     d.work = vec![WorkDecl::new(verbs::TELL)];
     d.keys = declared_keys();
     d.hooks = vec![HookDecl {

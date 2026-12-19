@@ -41,15 +41,17 @@ fn the_declaration_validates_joins_the_core_and_its_pin_is_stable() {
     core_pack::validate(&d).expect("the declaration validates");
     let core = core_pack_api::Declaration::new(core_pack::CORE, core_pack_api::Version::new(0, 0, 1));
     let tables = core_pack::put_together(&core, &[d.clone()]).expect("it fits a build of the core with no change to it");
-    assert_eq!(tables.verbs_of(&PACK).count(), 1);
+    assert_eq!(tables.verbs_of(&PACK).count(), 3);
     assert_eq!(d.pin(), declaration().pin());
 }
 
 #[test]
 fn budget_tell_is_an_entry_only_the_core_calls_and_the_one_power_the_pack_asks() {
     let d = declaration();
-    let [tell] = d.verbs.as_slice() else { panic!("one verb: {:?}", d.verbs) };
+    let [tell, change, read] = d.verbs.as_slice() else { panic!("three verbs: {:?}", d.verbs) };
     assert_eq!((&tell.name, tell.callers), (&verbs::TELL, Callers::CoreOnly));
+    assert_eq!((&change.name, change.callers), (&verbs::LIMITS_CHANGE, Callers::HoldersOfPower));
+    assert_eq!((&read.name, read.callers), (&verbs::LIMITS_READ, Callers::HoldersOfPower));
     assert_eq!(d.work.iter().map(|w| &w.name).collect::<Vec<_>>(), [&verbs::TELL], "the hook enqueues work of this one kind");
     assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), [&verbs::TELL], "no read of Memory is asked: the view serves the pack's own table");
 }
@@ -60,8 +62,68 @@ fn no_verb_declares_money_and_no_key_is_risky_or_refuses_work() {
     let d = declaration();
     assert!(d.verbs.iter().all(|v| v.money.is_none() && !v.can_make_money_leave()));
     assert!(d.keys.iter().all(|k| k.set_by.is_normal()));
-    assert_eq!(d.effects.len(), 1);
-    assert!(!d.effects[0].guarded);
+    assert_eq!(d.effects.len(), 2);
+    assert!(d.effects.iter().all(|e| !e.guarded));
+}
+
+// ------------------------------------------------------------------------------------------------
+// The signed limits: the declaration, the forms and the words.
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_limits_verbs_stand_under_their_own_powers_and_reach_one_unguarded_effect() {
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::rows::store::Shape;
+    use core_pack_api::{Access, Undo};
+    let d = declaration();
+    let verb = |name: &Name| {
+        let found = d.verbs.iter().find(|v| &v.name == name);
+        found.expect("declared").clone()
+    };
+    let (change, read) = (verb(&verbs::LIMITS_CHANGE), verb(&verbs::LIMITS_READ));
+    assert_eq!(change.power, verbs::LIMITS_CHANGE);
+    let class = REVERSIBLE_WORK;
+    assert_eq!(change.access, Access::Write { class, undo: Undo::Unstated });
+    assert_eq!(change.effects, [EFFECT_LIMITS_ROWS]);
+    assert_eq!(change.input, forms::names::LIMITS_CHANGE);
+    assert_eq!(change.output, forms::names::LIMITS_ENTRY);
+    assert_eq!(read.power, verbs::LIMITS_READ);
+    assert_eq!(read.access, Access::Read);
+    assert!(read.effects.is_empty());
+    assert_eq!(read.input, forms::names::NOTHING);
+    assert_eq!(read.output, forms::names::LIMITS_SNAPSHOT);
+    assert!(d.effects.iter().any(|e| e.name == EFFECT_LIMITS_ROWS && !e.guarded));
+    let limits = d.kinds.iter().find(|k| k.name == kinds::LIMITS).expect("the kind");
+    assert_eq!((&limits.table, &limits.shape), (&kinds::TABLE_LIMITS, &Shape::Table));
+    let asked: Vec<_> = d.grant_asked.powers.iter().collect();
+    assert_eq!(asked, [&verbs::TELL], "the pack asks no power of the limits for itself");
+}
+
+#[test]
+fn every_form_the_declaration_names_is_walked_once() {
+    let mut walked = core_pack_api::FormNames::default();
+    crate::forms(&mut walked);
+    assert_eq!(walked.against(&declaration()), Ok(6));
+}
+
+#[test]
+fn each_error_of_the_policy_ends_in_its_own_declared_word() {
+    use crate::policy::Error;
+    let errors = [
+        Error::Unauthenticated,
+        Error::Invalid,
+        Error::Conflict,
+        Error::Widening,
+        Error::WrongUnit,
+        Error::Overflow,
+    ];
+    let said: Vec<Name> = errors.iter().map(crate::limits::word).collect();
+    let names = ["unauthenticated", "invalid", "conflict", "widening", "wrong_unit", "overflow"];
+    let expected = names.map(|n| Name::parse(&format!("budget.limits_{n}")).unwrap());
+    assert_eq!(said, expected);
+    let declared = declaration().words.error_words;
+    let in_both = |w: &Name| words::ERRORS.contains(w) && declared.contains(w);
+    assert!(said.iter().all(in_both), "each word is declared");
 }
 
 #[test]

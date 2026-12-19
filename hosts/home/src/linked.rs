@@ -131,6 +131,11 @@ pub fn linked() -> Linked {
             pack_model_wire::forms,
         )
         .pack(
+            pack_budget_presets::declaration(),
+            pack_budget_presets::body(),
+            pack_budget_presets::forms,
+        )
+        .pack(
             pack_gpu_jobs::declaration(),
             pack_gpu_jobs::body(),
             pack_gpu_jobs::forms,

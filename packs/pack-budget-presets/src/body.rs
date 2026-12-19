@@ -1,10 +1,11 @@
 //! The compiled body: the hook at `BudgetHit` compares and enqueues; the entry `budget.tell` writes the marks in one
-//! batch. A body does not write: it answers a batch.
+//! batch; `budget.limits.change` and `budget.limits.read` are the signed limits' (`crate::limits`). A body does not
+//! write: it answers a batch.
 
 use crate::declaration::declaration;
 use crate::forms::{BudgetHit, TellArgs, TellRow, Told, cap_prefix, told_key};
 use crate::ladder::{levels_in_force, step};
-use crate::{HOOK_LEVEL, keys, kinds, verbs, words};
+use crate::{HOOK_LEVEL, keys, kinds, limits, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, Pin, WorkTry};
@@ -100,7 +101,13 @@ impl CompiledBody for BudgetBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &verbs::LIMITS_CHANGE {
+            return limits::change(cx, view, input, core);
+        }
+        if name == &verbs::LIMITS_READ {
+            return limits::read(view);
+        }
         if name != &verbs::TELL {
             return Err(no_such_entry(name));
         }
