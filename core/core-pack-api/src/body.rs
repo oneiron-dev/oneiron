@@ -28,6 +28,18 @@ use std::collections::BTreeMap;
 /// The Settings in force for an act, by key, as values (read by the Gate at one moment: SG-3).
 pub type SettingsInForce = BTreeMap<Name, Value>;
 
+/// Issuer snapshot at a cap event or an upward usage sample.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetHit {
+    /// The line's stored key, as Line names it.
+    pub line: Vec<u8>,
+    /// The line's period: a new period starts with no marks.
+    pub period: u64,
+    pub held: u64,
+    pub spent: u64,
+    pub cap: u64,
+}
+
 /// The one context a verb's body is called with: what a pack may rely on (DESIGN.md 4.3 item 2).
 /// The power was judged before the body ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -826,7 +838,19 @@ pub trait CompiledBody {
 
     /// Runs a hook of this pack. A hook never grants: its outcomes are only those of
     /// [`HookOutcome`], checked against its declaration by [`check_outcomes`].
-    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal>;
+    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint)
+        -> Result<Vec<HookOutcome>, Refusal>;
+
+    /// Optional sampling by an installed BudgetHit observer. Not a host event.
+    fn budget_progress(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
 
     /// The pack's own test run (card T13). A pack's test run is ONE call of this entry by the Gate, at a tick, on
     /// a machine that has the body of the candidate's pin: it is handed nothing of the vault and writes nothing,
