@@ -71,7 +71,7 @@ pub struct QuestionState {
     pub care: &'static str,
     pub notes: Option<String>,
     pub type_node: String,
-    pub lessons: [&'static str; 6],
+    pub lessons: [&'static str; TEAM_SHAPE_LESSONS.len()],
     pub team_shape: Option<String>,
     pub rung_skill: Option<String>,
     pub models: Vec<SeatState>,

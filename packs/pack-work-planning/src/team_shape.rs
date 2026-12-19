@@ -97,13 +97,14 @@ impl TeamShape {
 }
 
 /// The team-shape skill's lessons, in the order it teaches them; the planner puts the ones that fired in its `why`.
-pub const TEAM_SHAPE_LESSONS: [&str; 6] = [
+pub const TEAM_SHAPE_LESSONS: [&str; 7] = [
     "solo first: when one agent already succeeds often, adding agents tends to hurt",
     "a team must beat solo at equal budget, not at ten times the spend",
     "committee narrows ideas: strong for researching what exists, late on generative work",
     "vote judges between finished options; debate only on request",
     "market needs a referee signed before the work: a test, a holdout, a pinned judge",
     "width has no count cap; the budget is the cap, and the plan states it before launch",
+    "a fresh agent takes over with the best result alone: the working folder and the notes of the run before stay behind",
 ];
 
 #[cfg(test)]
