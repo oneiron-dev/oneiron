@@ -270,6 +270,10 @@ pub(crate) struct Entry {
     /// authorizes only its own causal descendants" (ARCH-0040 `#vault-authority`), so an act that
     /// did not know of a widening is judged under the Grant before it.
     pub(crate) widenings: Vec<(ActId, Grant)>,
+    /// Only on one machine: the authority times of explicit opening keys. Never used to
+    /// decide standing. A rooted vault has the acts themselves instead.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) unsigned_since: BTreeMap<Name, Moment>,
 }
 
 /// Each lowering's act and the maximum it set on each line, in the order of the acts' ids.
@@ -426,7 +430,12 @@ impl GrantPart {
     }
 
     /// A new Grant: its give is the act that starts it.
-    pub(crate) fn insert(&mut self, grant: Grant, state: GrantState, given_by: Option<ActId>) {
+    pub(crate) fn insert(
+        &mut self,
+        grant: Grant,
+        state: GrantState,
+        given_by: Option<ActId>,
+    ) -> &mut Entry {
         self.by_holder.entry(grant.holder).or_default().insert(grant.id);
         let entry = Entry {
             grant,
@@ -441,8 +450,86 @@ impl GrantPart {
             maxima_given: BTreeMap::new(),
             lowered_before: Vec::new(),
             widenings: Vec::new(),
+            unsigned_since: BTreeMap::new(),
         };
-        self.grants.insert(entry.grant.id, entry);
+        self.grants.entry(entry.grant.id).insert_entry(entry).into_mut()
+    }
+}
+
+/// Explicit opening names, in key order, paired with the verb to check. The Gate still
+/// checks registration, and only Owner access decides whether the Grant opens that verb.
+pub fn opening_names(grant: &Grant) -> impl Iterator<Item = (Name, Name)> {
+    crate::judge::setting_keys_named(grant).into_iter().filter_map(|key| {
+        let (first, tail) = key.as_str().split_once('.')?;
+        let rest = tail.strip_prefix("owner_open.")?;
+        let verb = Name::parse(&format!("{first}.{rest}")).ok()?;
+        Some((key, verb))
+    })
+}
+
+impl crate::judge::OwnerAccessIn<'_> {
+    /// Test one named edge before the least-id tie break. Give the live judge exactly
+    /// this candidate and its actual parent: the only possible proof of the giver's
+    /// ownership. Neither direct access nor an open Setting can stand in for this edge.
+    pub fn named_candidate(
+        &self,
+        id: GrantId,
+        last_use_of: impl Fn(&GrantId) -> Option<Moment>,
+    ) -> bool {
+        let Some((grant, state)) = self.grants.grant(&id) else {
+            return false;
+        };
+        let Some((parent, standing)) = grant.parent.and_then(|p| self.grants.grant(&p)) else {
+            return false;
+        };
+        let mut pair = GrantPart::default();
+        pair.insert(grant.clone(), state, None);
+        pair.insert(parent.clone(), standing, None);
+        let input = crate::judge::OwnerAccessIn {
+            grants: &pair,
+            direct_eligible: false,
+            setting_open: false,
+            ..*self
+        };
+        matches!(
+            crate::judge::owner_access(&input, last_use_of),
+            crate::judge::OwnerAccess::Named { grant, .. } if grant == id
+        )
+    }
+}
+
+/// A widening can keep a key, introduce one, or restore one removed everywhere. A
+/// replacement under another giver or another parent starts a new edge too.
+pub(crate) fn kept_opening(before: &Grant, now: &Grant, key: &Name, chain: &ParentChain) -> bool {
+    let Some(power) = crate::judge::setting_key_power(key) else {
+        return false;
+    };
+    before.giver == now.giver
+        && before.parent == now.parent
+        && before.powers.contains(&power)
+        && !before.narrowings.iter().any(|n| {
+            n.removes.contains(&power) && n.at.reaches(&before.reach, chain)
+        })
+}
+
+impl GrantPart {
+    /// Time of the give introducing this key, using only accepted versions. Walk back
+    /// through widenings that kept it, not through all give attempts in the log.
+    pub fn opening_since(
+        &self,
+        id: &GrantId,
+        key: &Name,
+        chain: &ParentChain,
+        act_time: impl FnOnce(ActId) -> Option<Moment>,
+    ) -> Option<Moment> {
+        let entry = self.grants.get(id)?;
+        let Some(start) = self.standing_acts(id).0 else {
+            return entry.unsigned_since.get(key).copied();
+        };
+        let added = entry.widenings.iter().rev().find(|(_, before)| {
+            !kept_opening(before, &entry.grant, key, chain)
+        });
+        act_time(added.map_or(start, |(act, _)| *act))
     }
 }
 

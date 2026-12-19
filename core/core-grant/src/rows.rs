@@ -76,7 +76,15 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
     for e in part.grants.values() {
         let key = RowKey::by_id(TABLE_GRANT, e.grant.id.0);
         let body = GrantRow::Vault { grant: e.grant.clone(), state: e.state };
-        add(draft(key, KIND_GRANT, place_of(&e.grant.reach, vault_place), &body));
+        let place = place_of(&e.grant.reach, vault_place);
+        // Keep the positional GrantRow prefix for existing readers. Only an unsigned
+        // Grant with introduction times has the additional map after that prefix.
+        let row = if e.unsigned_since.is_empty() {
+            draft(key, KIND_GRANT, place, &body)
+        } else {
+            draft(key, KIND_GRANT, place, &(body, &e.unsigned_since))
+        };
+        add(row);
     }
     for (g, state) in part.own_data.values() {
         let key = RowKey::by_id(TABLE_GRANT, g.id.0);
@@ -164,15 +172,27 @@ impl BasePact {
     }
 }
 
+/// The optional tail is evidence of time, never of standing. Legacy rows, including
+/// named-form rows, have no such evidence.
+fn projected_grant(row: &Row) -> Option<(GrantRow, BTreeMap<Name, Moment>)> {
+    if let Ok(body) = row.read_in_form::<GrantRow>() {
+        return Some((body, BTreeMap::new()));
+    }
+    let (body, tail) = postcard::take_from_bytes(&row.body).ok()?;
+    Some((body, postcard::from_bytes(tail).unwrap_or_default()))
+}
+
 /// With no root: the part made from this one machine's rows. Rows that cannot be read give
 /// nothing and are named, so the Gate can say so.
 pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
     let mut part = GrantPart::default();
     let mut unreadable = Vec::new();
     for (key, row) in view.scan(&TABLE_GRANT, b"") {
-        match read_body::<GrantRow>(&row) {
-            Some(GrantRow::Vault { grant, state }) => part.insert(grant, state, None),
-            Some(GrantRow::OwnData { grant, state }) => {
+        match projected_grant(&row) {
+            Some((GrantRow::Vault { grant, state }, since)) => {
+                part.insert(grant, state, None).unsigned_since = since;
+            }
+            Some((GrantRow::OwnData { grant, state }, _)) => {
                 part.own_data.insert(grant.id, (grant, state));
             }
             None => unreadable.push(RowKey::new(TABLE_GRANT, key)),
@@ -237,6 +257,28 @@ pub fn apply_on_one_machine(
     parents: &ParentChain,
     vault_place: &Place,
 ) -> Result<(GrantPart, Batch), Refusal> {
+    apply_on_one_machine_with_authority(
+        view, part, by, kind, payload, receipt, at, at, people, role_table, parents, vault_place,
+    )
+}
+
+/// As `apply_on_one_machine`, with a distinct authority clock for provenance. Keep
+/// the one-machine rule's input `at` unchanged when the two clocks differ.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_on_one_machine_with_authority(
+    view: &dyn View,
+    part: &GrantPart,
+    by: Option<PersonId>,
+    kind: &Name,
+    payload: &[u8],
+    receipt: Id,
+    at: Moment,
+    authority: Moment,
+    people: &PeoplePart,
+    role_table: &Value,
+    parents: &ParentChain,
+    vault_place: &Place,
+) -> Result<(GrantPart, Batch), Refusal> {
     use fold::act_kinds as k;
     if [k::PASS_MAKE, k::PASS_BIND, k::PASS_SPEND, k::PASS_TAKE_BACK, k::PASS_END, k::PASS_MAKE_FOR_ASK].contains(kind) {
         return Err(Refusal::new(words::PASS_MOVES_BY_ROWS, "on one machine a pass is a row and moves by the pass's own row moves"));
@@ -244,6 +286,34 @@ pub fn apply_on_one_machine(
     let d = Decided { signer: by.filter(|p| people.is_in(p)), unsigned: None, seed: receipt, act_id: None, at, history: History::Linear, root_holder: None, owning: true };
     let mut next = part.clone();
     fold::apply(&mut next, kind, payload, &d, people, role_table, parents)?;
+    if *kind == k::GIVE {
+        let give: fold::Give = fold::decode(payload)?;
+        let id = give.widens.unwrap_or_else(|| GrantId::of(&[&receipt.to_stored()]));
+        record_openings(part, &mut next, id, authority, parents);
+    }
     let batch = rewrite_rows(view, &next, vault_place);
     Ok((next, batch))
+}
+
+/// Only a counted give changes the times. A retained legacy key keeps its unknown time.
+fn record_openings(
+    before: &GrantPart,
+    next: &mut GrantPart,
+    id: GrantId,
+    at: Moment,
+    chain: &ParentChain,
+) {
+    let entry = next.grants.get_mut(&id).expect("a counted give has its Grant");
+    entry.unsigned_since = fold::opening_names(&entry.grant)
+        .filter_map(|(key, _)| {
+            let kept = before.grants.get(&id).filter(|old| {
+                fold::kept_opening(&old.grant, &entry.grant, &key, chain)
+            });
+            let since = match kept {
+                Some(old) => *old.unsigned_since.get(&key)?,
+                None => at,
+            };
+            Some((key, since))
+        })
+        .collect();
 }

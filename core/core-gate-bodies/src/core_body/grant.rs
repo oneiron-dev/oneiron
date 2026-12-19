@@ -22,6 +22,10 @@ use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "grant_openings.rs"]
+mod grant_openings;
+pub use grant_openings::GrantOpening;
+
 pub const GIVE: Name = Name::new("grant.give");
 pub const GIVE_ROLE: Name = Name::new("grant.give_role");
 pub const MAKE_OWNER: Name = Name::new("grant.make_owner");
@@ -51,7 +55,7 @@ pub struct PassArgs {
     pub fork: Option<Id>,
 }
 
-/// One Grant as `grant.show` gives it.
+/// The Grants visible to this caller and the details attached to them by `grant.show`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shown {
     pub grants: Vec<(core_grant::Grant, GrantState)>,
@@ -59,6 +63,9 @@ pub struct Shown {
     /// shown, nothing.
     #[serde(default)]
     pub ends: Vec<GrantEndSeen>,
+    /// All live explicit openings for a direct Owner; empty for every other reader.
+    #[serde(default, deserialize_with = "grant_openings::read_list")]
+    pub openings: Vec<GrantOpening>,
 }
 
 /// Ending details for one visible ended Grant in `grant.show`.
@@ -135,7 +142,7 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
     if f.rooted {
         return Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![crate::types::ActDraft { kind, payload }] });
     }
-    let (next, batch) = core_grant::rows::apply_on_one_machine(
+    let (next, batch) = core_grant::rows::apply_on_one_machine_with_authority(
         view,
         &f.grant,
         Some(person_of(cx)?),
@@ -143,6 +150,7 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
         &payload,
         super::act_id(cx),
         cx.at,
+        facts.times.authority,
         &f.people,
         &role_table(cx),
         &super::chain_of(reach),
@@ -249,7 +257,8 @@ fn show(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) 
     let grants: Vec<_> = within.map(|(g, s)| (g.clone(), s)).collect();
     let ended = grants.iter().filter(|(_, s)| *s == GrantState::Ended);
     let ends = ended.filter_map(|(g, _)| end_seen(view, facts, g.id)).collect();
-    let shown = Shown { grants, ends };
+    let openings = grant_openings::shown(view, facts, &grants);
+    let shown = Shown { grants, ends, openings };
     Ok(CoreAnswer { output: output(&shown), batch: Batch::new(), acts: Vec::new() })
 }
 
