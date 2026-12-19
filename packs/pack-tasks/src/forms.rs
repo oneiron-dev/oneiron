@@ -763,6 +763,24 @@ pub struct TriesSeen {
     pub dispositions: Vec<TryDispositionSeen>,
     #[serde(default, deserialize_with = "tail")]
     pub pauses: Vec<PauseSeen>,
+    /// Of a live task repeated after `tasks.redo` or a steering reopen (row tasks-repeat-shows-result-and-check): the
+    /// check recorded with its kept result, the newest Done result of a real try that was set aside and closes
+    /// nothing now (the greatest `(at, result)` of those in `results`). `None`: no result is so. (Added at the end
+    /// of the form after its fifth publication: earlier forms read as none.)
+    #[serde(default, deserialize_with = "tail")]
+    pub prior_check: Option<PriorCheck>,
+}
+
+/// The check recorded with a kept result (row tasks-repeat-shows-result-and-check): the result, as `results` names
+/// it; the ask or the review that stood behind it; where "done means met" was judged (the brief's revision, and who
+/// judged); and the done means of THAT revision of the brief, word for word: empty when nothing was judged or that
+/// revision does not read. What its finish recorded, never a later revision's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorCheck {
+    pub result: Id,
+    pub behind: Option<Id>,
+    pub judged: Option<Judged>,
+    pub done_means: Vec<String>,
 }
 
 /// One declined report written by the calling actor for this task.
@@ -800,7 +818,8 @@ pub struct ResultEntry {
     pub set_aside: Option<SetAsideSeen>,
 }
 
-/// Who set a result aside, when and why: a steering reopen with its words (what is left), or a redo (no words here).
+/// Who set a result aside, when and why: a steering reopen with its words (what is left), or a redo with the reason
+/// its owner gave (empty when none was given).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetAsideSeen {
     pub by: Id,

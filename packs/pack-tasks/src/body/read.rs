@@ -5,9 +5,9 @@ use super::rows::{Loaded, ceilings, part_key, task_key};
 use crate::forms::DispatchSeen;
 use crate::kinds;
 use super::{Act, done, refuse};
-use crate::facts::{Fact, TryDisposition};
+use crate::facts::{Fact, FactSeen, TryDisposition};
 use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry, SetAsideSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
-use crate::forms::{DeclinedReport, TryDispositionSeen};
+use crate::forms::{DeclinedReport, PriorCheck, TryDispositionSeen};
 use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::Role;
@@ -146,12 +146,9 @@ impl Act<'_> {
                     .facts
                     .iter()
                     .filter_map(|fact| match &fact.fact {
-                        Fact::Reopened { by, sets_aside } if *by == fact.written_by && *sets_aside == seen.id => {
-                            // Its words: the report with no try the same act wrote (one stamp, one writer).
-                            let why = task.reports.iter().find(|(report, _)| report.by == *by && report.at == fact.at && report.attempt.is_none() && report.kind == ReportKind::Progress);
-                            Some(SetAsideSeen { by: *by, at: fact.at, why: why.map(|(_, row)| row.text.clone()).unwrap_or_default() })
-                        }
-                        Fact::Assigned { by, sets_aside: Some(aside), .. } if *aside == seen.id => Some(SetAsideSeen { by: *by, at: fact.at, why: String::new() }),
+                        Fact::Reopened { by, sets_aside } if *by == fact.written_by && *sets_aside == seen.id => Some(SetAsideSeen { by: *by, at: fact.at, why: words_of_act(&task, fact) }),
+                        // A redo's reason, when its owner gave one (row tasks-repeat-shows-result-and-check).
+                        Fact::Assigned { by, sets_aside: Some(aside), .. } if *aside == seen.id => Some(SetAsideSeen { by: *by, at: fact.at, why: words_of_act(&task, fact) }),
                         _ => None,
                     })
                     .min_by_key(|aside| aside.at);
@@ -173,6 +170,7 @@ impl Act<'_> {
         declined.sort_by_key(|entry| (entry.at, entry.report));
         // Who made it and when: the earliest Owner fact its own writer stamped (the one that proves the owner).
         let made = task.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
+        let prior_check = self.prior_check(&task, &results);
         done(
             &TriesSeen {
                 task: task.id,
@@ -184,9 +182,31 @@ impl Act<'_> {
                 declined,
                 dispositions: dispositions_of(&task),
                 pauses: task.pauses.history,
+                prior_check,
             },
             Batch::new(),
         )
+    }
+
+    /// The check recorded with the kept result of a LIVE task repeated after `tasks.redo` or a steering reopen (row
+    /// tasks-repeat-shows-result-and-check): of `results`, the newest Done result of a real try (it names its try)
+    /// that was set aside and closes nothing now, the greatest `(at, result)`; with what its finish recorded (the ask
+    /// or the review behind it, where it was judged) and the done means of the revision it was judged against, from
+    /// that revision alone. An ended task, or a live one with no such result, has none.
+    fn prior_check(&self, task: &Loaded, results: &[ResultEntry]) -> Option<PriorCheck> {
+        if task.state.is_end() {
+            return None;
+        }
+        let kept = results
+            .iter()
+            .filter(|entry| entry.outcome == Outcome::Done && entry.attempt.is_some())
+            .filter(|entry| entry.set_aside.is_some() && !entry.closes)
+            .max_by_key(|entry| (entry.at, entry.result))?;
+        let (_, row) = task.results.iter().find(|(seen, _)| seen.id == kept.result)?;
+        let at = row.judged.and_then(|judged| (judged.brief_revision as usize).checked_sub(1));
+        let brief = at.and_then(|at| self.briefs(task).into_iter().nth(at));
+        let done_means = brief.map(|brief| brief.done_means).unwrap_or_default();
+        Some(PriorCheck { result: kept.result, behind: row.behind, judged: row.judged, done_means })
     }
 
     /// `tasks.questions` (row m3-question-rows-inside): the asks at the call's place, in the order of their ids, each
@@ -354,6 +374,18 @@ impl Act<'_> {
         // whose parent was in an earlier part hangs at the top of its own part.
         done(&TasksSeen { tasks: out, more: next.is_some(), unreadable, next }, Batch::new())
     }
+}
+
+/// The words the act that wrote `fact` left with it: the report with no try that the same act wrote (one stamp, one
+/// writer), a steering reopen's what is left or a redo's reason; empty when it wrote none.
+fn words_of_act(task: &Loaded, fact: &FactSeen) -> String {
+    let words = task.reports.iter().find(|(report, _)| {
+        report.by == fact.written_by
+            && report.at == fact.at
+            && report.attempt.is_none()
+            && report.kind == ReportKind::Progress
+    });
+    words.map(|(_, row)| row.text.clone()).unwrap_or_default()
 }
 
 /// Try dispositions a read gives. A fact counts only when `by` is the proved writer. A refused

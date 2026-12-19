@@ -64,9 +64,13 @@ pub fn open(i: &Input<'_>) -> Result<First, String> {
 }
 
 fn start(i: &Input<'_>) -> Result<String, String> {
+    // The starter's choice of the earlier work a start shows survives the cleared
+    // environment, and only as a word the hook knows: an unknown word never widens.
+    let handoff = hook::Handoff::named(std::env::var(hook::HANDOFF_VAR).ok().as_deref());
     let output = Command::new(i.program)
         .env_clear()
         .env(door::DOOR_VAR, i.door)
+        .envs(handoff.map(|choice| (hook::HANDOFF_VAR, choice.word())))
         .arg("--as")
         .arg(i.key)
         .args([

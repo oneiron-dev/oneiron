@@ -30,6 +30,14 @@
 //!   try that ended left on it (`tasks.tries`: a seat that ended mid-row gave the row back with its state, what is
 //!   done, what runs, what to check next, the files, its branch and newest commit), whole, line by line; two more
 //!   requests, only when tasks are given.
+//!   THE RESULT KEPT FROM AN EARLIER TRY (row tasks-repeat-shows-result-and-check): of a live task repeated after
+//!   `tasks.redo` or a steering reopen (taken by another or not), the same `tasks.tries` answer names the result it
+//!   keeps (`prior_check`): that result is shown in place of the state above, whole and marked set aside, with only
+//!   the check recorded with it (the ask or the review behind it, the revision it was judged against, who judged, that
+//!   revision's done means) and the reason whoever set it aside gave, when one was given; nothing else of the earlier
+//!   work. The starter's [`HANDOFF_VAR`] chooses: `result` (unset, or a word this host does not know), `none` (the
+//!   task's line alone, no read for it) or `history` (also every ended try's words and every note left as a result
+//!   was set aside).
 //!   THE ANSWERS TO THE PERSON'S QUESTIONS (row m3-question-rows-inside): with a table, the person's questions there
 //!   (`tasks.questions` with `asker`, in the same last request) that the steering one answered, each the question and
 //!   the answer whole, line by line, with who answered and when; once: the key folder keeps a mark of each shown
@@ -167,6 +175,46 @@ pub const AS_VAR: &str = "ONEIRON_AS";
 pub const SESSION_VAR: &str = "ONEIRON_SESSION";
 /// The variable a harness may set in place of `--table`: the place where the lane's rows stand.
 pub const TABLE_VAR: &str = "ONEIRON_TABLE";
+/// The variable a starter may set to choose what a start shows of the earlier work on each task given to the person
+/// (row tasks-repeat-shows-result-and-check): `result` (as when unset), `none` or `history`. A word this host does not
+/// know shows what `result` shows: it never widens the start.
+pub const HANDOFF_VAR: &str = "ONEIRON_TASK_HANDOFF";
+
+/// What a start shows of the earlier work on a task given to the person ([`HANDOFF_VAR`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Handoff {
+    /// The result kept from an earlier try of a task repeated after a redo or a reopen, in full and set aside, with
+    /// its recorded check and the reason of whoever set it aside; with none kept, the state the newest earlier try left.
+    #[default]
+    Result,
+    /// Nothing of the earlier work: the task's line alone.
+    Nothing,
+    /// What `Result` shows, then every ended try's words and every note left as a result was set aside, of the same
+    /// `tasks.tries` answer.
+    History,
+}
+
+impl Handoff {
+    /// The choice a starter's word names; `None` for no word, or a word this host does not know.
+    pub fn named(word: Option<&str>) -> Option<Handoff> {
+        match word? {
+            "result" => Some(Handoff::Result),
+            "none" => Some(Handoff::Nothing),
+            "history" => Some(Handoff::History),
+            _ => None,
+        }
+    }
+
+    /// The choice's word, as a starter sets it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Handoff::Result => "result",
+            Handoff::Nothing => "none",
+            Handoff::History => "history",
+        }
+    }
+}
+
 /// How many of the tasks given to the person a start shows.
 const GIVEN: u32 = 16;
 
@@ -636,6 +684,8 @@ struct Hook {
     room: Option<String>,
     /// The place where the lane's rows stand: a start shows the tasks given to the person there.
     table: Option<String>,
+    /// What a start shows of the earlier work on each task given to the person ([`HANDOFF_VAR`]).
+    handoff: Handoff,
 }
 
 /// `hook <event> ...`, with the key folder `--as` named before it (or `ONEIRON_AS`).
@@ -698,6 +748,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         place,
         room,
         table,
+        handoff: Handoff::named(std::env::var(HANDOFF_VAR).ok().as_deref()).unwrap_or_default(),
     };
     match event {
         "start" => {
@@ -2130,14 +2181,7 @@ fn left_lines(seen: &Value) -> Vec<String> {
         .filter(|t| t["ended"]["text"].as_str().is_some_and(|text| !text.trim().is_empty()))
         .max_by_key(|t| t["number"].as_u64().unwrap_or(0));
     let Some(newest) = newest else { return Vec::new() };
-    let how = match newest["ended"]["how"].as_str() {
-        Some("GivenBack") => "given back",
-        Some("Refused") => "refused",
-        Some("SetAside") => "set aside",
-        Some("Done") => "done",
-        Some("Failed") => "failed",
-        _ => "ended",
-    };
+    let how = ended_how(&newest["ended"]["how"]);
     let text = newest["ended"]["text"].as_str().unwrap_or_default();
     let mut lines = vec![format!(
         "  the state its try {} left ({how} by {}), in full ({} lines, {} tries in all):",
@@ -2147,6 +2191,168 @@ fn left_lines(seen: &Value) -> Vec<String> {
         tries.len()
     )];
     lines.extend(text.lines().map(|line| format!("  | {line}")));
+    lines
+}
+
+/// How a try ended (`tasks.tries`' `ended.how`), in a start's words.
+fn ended_how(how: &Value) -> &'static str {
+    match how.as_str() {
+        Some("GivenBack") => "given back",
+        Some("Refused") => "refused",
+        Some("SetAside") => "set aside",
+        Some("Done") => "done",
+        Some("Failed") => "failed",
+        _ => "ended",
+    }
+}
+
+/// The earlier work on a task given to the person that the starter's choice shows, from `tasks.tries`' answer (row
+/// tasks-repeat-shows-result-and-check): the result kept from an earlier try ([`kept_lines`]), else the state the
+/// newest earlier try left ([`left_lines`]), whole; with `history`, every ended try's words and every note left as a
+/// result was set aside after it ([`history_lines`]); with `none`, nothing.
+fn earlier_lines(seen: &Value, handoff: Handoff) -> Vec<String> {
+    if handoff == Handoff::Nothing {
+        return Vec::new();
+    }
+    let mut lines = kept_lines(seen).unwrap_or_else(|| left_lines(seen));
+    if handoff == Handoff::History {
+        lines.extend(history_lines(seen));
+    }
+    lines
+}
+
+/// The result kept from an earlier try of a live task repeated after `tasks.redo` or a steering reopen, from
+/// `tasks.tries`' answer: the result its `prior_check` names, in full and marked set aside; the check recorded with
+/// it ([`check_lines`]); and the reason whoever set it aside gave, when they gave one ([`aside_lines`]). Nothing else:
+/// no later try's hand-back, no other result, no later revision's done means. `None`: no result is kept.
+fn kept_lines(seen: &Value) -> Option<Vec<String>> {
+    let check = seen
+        .pointer("/output/prior_check")
+        .filter(|check| !check.is_null())?;
+    let results = seen.pointer("/output/results").and_then(Value::as_array)?;
+    let kept = results
+        .iter()
+        .find(|entry| entry["result"] == check["result"])?;
+    let (text, aside) = (text_of(&kept["text"]), &kept["set_aside"]);
+    let mut lines = vec![format!(
+        "  the result its try {} left (done by {} at {}), set aside by {} at {}, in full ({} lines):",
+        try_number(seen, &kept["attempt"]),
+        text_of(&kept["by"]),
+        text_of(&kept["at"]),
+        text_of(&aside["by"]),
+        text_of(&aside["at"]),
+        text.lines().count()
+    )];
+    lines.extend(text.lines().map(|line| format!("  | {line}")));
+    lines.extend(check_lines(check));
+    lines.extend(aside_lines(aside));
+    Some(lines)
+}
+
+/// The number of the try `attempt` names in `tasks.tries`' answer; its id when the answer gives no such try.
+fn try_number(seen: &Value, attempt: &Value) -> String {
+    let tries = seen.pointer("/output/tries").and_then(Value::as_array);
+    tries
+        .into_iter()
+        .flatten()
+        .find(|t| t["attempt"] == *attempt)
+        .map_or_else(|| text_of(attempt), |t| text_of(&t["number"]))
+}
+
+/// The check recorded with a kept result (`prior_check`), each part only where it was recorded, never a word of one
+/// that was not: the ask or the review behind it; the revision of the brief it was judged against and who judged; and
+/// that revision's done means, line by line.
+fn check_lines(check: &Value) -> Vec<String> {
+    let (behind, judged) = (&check["behind"], &check["judged"]);
+    let means: Vec<String> = check["done_means"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|means| {
+            text_of(means)
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    lines.extend((!behind.is_null()).then(|| {
+        format!(
+            "  recorded with it: the ask or the review {}",
+            text_of(behind)
+        )
+    }));
+    lines.extend((!judged.is_null()).then(|| {
+        format!(
+            "  recorded with it: judged against revision {} of the brief by {}",
+            text_of(&judged["brief_revision"]),
+            text_of(&judged["by"])
+        )
+    }));
+    lines.extend((!means.is_empty()).then(|| {
+        format!(
+            "  recorded with it: the done means of revision {}, in full ({} lines):",
+            text_of(&judged["brief_revision"]),
+            means.len()
+        )
+    }));
+    lines.extend(means.iter().map(|line| format!("  | {line}")));
+    lines
+}
+
+/// The reason whoever set a kept result aside gave with it (a redo's, a steering reopen's what is left), as that
+/// person's word, line by line; nothing when none was given.
+fn aside_lines(aside: &Value) -> Vec<String> {
+    let words = aside["why"].as_str().unwrap_or_default();
+    if words.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "  the reason given by {}, who set the result aside ({} lines):",
+        text_of(&aside["by"]),
+        words.lines().count()
+    )];
+    lines.extend(words.lines().map(|line| format!("  reason: {line}")));
+    lines
+}
+
+/// With `history` (row tasks-repeat-shows-result-and-check): every try of the task that ended with words, in the order
+/// of their numbers, how it ended, who held it and when, and its words in full; then every note left as a result was
+/// set aside (a redo's reason, a steering reopen's what is left), whose word it is and when. All of the same
+/// `tasks.tries` answer: nothing when no try and no setting aside left words.
+fn history_lines(seen: &Value) -> Vec<String> {
+    let output = &seen["output"];
+    let mut lines = Vec::new();
+    for t in output["tries"].as_array().into_iter().flatten() {
+        let text = t["ended"]["text"].as_str().unwrap_or_default();
+        if !text.trim().is_empty() {
+            let (how, by, at) = (
+                ended_how(&t["ended"]["how"]),
+                text_of(&t["by"]),
+                text_of(&t["ended"]["at"]),
+            );
+            lines.push(format!(
+                "  history: the words its try {} left ({how} by {by} at {at}), in full ({} lines):",
+                text_of(&t["number"]),
+                text.lines().count()
+            ));
+            lines.extend(text.lines().map(|line| format!("  | {line}")));
+        }
+    }
+    for entry in output["results"].as_array().into_iter().flatten() {
+        let note = entry["set_aside"]["why"].as_str().unwrap_or_default();
+        if !note.trim().is_empty() {
+            let (by, at) = (
+                text_of(&entry["set_aside"]["by"]),
+                text_of(&entry["set_aside"]["at"]),
+            );
+            let (result, count) = (text_of(&entry["result"]), note.lines().count());
+            lines.push(format!(
+                "  history: the note {by} left as it set the result {result} aside at {at}, in full ({count} lines):"
+            ));
+            lines.extend(note.lines().map(|line| format!("  | {line}")));
+        }
+    }
     lines
 }
 
@@ -3437,7 +3643,8 @@ impl Hook {
         }
         // THE STATE AN EARLIER TRY LEFT (row m3-handover-to-next-seat): a builder that ends mid-row writes its state on
         // the row as it gives it back; the next seat that takes the row reads that state here, whole, under the task.
-        let left = if given.is_empty() { Vec::new() } else { self.left_by_earlier_tries(&given, &mut unread) };
+        let left =
+            if given.is_empty() { Vec::new() } else { self.earlier_work(&given, &mut unread) };
         // The tasks' lines are parts read again by the list of them; the state a try left under one, by its tries.
         let tasks_part = |lines: &[String], from: usize| {
             let n = lines.len() - from;
@@ -3581,6 +3788,8 @@ impl Hook {
     /// ended (given back, refused, set aside or with a result) while the task lives on; its words are the text its
     /// holder left at that end (`tasks.tries`). The state is shown whole, line by line, as it was written: a seat that
     /// ended mid-row wrote there what is done, what runs, what to check next, the files, its branch and newest commit.
+    /// Of a task repeated after a redo or a reopen, the result kept from an earlier try stands in its place, as the
+    /// starter's choice shows it ([`earlier_lines`], row tasks-repeat-shows-result-and-check).
     /// Two requests at the door, only when tasks are given: the proofs for the reads and the reads of every try.
     fn left_by_earlier_tries(&self, given: &[(Value, String)], unread: &mut Vec<Unread>) -> Vec<Vec<String>> {
         let args: Vec<String> = given.iter().map(|(task, _)| json!({ "task": task }).to_string()).collect();
@@ -3599,13 +3808,23 @@ impl Hook {
         answers
             .into_iter()
             .map(|answer| match answer {
-                Ok(seen) => left_lines(&seen),
+                Ok(seen) => earlier_lines(&seen, self.handoff),
                 Err(e) => {
                     unread.push(Unread::of("the state earlier tries left", &e));
                     Vec::new()
                 }
             })
             .collect()
+    }
+
+    /// For each task given to the person (its id, in `given`'s order): the lines of the earlier work on it that the
+    /// starter's choice shows ([`earlier_lines`], row tasks-repeat-shows-result-and-check). With `none` there are none,
+    /// and nothing is read at the door for them.
+    fn earlier_work(&self, given: &[(Value, String)], unread: &mut Vec<Unread>) -> Vec<Vec<String>> {
+        match self.handoff {
+            Handoff::Nothing => vec![Vec::new(); given.len()],
+            Handoff::Result | Handoff::History => self.left_by_earlier_tries(given, unread),
+        }
     }
 
     /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the lines of what was carried for
@@ -4222,6 +4441,118 @@ mod tests {
         assert_eq!(lines[1..].to_vec(), state.lines().map(|l| format!("  | {l}")).collect::<Vec<_>>());
         let none = json!({"output": {"tries": [{"attempt": "t1", "number": 1, "by": "p-a", "ended": null}]}});
         assert!(left_lines(&none).is_empty());
+    }
+
+    /// Row tasks-repeat-shows-result-and-check: of a task repeated after a redo or a reopen, the start shows the kept
+    /// result whole and set aside, only the check recorded with it and the reason of whoever set it aside (no reason
+    /// line when none was given, nothing in its place); `none` shows nothing, `history` also every ended try's words
+    /// and every note, and a word this host does not know is no choice. With no kept result, the state as before.
+    #[test]
+    fn the_state_an_earlier_try_left_is_shown_whole_or_the_kept_result_with_its_check() {
+        let result = "the ledger balances\nevery column summed";
+        let seen = |why: &str| {
+            json!({"output": {
+                "tries": [
+                    {"attempt": "t1", "number": 1, "by": "p-a", "at": 1, "ended": {"how": "Done", "at": 4, "text": result}},
+                    {"attempt": "t2", "number": 2, "by": "p-a", "at": 6, "ended": {"how": "GivenBack", "at": 7, "text": "branch: row/x at 0123abcd\nworking place: /w/a"}},
+                    {"attempt": "t3", "number": 3, "by": "p-b", "at": 8, "ended": null}
+                ],
+                "results": [{"result": "r1", "attempt": "t1", "outcome": "Done", "by": "p-a", "at": 4, "text": result, "closes": false, "set_aside": {"by": "own", "at": 5, "why": why}}],
+                "prior_check": {"result": "r1", "behind": "ask1", "judged": {"brief_revision": 2, "by": "judge"}, "done_means": ["green tests", "no lint"]}
+            }})
+        };
+        let with = earlier_lines(&seen("the totals are off by one"), Handoff::Result);
+        assert_eq!(
+            with,
+            vec![
+                "  the result its try 1 left (done by p-a at 4), set aside by own at 5, in full (2 lines):",
+                "  | the ledger balances",
+                "  | every column summed",
+                "  recorded with it: the ask or the review ask1",
+                "  recorded with it: judged against revision 2 of the brief by judge",
+                "  recorded with it: the done means of revision 2, in full (2 lines):",
+                "  | green tests",
+                "  | no lint",
+                "  the reason given by own, who set the result aside (1 lines):",
+                "  reason: the totals are off by one",
+            ]
+        );
+        let without = earlier_lines(&seen(""), Handoff::Result);
+        assert_eq!(
+            without,
+            with[..8].to_vec(),
+            "no reason given: no reason line, nothing in its place"
+        );
+        let captions = ["reason", "why", "because", "rationale", "explanation"];
+        assert!(
+            !without.iter().any(|line| captions
+                .iter()
+                .any(|word| line.to_lowercase().contains(word))),
+            "{without:?}"
+        );
+        assert!(
+            !with
+                .iter()
+                .any(|line| line.contains("branch: ") || line.contains("working place")),
+            "a later try's hand-back is no part of the default"
+        );
+        let bare = json!({"output": {"tries": [], "results": [{"result": "r1", "attempt": "t1", "text": "ok", "set_aside": {"by": "own", "at": 5, "why": ""}}],
+            "prior_check": {"result": "r1", "behind": null, "judged": null, "done_means": []}}});
+        assert_eq!(
+            earlier_lines(&bare, Handoff::Result),
+            vec![
+                "  the result its try t1 left (done by - at -), set aside by own at 5, in full (1 lines):",
+                "  | ok"
+            ],
+            "no check recorded: none told"
+        );
+        assert!(earlier_lines(&seen("the totals are off by one"), Handoff::Nothing).is_empty());
+        let history = earlier_lines(&seen("the totals are off by one"), Handoff::History);
+        assert_eq!(
+            history[..with.len()],
+            with[..],
+            "history shows what result shows first"
+        );
+        assert_eq!(
+            history[with.len()..].to_vec(),
+            vec![
+                "  history: the words its try 1 left (done by p-a at 4), in full (2 lines):",
+                "  | the ledger balances",
+                "  | every column summed",
+                "  history: the words its try 2 left (given back by p-a at 7), in full (2 lines):",
+                "  | branch: row/x at 0123abcd",
+                "  | working place: /w/a",
+                "  history: the note own left as it set the result r1 aside at 5, in full (1 lines):",
+                "  | the totals are off by one",
+            ]
+        );
+        for choice in [Handoff::Result, Handoff::Nothing, Handoff::History] {
+            assert_eq!(Handoff::named(Some(choice.word())), Some(choice));
+        }
+        assert_eq!(
+            (
+                Handoff::named(None),
+                Handoff::named(Some("everything")),
+                Handoff::named(Some("History"))
+            ),
+            (None, None, None)
+        );
+        assert_eq!(
+            Handoff::default(),
+            Handoff::Result,
+            "unset, or a word not known, shows what result shows: never more"
+        );
+        let mut no_kept = seen("");
+        no_kept["output"]["prior_check"] = Value::Null;
+        assert_eq!(
+            earlier_lines(&no_kept, Handoff::Result),
+            left_lines(&no_kept),
+            "with no kept result, the state the newest earlier try left"
+        );
+        assert_eq!(
+            earlier_lines(&no_kept, Handoff::Result)[0],
+            "  the state its try 2 left (given back by p-a), in full (2 lines, 3 tries in all):"
+        );
     }
 
     /// Row t2-11-session-edits-counted-true (TEAM2-11): an edit in place is a write of the session that made it (its
