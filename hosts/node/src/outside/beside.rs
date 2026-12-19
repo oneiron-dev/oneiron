@@ -13,9 +13,16 @@
 //! (a count of turns and then closed) has every answer before it closes.
 //!
 //! Every other request of the port (a read outside, a look-up, a login's renewal) is the inner port's, in the loop.
+//!
+//! A named send (`OutsidePort::start_named`) is the inner port's whether a loop serves or not: the
+//! inner port starts its job beside the caller's loop and answers at once, so nothing of it is kept
+//! here, and it is never sent through the inner port's `send` in its place.
 
 use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
+use core_gate::host::named::Job;
+use core_pack_api::outside::named::Endpoint;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -74,6 +81,16 @@ impl OutsidePort for Beside {
             Some(None) => core_gate::effect::Beside::Open,
             Some(Some(_)) => core_gate::effect::Beside::Answered,
         }
+    }
+    /// The inner port's named send, whether a loop serves or not: none is kept among the sends
+    /// beside the loop, and none reaches further than the inner port lets it.
+    fn start_named(
+        &self,
+        endpoint: &Endpoint,
+        sent_under: Id,
+        wire_bytes: &[u8],
+    ) -> Result<Box<dyn Job>, Refusal> {
+        self.inner.start_named(endpoint, sent_under, wire_bytes)
     }
 }
 

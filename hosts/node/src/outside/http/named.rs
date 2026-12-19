@@ -1,0 +1,953 @@
+//! A named send through the base host's HTTP port (`OutsidePort::start_named`, the contract of
+//! `core_pack_api::outside::named`): ONE request to the endpoint an Owner entry of a wire's map of
+//! servers names, and its answer handed back as it comes, by a worker of its own beside the
+//! caller's loop.
+//!
+//! Where the request goes is said by the checked endpoint and by nothing else: the name and the
+//! port of its host, the portless name TLS checks the far side's certificate against, and whether
+//! it is reached over TLS. The opener's network table is neither read nor written for it, and a
+//! name the resolver does not know is never looked up there in its place: the port's resolver is
+//! asked for the endpoint's name at the endpoint's port (a literal address is asked of nobody).
+//! The trusted roots, the TLS settings, the deadline and the largest answer are the port's, as for
+//! every request. In the clear a named send reaches a literal loopback address alone. What leaves
+//! is the checked, placed wire request: the endpoint's base and the request's suffix as its target,
+//! the act's id, the request's own headers, the login the broker placed and the payload, written
+//! by the one writer of requests (`head_of`) under the `Host` of the endpoint's URL.
+//!
+//! Refused before anything leaves (the job ends `BeforeBytes`, and nobody is connected to): bytes
+//! that are no wire request; an endpoint and a request that do not name one reach (a host that is
+//! not the endpoint's name at its port, a name in the clear, a request for another host or for a
+//! path outside the endpoint's base: each an alias of another reach); a request whose own headers
+//! name one this host or the broker writes; a part that is not one line of HTTP. A TLS session not
+//! made (`NO_TLS_SESSION`), a certificate refused (`CERTIFICATE_REFUSED`: no trusted root signed
+//! it, or it is not for the endpoint's name), a name with no address (`NAME_NOT_RESOLVED`), a
+//! refused connection and a deadline that ran out before the first write end the same way: no byte
+//! of the request left. From the first write on, an answer that is not whole ends `Unknown`.
+//!
+//! The job is drained without waiting: ONE head (an interim answer, 1xx, is passed over), the
+//! entity's bytes in order as they come (a chunked body is decoded as it comes: no size line,
+//! extension, line end or trailer reaches the caller), then ONE end, and nothing after it. Where
+//! an answer ends is read as for every request, and more strictly in one place: a head that names a
+//! length beside the transfer coding "chunked" is no answer (RFC 9112, 6.3 asks a reader to handle
+//! it as an error). A body cut short, a malformed chunk or trailer, a coding this port does not
+//! read, an answer beyond the largest answer and a deadline that ran out are `Unknown`, never a
+//! whole answer. A redirect is an answer like any other: nothing is followed, nothing sent again.
+//!
+//! The worker holds at most [`HELD_AT_MOST`] bytes of the entity its caller has not drained: then
+//! it reads nothing more until the caller drains, and the far side waits on its own writes.
+//! Dropping the job stops the worker: its connection is shut at once, and nothing is sent again.
+//! The request's head and payload, which carry the login, are wiped once written and on every other
+//! way out; so is every buffer of the answer this port keeps.
+
+use super::{
+    ACT_HEADER, AnswerHead, Bounded, CHUNK_BEYOND_THE_BOUND, CHUNK_LIES, Ends, HttpPort, Lost,
+    Resolver, TRAILER_IS_NO_FIELD, a_header_written_for_it, chunk_size, connected, field,
+    handed_headers, head_of, left, lines, no_session, placed, wipe,
+};
+use core_base::fingerprint::Id;
+use core_gate::effect::WireRequest;
+use core_gate::host::named::{End, Event, Job};
+use core_pack_api::outside::named::Endpoint;
+use core_pack_api::runner::limit_wait;
+use rustls::ClientConnection;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use zeroize::{Zeroize, Zeroizing};
+
+/// The most bytes of the entity a job holds that its caller has not drained: past them its worker
+/// reads nothing more of the far side (one read takes at most 8 KiB) until the caller drains.
+const HELD_AT_MOST: usize = 256 * 1024;
+
+/// The why of a send whose first byte the deadline kept from being written, as the ordinary send
+/// says it.
+const NOT_WRITTEN: &str =
+    "the deadline handed to this host ran out before the first byte of the request was written";
+
+/// Starts the named send of `wire_bytes` to `endpoint` under `sent_under`: the request is checked
+/// and written here, and handed to a worker of its own, which connects, sends and reads. Answers at
+/// once with the send's job, which has its end already when the request was refused.
+pub(super) fn start(
+    port: &HttpPort,
+    endpoint: &Endpoint,
+    sent_under: Id,
+    wire_bytes: &[u8],
+) -> Box<dyn Job> {
+    let line = Arc::new(Line::default());
+    match leaving(port, endpoint, sent_under, wire_bytes) {
+        Ok(leaving) => spawn(leaving, Bounds::of(port), line.clone()),
+        Err(why) => line.end(End::BeforeBytes { why }),
+    }
+    Box::new(Live(line))
+}
+
+/// What of the port a named send is made with beside its TLS session and its deadline: the
+/// resolver and the largest answer. Never the network table.
+struct Bounds {
+    resolver: Resolver,
+    largest_answer: usize,
+}
+
+impl Bounds {
+    fn of(port: &HttpPort) -> Bounds {
+        let network = &port.network;
+        let resolver = network.resolver.clone();
+        Bounds {
+            resolver,
+            largest_answer: network.largest_answer,
+        }
+    }
+}
+
+/// One named request, checked and written, as its worker sends it.
+struct Leaving {
+    /// The endpoint's name with no port: the one TLS checks the certificate against and the one the
+    /// resolver is asked for, or a literal address.
+    server_name: String,
+    port: u16,
+    /// This host's side of the request's own TLS session, when the endpoint says TLS. Nothing of it
+    /// is sent yet.
+    session: Option<ClientConnection>,
+    /// The request's method: with the status it says whether the answer has a body.
+    method: String,
+    /// When the send must have ended: the port's deadline, or the time an awaited send has left
+    /// (MW-1) in its place, from the start, and never after the end of the run that started it.
+    until: Instant,
+    request: Request,
+}
+
+/// The bytes of a request, the login among them: wiped when they are dropped, once written or on
+/// any way out before.
+struct Request {
+    head: Zeroizing<Vec<u8>>,
+    payload: Zeroizing<Vec<u8>>,
+}
+
+/// The request `wire_bytes` hold, checked against `endpoint` and written. `Err`: why nothing may
+/// leave.
+fn leaving(
+    port: &HttpPort,
+    endpoint: &Endpoint,
+    sent_under: Id,
+    wire_bytes: &[u8],
+) -> Result<Leaving, String> {
+    let mut wire = WireRequest::read(wire_bytes).ok_or("the port was handed no wire request")?;
+    checked(port, endpoint, sent_under, &mut wire)
+}
+
+/// `wire`'s request to `endpoint`, checked and written; the login and the payload `wire` holds are
+/// wiped whatever comes of it. `Err`: why nothing may leave.
+fn checked(
+    port: &HttpPort,
+    endpoint: &Endpoint,
+    sent_under: Id,
+    wire: &mut WireRequest,
+) -> Result<Leaving, String> {
+    let payload = Zeroizing::new(std::mem::take(&mut wire.payload));
+    let head = written(endpoint, sent_under, wire, payload.len());
+    wipe(wire);
+    let request = Request {
+        head: head?,
+        payload,
+    };
+    // A session that cannot be made connects nowhere: its why comes before any connect.
+    let session = match endpoint.tls {
+        true => Some(port.session(&endpoint.server_name)?),
+        false => None,
+    };
+    let timeout = wire
+        .within_ms
+        .map_or(port.network.deadline, Duration::from_millis);
+    let method = std::mem::take(&mut wire.method);
+    Ok(Leaving {
+        server_name: endpoint.server_name.clone(),
+        port: endpoint.port,
+        session,
+        method,
+        until: Instant::now() + limit_wait(timeout),
+        request,
+    })
+}
+
+/// The head of `wire`'s request to `endpoint`: the act's id, the request's own headers and the
+/// placed login, under the `Host` of the endpoint's URL. `Err`: why nothing may leave.
+fn written(
+    endpoint: &Endpoint,
+    sent_under: Id,
+    wire: &WireRequest,
+    length: usize,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    if let Some(why) = another_reach(endpoint, wire) {
+        return Err(why.to_string());
+    }
+    if let Some(name) = a_header_written_for_it(wire) {
+        return Err(format!(
+            "the request's own headers name {name:?}, a header this host or the broker writes"
+        ));
+    }
+    let act_id = sent_under.to_hex();
+    let own = wire
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_bytes()));
+    let act = [(ACT_HEADER, act_id.as_bytes())].into_iter();
+    let headers: Vec<(&str, &[u8])> = act.chain(own).chain(placed(wire)).collect();
+    let host = host_header(endpoint);
+    let head = head_of(
+        &wire.method,
+        &host,
+        &wire.path,
+        &wire.query,
+        &headers,
+        length,
+    );
+    head.ok_or_else(|| "the request's method, path or a header is not one line of HTTP".to_string())
+}
+
+/// Why `endpoint` and `wire` do not name one reach, when they do not: the endpoint's host is its
+/// name at its port, an endpoint in the clear names a literal loopback address, and the request is
+/// for the endpoint's host, at the endpoint's base and a plain suffix. Anything else is an alias of
+/// another reach, which no check of the endpoint saw.
+fn another_reach(endpoint: &Endpoint, wire: &WireRequest) -> Option<&'static str> {
+    if endpoint.host != with_port(&endpoint.server_name, endpoint.port) {
+        Some("the endpoint's host is not its server name at its port")
+    } else if !endpoint.tls && !a_loopback_address(&endpoint.server_name) {
+        Some("an endpoint in the clear reaches a literal loopback address alone, never a name")
+    } else if wire.destination != endpoint.host {
+        Some("the request is for another host than its endpoint's")
+    } else if !under_the_base(endpoint, &wire.path) {
+        Some("the request's path is not its endpoint's base and a plain suffix")
+    } else {
+        None
+    }
+}
+
+/// `name` at `port`, as an endpoint's host is written: an IPv6 address in brackets.
+fn with_port(name: &str, port: u16) -> String {
+    match name.contains(':') {
+        true => format!("[{name}]:{port}"),
+        false => format!("{name}:{port}"),
+    }
+}
+
+/// True when `name` is an address of this machine's loopback, written as an address.
+fn a_loopback_address(name: &str) -> bool {
+    name.parse::<IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
+}
+
+/// True when `path` is the endpoint's base and a suffix the endpoint's own join takes.
+fn under_the_base(endpoint: &Endpoint, path: &str) -> bool {
+    let suffix = path.strip_prefix(endpoint.base.as_str());
+    suffix.is_some_and(|suffix| endpoint.path(suffix).is_ok())
+}
+
+/// The `Host` of a request to `endpoint`: the authority of its URL as the URL is written (RFC 9112,
+/// 3.2), the host with its port when the URL names one, that is another than its scheme's own.
+fn host_header(endpoint: &Endpoint) -> String {
+    let own = if endpoint.tls { 443 } else { 80 };
+    let host = endpoint.host.as_str();
+    let without = host
+        .strip_suffix(&format!(":{own}"))
+        .filter(|_| endpoint.port == own);
+    without.unwrap_or(host).to_string()
+}
+
+/// Hands `leaving` to a worker of its own, which ends the job with what became of the send. A
+/// worker that could not be started has sent nothing.
+fn spawn(leaving: Leaving, bounds: Bounds, line: Arc<Line>) {
+    let theirs = line.clone();
+    let started = std::thread::Builder::new()
+        .name("named-send".to_string())
+        .spawn(move || {
+            let worker = Worker(theirs);
+            worker.end(exchange(leaving, &bounds, &worker.0));
+        });
+    if let Err(e) = started {
+        let why = format!("no worker was started for the send ({})", e.kind());
+        line.end(End::BeforeBytes { why });
+    }
+}
+
+/// A worker's hold on its job. When the worker returns, or unwinds, the job has an end (a worker
+/// that stopped half way told none: nobody can tell what it sent) and its connection is let go.
+struct Worker(Arc<Line>);
+
+impl Worker {
+    /// Ends the job with what became of the send.
+    fn end(&self, sent: Result<(), Lost>) {
+        self.0.end(match sent {
+            Ok(()) => End::Answered,
+            Err(Lost::BeforeAnyByte(why)) => End::BeforeBytes { why },
+            Err(Lost::AfterBytesLeft) => End::Unknown,
+        });
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.end(End::Unknown);
+        self.0.let_go();
+    }
+}
+
+/// The named request sent and its answer handed to `line` as it comes, inside the deadline: to the
+/// endpoint's literal address, or to the addresses the port's resolver gives its name, at its port;
+/// inside the request's own TLS session when the endpoint says TLS.
+fn exchange(leaving: Leaving, bounds: &Bounds, line: &Line) -> Result<(), Lost> {
+    let Leaving {
+        server_name,
+        port,
+        session,
+        method,
+        until,
+        request,
+    } = leaving;
+    let addresses = match server_name.parse::<IpAddr>() {
+        Ok(address) => vec![SocketAddr::new(address, port)],
+        Err(_) => bounds.resolver.addresses(&server_name, port),
+    };
+    let socket = connected(&server_name, &addresses, until).map_err(Lost::BeforeAnyByte)?;
+    line.hold(&socket)?;
+    let mut socket = Bounded {
+        socket,
+        until,
+        wrote: false,
+    };
+    let reading = Reading {
+        method: &method,
+        largest: bounds.largest_answer,
+        line,
+        until,
+    };
+    let Some(mut session) = session else {
+        return dispatch(&mut socket, None, request, &reading);
+    };
+    // The far side's certificate is checked inside the handshake, against the endpoint's name. The
+    // request is handed to the session only after the handshake ended well.
+    while session.is_handshaking() {
+        let made = session.complete_io(&mut socket);
+        made.map_err(|e| Lost::BeforeAnyByte(no_session(&server_name, &e)))?;
+    }
+    dispatch(&mut socket, Some(&mut session), request, &reading)
+}
+
+/// The request written to `socket` and its answer read: inside `session`, whose handshake has
+/// ended, when the endpoint says TLS. "Unknown" starts at the first write of the request.
+fn dispatch(
+    socket: &mut Bounded,
+    session: Option<&mut ClientConnection>,
+    request: Request,
+    reading: &Reading,
+) -> Result<(), Lost> {
+    socket.wrote = false;
+    let sent = match session {
+        Some(session) => reading.after(&mut rustls::Stream::new(session, socket), request),
+        None => reading.after(socket, request),
+    };
+    sent.map_err(|lost| match lost {
+        Lost::AfterBytesLeft if !socket.wrote => Lost::BeforeAnyByte(NOT_WRITTEN.to_string()),
+        lost => lost,
+    })
+}
+
+/// How the answer to one named request is read: the request's method, the largest answer, the job
+/// it is handed to, and the deadline.
+struct Reading<'a> {
+    method: &'a str,
+    largest: usize,
+    line: &'a Line,
+    until: Instant,
+}
+
+impl Reading<'_> {
+    /// `request` written whole to `stream`, and wiped; then its answer read.
+    fn after(&self, stream: &mut (impl Read + Write), request: Request) -> Result<(), Lost> {
+        // From the first write on nobody can tell how much the far side took.
+        for mut rest in [request.head.as_slice(), request.payload.as_slice()] {
+            while !rest.is_empty() {
+                let written = stream.write(rest).ok().filter(|n| *n > 0);
+                rest = &rest[written.ok_or(Lost::AfterBytesLeft)?..];
+            }
+        }
+        stream.flush().map_err(|_| Lost::AfterBytesLeft)?;
+        drop(request);
+        let mut reads = Reads {
+            stream,
+            buffer: Zeroizing::new([0; 8192]),
+            allowed: self.largest,
+            line: self.line,
+            until: self.until,
+        };
+        self.answer(&mut reads)
+    }
+
+    /// The answer read from `reads` and handed to the job as it comes: ONE head, then the entity's
+    /// bytes until the body is whole.
+    fn answer<S: Read>(&self, reads: &mut Reads<'_, S>) -> Result<(), Lost> {
+        let (mut body, mut whole) = self.head(reads)?;
+        while !whole {
+            let read = reads.next(matches!(body, Body::ToTheClose))?;
+            if read.is_empty() {
+                return body.closed();
+            }
+            whole = body.take(read, self.line)?;
+        }
+        Ok(())
+    }
+
+    /// The answer's head, read up to its end and handed to the job: the body it announces, and
+    /// whether the bytes that came with the head make that body whole.
+    fn head<S: Read>(&self, reads: &mut Reads<'_, S>) -> Result<(Body, bool), Lost> {
+        // What is read of the head is wiped when this returns: the far side may send a login back.
+        // Room for a common head is made at once, so that no copy of it is left behind unwiped.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(8192));
+        let mut starts_at = 0;
+        let head = loop {
+            let read = reads.next(false)?;
+            if read.is_empty() {
+                return Err(Lost::AfterBytesLeft);
+            }
+            bytes.extend_from_slice(read);
+            if let Some(head) = final_head(&bytes, &mut starts_at, self.method, self.largest)? {
+                break head;
+            }
+        };
+        let headers = handed_headers(&bytes[starts_at..head.body_at - 4]);
+        self.line.push(Event::Head {
+            status: head.status,
+            headers,
+        });
+        let mut body = Body::of(head, self.largest);
+        let whole = body.take(&bytes[head.body_at..], self.line)?;
+        Ok((body, whole))
+    }
+}
+
+/// The reads of one answer: none asks for more bytes than the largest answer still allows, and
+/// none is made while the job holds [`HELD_AT_MOST`] bytes its caller has not drained.
+struct Reads<'a, S> {
+    stream: &'a mut S,
+    /// What one read takes: wiped once the answer is read.
+    buffer: Zeroizing<[u8; 8192]>,
+    /// The bytes the largest answer still allows.
+    allowed: usize,
+    line: &'a Line,
+    until: Instant,
+}
+
+impl<S: Read> Reads<'_, S> {
+    /// The next bytes the far side wrote: none when it closed. With nothing allowed, an answer that
+    /// ends where the far side closes (`to_the_close`) is asked for one byte, kept nowhere: it is
+    /// whole only when the far side closed there. `Err`: the answer reached the bound, the deadline
+    /// ran out, the connection broke, or the job was dropped.
+    fn next(&mut self, to_the_close: bool) -> Result<&[u8], Lost> {
+        self.line.room(self.until)?;
+        if self.allowed == 0 && !to_the_close {
+            return Err(Lost::AfterBytesLeft);
+        }
+        let asked = self.allowed.clamp(1, self.buffer.len());
+        match self.stream.read(&mut self.buffer[..asked]) {
+            Ok(n) if n <= self.allowed => {
+                self.allowed -= n;
+                Ok(&self.buffer[..n])
+            }
+            _ => Err(Lost::AfterBytesLeft),
+        }
+    }
+}
+
+/// The answer's head, once it came whole: the first head in `bytes` from `starts_at` on that is no
+/// interim answer. Each interim answer (1xx) is passed over, `starts_at` moved behind it, and its
+/// bytes stay counted against the largest answer. `None`: it has not come whole yet. `Err`: a head
+/// this port does not read, one that names a length beside the transfer coding, or one whose
+/// length ends beyond the largest answer (such an answer is never read to its end).
+fn final_head(
+    bytes: &[u8],
+    starts_at: &mut usize,
+    method: &str,
+    largest: usize,
+) -> Result<Option<AnswerHead>, Lost> {
+    while let Some(end) = bytes[*starts_at..]
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+    {
+        let head_bytes = &bytes[*starts_at..*starts_at + end];
+        let head = AnswerHead::read(method, head_bytes, *starts_at + end + 4);
+        let head = head.ok_or(Lost::AfterBytesLeft)?;
+        if !(100..200).contains(&head.status) {
+            let beyond = matches!(head.ends, Ends::At(ends_at) if ends_at > largest);
+            return match beyond || a_length_beside_the_coding(head.ends, head_bytes) {
+                true => Err(Lost::AfterBytesLeft),
+                false => Ok(Some(head)),
+            };
+        }
+        *starts_at = head.body_at;
+    }
+    Ok(None)
+}
+
+/// True when the head of an answer whose body is chunked names a length too. The coding wins over
+/// the length (RFC 9112, 6.3), which asks a reader to handle such an answer as an error: it is how
+/// a request is smuggled. The ordinary send reads it by the coding; a named send reads no answer.
+fn a_length_beside_the_coding(ends: Ends, head: &[u8]) -> bool {
+    let a_length = || {
+        let mut fields = lines(head).skip(1).filter_map(field);
+        fields.any(|(name, _)| name.eq_ignore_ascii_case(b"content-length"))
+    };
+    matches!(ends, Ends::AfterTheLastChunk) && a_length()
+}
+
+/// What comes of an answer's body after its head.
+enum Body {
+    /// So many more bytes: the head names a length, or the answer has no body.
+    Sized(usize),
+    /// A body in the transfer coding "chunked".
+    Chunked(Dechunk),
+    /// A body that ends where the far side closes.
+    ToTheClose,
+}
+
+impl Body {
+    fn of(head: AnswerHead, largest: usize) -> Body {
+        match head.ends {
+            Ends::At(ends_at) => Body::Sized(ends_at - head.body_at),
+            Ends::AfterTheLastChunk => Body::Chunked(Dechunk::new(largest - head.body_at)),
+            Ends::WhereTheFarSideCloses => Body::ToTheClose,
+        }
+    }
+
+    /// Hands `line` the entity's bytes `read` holds. True: the body is whole; what stands behind
+    /// its end is dropped.
+    fn take(&mut self, read: &[u8], line: &Line) -> Result<bool, Lost> {
+        match self {
+            Body::Sized(left) => {
+                let taken = (*left).min(read.len());
+                line.chunk(&read[..taken]);
+                *left -= taken;
+                Ok(*left == 0)
+            }
+            Body::Chunked(coded) => {
+                let whole = coded.take(read, &mut |data| line.chunk(data));
+                whole.map_err(|_| Lost::AfterBytesLeft)
+            }
+            Body::ToTheClose => {
+                line.chunk(read);
+                Ok(false)
+            }
+        }
+    }
+
+    /// What the far side's close makes of the body: whole when it ends there (over TLS: where the
+    /// far side closed its session), cut short otherwise.
+    fn closed(&self) -> Result<(), Lost> {
+        match self {
+            Body::ToTheClose => Ok(()),
+            _ => Err(Lost::AfterBytesLeft),
+        }
+    }
+}
+
+/// A body in the transfer coding "chunked" decoded as it comes, by the grammar `unchunked` reads a
+/// whole one with, and under its bound: the data of each chunk is handed on as it comes; the size
+/// lines, the extensions, the line ends and the trailers are read and dropped.
+struct Dechunk {
+    /// The size line or the trailer being read, up to and with its line end.
+    line: Zeroizing<Vec<u8>>,
+    /// The coded bytes taken so far.
+    at: usize,
+    /// What the largest answer leaves for the coded body: a chunk whose size line says that it ends
+    /// beyond it is refused at its size line.
+    room: usize,
+    state: Coded,
+}
+
+/// Where a chunked body stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Coded {
+    /// In a chunk's size line.
+    Size,
+    /// In a chunk's data, so many of its bytes still to come.
+    Data(usize),
+    /// In the line end behind a chunk's data, so many of its two bytes come.
+    DataEnd(usize),
+    /// In a line after the last chunk: a trailer, or the empty line that ends the body.
+    Trailer,
+    /// The body is whole.
+    Whole,
+}
+
+impl Dechunk {
+    fn new(room: usize) -> Dechunk {
+        Dechunk {
+            line: Zeroizing::new(Vec::new()),
+            at: 0,
+            room,
+            state: Coded::Size,
+        }
+    }
+
+    /// Takes `coded`, the next bytes of the body, and hands `data` the data they hold, in order.
+    /// True: the body is whole (what stands behind its end is dropped). `Err`: the bytes are no
+    /// chunked body, for the reason `unchunked` gives.
+    fn take(
+        &mut self,
+        mut coded: &[u8],
+        data: &mut impl FnMut(&[u8]),
+    ) -> Result<bool, &'static str> {
+        while !coded.is_empty() && self.state != Coded::Whole {
+            let taken = self.step(coded, data)?;
+            coded = &coded[taken..];
+        }
+        Ok(self.state == Coded::Whole)
+    }
+
+    /// Takes what of `coded` the state reads, and says how many bytes that was.
+    fn step(&mut self, coded: &[u8], data: &mut impl FnMut(&[u8])) -> Result<usize, &'static str> {
+        let taken = match self.state {
+            Coded::Data(left) => {
+                let taken = left.min(coded.len());
+                data(&coded[..taken]);
+                self.state = if taken == left {
+                    Coded::DataEnd(0)
+                } else {
+                    Coded::Data(left - taken)
+                };
+                taken
+            }
+            Coded::DataEnd(came) if coded[0] == b"\r\n"[came] => {
+                self.state = if came == 0 {
+                    Coded::DataEnd(1)
+                } else {
+                    Coded::Size
+                };
+                1
+            }
+            Coded::DataEnd(_) => return Err(CHUNK_LIES),
+            Coded::Size | Coded::Trailer => {
+                let line_end = coded.iter().position(|b| *b == b'\n');
+                let taken = line_end.map_or(coded.len(), |at| at + 1);
+                self.line.extend_from_slice(&coded[..taken]);
+                taken
+            }
+            Coded::Whole => coded.len(),
+        };
+        self.at += taken;
+        if self.line.ends_with(b"\r\n") {
+            self.line_came()?;
+        }
+        Ok(taken)
+    }
+
+    /// Reads the line that came whole, a size line or a line after the last chunk, and wipes it.
+    fn line_came(&mut self) -> Result<(), &'static str> {
+        let line = &self.line[..self.line.len() - 2];
+        let next = match self.state {
+            Coded::Size => self.after_size_line(line),
+            _ => after_trailer(line),
+        };
+        self.line.zeroize();
+        self.state = next?;
+        Ok(())
+    }
+
+    /// What follows the size line `line`: the chunk's data, or the trailers after the last chunk.
+    fn after_size_line(&self, line: &[u8]) -> Result<Coded, &'static str> {
+        let size = chunk_size(line)?;
+        if size == 0 {
+            return Ok(Coded::Trailer);
+        }
+        let room = self.room.checked_sub(2);
+        let ends_at = self.at.checked_add(size);
+        let within = ends_at.is_some_and(|ends_at| room.is_some_and(|room| ends_at <= room));
+        within
+            .then_some(Coded::Data(size))
+            .ok_or(CHUNK_BEYOND_THE_BOUND)
+    }
+}
+
+/// What follows `line`, a line after the last chunk: the body is whole at an empty line, and every
+/// other line is a field.
+fn after_trailer(line: &[u8]) -> Result<Coded, &'static str> {
+    match (line.is_empty(), field(line)) {
+        (true, _) => Ok(Coded::Whole),
+        (false, Some(_)) => Ok(Coded::Trailer),
+        (false, None) => Err(TRAILER_IS_NO_FIELD),
+    }
+}
+
+/// What a worker hands its job, and what the job tells its worker.
+#[derive(Default)]
+struct Line {
+    shared: Mutex<Shared>,
+    /// Woken by a drain and by the job's drop: a worker that waits for room reads on, or stops.
+    drained: Condvar,
+}
+
+#[derive(Default)]
+struct Shared {
+    /// What came and was not drained yet, in order.
+    events: Vec<Event>,
+    /// The bytes of the entity in `events`.
+    held: usize,
+    /// The job has its end: nothing more is handed to it.
+    ended: bool,
+    /// The job was dropped: its worker stops, and nothing is kept for it.
+    dropped: bool,
+    /// The worker's connection while it holds one: the job's drop shuts it.
+    socket: Option<TcpStream>,
+}
+
+impl Line {
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands the job `event`, unless it has its end or was dropped.
+    fn push(&self, event: Event) {
+        let mut shared = self.shared();
+        if shared.ended || shared.dropped {
+            return;
+        }
+        if let Event::Chunk(bytes) = &event {
+            shared.held += bytes.len();
+        }
+        shared.ended = matches!(event, Event::End(_));
+        shared.events.push(event);
+    }
+
+    /// Hands the job the next bytes of the entity, when there are any.
+    fn chunk(&self, data: &[u8]) {
+        if !data.is_empty() {
+            self.push(Event::Chunk(data.to_vec()));
+        }
+    }
+
+    /// Hands the job its end: the first end handed is the one, and nothing comes after it.
+    fn end(&self, end: End) {
+        self.push(Event::End(end));
+    }
+
+    /// Keeps a handle of the worker's connection, which the job's drop shuts. `Err`: the job was
+    /// dropped already, or no handle could be kept (then a drop could not stop the worker at once,
+    /// and nothing is sent).
+    fn hold(&self, socket: &TcpStream) -> Result<(), Lost> {
+        let mut shared = self.shared();
+        let handle = socket.try_clone().ok().filter(|_| !shared.dropped);
+        let why = || Lost::BeforeAnyByte("the send was stopped before it connected".to_string());
+        shared.socket = Some(handle.ok_or_else(why)?);
+        Ok(())
+    }
+
+    /// Lets the worker's connection go.
+    fn let_go(&self) {
+        self.shared().socket.take();
+    }
+
+    /// Waits while the job holds [`HELD_AT_MOST`] bytes its caller has not drained: until a drain,
+    /// the job's drop or `until`. `Err`: the job was dropped, or the deadline ran out.
+    fn room(&self, until: Instant) -> Result<(), Lost> {
+        let mut shared = self.shared();
+        while shared.held >= HELD_AT_MOST && !shared.dropped {
+            let wait = left(until).ok_or(Lost::AfterBytesLeft)?;
+            let woken = self.drained.wait_timeout(shared, wait);
+            shared = woken.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        match shared.dropped {
+            true => Err(Lost::AfterBytesLeft),
+            false => Ok(()),
+        }
+    }
+}
+
+/// The live job of one named send ([`start`]).
+struct Live(Arc<Line>);
+
+impl Job for Live {
+    fn drain(&mut self) -> Vec<Event> {
+        let mut shared = self.0.shared();
+        shared.held = 0;
+        let events = std::mem::take(&mut shared.events);
+        drop(shared);
+        self.0.drained.notify_all();
+        events
+    }
+}
+
+impl Drop for Live {
+    /// Stops the send: its connection is shut at once (a read or a write the worker waits in ends),
+    /// the worker reads and sends nothing more, and what came and was not drained is wiped.
+    fn drop(&mut self) {
+        let mut shared = self.0.shared();
+        shared.dropped = true;
+        if let Some(socket) = shared.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        for event in &mut shared.events {
+            if let Event::Chunk(bytes) = event {
+                bytes.zeroize();
+            }
+        }
+        shared.events.clear();
+        drop(shared);
+        self.0.drained.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Network, unchunked};
+    use super::*;
+    use core_base::fingerprint::Purpose;
+    use core_pack_api::decls::setting::Value;
+
+    /// What the largest answer leaves for a coded body in these tests, as in the whole reading's.
+    const ROOM: usize = 1_000;
+
+    fn endpoint(url: &str) -> Endpoint {
+        let entry = [("url", url), ("transport", "sse")];
+        let entry = entry.map(|(key, text)| (key.to_string(), Value::Text(text.to_string())));
+        Endpoint::parse(&Value::Map(entry.into())).expect("a named endpoint")
+    }
+
+    /// What a decoder made of `parts`, fed in order: whether the body is whole and the data handed
+    /// on, or the reason the bytes are no chunked body.
+    fn fed<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Result<(bool, Vec<u8>), &'static str> {
+        let (mut decoder, mut data, mut whole) = (Dechunk::new(ROOM), Vec::new(), false);
+        for part in parts {
+            whole = decoder.take(part, &mut |bytes| data.extend_from_slice(bytes))?;
+        }
+        Ok((whole, data))
+    }
+
+    /// The door "a chunked body read as it comes is read as the whole reading reads it": for
+    /// bodies whole, cut, malformed and beyond the bound, every prefix, fed in two parts split
+    /// anywhere and byte by byte, is what `unchunked` reads of the same prefix: the same data once
+    /// it is whole, the same reason when it is no chunked body, and not whole yet otherwise. The
+    /// one difference is a byte early: the line end behind a chunk's data is read a byte at a
+    /// time, so a first byte that is no carriage return names there and then the fault the whole
+    /// body has (`unchunked` names it once the line end's second byte came).
+    #[test]
+    fn a_chunked_body_read_as_it_comes_is_read_as_the_whole_reading_reads_it_at_every_split() {
+        let bodies: [&[u8]; 19] = [
+            b"6\r\nqueued\r\n0\r\n\r\n",
+            b"3\r\nque\r\nb;made-up=1\r\nued as 7 on\r\n0\r\nX-Made-Up: one\r\n\r\n",
+            b"A\r\n a Tuesday\r\n0\r\nX-Made-Up: one\r\nX-Second: two\r\n\r\n",
+            b"0\r\n\r\n",
+            b"6;made-up=\"a;b \\\" c\" ; second=2 \r\nqueued\r\n0 \t\r\n\r\n",
+            b"3\r\nqueued\r\n0\r\n\r\n",
+            b"7\r\nqueued\r\n0\r\n\r\n",
+            b"six\r\nqueued\r\n0\r\n\r\n",
+            b" 6\r\nqueued\r\n0\r\n\r\n",
+            b"6\n\r\nqueued\r\n0\r\n\r\n",
+            b"6 made-up\r\nqueued\r\n0\r\n\r\n",
+            b"6\r\nqueued\r\n0;made-up=\x01\r\n\r\n",
+            b"6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n",
+            b"6\r\nqueued\r\n0\r\nX-Made-Up: o\x00ne\r\n\r\n",
+            b"fffffffffffffffff\r\nqueued\r\n0\r\n\r\n",
+            b"fffff\r\nqueued\r\n0\r\n\r\n",
+            b"3e9\r\nque",
+            b"3e1\r\nque",
+            b"6\r\nqueued\rX0\r\n\r\n",
+        ];
+        for body in bodies {
+            let whole_body = unchunked(body, ROOM);
+            for end in 0..=body.len() {
+                let prefix = &body[..end];
+                let read_whole = unchunked(prefix, ROOM);
+                let expected = |fed: Result<(bool, Vec<u8>), &'static str>| match &read_whole {
+                    Ok(Some(data)) => fed == Ok((true, data.clone())),
+                    Ok(None) => match fed {
+                        Ok((whole, _)) => !whole,
+                        Err(early) => whole_body == Err(early),
+                    },
+                    Err(why) => fed == Err(*why),
+                };
+                for split in 0..=end {
+                    let parts = [&prefix[..split], &prefix[split..]];
+                    assert!(
+                        expected(fed(parts)),
+                        "{body:?} cut at {end}, split at {split}"
+                    );
+                }
+                assert!(
+                    expected(fed(prefix.chunks(1))),
+                    "{body:?} cut at {end}, byte by byte"
+                );
+            }
+        }
+    }
+
+    /// The door "the `Host` of a named request is the authority its URL writes" (RFC 9112,
+    /// 3.2): the host with its port when the URL names one, and without the scheme's own port; an
+    /// IPv6 address in brackets.
+    #[test]
+    fn the_host_of_a_named_request_is_the_authority_its_url_writes() {
+        for (url, host) in [
+            ("https://mail.example/infer/v1", "mail.example"),
+            ("https://mail.example:443", "mail.example"),
+            ("https://mail.example:8443/infer/v1", "mail.example:8443"),
+            ("https://mail.example:80", "mail.example:80"),
+            ("http://127.0.0.1/infer", "127.0.0.1"),
+            ("http://127.0.0.1:8080", "127.0.0.1:8080"),
+            ("http://127.0.0.1:443", "127.0.0.1:443"),
+            ("http://[::1]:8080", "[::1]:8080"),
+            ("https://[::1]", "[::1]"),
+        ] {
+            assert_eq!(host_header(&endpoint(url)), host, "{url}");
+        }
+    }
+
+    /// The door "the login and the payload are wiped on every way out": the wire request a named
+    /// send was handed holds neither once it was checked, whether the request leaves or is refused,
+    /// and the head that leaves is the one place the login is written.
+    #[test]
+    fn the_placed_login_and_the_payload_are_wiped_whether_the_request_leaves_or_is_refused() {
+        let port = HttpPort::new(Network::reaching_nothing());
+        let endpoint = endpoint("http://127.0.0.1:8080/infer/v1");
+        let login = b"Bearer stand-in-access-0001";
+        let act = Id::of(Purpose::new("test.host.named"), &[b"one act".as_slice()]);
+        for (what, destination, own) in [
+            ("it leaves", "127.0.0.1:8080", None),
+            ("another host", "127.0.0.1:8081", None),
+            (
+                "a header the host writes",
+                "127.0.0.1:8080",
+                Some(("Host", "elsewhere")),
+            ),
+        ] {
+            let mut wire = WireRequest {
+                act,
+                number: 0,
+                destination: destination.to_string(),
+                method: "POST".to_string(),
+                path: "/infer/v1/chat".to_string(),
+                query: Vec::new(),
+                headers: own
+                    .map(|(n, v): (&str, &str)| (n.to_string(), v.to_string()))
+                    .into_iter()
+                    .collect(),
+                header: Some(("authorization".to_string(), login.to_vec())),
+                payload: b"refresh_token=stand-in-refresh-0001".to_vec(),
+                is_look_up: false,
+                within_ms: None,
+            };
+            let checked = checked(&port, &endpoint, act, &mut wire);
+            assert_eq!(checked.is_ok(), what == "it leaves", "{what}");
+            let placed = wire.header.as_ref().map(|(_, value)| value.as_slice());
+            assert_eq!(
+                (placed, wire.payload.as_slice()),
+                (Some(&[][..]), &[][..]),
+                "{what}"
+            );
+            if let Ok(leaving) = checked {
+                let head = leaving.request.head.as_slice();
+                assert!(
+                    head.windows(login.len()).any(|window| window == login),
+                    "{what}"
+                );
+            }
+        }
+    }
+}

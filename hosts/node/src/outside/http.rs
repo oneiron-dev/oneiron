@@ -40,10 +40,18 @@
 //! "unknown", and no part of a body is handed on. One that has no
 //! body by HTTP's rules (to HEAD; 204; 304): at the end of its head. An interim answer (1xx) is passed over for
 //! the answer after it.
+//!
+//! A named send (`OutsidePort::start_named`) is made of the same parts, to the endpoint it names and
+//! to no row of the table, and its answer is handed back as it comes, by a job of its own: `named`.
+
+mod named;
 
 use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
+use core_gate::host::named::Job;
 use core_pack_api::FarAnswer;
+use core_pack_api::outside::named::Endpoint;
 use core_secret::broker::percent_encoded;
 use rustls::client::Resumption;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -491,6 +499,18 @@ impl OutsidePort for HttpPort {
         wipe(&mut wire);
         told
     }
+
+    /// A named send, to the endpoint it names and to no row of the network table: its job reads
+    /// the answer beside the caller's loop and hands it on as it comes (`named`). Every way it
+    /// ends is told by the job's end, so the port starts every named send it is asked for.
+    fn start_named(
+        &self,
+        endpoint: &Endpoint,
+        sent_under: Id,
+        wire_bytes: &[u8],
+    ) -> Result<Box<dyn Job>, Refusal> {
+        Ok(named::start(self, endpoint, sent_under, wire_bytes))
+    }
 }
 
 /// The header the broker placed the login in, when the request names one.
@@ -581,14 +601,7 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
     let (mut chunks, mut at) = (Vec::new(), 0);
     loop {
         let Some((size_line, data_at)) = line(at) else { return Ok(None) };
-        // The size is the hex digits the line starts with (RFC 9112, 7.1): nothing stands before them, and
-        // behind them only what the grammar of a chunk's extension allows.
-        let (digits, behind) = size_line.split_at(size_line.iter().position(|b| !b.is_ascii_hexdigit()).unwrap_or(size_line.len()));
-        let hex = std::str::from_utf8(digits).ok().filter(|digits| !digits.is_empty());
-        let size = hex.and_then(|digits| usize::from_str_radix(digits, 16).ok()).ok_or(NO_HEX_SIZE)?;
-        if !is_chunk_extensions(behind) {
-            return Err(NO_CHUNK_EXTENSION);
-        }
+        let size = chunk_size(size_line)?;
         if size == 0 {
             // After the last chunk: the trailers, one line each, up to an empty line.
             let mut at = data_at;
@@ -609,6 +622,17 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
         }
         at = ends_at + 2;
     }
+}
+
+/// The size a chunk's size line says (RFC 9112, 7.1): the hex digits the line starts with, nothing
+/// standing before them, and behind them only what the grammar of a chunk's extension allows. The
+/// one reading of a size line, for a body read whole ([`unchunked`]) and one read as it comes.
+fn chunk_size(size_line: &[u8]) -> Result<usize, &'static str> {
+    let digits_end = size_line.iter().position(|b| !b.is_ascii_hexdigit());
+    let (digits, behind) = size_line.split_at(digits_end.unwrap_or(size_line.len()));
+    let hex = std::str::from_utf8(digits).ok().filter(|digits| !digits.is_empty());
+    let size = hex.and_then(|digits| usize::from_str_radix(digits, 16).ok()).ok_or(NO_HEX_SIZE)?;
+    is_chunk_extensions(behind).then_some(size).ok_or(NO_CHUNK_EXTENSION)
 }
 
 const NO_HEX_SIZE: &str = "a chunk's size is no hex number this machine counts to";
