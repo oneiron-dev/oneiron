@@ -1,6 +1,8 @@
 //! A team at work on one task: `plan.team.start`, `plan.team.vote`, `plan.team.submit`, `plan.team.record`,
 //! `plan.team.get`. The team and each ballot are rows written from the task: its readers read them and its erase
-//! takes them. The count and the pick are read from the rows, which meet as a set.
+//! takes them. The count and the pick are read from the rows, which meet as a set. A team of peers is its roster
+//! alone: each peer takes its own task of the board under the team's task through the tasks pack, the team keeps
+//! no ballot and no pick, and it reads as closed while its task reads as ended.
 
 use super::plan::task_key;
 use super::{Act, Nested, done, encode};
@@ -9,7 +11,7 @@ use crate::market::{MarketMode, MarketRefusal, Member, Shares, Submission, close
 use crate::team_observations::tally_choices;
 use crate::team_shape::CoordinationPattern;
 use crate::{ceilings, keys, kinds, leans_on, purposes, receipts, words};
-use core_pack_api::Answer;
+use core_pack_api::{Answer, HeldAct};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriterClass, record_key};
@@ -194,8 +196,10 @@ impl Act<'_> {
     /// `plan.team.submit`: the member's result. The words are a record written from the task; the ballot holds its
     /// id. In a market every submission stands as a candidate of its own, as the old market kept each one; in
     /// another team a later submission of the same member stands in place of the one before, whose record is kept.
+    /// A team of peers takes none: each peer's result is the result of the task of the board it took.
     pub fn team_submit(&self, args: SubmitArgs) -> Result<Answer, Refusal> {
         let team = self.open_team_of_a_member(args.task, args.team, false)?;
+        no_ballot_in_a_team_of_peers(&team, "submission")?;
         // The harness and the model behind a submission are read from the owner's pairing or the seat's own
         // receipt, never stated (the old engine's fix 10660). Neither is handed to a body yet (need PLAN-N4), so a
         // stated one is refused and none is stored: a member's word is no provenance.
@@ -238,7 +242,8 @@ impl Act<'_> {
     /// written once; the other members' results are archived, not destroyed. A market: the referee's verdict on
     /// one candidate, read from what the referee's sealed run proved and charged to the member's share; from the
     /// lead or an Owner, naming a member, an override, which is logged beside the referee's result and moves no
-    /// award; from the lead, naming nobody, THE CLOSE, which settles the award once.
+    /// award; from the lead, naming nobody, THE CLOSE, which settles the award once. A team of peers has no pick:
+    /// its lead closes the board's task in the tasks pack.
     pub fn team_record(&self, args: RecordArgs) -> Result<Answer, Refusal> {
         let team = self.load_team(args.task, args.team)?;
         let ballots = self.ballots(&team);
@@ -252,6 +257,7 @@ impl Act<'_> {
         if team.row.lead != self.me() {
             return Err(Refusal::new(words::NOT_OF_THE_TEAM, "only the team's lead records its pick"));
         }
+        no_ballot_in_a_team_of_peers(team, "pick")?;
         let count = count_of(team, ballots);
         if let Some(stands) = ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Pick) {
             // The pick is written once: the same record again answers it; another pick is refused.
@@ -385,7 +391,26 @@ impl Act<'_> {
         Err(Refusal::new(words::VERDICT_NOT_PROVED, "nothing hands this pack what the referee's sealed run proved (its score, its metered units): the verdict's own numbers are not taken"))
     }
 
-    /// `plan.team.get`: the team, its ballots, the count and the pick.
+    /// Whether the team is closed. A team that is no team of peers is closed by its own rows (`by_its_rows`: the
+    /// lead's pick, or a market's close). A team of peers has neither: it is closed while its task reads as ended
+    /// now, as the tasks pack's own read shows the task to the caller. A held read holds the answer (`Err`) and a
+    /// refused one refuses it; an answer withheld today is never read as open or as closed.
+    fn team_closed(&self, team: &Team, by_its_rows: bool) -> Result<Result<bool, HeldAct>, Refusal> {
+        if !of_peers(team) {
+            return Ok(Ok(by_its_rows));
+        }
+        match self.task_seen(team.row.task)? {
+            Nested::Done(seen) => Ok(Ok(forms::tasks::is_end(seen.state))),
+            Nested::Held(held) => Ok(Err(held)),
+            Nested::DoneBefore => Err(Refusal::new(
+                words::TASK_NOT_AT_HAND,
+                "the task's answer is withheld today: whether its team of peers is closed is not guessed",
+            )),
+        }
+    }
+
+    /// `plan.team.get`: the team, its ballots, the count and the pick. A team of peers has none of them, and is
+    /// closed while its task reads as ended.
     pub fn team_get(&self, args: TeamRef) -> Result<Answer, Refusal> {
         let team = self.load_team(args.task, args.team)?;
         let ballots = self.ballots(&team);
@@ -398,6 +423,10 @@ impl Act<'_> {
                 let pick = ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Pick).map(|ballot| ballot.row.member);
                 (pick, pick.is_some())
             }
+        };
+        let closed = match self.team_closed(&team, closed)? {
+            Ok(closed) => closed,
+            Err(held) => return Ok(Answer::waiting_on(held)),
         };
         let count = count_of(&team, &ballots).map(|count| count.into_iter().collect());
         let seen = ballots
@@ -430,6 +459,22 @@ fn count_of(team: &Team, ballots: &[Ballot]) -> Option<BTreeMap<Id, u32>> {
 
 fn votes_for(count: &Option<BTreeMap<Id, u32>>, member: Id) -> u32 {
     count.as_ref().and_then(|count| count.get(&member).copied()).unwrap_or(0)
+}
+
+/// Whether the team is a team of peers.
+fn of_peers(team: &Team) -> bool {
+    team.row.pattern == CoordinationPattern::Peer.as_str()
+}
+
+/// A team of peers keeps no ballot and no pick: each peer takes its own task of the board, and its lead closes the
+/// board's task in the tasks pack. A submission or a pick for one is refused before anything is written (its vote
+/// is refused as every vote outside a team of the shape vote is).
+fn no_ballot_in_a_team_of_peers(team: &Team, what: &str) -> Result<(), Refusal> {
+    if of_peers(team) {
+        let why = format!("a team of peers has no {what}: each peer takes a task of the board");
+        return Err(Refusal::new(words::TEAM_MALFORMED, why));
+    }
+    Ok(())
 }
 
 /// A verdict counts only when the market's own referee wrote it.

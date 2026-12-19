@@ -1,7 +1,7 @@
 //! What every pack owes, and the doors the gate's sentences do not name: the reopen, the erase with the body
 //! switched off, the forms this pack sends to the tasks pack, the saved workflow, the shapes.
 
-use super::harness::{Plans, cut_of, definition, project, spec};
+use super::harness::{Member, Plans, cut_of, definition, need, project, spec};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
@@ -155,7 +155,9 @@ fn plan_shape_ranks_solo_first_then_the_shipped_shapes_of_a_team_and_refuses_mor
     let shapes: Shapes = plans.done(None, verbs::SHAPE, &ask("judge", vec!["stand-in-model".into()]));
     let seen: Vec<(&str, u32, u32, u32)> = shapes.shapes.iter().map(|shape| (shape.shape.as_str(), shape.width, shape.score, shape.runs)).collect();
     assert_eq!(seen[0], ("solo", 1, 500, 0), "solo first: at equal rate one agent costs the least");
-    assert_eq!(seen.len(), 6, "solo and the five shipped shapes, each at its floor width");
+    assert_eq!(seen.len(), 7, "solo and the six shipped shapes, each at its floor width");
+    let peer = seen.iter().find(|shape| shape.0 == "peer:2").expect("peers at their floor of two");
+    assert_eq!(*peer, ("peer:2", 2, 500, 0), "the peers at their floor: neutral, and no runs");
     let vote = seen.iter().find(|shape| shape.0 == "vote:3").expect("a vote of three");
     let committee = seen.iter().find(|shape| shape.0 == "committee:3").expect("a committee of three");
     assert_eq!((vote.2, committee.2), (650, 500), "on a type its line names a shape stands at the line's prior, elsewhere at the shipped one");
@@ -309,5 +311,395 @@ fn a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_
     for words in [&b"orchard relocation"[..], b"dig the trenches"] {
         let holding = plans.holding(words);
         assert!(holding.is_empty(), "rows that still hold the erased project's plan: {holding:?}");
+    }
+}
+
+/// The peers' shape is ranked through the ordinary quotes, never put after the cut of the count: success per unit
+/// of spend, then the narrower, then the candidate's id. It is quoted once for each distinct model, at its floor.
+#[test]
+fn plan_shape_ranks_the_peers_shape_with_the_other_shapes_for_each_distinct_model_and_the_count_cuts_that_ranking() {
+    let mut plans = Plans::open();
+    let ask = |models: &[&str], count: u32| ShapeArgs {
+        need: "pack the crates".into(),
+        type_node: "judge".into(),
+        models: models.iter().map(|model| (*model).to_owned()).collect(),
+        count,
+    };
+    let tokens = |shapes: Shapes| -> Vec<String> {
+        shapes.shapes.into_iter().map(|shape| shape.shape).collect()
+    };
+    let order =
+        ["solo", "ceo_decides:2", "market:2", "peer:2", "vote:3", "committee:3", "rotation:3"];
+    let all: Shapes = plans.done(None, verbs::SHAPE, &ask(&["stand-in-model"], 0));
+    assert_eq!(tokens(all), order, "one agent first, then two, then three");
+    // A count answers a prefix of that ranking: three leave the peers out, four end with them.
+    for count in 1..=7 {
+        let cut: Shapes = plans.done(None, verbs::SHAPE, &ask(&["stand-in-model"], count));
+        assert_eq!(tokens(cut), order[..count as usize], "the first {count}");
+    }
+    let twice = ask(&["stand-in-b", "stand-in-a", "stand-in-b"], 0);
+    let two: Shapes = plans.done(None, verbs::SHAPE, &twice);
+    let peers: Vec<(String, u32, String, u32, u32)> = two
+        .shapes
+        .into_iter()
+        .filter(|shape| shape.pattern == "peer")
+        .map(|shape| (shape.shape, shape.width, shape.model, shape.score, shape.runs))
+        .collect();
+    let quote = |model: &str| ("peer:2".to_owned(), 2, model.to_owned(), 500, 0);
+    assert_eq!(peers, [quote("stand-in-a"), quote("stand-in-b")], "one for each model");
+}
+
+/// The lead cuts with the peers' shape at its width and reads the choices back; a new cut with another shape leaves
+/// the earlier cut as it was cut. A launch starts no team: the cut of peers is refused at its launch, which starts
+/// no child and writes no row of a launch.
+#[test]
+fn a_cut_of_peers_reads_back_as_it_was_cut_and_its_launch_is_refused_and_starts_nothing() {
+    let mut plans = Plans::open();
+    let lee = plans.lead("Lee");
+    let mut specs = vec![spec("north", "pack the north crates", &[])];
+    specs[0].definition = Some(definition("packer"));
+    let alone = plans.cut(Some(&lee), &cut_of("the harvest, alone", None, specs.clone()));
+    let mut peers = cut_of("the harvest, by peers", None, specs);
+    peers.choices = forms::Choices { shape: "peer:2".into(), models: Vec::new(), width: 2 };
+    let plan = plans.cut(Some(&lee), &peers);
+    assert_eq!(plans.plan(Some(&lee), plan).choices, peers.choices);
+    assert_eq!(plans.plan(Some(&lee), alone).choices.shape, "solo", "the earlier cut stands");
+    // Peers are two or more, and spelt as the token writes them.
+    for (shape, width) in [("peer:1", 1), ("peer", 1), ("peer:2", 3), ("peers:2", 2), ("team-peer:2", 2)] {
+        let mut odd = peers.clone();
+        odd.choices = forms::Choices { shape: shape.into(), models: Vec::new(), width };
+        let refusal = plans.refused(Some(&lee), verbs::CUT, &odd);
+        assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{shape} at {width}");
+    }
+    let mut wider = peers.clone();
+    wider.choices = forms::Choices { shape: "peer:5".into(), models: Vec::new(), width: 5 };
+    plans.cut(Some(&lee), &wider);
+    plans.apply(Some(&lee), plan);
+    let refusal = plans.refused(Some(&lee), verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert_eq!(refusal.word, words::LAUNCH_NOT_AS_REVIEWED, "{}", refusal.why);
+    assert_eq!((plans.rows_of("plan.launch_row"), plans.rows_of("dispatch.run")), (0, 0));
+}
+
+/// The peers' board, through the Gate: the lead registers a roster of peers on a milestone and opens its task
+/// children, assigned to nobody, to take. Each peer finds the ready work under the milestone, takes a task of it,
+/// finishes it by its exact try and reads the other's result, all through the tasks pack: a second take loses, and
+/// a try that is not the one that stands finishes nothing. The team has no ballot, no count and no pick: a vote, a
+/// submission and a record are refused and write nothing. The lead checks the results and closes the milestone on
+/// the board, not by picking a peer, and the team reads as closed while the milestone reads as ended.
+#[test]
+fn a_team_of_peers_works_the_open_tasks_of_its_milestone_each_by_its_own_try_and_is_closed_with_the_milestone() {
+    use pack_tasks::forms::{AssignArgs, CreateArgs, Created, FinishArgs, ListArgs, Moved, NoteArgs};
+    use pack_tasks::forms::{Role, TaskRef, TaskSeen, TasksSeen};
+    use pack_tasks::verbs as tasks;
+    let mut plans = Plans::open();
+    let (lee, ann, bo) = (plans.lead("Lee"), plans.team_member("Ann"), plans.team_member("Bo"));
+    // The board: a milestone of the lead's, and its task children, assigned to nobody and open to take.
+    let milestone = plans.task(Some(&lee), "pack the harvest", Role::Milestone);
+    let open_child = |plans: &mut Plans, line: &str| {
+        let args = CreateArgs {
+            parent: Some(milestone),
+            open_to_take: Some(true),
+            ..CreateArgs::line(line)
+        };
+        plans.done::<_, Created>(Some(&lee), tasks::CREATE, &args).task
+    };
+    let north = open_child(&mut plans, "pack the north crates");
+    let south = open_child(&mut plans, "pack the south crates");
+    // The roster on the milestone: two peers, the floor of the shape. The same start answers the same team, and
+    // another shape at the lead's slot is refused.
+    let start = forms::TeamStartArgs {
+        task: milestone,
+        pattern: "peer".into(),
+        lead_run: None,
+        members: vec![ann.id, bo.id],
+        referee: None,
+    };
+    let first: forms::TeamStarted = plans.done(Some(&lee), verbs::TEAM_START, &start);
+    let again: forms::TeamStarted = plans.done(Some(&lee), verbs::TEAM_START, &start);
+    assert_eq!((first.already_stood, again.team, again.already_stood), (false, first.team, true));
+    let other = forms::TeamStartArgs { pattern: "ceo_decides".into(), ..start.clone() };
+    let changed = plans.refused(Some(&lee), verbs::TEAM_START, &other);
+    assert_eq!(changed.word, words::TEAM_TERMS_CHANGED, "{}", changed.why);
+    assert_eq!(plans.rows_of("plan.team"), 1, "one roster");
+    let team = first.team;
+    let read = |plans: &mut Plans, who: &Member| -> forms::TeamSeen {
+        plans.done(Some(who), verbs::TEAM_GET, &forms::TeamRef { task: milestone, team })
+    };
+    let open = read(&mut plans, &ann);
+    assert_eq!(
+        (open.pattern.as_str(), open.lead, open.started_by, open.members.clone(), open.closed),
+        ("peer", lee.id, lee.id, vec![ann.id, bo.id], false)
+    );
+    let nothing = (open.ballots.is_empty(), open.count.clone(), open.pick, open.referee.clone());
+    assert_eq!(nothing, (true, None, None, None), "no ballot, no tally, no pick, no referee");
+    // No ballot and no pick, for the members and the lead who may cast them in another team: each is refused in
+    // the pack's word and writes nothing.
+    let vote = forms::VoteArgs { task: milestone, team, choice: ann.id };
+    let hand_in = forms::SubmitArgs {
+        task: milestone,
+        team,
+        result: "the north crates are packed".into(),
+        harness: String::new(),
+        model: String::new(),
+        bid: None,
+    };
+    let pick = forms::RecordArgs {
+        task: milestone,
+        team,
+        pick: Some(ann.id),
+        score: None,
+        charged: None,
+        digest: None,
+        candidate: None,
+        run: None,
+    };
+    let refused = [
+        plans.refused(Some(&ann), verbs::TEAM_VOTE, &vote).word,
+        plans.refused(Some(&lee), verbs::TEAM_VOTE, &vote).word,
+        plans.refused(Some(&bo), verbs::TEAM_SUBMIT, &hand_in).word,
+        plans.refused(Some(&lee), verbs::TEAM_RECORD, &pick).word,
+        plans.refused(Some(&lee), verbs::TEAM_RECORD, &forms::RecordArgs { pick: None, ..pick.clone() }).word,
+    ];
+    assert_eq!(refused, [words::TEAM_MALFORMED; 5]);
+    assert_eq!((plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (0, 0));
+    // Each peer finds the same ready work under the milestone.
+    let ready = |plans: &mut Plans, who: &Member| -> Vec<Id> {
+        let list = ListArgs { role: Some(Role::Task), ready_only: true, ..ListArgs::default() };
+        let seen: TasksSeen = plans.done(Some(who), tasks::LIST, &list);
+        let under = seen.tasks.into_iter().filter(|(_, task)| task.parent == Some(milestone));
+        under.map(|(_, task)| task.task).collect()
+    };
+    let seen_by_ann = ready(&mut plans, &ann);
+    assert!(seen_by_ann.len() == 2 && seen_by_ann.contains(&north) && seen_by_ann.contains(&south));
+    assert_eq!(ready(&mut plans, &bo), seen_by_ann, "the same ready work for both peers");
+    // Ann takes one; what she took is no peer's ready work any more, and a second take of it loses.
+    let ann_task = seen_by_ann[0];
+    let ann_try: Moved = plans.done(Some(&ann), tasks::TAKE, &TaskRef { task: ann_task });
+    let bo_task = if ann_task == north { south } else { north };
+    assert_eq!(ready(&mut plans, &bo), [bo_task], "Bo finds the task Ann did not take");
+    let late = plans.refused(Some(&bo), tasks::TAKE, &TaskRef { task: ann_task });
+    assert_eq!(late.word, pack_tasks::words::NOT_HOLDER, "{}", late.why);
+    let bo_first: Moved = plans.done(Some(&bo), tasks::TAKE, &TaskRef { task: bo_task });
+    // A try that is not the one that stands finishes nothing: Bo gives his first try back and takes the task
+    // again, and a finish named for the first try is refused.
+    let mut give_back = NoteArgs::new(bo_task, "the south crates were wet");
+    give_back.attempt = bo_first.attempt;
+    let _: Moved = plans.done(Some(&bo), tasks::GIVE_BACK, &give_back);
+    let bo_second: Moved = plans.done(Some(&bo), tasks::TAKE, &TaskRef { task: bo_task });
+    assert_ne!(bo_first.attempt, bo_second.attempt);
+    let finish = |task: Id, attempt: Option<Id>, result: &str| FinishArgs {
+        task,
+        attempt,
+        result: result.into(),
+        behind: None,
+        judged: None,
+    };
+    let (of_ann, of_bo) = ("forty crates packed by Ann", "thirty crates packed by Bo");
+    let stale = plans.refused(Some(&bo), tasks::FINISH, &finish(bo_task, bo_first.attempt, of_bo));
+    assert_eq!(stale.word, pack_tasks::words::CLOSED_TRY, "{}", stale.why);
+    // Each finishes by the exact try it holds, and reads the other's result.
+    let by_ann = finish(ann_task, ann_try.attempt, of_ann);
+    let _: Moved = plans.done(Some(&ann), tasks::FINISH, &by_ann);
+    let by_bo = finish(bo_task, bo_second.attempt, of_bo);
+    let _: Moved = plans.done(Some(&bo), tasks::FINISH, &by_bo);
+    let result_of = |plans: &mut Plans, who: &Member, task: Id| -> Option<String> {
+        let seen: TaskSeen = plans.done(Some(who), tasks::GET, &TaskRef { task });
+        seen.result.map(|result| result.text)
+    };
+    assert_eq!(result_of(&mut plans, &ann, bo_task).as_deref(), Some(of_bo));
+    assert_eq!(result_of(&mut plans, &bo, ann_task).as_deref(), Some(of_ann));
+    assert!(!read(&mut plans, &bo).closed, "the tasks of the board are done; the milestone is not");
+    // The lead checks both results and closes the milestone on the board, by the tasks pack's own moves.
+    for task in [north, south] {
+        assert!(result_of(&mut plans, &lee, task).is_some(), "the lead reads each result");
+    }
+    let to_the_lead = AssignArgs { task: milestone, to: lee.id };
+    let _: Moved = plans.done(Some(&lee), tasks::ASSIGN, &to_the_lead);
+    let held: Moved = plans.done(Some(&lee), tasks::ACCEPT, &TaskRef { task: milestone });
+    let checked = finish(milestone, held.attempt, "both rows of crates are checked");
+    let _: Moved = plans.done(Some(&lee), tasks::FINISH, &checked);
+    let closed = read(&mut plans, &ann);
+    let after = (closed.closed, closed.pick, closed.ballots.len(), closed.count);
+    assert_eq!(after, (true, None, 0, None), "closed with the milestone, with no pick");
+    // Closed is read from the milestone as it stands now: a redo opens it again, and the team with it.
+    let _: Moved = plans.done(Some(&lee), tasks::REDO, &NoteArgs::new(milestone, "one more row"));
+    assert!(!read(&mut plans, &bo).closed, "the milestone is open again");
+    assert_eq!((plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (0, 0));
+}
+
+/// Design ruling 20261219-1239: a peer roster that names its starter registers cleanly, the starter stays its lead,
+/// and the starter's own vote, submission and record are refused all the same and write nothing. One who is no
+/// member of the team is still told so.
+#[test]
+fn a_peer_roster_that_names_its_starter_registers_and_the_starters_vote_submission_and_record_are_refused() {
+    let mut plans = Plans::open();
+    let (lou, ann, dee) = (plans.lead("Lou"), plans.team_member("Ann"), plans.team_member("Dee"));
+    let task = plans.task(Some(&lou), "pack the harvest", pack_tasks::forms::Role::Milestone);
+    let start = forms::TeamStartArgs {
+        task,
+        pattern: " Peer ".into(),
+        lead_run: None,
+        members: vec![lou.id, ann.id],
+        referee: None,
+    };
+    let team = plans.done::<_, forms::TeamStarted>(Some(&lou), verbs::TEAM_START, &start).team;
+    let team_ref = forms::TeamRef { task, team };
+    let seen: forms::TeamSeen = plans.done(Some(&lou), verbs::TEAM_GET, &team_ref);
+    let roster = (seen.pattern.as_str(), seen.lead, seen.members, seen.closed);
+    assert_eq!(roster, ("peer", lou.id, vec![lou.id, ann.id], false), "lead and peer");
+    let vote = forms::VoteArgs { task, team, choice: ann.id };
+    let hand_in = forms::SubmitArgs {
+        task,
+        team,
+        result: "the crates are packed".into(),
+        harness: String::new(),
+        model: String::new(),
+        bid: None,
+    };
+    let pick = forms::RecordArgs {
+        task,
+        team,
+        pick: Some(lou.id),
+        score: None,
+        charged: None,
+        digest: None,
+        candidate: None,
+        run: None,
+    };
+    let refused = [
+        plans.refused(Some(&lou), verbs::TEAM_VOTE, &vote).word,
+        plans.refused(Some(&lou), verbs::TEAM_SUBMIT, &hand_in).word,
+        plans.refused(Some(&lou), verbs::TEAM_RECORD, &pick).word,
+    ];
+    assert_eq!(refused, [words::TEAM_MALFORMED; 3]);
+    let outsider = plans.refused(Some(&dee), verbs::TEAM_SUBMIT, &hand_in);
+    assert_eq!(outsider.word, words::NOT_OF_THE_TEAM, "{}", outsider.why);
+    assert_eq!((plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (0, 0));
+    // A peer roster names each peer once, two at the least, no referee and no lead's run that nothing proves.
+    let terms = forms::RefereeTerms {
+        kind: Name::new("referee.test_suite"),
+        rule: "suite/packing".into(),
+        digest: "stand-in-digest-0001".into(),
+        referee: dee.id,
+        pool: 1_000,
+    };
+    let with = |members: Vec<Id>, referee: Option<forms::RefereeTerms>, lead_run: Option<Id>| {
+        forms::TeamStartArgs { members, referee, lead_run, ..start.clone() }
+    };
+    let odd = [
+        (with(vec![ann.id, ann.id], None, None), words::TEAM_MALFORMED),
+        (with(vec![ann.id], None, None), words::TEAM_MALFORMED),
+        (with(vec![lou.id, ann.id], Some(terms), None), words::TEAM_MALFORMED),
+        (with(vec![lou.id, ann.id], None, Some(ann.id)), words::LEAD_RUN_NOT_PROVED),
+    ];
+    for (args, word) in odd {
+        let refusal = plans.refused(None, verbs::TEAM_START, &args);
+        assert_eq!(refusal.word, word, "{}", refusal.why);
+    }
+    // A roster is registered at its task's own place: from the world around that place it is refused.
+    let orchard = plans.vault.start_project("the orchard", project().world);
+    let create = pack_tasks::forms::CreateArgs::line("pack the orchard crates");
+    let made = pack_tasks::verbs::CREATE;
+    let inner: pack_tasks::forms::Created = plans.vault.owner(made, &create, orchard);
+    let around = forms::TeamStartArgs { task: inner.task, ..start.clone() };
+    let refusal = plans.refused(None, verbs::TEAM_START, &around);
+    assert_eq!(refusal.word, words::NOT_AT_THE_TASKS_PLACE, "{}", refusal.why);
+    assert_eq!(plans.rows_of("plan.team"), 1, "only the roster that registered");
+}
+
+/// A team of peers reads as closed exactly while its task reads as ended: done, failed, cancelled, and for an ask
+/// settled or withdrawn. An open task is no end.
+#[test]
+fn a_team_of_peers_reads_as_closed_while_its_task_is_failed_cancelled_settled_or_withdrawn_and_open_before() {
+    use pack_tasks::forms::{AnswerArgs, AskArgs, AskOption, AskSpec, Asked, Decide, DefaultBranch};
+    use pack_tasks::forms::{Moved, NoteArgs, Role, TaskRef};
+    use pack_tasks::verbs as tasks;
+    let mut plans = Plans::open();
+    let (lee, ann, bo) = (plans.lead("Lee"), plans.team_member("Ann"), plans.team_member("Bo"));
+    let peers_on = |plans: &mut Plans, task: Id| -> Id {
+        let start = forms::TeamStartArgs {
+            task,
+            pattern: "peer".into(),
+            lead_run: None,
+            members: vec![ann.id, bo.id],
+            referee: None,
+        };
+        plans.done::<_, forms::TeamStarted>(Some(&lee), verbs::TEAM_START, &start).team
+    };
+    let closed = |plans: &mut Plans, task: Id, team: Id| {
+        plans.done::<_, forms::TeamSeen>(Some(&lee), verbs::TEAM_GET, &forms::TeamRef { task, team }).closed
+    };
+    let ask = |plans: &mut Plans, what: &str| -> Id {
+        let yes = AskOption { id: "yes".into(), then: "the packing goes on".into() };
+        let spec = AskSpec {
+            what: what.into(),
+            options: vec![yes],
+            rec: None,
+            who: vec![bo.id],
+            need: 0,
+            decide: Some(Decide::First),
+            until: None,
+            default: DefaultBranch::Hold,
+            consult: false,
+            about: None,
+        };
+        plans.done::<_, Asked>(Some(&lee), tasks::ASK, &AskArgs { task: None, spec }).ask
+    };
+    let failed = plans.task(Some(&lee), "pack the east crates", Role::Milestone);
+    let cancelled = plans.task(Some(&lee), "pack the west crates", Role::Task);
+    let settled = ask(&mut plans, "may the crates be stacked?");
+    let withdrawn = ask(&mut plans, "may the crates be painted?");
+    let teams: Vec<(Id, Id)> = [failed, cancelled, settled, withdrawn]
+        .into_iter()
+        .map(|task| (task, peers_on(&mut plans, task)))
+        .collect();
+    for (task, team) in &teams {
+        assert!(!closed(&mut plans, *task, *team), "open before its task ends");
+    }
+    let fail = NoteArgs::new(failed, "the crates rotted");
+    let _: Moved = plans.done(Some(&lee), tasks::FAIL, &fail);
+    let cancel = NoteArgs::new(cancelled, "there is no west field");
+    let _: Moved = plans.done(Some(&lee), tasks::CANCEL, &cancel);
+    let answer = AnswerArgs { ask: settled, option: "yes".into(), evidence: Vec::new() };
+    let _: pack_tasks::forms::Answered = plans.done(Some(&bo), tasks::ANSWER, &answer);
+    let _: Moved = plans.done(Some(&lee), tasks::ASK_WITHDRAW, &TaskRef { task: withdrawn });
+    for (task, team) in &teams {
+        assert!(closed(&mut plans, *task, *team), "closed once its task ended");
+    }
+}
+
+/// The states this pack reads by number from `tasks.get` are the tasks pack's own, and an end of this pack's
+/// reading is the tasks pack's own end, state by state.
+#[test]
+fn the_state_numbers_this_pack_reads_are_the_tasks_packs_own_and_its_end_is_their_end() {
+    use pack_tasks::forms::TaskState;
+    let all = [
+        TaskState::Open,
+        TaskState::Assigned,
+        TaskState::Taken,
+        TaskState::Blocked,
+        TaskState::Unconfirmed,
+        TaskState::Done,
+        TaskState::Failed,
+        TaskState::Cancelled,
+        TaskState::Forked,
+        TaskState::Asked,
+        TaskState::Settled,
+        TaskState::Withdrawn,
+    ];
+    for (number, state) in (0u32..).zip(all) {
+        let bytes = postcard::to_allocvec(&state).expect("encodes");
+        let read: u32 = postcard::from_bytes(&bytes).expect("a state is its number");
+        assert_eq!((read, forms::tasks::is_end(read)), (number, state.is_end()), "{state:?}");
+    }
+    let named = [
+        (forms::tasks::STATE_DONE, TaskState::Done),
+        (forms::tasks::STATE_FAILED, TaskState::Failed),
+        (forms::tasks::STATE_CANCELLED, TaskState::Cancelled),
+        (forms::tasks::STATE_SETTLED, TaskState::Settled),
+        (forms::tasks::STATE_WITHDRAWN, TaskState::Withdrawn),
+    ];
+    for (number, state) in named {
+        assert_eq!(all.get(number as usize), Some(&state), "{number} names {state:?}");
     }
 }

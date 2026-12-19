@@ -336,7 +336,8 @@ pub struct VoteArgs {
     pub choice: Id,
 }
 
-/// `plan.team.submit`: the caller, a member of the team, hands in a result (and in a market its bid).
+/// `plan.team.submit`: the caller, a member of the team, hands in a result (and in a market its bid). A team of
+/// peers takes none: each peer's result is the result of the task of the board it took.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmitArgs {
     pub task: Id,
@@ -358,7 +359,8 @@ pub struct BallotPut {
 }
 
 /// `plan.team.record`: the pick, by the team's lead. In a market, by the referee: its verdict with the score and
-/// the units of its own run that are charged to the member's share.
+/// the units of its own run that are charged to the member's share. A team of peers has no pick: its lead closes
+/// the board's task in the tasks pack.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordArgs {
     pub task: Id,
@@ -438,7 +440,8 @@ pub struct BallotSeen {
     pub archived: bool,
 }
 
-/// What `plan.team.get` answers: the team, its ballots, the count and the pick.
+/// What `plan.team.get` answers: the team, its ballots, the count and the pick. A team of peers has no ballot, no
+/// count and no pick.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamSeen {
     pub team: Id,
@@ -461,7 +464,9 @@ pub struct TeamSeen {
     pub count: Option<Vec<(Id, u32)>>,
     /// The pick the award follows (in a market: the referee's).
     pub pick: Option<Id>,
-    /// True when the team is finished: the lead's pick stands, or the market is closed and its award settled.
+    /// True when the team is finished: the lead's pick stands, or the market is closed and its award settled. A
+    /// team of peers, which has no pick, is closed while its task reads as ended now, as `tasks.get` shows
+    /// the task to the caller ([`tasks::is_end`]).
     pub closed: bool,
 }
 
@@ -694,6 +699,21 @@ pub mod tasks {
 
     /// The state "done" as `tasks.get` answers it: the task has its result.
     pub const STATE_DONE: u32 = 5;
+    /// The other states no move leaves but a redo, as `tasks.get` answers them (their numbers in the order of the
+    /// names page): failed, cancelled, and an ask's settled and withdrawn.
+    pub const STATE_FAILED: u32 = 6;
+    pub const STATE_CANCELLED: u32 = 7;
+    pub const STATE_SETTLED: u32 = 10;
+    pub const STATE_WITHDRAWN: u32 = 11;
+
+    /// Whether a state `tasks.get` answers is an end, as the tasks pack reads its own (`TaskState::is_end`): done,
+    /// failed, cancelled, settled or withdrawn. A fork is no end: its owner resolves it.
+    pub const fn is_end(state: u32) -> bool {
+        matches!(
+            state,
+            STATE_DONE | STATE_FAILED | STATE_CANCELLED | STATE_SETTLED | STATE_WITHDRAWN
+        )
+    }
 
     /// `tasks.finish`: the result of the caller's open try (`judged` stands for the published `Option<Judged>`;
     /// this pack sends none).

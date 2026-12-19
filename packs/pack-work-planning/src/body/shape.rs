@@ -1,5 +1,5 @@
 //! `plan.shape`: the ranked shapes for a need, solo first, through the ported planner. The candidates are the
-//! solo seats and the five shipped pattern skills, each at its line's prior where the line names the need's type.
+//! solo seats and the six shipped pattern skills, each at its line's prior where the line names the need's type.
 //! What finished teams showed is not read yet (the record of an outcome is another pack's), so no candidate has
 //! runs of its own; a pattern skill the pack `skills` admits is not read either.
 

@@ -1,6 +1,6 @@
 // PORTED FROM crates/oneiron/src/team/team_shape.rs @ fc850abbb26
 //! The closed vocabulary of team shapes the planner commits to: who decides (the pattern) at a width. Solo is the
-//! width-1 shape the planner starts from; the five others are the pattern skills. Width has no count cap: a team
+//! width-1 shape the planner starts from; the six others are the pattern skills. Width has no count cap: a team
 //! runs at its floor or wider. The lessons are those of the team-shape skill, in the order it teaches them
 //! (also from `crates/oneiron/src/agent_dispatch/team_shape.rs`).
 
@@ -16,10 +16,21 @@ pub enum CoordinationPattern {
     Vote,
     Market,
     Rotation,
+    /// Peers on near-identical local jobs: each takes its own task of the board, and nobody decides between them
+    /// (no ballot, no pick). The lead closes the board's task.
+    Peer,
 }
 
 impl CoordinationPattern {
-    pub const ALL: [Self; 6] = [Self::Solo, Self::CeoDecides, Self::Committee, Self::Vote, Self::Market, Self::Rotation];
+    pub const ALL: [Self; 7] = [
+        Self::Solo,
+        Self::CeoDecides,
+        Self::Committee,
+        Self::Vote,
+        Self::Market,
+        Self::Rotation,
+        Self::Peer,
+    ];
 
     /// The pattern a token names: its own word, or the old aliases `ceo` and `council`; case and outer blanks
     /// are ignored. `None` for any other word.
@@ -32,6 +43,7 @@ impl CoordinationPattern {
             "vote" => Some(Self::Vote),
             "market" => Some(Self::Market),
             "rotation" => Some(Self::Rotation),
+            "peer" => Some(Self::Peer),
             _ => None,
         }
     }
@@ -46,6 +58,7 @@ impl CoordinationPattern {
             Self::Vote => "vote",
             Self::Market => "market",
             Self::Rotation => "rotation",
+            Self::Peer => "peer",
         }
     }
 
@@ -60,7 +73,7 @@ impl CoordinationPattern {
     pub const fn min_width(self) -> u32 {
         match self {
             Self::Solo => 1,
-            Self::CeoDecides | Self::Market => 2,
+            Self::CeoDecides | Self::Market | Self::Peer => 2,
             Self::Committee | Self::Vote | Self::Rotation => 3,
         }
     }
