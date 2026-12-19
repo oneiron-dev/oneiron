@@ -20,6 +20,7 @@ mod exchange;
 pub mod forms;
 pub mod kept_forms;
 mod lead_defaults;
+pub mod placed;
 pub mod room_pages;
 pub mod stream_text;
 pub mod turn_messages;
@@ -31,9 +32,10 @@ mod tests;
 pub use body::TalkBody;
 pub use declaration::{VERSION, declaration};
 
-/// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`].
+/// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`]
+/// plus [`placed::walk_all`] for the guarded wake input/output extension codecs.
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
-    forms::walk(w)
+    placed::walk_all(w)
 }
 
 use core_pack_api::base::register::Name;
@@ -82,6 +84,8 @@ pub mod kinds {
     pub const STREAM_PART: Name = Name::new("talk.stream.part");
     /// The newest take of a room's wake (`forms::WakeMark`), keyed under the room's conversation.
     pub const WAKE_MARK: Name = Name::new("talk.wake.mark");
+    /// The place-level fence and start accounting for guarded wakes (`placed::SlotState`), keyed by whole place.
+    pub const WAKE_SLOT: Name = Name::new("talk.wake.slot");
     /// A watch rule's last sample of each subject it watches, and each hit that made the lead's
     /// wake due: one for each rule, subject and episode or civil slot. Keyed under the room's
     /// conversation, so it goes with the conversation's erase.
@@ -204,6 +208,9 @@ pub mod keys {
     pub const READ_ROOM_PAGE_MAX: Name = Name::new("talk.read.room_page_max");
     /// Risky, Owner-only Vault map from exact place to return room, lead and typed handlers.
     pub const CARRY: Name = Name::new("talk.carry");
+    /// Risky, Owner-only Vault map from exact whole world to bound room, lead, issuing carrier,
+    /// authorised turn workload id and current authority revision. Empty by default.
+    pub const WAKE_PLACEMENT: Name = Name::new("talk.wake.placement");
 }
 
 /// The effect its writes reach. Not guarded.

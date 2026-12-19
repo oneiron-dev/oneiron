@@ -389,6 +389,7 @@ fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_
                 keys::LEAD_PLACES,
                 keys::CARRY,
                 keys::WATCH_RULES,
+                keys::WAKE_PLACEMENT,
             ]
             .contains(&key.name)
     }));

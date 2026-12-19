@@ -45,6 +45,7 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
     d.kinds.push(watch_hit());
+    d.kinds.push(wake_slot());
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -89,6 +90,11 @@ fn declared_kinds() -> Vec<KindDecl> {
 fn watch_hit() -> KindDecl {
     let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
     KindDecl::new(kinds::WATCH_HIT, kinds::WATCH_HIT, Shape::Table).goes_with(&conversation)
+}
+
+/// The place-level fence and K1 start accounting for guarded wakes, keyed by whole place.
+fn wake_slot() -> KindDecl {
+    KindDecl::new(kinds::WAKE_SLOT, kinds::WAKE_SLOT, Shape::Table)
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -228,6 +234,15 @@ fn declared_keys() -> Vec<KeyDecl> {
             keys::WATCH_RULES,
             Value::List(Vec::new()),
             Value::List(Vec::new()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
+        // Risky, Owner-signed per-world placement binding for guarded wakes (`body::placed_wake`).
+        KeyDecl::new(
+            keys::WAKE_PLACEMENT,
+            Value::Map(Default::default()),
+            Value::Map(Default::default()),
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Vault])

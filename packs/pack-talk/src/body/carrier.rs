@@ -10,8 +10,8 @@ use super::kept::{self, AnsweringTurn, Ask, IndexedAsk, IndexedJobEnd, IndexedRo
 use super::{Call, done, refuse};
 use crate::forms::{
     Addressed, CarryArgs, Decision, End, Handler, ItemDecision, PartArgs, PlaceAsk, PlaceAsksArgs,
-    PostArgs, ReadRoomArgs, RoomPage, RoutedAsks, Turn, TurnMark, TurnPlacing, WaitReason,
-    WakeArgs, WakeClock, WakeLine, WakeMark,
+    PostArgs, ReadRoomArgs, RoomAfter, RoomPage, RoutedAsks, Turn, TurnMark, TurnPlacing,
+    WaitReason, WakeArgs, WakeClock, WakeLine, WakeMark,
 };
 use crate::kept_forms::{
     conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key,
@@ -45,9 +45,9 @@ pub fn mark_key(room: Id) -> RowKey {
 }
 
 /// Only the lead's own row can supply the expectation for either kind of advance.
-struct LeadMark {
+pub(super) struct LeadMark {
     key: RowKey,
-    expected: Expected,
+    pub(super) expected: Expected,
 }
 
 impl LeadMark {
@@ -73,7 +73,7 @@ impl LeadMark {
         }
     }
 
-    fn put(self, place: Place, mark: &WakeMark) -> Result<Batch, Refusal> {
+    pub(super) fn put(self, place: Place, mark: &WakeMark) -> Result<Batch, Refusal> {
         let body = postcard::to_allocvec(mark).map_err(|_| {
             refuse(
                 words::INPUT_UNREADABLE,
@@ -240,10 +240,10 @@ fn due_token(wake: Option<Id>, turn: Option<Id>) -> Option<String> {
     Some(Id::of(DUE, &[note, answer]).to_hex())
 }
 
-enum Control {
+pub(super) enum Control {
     Manual,
     Paused,
-    Resumed(WakeClock),
+    Resumed { clock: WakeClock, resume_note: Id },
 }
 
 fn control(call: &Call<'_>, rows: &mut u64) -> Control {
@@ -272,13 +272,16 @@ fn control(call: &Call<'_>, rows: &mut u64) -> Control {
     let Some([gap_s, per_hour, deadline_s]) = limits else {
         return Control::Manual;
     };
-    Control::Resumed(WakeClock {
-        gap_s,
-        per_hour,
-        deadline_s,
-        stop_revision: note.id.to_hex(),
-        due_token: None,
-    })
+    Control::Resumed {
+        clock: WakeClock {
+            gap_s,
+            per_hour,
+            deadline_s,
+            stop_revision: note.id.to_hex(),
+            due_token: None,
+        },
+        resume_note: note.id,
+    }
 }
 
 fn wake_line(paused: bool, due: Option<&str>, later: Option<(Option<u64>, String)>) -> String {
@@ -312,19 +315,33 @@ fn first_mark(
     }
 }
 
-/// `talk.wake.read` and `talk.wake.take`: shared controls and notes, consumed per lead.
-pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
+/// Evaluated wake state shared by plain and guarded `talk.wake.read` / `talk.wake.take`.
+pub(super) struct WakeEval {
+    pub(super) control: Control,
+    pub(super) target: LeadMark,
+    pub(super) mark: WakeMark,
+    pub(super) read_on: Option<RoomAfter>,
+    pub(super) seen: usize,
+    pub(super) page: usize,
+    pub(super) due: Option<String>,
+    pub(super) took: Vec<Id>,
+    pub(super) wake_due: Option<Id>,
+    pub(super) watched: super::watch::Due,
+    pub(super) answer: WakeLine,
+}
+
+pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval, Refusal> {
     let mut rows = 0;
-    let control = control(call, &mut rows);
+    let mut control = control(call, &mut rows);
     let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
-    let (target, previous) = LeadMark::load(call, &args)?;
+    let (target, previous) = LeadMark::load(call, args)?;
     let page = call.body.page_rows(
         call.cx,
         Some(args.page.unwrap_or(64).max(1)),
         &keys::READ_ROOM_PAGE_MAX,
     )?;
     let mut noted_taken = BTreeSet::new();
-    let mut mark = previous.unwrap_or_else(|| {
+    let mark = previous.unwrap_or_else(|| {
         first_mark(
             call,
             newest_wake.as_ref().map(|w| w.id),
@@ -339,7 +356,7 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
         read_on,
         seen,
         mut due,
-        mut took,
+        took,
     } = wake_batch::since(call, args.room, args.lead, mark.read_on, page, taken)?;
     rows += seen as u64;
 
@@ -358,16 +375,16 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
     }
     let paused = matches!(control, Control::Paused);
     // A watch rule's hits due for this lead, each checked again now; none while paused.
-    let watched = super::watch::due(call, &args, paused);
+    let watched = super::watch::due(call, args, paused);
     let due = due.or_else(|| watched.reason());
-    let clock = match control {
-        Control::Resumed(mut clock) => {
+    let clock = match &mut control {
+        Control::Resumed { clock, .. } => {
             clock.due_token = due_token(wake_due, took.last().copied());
-            Some(clock)
+            Some(clock.clone())
         }
         _ => None,
     };
-    let mut answer = WakeLine {
+    let answer = WakeLine {
         line: wake_line(paused, due.as_deref(), later),
         taken: false,
         rows: rows + watched.rows,
@@ -375,38 +392,60 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
         clock,
         watch_ids: watched.ids(),
     };
+    Ok(WakeEval {
+        control,
+        target,
+        mark,
+        read_on,
+        seen,
+        page,
+        due,
+        took,
+        wake_due,
+        watched,
+        answer,
+    })
+}
+
+/// `talk.wake.read` and `talk.wake.take`: shared controls and notes, consumed per lead.
+pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
+    let mut eval = evaluate_wake(call, &args)?;
+    let paused = matches!(eval.control, Control::Paused);
     if !take || paused {
-        return Ok(done(&answer, Batch::new()));
+        return Ok(done(&eval.answer, Batch::new()));
     }
-    if let Some(reason) = due {
-        answer.line = format!("taken: {reason}");
-        answer.taken = true;
-        answer.takes = mark.takes.checked_add(1).ok_or_else(|| {
+    if let Some(reason) = eval.due {
+        eval.answer.line = format!("taken: {reason}");
+        eval.answer.taken = true;
+        eval.answer.takes = eval.mark.takes.checked_add(1).ok_or_else(|| {
             refuse(
                 words::INPUT_UNREADABLE,
                 "the wake's take count would overflow".into(),
             )
         })?;
-        took.extend(wake_due);
-        took.truncate(64);
-        mark = WakeMark {
-            read_on,
-            wake: wake_due.or(mark.wake),
-            took,
+        eval.took.extend(eval.wake_due);
+        eval.took.truncate(64);
+        eval.mark = WakeMark {
+            read_on: eval.read_on,
+            wake: eval.wake_due.or(eval.mark.wake),
+            took: eval.took,
             by: call.cx.actor.id,
             at: call.cx.at,
-            takes: answer.takes,
+            takes: eval.answer.takes,
         };
-    } else if read_on != mark.read_on && (target.expected == Expected::Absent || seen > page) {
+    } else if eval.read_on != eval.mark.read_on
+        && (eval.target.expected == Expected::Absent || eval.seen > eval.page)
+    {
         // Bound empty polls without counting a take or replacing the last take's record.
-        mark.read_on = read_on;
+        eval.mark.read_on = eval.read_on;
     } else {
-        return Ok(done(&answer, Batch::new()));
+        return Ok(done(&eval.answer, Batch::new()));
     }
     // The hits are spent in the mark's commit, each expected as it was read.
     Ok(done(
-        &answer,
-        watched.spend(target.put(call.cx.place, &mark)?),
+        &eval.answer,
+        eval.watched
+            .spend(eval.target.put(call.cx.place, &eval.mark)?),
     ))
 }
 
@@ -626,7 +665,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn parse_id_hex(s: &str) -> Option<Id> {
+pub(super) fn parse_id_hex(s: &str) -> Option<Id> {
     if s.len() != 66 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
@@ -721,7 +760,11 @@ fn parse_entry(val: &Value) -> Option<ParsedEntry> {
     })
 }
 
-fn room_duplicated_in_map(map: &BTreeMap<String, Value>, own_key: &str, room: Id) -> bool {
+pub(super) fn room_duplicated_in_map(
+    map: &BTreeMap<String, Value>,
+    own_key: &str,
+    room: Id,
+) -> bool {
     map.iter()
         .filter(|(k, _)| k.as_str() != own_key)
         .any(|(_, val)| {
@@ -733,14 +776,22 @@ fn room_duplicated_in_map(map: &BTreeMap<String, Value>, own_key: &str, room: Id
         })
 }
 
-fn verify_owner_revision(call: &Call<'_>, effective: &Value) -> Option<Id> {
+pub(super) fn verify_owner_revision_for(
+    call: &Call<'_>,
+    key: &Name,
+    effective: &Value,
+) -> Option<Id> {
     let owners = call.core.owners().ok()?;
-    let origin = call.core.setting_origin(&keys::CARRY).ok()?;
+    let origin = call.core.setting_origin(key).ok()?;
     if origin.value != *effective || origin.mark != SetBy::Risky || origin.acts.len() != 1 {
         return None;
     }
     let signer = origin.acts[0].who.person_id()?;
     owners.contains(&signer).then_some(origin.acts[0].act)
+}
+
+fn verify_owner_revision(call: &Call<'_>, effective: &Value) -> Option<Id> {
+    verify_owner_revision_for(call, &keys::CARRY, effective)
 }
 
 fn resolve_carry_rule(call: &Call<'_>, effective: &Value) -> CarryRule {

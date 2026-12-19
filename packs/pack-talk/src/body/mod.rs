@@ -3,6 +3,7 @@
 
 mod carrier;
 mod kept;
+mod placed_wake;
 mod stream;
 mod watch;
 
@@ -57,11 +58,16 @@ impl TalkBody {
         Ok(Ceilings { addressed_max: self.most(cx, &keys::TURN_ADDRESSED_MAX)?, parts_max: self.most(cx, &keys::TURN_PARTS_MAX)? })
     }
 
+    /// The verb's raw arguments from the core's frame, before inner-form decoding.
+    fn raw_args(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let decl = self.decl.verbs.iter().find(|v| v.name == *verb).ok_or_else(|| no_entry(verb))?;
+        Ok(read_input(decl, &cx.place, input)?.args)
+    }
+
     /// The verb's arguments, decoded from the core's frame as the verb's form.
     fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-        let decl = self.decl.verbs.iter().find(|v| v.name == *verb).ok_or_else(|| no_entry(verb))?;
-        let frame = read_input(decl, &cx.place, input)?;
-        postcard::from_bytes(&frame.args).map_err(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode")))
+        let raw = self.raw_args(verb, cx, input)?;
+        postcard::from_bytes(&raw).map_err(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode")))
     }
 }
 
@@ -210,9 +216,9 @@ impl CompiledBody for TalkBody {
         } else if is(&verbs::READ_LAST_ACTIVITY) {
             Ok(kept::last_activity(&call, self.args(name, cx, input)?))
         } else if is(&verbs::WAKE_READ) {
-            carrier::wake(&call, self.args(name, cx, input)?, false)
+            placed_wake::read(&call, &self.raw_args(name, cx, input)?)
         } else if is(&verbs::WAKE_TAKE) {
-            carrier::wake(&call, self.args(name, cx, input)?, true)
+            placed_wake::take(&call, &self.raw_args(name, cx, input)?)
         } else if is(&verbs::READ_PLACE_ASKS) {
             carrier::place_asks(&call, self.args(name, cx, input)?)
         } else if is(&verbs::WATCH_SAMPLE) {
@@ -239,12 +245,6 @@ impl CompiledBody for TalkBody {
     /// asks before it holds an act. The frame of `talk.read.last_activity` is read as its
     /// call reads it; every other verb is answered yes, as before this pack named a form.
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
-        if verb != &verbs::READ_LAST_ACTIVITY {
-            return true;
-        }
-        let Ok(frame) = postcard::from_bytes::<core_pack_api::ActInput>(input) else {
-            return false;
-        };
-        postcard::from_bytes::<crate::forms::ReadLastActivityArgs>(&frame.args).is_ok()
+        placed_wake::reads_input(verb, input)
     }
 }

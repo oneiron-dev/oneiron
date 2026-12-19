@@ -218,12 +218,13 @@ fn upgraded() -> Vault {
         keys::LEAD_DEFAULTS,
         keys::LEAD_PLACES,
         keys::CARRY,
+        keys::WATCH_RULES,
+        keys::WAKE_PLACEMENT,
     ];
+    let added_kinds = [kinds::WATCH_HIT, kinds::WAKE_SLOT];
     old.keys.retain(|k| !added_since_0_8.contains(&k.name));
-    // The watch rules came after 0.8.0 too: their key, their verb and their kind.
-    old.keys.retain(|k| k.name != keys::WATCH_RULES);
     old.verbs.retain(|verb| verb.name != verbs::WATCH_SAMPLE);
-    old.kinds.retain(|kind| kind.name != kinds::WATCH_HIT);
+    old.kinds.retain(|kind| !added_kinds.contains(&kind.name));
     old.version = Version::new(0, 8, 0);
     let mut v = standing(
         &old,
