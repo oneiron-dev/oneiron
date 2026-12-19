@@ -887,8 +887,6 @@ fn refuses_outside_paths_symlinks_wrong_types_and_unmarked_files() {
 
     // Invalid / outside XDG_CONFIG_HOME cases (both ordinary and preview).
     let bad_xdgs = vec![
-        OsString::from("relative/xdg"),
-        OsString::from("../outside"),
         outside.as_os_str().to_os_string(),
         sibling.as_os_str().to_os_string(),
         OsString::from(format!("{}/../outside", home.display())),
@@ -1190,4 +1188,150 @@ fn shell_metacharacters_in_paths_act_strictly_as_data() {
     assert!(!cwd.join("x").exists(), "fish command substitution ran");
     assert!(!cwd.join("y").exists(), "dollar command substitution ran");
     assert!(!cwd.join("z").exists(), "backtick substitution ran");
+}
+
+#[test]
+fn relative_xdg_falls_back_to_home_config() {
+    let fish = find_fish();
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("work").join("cwd");
+    let decoy_rel = cwd.join("relative").join("xdg").join("fish").join("conf.d");
+    let decoy_up = root
+        .path()
+        .join("work")
+        .join("outside")
+        .join("fish")
+        .join("conf.d");
+    fs::create_dir_all(&decoy_rel).unwrap();
+    fs::create_dir_all(&decoy_up).unwrap();
+
+    for (idx, rel_xdg) in ["relative/xdg", "../outside"].into_iter().enumerate() {
+        let home = root.path().join(format!("home-{idx}"));
+        let data = root.path().join(format!("xdg-data-{idx}"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let bin = home.join(".oneiron").join("bin");
+        let exe = stage_oneiron(&bin, &format!("rel-xdg-{idx}"));
+
+        // Baseline preview with XDG_CONFIG_HOME unset.
+        let unset_preview = run_init(
+            Some(home.as_os_str()),
+            None,
+            Some(OsStr::new(SYSTEM_PATH)),
+            &cwd,
+            &["--no-shell-changes"],
+        );
+        assert!(
+            unset_preview.status.success(),
+            "unset preview failed: {}",
+            stderr_str(&unset_preview)
+        );
+
+        // Absent $HOME/.config/fish: ordinary mode is a no-op; preview prints snippet.
+        let noop = run_init(
+            Some(home.as_os_str()),
+            Some(OsStr::new(rel_xdg)),
+            Some(OsStr::new(SYSTEM_PATH)),
+            &cwd,
+            &[],
+        );
+        assert_eq!(noop.status.code(), Some(0), "noop failed for {rel_xdg}");
+        assert_eq!(stdout_str(&noop), "");
+        assert_eq!(stderr_str(&noop), "");
+        assert!(!home.join(".config").exists());
+
+        let preview_absent = run_init(
+            Some(home.as_os_str()),
+            Some(OsStr::new(rel_xdg)),
+            Some(OsStr::new(SYSTEM_PATH)),
+            &cwd,
+            &["--no-shell-changes"],
+        );
+        assert_eq!(
+            preview_absent.status.code(),
+            Some(0),
+            "absent preview failed for {rel_xdg}"
+        );
+        assert_eq!(preview_absent.stdout, unset_preview.stdout);
+        assert_eq!(stderr_str(&preview_absent), "");
+        assert!(!home.join(".config").exists());
+
+        // Present $HOME/.config/fish (without conf.d): preview writes nothing.
+        let fish_dir = home.join(".config").join("fish");
+        fs::create_dir_all(&fish_dir).unwrap();
+        let preview_present = run_init(
+            Some(home.as_os_str()),
+            Some(OsStr::new(rel_xdg)),
+            Some(OsStr::new(SYSTEM_PATH)),
+            &cwd,
+            &["--no-shell-changes"],
+        );
+        assert_eq!(
+            preview_present.status.code(),
+            Some(0),
+            "present preview failed for {rel_xdg}"
+        );
+        assert_eq!(preview_present.stdout, unset_preview.stdout);
+        assert_eq!(stderr_str(&preview_present), "");
+        assert!(!fish_dir.join("conf.d").exists());
+
+        // Ordinary mode creates conf.d and writes $HOME/.config/fish/conf.d/oneiron.fish.
+        let install = run_init(
+            Some(home.as_os_str()),
+            Some(OsStr::new(rel_xdg)),
+            Some(OsStr::new(SYSTEM_PATH)),
+            &cwd,
+            &[],
+        );
+        assert_eq!(
+            install.status.code(),
+            Some(0),
+            "install failed for {rel_xdg}: {}",
+            stderr_str(&install)
+        );
+        assert_eq!(stderr_str(&install), "");
+        let managed = fish_dir.join("conf.d").join("oneiron.fish");
+        assert_eq!(stdout_str(&install), format!("{}\n", managed.display()));
+        assert_eq!(fs::read(&managed).unwrap(), unset_preview.stdout);
+
+        // Preview after install prints snippet without changing the managed file.
+        let meta_before = fs::metadata(&managed).unwrap();
+        let preview_after = run_init(
+            Some(home.as_os_str()),
+            Some(OsStr::new(rel_xdg)),
+            Some(OsStr::new(SYSTEM_PATH)),
+            &cwd,
+            &["--no-shell-changes"],
+        );
+        assert_eq!(preview_after.status.code(), Some(0));
+        assert_eq!(preview_after.stdout, unset_preview.stdout);
+        let meta_after = fs::metadata(&managed).unwrap();
+        assert_eq!(
+            (meta_after.dev(), meta_after.ino()),
+            (meta_before.dev(), meta_before.ino())
+        );
+
+        // Real fish (default config base) loads the installed file.
+        let check = run_fish(
+            &fish,
+            &home,
+            None,
+            &data,
+            OsStr::new(SYSTEM_PATH),
+            &cwd,
+            "printf '%s\\n' (command -s oneiron); oneiron",
+        );
+        assert!(
+            check.status.success(),
+            "fish failed for {rel_xdg}: {}",
+            stderr_str(&check)
+        );
+        let lines = stdout_lines(&check);
+        assert_eq!(lines[0], exe.to_str().unwrap());
+        assert_eq!(lines[1], format!("rel-xdg-{idx}"));
+    }
+
+    // Relative decoy directories were never touched.
+    assert!(dir_entries(&decoy_rel).is_empty());
+    assert!(dir_entries(&decoy_up).is_empty());
 }

@@ -1,9 +1,9 @@
 //! Fish startup `PATH` integration for `<program> host init fish`.
 //!
-//! Owns one managed file `fish/conf.d/oneiron.fish` under `XDG_CONFIG_HOME` (when nonempty) or
-//! `$HOME/.config`, starting with `# oneiron PATH`. Operates only on user files under `HOME`,
-//! never creates `<engine-home>` or its `bin` directory, and never spawns a subprocess or invokes
-//! `oneiron`.
+//! Owns one managed file `fish/conf.d/oneiron.fish` under `XDG_CONFIG_HOME` (when nonempty and
+//! absolute) or `$HOME/.config`, starting with `# oneiron PATH`. Operates only on user files
+//! under `HOME`, never creates `<engine-home>` or its `bin` directory, and never spawns a
+//! subprocess or invokes `oneiron`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -278,7 +278,7 @@ fn validate_fish_target(
     home_canon: &Path,
     xdg_raw: Option<OsString>,
 ) -> Result<FishTarget, String> {
-    let (config_clean, label) = match xdg_raw.filter(|v| !v.is_empty()) {
+    let (config_clean, label) = match xdg_raw.filter(|v| Path::new(v).is_absolute()) {
         Some(value) => (
             clean_absolute_path(Path::new(&value), "XDG_CONFIG_HOME")?,
             "XDG_CONFIG_HOME",
@@ -865,5 +865,55 @@ mod tests {
         assert!(plan_fish_edit(Some(b""), &snippet1).is_err());
         assert!(plan_fish_edit(Some(b"set -gx FOO 1\n"), &snippet1).is_err());
         assert!(plan_fish_edit(Some(b"# header\n# oneiron PATH\n"), &snippet1).is_err());
+    }
+
+    #[test]
+    fn validate_fish_target_falls_back_on_empty_or_relative_xdg() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let default_fish = home.join(".config").join("fish");
+        let custom_xdg = home.join("custom-xdg");
+        std::fs::create_dir_all(&default_fish).unwrap();
+        std::fs::create_dir_all(custom_xdg.join("fish")).unwrap();
+        let home_canon = std::fs::canonicalize(&home).unwrap();
+        let expected_default = home
+            .join(".config")
+            .join("fish")
+            .join("conf.d")
+            .join("oneiron.fish");
+
+        for raw in [
+            None,
+            Some(OsString::from("")),
+            Some(OsString::from("relative/xdg")),
+            Some(OsString::from("../outside")),
+            Some(OsString::from(".")),
+            Some(OsString::from("./cfg")),
+        ] {
+            let target = validate_fish_target(&home, &home_canon, raw).unwrap();
+            let FishTarget::Present { target_display, .. } = target else {
+                panic!("expected present default fish target");
+            };
+            assert_eq!(target_display, expected_default);
+        }
+
+        let explicit = validate_fish_target(
+            &home,
+            &home_canon,
+            Some(custom_xdg.as_os_str().to_os_string()),
+        )
+        .unwrap();
+        let FishTarget::Present { target_display, .. } = explicit else {
+            panic!("expected present explicit fish target");
+        };
+        assert_eq!(
+            target_display,
+            custom_xdg.join("fish").join("conf.d").join("oneiron.fish")
+        );
+
+        let outside = root.path().join("outside");
+        assert!(validate_fish_target(&home, &home_canon, Some(outside.into_os_string())).is_err());
+        let trav = OsString::from(format!("{}/../outside", home.display()));
+        assert!(validate_fish_target(&home, &home_canon, Some(trav)).is_err());
     }
 }
