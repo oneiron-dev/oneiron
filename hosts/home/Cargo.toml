@@ -32,6 +32,7 @@ pack-git-bridge = { path = "../../packs/pack-git-bridge" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
 pack-lens = { path = "../../packs/pack-lens" }
 pack-memory-consolidation = { path = "../../packs/pack-memory-consolidation" }
+pack-model-library = { path = "../../packs/pack-model-library" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
 pack-model-wire = { path = "../../packs/pack-model-wire" }
 pack-notes = { path = "../../packs/pack-notes" }

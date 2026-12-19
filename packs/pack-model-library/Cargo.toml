@@ -1,0 +1,18 @@
+[package]
+name = "pack-model-library"
+description = "Place-scoped model plans and the Owner's byte budget, separate from observed copies."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }

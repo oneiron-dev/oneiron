@@ -2331,6 +2331,7 @@ dependencies = [
  "pack-gpu-jobs",
  "pack-lens",
  "pack-memory-consolidation",
+ "pack-model-library",
  "pack-model-routing",
  "pack-model-wire",
  "pack-notes",
@@ -4979,6 +4980,17 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+]
+
+[[package]]
+name = "pack-model-library"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]

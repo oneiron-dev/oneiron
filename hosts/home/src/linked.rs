@@ -132,6 +132,11 @@ pub fn linked() -> Linked {
             pack_model_wire::forms,
         )
         .pack(
+            pack_model_library::declaration(),
+            pack_model_library::body(),
+            pack_model_library::forms,
+        )
+        .pack(
             pack_budget_presets::declaration(),
             pack_budget_presets::BudgetBody::new(),
             budget_forms,
