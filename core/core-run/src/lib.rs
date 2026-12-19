@@ -42,21 +42,22 @@
 //! Not here (packs): what a job is (workloads, work orders), agents' turns, budget.
 
 use core_base::fingerprint::Id;
-use core_machine::MachineId;
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
+use core_machine::MachineId;
 use core_rows::replica::CopyState;
 use core_rows::scope::Moment;
 use core_rows::store::KindDecl;
 use core_rows::store::kinds::{OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
+pub mod activity;
 mod closing;
 mod due;
 mod executor;
 mod occurrence;
+mod one_commit;
 mod owed;
 mod pack_work;
-mod one_commit;
 mod paid;
 mod read_coverage;
 mod record;
@@ -74,44 +75,59 @@ mod tests;
 
 pub use closing::close_timed;
 pub use due::{
-    DueClaim, DueStart, ScheduleAnswer, answer_for_schedule, claim_due, claim_due_and_start, claimable_here,
-    came_with_image, may_claim, may_claim_here, schedule_answer_batch, work_of_due,
+    DueClaim, DueStart, ScheduleAnswer, answer_for_schedule, came_with_image, claim_due,
+    claim_due_and_start, claimable_here, may_claim, may_claim_here, schedule_answer_batch,
+    work_of_due,
+};
+pub use executor::{
+    Home, executor_state, fence_check, give_up, latest_try_stands, may_act, renew_executor, settle,
+    stand_down, stood_down, take_again, take_again_as, take_over, take_over_as,
 };
 pub use occurrence::{
-    StartedOccurrence, answer_for_started, close_and_answer, started_occurrence, started_work, work_of_occurrence,
+    StartedOccurrence, answer_for_started, close_and_answer, started_occurrence, started_work,
+    work_of_occurrence,
 };
 pub use one_commit::{claim_and_start, enqueue_and_start};
 pub use owed::{
-    KIND_OUTCOME_OWED_WORK, LetGo, OwedOutcome, deliver_outcome, let_go_asked, let_outcome_go, outcome_delivered,
-    outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work,
+    KIND_OUTCOME_OWED_WORK, LetGo, OwedOutcome, deliver_outcome, let_go_asked, let_outcome_go,
+    outcome_delivered, outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work,
+};
+pub use pack_work::{
+    CAUSE_TRY_AGAIN, KIND_PACK_WORK, NewPackWork, PackTryEnd, PackWorkRow, TABLE_PACK_WORK,
+    enqueue_pack_work, enqueue_pack_work_about, pack_try_ended, pack_work_ended, pack_work_erased,
+    pack_work_id, pack_work_left_behind, pack_work_not_asked_again, pack_work_queued,
+    read_pack_work,
 };
 pub use paid::{PaidTry, hold_for, may_claim_paid};
-pub use pack_work::{CAUSE_TRY_AGAIN, KIND_PACK_WORK, NewPackWork, PackTryEnd, PackWorkRow, TABLE_PACK_WORK, enqueue_pack_work, enqueue_pack_work_about, pack_try_ended, pack_work_ended, pack_work_erased, pack_work_id, pack_work_left_behind, pack_work_not_asked_again, pack_work_queued, read_pack_work};
-pub use read_coverage::{Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of};
-pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
-pub use settings::{
-    KEY_LEASE_MS, KEY_TAKE_OVER_WAIT_MS, LEASE_MS_DEFAULT, TAKE_OVER_WAIT_MS_DEFAULT, keys, lease_ms_of,
-    take_over_wait, take_over_wait_ms_of,
-};
-pub use signed::{EndClaim, EndVerdict, SignedEnd, arriving_end_carried, check_signed_end, confirm_signed, end_signed};
-pub use unknown::{AfterUnknown, next_try_after_unknown, outcome_unknown};
-pub use executor::{
-    Home, executor_state, fence_check, give_up, latest_try_stands, may_act, renew_executor, settle, stand_down, stood_down, take_again,
-    take_again_as, take_over, take_over_as,
+pub use read_coverage::{
+    Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of,
 };
 pub use record::{
-    Served, ServedNeed, drop_served, keep_made_with, line_of_tries, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
+    Served, ServedNeed, drop_served, keep_made_with, line_of_tries, own_row, owned_rows,
+    read_spawn_parent, record_served, renewals, served,
 };
+pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
 pub use rows::{
-    ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain, TryRef, TryRow,
-    TryStatus, WorkKind, WorkOutcome, WorkRow, made_with_so_far, open_try_of, read_try, read_work, try_id_of, try_key, work_body, work_key,
+    ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain,
+    TryRef, TryRow, TryStatus, WorkKind, WorkOutcome, WorkRow, made_with_so_far, open_try_of,
+    read_try, read_work, try_id_of, try_key, work_body, work_key,
+};
+pub use settings::{
+    KEY_LEASE_MS, KEY_TAKE_OVER_WAIT_MS, LEASE_MS_DEFAULT, TAKE_OVER_WAIT_MS_DEFAULT, keys,
+    lease_ms_of, take_over_wait, take_over_wait_ms_of,
+};
+pub use signed::{
+    EndClaim, EndVerdict, SignedEnd, arriving_end_carried, check_signed_end, confirm_signed,
+    end_signed,
 };
 pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{
-    Asker, GrantNow, Landing, Started, after_restart, cancel, claim, claim_under_grant, confirm, end, enqueue, give_back,
-    grant_rechecked, hold_settled, lease_over, next_try, open_tries, park, ready, renew, result_lands, revoke, start, stop_confirmed,
-    settled_in, tries_with_a_hold, wake_held_by, write_off,
+    Asker, GrantNow, Landing, Started, after_restart, cancel, claim, claim_under_grant, confirm,
+    end, enqueue, give_back, grant_rechecked, hold_settled, lease_over, next_try, open_tries, park,
+    ready, renew, result_lands, revoke, settled_in, start, stop_confirmed, tries_with_a_hold,
+    wake_held_by, write_off,
 };
+pub use unknown::{AfterUnknown, next_try_after_unknown, outcome_unknown};
 pub use wait::{WaitFor, WaitRow, read_wait, waking, waking_by_commit};
 
 core_base::typed_id!(
@@ -375,7 +391,11 @@ pub fn kinds() -> Vec<KindDecl> {
         read_coverage,
         child,
         outcome_owed,
-        one(KIND_OPEN_TRY, TABLE_OPEN_TRY, "derived from this machine's tries, in the commit that makes or closes each"),
+        one(
+            KIND_OPEN_TRY,
+            TABLE_OPEN_TRY,
+            "derived from this machine's tries, in the commit that makes or closes each",
+        ),
         one(
             KIND_DONE_WITH_A_HOLD,
             TABLE_DONE_WITH_A_HOLD,
@@ -391,15 +411,31 @@ pub fn kinds() -> Vec<KindDecl> {
             TABLE_JOURNAL,
             "the journal is what proves on the machine that runs the work that a try started before its effect; a merged copy would prove nothing there and invite a second start (ARCH-0019 #tables; RN-1, RN-9)",
         ),
-        one(KIND_READY, TABLE_READY, "a ready entry is a try that waits for a worker of this machine (RN-2)"),
-        one(KIND_WAIT, TABLE_WAIT, "a wait belongs to a parked try, which stays on its machine (RN-8)"),
-        one(KIND_WAIT_INDEX, TABLE_WAIT_INDEX, "derived from this machine's waits in the same commit"),
+        one(
+            KIND_READY,
+            TABLE_READY,
+            "a ready entry is a try that waits for a worker of this machine (RN-2)",
+        ),
+        one(
+            KIND_WAIT,
+            TABLE_WAIT,
+            "a wait belongs to a parked try, which stays on its machine (RN-8)",
+        ),
+        one(
+            KIND_WAIT_INDEX,
+            TABLE_WAIT_INDEX,
+            "derived from this machine's waits in the same commit",
+        ),
         one(
             KIND_SERVED,
             TABLE_SERVED,
             "what a try's view served is read by the Gate of the machine that sends for the try, which is the executor's",
         ),
-        one(KIND_OWNED, TABLE_OWNED, "the rows that end with a try are closed in the commit that ends it, on its machine (RN-17)"),
+        one(
+            KIND_OWNED,
+            TABLE_OWNED,
+            "the rows that end with a try are closed in the commit that ends it, on its machine (RN-17)",
+        ),
     ]
 }
 
@@ -434,20 +470,80 @@ pub enum ExecutorMove {
 pub static EXECUTOR_LIFE: Life<ExecutorState, ExecutorMove> = Life {
     of: "Run, step 3 1.14, the executor of a piece of work",
     rows: &[
-        LifeRow { from: ExecutorState::NoExecutor, by: ExecutorMove::NameTheExecutor, to: ExecutorState::Held, keeps: &["RN-11"] },
-        LifeRow { from: ExecutorState::Held, by: ExecutorMove::Renew, to: ExecutorState::Held, keeps: &["RN-11", "RN-13"] },
-        LifeRow { from: ExecutorState::Held, by: ExecutorMove::GiveUp, to: ExecutorState::Free, keeps: &["RN-11"] },
-        LifeRow { from: ExecutorState::Free, by: ExecutorMove::TakeOver, to: ExecutorState::Held, keeps: &["RN-5", "RN-7", "RN-11"] },
-        LifeRow { from: ExecutorState::Free, by: ExecutorMove::TakeAgain, to: ExecutorState::Held, keeps: &["RN-1", "RN-5", "RN-7"] },
+        LifeRow {
+            from: ExecutorState::NoExecutor,
+            by: ExecutorMove::NameTheExecutor,
+            to: ExecutorState::Held,
+            keeps: &["RN-11"],
+        },
+        LifeRow {
+            from: ExecutorState::Held,
+            by: ExecutorMove::Renew,
+            to: ExecutorState::Held,
+            keeps: &["RN-11", "RN-13"],
+        },
+        LifeRow {
+            from: ExecutorState::Held,
+            by: ExecutorMove::GiveUp,
+            to: ExecutorState::Free,
+            keeps: &["RN-11"],
+        },
+        LifeRow {
+            from: ExecutorState::Free,
+            by: ExecutorMove::TakeOver,
+            to: ExecutorState::Held,
+            keeps: &["RN-5", "RN-7", "RN-11"],
+        },
+        LifeRow {
+            from: ExecutorState::Free,
+            by: ExecutorMove::TakeAgain,
+            to: ExecutorState::Held,
+            keeps: &["RN-1", "RN-5", "RN-7"],
+        },
         // "two executors of one piece of work meet | settle | ... | one executor": the copy here
         // may be in any state, and the one executor that stands may be held or free by now.
-        LifeRow { from: ExecutorState::Held, by: ExecutorMove::Settle, to: ExecutorState::Held, keeps: &["RN-12"] },
-        LifeRow { from: ExecutorState::Held, by: ExecutorMove::Settle, to: ExecutorState::Free, keeps: &["RN-12"] },
-        LifeRow { from: ExecutorState::Free, by: ExecutorMove::Settle, to: ExecutorState::Held, keeps: &["RN-12"] },
-        LifeRow { from: ExecutorState::Free, by: ExecutorMove::Settle, to: ExecutorState::Free, keeps: &["RN-12"] },
-        LifeRow { from: ExecutorState::NoExecutor, by: ExecutorMove::Settle, to: ExecutorState::Held, keeps: &["RN-12"] },
-        LifeRow { from: ExecutorState::NoExecutor, by: ExecutorMove::Settle, to: ExecutorState::Free, keeps: &["RN-12"] },
-        LifeRow { from: ExecutorState::NoExecutor, by: ExecutorMove::Settle, to: ExecutorState::NoExecutor, keeps: &["RN-12"] },
+        LifeRow {
+            from: ExecutorState::Held,
+            by: ExecutorMove::Settle,
+            to: ExecutorState::Held,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: ExecutorState::Held,
+            by: ExecutorMove::Settle,
+            to: ExecutorState::Free,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: ExecutorState::Free,
+            by: ExecutorMove::Settle,
+            to: ExecutorState::Held,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: ExecutorState::Free,
+            by: ExecutorMove::Settle,
+            to: ExecutorState::Free,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: ExecutorState::NoExecutor,
+            by: ExecutorMove::Settle,
+            to: ExecutorState::Held,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: ExecutorState::NoExecutor,
+            by: ExecutorMove::Settle,
+            to: ExecutorState::Free,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: ExecutorState::NoExecutor,
+            by: ExecutorMove::Settle,
+            to: ExecutorState::NoExecutor,
+            keeps: &["RN-12"],
+        },
     ],
 };
 
@@ -475,7 +571,10 @@ pub enum TryState {
 impl TryState {
     /// True for a try that is not closed: it blocks the next try (RN-2, RN-4).
     pub fn is_open(self) -> bool {
-        !matches!(self, TryState::None | TryState::Closed | TryState::WrittenOff)
+        !matches!(
+            self,
+            TryState::None | TryState::Closed | TryState::WrittenOff
+        )
     }
 }
 
@@ -515,55 +614,248 @@ pub enum TryMove {
 pub static TRY_LIFE: Life<TryState, TryMove> = Life {
     of: "Run, step 3 1.14, one try",
     rows: &[
-        LifeRow { from: TryState::None, by: TryMove::Enqueue, to: TryState::Ready, keeps: &["RN-2"] },
-        LifeRow { from: TryState::Ready, by: TryMove::Claim, to: TryState::Claimed, keeps: &["RN-2", "RN-10"] },
-        LifeRow { from: TryState::Claimed, by: TryMove::Start, to: TryState::Running, keeps: &["RN-1", "RN-9", "RN-10"] },
-        LifeRow { from: TryState::Claimed, by: TryMove::Start, to: TryState::Closed, keeps: &["RN-10"] },
-        LifeRow { from: TryState::Running, by: TryMove::Renew, to: TryState::Running, keeps: &["RN-3"] },
-        LifeRow { from: TryState::Running, by: TryMove::Park, to: TryState::Parked, keeps: &["RN-8", "RN-15"] },
-        LifeRow { from: TryState::Parked, by: TryMove::Wake, to: TryState::Running, keeps: &["RN-8"] },
-        LifeRow { from: TryState::Claimed, by: TryMove::GiveBack, to: TryState::Closed, keeps: &["RN-1", "RN-2"] },
-        LifeRow { from: TryState::Running, by: TryMove::GiveBack, to: TryState::Closed, keeps: &["RN-1", "RN-2"] },
-        LifeRow { from: TryState::Parked, by: TryMove::GiveBack, to: TryState::Closed, keeps: &["RN-1", "RN-2"] },
-        LifeRow { from: TryState::Running, by: TryMove::End, to: TryState::Closed, keeps: &["RN-1", "RN-3", "RN-6", "RN-17"] },
-        LifeRow { from: TryState::Closed, by: TryMove::NextTry, to: TryState::Ready, keeps: &["RN-2", "RN-5", "RN-7"] },
-        LifeRow { from: TryState::WrittenOff, by: TryMove::NextTry, to: TryState::Ready, keeps: &["RN-4", "RN-5"] },
-        LifeRow { from: TryState::Claimed, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5"] },
-        LifeRow { from: TryState::Running, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5"] },
-        LifeRow { from: TryState::Claimed, by: TryMove::MarkUnconfirmed, to: TryState::Unconfirmed, keeps: &["RN-4", "RN-5"] },
-        LifeRow { from: TryState::Running, by: TryMove::MarkUnconfirmed, to: TryState::Unconfirmed, keeps: &["RN-4", "RN-5", "RN-9"] },
-        LifeRow { from: TryState::Unconfirmed, by: TryMove::LateReceipt, to: TryState::Closed, keeps: &["RN-4", "RN-6"] },
-        LifeRow { from: TryState::Unconfirmed, by: TryMove::WriteOff, to: TryState::WrittenOff, keeps: &["RN-4"] },
-        LifeRow { from: TryState::Ready, by: TryMove::Cancel, to: TryState::Closed, keeps: &["RN-14"] },
-        LifeRow { from: TryState::Claimed, by: TryMove::Cancel, to: TryState::Closed, keeps: &["RN-14"] },
-        LifeRow { from: TryState::Parked, by: TryMove::Cancel, to: TryState::Closed, keeps: &["RN-14"] },
-        LifeRow { from: TryState::Running, by: TryMove::Cancel, to: TryState::Stopping, keeps: &["RN-14"] },
-        LifeRow { from: TryState::Unconfirmed, by: TryMove::Cancel, to: TryState::Unconfirmed, keeps: &["RN-4", "RN-14"] },
-        LifeRow { from: TryState::Stopping, by: TryMove::StopConfirmed, to: TryState::Closed, keeps: &["RN-14"] },
+        LifeRow {
+            from: TryState::None,
+            by: TryMove::Enqueue,
+            to: TryState::Ready,
+            keeps: &["RN-2"],
+        },
+        LifeRow {
+            from: TryState::Ready,
+            by: TryMove::Claim,
+            to: TryState::Claimed,
+            keeps: &["RN-2", "RN-10"],
+        },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::Start,
+            to: TryState::Running,
+            keeps: &["RN-1", "RN-9", "RN-10"],
+        },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::Start,
+            to: TryState::Closed,
+            keeps: &["RN-10"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::Renew,
+            to: TryState::Running,
+            keeps: &["RN-3"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::Park,
+            to: TryState::Parked,
+            keeps: &["RN-8", "RN-15"],
+        },
+        LifeRow {
+            from: TryState::Parked,
+            by: TryMove::Wake,
+            to: TryState::Running,
+            keeps: &["RN-8"],
+        },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::GiveBack,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-2"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::GiveBack,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-2"],
+        },
+        LifeRow {
+            from: TryState::Parked,
+            by: TryMove::GiveBack,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-2"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::End,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-3", "RN-6", "RN-17"],
+        },
+        LifeRow {
+            from: TryState::Closed,
+            by: TryMove::NextTry,
+            to: TryState::Ready,
+            keeps: &["RN-2", "RN-5", "RN-7"],
+        },
+        LifeRow {
+            from: TryState::WrittenOff,
+            by: TryMove::NextTry,
+            to: TryState::Ready,
+            keeps: &["RN-4", "RN-5"],
+        },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::Reclaim,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-5"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::Reclaim,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-5"],
+        },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::MarkUnconfirmed,
+            to: TryState::Unconfirmed,
+            keeps: &["RN-4", "RN-5"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::MarkUnconfirmed,
+            to: TryState::Unconfirmed,
+            keeps: &["RN-4", "RN-5", "RN-9"],
+        },
+        LifeRow {
+            from: TryState::Unconfirmed,
+            by: TryMove::LateReceipt,
+            to: TryState::Closed,
+            keeps: &["RN-4", "RN-6"],
+        },
+        LifeRow {
+            from: TryState::Unconfirmed,
+            by: TryMove::WriteOff,
+            to: TryState::WrittenOff,
+            keeps: &["RN-4"],
+        },
+        LifeRow {
+            from: TryState::Ready,
+            by: TryMove::Cancel,
+            to: TryState::Closed,
+            keeps: &["RN-14"],
+        },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::Cancel,
+            to: TryState::Closed,
+            keeps: &["RN-14"],
+        },
+        LifeRow {
+            from: TryState::Parked,
+            by: TryMove::Cancel,
+            to: TryState::Closed,
+            keeps: &["RN-14"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::Cancel,
+            to: TryState::Stopping,
+            keeps: &["RN-14"],
+        },
+        LifeRow {
+            from: TryState::Unconfirmed,
+            by: TryMove::Cancel,
+            to: TryState::Unconfirmed,
+            keeps: &["RN-4", "RN-14"],
+        },
+        LifeRow {
+            from: TryState::Stopping,
+            by: TryMove::StopConfirmed,
+            to: TryState::Closed,
+            keeps: &["RN-14"],
+        },
         // A Grant taken back ends a reserved job as it ends a running one (ruling of 1 Dec 2026): the claimed try has a row of its own.
-        LifeRow { from: TryState::Claimed, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
-        LifeRow { from: TryState::Running, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
-        LifeRow { from: TryState::Parked, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
-        LifeRow { from: TryState::Closed, by: TryMove::LandTheResult, to: TryState::Closed, keeps: &["RN-16"] },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::Stop,
+            to: TryState::Closed,
+            keeps: &["RN-10", "RN-16"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::Stop,
+            to: TryState::Closed,
+            keeps: &["RN-10", "RN-16"],
+        },
+        LifeRow {
+            from: TryState::Parked,
+            by: TryMove::Stop,
+            to: TryState::Closed,
+            keeps: &["RN-10", "RN-16"],
+        },
+        LifeRow {
+            from: TryState::Closed,
+            by: TryMove::LandTheResult,
+            to: TryState::Closed,
+            keeps: &["RN-16"],
+        },
         // CHOICE[T7]: step 3 closes the loser's open try in the first table's "settle" row; the second table has no row for it. Added: stand down, five rows.
-        LifeRow { from: TryState::Ready, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
-        LifeRow { from: TryState::Claimed, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
-        LifeRow { from: TryState::Running, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12", "RN-13"] },
-        LifeRow { from: TryState::Parked, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
-        LifeRow { from: TryState::Stopping, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12", "RN-14"] },
+        LifeRow {
+            from: TryState::Ready,
+            by: TryMove::StandDown,
+            to: TryState::Closed,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: TryState::Claimed,
+            by: TryMove::StandDown,
+            to: TryState::Closed,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: TryState::Running,
+            by: TryMove::StandDown,
+            to: TryState::Closed,
+            keeps: &["RN-12", "RN-13"],
+        },
+        LifeRow {
+            from: TryState::Parked,
+            by: TryMove::StandDown,
+            to: TryState::Closed,
+            keeps: &["RN-12"],
+        },
+        LifeRow {
+            from: TryState::Stopping,
+            by: TryMove::StandDown,
+            to: TryState::Closed,
+            keeps: &["RN-12", "RN-14"],
+        },
         // CHOICE[T7]: the executor's own "take again" closes its old try as lapsed; a ready or parked try is closed so too (RN-15 keeps its own machine from a reclaim, not from this). Added: two rows.
-        LifeRow { from: TryState::Ready, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5"] },
-        LifeRow { from: TryState::Parked, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5", "RN-15"] },
+        LifeRow {
+            from: TryState::Ready,
+            by: TryMove::Reclaim,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-5"],
+        },
+        LifeRow {
+            from: TryState::Parked,
+            by: TryMove::Reclaim,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-5", "RN-15"],
+        },
         // CHOICE[T7]: "give up" closes the executor's try first; a try still ready has no holder to give it back, so the executor closes it. Added: one row.
-        LifeRow { from: TryState::Ready, by: TryMove::GiveBack, to: TryState::Closed, keeps: &["RN-1", "RN-2"] },
+        LifeRow {
+            from: TryState::Ready,
+            by: TryMove::GiveBack,
+            to: TryState::Closed,
+            keeps: &["RN-1", "RN-2"],
+        },
         // CHOICE[T7]: an unconfirmed try of a kind declared "may be taken again" ends as RN-9 says for that kind: closed as lapsed. Added: one row.
-        LifeRow { from: TryState::Unconfirmed, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-4", "RN-5", "RN-9"] },
+        LifeRow {
+            from: TryState::Unconfirmed,
+            by: TryMove::Reclaim,
+            to: TryState::Closed,
+            keeps: &["RN-4", "RN-5", "RN-9"],
+        },
     ],
 };
 
 /// Every invariant of step 3 1.14, by id.
 pub const INVARIANTS: &[Invariant] = &[
-    Invariant { id: "RN-1", says: "A try starts at most once, and a closed try stays closed." },
+    Invariant {
+        id: "RN-1",
+        says: "A try starts at most once, and a closed try stays closed.",
+    },
     Invariant {
         id: "RN-2",
         says: "On one machine a try has at most one holder, and a piece of work has at most one try that is not closed: try n+1 is made only after try n is closed. The claim is one transaction.",
@@ -576,7 +868,10 @@ pub const INVARIANTS: &[Invariant] = &[
         id: "RN-4",
         says: "Unknown is never read as stopped, and never as did not run. An unconfirmed try blocks the next try until a receipt or an Owner's write-off.",
     },
-    Invariant { id: "RN-5", says: "Only a kind of work declared \"may be taken again\" gets a next try without a person." },
+    Invariant {
+        id: "RN-5",
+        says: "Only a kind of work declared \"may be taken again\" gets a next try without a person.",
+    },
     Invariant {
         id: "RN-6",
         says: "The receipt is signed by the machine that ran the work. It proves who ran it and how it ended, not that the result is good.",
@@ -609,7 +904,10 @@ pub const INVARIANTS: &[Invariant] = &[
         id: "RN-13",
         says: "Before an effect outside the vault a machine checks on its own copy that it is still the executor at its try's fence number and that its lease has not run out; if not, it sends nothing.",
     },
-    Invariant { id: "RN-14", says: "A cancel is never followed by a next try, also when the lease runs out before the stop is confirmed." },
+    Invariant {
+        id: "RN-14",
+        says: "A cancel is never followed by a next try, also when the lease runs out before the stop is confirmed.",
+    },
     Invariant {
         id: "RN-15",
         says: "A parked try needs no worker and is not reclaimed on its own machine. If that machine is gone, the executor's lease runs out and the work is taken over.",
@@ -618,10 +916,16 @@ pub const INVARIANTS: &[Invariant] = &[
         id: "RN-16",
         says: "The result of a try that ended by itself lands, also when its starter's Grant has run out by time. A try that a take-back stopped lands nothing.",
     },
-    Invariant { id: "RN-17", says: "Rows that a pack declared as belonging to one run are closed in the commit that ends the try, however it ends." },
+    Invariant {
+        id: "RN-17",
+        says: "Rows that a pack declared as belonging to one run are closed in the commit that ends the try, however it ends.",
+    },
 ];
 
 /// The Gate's [`CopyState`] as the Schedule's own value of this copy.
 pub(crate) fn this_copy(copy: CopyState) -> core_schedule::ThisCopy {
-    core_schedule::ThisCopy { id: copy.storage, joined: copy.joined }
+    core_schedule::ThisCopy {
+        id: copy.storage,
+        joined: copy.joined,
+    }
 }
