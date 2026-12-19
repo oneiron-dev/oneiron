@@ -101,8 +101,8 @@ The pure modules are in PORTED.md.
 - THE WINDOW (the person-window design, section b): `loop.window` is a read and the ONE builder of a person's window;
   `loop.seat.run` builds every request through it in the same act (`body/window.rs`), so the verb's answer and what is
   sent are the same bytes (a door proves it). Every part is read from rows the act's view gives, or is this pack's own
-  text and Settings; nothing a caller hands in becomes text. The messages carry the parts in the order 1, 4, 5, 3, 6, 7
-  (the board before the new turn; the run's own steps, which answer the new turn, after it; the marked place
+  text and Settings; nothing a caller hands in becomes text. The messages carry the parts in the order 1, 5, 3, 4, 6, 7
+  (the new turn, then the run's own steps, then the board's state in the dynamic tail; the marked place
   `NEEDS[C1]` in `body/window.rs` says where the new turn moves when talk's log and the fold join land). Built today:
   1 the stable prefix (a child's definition's instructions by `agentdef.get` LEAD it; a version not shown makes no
   call, `loop.definition_not_shown`; then the wire's teaching, `loop.language` and the opener's grammar once, which

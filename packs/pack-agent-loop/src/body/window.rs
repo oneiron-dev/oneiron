@@ -4,9 +4,9 @@
 //! never from text a caller hands in, so the core sees each source.
 //!
 //! The design's parts: 1 the stable prefix, 2 the epoch, 3 the log, 4 the board, 5 the new turn, 6 MEMORIES, 7 the
-//! opener; today the messages carry 1, 4, 5, 3, 6, 7 (the board before the new turn; the run's own steps, which
-//! answer the new turn, after it). A part that waits on another pack or on the core is a marked place below, never a
-//! stand-in.
+//! opener. Today the order is 1, 5, 3, 4, 6, 7: the run's kept steps answer the new turn, then
+//! comes the board's state. The opener rides only on the opening turn. Parts waiting on another
+//! pack or on the core have a marked place below, never a stand-in.
 
 use super::run::{WIRE_TEACHING, shown_text, source_of};
 use super::encode;
@@ -174,12 +174,6 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     }
     parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
     // Part 2, the epoch: NEEDS[C1]: `fold.window` folds talk's turns, and talk stores none before C1.
-    // Part 4, the board, state only, BEFORE the new turn (the design's order).
-    let (board_state, board_rows) = board(core, run, kept, &source);
-    let board_rode = board_state.is_some();
-    if board_rode {
-        parts.push(WindowPart { part: WindowPartName::Board, rows: board_rows });
-    }
     // Part 5, the new turn. NEEDS[C1] (the marked place): when the keeper stores talk's turns and the fold join lands,
     // talk's log along HEAD (part 3) comes before the board and the new turn moves after it. Today the log is the
     // run's own steps, which ANSWER the new turn, so they follow it (old `engine_executor/repl/request.rs`'s order).
@@ -188,6 +182,15 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     let (past_steps, log_rows) = log(run, kept);
     if !log_rows.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Log, rows: log_rows });
+    }
+    // Part 4, state only. List the board's rows after the steps, just as in the request.
+    let (board_state, board_rows) = board(core, run, kept, &source);
+    let board_rode = board_state.is_some();
+    if board_rode {
+        parts.push(WindowPart {
+            part: WindowPartName::Board,
+            rows: board_rows,
+        });
     }
     // Part 6, MEMORIES.
     let (memory_note, memory_rows) = memories(cx, core, &task, &source);
@@ -212,7 +215,7 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         past_steps,
         trailing_fold_tail: Vec::new(),
         bindings_brief: None,
-        board_state: None,
+        board_state,
         memory_note,
         continuation: None,
         turn_interrupts: None,
@@ -221,12 +224,10 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     });
     let earlier = if kept.iter().any(|step| step.closed.as_ref().is_some_and(|closed| closed.replied.is_some())) { EarlierLines::RetainedLog } else { EarlierLines::Cold };
     let action = if earlier == EarlierLines::Cold { RequestAction::First } else { RequestAction::Continue };
-    let mut assembled = assembled.messages;
-    // The board's state rides right after the prefix, before the new turn's words.
-    if let Some(board_state) = board_state {
-        assembled.insert(1.min(assembled.len()), model_request::RequestMessage::user(board_state));
-    }
+    // `assemble_request` puts the board after the steps and bindings brief, before MEMORIES and
+    // the turn instruction. Keep that order so changing the board preserves the cached prefix.
     let messages: Vec<Message> = assembled
+        .messages
         .into_iter()
         .map(|message| Message {
             role: match message.role {
