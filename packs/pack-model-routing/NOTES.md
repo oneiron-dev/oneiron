@@ -1132,3 +1132,28 @@ Tests and words only; no body changed.
   (need MR-ROUTE-HOST). An offer whose name forms no route name hands the wire an empty one: the core must read it
   as no route.
 - THE INSTALL over the landed version: NOT PASSED (CODEH-N4).
+
+## Pure linked window codec (`routing-exposes-the-bound-offer`)
+- NO DECLARATION CHANGE: `ModelBody::window_codec` returns a stateless linked `&dyn WindowCodec`
+  (`src/body/window_codec.rs`) without adding verbs, kinds, forms, dependencies, or slot bytes.
+- CATALOGUE RESOLUTION (`resolve`): takes the exact canonical postcard 7-tuple
+  `(entry_verb, entry_args, admitted_offer, attempt_verb, attempt_args, selected_filler, slot_bytes)`
+  and resolves the unique innermost in-force canonical rows for the admitted offer, its provider,
+  and its model from the Gate-supplied view. Every named row is checked against both its stored
+  form body and its exact `<name>\0<postcard(place)>` key, refusing alias substitution, key/body
+  mismatch, extra tails, incomparable ties, and conflicting duplicate keys.
+- REPORT AND TURN: `Facts.report` is resolved from the unique latest `Here.seen_at` across places
+  when relevant (unkept requires `serve_keeps_no_answer`; hostless requires a ready entry for
+  `offer.wire_model` and `kind`) and is `None` for kept hosted calls. `Facts.turn` is the current
+  place's `kinds::FILL` row when present.
+- EXACT TRANSFORMATION PROOF: verifies direct free attempts (`AttemptAsked`, no walked marker),
+  all 11 `verbs::CALLS` walked entries (kept and unkept `RungAsked`), and `verbs::CHOOSE`
+  (`Bind::Role("choose")` + `choice_messages`), then reconstructs exact `SlotRequestOnRoute` bytes
+  (stripping `own_server_only`, checking raw control abilities, stripping matching `<provider>/`
+  voice prefixes, enforcing empty `provider_options`, and deriving `model.route.<offer>` from the
+  validated offer rather than treating the trailing suffix as authority).
+- FRAGMENT VALIDATION AND PROJECTION (`validate` / `project`): validates `model.call` plans over
+  0-based `model.fragment` `Input::Ingress(occ)` roots with keyed, conflict-free values; checks
+  common `bind`/`deadline`/`nobody_waits`, ordered `messages`/`tools`, disjoint `params`, at most
+  one `schema` and one `voice`, and atomic tool pairs and `own_server_only` controls per fragment;
+  rerenders surviving fragments in original plan order and returns `None` without payload.
