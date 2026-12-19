@@ -811,7 +811,12 @@ pub(super) fn head_move_marks(call: &Call<'_>, room: Id, from: Option<Id>, to: I
 pub(super) fn read_named(call: &Call<'_>, room: Id, named: &[Option<Id>], messages: &[Id], chain_from: Option<Id>) -> Option<Read> {
     // A post completes the families by thread and by parent, and by ask (row m3-place-asks-read-by-its-ask-index), of
     // a room that has none from a whole read: so read whole.
-    if !crate::room_index_written() || call.view.get(&marker_key(room)).is_none() || call.view.get(&place_marker_key(room)).is_none() || call.view.get(&links_marker_key(room)).is_none() || call.view.get(&asks_marker_key(room)).is_none() {
+    if !crate::room_index_written()
+        || call.view.get(&marker_key(room)).is_none()
+        || call.view.get(&place_marker_key(room)).is_none()
+        || call.view.get(&links_marker_key(room)).is_none()
+        || !asks_marker_current(call, room)
+    {
         return None;
     }
     let points = Points { call, room, families: Families::of(call, room), turns: RefCell::default(), messages: RefCell::default(), sessions: RefCell::default() };
@@ -874,6 +879,13 @@ pub(super) fn asks_marker_key(room: Id) -> RowKey {
 
 const ASKS_AND_JOB_ENDS_MARKER: &[u8] = b"indexed by ask and job end";
 
+/// Whether `room` already holds the current ask+job-end index marker.
+pub(super) fn asks_marker_current(call: &Call<'_>, room: Id) -> bool {
+    call.view
+        .get(&asks_marker_key(room))
+        .is_some_and(|row| row.body.as_slice() == ASKS_AND_JOB_ENDS_MARKER)
+}
+
 /// A turn that place_asks counts as an ask when it is shown: addressed to people, answering no
 /// message, asking nothing again.
 fn is_ask(turn: &Turn) -> bool {
@@ -922,7 +934,8 @@ pub(super) fn answering_message_row(
         .transpose()
 }
 
-/// Completes the families by ask and by answered message for an older room on its next post.
+/// Completes or upgrades the families by ask, answered message and job end for an older room
+/// on its next post.
 pub(super) fn complete_asks(
     call: &Call<'_>,
     read: &Read,
@@ -930,12 +943,13 @@ pub(super) fn complete_asks(
     place: Place,
     mut batch: Batch,
 ) -> Result<Batch, Refusal> {
-    let standing: BTreeSet<Vec<u8>> = [ASK, ANSWERED, JOB_END]
+    let mut standing: BTreeSet<Vec<u8>> = [ASK, ANSWERED, JOB_END]
         .into_iter()
         .flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family(room, f)))
         .map(|(key, _)| key)
         .collect();
-    let add = |b: Batch, d: Draft| if standing.contains(&d.key.key) { b } else { b.put(d) };
+    let mut add =
+        |b: Batch, d: Draft| if standing.insert(d.key.key.clone()) { b.put(d) } else { b };
     for turn in read.standing.turns.iter().filter(|t| !read.standing.unseen.contains(&t.id)) {
         let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else {
             continue;
@@ -952,12 +966,19 @@ pub(super) fn complete_asks(
             batch = add(batch, draft);
         }
     }
+    let marker = asks_marker_key(room);
+    let existing = call.view.get(&marker);
+    let expected = existing.as_ref().map_or(
+        core_pack_api::rows::store::Expected::Absent,
+        |row| core_pack_api::rows::store::Expected::Version(row.version()),
+    );
+    let marker_place = existing.map_or(place, |row| row.place);
     Ok(batch
-        .expect(asks_marker_key(room), core_pack_api::rows::store::Expected::Absent)
+        .expect(marker.clone(), expected)
         .put(Draft::new(
-            asks_marker_key(room),
+            marker,
             kinds::ROOM_INDEX,
-            place,
+            marker_place,
             ASKS_AND_JOB_ENDS_MARKER.to_vec(),
         )))
 }

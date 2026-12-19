@@ -801,7 +801,7 @@ fn ask_closed_bound(ask: &IndexedAsk, entry: &ParsedEntry, place: Place, owners:
         .is_some_and(|h| h.handler == Handler::Relay);
     let eligible = is_sole_owner_ask(ask, entry, place, owners);
     ask.answers_from.iter().any(|ans| {
-        if ans.room != entry.room
+        if ans.room != ask.turn.room
             || ans.place != place
             || ans.effective_end != End::Complete
             || ans.addressed_to != [ask.turn.author]
@@ -1577,6 +1577,138 @@ mod carry_tests {
         assert!(contains_hex_token(&format!("job end {hex}: ok"), &hex));
         assert!(!contains_hex_token(&format!("job end {hex}a: ok"), &hex));
         assert!(!contains_hex_token(&format!("job end a{hex}: ok"), &hex));
+    }
+
+    #[test]
+    fn ask_closed_bound_uses_ask_room_for_direct_and_entry_room_for_carried() {
+        let place = Place::whole_world(tid(b"world"));
+        let room_a = tid(b"room-a");
+        let room_other = tid(b"room-other");
+        let lead = tid(b"lead");
+        let owner = tid(b"owner");
+        let peer = tid(b"peer");
+        let carrier = tid(b"carrier");
+        let msg = tid(b"ask-msg");
+        let session = tid(b"session");
+        let mut handlers = BTreeMap::new();
+        handlers.insert(
+            "ask".into(),
+            ParsedHandler {
+                handler: Handler::Relay,
+                accepts: vec!["ask".into()],
+            },
+        );
+        let entry = ParsedEntry {
+            room: room_a,
+            lead,
+            handlers,
+        };
+        let make_ask =
+            |room: Id, addressed_to: Vec<Id>, answers_from: Vec<AnsweringTurn>| IndexedAsk {
+                id: tid(b"ask"),
+                place,
+                turn: Turn {
+                    room,
+                    session,
+                    author: lead,
+                    at: Moment(1_000),
+                    follows: None,
+                    thread: None,
+                    answers: None,
+                    addressed_to,
+                    once_for: None,
+                    regenerates: None,
+                    asks_again: None,
+                    started_session: None,
+                    end: End::Complete,
+                    mark: None,
+                },
+                effective_end: End::Complete,
+                messages: vec![(0, msg, "question".into())],
+                answers_from,
+                answered: true,
+            };
+        let make_ans = |room: Id, author: Id, mark: Option<TurnMark>| AnsweringTurn {
+            author,
+            room,
+            place,
+            mark,
+            addressed_to: vec![lead],
+            effective_end: End::Complete,
+            answers_message: msg,
+        };
+
+        // Direct Complete answer in non-return room closes ask in that same room.
+        let direct_other = make_ask(
+            room_other,
+            vec![owner],
+            vec![make_ans(room_other, owner, None)],
+        );
+        assert!(ask_closed_bound(&direct_other, &entry, place, &[owner]));
+
+        let direct_other_peer = make_ask(
+            room_other,
+            vec![peer],
+            vec![make_ans(room_other, peer, None)],
+        );
+        assert!(ask_closed_bound(
+            &direct_other_peer,
+            &entry,
+            place,
+            &[owner]
+        ));
+
+        // Direct answer in a DIFFERENT room never closes the ask (either direction).
+        let wrong_room_a_on_other =
+            make_ask(room_other, vec![owner], vec![make_ans(room_a, owner, None)]);
+        assert!(!ask_closed_bound(
+            &wrong_room_a_on_other,
+            &entry,
+            place,
+            &[owner]
+        ));
+        let wrong_room_other_on_a =
+            make_ask(room_a, vec![owner], vec![make_ans(room_other, owner, None)]);
+        assert!(!ask_closed_bound(
+            &wrong_room_other_on_a,
+            &entry,
+            place,
+            &[owner]
+        ));
+
+        // Carried answer in non-return room closes neither room_other nor room_a asks.
+        let carried_in_other = make_ask(
+            room_other,
+            vec![owner],
+            vec![make_ans(room_other, carrier, Some(TurnMark::Carried))],
+        );
+        assert!(!ask_closed_bound(
+            &carried_in_other,
+            &entry,
+            place,
+            &[owner]
+        ));
+        let carried_other_on_a = make_ask(
+            room_a,
+            vec![owner],
+            vec![make_ans(room_other, carrier, Some(TurnMark::Carried))],
+        );
+        assert!(!ask_closed_bound(
+            &carried_other_on_a,
+            &entry,
+            place,
+            &[owner]
+        ));
+
+        // Return-room direct and carried closures remain unchanged.
+        let direct_return = make_ask(room_a, vec![owner], vec![make_ans(room_a, owner, None)]);
+        assert!(ask_closed_bound(&direct_return, &entry, place, &[owner]));
+        let carried_return = make_ask(
+            room_a,
+            vec![owner],
+            vec![make_ans(room_a, carrier, Some(TurnMark::Carried))],
+        );
+        assert!(ask_closed_bound(&carried_return, &entry, place, &[owner]));
     }
 
     proptest! {

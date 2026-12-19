@@ -423,7 +423,7 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
         batch = room_index::complete_links(call, read, room, place, batch)?;
     }
     // The families by ask and by answered message (row m3-place-asks-read-by-its-ask-index): completed once, the same way.
-    if indexing && call.view.get(&room_index::asks_marker_key(room)).is_none() {
+    if indexing && !room_index::asks_marker_current(call, room) {
         batch = room_index::complete_asks(call, read, room, place, batch)?;
     }
     if let Some(turn) = &plan.new_turn {

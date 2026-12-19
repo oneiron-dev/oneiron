@@ -1706,3 +1706,1445 @@ fn place_asks_reroute_applies_without_restart() {
         .expect("old")
     );
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ViewCounts {
+    gets: usize,
+    scans: usize,
+    scan_rows: usize,
+    turn_table_scans: usize,
+    turn_table_scan_rows: usize,
+    message_table_scans: usize,
+    message_table_scan_rows: usize,
+    index_table_scans: usize,
+    index_table_scan_rows: usize,
+    range_scans: usize,
+    range_scan_rows: usize,
+    indexed_calls: usize,
+    indexed_rows: usize,
+}
+
+#[derive(Clone, Default)]
+struct ObservedControls {
+    counts: std::sync::Arc<std::sync::Mutex<ViewCounts>>,
+    legacy_asks_room: std::sync::Arc<std::sync::Mutex<Option<Id>>>,
+}
+
+impl ObservedControls {
+    fn reset_counts(&self) {
+        *self.counts.lock().expect("counts lock") = ViewCounts::default();
+    }
+
+    fn take_counts(&self) -> ViewCounts {
+        std::mem::take(&mut *self.counts.lock().expect("counts lock"))
+    }
+
+    fn set_legacy_asks_room(&self, room: Option<Id>) {
+        *self.legacy_asks_room.lock().expect("legacy lock") = room;
+    }
+}
+
+struct CountingView<'a> {
+    inner: &'a dyn View,
+    counts: std::sync::Arc<std::sync::Mutex<ViewCounts>>,
+}
+
+impl View for CountingView<'_> {
+    fn word_index(&self) -> Option<&dyn core_pack_api::rows::words::WordIndex> {
+        self.inner.word_index()
+    }
+
+    fn get(
+        &self,
+        key: &core_pack_api::rows::store::RowKey,
+    ) -> Option<core_pack_api::rows::store::Row> {
+        self.counts.lock().expect("counts lock").gets += 1;
+        self.inner.get(key)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+        let rows = self.inner.scan(table, prefix);
+        let mut c = self.counts.lock().expect("counts lock");
+        c.scans += 1;
+        c.scan_rows += rows.len();
+        if *table == core_pack_api::rows::conversation::TABLE_TURN {
+            c.turn_table_scans += 1;
+            c.turn_table_scan_rows += rows.len();
+        } else if *table == core_pack_api::rows::conversation::TABLE_MESSAGE {
+            c.message_table_scans += 1;
+            c.message_table_scan_rows += rows.len();
+        } else if *table == pack_talk::kinds::ROOM_INDEX {
+            c.index_table_scans += 1;
+            c.index_table_scan_rows += rows.len();
+        }
+        rows
+    }
+
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
+
+    fn callers_value(
+        &self,
+        key: &core_pack_api::rows::store::RowKey,
+    ) -> Option<core_pack_api::rows::scope::ScopeValue> {
+        self.inner.callers_value(key)
+    }
+
+    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
+        self.inner.kind_of(kind)
+    }
+
+    fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
+        self.inner.kept(what)
+    }
+
+    fn keep(&self, what: &[u8], sum: &[u8]) {
+        self.inner.keep(what, sum);
+    }
+
+    fn kept_from(&self, what: &[u8], tables: &[Name]) -> Option<Vec<u8>> {
+        self.inner.kept_from(what, tables)
+    }
+
+    fn keep_from(&self, what: &[u8], tables: &[Name], value: &[u8]) {
+        self.inner.keep_from(what, tables, value);
+    }
+
+    fn indexed(
+        &self,
+        index: &core_pack_api::rows::store::RowIndex,
+        key: &[u8],
+    ) -> Option<Vec<(Vec<u8>, core_pack_api::rows::store::Row)>> {
+        let rows = self.inner.indexed(index, key);
+        if let Some(list) = &rows {
+            let mut c = self.counts.lock().expect("counts lock");
+            c.indexed_calls += 1;
+            c.indexed_rows += list.len();
+        }
+        rows
+    }
+
+    fn indexed_range(
+        &self,
+        index: &Name,
+        lo: &[u8],
+        hi: Option<&[u8]>,
+        limit: usize,
+        newest: bool,
+    ) -> Option<Vec<(Vec<u8>, core_pack_api::rows::store::Row)>> {
+        let rows = self.inner.indexed_range(index, lo, hi, limit, newest);
+        if let Some(list) = &rows {
+            let mut c = self.counts.lock().expect("counts lock");
+            c.indexed_calls += 1;
+            c.indexed_rows += list.len();
+        }
+        rows
+    }
+
+    fn scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+        let rows = self.inner.scan_range(table, from, to, limit);
+        let mut c = self.counts.lock().expect("counts lock");
+        c.range_scans += 1;
+        c.range_scan_rows += rows.len();
+        rows
+    }
+}
+
+fn asks_marker_key_of(room: Id) -> core_pack_api::rows::store::RowKey {
+    core_pack_api::rows::store::RowKey::new(
+        pack_talk::kinds::ROOM_INDEX,
+        [
+            pack_talk::kept_forms::conversation_row_key(room)
+                .key
+                .as_slice(),
+            b"/index/asks",
+        ]
+        .concat(),
+    )
+}
+
+fn job_end_prefix_of(room: Id) -> Vec<u8> {
+    [
+        pack_talk::kept_forms::conversation_row_key(room)
+            .key
+            .as_slice(),
+        b"/index/j/",
+    ]
+    .concat()
+}
+
+fn downgrade_asks_index_batch(batch: &mut core_pack_api::rows::store::Batch, room: Id) {
+    let marker_key = asks_marker_key_of(room);
+    let job_end_prefix = job_end_prefix_of(room);
+    let is_job_end = |key: &core_pack_api::rows::store::RowKey| {
+        key.table == pack_talk::kinds::ROOM_INDEX && key.key.starts_with(&job_end_prefix)
+    };
+    batch.expects.retain(|exp| !is_job_end(&exp.key));
+    batch.wants.retain_mut(|want| match want {
+        core_pack_api::rows::store::Want::Put(draft) if is_job_end(&draft.key) => false,
+        core_pack_api::rows::store::Want::Put(draft) if draft.key == marker_key => {
+            draft.body = b"indexed by ask".to_vec();
+            true
+        }
+        _ => true,
+    });
+}
+
+struct ObservedTalkBody {
+    inner: pack_talk::TalkBody,
+    controls: ObservedControls,
+}
+
+impl CompiledBody for ObservedTalkBody {
+    fn pin(&self) -> Pin {
+        self.inner.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let counting = CountingView {
+            inner: view,
+            counts: self.controls.counts.clone(),
+        };
+        let mut answer = self.inner.call(name, cx, &counting, input, core)?;
+        if let Some(room) = *self.controls.legacy_asks_room.lock().expect("legacy lock") {
+            downgrade_asks_index_batch(&mut answer.batch, room);
+        }
+        Ok(answer)
+    }
+
+    fn hook(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.inner.hook(hook, cx, view, point)
+    }
+
+    fn test_run(&self) -> core_pack_api::TestRun {
+        self.inner.test_run()
+    }
+
+    fn read_look_up(
+        &self,
+        operation: &Name,
+        answer: &core_pack_api::FarAnswer,
+    ) -> core_pack_api::LookUpVerdict {
+        self.inner.read_look_up(operation, answer)
+    }
+
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        self.inner.reads_input(verb, input)
+    }
+}
+
+fn open_observed_fixture() -> (Fixture, ObservedControls) {
+    let controls = ObservedControls::default();
+    let nd = notes_decl();
+    let td = declaration();
+    let mut vault = Vault::open(
+        Build::default()
+            .with_pack(
+                td.clone(),
+                ObservedTalkBody {
+                    inner: body(),
+                    controls: controls.clone(),
+                },
+            )
+            .with_pack(nd.clone(), NotesFixtureBody { decl: nd.clone() }),
+    );
+    vault.install(&td);
+    vault.install(&nd);
+    vault.never_ask_for_reversible_work();
+    let owner = vault.owner_person().0;
+    let home = world();
+    let room_a = make_room(&mut vault, sub_place(b"company-a"));
+    let room_b = make_room(&mut vault, sub_place(b"company-b"));
+    let room_c = make_room(&mut vault, sub_place(b"company-c"));
+
+    let lead_a = make_agent(&mut vault, "lead-a", Some(room_a.place));
+    add_member(&mut vault, room_a, lead_a.person.0);
+    let lead_b = make_agent(&mut vault, "lead-b", Some(room_b.place));
+    add_member(&mut vault, room_b, lead_b.person.0);
+    let lead_c = make_agent(&mut vault, "lead-c", Some(room_c.place));
+    add_member(&mut vault, room_c, lead_c.person.0);
+
+    let carrier_a = make_carrier(&mut vault, "carrier-a", room_a);
+    let carrier_c = make_carrier(&mut vault, "carrier-c", room_c);
+
+    let fetch_r1 = vault.let_in("fetch-r1", Some(room_a.place));
+    add_member(&mut vault, room_a, fetch_r1.person.0);
+    let fetch_r2 = vault.let_in("fetch-r2", Some(room_a.place));
+    add_member(&mut vault, room_a, fetch_r2.person.0);
+    let queue_r = vault.let_in("queue-r", Some(room_a.place));
+    add_member(&mut vault, room_a, queue_r.person.0);
+    let picture_r = vault.let_in("picture-r", Some(room_a.place));
+    add_member(&mut vault, room_a, picture_r.person.0);
+    let publish_r = vault.let_in("publish-r", Some(room_a.place));
+    add_member(&mut vault, room_a, publish_r.person.0);
+
+    let outsider = vault.let_in("outsider", Some(room_b.place));
+    add_member(&mut vault, room_b, outsider.person.0);
+
+    let no_post = vault.let_in("no-post", None);
+    vault.give(
+        Holder::person(no_post.person),
+        None,
+        &[powers::READ],
+        core_pack_api::decls::grant::Reach::At(room_a.place),
+    );
+    add_member(&mut vault, room_a, no_post.person.0);
+
+    let not_in_room = vault.let_in("not-in-room", Some(room_a.place));
+
+    (
+        Fixture {
+            vault,
+            heads: BTreeMap::new(),
+            owner,
+            home,
+            room_a,
+            room_b,
+            room_c,
+            lead_a,
+            lead_b,
+            lead_c,
+            carrier_a,
+            carrier_c,
+            fetch_r1,
+            fetch_r2,
+            queue_r,
+            picture_r,
+            publish_r,
+            outsider,
+            no_post,
+            not_in_room,
+        },
+        controls,
+    )
+}
+
+impl Fixture {
+    fn post_chatter(&mut self, room: RoomSpec, prefix: &str, count: usize) {
+        for i in 0..count {
+            self.post_turn(
+                Some(self.lead_a),
+                room,
+                Vec::new(),
+                None,
+                &format!("{prefix} {i}"),
+                End::Complete,
+            );
+        }
+    }
+
+    fn read_place_asks_counted(
+        &mut self,
+        controls: &ObservedControls,
+        who: Option<LetIn>,
+        place: Place,
+        room: Option<Id>,
+    ) -> (RoutedAsks, ViewCounts) {
+        controls.reset_counts();
+        let (_, routed) = self.read_place_asks_raw(who, place, room);
+        (routed, controls.take_counts())
+    }
+}
+
+struct MemRows {
+    rows: BTreeMap<core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row>,
+    seq: u64,
+}
+
+impl MemRows {
+    fn new() -> Self {
+        Self {
+            rows: BTreeMap::new(),
+            seq: 0,
+        }
+    }
+
+    fn apply_batch(
+        &mut self,
+        batch: core_pack_api::rows::store::Batch,
+        who: Id,
+        when: Moment,
+        act: Id,
+    ) {
+        for exp in &batch.expects {
+            let current = self.rows.get(&exp.key).map(|r| r.version());
+            match exp.is {
+                core_pack_api::rows::store::Expected::Absent => {
+                    assert!(
+                        current.is_none(),
+                        "expected absent key {:?}, found existing row",
+                        exp.key
+                    );
+                }
+                core_pack_api::rows::store::Expected::Present => {
+                    assert!(
+                        current.is_some(),
+                        "expected present key {:?}, found absent",
+                        exp.key
+                    );
+                }
+                core_pack_api::rows::store::Expected::Version(v) => {
+                    assert_eq!(
+                        current,
+                        Some(v),
+                        "expected version mismatch on {:?}",
+                        exp.key
+                    );
+                }
+            }
+        }
+        let stamp = core_pack_api::rows::store::Stamp {
+            who,
+            when,
+            basis: act,
+            machine: Id::of(TEST, &[b"dual-room-machine"]),
+        };
+        for want in batch.wants {
+            match want {
+                core_pack_api::rows::store::Want::Put(draft) => {
+                    let (key, row) = draft.stamped(&stamp);
+                    self.rows.insert(key, row);
+                }
+                core_pack_api::rows::store::Want::Delete(key) => {
+                    self.rows.remove(&key);
+                }
+                core_pack_api::rows::store::Want::Owe { .. } => {}
+            }
+        }
+        self.seq += 1;
+    }
+}
+
+impl View for MemRows {
+    fn get(
+        &self,
+        key: &core_pack_api::rows::store::RowKey,
+    ) -> Option<core_pack_api::rows::store::Row> {
+        self.rows.get(key).cloned()
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+        self.rows
+            .iter()
+            .filter(|(k, _)| k.table == *table && k.key.starts_with(prefix))
+            .map(|(k, r)| (k.key.clone(), r.clone()))
+            .collect()
+    }
+
+    fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+struct DualRoomCore {
+    owners: Vec<Id>,
+    rosters: BTreeMap<Id, Vec<Id>>,
+    can_post: Vec<Id>,
+    carry_value: Value,
+    carry_rev: Id,
+}
+
+impl core_pack_api::rows::memory::MemoryCalls for DualRoomCore {
+    fn put_record(
+        &self,
+        _: &dyn View,
+        _: &KindDecl,
+        _: &core_pack_api::rows::memory::WriteContext,
+        _: core_pack_api::rows::memory::NewRecord,
+    ) -> Result<
+        (
+            core_pack_api::rows::memory::RecordId,
+            core_pack_api::rows::store::Batch,
+        ),
+        Refusal,
+    > {
+        Err(Refusal::new(Name::new("test.no_record"), "unused"))
+    }
+
+    fn archive(
+        &self,
+        _: &dyn View,
+        _: &core_pack_api::rows::memory::WriteContext,
+        _: &core_pack_api::rows::store::RowKey,
+    ) -> Result<core_pack_api::rows::store::Batch, Refusal> {
+        Err(Refusal::new(Name::new("test.no_archive"), "unused"))
+    }
+
+    fn put_table_row(
+        &self,
+        _: &dyn View,
+        _: &KindDecl,
+        _: &core_pack_api::rows::memory::WriteContext,
+        row: core_pack_api::rows::store::Draft,
+        _: &[core_pack_api::rows::store::RowKey],
+    ) -> Result<core_pack_api::rows::store::Batch, Refusal> {
+        Ok(core_pack_api::rows::store::Batch::new().put(row))
+    }
+
+    fn read_row(
+        &self,
+        view: &dyn View,
+        key: &core_pack_api::rows::store::RowKey,
+    ) -> Option<core_pack_api::rows::store::Row> {
+        view.get(key)
+    }
+
+    fn read_rows(
+        &self,
+        _: &dyn View,
+        _: &Name,
+        _: &core_pack_api::rows::memory::Filter,
+        _: usize,
+    ) -> Vec<core_pack_api::rows::memory::Seen> {
+        Vec::new()
+    }
+
+    fn plain_search(
+        &self,
+        _: &dyn View,
+        _: &core_pack_api::rows::memory::Query,
+    ) -> Vec<core_pack_api::rows::memory::Found> {
+        Vec::new()
+    }
+}
+
+impl CoreCalls for DualRoomCore {
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> core_pack_api::InnerCall {
+        if *verb == core_pack_api::READ_ROSTER {
+            let frame: ActInput = postcard::from_bytes(input).expect("roster frame");
+            let q: core_pack_api::ScopeRosterQuery =
+                postcard::from_bytes(&frame.args).expect("roster query");
+            let roster = self
+                .rosters
+                .get(&q.of)
+                .map(|members| core_pack_api::ScopeRoster {
+                    of: q.of,
+                    private_thread: false,
+                    members: members
+                        .iter()
+                        .map(|who| core_pack_api::ScopeRosterMember {
+                            who: *who,
+                            agent: false,
+                            label: None,
+                            in_now: true,
+                            role: None,
+                            stretches: vec![core_pack_api::rows::scope::Window::ALWAYS],
+                        })
+                        .collect(),
+                });
+            return core_pack_api::InnerCall::Done(
+                postcard::to_allocvec(&roster).expect("encode roster"),
+            );
+        }
+        core_pack_api::InnerCall::Refused(Refusal::new(
+            Name::new("test.no_verb"),
+            format!("unexpected inner verb {verb}"),
+        ))
+    }
+
+    fn call_port(
+        &self,
+        call: &core_pack_api::PortCall,
+        _: &[u8],
+        _: Option<&core_pack_api::BoundEnvelope>,
+    ) -> core_pack_api::PortAnswer {
+        core_pack_api::PortAnswer::Refused(Refusal::new(
+            Name::new("test.no_port"),
+            format!("unexpected port {}", call.port),
+        ))
+    }
+
+    fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
+        Err(Refusal::new(Name::new("test.no_blob"), "unused"))
+    }
+
+    fn read_blob(
+        &self,
+        _: &dyn View,
+        _: &core_pack_api::rows::store::RowKey,
+        _: &core_pack_api::rows::store::BlobHash,
+        _: core_pack_api::rows::store::ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(Name::new("test.no_blob"), "unused"))
+    }
+
+    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+        self
+    }
+
+    fn owners(&self) -> Result<Vec<Id>, Refusal> {
+        Ok(self.owners.clone())
+    }
+
+    fn setting_origin(&self, key: &Name) -> Result<core_pack_api::SettingOrigin, Refusal> {
+        if *key == keys::CARRY {
+            return Ok(core_pack_api::SettingOrigin {
+                value: self.carry_value.clone(),
+                mark: core_pack_api::decls::setting::SetBy::Risky,
+                acts: vec![core_pack_api::SigningAct {
+                    act: self.carry_rev,
+                    at: Moment(1_000),
+                    who: Holder {
+                        kind: core_pack_api::decls::grant::HolderKind::Person,
+                        id: self.owners[0],
+                    },
+                }],
+            });
+        }
+        Err(Refusal::new(Name::new("test.no_origin"), "unused"))
+    }
+
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
+    }
+
+    fn room_has_member(&self, room: Id, person: Id) -> bool {
+        self.rosters
+            .get(&room)
+            .is_some_and(|members| members.contains(&person))
+    }
+
+    fn person_has_own_power(&self, person: Id, power: &Name) -> bool {
+        *power == powers::POST && self.can_post.contains(&person)
+    }
+}
+
+struct DualRoomBench {
+    talk: pack_talk::TalkBody,
+    place: Place,
+    room_a: Id,
+    room_other: Id,
+    owner: Id,
+    lead: Id,
+    peer: Id,
+    carrier: Id,
+    rev: Id,
+    rows: MemRows,
+    core: DualRoomCore,
+    settings: BTreeMap<Name, Value>,
+    heads: BTreeMap<Id, Id>,
+    clock: u64,
+    step: u64,
+}
+
+impl DualRoomBench {
+    fn open() -> Self {
+        let place = sub_place(b"dual-room-place");
+        let room_a = Id::of(TEST, &[b"dual-room-a"]);
+        let room_other = Id::of(TEST, &[b"dual-room-other"]);
+        let owner = Id::of(TEST, &[b"dual-owner"]);
+        let lead = Id::of(TEST, &[b"dual-lead"]);
+        let peer = Id::of(TEST, &[b"dual-peer"]);
+        let carrier = Id::of(TEST, &[b"dual-carrier"]);
+        let rev = Id::of(TEST, &[b"dual-carry-rev"]);
+
+        let mut handlers = BTreeMap::new();
+        handlers.insert("ask".into(), handler_val("relay", &["ask"], None));
+        let mut cfg = BTreeMap::new();
+        cfg.insert(place_key(&place), entry_val(room_a, lead, handlers));
+        let carry_value = Value::Map(cfg);
+
+        let mut settings: BTreeMap<Name, Value> = declaration()
+            .keys
+            .into_iter()
+            .map(|k| (k.name, k.default))
+            .collect();
+        settings.insert(keys::CARRY, carry_value.clone());
+
+        let members = vec![owner, lead, peer, carrier];
+        let mut rosters = BTreeMap::new();
+        rosters.insert(room_a, members.clone());
+        rosters.insert(room_other, members);
+
+        let core = DualRoomCore {
+            owners: vec![owner],
+            rosters,
+            can_post: vec![owner, lead, peer],
+            carry_value,
+            carry_rev: rev,
+        };
+
+        Self {
+            talk: body(),
+            place,
+            room_a,
+            room_other,
+            owner,
+            lead,
+            peer,
+            carrier,
+            rev,
+            rows: MemRows::new(),
+            core,
+            settings,
+            heads: BTreeMap::new(),
+            clock: 40_000,
+            step: 0,
+        }
+    }
+
+    fn next_cx(&mut self, who: Id) -> ActContext {
+        self.clock += 100;
+        self.step += 1;
+        let actor = Holder {
+            kind: core_pack_api::decls::grant::HolderKind::Person,
+            id: who,
+        };
+        ActContext {
+            actor,
+            for_whom: actor,
+            place: self.place,
+            settings: self.settings.clone(),
+            at: Moment(self.clock),
+            act: Id::of(TEST, &[b"dual-act", &self.step.to_le_bytes()]),
+            scope: core_pack_api::rows::scope::ScopeValue::nothing(who, Moment(self.clock)),
+        }
+    }
+
+    fn try_post(
+        &mut self,
+        who: Id,
+        room: Id,
+        addressed: Vec<Id>,
+        answers: Option<Id>,
+        text: &str,
+        end: End,
+    ) -> Result<Posted, Refusal> {
+        let cx = self.next_cx(who);
+        let args = PostArgs {
+            placing: TurnPlacing {
+                room,
+                thread: None,
+                head: self.heads.get(&room).copied(),
+                answers,
+                addressed: addressed.into_iter().map(Addressed::Person).collect(),
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            parts: vec![PartArgs {
+                text: text.into(),
+                quote: None,
+            }],
+            end,
+            level: None,
+        };
+        let input = ActInput {
+            place: Some(self.place),
+            args: postcard::to_allocvec(&args).expect("encode post"),
+            ..ActInput::default()
+        }
+        .encode();
+        let answer = self
+            .talk
+            .call(&verbs::TURN_POST, &cx, &self.rows, &input, &self.core)?;
+        self.rows.apply_batch(answer.batch, who, cx.at, cx.act);
+        let posted: Posted = decode(&answer.output);
+        if let Some(head) = posted.head {
+            self.heads.insert(room, head);
+        }
+        Ok(posted)
+    }
+
+    fn post(
+        &mut self,
+        who: Id,
+        room: Id,
+        addressed: Vec<Id>,
+        answers: Option<Id>,
+        text: &str,
+        end: End,
+    ) -> Posted {
+        self.try_post(who, room, addressed, answers, text, end)
+            .expect("post succeeds")
+    }
+
+    fn try_carry(&mut self, room: Id, ask: Id, text: &str) -> Result<Posted, Refusal> {
+        let cx = self.next_cx(self.carrier);
+        let args = CarryArgs {
+            room,
+            ask,
+            text: text.into(),
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(&args).expect("encode carry"),
+            ..ActInput::default()
+        }
+        .encode();
+        let answer = self.talk.call(
+            &verbs::TURN_CARRY_ANSWER,
+            &cx,
+            &self.rows,
+            &input,
+            &self.core,
+        )?;
+        self.rows
+            .apply_batch(answer.batch, self.carrier, cx.at, cx.act);
+        let posted: Posted = decode(&answer.output);
+        if let Some(head) = posted.head {
+            self.heads.insert(room, head);
+        }
+        Ok(posted)
+    }
+
+    fn inject_cross_room_answer_turn(
+        &mut self,
+        who: Id,
+        ans_room: Id,
+        answers_msg: Id,
+        mark: Option<pack_talk::forms::TurnMark>,
+    ) {
+        self.clock += 100;
+        self.step += 1;
+        let turn_id = Id::of(TEST, &[b"cross-room-turn", &self.step.to_le_bytes()]);
+        let session = Id::of(TEST, &[b"cross-room-session", &self.step.to_le_bytes()]);
+        let turn = pack_talk::forms::Turn {
+            room: ans_room,
+            session,
+            author: who,
+            at: Moment(self.clock),
+            follows: None,
+            thread: None,
+            answers: Some(answers_msg),
+            addressed_to: vec![self.lead],
+            once_for: None,
+            regenerates: None,
+            asks_again: None,
+            started_session: None,
+            end: End::Complete,
+            mark,
+        };
+        let body = pack_talk::kept_forms::turn_body(&turn, String::new(), level::PRIVATE)
+            .expect("turn body");
+        let draft = core_pack_api::rows::store::Draft::in_form(
+            pack_talk::kept_forms::turn_row_key(ans_room, turn_id),
+            core_pack_api::rows::conversation::TABLE_TURN,
+            self.place,
+            &body,
+        )
+        .expect("turn draft");
+        let batch = core_pack_api::rows::store::Batch::new().put(draft);
+        let act = Id::of(TEST, &[b"cross-room-act", &self.step.to_le_bytes()]);
+        self.rows.apply_batch(batch, who, Moment(self.clock), act);
+    }
+
+    fn read_place_asks(&mut self, room: Option<Id>) -> RoutedAsks {
+        let cx = self.next_cx(self.carrier);
+        let args = PlaceAsksArgs { room };
+        let input = ActInput {
+            args: postcard::to_allocvec(&args).expect("encode read"),
+            ..ActInput::default()
+        }
+        .encode();
+        let answer = self
+            .talk
+            .call(&verbs::READ_PLACE_ASKS, &cx, &self.rows, &input, &self.core)
+            .expect("read_place_asks succeeds");
+        decode(&answer.output)
+    }
+}
+
+fn run_non_return_room_direct_closure(indexed: bool) {
+    pack_talk::writes_room_index(indexed);
+    let mut b = DualRoomBench::open();
+
+    let ask_other_owner = b.post(
+        b.lead,
+        b.room_other,
+        vec![b.owner],
+        None,
+        "other room ask for Owner",
+        End::Complete,
+    );
+    let ask_other_peer = b.post(
+        b.lead,
+        b.room_other,
+        vec![b.peer],
+        None,
+        "other room ask for peer",
+        End::Complete,
+    );
+    let ask_other_carried = b.post(
+        b.lead,
+        b.room_other,
+        vec![b.owner],
+        None,
+        "other room ask with carried answer",
+        End::Complete,
+    );
+    let ask_other_invalid = b.post(
+        b.lead,
+        b.room_other,
+        vec![b.owner],
+        None,
+        "other room ask with wrong-room/invalid answers",
+        End::Complete,
+    );
+
+    let ask_return_open = b.post(
+        b.lead,
+        b.room_a,
+        vec![b.owner],
+        None,
+        "return room open ask",
+        End::Complete,
+    );
+    let ask_return_direct = b.post(
+        b.lead,
+        b.room_a,
+        vec![b.owner],
+        None,
+        "return room direct-closed ask",
+        End::Complete,
+    );
+    let ask_return_carried = b.post(
+        b.lead,
+        b.room_a,
+        vec![b.owner],
+        None,
+        "return room carried-closed ask",
+        End::Complete,
+    );
+
+    // Before answers: all four room_other asks are open on both room: Some(room_other) and None.
+    let pre_other = b.read_place_asks(Some(b.room_other));
+    assert_eq!(
+        pre_other.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![
+            ask_other_owner.turn,
+            ask_other_peer.turn,
+            ask_other_carried.turn,
+            ask_other_invalid.turn,
+        ]
+    );
+
+    // Valid direct Complete answers in room_other by the addressed recipients.
+    b.post(
+        b.owner,
+        b.room_other,
+        vec![b.lead],
+        Some(ask_other_owner.messages[0]),
+        "direct Owner answer in room_other",
+        End::Complete,
+    );
+    b.post(
+        b.peer,
+        b.room_other,
+        vec![b.lead],
+        Some(ask_other_peer.messages[0]),
+        "direct peer answer in room_other",
+        End::Complete,
+    );
+
+    // TurnMark::Carried answer in room_other must NOT close ask_other_carried.
+    b.try_carry(
+        b.room_other,
+        ask_other_carried.turn,
+        "carried reply in non-return room",
+    )
+    .expect("carry in room_other posts turn");
+
+    // Cross-room post & carry attempts are refused by turn_plan / carry.
+    let err_a_to_other = b
+        .try_post(
+            b.owner,
+            b.room_a,
+            vec![b.lead],
+            Some(ask_other_invalid.messages[0]),
+            "cross-room post from room_a",
+            End::Complete,
+        )
+        .expect_err("cross-room post refused");
+    assert_eq!(err_a_to_other.word, pack_talk::words::LINK_REFUSED);
+
+    let err_other_to_a = b
+        .try_post(
+            b.owner,
+            b.room_other,
+            vec![b.lead],
+            Some(ask_return_open.messages[0]),
+            "cross-room post from room_other",
+            End::Complete,
+        )
+        .expect_err("cross-room post refused");
+    assert_eq!(err_other_to_a.word, pack_talk::words::LINK_REFUSED);
+
+    let err_carry_cross = b
+        .try_carry(b.room_other, ask_return_open.turn, "cross-room carry")
+        .expect_err("cross-room carry refused");
+    assert_eq!(err_carry_cross.word, pack_talk::words::NOT_AN_ASK);
+
+    // Even if cross-room answer turns exist in the store (room_a answering room_other, or
+    // room_other direct/carried answering room_a), ask_closed_bound must NOT close either ask.
+    b.inject_cross_room_answer_turn(b.owner, b.room_a, ask_other_invalid.messages[0], None);
+    b.inject_cross_room_answer_turn(b.owner, b.room_other, ask_return_open.messages[0], None);
+    b.inject_cross_room_answer_turn(
+        b.carrier,
+        b.room_other,
+        ask_return_open.messages[0],
+        Some(pack_talk::forms::TurnMark::Carried),
+    );
+
+    // Incomplete direct reply and bystander direct reply in room_other do not close.
+    b.post(
+        b.owner,
+        b.room_other,
+        vec![b.lead],
+        Some(ask_other_invalid.messages[0]),
+        "incomplete Owner reply in room_other",
+        End::Incomplete,
+    );
+    b.post(
+        b.peer,
+        b.room_other,
+        vec![b.lead],
+        Some(ask_other_invalid.messages[0]),
+        "bystander reply in room_other",
+        End::Complete,
+    );
+
+    // Return-room direct and carried closures remain unchanged.
+    b.post(
+        b.owner,
+        b.room_a,
+        vec![b.lead],
+        Some(ask_return_direct.messages[0]),
+        "direct Owner answer in room_a",
+        End::Complete,
+    );
+    b.try_carry(b.room_a, ask_return_carried.turn, "carried reply in room_a")
+        .expect("carry in room_a succeeds");
+
+    // 1. room: Some(room_other)
+    let by_other = b.read_place_asks(Some(b.room_other));
+    assert_eq!(
+        by_other.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![ask_other_carried.turn, ask_other_invalid.turn],
+        "indexed={indexed}: direct Complete answers in room_other close, while carried/wrong-room stay open"
+    );
+    assert!(by_other.decisions.iter().all(|d| {
+        d.revision == Some(b.rev) && d.decision == Decision::Wait(WaitReason::WrongRoom)
+    }));
+
+    // 2. room: None (scans BOTH room_other and room_a together at Place P)
+    let by_none = b.read_place_asks(None);
+    assert_eq!(
+        by_none.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![
+            ask_other_carried.turn,
+            ask_other_invalid.turn,
+            ask_return_open.turn,
+        ],
+        "indexed={indexed}: room: None closes direct-answered room_other asks and closed room_a asks, never cross-room or carried-in-other"
+    );
+    assert!(by_none.decisions.iter().all(|d| {
+        d.revision == Some(b.rev) && d.decision == Decision::Wait(WaitReason::WrongRoom)
+    }));
+
+    // 3. room: Some(room_a)
+    let by_return = b.read_place_asks(Some(b.room_a));
+    assert_eq!(
+        by_return.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![ask_return_open.turn]
+    );
+    assert_eq!(
+        by_return.decisions,
+        vec![ItemDecision {
+            id: ask_return_open.turn,
+            revision: Some(b.rev),
+            decision: Decision::Route {
+                room: b.room_a,
+                lead: b.lead,
+                handler: Handler::Relay,
+            },
+        }]
+    );
+    pack_talk::writes_room_index(true);
+}
+
+#[test]
+fn place_asks_closes_non_return_room_ask_by_direct_answer_only() {
+    run_non_return_room_direct_closure(true);
+    run_non_return_room_direct_closure(false);
+}
+
+#[test]
+fn place_asks_configured_indexed_read_stays_flat_as_chatter_grows() {
+    pack_talk::writes_room_index(true);
+    let (mut fx, controls) = open_observed_fixture();
+
+    let mut cfg = BTreeMap::new();
+    cfg.insert(
+        place_key(&fx.room_a.place),
+        entry_val(fx.room_a.room, fx.lead_a.person.0, fx.full_handlers_a()),
+    );
+    let rev = fx.set_carry_owner(cfg);
+
+    fx.vault.machine.at(50_000);
+    let ask_open = fx.post_turn(
+        Some(fx.lead_a),
+        fx.room_a,
+        vec![fx.owner],
+        None,
+        "flat test open ask",
+        End::Complete,
+    );
+    let ask_closed = fx.post_turn(
+        Some(fx.lead_a),
+        fx.room_a,
+        vec![fx.owner],
+        None,
+        "flat test closed ask",
+        End::Complete,
+    );
+    fx.post_turn(
+        None,
+        fx.room_a,
+        vec![fx.lead_a.person.0],
+        Some(ask_closed.messages[0]),
+        "closed directly",
+        End::Complete,
+    );
+
+    let job_open = fx.create_request(fx.lead_a, fx.room_a.place, "job", "open job", false);
+    let job_closed = fx.create_request(fx.lead_a, fx.room_a.place, "job", "closed job", false);
+    fx.post_job_end(
+        fx.carrier_a,
+        fx.room_a,
+        Vec::new(),
+        &format!("job end {}: finished", job_closed.to_hex()),
+        End::Complete,
+    );
+
+    let fetch_open = fx.create_request(fx.lead_a, fx.room_a.place, "fetch", "open fetch", false);
+    let fetch_closed =
+        fx.create_request(fx.lead_a, fx.room_a.place, "fetch", "closed fetch", false);
+    fx.post_turn(
+        Some(fx.fetch_r1),
+        fx.room_a,
+        vec![fx.lead_a.person.0],
+        None,
+        &format!("answer to request {} (fetch): done", fetch_closed.to_hex()),
+        End::Complete,
+    );
+
+    fx.post_chatter(fx.room_a, "initial chatter", 4);
+
+    let (small_routed, counts_small) = fx.read_place_asks_counted(
+        &controls,
+        Some(fx.carrier_a),
+        fx.room_a.place,
+        Some(fx.room_a.room),
+    );
+    let expected_ids = vec![ask_open.turn, job_open, fetch_open];
+    assert_eq!(
+        small_routed.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        expected_ids
+    );
+    assert_eq!(
+        small_routed.decisions,
+        vec![
+            ItemDecision {
+                id: ask_open.turn,
+                revision: Some(rev),
+                decision: Decision::Route {
+                    room: fx.room_a.room,
+                    lead: fx.lead_a.person.0,
+                    handler: Handler::Relay,
+                },
+            },
+            ItemDecision {
+                id: job_open,
+                revision: Some(rev),
+                decision: Decision::Route {
+                    room: fx.room_a.room,
+                    lead: fx.lead_a.person.0,
+                    handler: Handler::Ticket,
+                },
+            },
+            ItemDecision {
+                id: fetch_open,
+                revision: Some(rev),
+                decision: Decision::Route {
+                    room: fx.room_a.room,
+                    lead: fx.lead_a.person.0,
+                    handler: Handler::Person(fx.fetch_r1.person.0),
+                },
+            },
+        ]
+    );
+    assert_eq!(
+        counts_small.turn_table_scans, 0,
+        "configured indexed read must not fall back to TABLE_TURN whole-room scan: {counts_small:?}"
+    );
+    assert!(
+        counts_small.index_table_scans > 0,
+        "configured indexed read must query ROOM_INDEX: {counts_small:?}"
+    );
+
+    fx.post_chatter(fx.room_a, "growth chatter", 30);
+
+    let (large_routed, counts_large) = fx.read_place_asks_counted(
+        &controls,
+        Some(fx.carrier_a),
+        fx.room_a.place,
+        Some(fx.room_a.room),
+    );
+    assert_eq!(large_routed.items, small_routed.items);
+    assert_eq!(large_routed.decisions, small_routed.decisions);
+    assert_eq!(
+        counts_large, counts_small,
+        "configured indexed read must stay flat in store reads/scans as chatter grows"
+    );
+
+    // Sanity check: room: None uses asks_whole and scans every turn row.
+    let (_, whole_counts) =
+        fx.read_place_asks_counted(&controls, Some(fx.carrier_a), fx.room_a.place, None);
+    assert!(
+        whole_counts.turn_table_scans >= 1 && whole_counts.turn_table_scan_rows >= 34,
+        "whole-room fallback must be visible to the counter: {whole_counts:?}"
+    );
+}
+
+#[test]
+fn place_asks_upgrades_legacy_asks_marker_and_serves_flat_indexed_job_ends() {
+    pack_talk::writes_room_index(true);
+    let (mut fx, controls) = open_observed_fixture();
+
+    let mut cfg = BTreeMap::new();
+    cfg.insert(
+        place_key(&fx.room_a.place),
+        entry_val(fx.room_a.room, fx.lead_a.person.0, fx.full_handlers_a()),
+    );
+    let rev = fx.set_carry_owner(cfg);
+
+    // Simulate a pre-existing room whose asks marker holds legacy `b"indexed by ask"` and no
+    // JOB_END index entries.
+    controls.set_legacy_asks_room(Some(fx.room_a.room));
+    fx.vault.machine.at(60_000);
+    let ask_open_pre = fx.post_turn(
+        Some(fx.lead_a),
+        fx.room_a,
+        vec![fx.owner],
+        None,
+        "legacy room open ask",
+        End::Complete,
+    );
+    let ask_closed_pre = fx.post_turn(
+        Some(fx.lead_a),
+        fx.room_a,
+        vec![fx.owner],
+        None,
+        "legacy room closed ask",
+        End::Complete,
+    );
+    fx.post_turn(
+        None,
+        fx.room_a,
+        vec![fx.lead_a.person.0],
+        Some(ask_closed_pre.messages[0]),
+        "legacy direct answer",
+        End::Complete,
+    );
+
+    let job_closed_pre = fx.create_request(
+        fx.lead_a,
+        fx.room_a.place,
+        "job",
+        "legacy closed job",
+        false,
+    );
+    let job_open_pre =
+        fx.create_request(fx.lead_a, fx.room_a.place, "job", "legacy open job", false);
+    fx.post_job_end(
+        fx.carrier_a,
+        fx.room_a,
+        Vec::new(),
+        &format!("job end {}: closed before upgrade", job_closed_pre.to_hex()),
+        End::Complete,
+    );
+
+    let fetch_closed_pre = fx.create_request(
+        fx.lead_a,
+        fx.room_a.place,
+        "fetch",
+        "legacy closed fetch",
+        false,
+    );
+    fx.post_turn(
+        Some(fx.fetch_r1),
+        fx.room_a,
+        vec![fx.lead_a.person.0],
+        None,
+        &format!(
+            "answer to request {} (fetch): legacy done",
+            fetch_closed_pre.to_hex()
+        ),
+        End::Complete,
+    );
+
+    // Bury the legacy JobEnd well before the room head/newest turn so a partial read_named during
+    // upgrade would miss it.
+    fx.post_chatter(fx.room_a, "legacy chatter", 8);
+    controls.set_legacy_asks_room(None);
+
+    let marker_key = asks_marker_key_of(fx.room_a.room);
+    let job_end_prefix = job_end_prefix_of(fx.room_a.room);
+    let before_rows = fx.vault.stored_rows();
+    fx.vault.reopen();
+    let legacy_marker = before_rows
+        .iter()
+        .find(|(k, _)| *k == marker_key)
+        .expect("legacy asks marker row must exist");
+    assert_eq!(legacy_marker.1.body.as_slice(), b"indexed by ask");
+    assert!(
+        before_rows
+            .iter()
+            .all(|(k, _)| !(k.table == pack_talk::kinds::ROOM_INDEX
+                && k.key.starts_with(&job_end_prefix))),
+        "legacy room must start with zero JOB_END index rows"
+    );
+
+    // Before the next post, configured place_asks still falls back cleanly and sees prior JobEnd.
+    let (pre_routed, pre_counts) = fx.read_place_asks_counted(
+        &controls,
+        Some(fx.carrier_a),
+        fx.room_a.place,
+        Some(fx.room_a.room),
+    );
+    assert_eq!(
+        pre_routed.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![ask_open_pre.turn, job_open_pre]
+    );
+    assert!(
+        pre_counts.turn_table_scans >= 1,
+        "legacy marker must fall back before upgrade: {pre_counts:?}"
+    );
+
+    // Next post under writes_room_index(true) upgrades cleanly without Expected::Absent conflict.
+    fx.post_turn(
+        Some(fx.lead_a),
+        fx.room_a,
+        Vec::new(),
+        None,
+        "upgrading post",
+        End::Complete,
+    );
+
+    let after_rows = fx.vault.stored_rows();
+    fx.vault.reopen();
+    let upgraded_marker = after_rows
+        .iter()
+        .find(|(k, _)| *k == marker_key)
+        .expect("upgraded asks marker row must exist");
+    assert_eq!(
+        upgraded_marker.1.body.as_slice(),
+        b"indexed by ask and job end"
+    );
+    let backfilled_job_ends = after_rows
+        .iter()
+        .filter(|(k, _)| {
+            k.table == pack_talk::kinds::ROOM_INDEX && k.key.starts_with(&job_end_prefix)
+        })
+        .count();
+    assert_eq!(
+        backfilled_job_ends, 1,
+        "upgrade post must backfill prior JobEnd into ROOM_INDEX"
+    );
+
+    // New JobEnd closure after upgrade also indexes and closes accurately.
+    let job_closed_post = fx.create_request(
+        fx.lead_a,
+        fx.room_a.place,
+        "job",
+        "post-upgrade closed job",
+        false,
+    );
+    fx.post_job_end(
+        fx.carrier_a,
+        fx.room_a,
+        Vec::new(),
+        &format!("job end {}: closed after upgrade", job_closed_post.to_hex()),
+        End::Complete,
+    );
+    fx.post_chatter(fx.room_a, "post-upgrade initial chatter", 4);
+
+    let (after_small, counts_small) = fx.read_place_asks_counted(
+        &controls,
+        Some(fx.carrier_a),
+        fx.room_a.place,
+        Some(fx.room_a.room),
+    );
+    assert_eq!(
+        after_small.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![ask_open_pre.turn, job_open_pre],
+        "both prior and post-upgrade JobEnd closures must remain closed on indexed read"
+    );
+    assert_eq!(
+        after_small.decisions,
+        vec![
+            ItemDecision {
+                id: ask_open_pre.turn,
+                revision: Some(rev),
+                decision: Decision::Route {
+                    room: fx.room_a.room,
+                    lead: fx.lead_a.person.0,
+                    handler: Handler::Relay,
+                },
+            },
+            ItemDecision {
+                id: job_open_pre,
+                revision: Some(rev),
+                decision: Decision::Route {
+                    room: fx.room_a.room,
+                    lead: fx.lead_a.person.0,
+                    handler: Handler::Ticket,
+                },
+            },
+        ]
+    );
+    assert_eq!(
+        counts_small.turn_table_scans, 0,
+        "upgraded room must serve configured place_asks from ROOM_INDEX: {counts_small:?}"
+    );
+    assert!(
+        counts_small.index_table_scans > 0,
+        "upgraded room must query ROOM_INDEX: {counts_small:?}"
+    );
+
+    fx.post_chatter(fx.room_a, "post-upgrade growth chatter", 30);
+
+    let (after_large, counts_large) = fx.read_place_asks_counted(
+        &controls,
+        Some(fx.carrier_a),
+        fx.room_a.place,
+        Some(fx.room_a.room),
+    );
+    assert_eq!(after_large.items, after_small.items);
+    assert_eq!(after_large.decisions, after_small.decisions);
+    assert_eq!(
+        counts_large, counts_small,
+        "upgraded room must stay flat in store reads/scans as chatter grows"
+    );
+}
