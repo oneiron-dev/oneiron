@@ -30,20 +30,26 @@ _COPY = re.compile(
     r'assert_eq!\(\s*line,\s*)'
     rf'"({_PIN})"', re.M
 )
-# Paths no hand-in edits: a VERSION file, the pin helper, and dotfiles (such as
-# .gitattributes or .cargo/, which decide how Git and Cargo read the tree).
-_LANDING = re.compile(r"(?:^|/)(?:VERSION$|\.)|^packs/declaration_pin\.rs$")
-# What keeps a pin checked, each with the attributes in front of it: the pin
-# test, `mod tests;`, the pin helper's module; any inner `cfg`; Cargo's `test`
-# and `autotests` switches. A hand-in may add tests around them but must keep
-# their text.
-_GUARD = re.compile(
-    r"^(?:[ \t]*(?:#!?\[.*|//.*)?\n)*[ \t]*(?:mod (?:tests|declaration_pin);"
-    rf"|fn declaration_pin\(\) \{{\s*{_HOLDS.pattern}\s*\}})$|^[ \t]*#!\[\s*cfg.*$"
-    r"|^[ \t]*(?:auto)?tests?[ \t]*=.*$", re.M)
-# A function with the attributes in front of it, up to the brace that closes it
-# at its own indentation (the layout rustfmt writes).
-_FN = re.compile(r"^(?:[ \t]*(?:#!?\[.*|//.*)?\n)*([ \t]*)(?:pub(?:\([a-z]+\))? )?fn \w+", re.M)
+# Git and Cargo controls are protected even below the root, but e.g. a tool's
+# own .gitignore does not control how the landing reads or builds the tree.
+_LANDING = re.compile(r"^\.git|(?:^|/)(?:VERSION$|(?:\.git(?:attributes|modules)?|\.cargo)(?:/|$))"
+                      r"|^packs/declaration_pin\.rs$")
+_CARGO_TEST = re.compile(r"^[ \t]*(?:auto)?tests?[ \t]*=.*$", re.M)
+# Scan Rust items with comments removed and literals masked. Keep their original
+# literals for the comparisons (in particular the pins and #[path] attributes).
+_TOKEN = re.compile(
+    r'//[^\n]*|/\*|r(?P<hashes>#{0,255})".*?"(?P=hashes)|"(?:[^"\\]|\\.)*"'
+    r"|'(?:[^'\\\n]|\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.))'", re.S)
+_COMMENT = re.compile(r"/\*|\*/")
+_BODY = re.compile(r"[;{}]")
+_BRACE = re.compile(r"[{}]")
+_ATTRS = r"^[ \t]*(?:#\[[^\]]*\]\s*)*"
+_GUARD = re.compile(_ATTRS + r"mod\s+(?:tests|declaration_pin)\s*;", re.M)
+_INNER_CFG = re.compile(r"^[ \t]*#!\[\s*cfg(?:_attr)?\b[^\]]*\]", re.M)
+_FN = re.compile(_ATTRS + r"(?:pub(?:\([a-z]+\))? )?fn\s+(\w+)", re.M)
+_PIN_CONST = re.compile(rf'\bconst\s+(\w+)\s*:\s*&str\s*=\s*"{_PIN}"')
+_INCLUDE = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]\s*")
+_INCLUDE_PATH = re.compile(r'"([^"\\]*)"|r(#{0,255})"(.*?)"\2', re.S)
 _OWN = re.compile(r"packs/(pack-[a-z0-9-]+)/.+")
 # The workspace's own build files: a change to one can change every pack.
 _BUILD = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
@@ -94,15 +100,18 @@ class _Scratch:
         raw = self.git("diff-tree", "--no-renames", "-r", "-z", parent, tip).split("\0")[:-1]
         for entry, path in zip(raw[::2], raw[1::2]):
             _require(not _LANDING.search(path), f"protected path: {path}")
+            old_mode, new_mode, before, after, _ = entry.removeprefix(":").split()
+            _require({old_mode, new_mode} <= {"000000", "100644", "100755"},
+                     f"not a regular file: {path}")
+            _require(old_mode == new_mode or "000000" in (old_mode, new_mode),
+                     f"mode change: {path}")
             if path.endswith((".rs", "Cargo.toml")):
-                _keeps_pins(path, *map(self.blob, entry.split()[2:4]))
+                _keeps_pins(path, self.blob(before), self.blob(after))
         patch = self.patch(parent, tip)
         protected = r"\bconst\s+VERSION\s*:\s*Version\b|declaration_pin::|^[-+]mod tests;$|" + _PIN
         for line in patch.splitlines():
             if line.startswith(("+", "-")):
                 _require(not re.search(protected, line), "hand-edited version or pin")
-            _require(not line.startswith(("new mode", "old mode", "new file mode 12",
-                                          "new file mode 16")), "not a regular pack edit")
         return patch, raw[1::2]
 
 
@@ -111,33 +120,71 @@ def _keeps_pins(path, before, after):
     # or its copy, and what keeps it checked, stays as the landing wrote it; the
     # rest of the file, around them, is the hand-in's.
     _require("\0" not in before + after, f"not a text edit: {path}")
-    _require(_guarded(before) == _guarded(after), f"pin check: {path}")
+    cargo = path.endswith("Cargo.toml")
+    _require(_guarded(before, cargo) == _guarded(after, cargo), f"pin check: {path}")
 
 
-def _guarded(text):
-    items = [match[0] for match in _GUARD.finditer(text)] + _pin_checks(text)
+def _balanced_end(text, start, tokens, opening):
+    # Start just after an opening delimiter. Rust block comments nest too.
+    depth = 1
+    for token in tokens.finditer(text, start):
+        depth += 1 if token[0] == opening else -1
+        if not depth:
+            return token.end()
+    return len(text)
+
+
+def _rust_views(text):
+    """Return comment-free Rust and its literal-masked twin, at matching offsets."""
+    source, code = [], []
+    pos = 0
+    while token := _TOKEN.search(text, pos):
+        source.append(text[pos:token.start()])
+        code.append(source[-1])
+        pos = token.end()
+        if token[0].startswith("/"):
+            if token[0] == "/*":
+                pos = _balanced_end(text, pos, _COMMENT, "/*")
+            source.append(" ")
+            code.append(" ")
+        else:
+            source.append(token[0])
+            code.append("@" * len(token[0]))
+    return "".join(source) + text[pos:], "".join(code) + text[pos:]
+
+
+def _guarded(text, cargo=False):
+    if cargo:
+        return Counter(map(_code, _CARGO_TEST.findall(text)))
+    text, code = _rust_views(text)
+    pins = [m for m in _PIN_CONST.finditer(text) if code[m.start()] != "@"]
+    items = [m[0] for m in pins]
+    items.extend(text[m.start():m.end()] for m in _GUARD.finditer(code))
+    items.extend(_pin_checks(text, code, [m[1] for m in pins]))
+    if items:
+        items.extend(text[m.start():m.end()] for m in _INNER_CFG.finditer(code))
     return Counter(map(_code, items))
 
 
 def _code(item):
-    # Comments and blank lines may move with an edit beside an item; its
-    # attributes and its code may not.
-    return "\n".join(line.strip() for line in item.splitlines()
-                     if line.strip() and not line.lstrip().startswith("//"))
+    # Blank lines may move with an edit beside an item; its attributes and code may not.
+    return "\n".join(line.strip() for line in item.splitlines() if line.strip())
 
 
-def _pin_checks(text):
-    # The functions that hold a pin's copy, or use a constant that holds one
-    # (`const PIN`, `PIN_LINE`), such as the pin assertion of a caller's test.
-    names = re.findall(rf'\bconst (\w+): &str = "{_PIN}"', text)
-    copy = re.compile("|".join([_PIN, *(rf"\b{name}\b" for name in names)]))
-    checks = []
-    for fn in _FN.finditer(text):
-        end = text.find(f"\n{fn[1]}}}", fn.end())
-        item = text[fn.start():None if end < 0 else end + len(fn[1]) + 2]
-        if copy.search(_code(item)):
-            checks.append(item)
-    return checks
+def _pin_checks(text, code, names):
+    # Check the complete function, including its attributes, for both a pack's
+    # pin and a caller's assertion against a literal or named copy.
+    uses = re.compile("|".join([r"\bdeclaration_pin\s*::\s*holds\b",
+                                *(rf"\b{name}\b" for name in names)]))
+    for fn in _FN.finditer(code):
+        brace = _BODY.search(code, fn.end())
+        if not brace or brace[0] != "{":
+            continue
+        end = _balanced_end(code, brace.end(), _BRACE, "{")
+        item = text[fn.start():end]
+        if (fn[1] == "declaration_pin" or uses.search(code, fn.start(), end)
+                or re.search(_PIN, item)):
+            yield item
 
 
 class _Pack:
@@ -148,8 +195,11 @@ class _Pack:
         src = scratch.root / "packs" / name / "src"
         self.tests = src / "tests.rs"
         [(self.expression, self.pin)] = _HOLDS.findall(self.tests.read_text())
-        [(self.source, version)] = [(path, v) for path in src.rglob("*.rs")
-                                    for v in _VERSION.findall(path.read_text())]
+        # A crate can have several modules with the same version. Measurement
+        # checks the pinned declaration; only a bump needs a unique write slot.
+        self.slots = [(path, v) for path in src.rglob("*.rs")
+                      for v in _VERSION.findall(path.read_text())]
+        [version] = {v for _, v in self.slots}
         self.version = tuple(map(int, version))
         _require(self.pin.split()[0] == ".".join(version), f"inconsistent VERSION: {name}")
 
@@ -159,11 +209,12 @@ class _Pack:
             patch += 1
         else:
             minor, patch = minor + 1, 0
-        text = scratch.indexed(self.source)
+        [(source, _)] = self.slots
+        text = scratch.indexed(source)
         version = f"{major}, {minor}, {patch}"
         new, count = _VERSION.subn(f"pub const VERSION: Version = Version::new({version});", text)
         _require(count == 1, f"missing VERSION: {self.name}")
-        scratch.stage(self.source, new)
+        scratch.stage(source, new)
         return f"{major}.{minor}.{patch}"
 
     def repin(self, scratch, line, callers):
@@ -191,14 +242,37 @@ def _replace(text, span, value):
     return text[:start] + value + text[end:]
 
 
+def _reads_changed(folder, changed):
+    # Cargo metadata does not list files read by Rust's include macros. Paths
+    # are relative to the source, not the manifest. For computed paths let the
+    # declaration probe decide rather than guessing what Rust will expand.
+    for source in folder.rglob("*.rs"):
+        text = source.read_text()
+        if "include" not in text:
+            continue
+        text, code = _rust_views(text)
+        for site in _INCLUDE.finditer(code):
+            path = _INCLUDE_PATH.match(text, site.end())
+            if not path or (source.parent / (path[1] or path[3])).resolve() in changed:
+                return True
+    return False
+
+
 def _affected(root, paths):
-    """Name the packs whose declaration the changed paths can move: a pack's
-    own files move it; the build files, or a crate packs build on, move all."""
+    """A pack's own inputs move it; build or shared inputs can move all packs."""
+    if not paths:
+        return set()
     names = {match[1] for match in map(_OWN.fullmatch, paths) if match}
-    shared = _shared(root) if paths else ()
-    if paths & _BUILD or any(path.startswith(shared) for path in paths):
-        names.update(toml.parent.name for toml in (root / "packs").glob("pack-*/Cargo.toml"))
-    return sorted(name for name in names if _declares(root / "packs" / name))
+    shared = _shared(root)
+    changed = {(root / path).resolve() for path in paths}
+    packs = [toml.parent for toml in (root / "packs").glob("pack-*/Cargo.toml")]
+    if paths & _BUILD or any(path.startswith(shared) for path in paths) or any(
+            _reads_changed(root / folder, changed) for folder in shared):
+        names.update(folder.name for folder in packs)
+    else:
+        names.update(folder.name for folder in packs if folder.name not in names
+                     and _reads_changed(folder, changed))
+    return {name for name in names if _declares(root / "packs" / name)}
 
 
 def _declares(folder):
@@ -358,13 +432,16 @@ def _merge(scratch, base, handins, intents):
             scratch.git("apply", "--index", "--3way", data=patch.encode())
             tree = scratch.git("write-tree").strip()
         steps.append((tree, intent))
-    scratch.checkout(base)
     return tree, steps, paths
 
 
 def _prepare(scratch, base, handins, intents):
     tree, steps, paths = _merge(scratch, base, handins, intents)
-    packs = {name: _Pack(scratch, name) for name in _affected(scratch.root, paths)}
+    # Look for includes on both sides, then locate the pin slots in the base.
+    names = _affected(scratch.root, paths)
+    scratch.checkout(base)
+    names.update(_affected(scratch.root, paths))
+    packs = {name: _Pack(scratch, name) for name in sorted(names)}
     if packs:
         _install_probe(scratch.root, packs)
     original = current = _measure(scratch.root, packs, "base")

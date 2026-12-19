@@ -508,3 +508,98 @@ fn lane_non_pin_paths() {
     repo.replay(&[&ordinary, &adds], &reverse);
     repo.check_notes(&reverse, &notes, &caller);
 }
+
+#[test]
+fn lane_stamp_fix_hold_regressions() {
+    let repo = Repo::new();
+    let ordinary = repo.hand_in(|r| {
+        r.write(LANE_TEST, &format!("#![cfg(unix)]\n{LANE_TEST_TEXT}"));
+        r.write("hosts/home/tests/plain.rs", "#![cfg(test)]\n");
+    });
+    repo.unstamped(&ordinary, &repo.prepare(&[&ordinary], json!([{}])));
+
+    let smoke = repo.hand_in(|r| {
+        r.edit(
+            OWN,
+            "#[test]\nfn declaration_pin",
+            r##"#[test]
+fn markers() { let _ = ("/*{", '{', r#"//{ " /*"#); /* nested /* { */ */ } // {
+#[test]
+fn smoke() {}
+#[test]
+fn declaration_pin"##,
+        );
+    });
+    repo.unstamped(&smoke, &repo.prepare(&[&smoke], json!([{}])));
+
+    let ignore = repo.hand_in(|r| r.write("tools/.gitignore", "local-output\n"));
+    repo.unstamped(&ignore, &repo.prepare(&[&ignore], json!([{}])));
+    for path in [".gitignore", "tools/.gitattributes", ".cargo/config.toml"] {
+        let control = repo.hand_in(|r| r.write(path, "# control\n"));
+        refused(&repo.prepare(&[&control], json!([{}])), path);
+    }
+
+    let module = repo.hand_in(|r| {
+        r.edit(
+            LIB,
+            "#[cfg(test)]\nmod tests;",
+            "/* outer /* inner */\n#[cfg(test)]\nmod tests;\n*/",
+        );
+    });
+    refused(&repo.prepare(&[&module], json!([{}])), "commented module");
+    let check = repo.hand_in(|r| {
+        r.edit(
+            OWN,
+            "#[test]\nfn declaration_pin",
+            "/*\n#[test]\nfn declaration_pin",
+        );
+        r.edit(OWN, "#[path =", "*/\n#[path =");
+    });
+    refused(&repo.prepare(&[&check], json!([{}])), "commented pin test");
+    for path in [LIB, CALLER] {
+        let disabled = repo.hand_in(|r| {
+            r.write(path, &format!("#![cfg(any())]\n{}", r.read(path)));
+        });
+        refused(&repo.prepare(&[&disabled], json!([{}])), path);
+    }
+
+    // Keep the base declaration identical, but read the default from outside the pack.
+    let input = "tools/kind.txt";
+    repo.write(input, "kind");
+    repo.edit(
+        NOTES,
+        "AS_THE_KIND_SAYS: &str = \"kind\";",
+        "AS_THE_KIND_SAYS: &str = include_str!(\"../../../tools/kind.txt\");",
+    );
+    repo.git(&["add", NOTES, input]);
+    repo.git(&["commit", "-qm", "read the default from a file"]);
+    let change = repo.hand_in(|r| r.write(input, "other"));
+    refused(&repo.prepare(&[&change], json!([{}])), "unclaimed default");
+    let stamp = repo.prepare(&[&change], json!([{"pack-notes": "changes"}]));
+    repo.replay(&[&change], &stamp);
+    assert_ne!(stamp["generated_diff"], "");
+    assert!(stamp["caller_pins"][CALLER].is_string());
+
+    // Seed both special modes in the parent. Only the object IDs change in each hand-in.
+    repo.git(&["reset", "--hard", "-q"]);
+    let old = repo.git(&["rev-parse", "HEAD"]);
+    let target = repo.git(&["rev-parse", &format!("HEAD:{input}")]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{target},tools/link"),
+        "--cacheinfo",
+        &format!("160000,{old},tools/vendor"),
+    ]);
+    repo.git(&["commit", "-qm", "existing links"]);
+    let new = repo.git(&["rev-parse", "HEAD"]);
+    let other = repo.git(&["rev-parse", &format!("{change}:{input}")]);
+    for entry in [
+        format!("120000,{other},tools/link"),
+        format!("160000,{new},tools/vendor"),
+    ] {
+        let updated = repo.index_hand_in(&["--cacheinfo", &entry]);
+        refused(&repo.prepare(&[&updated], json!([{}])), &entry);
+    }
+}
