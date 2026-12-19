@@ -8,6 +8,7 @@ pub mod confine;
 mod door_path;
 mod http;
 pub mod job_journal;
+pub mod paired_job;
 mod process;
 
 pub use beside::Beside;
