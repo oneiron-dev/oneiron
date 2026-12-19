@@ -205,11 +205,72 @@ fn give_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 /// wrote one: a Grant given before the key was set keeps no end. A giver who is no Owner gives no end left to the
 /// vault later than the earliest end of the Grants they stand under, nor one with no end where the vault sets none: it
 /// is capped there, as Grant's fold bounds a give, and never refused for it (`grant.give` and `grant.give_role`). Not for `grant.make_owner`: an Owner holds the vault with no end.
+fn is_left_to_vault(kind: GrantKind) -> bool {
+    matches!(
+        kind,
+        GrantKind::Ordinary
+            | GrantKind::OrdinaryEnding { end: EndChoice::Default }
+            | GrantKind::DelegateEnding { end: EndChoice::Default }
+            | GrantKind::Proposal { end: EndChoice::Default }
+    )
+}
+
+fn is_unresolved_default(kind: GrantKind) -> bool {
+    matches!(
+        kind,
+        GrantKind::OrdinaryEnding { end: EndChoice::Default }
+            | GrantKind::DelegateEnding { end: EndChoice::Default }
+            | GrantKind::Proposal { end: EndChoice::Default }
+    )
+}
+
+fn widened_kind(
+    facts: &CoreFacts<'_>,
+    old: core_grant::GrantId,
+    g: &Give,
+    left_to_the_vault: bool,
+) -> Option<GrantKind> {
+    let kept = facts
+        .folded
+        .grant
+        .grant(&old)
+        .map(|(grant, _)| grant.kind)
+        .filter(|old_kind| left_to_the_vault && old_kind.is_proposal() == g.kind.is_proposal());
+    kept.or_else(|| (!is_unresolved_default(g.kind)).then_some(g.kind))
+}
+
+fn cap_default_kind(kind: GrantKind, cap: Option<Moment>, left_to_the_vault: bool) -> GrantKind {
+    let Some(cap) = cap.filter(|_| left_to_the_vault) else {
+        return kind;
+    };
+    match kind {
+        GrantKind::OrdinaryEnding { end: EndChoice::At(end) } if end > cap => {
+            GrantKind::OrdinaryEnding { end: EndChoice::At(cap) }
+        }
+        GrantKind::DelegateEnding { end: EndChoice::At(end) } if end > cap => {
+            GrantKind::DelegateEnding { end: EndChoice::At(cap) }
+        }
+        GrantKind::Proposal { end: EndChoice::At(end) } if end > cap => {
+            GrantKind::Proposal { end: EndChoice::At(cap) }
+        }
+        // The vault sets no end (unset or cleared after the giver's Grant): use the giver's end.
+        GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default } => {
+            GrantKind::OrdinaryEnding { end: EndChoice::At(cap) }
+        }
+        GrantKind::DelegateEnding { end: EndChoice::Default } => {
+            GrantKind::DelegateEnding { end: EndChoice::At(cap) }
+        }
+        GrantKind::Proposal { end: EndChoice::Default | EndChoice::Never } => {
+            GrantKind::Proposal { end: EndChoice::At(cap) }
+        }
+        other => other,
+    }
+}
+
 pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
-    let left_to_the_vault = matches!(g.kind, GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default });
-    if let Some(old) = g.widens {
-        let kept = facts.folded.grant.grant(&old).map(|(grant, _)| grant.kind).filter(|_| left_to_the_vault);
-        return Ok(kept.unwrap_or(g.kind));
+    let left_to_the_vault = is_left_to_vault(g.kind);
+    if let Some(kind) = g.widens.and_then(|old| widened_kind(facts, old, g, left_to_the_vault)) {
+        return Ok(kind);
     }
     let at = crate::core_body::part_a::setting::read_at(view, cx, facts)?;
     let in_force = |key| core_setting::value_in_force(view, &facts.tables.keys, key, &at).map(|v| v.value).unwrap_or(Value::Absent);
@@ -217,14 +278,7 @@ pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'
     let kind = core_grant::access::end_at_give(g.kind, &g.holder, &person, &delegate, cx.at);
     let giver = cx.actor.person_id().map(PersonId).filter(|p| !core_grant::is_owner(*p, &facts.folded.grant, &facts.folded.people));
     let cap = giver.and_then(|p| facts.folded.grant.standing_of(&Holder::person(p)).iter().filter_map(|g| g.kind.ends()).filter(|end| *end > cx.at).min());
-    Ok(match (kind, cap) {
-        (GrantKind::OrdinaryEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
-        (GrantKind::DelegateEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::DelegateEnding { end: EndChoice::At(cap) },
-        // The vault sets no end (its key unset, or cleared after the giver's own Grant was given): the giver's end.
-        (GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default }, Some(cap)) if left_to_the_vault => GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
-        (GrantKind::DelegateEnding { end: EndChoice::Default }, Some(cap)) if left_to_the_vault => GrantKind::DelegateEnding { end: EndChoice::At(cap) },
-        (kind, _) => kind,
-    })
+    Ok(cap_default_kind(kind, cap, left_to_the_vault))
 }
 
 /// An Owner of the vault: the Owner role at the whole vault. Only an Owner makes an Owner (Grant's
@@ -453,6 +507,49 @@ mod tests {
         assert_eq!(show(&bed, "cat", elsewhere), never_given, "out of reach equals never given");
         assert_ne!(show(&bed, "cat", hidden), never_given, "at the Grant's own place it is shown");
         assert_ne!(show(&bed, "ann", elsewhere), owner_before, "the Owner's Grant reaches it from anywhere");
+    }
+
+    #[test]
+    fn kind_at_give_resolves_proposal_default_end_and_caps_for_non_owner() {
+        let mut bed = Bed::with_owner("ann");
+        let ada = person("ada");
+        let scout = person("scout");
+        bed.folded.people.admit(ada, core_people::PersonKind::Human);
+        bed.folded.people.admit(scout, core_people::PersonKind::Agent);
+
+        // Give ada an ending Ordinary grant so her default-end Proposal give must cap at her end.
+        let cap = Moment(bed.cx(person("ann"), "cap").at.0 + 5_000);
+        let to_ada = Give::new(
+            Holder::person(ada),
+            None,
+            BTreeSet::from([powers::GIVE, powers::WORK]),
+            Reach::Vault,
+            GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
+        );
+        let a = bed.run(&verb("grant.give"), person("ann"), "give-ada", &to_ada).expect("give ada");
+        bed.apply(a.batch);
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
+
+        let prop_default = Give::new(
+            Holder::person(scout),
+            None,
+            BTreeSet::from([powers::WORK]),
+            Reach::Vault,
+            GrantKind::Proposal { end: EndChoice::Default },
+        );
+        // With no person_access_ends_after_ms, Proposal { Default } resolves to Proposal { Never }.
+        let owner_cx = bed.cx(person("ann"), "p-owner");
+        let resolved_owner =
+            kind_at_give(&owner_cx, &bed.store.snapshot(), &bed.facts(), &prop_default)
+                .expect("owner kind");
+        assert_eq!(resolved_owner, GrantKind::Proposal { end: EndChoice::Never });
+
+        // Non-owner giver with an ending Grant caps Proposal { Default } at her own end.
+        let ada_cx = bed.cx(ada, "p-ada");
+        let resolved_ada =
+            kind_at_give(&ada_cx, &bed.store.snapshot(), &bed.facts(), &prop_default)
+                .expect("ada kind");
+        assert_eq!(resolved_ada, GrantKind::Proposal { end: EndChoice::At(cap) });
     }
 }
 

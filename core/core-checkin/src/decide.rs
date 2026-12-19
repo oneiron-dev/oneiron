@@ -345,3 +345,263 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         }
     }
 }
+
+/// Strengthens a Check-in [`Decision`] for a write whose cited Grant basis includes a
+/// `GrantKind::Proposal`:
+/// - Reads (`act.reads_only`) and stricter refusals (`Decision::Refuse`) are unchanged.
+/// - Any automatic go (`Decision::Go`) becomes an explicit `AlwaysAsk` with `Silence::Hold`
+///   (asking `AskTo::OwnData(about)` for another person's own data, else `AskTo::Ladder`),
+///   retaining guarded floor proofs and any two-Owner veto window.
+/// - Any existing `Decision::Ask(plan)` keeps its stricter target, quorum, and veto window,
+///   while ensuring an explicit answer proof is required (`proof.answer` is `Some`, upgrading
+///   window-only `AskTo::OtherOwners` to `AskTo::Ladder`), silence holds (`Silence::Hold`),
+///   mode is `Mode::AlwaysAsk`, and loosening rows (`bypassed_by`) are cleared.
+pub fn require_proposal_ask(input: &DecideIn<'_>, decision: Decision) -> Decision {
+    if input.act.reads_only {
+        return decision;
+    }
+    let guarded = input.act.guarded(input.actor.kind);
+    let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
+    let required_proofs = proofs_of(input.class, !guarded.is_empty());
+    match decision {
+        Decision::Refuse(r) => Decision::Refuse(r),
+        Decision::Go(_) => {
+            let to = input
+                .act
+                .own_data
+                .filter(|o| o.about != input.actor.person)
+                .map_or(AskTo::Ladder, |o| AskTo::OwnData(o.about));
+            Decision::Ask(proposal_plan(to, required_proofs, window))
+        }
+        Decision::Ask(plan) => {
+            Decision::Ask(strengthen_proposal_plan(
+                plan,
+                required_proofs,
+                !guarded.is_empty(),
+                window,
+            ))
+        }
+    }
+}
+
+fn proposal_plan(to: AskTo, proofs: BTreeSet<ProofKind>, window_ms: Option<u64>) -> AskPlan {
+    AskPlan {
+        to,
+        proof: ProofWanted { answer: Some(proofs), quorum: None, window_ms },
+        silence: Silence::Hold,
+        mode: Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    }
+}
+
+fn strengthen_proposal_plan(
+    mut plan: AskPlan,
+    required_proofs: BTreeSet<ProofKind>,
+    is_guarded: bool,
+    window_ms: Option<u64>,
+) -> AskPlan {
+    if plan.to == AskTo::OtherOwners || plan.proof.answer.is_none() {
+        plan.to = AskTo::Ladder;
+        plan.proof.answer = Some(required_proofs);
+    } else if let Some(answer) = &mut plan.proof.answer
+        && (answer.is_empty() || is_guarded)
+    {
+        answer.extend(floor_answer_proofs());
+    }
+    if plan.proof.window_ms.is_none() {
+        plan.proof.window_ms = window_ms;
+    }
+    plan.silence = Silence::Hold;
+    plan.mode = Mode::AlwaysAsk;
+    plan.bypassed_by.clear();
+    plan
+}
+
+#[cfg(test)]
+mod proposal_tests {
+    use super::*;
+    use crate::act::{OwnData, Undo, act_classes, classes, effects};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_base::register::Name;
+    use core_grant::{Allowed, Reach};
+    use core_rows::scope::Place;
+    use std::collections::BTreeMap;
+
+    fn tid(label: &str) -> Id {
+        Id::of(Purpose::new("test.checkin.proposal"), &[label.as_bytes()])
+    }
+
+    fn base_act(reads_only: bool, reaches: &[Name]) -> Act {
+        Act {
+            held_act: tid("held"),
+            effect: tid("effect"),
+            class: classes::REVERSIBLE_WORK,
+            reaches: reaches.iter().cloned().collect(),
+            undo: Undo::Undoable,
+            reach: Reach::Vault,
+            place: Place::whole_world(tid("world")),
+            reads_only,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        }
+    }
+
+    fn base_actor(kind: PersonKind, is_owner: bool) -> Actor {
+        Actor {
+            person: PersonId::of(&[b"agent-p"]),
+            kind,
+            role: None,
+            is_owner,
+        }
+    }
+
+    #[test]
+    fn require_proposal_ask_blocks_every_automatic_go_and_keeps_reads_and_refusals() {
+        let classes = act_classes();
+        let class = classes.iter().find(|c| c.class == classes::REVERSIBLE_WORK);
+        let power_yes = Verdict::Yes(Allowed {
+            under: Vec::new(),
+            line_maxima: BTreeMap::new(),
+        });
+        let mode = ModeInForce {
+            mode: Mode::NeverAsk,
+            start: Start::NoDefault,
+            narrowed_by: Vec::new(),
+            bypassed_by: Vec::new(),
+            floor: false,
+            unreadable: false,
+        };
+
+        // Reads remain reads.
+        let read_act = base_act(true, &[]);
+        let actor = base_actor(PersonKind::Agent, false);
+        let read_in = DecideIn {
+            act: &read_act,
+            actor: &actor,
+            power: &power_yes,
+            mode: &mode,
+            class,
+            standing: None,
+            model: None,
+            live_owners: 1,
+            veto_window_ms: 0,
+        };
+        assert_eq!(
+            require_proposal_ask(&read_in, Decision::Go(GoBasis::Read)),
+            Decision::Go(GoBasis::Read)
+        );
+
+        // Missing power refusal is preserved verbatim.
+        let write_act = base_act(false, &[]);
+        let missing = Refusal::new(core_grant::words::MISSING_POWER, "missing");
+        let power_no = Verdict::No(missing.clone());
+        let no_in = DecideIn {
+            act: &write_act,
+            actor: &actor,
+            power: &power_no,
+            mode: &mode,
+            class,
+            standing: None,
+            model: None,
+            live_owners: 1,
+            veto_window_ms: 0,
+        };
+        assert_eq!(
+            require_proposal_ask(&no_in, Decision::Refuse(missing.clone())),
+            Decision::Refuse(missing)
+        );
+
+        // Every GoBasis on a write becomes an explicit AlwaysAsk with Silence::Hold.
+        let write_in = DecideIn {
+            act: &write_act,
+            actor: &actor,
+            power: &power_yes,
+            mode: &mode,
+            class,
+            standing: Some(ModeRowId::of(&[b"row"])),
+            model: Some(Sureness::Sure),
+            live_owners: 1,
+            veto_window_ms: 0,
+        };
+        let bases = [
+            GoBasis::NeverAsk { bypassed_by: vec![ModeRowId::of(&[b"b"])] },
+            GoBasis::NeverAskByRow(vec![ModeRowId::of(&[b"r"])]),
+            GoBasis::StandingGrant,
+            GoBasis::StandingRow(ModeRowId::of(&[b"s"])),
+            GoBasis::ModelSure,
+            GoBasis::ItsOwnData,
+            GoBasis::OwnDataYes,
+            GoBasis::OwnerOwnAct(OwnerOwnAct::OwnExport),
+            GoBasis::GuardOff(vec![GuardedEffect::Erase]),
+            GoBasis::GuardGranted(vec![GuardedEffect::Erase]),
+        ];
+        for basis in bases {
+            let Decision::Ask(plan) = require_proposal_ask(&write_in, Decision::Go(basis)) else {
+                panic!("write Go must become explicit Ask");
+            };
+            assert_eq!(plan.to, AskTo::Ladder);
+            assert_eq!(plan.mode, Mode::AlwaysAsk);
+            assert_eq!(plan.silence, Silence::Hold);
+            assert!(plan.bypassed_by.is_empty());
+            assert!(plan.proof.answer.as_ref().is_some_and(|p| !p.is_empty()));
+        }
+
+        // Standing yes over another person's own data asks that person explicitly.
+        let other = PersonId::of(&[b"other-person"]);
+        let mut own_act = base_act(false, &[]);
+        own_act.own_data = Some(OwnData {
+            about: other,
+            standing_yes: true,
+        });
+        let own_in = DecideIn {
+            act: &own_act,
+            ..write_in
+        };
+        let Decision::Ask(plan) = require_proposal_ask(&own_in, Decision::Go(GoBasis::OwnDataYes))
+        else {
+            panic!("standing yes must ask own data owner");
+        };
+        assert_eq!(plan.to, AskTo::OwnData(other));
+        assert_eq!(plan.silence, Silence::Hold);
+
+        // Window-only OtherOwners upgrades to explicit Ladder and keeps veto window + floor.
+        let guarded_act = base_act(false, &[effects::ERASE]);
+        let guarded_in = DecideIn {
+            act: &guarded_act,
+            live_owners: 2,
+            veto_window_ms: 60_000,
+            ..write_in
+        };
+        let win_only = window_only(60_000, Mode::NeverAsk, vec![ModeRowId::of(&[b"b"])]);
+        let Decision::Ask(plan) = require_proposal_ask(&guarded_in, win_only) else {
+            panic!("window-only must upgrade to explicit ask");
+        };
+        assert_eq!(plan.to, AskTo::Ladder);
+        assert_eq!(plan.proof.window_ms, Some(60_000));
+        assert_eq!(plan.silence, Silence::Hold);
+        assert_eq!(plan.mode, Mode::AlwaysAsk);
+        assert!(plan.bypassed_by.is_empty());
+        let answers = plan.proof.answer.expect("explicit answer proof required");
+        assert!(floor_answer_proofs().is_subset(&answers));
+
+        // Existing Ask with Silence::GoAheadWithUndo becomes Silence::Hold.
+        let soft_ask = Decision::Ask(AskPlan {
+            to: AskTo::Ladder,
+            proof: ProofWanted {
+                answer: Some(floor_answer_proofs()),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::GoAheadWithUndo,
+            mode: Mode::AskWhenUnsure,
+            bypassed_by: vec![ModeRowId::of(&[b"b"])],
+        });
+        let Decision::Ask(plan) = require_proposal_ask(&write_in, soft_ask) else {
+            panic!("must stay Ask");
+        };
+        assert_eq!(plan.silence, Silence::Hold);
+        assert_eq!(plan.mode, Mode::AlwaysAsk);
+        assert!(plan.bypassed_by.is_empty());
+    }
+}

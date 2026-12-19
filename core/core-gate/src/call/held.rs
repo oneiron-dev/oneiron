@@ -507,6 +507,9 @@ impl Cover {
     /// The cover of the yes to `held`, resumed and judged now on `now`; none for a read.
     pub(crate) fn of(held: &HeldAct, judged: &Judged, origin: &Origin) -> Option<Cover> {
         let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return None };
+        if judged.power.is_proposal_grant() {
+            return None;
+        }
         let bound = match origin {
             Origin::Nested { bound, .. } => bound.clone(),
             _ => Vec::new(),
@@ -531,7 +534,13 @@ impl Cover {
         // Need CHID-N6: an act of the held act's own pack of the laxest class (reversible work) goes under a yes to
         // any class; never one of another pack, never a stricter class.
         let class = facts.act.class == self.class || (judged.owner == self.pack && facts.act.class == core_checkin::classes::REVERSIBLE_WORK);
-        class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
+        !judged.power.is_proposal_grant()
+            && class
+            && named
+            && money
+            && (judged.owner == self.pack || fills.is_some())
+            && rows
+            && !again
     }
 
     /// A failover: a second act of a verb through whose earlier acts under this yes no request left goes on; a second

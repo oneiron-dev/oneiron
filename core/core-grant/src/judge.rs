@@ -301,6 +301,7 @@ pub fn owner_grants_naming_keys(
     }
     part.standing_of(holder)
         .into_iter()
+        .filter(|g| !g.kind.is_proposal())
         .filter(|g| match g.giver {
             Giver::Root => true,
             Giver::Person(p) => is_owner(p, part, people),
@@ -371,7 +372,7 @@ fn grant_gives(
     passing_on: bool,
     depth: u8,
     at_parents: Option<AtParents<'_>>,
-) -> Result<Option<BTreeMap<Id, u64>>, Refusal> {
+) -> Result<Option<(bool, BTreeMap<Id, u64>)>, Refusal> {
     let Some(g) = version_of(part, &id, at_parents) else { return Ok(None) };
     if let Some(p) = g.holder.as_person()
         && !people.is_in(&p)
@@ -409,11 +410,12 @@ fn grant_gives(
         }
         return match g.parent {
             Some(parent) => Ok(grant_gives(part, parent, power, at, table, people, chain, now, false, depth + 1, at_parents)?
-                .map(|_| g.line_maxima.clone())),
+                .filter(|(is_proposal, _)| !*is_proposal)
+                .map(|_| (false, g.line_maxima.clone()))),
             None => Ok(None),
         };
     }
-    Ok(Some(g.line_maxima.clone()))
+    Ok(Some((g.kind.is_proposal(), g.line_maxima.clone())))
 }
 
 /// Whether `actor` holds `power` at `at` now, and under which Grant. `passing_on` asks for a Grant
@@ -455,13 +457,20 @@ fn holds_at(
             return Ok((Basis::Owner(owner), BTreeMap::new()));
         }
     }
+    let mut proposal = None;
     let mut unreadable = None;
     for g in candidates(part, actor, at_parents) {
         match grant_gives(part, g.id, power, at, table, people, chain, now, passing_on, 0, at_parents) {
-            Ok(Some(maxima)) => return Ok((Basis::Grant(g.id), maxima)),
+            Ok(Some((false, maxima))) => return Ok((Basis::Grant(g.id), maxima)),
+            Ok(Some((true, maxima))) => {
+                proposal.get_or_insert((Basis::Grant(g.id), maxima));
+            }
             Ok(None) => {}
             Err(r) => unreadable = Some(r),
         }
+    }
+    if let Some(found) = proposal {
+        return Ok(found);
     }
     Err(unreadable.unwrap_or_else(|| {
         Refusal::new(words::MISSING_POWER, format!("no standing Grant gives {power} here: a missing power is a missing verb"))
@@ -565,7 +574,13 @@ pub fn judge_under(
         return Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::Owner(admitted) }], line_maxima: BTreeMap::new() });
     }
     match grant_gives(part, admitted, power, at, table, people, chain, now, false, 0, None) {
-        Ok(Some(line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::Grant(admitted) }], line_maxima }),
+        Ok(Some((_, line_maxima))) => Verdict::Yes(Allowed {
+            under: vec![Under {
+                holder: *actor,
+                basis: Basis::Grant(admitted),
+            }],
+            line_maxima,
+        }),
         Ok(None) => refused(),
         Err(r) => Verdict::No(r),
     }

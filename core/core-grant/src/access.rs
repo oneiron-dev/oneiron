@@ -96,6 +96,12 @@ pub fn end_at_give(kind: GrantKind, holder: &Holder, person_ends_after: &Value, 
         }
         GrantKind::OrdinaryEnding { end: EndChoice::Default } => GrantKind::OrdinaryEnding { end: EndChoice::Never },
         GrantKind::DelegateEnding { end: EndChoice::Default } => GrantKind::DelegateEnding { end: after(delegate_ends_after) },
+        GrantKind::Proposal { end: EndChoice::Default } if holder.kind == HolderKind::Person => {
+            GrantKind::Proposal { end: after(person_ends_after) }
+        }
+        GrantKind::Proposal { end: EndChoice::Default } => {
+            GrantKind::Proposal { end: EndChoice::Never }
+        }
         other => other,
     }
 }

@@ -4,13 +4,13 @@
 //! machine with no root, where the rows are the state ([`crate::rows::apply_on_one_machine`]).
 
 use crate::ends::{EndCause, Ended, reached_by, reaches_whole};
-use crate::judge::{holds, is_owner_grant, owner_grant_of, owners};
+use crate::judge::{Basis, holds, is_owner_grant, owner_grant_of, owners};
 use crate::pass::{Pass, PassEndReason, PassId, pass_of_ask};
 use crate::role_table::{RoleTable, powers, roles};
 use crate::types::*;
 use crate::{GRANT_LIFE, words};
 use core_base::fingerprint::Id;
-use core_people::{ActDraft, PeoplePart, PersonId, Rooting};
+use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Rooting};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
@@ -964,7 +964,12 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
 fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, people: &PeoplePart) -> Result<(), Refusal> {
     // An end left to the vault is resolved at the give and never folds as
     // "no end".
-    if matches!(kind, GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default }) {
+    if matches!(
+        kind,
+        GrantKind::OrdinaryEnding { end: EndChoice::Default }
+            | GrantKind::DelegateEnding { end: EndChoice::Default }
+            | GrantKind::Proposal { end: EndChoice::Default }
+    ) {
         return Err(refuse(
             words::END_NOT_ALLOWED,
             "an end left to the vault is written at the give, from grant.person_access_ends_after_ms or grant.delegate_ends_after_ms",
@@ -982,7 +987,8 @@ fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, peop
         | GrantKind::OrdinaryEnding { .. }
         | GrantKind::ComputePermit { .. }
         | GrantKind::Delegate { .. }
-        | GrantKind::DelegateEnding { .. } => Ok(()),
+        | GrantKind::DelegateEnding { .. }
+        | GrantKind::Proposal { .. } => Ok(()),
         GrantKind::Support { .. } => {
             if owner_grant_of(by, part, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner gives a support Grant"));
@@ -990,6 +996,46 @@ fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, peop
             Ok(())
         }
     }
+}
+
+
+fn check_proposal_give(p: &Give, people: &PeoplePart) -> Result<(), Refusal> {
+    if !p.kind.is_proposal() {
+        return Ok(());
+    }
+    if p.role.is_some() {
+        return Err(refuse(
+            words::NOT_A_KIND_OF_GRANT,
+            "a proposal Grant names explicit powers only, not a role",
+        ));
+    }
+    if !p.holder.as_person().is_some_and(|person| people.kind(&person) == Some(PersonKind::Agent)) {
+        return Err(refuse(
+            words::NOT_A_KIND_OF_GRANT,
+            "a proposal Grant may be given only to an agent person",
+        ));
+    }
+    Ok(())
+}
+
+fn check_widen_kind(old: &GrantKind, new: &GrantKind) -> Result<(), Refusal> {
+    if old.is_proposal() != new.is_proposal() {
+        return Err(refuse(
+            words::NOT_A_KIND_OF_GRANT,
+            "a widening does not change a Grant between proposal and ordinary",
+        ));
+    }
+    Ok(())
+}
+
+fn check_pass_make_basis(auth: &GrantPart, basis: &Basis, power: &Name) -> Result<(), Refusal> {
+    if basis.grant().is_some_and(|id| auth.grant(&id).is_some_and(|(g, _)| g.kind.is_proposal())) {
+        return Err(refuse(
+            words::GIVER_LACKS_POWER,
+            format!("the giver does not hold {power} there to pass on"),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn merge_min(into: &mut BTreeMap<Id, u64>, from: BTreeMap<Id, u64>) {
@@ -1030,6 +1076,7 @@ fn give(
         return Err(refuse(words::EMPTY_GIVE, "a Grant names a role or at least one power"));
     }
     check_kind(&p.kind, d.at, by, &auth, people)?;
+    check_proposal_give(&p, people)?;
 
     let role_powers: BTreeSet<Name> = match &p.role {
         None => BTreeSet::new(),
@@ -1171,6 +1218,7 @@ fn give(
             if is_owner_grant(&e.grant) {
                 return Err(refuse(words::OWNER_BY_STRUCTURE, "an Owner's Grant holds everything already"));
             }
+            check_widen_kind(&e.grant.kind, &p.kind)?;
             let state = GRANT_LIFE.go(e.state, GrantMove::Widen, GrantState::Standing)?;
             let mut entry = e.clone();
             if let Some(act) = d.act_id {
@@ -1541,7 +1589,20 @@ fn pass_make(
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
-    holds(&Holder::person(by), &p.power, &p.reach, &authority(part, d), table, people, chain, d.at, false)?;
+    let auth = authority(part, d);
+    let (basis, _) = holds(
+        &Holder::person(by),
+        &p.power,
+        &p.reach,
+        &auth,
+        table,
+        people,
+        chain,
+        d.at,
+        false,
+    )?;
+    check_pass_make_basis(&auth, &basis, &p.power)?;
+    drop(auth);
     if part.passes.contains_key(&id) {
         return Err(refuse(words::PASS_EXISTS, "this pass was made before"));
     }
@@ -1690,4 +1751,500 @@ pub fn chain_to_owner(part: &GrantPart, id: GrantId) -> Result<Vec<GrantId>, Ref
         at = e.grant.parent.ok_or_else(|| refuse(words::NO_CHAIN_TO_OWNER, "a Grant names no parent and no root"))?;
     }
     Err(refuse(words::NO_CHAIN_TO_OWNER, "the chain does not end"))
+}
+
+#[cfg(test)]
+mod proposal_tests {
+    use super::*;
+    use crate::access::{end_at_give, paused};
+    use crate::judge::{judge, owner_grants_naming};
+    use crate::role_table::default_role_table;
+    use crate::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, read_body};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_rows::scope::Place;
+    use core_rows::store::{Batch, Change, Draft, RowKey, Stamp, View};
+    use core_secret::{KeyHandle, Keystore};
+    use core_store::Store;
+    use core_vault::{ActBody, SignedAct};
+
+    const P: Purpose = Purpose::new("test.grant.proposal");
+
+    fn tid(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    fn world() -> Place {
+        Place::whole_world(tid("world"))
+    }
+
+    struct Env {
+        ks: Keystore,
+        people: PeoplePart,
+        keys: BTreeMap<&'static str, (PersonId, KeyHandle)>,
+        part: GrantPart,
+        table: Value,
+        seq: u64,
+        history: BTreeSet<ActId>,
+        log: Vec<SignedAct>,
+    }
+
+    impl Env {
+        fn new(humans: &[&'static str], agents: &[&'static str]) -> Env {
+            let mut ks = Keystore::in_memory();
+            let mut people = PeoplePart::default();
+            let mut keys = BTreeMap::new();
+            for n in humans {
+                let p = PersonId::of(&[n.as_bytes()]);
+                let h = ks.generate();
+                people.admit(p, PersonKind::Human);
+                people.bind_key(p, ks.public(&h).expect("key"));
+                keys.insert(*n, (p, h));
+            }
+            for n in agents {
+                let p = PersonId::of(&[n.as_bytes()]);
+                let h = ks.generate();
+                people.admit(p, PersonKind::Agent);
+                people.bind_key(p, ks.public(&h).expect("key"));
+                keys.insert(*n, (p, h));
+            }
+            let mut env = Env {
+                ks,
+                people,
+                keys,
+                part: GrantPart::default(),
+                table: default_role_table(),
+                seq: 0,
+                history: BTreeSet::new(),
+                log: Vec::new(),
+            };
+            let first = env.person(humans[0]);
+            let fg = FirstGrants {
+                first_person: first,
+                defaults: vec![],
+                build_table: [9; 32],
+            };
+            let act = env.sign(humans[0], act_kinds::FIRST_GRANTS, payload(&fg), 1);
+            env.fold(&act).expect("first grants");
+            env
+        }
+
+        fn person(&self, n: &str) -> PersonId {
+            self.keys[n].0
+        }
+
+        fn holder(&self, n: &str) -> Holder {
+            Holder::person(self.person(n))
+        }
+
+        fn sign(&mut self, by: &str, kind: Name, bytes: Vec<u8>, at: u64) -> SignedAct {
+            self.seq += 1;
+            let h = self.keys[by].1;
+            let body = ActBody {
+                vault: None,
+                kind,
+                payload: bytes,
+                signer: self.ks.public(&h).expect("key"),
+                seq: self.seq,
+                parents: vec![],
+                at: Moment(at),
+                actor: None,
+            };
+            SignedAct::sign(body, &self.ks, &h).expect("sign")
+        }
+
+        fn fold(&mut self, act: &SignedAct) -> Result<(), Refusal> {
+            let known = self.history.clone();
+            fold_act(
+                &mut self.part,
+                act,
+                &self.people,
+                &self.table,
+                &ParentChain::default(),
+                &known,
+            )?;
+            self.history.insert(act.id());
+            self.log.push(act.clone());
+            Ok(())
+        }
+
+        fn refold(&self) -> GrantPart {
+            let mut fresh = GrantPart::default();
+            let mut known = BTreeSet::new();
+            for act in &self.log {
+                fold_act(
+                    &mut fresh,
+                    act,
+                    &self.people,
+                    &self.table,
+                    &ParentChain::default(),
+                    &known,
+                )
+                .expect("signed refold");
+                known.insert(act.id());
+            }
+            fresh
+        }
+    }
+
+    #[test]
+    fn old_grant_kind_bytes_stay_exact_and_proposal_round_trips() {
+        // Older GrantKind variants keep exact positional discriminant indices 0..=5.
+        assert_eq!(postcard::to_allocvec(&GrantKind::Ordinary).unwrap(), vec![0]);
+        assert_eq!(
+            postcard::to_allocvec(&GrantKind::Delegate { ends: Moment(7) }).unwrap(),
+            vec![1, 7]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&GrantKind::Support { ends: Moment(8) }).unwrap(),
+            vec![2, 8]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&GrantKind::ComputePermit { ends: Moment(9) }).unwrap(),
+            vec![3, 9]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&GrantKind::OrdinaryEnding { end: EndChoice::Default }).unwrap(),
+            vec![4, 0]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&GrantKind::DelegateEnding { end: EndChoice::Never }).unwrap(),
+            vec![5, 2]
+        );
+
+        // GrantKind::Proposal uses discriminant 6 and round-trips inside Give & GrantRow.
+        let holder = Holder::person(PersonId::of(&[b"agent-bytes"]));
+        for (end, end_bytes) in [
+            (EndChoice::Default, vec![6, 0]),
+            (EndChoice::At(Moment(55)), vec![6, 1, 55]),
+            (EndChoice::Never, vec![6, 2]),
+        ] {
+            let kind = GrantKind::Proposal { end };
+            assert_eq!(postcard::to_allocvec(&kind).unwrap(), end_bytes);
+            let give = Give::new(
+                holder,
+                None,
+                BTreeSet::from([powers::WORK]),
+                Reach::At(world()),
+                kind,
+            );
+            let encoded = postcard::to_allocvec(&give).unwrap();
+            let decoded: Give = postcard::from_bytes(&encoded).unwrap();
+            assert_eq!(decoded, give);
+        }
+
+        // Both row writers (positional and canonical in_form) read back GrantKind::Proposal.
+        let grant = Grant::new(
+            GrantId::of(&[b"pg"]),
+            holder,
+            None,
+            BTreeSet::from([powers::WORK]),
+            Reach::At(world()),
+            Giver::Person(PersonId::of(&[b"owner-bytes"])),
+            None,
+            GrantKind::Proposal {
+                end: EndChoice::At(Moment(123)),
+            },
+        );
+        let row_body = GrantRow::vault(grant.clone(), GrantState::Standing);
+        let key = RowKey::by_id(TABLE_GRANT, grant.id.0);
+        let drafts = [
+            crate::rows::draft(key.clone(), KIND_GRANT, world(), &row_body),
+            Draft::in_form(key.clone(), KIND_GRANT, world(), &row_body).expect("stored form"),
+        ];
+        let stamp = Stamp {
+            who: tid("u"),
+            when: Moment(1),
+            basis: tid("r"),
+            machine: tid("m"),
+        };
+        for draft in drafts {
+            let (store, mut write) = Store::open_in_memory();
+            write
+                .apply(Change::from_batch(Batch::new().put(draft), &stamp))
+                .expect("put");
+            let row = store.snapshot().get(&key).expect("row");
+            assert_eq!(read_body::<GrantRow>(&row), Some(row_body.clone()));
+        }
+    }
+
+    #[test]
+    fn proposal_grant_fold_rules_refold_and_no_pass_on() {
+        let mut env = Env::new(&["ada", "ben"], &["scout", "pilot"]);
+        let scout = env.holder("scout");
+        let pilot = env.holder("pilot");
+        let ben = env.holder("ben");
+        let pack = Holder::pack(tid("pack"));
+        let machine = Holder::machine(tid("machine"));
+
+        // Default end never folds unresolved; past end is refused.
+        for bad in [
+            GrantKind::Proposal { end: EndChoice::Default },
+            GrantKind::Proposal { end: EndChoice::At(Moment(5)) },
+        ] {
+            let g = Give::new(scout, None, BTreeSet::from([powers::WORK]), Reach::Vault, bad);
+            let act = env.sign("ada", act_kinds::GIVE, payload(&g), 10);
+            assert_eq!(env.fold(&act).unwrap_err().word, words::END_NOT_ALLOWED);
+        }
+
+        // Role is forbidden on a proposal Grant.
+        let with_role = Give::new(
+            scout,
+            Some(roles::MEMBER),
+            BTreeSet::new(),
+            Reach::Vault,
+            GrantKind::Proposal { end: EndChoice::Never },
+        );
+        let act = env.sign("ada", act_kinds::GIVE, payload(&with_role), 10);
+        assert_eq!(env.fold(&act).unwrap_err().word, words::NOT_A_KIND_OF_GRANT);
+
+        // Human, pack, and machine holders are forbidden on a proposal Grant.
+        for bad_holder in [ben, pack, machine] {
+            let g = Give::new(
+                bad_holder,
+                None,
+                BTreeSet::from([powers::WORK]),
+                Reach::Vault,
+                GrantKind::Proposal { end: EndChoice::Never },
+            );
+            let act = env.sign("ada", act_kinds::GIVE, payload(&g), 10);
+            assert_eq!(env.fold(&act).unwrap_err().word, words::NOT_A_KIND_OF_GRANT);
+        }
+
+        // Valid proposal Grant to agent with explicit powers (including GIVE to test no pass-on).
+        let prop_give = Give::new(
+            scout,
+            None,
+            BTreeSet::from([powers::GIVE, powers::WORK, powers::READ]),
+            Reach::Vault,
+            GrantKind::Proposal {
+                end: EndChoice::At(Moment(500)),
+            },
+        );
+        let prop_act = env.sign("ada", act_kinds::GIVE, payload(&prop_give), 10);
+        env.fold(&prop_act).expect("proposal grant folds");
+        let prop_id = GrantId::of(&[&prop_act.id().0.to_stored()]);
+
+        // Signed re-fold preserves GrantKind::Proposal identically.
+        let refolded = env.refold();
+        let (re_grant, re_state) = refolded.grant(&prop_id).expect("refolded grant");
+        assert_eq!(re_state, GrantState::Standing);
+        assert_eq!(
+            re_grant.kind,
+            GrantKind::Proposal {
+                end: EndChoice::At(Moment(500))
+            }
+        );
+
+        // Agent cannot pass proposal powers on in any GrantKind, nor mint a one-time pass.
+        for (target, kind) in [
+            (ben, GrantKind::Ordinary),
+            (ben, GrantKind::OrdinaryEnding { end: EndChoice::Never }),
+            (ben, GrantKind::Delegate { ends: Moment(200) }),
+            (pilot, GrantKind::Proposal { end: EndChoice::At(Moment(200)) }),
+        ] {
+            let pass_on =
+                Give::new(target, None, BTreeSet::from([powers::WORK]), Reach::Vault, kind);
+            let act = env.sign("scout", act_kinds::GIVE, payload(&pass_on), 20);
+            assert_eq!(env.fold(&act).unwrap_err().word, words::GIVER_LACKS_POWER);
+        }
+        let pass_make = PassMake {
+            holder: ben,
+            power: powers::WORK,
+            reach: Reach::Vault,
+            effect: tid("eff"),
+            machine: tid("m"),
+            ends: None,
+            fork: None,
+        };
+        let pm_act = env.sign("scout", act_kinds::PASS_MAKE, payload(&pass_make), 20);
+        assert_eq!(env.fold(&pm_act).unwrap_err().word, words::GIVER_LACKS_POWER);
+
+        // Widening cannot convert Proposal into Ordinary.
+        let bad_widen = Give::new(
+            scout,
+            None,
+            BTreeSet::from([powers::WORK]),
+            Reach::Vault,
+            GrantKind::Ordinary,
+        )
+        .widening(prop_id);
+        let act = env.sign("ada", act_kinds::GIVE, payload(&bad_widen), 25);
+        assert_eq!(env.fold(&act).unwrap_err().word, words::NOT_A_KIND_OF_GRANT);
+
+        // Narrowing, expiry, lapse, and pause match ordinary rules.
+        let narrow = Narrow {
+            grant: prop_id,
+            at: Reach::Vault,
+            removes: BTreeSet::from([powers::WORK]),
+            lower_maxima: BTreeMap::new(),
+        };
+        let n_act = env.sign("ada", act_kinds::NARROW, payload(&narrow), 30);
+        env.fold(&n_act).expect("narrow proposal grant");
+        let eval = |power: &Name, at: u64| {
+            judge(
+                &scout,
+                power,
+                &Reach::Vault,
+                &env.part,
+                &env.table,
+                &env.people,
+                &ParentChain::default(),
+                Moment(at),
+            )
+        };
+        assert!(!eval(&powers::WORK, 35).is_yes());
+        assert!(eval(&powers::READ, 35).is_yes());
+        assert!(!eval(&powers::READ, 500).is_yes());
+
+        let (g_live, _) = env.part.grant(&prop_id).unwrap();
+        assert_eq!(
+            paused(
+                g_live,
+                Some(Moment(10)),
+                &Value::Int(100),
+                &env.people,
+                Moment(110),
+            )
+            .unwrap_err()
+            .word,
+            words::PAUSED
+        );
+
+        let lapse = Lapse { grant: prop_id };
+        let l_act = env.sign("ada", act_kinds::LAPSE, payload(&lapse), 500);
+        env.fold(&l_act).expect("proposal grant lapses at end");
+        assert_eq!(env.part.grant(&prop_id).unwrap().1, GrantState::Ended);
+    }
+
+    #[test]
+    fn ordinary_authority_wins_over_proposal_and_no_owner_key_or_delegate_escalation() {
+        let mut env = Env::new(&["ada", "ben"], &["scout"]);
+        let scout = env.holder("scout");
+        let ben = env.holder("ben");
+        let key = Name::new("checkin.guard.erase");
+        let key_power = crate::judge::setting_key_power(&key).expect("key power");
+
+        // Owner gives a Proposal grant naming a setting key: owner_grants_naming ignores it.
+        let p_give = Give::new(
+            scout,
+            None,
+            BTreeSet::from([powers::WORK, key_power]),
+            Reach::Vault,
+            GrantKind::Proposal { end: EndChoice::Never },
+        );
+        let p_act = env.sign("ada", act_kinds::GIVE, payload(&p_give), 10);
+        env.fold(&p_act).expect("proposal grant");
+        let prop_id = GrantId::of(&[&p_act.id().0.to_stored()]);
+        let named = owner_grants_naming(
+            &scout,
+            &key,
+            &Reach::Vault,
+            &env.part,
+            &env.people,
+            &ParentChain::default(),
+            Moment(20),
+        );
+        assert!(named.is_empty());
+
+        // Add an independent Ordinary grant for WORK; judge must select Ordinary over Proposal.
+        let o_give = Give::new(
+            scout,
+            None,
+            BTreeSet::from([powers::WORK]),
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        let o_act = env.sign("ada", act_kinds::GIVE, payload(&o_give), 15);
+        env.fold(&o_act).expect("ordinary grant");
+        let ord_id = GrantId::of(&[&o_act.id().0.to_stored()]);
+
+        let verdict = judge(
+            &scout,
+            &powers::WORK,
+            &Reach::Vault,
+            &env.part,
+            &env.table,
+            &env.people,
+            &ParentChain::default(),
+            Moment(20),
+        )
+        .into_result()
+        .expect("allowed");
+        assert_eq!(verdict.under[0].basis, Basis::Grant(ord_id));
+
+        // Revoking Ordinary falls back cleanly to Proposal.
+        let tb = env.sign("ada", act_kinds::TAKE_BACK, payload(&TakeBack { grant: ord_id }), 25);
+        env.fold(&tb).expect("revoke ordinary");
+        let verdict = judge(
+            &scout,
+            &powers::WORK,
+            &Reach::Vault,
+            &env.part,
+            &env.table,
+            &env.people,
+            &ParentChain::default(),
+            Moment(30),
+        )
+        .into_result()
+        .expect("proposal fallback");
+        assert_eq!(verdict.under[0].basis, Basis::Grant(prop_id));
+
+        // Even a crafted Delegate whose parent is a Proposal grant gives nothing.
+        let mut crafted = env.part.clone();
+        let del = Grant::new(
+            GrantId::of(&[b"crafted-delegate"]),
+            ben,
+            None,
+            BTreeSet::from([powers::WORK]),
+            Reach::Vault,
+            Giver::Person(env.person("scout")),
+            Some(prop_id),
+            GrantKind::Delegate { ends: Moment(999) },
+        );
+        crafted.insert(del, GrantState::Standing, None);
+        assert_eq!(
+            judge(
+                &ben,
+                &powers::WORK,
+                &Reach::Vault,
+                &crafted,
+                &env.table,
+                &env.people,
+                &ParentChain::default(),
+                Moment(30),
+            )
+                .into_result()
+                .unwrap_err()
+                .word,
+            words::MISSING_POWER
+        );
+
+        // end_at_give resolves Proposal { Default } using person_access_ends_after_ms.
+        let resolved = end_at_give(
+            GrantKind::Proposal { end: EndChoice::Default },
+            &scout,
+            &Value::Int(1000),
+            &Value::Int(9999),
+            Moment(50),
+        );
+        assert_eq!(
+            resolved,
+            GrantKind::Proposal {
+                end: EndChoice::At(Moment(1050))
+            }
+        );
+        let never = end_at_give(
+            GrantKind::Proposal { end: EndChoice::Default },
+            &scout,
+            &Value::Absent,
+            &Value::Int(9999),
+            Moment(50),
+        );
+        assert_eq!(
+            never,
+            GrantKind::Proposal {
+                end: EndChoice::Never
+            }
+        );
+    }
 }

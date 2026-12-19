@@ -246,6 +246,10 @@ pub enum GrantKind {
     /// (`keys::DELEGATE_ENDS_AFTER_MS`), an end of the giver's, or none. One hop and met with its parent, as
     /// `Delegate`. Added last.
     DelegateEnding { end: EndChoice },
+    /// A proposal-only Grant for an agent: explicit powers, no role, never passed on, whose writes
+    /// wait for an independent Check-in even on a named machine. Added last so every older kind
+    /// keeps its canonical and positional bytes.
+    Proposal { end: EndChoice },
 }
 
 /// The end a giver writes on a give (S19). `Default` is resolved at the give into `At` or `Never` from the
@@ -265,7 +269,9 @@ impl GrantKind {
             GrantKind::Delegate { ends } | GrantKind::Support { ends } | GrantKind::ComputePermit { ends } => {
                 Some(*ends)
             }
-            GrantKind::OrdinaryEnding { end } | GrantKind::DelegateEnding { end } => match end {
+            GrantKind::OrdinaryEnding { end }
+            | GrantKind::DelegateEnding { end }
+            | GrantKind::Proposal { end } => match end {
                 EndChoice::At(ends) => Some(*ends),
                 EndChoice::Default | EndChoice::Never => None,
             },
@@ -278,6 +284,10 @@ impl GrantKind {
     /// Whether this is an ordinary Grant, with or without an end.
     pub fn is_ordinary(&self) -> bool {
         matches!(self, GrantKind::Ordinary | GrantKind::OrdinaryEnding { .. })
+    }
+    /// Whether this is a proposal-only Grant for an agent: writes wait for independent Check-in.
+    pub fn is_proposal(&self) -> bool {
+        matches!(self, GrantKind::Proposal { .. })
     }
     /// Whether the holder may pass on what this Grant gives (step 3, 1.8 row "give": "a Delegate
     /// cannot"). Only an ordinary Grant lets its holder give.
@@ -545,5 +555,36 @@ mod owner_access_tests {
         assert_eq!(expect_only.once(), None);
         assert!(!expect_only.is_open());
         assert_eq!(expect_only.into_spend(), Batch::new());
+    }
+
+    #[test]
+    fn proposal_grant_kind_helpers() {
+        let default_kind = GrantKind::Proposal {
+            end: EndChoice::Default,
+        };
+        let at_kind = GrantKind::Proposal {
+            end: EndChoice::At(Moment(42)),
+        };
+        let never_kind = GrantKind::Proposal {
+            end: EndChoice::Never,
+        };
+        for kind in [default_kind, at_kind, never_kind] {
+            assert!(kind.is_proposal());
+            assert!(!kind.is_ordinary());
+            assert!(!kind.is_delegate());
+            assert!(!kind.may_pass_on());
+        }
+        assert_eq!(default_kind.ends(), None);
+        assert_eq!(at_kind.ends(), Some(Moment(42)));
+        assert_eq!(never_kind.ends(), None);
+        assert!(!GrantKind::Ordinary.is_proposal());
+        assert!(!GrantKind::OrdinaryEnding {
+            end: EndChoice::Never,
+        }
+        .is_proposal());
+        assert!(!GrantKind::DelegateEnding {
+            end: EndChoice::Never,
+        }
+        .is_proposal());
     }
 }

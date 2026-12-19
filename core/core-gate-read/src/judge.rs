@@ -35,7 +35,8 @@ use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct,
-    RoleDefaults, act_classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_under_standing_grant, read_mode_rows,
+    RoleDefaults, act_classes, guards_off_in, holders_of_power, ladder, mode_in_force,
+    mode_in_force_under_standing_grant, read_mode_rows,
     shipped_role_defaults, standing_row,
 };
 use core_base::fingerprint::{Id, Purpose};
@@ -64,6 +65,7 @@ use core_vault::{RootedBy, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod proposal;
+mod proposal_grant;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
@@ -415,6 +417,15 @@ pub struct Power {
     pub allowed: Allowed,
     /// GR-8 on this machine, the strictest over the agents on the way.
     pub agent: AgentReach,
+    /// True when any cited Grant basis under this power is a `GrantKind::Proposal`.
+    proposal_grant: bool,
+}
+
+impl Power {
+    /// True when any cited Grant basis under this power is a `GrantKind::Proposal`.
+    pub fn is_proposal_grant(&self) -> bool {
+        self.proposal_grant
+    }
 }
 
 /// The holders an act runs under: the actor; who it is for, when that is someone else (the
@@ -481,10 +492,12 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
 /// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is. Any other
 /// take-back, a call through a pack or for someone else, and every other verb are judged by [`judge_power`].
 pub fn judge_power_of_call(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, input: &InputRead) -> Result<Power, Refusal> {
-    match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
-        Some(holder) => own_grant_given_up(read, verb, holder, &input.place),
-        None => judge_power(read, verb, actor, for_whom, &input.place),
-    }
+    let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
+        Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,
+        None => judge_power(read, verb, actor, for_whom, &input.place)?,
+    };
+    proposal_grant::forbid_proposal_pass_on(read, verb, input, &power)?;
+    Ok(power)
 }
 
 fn holder_itself_standing(
@@ -526,7 +539,19 @@ fn own_grant_given_up(read: &ReadState, verb: &VerbDecl, holder: Holder, place: 
     let holders = vec![holder];
     let allowed = Allowed { under: vec![core_grant::Under { holder, basis: core_grant::Basis::Itself }], line_maxima: BTreeMap::new() };
     let agent = agent_reach_of(read, &holders);
-    Ok(Power { power: verb.power.clone(), asked: holders.clone(), holders, on_the_way: None, place: *place, reach: Reach::At(*place), chain, role_table, allowed, agent })
+    Ok(Power {
+        power: verb.power.clone(),
+        asked: holders.clone(),
+        holders,
+        on_the_way: None,
+        place: *place,
+        reach: Reach::At(*place),
+        chain,
+        role_table,
+        allowed,
+        agent,
+        proposal_grant: false,
+    })
 }
 
 fn recheck_holder_itself(
@@ -597,6 +622,7 @@ pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_th
     let mut power = judge_power_asking(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place, Some(filler))?;
     let way = judge_on_the_way(read, actor, on_the_way, &power.role_table, &power.chain)?;
     power.allowed = way.merged_with(power.allowed);
+    power.proposal_grant = proposal_grant::cites_proposal_grant(&read.folded.grant, &power.allowed);
     power.on_the_way = Some(on_the_way.clone());
     Ok(power)
 }
@@ -639,7 +665,19 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
     let role_table = role_table_in_force(read, &chain)?;
     if let ProvedActor::Invitee { invitation, .. } = actor {
         let allowed = invitation_power(read, verb, invitation, actor.holder())?;
-        return Ok(Power { power: verb.power.clone(), holders, asked, on_the_way: None, place: *place, reach, chain, role_table, allowed, agent: AgentReach::Acts });
+        return Ok(Power {
+            power: verb.power.clone(),
+            holders,
+            asked,
+            on_the_way: None,
+            place: *place,
+            reach,
+            chain,
+            role_table,
+            allowed,
+            agent: AgentReach::Acts,
+            proposal_grant: false,
+        });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
     let allowed = judge_all(
@@ -659,7 +697,20 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
         packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
     }
     let agent = agent_reach_of(read, &holders);
-    Ok(Power { power: power.clone(), holders, asked, on_the_way: None, place: *place, reach, chain, role_table, allowed, agent })
+    let proposal_grant = proposal_grant::cites_proposal_grant(&read.folded.grant, &allowed);
+    Ok(Power {
+        power: power.clone(),
+        holders,
+        asked,
+        on_the_way: None,
+        place: *place,
+        reach,
+        chain,
+        role_table,
+        allowed,
+        agent,
+        proposal_grant,
+    })
 }
 
 /// [`judge_power`] of many verbs for ONE caller at ONE place, as `pack.list_verbs` asks it of every verb in force: each
@@ -1648,7 +1699,13 @@ fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
 /// unsure". A value, so that the judgement holds no port: the Gate's door asks its sure-model port when this says
 /// yes, and hands the answer to [`does_it_wait_paying`]. Under "never ask" and "always ask" the port is not called.
 pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
-    reads_a_model_under(&mode_composed(&read_mode_rows(&read.snapshot), &shipped_role_defaults(), facts, power), facts)
+    let proposal_basis =
+        !facts.act.reads_only && proposal_grant::is_proposal_basis(&read.folded.grant, power);
+    let mode = proposal_grant::mode_for(
+        mode_composed(&read_mode_rows(&read.snapshot), &shipped_role_defaults(), facts, power),
+        proposal_basis,
+    );
+    reads_a_model_under(&mode, facts)
 }
 
 /// Does this act wait? Check-in's `decide_with_guards` with the values it wants: the guards in force
@@ -1670,10 +1727,17 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
 pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
-    let mode = mode_composed(&rows, &defaults, facts, power);
+    let proposal_basis =
+        !facts.act.reads_only && proposal_grant::is_proposal_basis(&read.folded.grant, power);
+    let mode = proposal_grant::mode_for(
+        mode_composed(&rows, &defaults, facts, power),
+        proposal_basis,
+    );
     // Under "never ask" and "always ask" Check-in reads no answer: one handed in all the same is dropped here.
     let model = model.filter(|_| reads_a_model_under(&mode, facts));
-    let standing = standing_row(&rows, &facts.act, &facts.actor, &power.chain);
+    let standing = (!proposal_basis)
+        .then(|| standing_row(&rows, &facts.act, &facts.actor, &power.chain))
+        .flatten();
     let classes = act_classes();
     // A class has ONE spelling, `checkin.class.<class>` (`core_decls::checkin::classes`): the mode rows, the role
     // table, this lookup and the rule of a pack's standing Grant all read it, and Pack's build refuses an install
@@ -1698,7 +1762,12 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
-    let plan = match (decide_with_guards(&input, &guards_in_force(read, facts, power)), pays) {
+    let decision = proposal_grant::proposal_wait(
+        &input,
+        &guards_in_force(read, facts, power),
+        proposal_basis,
+    );
+    let plan = match (decision, pays) {
         (Decision::Refuse(r), _) => return Err(r),
         (Decision::Go(basis), None) => return Ok(Waits::Go(basis)),
         (Decision::Go(_), Some(payer)) => core_checkin::ask_the_payer(payer, class),
@@ -1737,7 +1806,9 @@ fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan
             Verdict::No(_) => None,
         };
         let actor = core_checkin::Actor { person: p, kind: people.kind(&p).unwrap_or(PersonKind::Agent), role, is_owner: is_owner(p, grant, people) };
-        candidates.insert(p, Candidate { actor, holds_power: verdict.is_yes() });
+        let holds_power =
+            proposal_grant::candidate_holds_power(grant, facts.act.reads_only, &verdict);
+        candidates.insert(p, Candidate { actor, holds_power });
     }
     let values = LadderValues {
         spawn_parent,
@@ -1749,7 +1820,8 @@ fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan
         affected: Vec::new(),
         candidates: &candidates,
     };
-    let never: BTreeSet<Id> = [facts.actor.person.0].into_iter().collect();
+    let mut never: BTreeSet<Id> = [facts.actor.person.0].into_iter().collect();
+    never.extend(proposal_grant::proposal_holders(grant, &power.allowed));
     Ok(ladder(plan.to, &values, &facts.act, &never, rows, defaults, &power.chain, rung_wait))
 }
 
@@ -2085,8 +2157,25 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         };
         // Card T13 at the write as at the call: a pack's Grant counts only for the content hash in force NOW, so the commit
         // never cites a Grant the first judgement would have set aside.
-        packs_grants_count(read, &judged.actor, &judged.power.asked, &judged.power.power, &judged.power.reach, &role_table, &chain, allowed)
-            .map_err(|r| ended(format!("the power was not live at the write ({}): {}", r.word, r.why)))?
+        let live_err = |r: Refusal| {
+            ended(format!(
+                "the power was not live at the write ({}): {}",
+                r.word, r.why
+            ))
+        };
+        let allowed = packs_grants_count(
+            read,
+            &judged.actor,
+            &judged.power.asked,
+            &judged.power.power,
+            &judged.power.reach,
+            &role_table,
+            &chain,
+            allowed,
+        )
+        .map_err(live_err)?;
+        not_paused(read, &allowed, &chain).map_err(live_err)?;
+        allowed
     };
     if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
         return Err(ended("the machine is no longer named for the agent".into()));
@@ -2095,16 +2184,18 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     if let ([filler], true) = (judged.power.asked.as_slice(), judged.power.on_the_way.is_some()) {
         packs_on_the_way_reach(read, &judged.power.holders, filler, &judged.power.reach, &role_table, &chain).map_err(|r| ended(r.why))?;
     }
-    match &judged.power.on_the_way {
+    let allowed = match &judged.power.on_the_way {
         // A fill: the holders on the way hold, at the write too, the power they called the port under.
         Some(way) => judge_on_the_way(read, &judged.actor, way, &role_table, &chain)
             .map(|way| way.merged_with(allowed))
             .map_err(|r| ended(format!(
                 "the power of a holder on the way was not live at the write ({}): {}",
                 r.word, r.why
-            ))),
-        None => Ok(allowed),
-    }
+            )))?,
+        None => allowed,
+    };
+    proposal_grant::recheck_at_write(read, judged, &allowed)?;
+    Ok(allowed)
 }
 
 
@@ -2876,6 +2967,170 @@ mod tests {
         let set: BTreeSet<&Name> = w.iter().collect();
         assert_eq!(set.len(), w.len(), "no word twice");
         assert!(w.iter().all(|x| x.is_under(&n("gate"))));
+    }
+
+    #[test]
+    fn proposal_grant_waits_rechecks_and_blocks_bypasses_and_further_holders() {
+        use core_checkin::{
+            Author, ModeRow, RowChange, Silence, Subject, Whom, mode_row_id, write_row,
+        };
+        use core_grant::EndChoice;
+
+        let mut v = vault();
+        let mut p = People::new(&["ann", "ben"], &["scout", "pilot"]);
+        let scout = p.holder("scout");
+        let pilot = p.holder("pilot");
+        let ben = p.holder("ben");
+        let ann = p.person("ann");
+        let give_proposal = |p: &mut People, to: Holder, powers: &[Name]| -> GrantId {
+            let owner = p.owner;
+            let g = Give {
+                holder: to,
+                role: None,
+                powers: powers.iter().cloned().collect(),
+                reach: Reach::At(world("a")),
+                kind: GrantKind::Proposal { end: EndChoice::Never },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            let act = p.fold(owner, act_kinds::GIVE, payload(&g)).expect("give proposal");
+            GrantId::of(&[&act.0.to_stored()])
+        };
+        let prop = give_proposal(&mut p, scout, &[n("notes.list"), n("notes.write")]);
+        // Second agent holds only a Proposal grant for notes.write: must not enter ladder.
+        give_proposal(&mut p, pilot, &[n("notes.write")]);
+        // Ben has ordinary notes.write so he can be a valid approver when mode is NeverAsk.
+        p.give(ben, &[n("notes.write")], Reach::At(world("a")));
+
+        // Owner mode rows: NeverAsk for everyone plus a standing consent row for scout.
+        let stamp = Stamp {
+            who: id("ann"),
+            when: Moment(11),
+            basis: id("r2"),
+            machine: id("this machine"),
+        };
+        // Write mode rows directly into a fresh vault store with NeverAsk + Standing row.
+        let (store, mut w) = Store::open_in_memory();
+        w.set_kinds(&v.tables.kinds).expect("kinds");
+        let apply_on = |w: &mut core_store::WriteHandle, b: Batch| {
+            w.apply(Change::from_batch(b, &stamp)).expect("apply");
+        };
+        apply_on(&mut w, core_setting::first_commit(&v.tables.keys));
+        for decl in [notes(), mail()] {
+            let (_, b) = core_pack::install(&store.snapshot(), &decl, world("a")).expect("install");
+            apply_on(&mut w, b);
+        }
+        let never_ask = ModeRow {
+            id: mode_row_id(
+                &Subject::Class(classes::REVERSIBLE_WORK),
+                &Reach::Vault,
+                &Whom::Everyone,
+                &Author::PolicyHolder(ann),
+            ),
+            about: Subject::Class(classes::REVERSIBLE_WORK),
+            at: Reach::Vault,
+            whom: Whom::Everyone,
+            mode: Mode::NeverAsk,
+            author: Author::PolicyHolder(ann),
+        };
+        let b_never = write_row(&store.snapshot(), &RowChange::Put(never_ask), world("a"))
+            .expect("never ask row");
+        apply_on(&mut w, b_never);
+        let standing = ModeRow {
+            id: mode_row_id(
+                &Subject::Class(classes::REVERSIBLE_WORK),
+                &Reach::At(world("a")),
+                &Whom::Person(p.person("scout")),
+                &Author::PolicyHolder(ann),
+            ),
+            about: Subject::Class(classes::REVERSIBLE_WORK),
+            at: Reach::At(world("a")),
+            whom: Whom::Person(p.person("scout")),
+            mode: Mode::NeverAsk,
+            author: Author::PolicyHolder(ann),
+        };
+        let b_stand = write_row(&store.snapshot(), &RowChange::Put(standing), world("a"))
+            .expect("standing row");
+        apply_on(&mut w, b_stand);
+        v.store = store;
+
+        let machines = MachinePart::default();
+        let read = read_state(&v, &p, machines.clone(), true);
+
+        // Allowed read remains Go(Read) under Proposal grant.
+        let r_req = request(&p, "scout", "notes.list", ActInput::default());
+        let r_read = judged(&read, &r_req).expect("read ok");
+        assert_eq!(r_read.wait, Waits::Go(GoBasis::Read));
+
+        // Missing power stays grant.missing_power.
+        let r_miss = judged(&read, &request(&p, "scout", "notes.send", ActInput::default()));
+        assert_eq!(word_of(r_miss), core_grant::words::MISSING_POWER);
+
+        // Write under NeverAsk + standing row still waits as AlwaysAsk + Silence::Hold.
+        let w_req = request(&p, "scout", "notes.write", ActInput::default());
+        let w_judged = judged(&read, &w_req).expect("proposal write judged");
+        assert_eq!(w_judged.power.agent, AgentReach::Acts);
+        assert!(w_judged.power.is_proposal_grant());
+        assert_eq!(w_judged.under(), vec![prop.0]);
+        let w_facts = wait_facts(
+            &read,
+            w_req.call,
+            &w_judged.verb,
+            &w_req.input,
+            &w_judged.actor,
+            &w_judged.power,
+        );
+        assert!(!reads_a_model(&read, &w_facts, &w_judged.power));
+        let Waits::Ask { plan, ladder } = &w_judged.wait else {
+            panic!("proposal write must wait, got {:?}", w_judged.wait);
+        };
+        assert_eq!(plan.mode, Mode::AlwaysAsk);
+        assert_eq!(plan.silence, Silence::Hold);
+        assert!(plan.bypassed_by.is_empty());
+        assert!(plan.proof.answer.is_some());
+        // Neither scout nor proposal-only pilot is on the ladder; independent approver ben/ann is.
+        let on_ladder: BTreeSet<PersonId> = ladder
+            .rungs
+            .iter()
+            .flat_map(|r| r.people.iter().copied())
+            .collect();
+        assert!(!on_ladder.contains(&p.person("scout")));
+        assert!(!on_ladder.contains(&p.person("pilot")));
+        assert!(on_ladder.contains(&p.person("ben")) || on_ladder.contains(&ann));
+
+        // Further holder (ben acting for_whom scout) also enforces proposal basis.
+        let mut for_scout = request(&p, "ben", "notes.write", ActInput::default());
+        for_scout.for_whom = Some(scout);
+        let j_for = judged(&read, &for_scout).expect("for_whom proposal write");
+        assert!(j_for.power.is_proposal_grant());
+        assert!(matches!(j_for.wait, Waits::Ask { .. }));
+
+        // Independent ordinary authority wins; revoking ordinary fails judge_again.
+        let ord = p.give(scout, &[n("notes.write")], Reach::At(world("a")));
+        let with_ord = read_state(&v, &p, machines.clone(), true);
+        let ord_judged = judged(&with_ord, &w_req).expect("ordinary wins");
+        assert!(!ord_judged.power.is_proposal_grant());
+        assert!(
+            matches!(ord_judged.wait, Waits::Go(_)),
+            "independent ordinary write goes: {:?}",
+            ord_judged.wait
+        );
+        assert!(judge_again(&with_ord, &ord_judged).is_ok());
+
+        // Revoke ordinary grant while proposal grant still stands: judge_again MUST refuse!
+        p.take_back("ann", ord);
+        let after_revoke_ord = read_state(&v, &p, machines.clone(), true);
+        let downgrade = judge_again(&after_revoke_ord, &ord_judged)
+            .expect_err("downgrade to proposal must fail at write");
+        assert_eq!(downgrade.word, crate::words::POWER_ENDED);
+
+        // Resumed proposal passes judge_again while live, and fails once revoked.
+        assert!(judge_again(&after_revoke_ord, &w_judged).is_ok());
+        p.take_back("ann", prop);
+        let after_revoke_prop = read_state(&v, &p, machines, true);
+        let revoked = judge_again(&after_revoke_prop, &w_judged)
+            .expect_err("revoked proposal must fail at write");
+        assert_eq!(revoked.word, crate::words::POWER_ENDED);
     }
 }
 
