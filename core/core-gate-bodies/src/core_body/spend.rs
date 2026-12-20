@@ -67,7 +67,9 @@ impl Reader<'_> {
             entry.parents.truncate(root + 1);
         }
         limits.retain(|(group, _)| matches!(group, Group::Person(p) if *p == person));
-        trees.retain(|(root, _)| *root == person);
+        // A subtree cap counts spend outside this reader's visible history and
+        // may be looser than a descendant's own person cap.
+        trees.clear();
         Ok(())
     }
     fn history(

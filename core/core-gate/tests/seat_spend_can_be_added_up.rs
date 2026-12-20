@@ -774,7 +774,7 @@ fn only_an_explicit_tree_includes_a_descendant() {
     let person = total_of(&page, &Group::Person(r.g.first_person().unwrap().0));
     assert_eq!(
         (person.exposure, person.returned, person.remaining),
-        (4, 0, Some(5))
+        (4, 0, None)
     );
     ask.after = Some(cursor(entry(&owner, hidden.receipt)));
     invalid(&mut r, "ancestor cannot resume hidden history", &ask);
@@ -2074,4 +2074,183 @@ fn filtered_grant_and_narrow_place_clear_person_remaining() {
     let (req3, q3) = make_order(&r, "two-grant-over", 4, narrow, 2200);
     let err = r.g.reserve_metered(&req3, &q3, at(2200)).unwrap_err();
     assert_eq!(err.word.as_str(), "gate.meter_no_room");
+}
+
+#[test]
+fn non_owner_tree_remaining_omits_hidden_descendant_spend_and_matches_admission() {
+    for settle_hidden in [false, true] {
+        let mut r = Run::new(UnitClass::Credit);
+        let lead = r.lead.0.0;
+        let descendant = r.g.first_person().unwrap().0;
+        let chain = vec![id("team"), lead, id("root")];
+
+        // Hidden descendant spend: carries lead in parents, but no Scope::Tree(lead).
+        let (hidden_req, mut hidden_quote) = r.order("tree hidden spend", 2, 2000, false);
+        hidden_quote.parents = chain.clone();
+        let hidden =
+            r.g.reserve_metered(&hidden_req, &hidden_quote, at(2000))
+                .unwrap();
+        if settle_hidden {
+            done(r.g.call_metered(hidden_req, &hidden_quote, &hidden, at(2000)));
+            r.g.finish_metered(
+                &hidden.lease,
+                &end("tree hidden settled", 2000, 4000),
+                at(4100),
+            )
+            .unwrap();
+        }
+
+        let t_del = if settle_hidden { 4200 } else { 2100 };
+        // Delegated descendant spend: carries Scope::Tree(lead) cap = 9.
+        let (del_req, mut del_quote) = r.order("tree delegated spend", 4, t_del, false);
+        del_quote.parents = chain.clone();
+        del_quote.restrictions.push(Restriction {
+            scope: Scope::Tree(lead),
+            cap: 9,
+            ..del_quote.restrictions[0].clone()
+        });
+        let delegated =
+            r.g.reserve_metered(&del_req, &del_quote, at(t_del))
+                .unwrap();
+
+        // True tree usage is 2 + 4 = 6 out of 9 (remaining = 3): a new hold of 4 is refused.
+        let (over_req, mut over_quote) = r.order("tree over spend", 4, t_del + 100, false);
+        over_quote.parents = chain;
+        over_quote.restrictions.push(Restriction {
+            scope: Scope::Tree(lead),
+            cap: 9,
+            ..over_quote.restrictions[0].clone()
+        });
+        let err =
+            r.g.reserve_metered(&over_req, &over_quote, at(t_del + 100))
+                .unwrap_err();
+        assert_eq!(err.word.as_str(), "gate.meter_no_room");
+
+        let ask = r.ask();
+        let (expected_actual, expected_exposure) = if settle_hidden { (2, 4) } else { (0, 6) };
+        let owner = r.page("owner tree spend", false, &ask);
+        let owner_desc = total_of(&owner, &Group::Person(descendant));
+        assert_eq!(
+            (owner_desc.actual, owner_desc.exposure, owner_desc.remaining),
+            (expected_actual, expected_exposure, Some(3))
+        );
+
+        // Lead does not see the hidden spend and must not report overstated remaining (Some(5)).
+        let lead_page = r.page("lead tree spend", true, &ask);
+        assert_eq!(lead_page.entries.len(), 1);
+        assert_eq!(lead_page.entries[0].receipt, delegated.receipt);
+        let lead_desc = total_of(&lead_page, &Group::Person(descendant));
+        assert_eq!(
+            (lead_desc.actual, lead_desc.exposure, lead_desc.remaining),
+            (0, 4, None)
+        );
+
+        // Lead itself reserves 1 under Scope::Tree(lead) cap = 9: true usage is 2 + 4 + 1 = 7 (room 2).
+        let (lead_req, mut lead_quote) = r.order("lead own tree hold", 1, t_del + 200, true);
+        lead_quote.restrictions.push(Restriction {
+            scope: Scope::Tree(lead),
+            cap: 9,
+            ..lead_quote.restrictions[0].clone()
+        });
+        let lead_own =
+            r.g.reserve_metered(&lead_req, &lead_quote, at(t_del + 200))
+                .unwrap();
+
+        let (lead_over_req, mut lead_over_quote) =
+            r.order("lead own tree over", 3, t_del + 300, true);
+        lead_over_quote.restrictions.push(Restriction {
+            scope: Scope::Tree(lead),
+            cap: 9,
+            ..lead_over_quote.restrictions[0].clone()
+        });
+        let err =
+            r.g.reserve_metered(&lead_over_req, &lead_over_quote, at(t_del + 300))
+                .unwrap_err();
+        assert_eq!(err.word.as_str(), "gate.meter_no_room");
+
+        let owner_after = r.page("owner after lead hold", false, &ask);
+        let owner_lead = total_of(&owner_after, &Group::Person(lead));
+        assert_eq!(
+            (owner_lead.actual, owner_lead.exposure, owner_lead.remaining),
+            (0, 1, Some(2))
+        );
+        assert_eq!(
+            total_of(&owner_after, &Group::Person(descendant)).remaining,
+            Some(2)
+        );
+
+        // Lead still omits hidden spend and must not report overstated remaining (Some(4)) for itself.
+        let lead_after = r.page("lead after own hold", true, &ask);
+        assert_eq!(lead_after.entries.len(), 2);
+        assert_eq!(entry(&lead_after, delegated.receipt).person, descendant);
+        assert_eq!(entry(&lead_after, lead_own.receipt).person, lead);
+        let lead_self = total_of(&lead_after, &Group::Person(lead));
+        assert_eq!(
+            (lead_self.actual, lead_self.exposure, lead_self.remaining),
+            (0, 1, None)
+        );
+        assert_eq!(
+            total_of(&lead_after, &Group::Person(descendant)).remaining,
+            None
+        );
+    }
+}
+
+#[test]
+fn non_owner_tree_remaining_is_none_when_descendant_has_tighter_person_cap() {
+    let mut r = Run::new(UnitClass::Credit);
+    let lead = r.lead.0.0;
+    let descendant = r.g.first_person().unwrap().0;
+    let chain = vec![id("team"), lead, id("root")];
+
+    let (del_req, mut del_quote) = r.order("descendant tight cap", 4, 2000, false);
+    del_quote.parents = chain.clone();
+    del_quote.restrictions.push(Restriction {
+        scope: Scope::Person(descendant),
+        cap: 6,
+        ..del_quote.restrictions[0].clone()
+    });
+    del_quote.restrictions.push(Restriction {
+        scope: Scope::Tree(lead),
+        cap: 9,
+        ..del_quote.restrictions[0].clone()
+    });
+    let delegated = r.g.reserve_metered(&del_req, &del_quote, at(2000)).unwrap();
+
+    // Owner sees the tighter Scope::Person(D) cap (6 - 4 = 2).
+    let ask = r.ask();
+    let owner = r.page("owner tight person cap", false, &ask);
+    let owner_desc = total_of(&owner, &Group::Person(descendant));
+    assert_eq!(
+        (owner_desc.actual, owner_desc.exposure, owner_desc.remaining),
+        (0, 4, Some(2))
+    );
+
+    // Admission enforces the tighter Scope::Person(D) cap: 4 + 3 = 7 > 6 is refused.
+    let (over_req, mut over_quote) = r.order("descendant over tight cap", 3, 2100, false);
+    over_quote.parents = chain;
+    over_quote.restrictions.push(Restriction {
+        scope: Scope::Person(descendant),
+        cap: 6,
+        ..over_quote.restrictions[0].clone()
+    });
+    over_quote.restrictions.push(Restriction {
+        scope: Scope::Tree(lead),
+        cap: 9,
+        ..over_quote.restrictions[0].clone()
+    });
+    let err =
+        r.g.reserve_metered(&over_req, &over_quote, at(2100))
+            .unwrap_err();
+    assert_eq!(err.word.as_str(), "gate.meter_no_room");
+
+    // Lead drops Scope::Person(D) and must not report the looser Scope::Tree(lead) room (Some(5)).
+    let lead_page = r.page("lead tight person cap", true, &ask);
+    assert_eq!(lead_page.entries.len(), 1);
+    assert_eq!(lead_page.entries[0].receipt, delegated.receipt);
+    let lead_desc = total_of(&lead_page, &Group::Person(descendant));
+    assert_eq!(
+        (lead_desc.actual, lead_desc.exposure, lead_desc.remaining),
+        (0, 4, None)
+    );
 }
