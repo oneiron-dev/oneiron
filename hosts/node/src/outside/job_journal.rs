@@ -2,6 +2,8 @@
 //! takes a fresh lock on that directory (not on the snapshot that gets replaced). The manager
 //! owns the lifetime of the unit, including while there is no host running.
 
+pub mod stage;
+
 use core_base::{Id, Purpose};
 use core_machine::MachineId;
 use core_pack_api::ContentHash;
