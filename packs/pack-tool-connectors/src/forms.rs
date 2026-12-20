@@ -4,6 +4,7 @@
 //! order written. A JSON value (a schema, a call's arguments, a reply) travels as its JSON TEXT in a `String`.
 //! A row is written in the stored form by name (`Draft::in_form`), so a field with a default can be added later.
 
+pub mod events;
 pub mod mcp;
 
 use core_pack_api::base::fingerprint::Id;

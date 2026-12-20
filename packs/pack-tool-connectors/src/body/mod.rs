@@ -3,6 +3,7 @@
 
 mod call;
 pub(crate) mod discover;
+pub(crate) mod events;
 mod life;
 pub(crate) mod listing;
 pub(crate) mod modern;
@@ -405,7 +406,9 @@ impl CompiledBody for ToolsBody {
                 )
             })?;
         let args = read_input(verb, &cx.place, input)?.args;
-        if let Some(handled) = modern::dispatch(self, name, cx, view, &args, core) {
+        if let Some(handled) = events::dispatch(self, name, cx, view, &args, core)
+            .or_else(|| modern::dispatch(self, name, cx, view, &args, core))
+        {
             return handled;
         }
         let output = |bytes: Vec<u8>| {

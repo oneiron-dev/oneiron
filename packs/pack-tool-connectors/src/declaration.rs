@@ -1,6 +1,7 @@
 //! The declaration of the tools pack: everything the core carries it by. Data only.
 
 use crate::bounds::ParseBounds;
+use crate::forms::events;
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
@@ -55,6 +56,7 @@ pub fn declaration() -> Declaration {
     d.words = Words {
         purposes: purposes::ALL
             .iter()
+            .chain([&events::SUBJECT, &events::TYPE_HASH, &events::TYPE_NAME])
             .map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name"))
             .collect(),
         receipt_words: words::RECEIPT_WORDS.to_vec(),
@@ -112,7 +114,7 @@ fn read_rows_at_the_bound_logins_destination() -> Vec<RequestShape> {
         .collect()
 }
 
-/// The kinds: three tables of the pack's own and one Record of Memory's. A server's tools and its receipt are keyed
+/// A server's tools, events and receipt are keyed
 /// under its stored id and go with its delete and its erase; the evidence Record is written from the server's row
 /// in the batch of the Owner's attest and goes with that row's erase by its lineage (TOOLS-N8, no `goes_with`).
 // CHOICE[tables]: a server and a tool are plain tables because their state changes in place; the design says "record".
@@ -126,11 +128,18 @@ fn declared_kinds() -> Vec<KindDecl> {
     );
     vec![
         KindDecl {
-            erased_with: vec![kinds::TOOL, kinds::QUALIFICATION],
+            erased_with: vec![
+                kinds::TOOL,
+                kinds::QUALIFICATION,
+                events::CATALOG,
+                events::TYPE,
+            ],
             ..table(kinds::SERVER)
         },
         table(kinds::TOOL),
         table(kinds::QUALIFICATION),
+        table(events::CATALOG),
+        table(events::TYPE),
         evidence,
     ]
 }
@@ -300,6 +309,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
         call_write,
         call_destructive,
         call_send,
+        // Only the Owner's explicit list opens the Events extension. Binding is entirely local.
+        write(
+            events::LIST,
+            form::SERVER_REF,
+            form::NOTHING,
+            Undo::Unstated,
+        )
+        .calling(ports::EXIT, ports::EXIT_READ),
+        VerbDecl::read(events::READ, form::SERVER_REF, events::STATUS),
+        write(
+            events::BIND,
+            events::BIND_ARGS,
+            form::NOTHING,
+            Undo::Unstated,
+        ),
         VerbDecl::read(verbs::CATALOG, form::CATALOG_ARGS, form::CATALOG),
         VerbDecl::read(verbs::DESCRIBE, form::TOOL_REF, form::TOOL_DESCRIBED),
     ]
