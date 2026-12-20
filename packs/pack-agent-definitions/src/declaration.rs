@@ -1,15 +1,22 @@
 //! The declaration of the agent-definitions pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, HUB_TAKER, HUB_TAKER_TAKE, PACK, keys, kinds, powers, purposes, receipt_words, verbs, words};
+use crate::{
+    EFFECT_ROWS, HUB_TAKER, HUB_TAKER_TAKE, PACK, keys, kinds, powers, purposes, receipt_words,
+    verbs, words,
+};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::powers::INVITE;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, ShownTo, Undo, VerbDecl, Version,
+    Words,
+};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -26,7 +33,10 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.effects = vec![EffectDecl {
+        name: EFFECT_ROWS,
+        guarded: false,
+    }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
@@ -50,8 +60,18 @@ pub fn declaration() -> Declaration {
 /// The kinds: a version is an entity of Memory's with its instructions as the document; its structured fields go
 /// with it on an erase; the state row and the `made` row are plain tables of the pack's own.
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut definition = KindDecl::new(kinds::DEFINITION, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
-    definition.indexed = Indexed { words: true, vector: false, graph: false };
+    let mut definition = KindDecl::new(
+        kinds::DEFINITION,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    definition.indexed = Indexed {
+        words: true,
+        vector: false,
+        graph: false,
+    };
     definition.erased_with = vec![kinds::FORM, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // The version's references: a row keyed by the version's stored id, so an erase of the version takes it. It
     // holds no word of content (that is the entity's label, fields and document). It names the version as its source
@@ -79,27 +99,82 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // A save makes a new version; saving the fields of the version before undoes its content (the brief's undo).
     // A first save has no version before, and a widening save's switch-off is undone by `set_on` alone: a line for
     // the lead (an undo `Unstated` would hold an agent's save for an ask the brief does not name).
-    let save = work(verbs::SAVE, form::SAVE_ARGS, form::SAVED, Undo::ByVerb { verb: verbs::SAVE }, powers::SAVE);
-    let fork = work(verbs::FORK, form::FORK_ARGS, form::SAVED, Undo::ByVerb { verb: verbs::RETIRE }, powers::SAVE);
-    let set_off = work(verbs::SET_OFF, form::SWITCH_ARGS, form::SWITCHED, Undo::ByVerb { verb: verbs::SET_ON }, powers::SAVE);
-    let set_on = work(verbs::SET_ON, form::SWITCH_ARGS, form::SWITCHED, Undo::ByVerb { verb: verbs::SET_OFF }, powers::ENABLE);
+    let save = work(
+        verbs::SAVE,
+        form::SAVE_ARGS,
+        form::SAVED,
+        Undo::ByVerb { verb: verbs::SAVE },
+        powers::SAVE,
+    );
+    let fork = work(
+        verbs::FORK,
+        form::FORK_ARGS,
+        form::SAVED,
+        Undo::ByVerb {
+            verb: verbs::RETIRE,
+        },
+        powers::SAVE,
+    );
+    let set_off = work(
+        verbs::SET_OFF,
+        form::SWITCH_ARGS,
+        form::SWITCHED,
+        Undo::ByVerb {
+            verb: verbs::SET_ON,
+        },
+        powers::SAVE,
+    );
+    let set_on = work(
+        verbs::SET_ON,
+        form::SWITCH_ARGS,
+        form::SWITCHED,
+        Undo::ByVerb {
+            verb: verbs::SET_OFF,
+        },
+        powers::ENABLE,
+    );
     // One-way: nothing brings a retired definition back (old `agent_def/doors.rs` has no un-retire; Memory's restore
     // of an archive brings the versions back, not the state row's mark), so save and set_on refuse it for ever.
-    let retire = work(verbs::RETIRE, form::SWITCH_ARGS, form::SWITCHED, Undo::OneWay, powers::SAVE);
+    let retire = work(
+        verbs::RETIRE,
+        form::SWITCH_ARGS,
+        form::SWITCHED,
+        Undo::OneWay,
+        powers::SAVE,
+    );
     // The admit's own act writes the `made` row; the member add is the core's `pack.admit_agent_of_act` inside it,
     // judged under `people.invite` and asked with the version's digest, label and Grant. Declared as the outer
     // act's own work so a person is asked once, by the core's ask, not twice. Undone by People's put-out, not a verb
     // of this pack.
-    let mut admit = VerbDecl::write(verbs::ADMIT, form::ADMIT_ARGS, form::ADMITTED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx);
+    let mut admit = VerbDecl::write(
+        verbs::ADMIT,
+        form::ADMIT_ARGS,
+        form::ADMITTED,
+        classes::REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    );
     admit.power = powers::ADMIT;
     // Called at the project it admits into: an act stays where it was judged (the chief's five rules, 4).
-    admit.shows_to = ShownTo::Input { people: true, contacts: false };
+    admit.shows_to = ShownTo::Input {
+        people: true,
+        contacts: false,
+    };
     // Asked by `agent-dispatch` (its names page): a read by the agent's id, under its own name as its power.
     let mut seat_of = VerbDecl::read(verbs::SEAT_OF, form::SEAT_OF_ARGS, form::SEAT_OF);
     seat_of.power = powers::SEAT_OF;
     // NAMES[hubs]: the filler's entry of `hubs.taker`; fetched bytes land as a saved version that is off.
-    let take = VerbDecl::write(verbs::TAKE_FETCHED, form::FETCHED, form::TAKEN, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::RETIRE }, &fx)
-        .filling(HUB_TAKER, HUB_TAKER_TAKE);
+    let take = VerbDecl::write(
+        verbs::TAKE_FETCHED,
+        form::FETCHED,
+        form::TAKEN,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: verbs::RETIRE,
+        },
+        &fx,
+    )
+    .filling(HUB_TAKER, HUB_TAKER_TAKE);
     vec![
         save,
         fork,
@@ -115,7 +190,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// Its Setting keys: default seat (NORMAL, vault/project) and skill limits (RISKY, vault).
+/// Default seat (normal, vault/project), skill limits and the save opening (risky, vault).
 fn declared_keys() -> Vec<KeyDecl> {
     let seat = Value::Name(DEFAULT_SEAT);
     let empty = Value::Map(BTreeMap::new());
@@ -133,7 +208,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         CompareRule::NotComparable,
     )
     .risky();
-    vec![default_seat, skill_limits]
+    let keep_on = KeyDecl::new(
+        owner_open_key(verbs::SAVE.as_str()).expect("agentdef.save has an opening key"),
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .risky();
+    vec![default_seat, skill_limits, keep_on]
 }
 
 /// Owner holds every power by his own proof (`agentdef.enable` included). Admin: save, read, seat_of and admit. Member
@@ -141,8 +223,17 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     let save_and_read = vec![powers::SAVE, powers::READ, powers::SEAT_OF];
     vec![
-        RolePreset { role: ADMIN, powers: vec![powers::SAVE, powers::READ, powers::SEAT_OF, powers::ADMIT] },
-        RolePreset { role: MEMBER, powers: save_and_read.clone() },
-        RolePreset { role: DELEGATE, powers: save_and_read },
+        RolePreset {
+            role: ADMIN,
+            powers: vec![powers::SAVE, powers::READ, powers::SEAT_OF, powers::ADMIT],
+        },
+        RolePreset {
+            role: MEMBER,
+            powers: save_and_read.clone(),
+        },
+        RolePreset {
+            role: DELEGATE,
+            powers: save_and_read,
+        },
     ]
 }
