@@ -37,8 +37,24 @@ fn the_declaration_holds_two_kinds_six_verbs_three_entries_and_three_normal_keys
         assert!(d.verbs.iter().any(|v| v.name == verb && v.fills.is_none()), "{verb}");
     }
     assert_eq!(d.verbs.iter().filter(|v| v.fills.is_some()).count(), 3, "the three entries of dispatch.seat");
-    assert_eq!(d.keys.len(), 3);
-    assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "ruling (a): the keys are NORMAL");
+    // Check the pack's own keys; the verb keys are tested separately.
+    let owner_open: BTreeSet<_> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    let own_keys: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|k| !owner_open.contains(&k.name))
+        .collect();
+    assert_eq!(own_keys.len(), 3);
+    assert!(
+        own_keys
+            .iter()
+            .all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky),
+        "ruling (a): the keys are NORMAL"
+    );
     assert_eq!(d.pin(), declaration::declaration().pin(), "the pin is stable");
 }
 

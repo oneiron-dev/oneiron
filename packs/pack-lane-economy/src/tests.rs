@@ -12,7 +12,19 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 #[test]
 fn no_key_is_risky_and_a_lane_has_no_default_allowance() {
     let d = declaration();
-    assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "a lane's seconds are no money: no key is risky");
+    // Check the pack's own keys; the verb keys are tested separately.
+    let owner_open: std::collections::BTreeSet<_> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    assert!(
+        d.keys
+            .iter()
+            .filter(|k| !owner_open.contains(&k.name))
+            .all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky),
+        "a lane's seconds are no money: no key is risky"
+    );
     let int = |name: &core_pack_api::base::register::Name| d.keys.iter().find(|k| &k.name == name).and_then(|k| k.default.as_int());
     assert_eq!(int(&crate::keys::ALLOWANCE), Some(0), "no lane until the Owner sets it");
     assert_eq!(int(&crate::keys::REVIEW_OVERDUE_AFTER), Some(604_800), "seven days");

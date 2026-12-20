@@ -62,9 +62,27 @@ fn the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mint
 fn only_the_wide_launchs_threshold_is_risky_and_every_default_is_todays_value() {
     use core_pack_api::decls::setting::SetBy;
     let decl = declaration();
-    let risky: Vec<&str> = decl.keys.iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name.as_str()).collect();
+    // Check the pack's own keys; the verb keys are tested separately.
+    let owner_open: std::collections::BTreeSet<_> = decl
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    let own_keys: Vec<_> = decl
+        .keys
+        .iter()
+        .filter(|k| !owner_open.contains(&k.name))
+        .collect();
+    let risky: Vec<&str> = own_keys
+        .iter()
+        .filter(|key| key.set_by == SetBy::Risky)
+        .map(|key| key.name.as_str())
+        .collect();
     assert_eq!(risky, [keys::WIDE_ABOVE.as_str()]);
-    let defaults: Vec<(&str, Option<i64>)> = decl.keys.iter().map(|key| (key.name.as_str(), key.default.as_int())).collect();
+    let defaults: Vec<(&str, Option<i64>)> = own_keys
+        .iter()
+        .map(|key| (key.name.as_str(), key.default.as_int()))
+        .collect();
     assert_eq!(
         defaults,
         [

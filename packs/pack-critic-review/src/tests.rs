@@ -55,7 +55,19 @@ fn the_declaration_has_no_verb_that_leaves_the_store_and_no_request_with_a_secre
     assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty());
     assert!(d.verbs.iter().all(|verb| verb.ports.is_empty() && verb.on_outcome.is_none() && verb.fills.is_none()));
     assert_eq!(d.requests, Default::default(), "no outside request is declared");
-    assert!(d.keys.iter().all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky), "ruling (a): every key is NORMAL");
+    // Check the pack's own keys; the verb keys are tested separately.
+    let owner_open: std::collections::BTreeSet<_> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    assert!(
+        d.keys
+            .iter()
+            .filter(|key| !owner_open.contains(&key.name))
+            .all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky),
+        "ruling (a): every key is NORMAL"
+    );
 }
 
 #[test]

@@ -35,7 +35,19 @@ fn every_key_is_normal_and_holds_todays_number() {
     assert_eq!(int(&crate::keys::REFERENCE_MAX), Some(1_024));
     assert_eq!(int(&crate::keys::SCHEDULE_TEXT_MAX), Some(1_024));
     assert_eq!(int(&crate::keys::SLOTS_PER_PASS), Some(100));
-    assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "no key of this pack guards one of the four losses");
+    // Check the pack's own keys; the verb keys are tested separately.
+    let owner_open: std::collections::BTreeSet<_> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    assert!(
+        d.keys
+            .iter()
+            .filter(|k| !owner_open.contains(&k.name))
+            .all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky),
+        "no key of this pack guards one of the four losses"
+    );
 }
 
 /// The old codec: a promise's form is a closed schema.
