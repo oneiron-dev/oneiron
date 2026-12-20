@@ -909,19 +909,17 @@ fn check_public_matrix_and_setting_open(env: &mut Env) {
         assert_eq!(ref_p.word, ref_a.word);
         assert_eq!(env.last_use(closed_pack_grant), before_pack);
 
-        let (_, _, ans_u) = env.device_call(
-            caller,
-            RESUME,
-            &unknown_grant_id(label.as_bytes()),
-            vault_place(),
-            None,
-        );
+        let unknown = unknown_grant_id(label.as_bytes());
+        let before_unknown = env.last_use(unknown);
+        let (_, _, ans_u) = env.device_call(caller, RESUME, &unknown, vault_place(), None);
         let (ref_u, _) = expect_refused(
             ans_u,
             &core_people::words::NOT_AN_OWNER_KEY,
             &format!("{label} closed on unknown target"),
         );
         assert_eq!(ref_u.word, ref_a.word);
+        assert_eq!(ref_u.why, ref_a.why);
+        assert_eq!(env.last_use(unknown), before_unknown);
     }
     let (_, _, still_paused) = env.device_call(&closed_agent, VERB_PING, &(), vault_place(), None);
     expect_refused(
