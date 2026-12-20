@@ -16,8 +16,8 @@ use crate::{GRANT_LIFE, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_decls::grant::{
-    GuestPower, OwnerAccess, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding, PactId, PactProof,
-    PactShare, PactState, PactTerms, PactView,
+    GuestPower, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding, PactId, PactProof, PactShare,
+    PactState, PactTerms, PactView,
 };
 use core_people::{PeoplePart, PersonId};
 use core_rows::scope::Place;
@@ -100,26 +100,6 @@ fn owner_signs(part: &crate::GrantPart, d: &Decided, people: &PeoplePart) -> Res
     owner_grant_of(by, &authority(part, d), people).map(|_| by).ok_or_else(|| refuse(words::OWNER_ONLY, "only an Owner moves a pact with another vault"))
 }
 
-/// Owner's own act first ([`owner_signs`]); otherwise, when `allow_open` holds, only a verified
-/// `Named` or `SettingOpen` opening lets the proved non-Owner signer proceed without becoming the
-/// pact's `made_by`.
-fn owner_or_opened(
-    part: &crate::GrantPart,
-    d: &Decided,
-    people: &PeoplePart,
-    allow_open: bool,
-    opening: OwnerAccess,
-) -> Result<Option<PersonId>, Refusal> {
-    match owner_signs(part, d, people) {
-        Ok(by) => Ok(Some(by)),
-        Err(_) if allow_open && matches!(opening, OwnerAccess::Named { .. } | OwnerAccess::SettingOpen) => {
-            signer(d)?;
-            Ok(None)
-        }
-        Err(refusal) => Err(refusal),
-    }
-}
-
 /// What a set of terms must hold on its own: two different vaults in the one order, the other vault among them,
 /// an epoch from 1.
 fn check_terms(terms: &PactTerms, peer_vault: &Id) -> Result<(), Refusal> {
@@ -196,15 +176,8 @@ pub(crate) fn offer(part: &mut crate::GrantPart, p: PactOffer, d: &Decided, peop
 }
 
 /// A match (`first`: epoch 1) or a re-signing (a higher epoch): both proofs over these exact terms.
-pub(crate) fn sign(
-    part: &mut crate::GrantPart,
-    p: PactSignedTerms,
-    d: &Decided,
-    people: &PeoplePart,
-    first: bool,
-    opening: OwnerAccess,
-) -> Result<(), Refusal> {
-    let by = owner_or_opened(part, d, people, !first, opening)?;
+pub(crate) fn sign(part: &mut crate::GrantPart, p: PactSignedTerms, d: &Decided, people: &PeoplePart, first: bool) -> Result<(), Refusal> {
+    let by = owner_signs(part, d, people)?;
     check_terms(&p.terms, &p.peer_vault)?;
     if first != (p.terms.epoch == 1) {
         return Err(refuse(words::PACT_TERMS_MALFORMED, "a match signs epoch 1; a re-signing signs a higher epoch"));
@@ -214,7 +187,7 @@ pub(crate) fn sign(
     if !both {
         return Err(refuse(words::PACT_PROOF_INVALID, "a pact needs both Owners' own proofs over these exact terms"));
     }
-    let pact = record(part, p.terms.pact_id(), p.peer_vault, by)?;
+    let pact = record(part, p.terms.pact_id(), p.peer_vault, Some(by))?;
     pact.moves.signed.insert(p.terms);
     pact.moves.signed_in.extend(d.act_id);
     settle(pact)
@@ -236,15 +209,9 @@ pub(crate) fn narrow(part: &mut crate::GrantPart, p: PactNarrow, d: &Decided, pe
 /// a known signer carries it, the proof is the other vault's by the key it carries, and the pact is not one made by
 /// `grant.act.pact_make` (no key record proves an end of it). When the pact is read, the end counts only once terms
 /// signed by both name that key, so an end that arrives first still counts once the terms arrive.
-pub(crate) fn end(
-    part: &mut crate::GrantPart,
-    p: PactEndV2,
-    d: &Decided,
-    people: &PeoplePart,
-    opening: OwnerAccess,
-) -> Result<(), Refusal> {
+pub(crate) fn end(part: &mut crate::GrantPart, p: PactEndV2, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = match &p.proof {
-        None => owner_or_opened(part, d, people, p.ending.kind == PactEndKind::Disconnect, opening)?,
+        None => Some(owner_signs(part, d, people)?),
         Some(e) => {
             signer(d)?;
             let made_by_pact_make = part.pacts.get(&p.ending.pact).is_some_and(|pact| pact.moves.is_empty());
@@ -255,7 +222,7 @@ pub(crate) fn end(
         }
     };
     let pact = record(part, p.ending.pact, p.peer_vault, by)?;
-    if p.proof.is_none() {
+    if by.is_some() {
         pact.moves.ended_in.extend(d.act_id);
     }
     pact.moves.endings.insert((p.ending.kind, p.proof.map(|e| e.proof)));

@@ -231,13 +231,12 @@ pub fn person_of(cx: &ActContext) -> Result<PersonId, Refusal> {
         .ok_or_else(|| Refusal::new(words::ACTOR_NOT_A_PERSON, "this verb is a person's act, and the actor is a machine or a pack"))
 }
 
-/// Pact and guest decisions require a direct call for self with Owner access (as well as the
-/// verb's ordinary power).
+/// Pact and guest decisions require the Owner's own call as well as the verb's power.
 fn pact_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
-    let _ = person_of(cx)?;
+    let person = person_of(cx)?;
     if cx.actor == cx.for_whom
         && facts.called_by.is_none()
-        && facts.owner_access().is_open()
+        && core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people)
     {
         Ok(())
     } else {
@@ -458,12 +457,7 @@ mod pact_owner_tests {
         bed.folded.people.admit(person("bob"), PersonKind::Human);
         let ann = bed.cx(person("ann"), "pact");
         let bob = bed.cx(person("bob"), "pact");
-        let direct = || core_decls::grant::OwnerAccess::Direct;
-        let setting_open = || core_decls::grant::OwnerAccess::SettingOpen;
-        let ann_facts = crate::types::CoreFacts { owner_access_of: &direct, ..bed.facts() };
-        let bob_open = crate::types::CoreFacts { owner_access_of: &setting_open, ..bed.facts() };
-        pact_owner(&ann, &ann_facts).expect("the Owner acting for self");
-        pact_owner(&bob, &bob_open).expect("a direct call with an Owner opening");
+        pact_owner(&ann, &bed.facts()).expect("the Owner acting for self");
         assert_eq!(word(pact_owner(&bob, &bed.facts())), words::OWNERS_ONLY);
 
         bed.folded.people.put_out(&person("ann"));
@@ -473,17 +467,13 @@ mod pact_owner_tests {
     #[test]
     fn the_owner_must_act_in_person_and_for_self() {
         let bed = Bed::with_owner("ann");
-        let direct = || core_decls::grant::OwnerAccess::Direct;
-        let open_facts = crate::types::CoreFacts { owner_access_of: &direct, ..bed.facts() };
         let mut cx = bed.cx(person("ann"), "pact");
         cx.for_whom = Holder::person(person("bob"));
         assert_eq!(word(pact_owner(&cx, &bed.facts())), words::OWNERS_ONLY);
-        assert_eq!(word(pact_owner(&cx, &open_facts)), words::OWNERS_ONLY);
 
         cx.actor = Holder::machine(cx.actor.id);
         cx.for_whom = cx.actor;
         assert_eq!(word(pact_owner(&cx, &bed.facts())), words::ACTOR_NOT_A_PERSON);
-        assert_eq!(word(pact_owner(&cx, &open_facts)), words::ACTOR_NOT_A_PERSON);
     }
 
     #[test]
@@ -493,9 +483,6 @@ mod pact_owner_tests {
         let pack = Name::new("test.pack");
         let mut facts = bed.facts();
         facts.called_by = Some(&pack);
-        assert_eq!(word(pact_owner(&cx, &facts)), words::OWNERS_ONLY);
-        let setting_open = || core_decls::grant::OwnerAccess::SettingOpen;
-        facts.owner_access_of = &setting_open;
         assert_eq!(word(pact_owner(&cx, &facts)), words::OWNERS_ONLY);
     }
 }
