@@ -14,7 +14,7 @@ use core_pack_api::{
 };
 
 /// 0.2.0: `git.worktree`, `git.worktree.read` and the core's `git.worktree.outcome` (row m3-git-bridge-core-needs).
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 fn form(last: &str) -> Name {
     Name::parse(&format!("git.verb_form.{last}")).expect("a form's name")

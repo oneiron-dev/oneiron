@@ -376,7 +376,10 @@ fn a_claim_row_with_no_binding_reads_back_as_written() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 8f8e59139adc597f040c335a039ea7627226601d94ee90067d2af8a04060112f");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 8095d7e0cda2cdc3d529229a9d07f1f33720d8af8875aca1d0fdd9bf98610a82",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
