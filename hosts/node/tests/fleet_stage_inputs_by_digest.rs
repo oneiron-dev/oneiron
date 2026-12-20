@@ -11,8 +11,8 @@ use std::fs::{self, Permissions};
 use std::io::{Cursor, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -579,6 +579,7 @@ fn mirror_matches_pin() {
     assert_warm_and_pending_require_readonly();
     assert_durable_pending_and_serialized_replay();
     assert_missing_root_concurrent_conflict();
+    assert_reentrant_publish_for_unrelated_key();
 }
 
 #[test]
@@ -1035,6 +1036,7 @@ struct SyncHost {
     data_store: BTreeMap<ContentHash, Vec<u8>>,
     data_delay: Duration,
     publish_delay: Duration,
+    chmod_on_publish: Mutex<Option<PathBuf>>,
     publish_result: Mutex<Result<(), Error>>,
     code_calls: AtomicUsize,
     data_calls: AtomicUsize,
@@ -1058,6 +1060,7 @@ impl SyncHost {
             data_store,
             data_delay: Duration::ZERO,
             publish_delay: Duration::ZERO,
+            chmod_on_publish: Mutex::new(None),
             publish_result: Mutex::new(Ok(())),
             code_calls: AtomicUsize::new(0),
             data_calls: AtomicUsize::new(0),
@@ -1110,6 +1113,9 @@ impl Host for SyncHost {
         if !self.publish_delay.is_zero() {
             thread::sleep(self.publish_delay);
         }
+        if let Some(dir) = self.chmod_on_publish.lock().unwrap().take() {
+            fs::set_permissions(dir, Permissions::from_mode(0o500)).unwrap();
+        }
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         *self.publish_result.lock().unwrap()
     }
@@ -1159,8 +1165,9 @@ fn assert_durable_pending_and_serialized_replay() {
     assert_eq!(hook2.inner.total_reads(), 0);
     assert!(hook2.inner.published_paths.borrow().is_empty());
 
-    // 3. Root made read-only during a succeeding published() fails clearing pending cleanly
-    // instead of silently returning Ok.
+    // 3. Root made read-only during a succeeding published() durably records acceptance and fails
+    // clearing pending with Error::Io. Retries while still read-only, cleanup recovery once
+    // writable, and subsequent warm reuse must not invoke published() a second time.
     let ro_clear_root = CleanDir::new();
     let (m3, base3) = base_fixture();
     let hook3 = ChmodHookHost::new(base3);
@@ -1169,17 +1176,31 @@ fn assert_durable_pending_and_serialized_replay() {
         materialise(ro_clear_root.path(), &m3, &hook3),
         Err(Error::Io)
     );
-    fs::set_permissions(ro_clear_root.path(), Permissions::from_mode(0o700)).unwrap();
-    hook3.inner.reset_counts();
-    let recovered3 = materialise(ro_clear_root.path(), &m3, &hook3.inner).unwrap();
-    assert_eq!(hook3.inner.total_reads(), 0);
     assert_eq!(hook3.inner.published_paths.borrow().len(), 1);
-    hook3.inner.reset_counts();
+    let initial_published3 = hook3.inner.published_paths.borrow()[0].clone();
+    let reads_after_initial3 = hook3.inner.total_reads();
+    assert_eq!(
+        materialise(ro_clear_root.path(), &m3, &hook3.inner),
+        Err(Error::Io)
+    );
+    assert_eq!(hook3.inner.total_reads(), reads_after_initial3);
+    assert_eq!(hook3.inner.published_paths.borrow().len(), 1);
+    fs::set_permissions(ro_clear_root.path(), Permissions::from_mode(0o700)).unwrap();
+    let recovered3 = materialise(ro_clear_root.path(), &m3, &hook3.inner).unwrap();
+    assert_eq!(
+        fs::canonicalize(&recovered3).unwrap(),
+        fs::canonicalize(&initial_published3).unwrap()
+    );
+    assert_eq!(hook3.inner.total_reads(), reads_after_initial3);
+    assert_eq!(hook3.inner.published_paths.borrow().len(), 1);
+    let warm_snap3 = snapshot_tree(ro_clear_root.path());
     assert_eq!(
         materialise(ro_clear_root.path(), &m3, &hook3.inner).unwrap(),
         recovered3
     );
-    assert!(hook3.inner.published_paths.borrow().is_empty());
+    assert_eq!(hook3.inner.total_reads(), reads_after_initial3);
+    assert_eq!(hook3.inner.published_paths.borrow().len(), 1);
+    assert_eq!(snapshot_tree(ro_clear_root.path()), warm_snap3);
 
     // 4. Two concurrent replays of an unacknowledged mirror serialize under the lock so only
     // one invokes published() and zero source reads happen.
@@ -1211,6 +1232,56 @@ fn assert_durable_pending_and_serialized_replay() {
     assert_eq!(shared.total_reads(), 0);
     assert_eq!(shared.publish_calls.load(Ordering::SeqCst), 1);
     assert_eq!(shared.max_in_flight.load(Ordering::SeqCst), 1);
+
+    // 5. Two concurrent replays where the first published() succeeds and root becomes read-only
+    // before pending cleanup both return Error::Io, but accepted state is persisted before
+    // releasing the per-key lock so the waiting replay and later recovery never accept twice.
+    let conc_ro_root = CleanDir::new();
+    let (m5, seed_host5) = base_fixture();
+    seed_host5.publish_result.set(Err(Error::Io));
+    assert_eq!(
+        materialise(conc_ro_root.path(), &m5, &seed_host5),
+        Err(Error::Io)
+    );
+    let mut shared5 = SyncHost::from_fixture(&m5);
+    shared5.publish_delay = Duration::from_millis(40);
+    *shared5.chmod_on_publish.lock().unwrap() = Some(conc_ro_root.path().to_path_buf());
+    let shared5 = Arc::new(shared5);
+    let barrier5 = Arc::new(Barrier::new(2));
+    let mut handles5 = Vec::new();
+    for _ in 0..2 {
+        let root_path = conc_ro_root.path().to_path_buf();
+        let m_clone = m5.clone();
+        let h_clone = Arc::clone(&shared5);
+        let b_clone = Arc::clone(&barrier5);
+        handles5.push(thread::spawn(move || {
+            b_clone.wait();
+            materialise(&root_path, &m_clone, h_clone.as_ref())
+        }));
+    }
+    assert_eq!(handles5.remove(0).join().unwrap(), Err(Error::Io));
+    assert_eq!(handles5.remove(0).join().unwrap(), Err(Error::Io));
+    assert_eq!(shared5.total_reads(), 0);
+    assert_eq!(shared5.publish_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(shared5.max_in_flight.load(Ordering::SeqCst), 1);
+    fs::set_permissions(conc_ro_root.path(), Permissions::from_mode(0o700)).unwrap();
+    let recovered5 = materialise(conc_ro_root.path(), &m5, shared5.as_ref()).unwrap();
+    assert_eq!(shared5.total_reads(), 0);
+    assert_eq!(shared5.publish_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        materialise(conc_ro_root.path(), &m5, shared5.as_ref()).unwrap(),
+        recovered5
+    );
+    assert_eq!(shared5.total_reads(), 0);
+    assert_eq!(shared5.publish_calls.load(Ordering::SeqCst), 1);
+    let entries5: Vec<_> = fs::read_dir(conc_ro_root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        entries5,
+        vec![recovered5.file_name().unwrap().to_os_string()]
+    );
 }
 
 fn assert_missing_root_concurrent_conflict() {
@@ -1274,4 +1345,194 @@ fn assert_missing_root_concurrent_conflict() {
     );
     assert_eq!(verify_host.total_reads(), 0);
     assert_eq!(verify_host.publish_calls.load(Ordering::SeqCst), 0);
+}
+
+struct ReentrantPublishHost {
+    root: PathBuf,
+    nested_manifest: Manifest,
+    code_store: BTreeMap<(String, PathBuf), Vec<u8>>,
+    data_store: BTreeMap<ContentHash, Vec<u8>>,
+    nested_triggered: AtomicBool,
+    nested_result: Mutex<Option<Result<PathBuf, Error>>>,
+    code_calls: AtomicUsize,
+    data_calls: AtomicUsize,
+    published_paths: Mutex<Vec<PathBuf>>,
+}
+
+impl ReentrantPublishHost {
+    fn total_reads(&self) -> usize {
+        self.code_calls.load(Ordering::SeqCst) + self.data_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl Host for ReentrantPublishHost {
+    fn grants(&self, _request: &Manifest) -> Grants {
+        Grants {
+            execution: true,
+            source: true,
+            destination: true,
+        }
+    }
+
+    fn code(&self, commit: &str, path: &Path) -> Result<Box<dyn Read>, Error> {
+        self.code_calls.fetch_add(1, Ordering::SeqCst);
+        match self
+            .code_store
+            .get(&(commit.to_string(), path.to_path_buf()))
+        {
+            Some(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
+            None => Err(Error::Invalid),
+        }
+    }
+
+    fn data(&self, digest: ContentHash) -> Result<Box<dyn Read>, Error> {
+        self.data_calls.fetch_add(1, Ordering::SeqCst);
+        match self.data_store.get(&digest) {
+            Some(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
+            None => Err(Error::Invalid),
+        }
+    }
+
+    fn published(&self, mirror: &Path) -> Result<(), Error> {
+        self.published_paths
+            .lock()
+            .unwrap()
+            .push(mirror.to_path_buf());
+        if !self.nested_triggered.swap(true, Ordering::SeqCst) {
+            let res = materialise(&self.root, &self.nested_manifest, self);
+            let ok = res.is_ok();
+            *self.nested_result.lock().unwrap() = Some(res);
+            if !ok {
+                return Err(Error::Io);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn assert_reentrant_publish_for_unrelated_key() {
+    let root = CleanDir::new();
+    let entry_a = b"#!/bin/sh\necho job-a\n";
+    let data_a = b"payload-for-job-a";
+    let entry_b = b"#!/bin/sh\necho job-b\n";
+    let data_b = b"payload-for-job-b-nested";
+
+    let in_entry_a = input("code/a.sh", entry_a);
+    let in_data_a = input("data/a.bin", data_a);
+    let manifest_a = Manifest {
+        key: key(b"reentrant-key-a"),
+        issuer: machine(b"issuer-1"),
+        target: machine(b"target-1"),
+        commit: "commit-a".to_string(),
+        entry: in_entry_a.clone(),
+        inputs: vec![in_data_a.clone()],
+        cwd: PathBuf::from("work-a"),
+        allowance: in_entry_a.bytes + in_data_a.bytes,
+    };
+
+    let in_entry_b = input("code/b.sh", entry_b);
+    let in_data_b = input("data/b.bin", data_b);
+    let manifest_b = Manifest {
+        key: key(b"reentrant-key-b"),
+        issuer: machine(b"issuer-1"),
+        target: machine(b"target-1"),
+        commit: "commit-b".to_string(),
+        entry: in_entry_b.clone(),
+        inputs: vec![in_data_b.clone()],
+        cwd: PathBuf::from("work-b"),
+        allowance: in_entry_b.bytes + in_data_b.bytes,
+    };
+
+    let mut code_store = BTreeMap::new();
+    code_store.insert(
+        ("commit-a".to_string(), PathBuf::from("code/a.sh")),
+        entry_a.to_vec(),
+    );
+    code_store.insert(
+        ("commit-b".to_string(), PathBuf::from("code/b.sh")),
+        entry_b.to_vec(),
+    );
+    let mut data_store = BTreeMap::new();
+    data_store.insert(in_data_a.digest, data_a.to_vec());
+    data_store.insert(in_data_b.digest, data_b.to_vec());
+
+    let host = Arc::new(ReentrantPublishHost {
+        root: root.path().to_path_buf(),
+        nested_manifest: manifest_b.clone(),
+        code_store,
+        data_store,
+        nested_triggered: AtomicBool::new(false),
+        nested_result: Mutex::new(None),
+        code_calls: AtomicUsize::new(0),
+        data_calls: AtomicUsize::new(0),
+        published_paths: Mutex::new(Vec::new()),
+    });
+
+    let (tx, rx) = mpsc::channel();
+    let root_path = root.path().to_path_buf();
+    let m_a_clone = manifest_a.clone();
+    let host_clone = Arc::clone(&host);
+    let worker = thread::spawn(move || {
+        let res = materialise(&root_path, &m_a_clone, host_clone.as_ref());
+        let _ = tx.send(res);
+    });
+
+    let mirror_a = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("re-entrant materialise for unrelated key deadlocked")
+        .unwrap();
+    worker.join().unwrap();
+
+    let mirror_b = host
+        .nested_result
+        .lock()
+        .unwrap()
+        .take()
+        .expect("nested publish callback did not run")
+        .unwrap();
+    assert_ne!(mirror_a, mirror_b);
+    assert_eq!(fs::read(mirror_a.join("code/a.sh")).unwrap(), entry_a);
+    assert_eq!(fs::read(mirror_a.join("data/a.bin")).unwrap(), data_a);
+    assert_eq!(fs::read(mirror_b.join("code/b.sh")).unwrap(), entry_b);
+    assert_eq!(fs::read(mirror_b.join("data/b.bin")).unwrap(), data_b);
+
+    let published = host.published_paths.lock().unwrap().clone();
+    assert_eq!(published.len(), 2);
+    assert_eq!(
+        fs::canonicalize(&published[0]).unwrap(),
+        fs::canonicalize(&mirror_a).unwrap()
+    );
+    assert_eq!(
+        fs::canonicalize(&published[1]).unwrap(),
+        fs::canonicalize(&mirror_b).unwrap()
+    );
+
+    let mut entries: Vec<_> = fs::read_dir(root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    entries.sort();
+    let mut expected_entries = vec![
+        mirror_a.file_name().unwrap().to_os_string(),
+        mirror_b.file_name().unwrap().to_os_string(),
+    ];
+    expected_entries.sort();
+    assert_eq!(entries, expected_entries);
+
+    let reads_before_warm = host.total_reads();
+    assert_eq!(
+        materialise(root.path(), &manifest_a, host.as_ref()).unwrap(),
+        mirror_a
+    );
+    assert_eq!(
+        materialise(root.path(), &manifest_b, host.as_ref()).unwrap(),
+        mirror_b
+    );
+    assert_eq!(host.total_reads(), reads_before_warm);
+    assert_eq!(host.published_paths.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn published_callback_stages_unrelated_key_without_deadlock() {
+    assert_reentrant_publish_for_unrelated_key();
 }

@@ -9,16 +9,19 @@ use core_pack_api::ContentHash;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 const STAGE_PIN_PURPOSE: Purpose = Purpose::new("host.job.stage.pin");
 const HEX_ID_LEN: usize = 66;
 const MIRROR_PREFIX: &str = "m-";
 const MIRROR_SUFFIX: &str = "-v1";
 const PENDING_PREFIX: &str = ".pub-pending-";
+const PENDING_STATE_AWAITING: &[u8; 8] = b"AWAITING";
+const PENDING_STATE_ACCEPTED: &[u8; 8] = b"ACCEPTED";
 const MIRROR_NAME_LEN: usize =
     MIRROR_PREFIX.len() + HEX_ID_LEN + 1 + HEX_ID_LEN + MIRROR_SUFFIX.len();
 const DIR_WRITABLE: u32 = 0o700;
@@ -63,35 +66,36 @@ pub trait Host {
 pub fn materialise(root: &Path, m: &Manifest, host: &dyn Host) -> Result<PathBuf, Error> {
     require_grants(host, m)?;
     let plan = ValidatedManifest::build(m)?;
-    let (mut locked, state) = open_or_prepare_root(root, &plan)?;
+    let (mut session, dir_lock, state) = prepare_and_lock_key(root, &plan)?;
 
-    let mirror = locked.abs_root.join(&plan.mirror_name);
-    let pending = locked.abs_root.join(&plan.pending_name);
+    let mirror = session.abs_root.join(&plan.mirror_name);
+    let pending = session.abs_root.join(&plan.pending_name);
     if let Some(pending_ack) = state.warm_pending() {
-        locked.root_guard.disarm();
-        verify_published_tree(&mirror, &plan.expected_files, &plan.expected_dirs)?;
-        if pending_ack {
-            host.published(&mirror)?;
-            clear_pending_ack_locked(&locked.dir_lock, &pending)?;
-        }
-        return Ok(mirror);
+        session.root_guard.disarm();
+        drop(dir_lock);
+        return finish_warm_path(&session, &mirror, &pending, host, &plan, pending_ack);
     }
 
-    let mut temp_guard = stage_into_temp(&locked.abs_root, m, host, &plan)?;
-    require_grants(host, m)?;
-    ensure_absent(&mirror)?;
-    let mut pending_guard =
-        record_pending_ack_locked(&locked.dir_lock, &pending, state.has_stale_pending())?;
-    fs::rename(&temp_guard.path, &mirror).map_err(io)?;
-    temp_guard.disarm();
-    locked.root_guard.disarm();
-    pending_guard.disarm();
-    locked.dir_lock.sync_all().map_err(io)?;
+    let mut temp_guard = create_temp_dir(&session.abs_root)?;
+    drop(dir_lock);
 
-    verify_published_tree(&mirror, &plan.expected_files, &plan.expected_dirs)?;
-    host.published(&mirror)?;
-    clear_pending_ack_locked(&locked.dir_lock, &pending)?;
-    Ok(mirror)
+    populate_temp_dir(&temp_guard.path, m, host, &plan)?;
+    require_grants(host, m)?;
+
+    match commit_publish_under_dir_lock(&mut session, &mut temp_guard, &mirror, &pending, &plan)? {
+        PublishOutcome::AlreadyWarm { pending_ack } => {
+            drop(temp_guard);
+            finish_warm_path(&session, &mirror, &pending, host, &plan, pending_ack)
+        }
+        PublishOutcome::Published(writable_pending) => complete_writable_publication(
+            &session,
+            &mirror,
+            &pending,
+            host,
+            &plan,
+            writable_pending,
+        ),
+    }
 }
 
 fn io(_: std::io::Error) -> Error {
@@ -119,15 +123,6 @@ impl RootState {
             Self::Warm { pending_ack } => Some(pending_ack),
             Self::Cold { .. } => None,
         }
-    }
-
-    fn has_stale_pending(self) -> bool {
-        matches!(
-            self,
-            Self::Cold {
-                stale_pending: true
-            }
-        )
     }
 }
 
@@ -326,10 +321,76 @@ impl Drop for RootGuard {
     }
 }
 
-struct LockedRoot {
-    root_guard: RootGuard,
-    dir_lock: File,
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct KeyLockId {
+    dev: u64,
+    ino: u64,
+    key_hex: String,
+}
+
+struct KeyLockSlot {
+    locked: bool,
+    refs: usize,
+    cv: Arc<Condvar>,
+}
+
+struct KeyLockGuard {
+    id: KeyLockId,
+}
+
+static KEY_LOCKS: OnceLock<Mutex<BTreeMap<KeyLockId, KeyLockSlot>>> = OnceLock::new();
+
+fn key_locks() -> &'static Mutex<BTreeMap<KeyLockId, KeyLockSlot>> {
+    KEY_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn acquire_key_lock(id: KeyLockId) -> KeyLockGuard {
+    let mut table = key_locks().lock().unwrap_or_else(|e| e.into_inner());
+    let cv = {
+        let slot = table.entry(id.clone()).or_insert_with(|| KeyLockSlot {
+            locked: false,
+            refs: 0,
+            cv: Arc::new(Condvar::new()),
+        });
+        slot.refs += 1;
+        Arc::clone(&slot.cv)
+    };
+    while table.get(&id).is_some_and(|slot| slot.locked) {
+        table = cv.wait(table).unwrap_or_else(|e| e.into_inner());
+    }
+    if let Some(slot) = table.get_mut(&id) {
+        slot.locked = true;
+    }
+    KeyLockGuard { id }
+}
+
+impl Drop for KeyLockGuard {
+    fn drop(&mut self) {
+        let mut table = key_locks().lock().unwrap_or_else(|e| e.into_inner());
+        let notify = if let Some(slot) = table.get_mut(&self.id) {
+            slot.locked = false;
+            slot.refs -= 1;
+            if slot.refs == 0 {
+                table.remove(&self.id);
+                None
+            } else {
+                Some(Arc::clone(&slot.cv))
+            }
+        } else {
+            None
+        };
+        drop(table);
+        if let Some(cv) = notify {
+            cv.notify_one();
+        }
+    }
+}
+
+struct KeySession {
     abs_root: PathBuf,
+    root_id: (u64, u64),
+    root_guard: RootGuard,
+    _key_lock: KeyLockGuard,
 }
 
 enum CreateOutcome {
@@ -337,10 +398,10 @@ enum CreateOutcome {
     Retry,
 }
 
-fn open_or_prepare_root(
+fn prepare_and_lock_key(
     root: &Path,
     plan: &ValidatedManifest,
-) -> Result<(LockedRoot, RootState), Error> {
+) -> Result<(KeySession, File, RootState), Error> {
     let raw = root.as_os_str().as_bytes();
     if raw.is_empty() || raw.contains(&0) {
         return Err(Error::Invalid);
@@ -350,40 +411,69 @@ fn open_or_prepare_root(
         if !to_create.is_empty() && plan.over_allowance {
             return Err(Error::Pin);
         }
-        let root_guard = match prepare_root_dirs(&to_create)? {
+        let mut root_guard = match prepare_root_dirs(&to_create)? {
             CreateOutcome::Ready(guard) => guard,
             CreateOutcome::Retry => continue,
         };
+        let root_id = {
+            let Some(dir_lock) = lock_directory_if_present(&abs_root)? else {
+                continue;
+            };
+            let Some(root_id) = verify_locked_dir(&abs_root, &dir_lock)? else {
+                root_guard.disarm();
+                continue;
+            };
+            root_id
+        };
+        let key_lock = acquire_key_lock(KeyLockId {
+            dev: root_id.0,
+            ino: root_id.1,
+            key_hex: plan.key_hex.clone(),
+        });
         let Some(dir_lock) = lock_directory_if_present(&abs_root)? else {
             continue;
         };
-        let mut locked = LockedRoot {
-            root_guard,
-            dir_lock,
-            abs_root,
+        let Some(cur_root_id) = verify_locked_dir(&abs_root, &dir_lock)? else {
+            root_guard.disarm();
+            continue;
         };
-        if !verify_locked_dir(&locked.abs_root, &locked.dir_lock)? {
-            locked.root_guard.disarm();
+        if cur_root_id != root_id {
+            root_guard.disarm();
             continue;
         }
-        let state = scan_root_locked(&mut locked, plan)?;
+        let mut session = KeySession {
+            abs_root,
+            root_id,
+            root_guard,
+            _key_lock: key_lock,
+        };
+        let state = match scan_root(&session.abs_root, plan) {
+            Ok(state) => state,
+            Err(Error::Conflict) => {
+                session.root_guard.disarm();
+                return Err(Error::Conflict);
+            }
+            Err(err) => return Err(err),
+        };
         if plan.over_allowance {
             return Err(Error::Pin);
         }
-        return Ok((locked, state));
+        return Ok((session, dir_lock, state));
     }
     Err(Error::Io)
 }
 
-fn scan_root_locked(locked: &mut LockedRoot, plan: &ValidatedManifest) -> Result<RootState, Error> {
-    match scan_root(&locked.abs_root, plan) {
-        Ok(state) => Ok(state),
-        Err(Error::Conflict) => {
-            locked.root_guard.disarm();
-            Err(Error::Conflict)
-        }
-        Err(err) => Err(err),
+fn lock_verified_session_dir(session: &KeySession) -> Result<File, Error> {
+    let Some(dir_lock) = lock_directory_if_present(&session.abs_root)? else {
+        return Err(Error::Io);
+    };
+    let Some(cur_root_id) = verify_locked_dir(&session.abs_root, &dir_lock)? else {
+        return Err(Error::Io);
+    };
+    if cur_root_id != session.root_id {
+        return Err(Error::Io);
     }
+    Ok(dir_lock)
 }
 
 fn check_component_dir(path: &Path) -> Result<bool, Error> {
@@ -471,7 +561,7 @@ fn lock_directory_if_present(dir: &Path) -> Result<Option<File>, Error> {
     Ok(Some(file))
 }
 
-fn verify_locked_dir(abs_root: &Path, dir_lock: &File) -> Result<bool, Error> {
+fn verify_locked_dir(abs_root: &Path, dir_lock: &File) -> Result<Option<(u64, u64)>, Error> {
     let mut cur = PathBuf::new();
     for comp in abs_root.components() {
         match comp {
@@ -479,13 +569,13 @@ fn verify_locked_dir(abs_root: &Path, dir_lock: &File) -> Result<bool, Error> {
             Component::RootDir => {
                 cur.push(Component::RootDir);
                 if !check_component_dir(&cur)? {
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
             Component::Normal(seg) => {
                 cur.push(seg);
                 if !check_component_dir(&cur)? {
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
             _ => return Err(Error::Invalid),
@@ -493,7 +583,7 @@ fn verify_locked_dir(abs_root: &Path, dir_lock: &File) -> Result<bool, Error> {
     }
     let path_meta = match fs::symlink_metadata(abs_root) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(Error::Io),
     };
     if path_meta.file_type().is_symlink() || !path_meta.file_type().is_dir() {
@@ -503,7 +593,11 @@ fn verify_locked_dir(abs_root: &Path, dir_lock: &File) -> Result<bool, Error> {
     if !opened.is_dir() {
         return Err(Error::Invalid);
     }
-    Ok(opened.dev() == path_meta.dev() && opened.ino() == path_meta.ino())
+    if opened.dev() == path_meta.dev() && opened.ino() == path_meta.ino() {
+        Ok(Some((opened.dev(), opened.ino())))
+    } else {
+        Ok(None)
+    }
 }
 
 fn parse_mirror_name(name: &str) -> Option<(&str, &str)> {
@@ -573,6 +667,57 @@ fn scan_root(abs_root: &Path, plan: &ValidatedManifest) -> Result<RootState, Err
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingState {
+    AwaitingAcceptance,
+    AcceptedAwaitingCleanup,
+}
+
+struct WritablePending {
+    file: File,
+    dev: u64,
+    ino: u64,
+}
+
+impl WritablePending {
+    fn mark_accepted(mut self) -> Result<AcceptedPending, Error> {
+        self.file.seek(SeekFrom::Start(0)).map_err(io)?;
+        self.file.write_all(PENDING_STATE_ACCEPTED).map_err(io)?;
+        self.file
+            .set_len(PENDING_STATE_ACCEPTED.len() as u64)
+            .map_err(io)?;
+        self.file.sync_all().map_err(io)?;
+        Ok(AcceptedPending {
+            _file: self.file,
+            dev: self.dev,
+            ino: self.ino,
+        })
+    }
+}
+
+struct AcceptedPending {
+    _file: File,
+    dev: u64,
+    ino: u64,
+}
+
+enum LockedPending {
+    Awaiting(WritablePending),
+    ReadOnlyAwaiting { file: File },
+    Accepted(AcceptedPending),
+}
+
+enum PendingOpen {
+    Locked(LockedPending),
+    Vanished,
+    Retry,
+}
+
+enum PublishOutcome {
+    AlreadyWarm { pending_ack: bool },
+    Published(WritablePending),
+}
+
 struct PendingGuard {
     path: PathBuf,
     armed: bool,
@@ -581,13 +726,6 @@ struct PendingGuard {
 impl PendingGuard {
     fn armed(path: PathBuf) -> Self {
         Self { path, armed: true }
-    }
-
-    fn disarmed() -> Self {
-        Self {
-            path: PathBuf::new(),
-            armed: false,
-        }
     }
 
     fn disarm(&mut self) {
@@ -603,25 +741,204 @@ impl Drop for PendingGuard {
     }
 }
 
-fn record_pending_ack_locked(
+fn commit_publish_under_dir_lock(
+    session: &mut KeySession,
+    temp_guard: &mut TempGuard,
+    mirror: &Path,
+    pending: &Path,
+    plan: &ValidatedManifest,
+) -> Result<PublishOutcome, Error> {
+    let dir_lock = lock_verified_session_dir(session)?;
+    let state = match scan_root(&session.abs_root, plan) {
+        Ok(state) => state,
+        Err(Error::Conflict) => {
+            session.root_guard.disarm();
+            return Err(Error::Conflict);
+        }
+        Err(err) => return Err(err),
+    };
+    let stale_pending = match state {
+        RootState::Warm { pending_ack } => {
+            session.root_guard.disarm();
+            return Ok(PublishOutcome::AlreadyWarm { pending_ack });
+        }
+        RootState::Cold { stale_pending } => stale_pending,
+    };
+    ensure_absent(mirror)?;
+    let (mut pending_guard, writable) =
+        create_pending_ack_locked(&dir_lock, pending, stale_pending)?;
+    fs::rename(&temp_guard.path, mirror).map_err(io)?;
+    temp_guard.disarm();
+    session.root_guard.disarm();
+    pending_guard.disarm();
+    dir_lock.sync_all().map_err(io)?;
+    Ok(PublishOutcome::Published(writable))
+}
+
+fn finish_warm_path(
+    session: &KeySession,
+    mirror: &Path,
+    pending: &Path,
+    host: &dyn Host,
+    plan: &ValidatedManifest,
+    pending_ack: bool,
+) -> Result<PathBuf, Error> {
+    if !pending_ack {
+        verify_published_tree(mirror, &plan.expected_files, &plan.expected_dirs)?;
+        return Ok(mirror.to_path_buf());
+    }
+    finish_warm_pending(session, mirror, pending, host, plan)
+}
+
+fn finish_warm_pending(
+    session: &KeySession,
+    mirror: &Path,
+    pending: &Path,
+    host: &dyn Host,
+    plan: &ValidatedManifest,
+) -> Result<PathBuf, Error> {
+    for _ in 0..8 {
+        match open_and_lock_existing_pending(pending)? {
+            PendingOpen::Retry => continue,
+            PendingOpen::Vanished => {
+                let state = {
+                    let _dir_lock = lock_verified_session_dir(session)?;
+                    scan_root(&session.abs_root, plan)?
+                };
+                match state {
+                    RootState::Warm { pending_ack: false } => {
+                        verify_published_tree(mirror, &plan.expected_files, &plan.expected_dirs)?;
+                        return Ok(mirror.to_path_buf());
+                    }
+                    RootState::Warm { pending_ack: true } => continue,
+                    RootState::Cold { .. } => return Err(Error::Io),
+                }
+            }
+            PendingOpen::Locked(LockedPending::Awaiting(writable)) => {
+                return complete_writable_publication(
+                    session, mirror, pending, host, plan, writable,
+                );
+            }
+            PendingOpen::Locked(LockedPending::Accepted(accepted)) => {
+                verify_published_tree(mirror, &plan.expected_files, &plan.expected_dirs)?;
+                clear_pending_ack(session, pending, &accepted)?;
+                return Ok(mirror.to_path_buf());
+            }
+            PendingOpen::Locked(LockedPending::ReadOnlyAwaiting { file }) => {
+                verify_published_tree(mirror, &plan.expected_files, &plan.expected_dirs)?;
+                file.set_permissions(Permissions::from_mode(FILE_WRITABLE))
+                    .map_err(io)?;
+                drop(file);
+                continue;
+            }
+        }
+    }
+    Err(Error::Io)
+}
+
+fn complete_writable_publication(
+    session: &KeySession,
+    mirror: &Path,
+    pending: &Path,
+    host: &dyn Host,
+    plan: &ValidatedManifest,
+    writable: WritablePending,
+) -> Result<PathBuf, Error> {
+    verify_published_tree(mirror, &plan.expected_files, &plan.expected_dirs)?;
+    host.published(mirror)?;
+    let accepted = writable.mark_accepted()?;
+    clear_pending_ack(session, pending, &accepted)?;
+    Ok(mirror.to_path_buf())
+}
+
+fn read_pending_state(file: &mut File) -> Result<PendingState, Error> {
+    file.seek(SeekFrom::Start(0)).map_err(io)?;
+    let mut buf = [0u8; 16];
+    let mut len = 0usize;
+    while len < buf.len() {
+        let n = read_retry(file, &mut buf[len..])?;
+        if n == 0 {
+            break;
+        }
+        len += n;
+    }
+    match &buf[..len] {
+        b"ACCEPTED" => Ok(PendingState::AcceptedAwaitingCleanup),
+        b"AWAITING" | b"" => Ok(PendingState::AwaitingAcceptance),
+        _ => Err(Error::Pin),
+    }
+}
+
+fn open_and_lock_existing_pending(pending: &Path) -> Result<PendingOpen, Error> {
+    let meta = match fs::symlink_metadata(pending) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(PendingOpen::Vanished),
+        Err(err) => return Err(io(err)),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.nlink() != 1 {
+        return Err(Error::Pin);
+    }
+    let (mut file, writable) = match OpenOptions::new().read(true).write(true).open(pending) {
+        Ok(file) => (file, true),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(PendingOpen::Vanished),
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => match File::open(pending) {
+            Ok(file) => (file, false),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(PendingOpen::Vanished),
+            Err(err) => return Err(io(err)),
+        },
+        Err(err) => return Err(io(err)),
+    };
+    file.lock().map_err(io)?;
+    let cur_meta = match fs::symlink_metadata(pending) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(PendingOpen::Vanished),
+        Err(err) => return Err(io(err)),
+    };
+    if cur_meta.file_type().is_symlink() || !cur_meta.file_type().is_file() || cur_meta.nlink() != 1
+    {
+        return Err(Error::Pin);
+    }
+    let opened = file.metadata().map_err(io)?;
+    if !opened.is_file() || opened.nlink() != 1 {
+        return Err(Error::Pin);
+    }
+    if opened.dev() != cur_meta.dev() || opened.ino() != cur_meta.ino() {
+        return Ok(PendingOpen::Retry);
+    }
+    let state = read_pending_state(&mut file)?;
+    let locked = match (state, writable) {
+        (PendingState::AcceptedAwaitingCleanup, _) => LockedPending::Accepted(AcceptedPending {
+            _file: file,
+            dev: opened.dev(),
+            ino: opened.ino(),
+        }),
+        (PendingState::AwaitingAcceptance, true) => LockedPending::Awaiting(WritablePending {
+            file,
+            dev: opened.dev(),
+            ino: opened.ino(),
+        }),
+        (PendingState::AwaitingAcceptance, false) => LockedPending::ReadOnlyAwaiting { file },
+    };
+    Ok(PendingOpen::Locked(locked))
+}
+
+fn create_pending_ack_locked(
     dir_lock: &File,
     pending: &Path,
     stale_pending: bool,
-) -> Result<PendingGuard, Error> {
+) -> Result<(PendingGuard, WritablePending), Error> {
     if stale_pending {
         let meta = fs::symlink_metadata(pending).map_err(io)?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.nlink() != 1 {
             return Err(Error::Pin);
         }
-        let file = File::open(pending).map_err(io)?;
-        file.sync_all().map_err(io)?;
-        dir_lock.sync_all().map_err(io)?;
-        return Ok(PendingGuard::disarmed());
+        fs::remove_file(pending).map_err(io)?;
     }
-    let file = match OpenOptions::new()
+    let mut file = match OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
-        .mode(FILE_IMMUTABLE)
+        .mode(FILE_WRITABLE)
         .open(pending)
     {
         Ok(file) => file,
@@ -635,15 +952,33 @@ fn record_pending_ack_locked(
         Err(err) => return Err(io(err)),
     };
     let guard = PendingGuard::armed(pending.to_path_buf());
+    file.try_lock().map_err(|_| Error::Io)?;
+    file.write_all(PENDING_STATE_AWAITING).map_err(io)?;
     file.sync_all().map_err(io)?;
     dir_lock.sync_all().map_err(io)?;
-    Ok(guard)
+    let opened = file.metadata().map_err(io)?;
+    Ok((
+        guard,
+        WritablePending {
+            file,
+            dev: opened.dev(),
+            ino: opened.ino(),
+        },
+    ))
 }
 
-fn clear_pending_ack_locked(dir_lock: &File, pending: &Path) -> Result<(), Error> {
+fn clear_pending_ack(
+    session: &KeySession,
+    pending: &Path,
+    accepted: &AcceptedPending,
+) -> Result<(), Error> {
+    let dir_lock = lock_verified_session_dir(session)?;
     let meta = fs::symlink_metadata(pending).map_err(io)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(Error::Pin);
+    }
+    if meta.dev() != accepted.dev || meta.ino() != accepted.ino {
+        return Err(Error::Io);
     }
     fs::remove_file(pending).map_err(io)?;
     dir_lock.sync_all().map_err(io)?;
@@ -697,23 +1032,22 @@ fn create_temp_dir(abs_root: &Path) -> Result<TempGuard, Error> {
     Ok(TempGuard::new(path))
 }
 
-fn stage_into_temp(
-    abs_root: &Path,
+fn populate_temp_dir(
+    dir: &Path,
     m: &Manifest,
     host: &dyn Host,
     plan: &ValidatedManifest,
-) -> Result<TempGuard, Error> {
-    let guard = create_temp_dir(abs_root)?;
+) -> Result<(), Error> {
     for rel_dir in &plan.expected_dirs {
         DirBuilder::new()
             .mode(DIR_WRITABLE)
-            .create(guard.path.join(rel_dir))
+            .create(dir.join(rel_dir))
             .map_err(io)?;
     }
 
     let mut entry_reader = host.code(&m.commit, &m.entry.path)?;
     stage_file(
-        &guard.path.join(&m.entry.path),
+        &dir.join(&m.entry.path),
         entry_reader.as_mut(),
         m.entry.bytes,
         m.entry.digest,
@@ -724,7 +1058,7 @@ fn stage_into_temp(
         require_grants(host, m)?;
         let mut reader = host.data(item.digest)?;
         stage_file(
-            &guard.path.join(&item.path),
+            &dir.join(&item.path),
             reader.as_mut(),
             item.bytes,
             item.digest,
@@ -733,14 +1067,11 @@ fn stage_into_temp(
     }
 
     for rel_dir in plan.expected_dirs.iter().rev() {
-        fs::set_permissions(
-            guard.path.join(rel_dir),
-            Permissions::from_mode(DIR_IMMUTABLE),
-        )
-        .map_err(io)?;
+        fs::set_permissions(dir.join(rel_dir), Permissions::from_mode(DIR_IMMUTABLE))
+            .map_err(io)?;
     }
-    fs::set_permissions(&guard.path, Permissions::from_mode(DIR_IMMUTABLE)).map_err(io)?;
-    Ok(guard)
+    fs::set_permissions(dir, Permissions::from_mode(DIR_IMMUTABLE)).map_err(io)?;
+    Ok(())
 }
 
 fn read_retry(reader: &mut dyn Read, buf: &mut [u8]) -> Result<usize, Error> {
@@ -947,6 +1278,196 @@ fn verify_stream_digest(
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::cell::Cell;
+    use std::io::Cursor;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum SnapKind {
+        Dir,
+        File(Vec<u8>),
+        Symlink(PathBuf),
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct NodeSnap {
+        kind: SnapKind,
+        mode: u32,
+    }
+
+    struct TestDir(tempfile::TempDir);
+
+    impl TestDir {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            make_dirs_writable(self.0.path());
+        }
+    }
+
+    fn snapshot_dir(root: &Path) -> BTreeMap<PathBuf, NodeSnap> {
+        let mut out = BTreeMap::new();
+        record_dir_snap(root, Path::new(""), &mut out);
+        out
+    }
+
+    fn record_dir_snap(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, NodeSnap>) {
+        let path = if rel.as_os_str().is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(rel)
+        };
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let mode = meta.permissions().mode() & 0o7777;
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            out.insert(
+                rel.to_path_buf(),
+                NodeSnap {
+                    kind: SnapKind::Symlink(fs::read_link(&path).unwrap()),
+                    mode,
+                },
+            );
+        } else if ft.is_dir() {
+            out.insert(
+                rel.to_path_buf(),
+                NodeSnap {
+                    kind: SnapKind::Dir,
+                    mode,
+                },
+            );
+            let mut entries: Vec<_> = fs::read_dir(&path)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            entries.sort();
+            for name in entries {
+                let child = if rel.as_os_str().is_empty() {
+                    PathBuf::from(name)
+                } else {
+                    rel.join(name)
+                };
+                record_dir_snap(root, &child, out);
+            }
+        } else {
+            out.insert(
+                rel.to_path_buf(),
+                NodeSnap {
+                    kind: SnapKind::File(fs::read(&path).unwrap()),
+                    mode,
+                },
+            );
+        }
+    }
+
+    struct CountingHost {
+        entry_bytes: Vec<u8>,
+        data_bytes: Vec<u8>,
+        data_digest: ContentHash,
+        code_calls: Cell<usize>,
+        data_calls: Cell<usize>,
+        published_calls: Cell<usize>,
+    }
+
+    impl CountingHost {
+        fn new(entry_bytes: &[u8], data_bytes: &[u8]) -> Self {
+            Self {
+                entry_bytes: entry_bytes.to_vec(),
+                data_bytes: data_bytes.to_vec(),
+                data_digest: ContentHash::of(data_bytes),
+                code_calls: Cell::new(0),
+                data_calls: Cell::new(0),
+                published_calls: Cell::new(0),
+            }
+        }
+
+        fn reset(&self) {
+            self.code_calls.set(0);
+            self.data_calls.set(0);
+            self.published_calls.set(0);
+        }
+
+        fn total_reads(&self) -> usize {
+            self.code_calls.get() + self.data_calls.get()
+        }
+    }
+
+    impl Host for CountingHost {
+        fn grants(&self, _request: &Manifest) -> Grants {
+            Grants {
+                execution: true,
+                source: true,
+                destination: true,
+            }
+        }
+
+        fn code(&self, _commit: &str, _path: &Path) -> Result<Box<dyn Read>, Error> {
+            self.code_calls.set(self.code_calls.get() + 1);
+            Ok(Box::new(Cursor::new(self.entry_bytes.clone())))
+        }
+
+        fn data(&self, digest: ContentHash) -> Result<Box<dyn Read>, Error> {
+            self.data_calls.set(self.data_calls.get() + 1);
+            if digest == self.data_digest {
+                Ok(Box::new(Cursor::new(self.data_bytes.clone())))
+            } else {
+                Err(Error::Invalid)
+            }
+        }
+
+        fn published(&self, _mirror: &Path) -> Result<(), Error> {
+            self.published_calls.set(self.published_calls.get() + 1);
+            Ok(())
+        }
+    }
+
+    fn sample_fixture() -> (Manifest, CountingHost) {
+        let entry_bytes = b"#!/bin/sh\necho ok\n";
+        let data_bytes = b"input-payload";
+        let entry = Input {
+            path: PathBuf::from("code/run.sh"),
+            digest: ContentHash::of(entry_bytes),
+            bytes: entry_bytes.len() as u64,
+        };
+        let input = Input {
+            path: PathBuf::from("data/in.bin"),
+            digest: ContentHash::of(data_bytes),
+            bytes: data_bytes.len() as u64,
+        };
+        let allowance = entry.bytes + input.bytes;
+        let manifest = Manifest {
+            key: Id::of(Purpose::new("test.stage.prop"), &[b"job-prop"]),
+            issuer: MachineId::of(&[b"issuer-prop"]),
+            target: MachineId::of(&[b"target-prop"]),
+            commit: "commit-prop".to_string(),
+            entry,
+            inputs: vec![input],
+            cwd: PathBuf::from("work"),
+            allowance,
+        };
+        (manifest, CountingHost::new(entry_bytes, data_bytes))
+    }
+
+    fn check_materialise_rejected(
+        root: &Path,
+        m: &Manifest,
+        host: &CountingHost,
+    ) -> Result<(), TestCaseError> {
+        let before = snapshot_dir(root);
+        host.reset();
+        prop_assert_eq!(materialise(root, m, host), Err(Error::Invalid));
+        prop_assert_eq!(host.total_reads(), 0);
+        prop_assert_eq!(host.published_calls.get(), 0);
+        prop_assert_eq!(snapshot_dir(root), before);
+        Ok(())
+    }
 
     proptest! {
         #[test]
@@ -968,6 +1489,52 @@ mod tests {
             let p = Path::new(&joined);
             prop_assert_eq!(validate_file_path(p), Err(Error::Invalid));
             prop_assert_eq!(validate_cwd_path(p), Err(Error::Invalid));
+
+            let root = TestDir::new();
+            let (base, host) = sample_fixture();
+
+            let mut bad_entry = base.clone();
+            bad_entry.entry.path = PathBuf::from(&joined);
+            check_materialise_rejected(root.path(), &bad_entry, &host)?;
+
+            let mut bad_input = base.clone();
+            bad_input.inputs[0].path = PathBuf::from(&joined);
+            check_materialise_rejected(root.path(), &bad_input, &host)?;
+
+            let mut bad_cwd = base;
+            bad_cwd.cwd = PathBuf::from(&joined);
+            check_materialise_rejected(root.path(), &bad_cwd, &host)?;
+        }
+
+        #[test]
+        fn invalid_paths_are_rejected_by_materialise_end_to_end(
+            a in "[a-z0-9][a-z0-9_-]{0,8}",
+            b in "[a-z0-9][a-z0-9_-]{0,8}",
+            kind in 0u8..7u8,
+        ) {
+            let bad_path = match kind {
+                0 => format!("/{a}"),
+                1 => format!("{a}/"),
+                2 => format!("{a}//{b}"),
+                3 => format!("{a}\\{b}"),
+                4 => format!("{a}\n{b}"),
+                5 => ".".to_string(),
+                _ => format!("{a}/../{b}"),
+            };
+            let root = TestDir::new();
+            let (base, host) = sample_fixture();
+
+            let mut bad_entry = base.clone();
+            bad_entry.entry.path = PathBuf::from(&bad_path);
+            check_materialise_rejected(root.path(), &bad_entry, &host)?;
+
+            let mut bad_input = base.clone();
+            bad_input.inputs[0].path = PathBuf::from(&bad_path);
+            check_materialise_rejected(root.path(), &bad_input, &host)?;
+
+            let mut bad_cwd = base;
+            bad_cwd.cwd = PathBuf::from(&bad_path);
+            check_materialise_rejected(root.path(), &bad_cwd, &host)?;
         }
 
         #[test]
@@ -987,5 +1554,38 @@ mod tests {
     fn empty_cwd_is_allowed_and_dot_cwd_is_rejected() {
         assert_eq!(validate_cwd_path(Path::new("")), Ok(Vec::new()));
         assert_eq!(validate_cwd_path(Path::new(".")), Err(Error::Invalid));
+
+        let ok_root = TestDir::new();
+        let (mut m_empty, host_empty) = sample_fixture();
+        m_empty.cwd = PathBuf::from("");
+        let mirror = materialise(ok_root.path(), &m_empty, &host_empty).unwrap();
+        assert!(mirror.is_dir());
+        assert_eq!(host_empty.published_calls.get(), 1);
+
+        let bad_root = TestDir::new();
+        let (base, host) = sample_fixture();
+
+        let mut dot_cwd = base.clone();
+        dot_cwd.cwd = PathBuf::from(".");
+        check_materialise_rejected(bad_root.path(), &dot_cwd, &host).unwrap();
+        let missing_child = bad_root.path().join("must-not-create");
+        let before_missing = snapshot_dir(bad_root.path());
+        host.reset();
+        assert_eq!(
+            materialise(&missing_child, &dot_cwd, &host),
+            Err(Error::Invalid)
+        );
+        assert_eq!(host.total_reads(), 0);
+        assert_eq!(host.published_calls.get(), 0);
+        assert!(!missing_child.exists());
+        assert_eq!(snapshot_dir(bad_root.path()), before_missing);
+
+        let mut dot_entry = base.clone();
+        dot_entry.entry.path = PathBuf::from(".");
+        check_materialise_rejected(bad_root.path(), &dot_entry, &host).unwrap();
+
+        let mut dot_input = base;
+        dot_input.inputs[0].path = PathBuf::from(".");
+        check_materialise_rejected(bad_root.path(), &dot_input, &host).unwrap();
     }
 }
