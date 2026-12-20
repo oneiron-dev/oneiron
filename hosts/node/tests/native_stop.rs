@@ -209,6 +209,20 @@ fn proc_stat_pgrp(pid: u32) -> Option<(bool, u32)> {
     Some((state.starts_with('Z') || state.starts_with('X'), pgrp))
 }
 
+fn proc_stat_state(pid: u32) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    rest.split_whitespace().next()?.chars().next()
+}
+
+fn proc_stat_ppid(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    fields.next()?.parse::<u32>().ok()
+}
+
 fn pgid_counts(pgid: u32) -> (usize, usize) {
     let Ok(entries) = fs::read_dir("/proc") else {
         return (0, 0);
@@ -1080,6 +1094,44 @@ do
 done
 "#;
 
+const OWNERS_PGID_COOP_CMD: &str = r#"/bin/sh -c '
+  trap "echo c > child_term; exit 0" TERM
+  echo $$ > child_pid
+  touch child_ready
+  while true
+  do
+    printf + >> beats
+    sleep 0.025
+  done
+' >/dev/null 2>&1 </dev/null &
+trap 'echo p > parent_term; exit 0' TERM
+echo $$ > root_pid
+touch ready
+while true
+do
+  sleep 0.05
+done
+"#;
+
+const OWNERS_PGID_ORPHAN_STUBBORN_CMD: &str = r#"/bin/sh -c '
+  trap "" TERM
+  echo $$ > child_pid
+  touch child_ready
+  while true
+  do
+    printf + >> beats
+    sleep 0.025
+  done
+' >/dev/null 2>&1 </dev/null &
+echo $$ > root_pid
+touch ready
+while [ ! -f exit_root ]
+do
+  sleep 0.02
+done
+exit 0
+"#;
+
 const OWNERS_TRAP_PGID_CMD: &str = r#"echo $$ > root_pid
 trap '
   trap "" TERM
@@ -1158,6 +1210,197 @@ fn exercise_owners_controller_loss_pgid_survivor() {
         "owners controller loss skipped 2 s TERM grace: {empty_elapsed:?}"
     );
     assert_tree_empty_independently(dir);
+}
+
+struct CtrlCleanupGuard {
+    ctrl: Option<std::process::Child>,
+    pgid: Option<u32>,
+}
+
+impl CtrlCleanupGuard {
+    fn kill_ctrl(&mut self) {
+        if let Some(mut ctrl) = self.ctrl.take() {
+            let _ = ctrl.kill();
+            let _ = ctrl.wait();
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.ctrl = None;
+        self.pgid = None;
+    }
+}
+
+impl Drop for CtrlCleanupGuard {
+    fn drop(&mut self) {
+        self.kill_ctrl();
+        if let Some(pgid) = self.pgid.take() {
+            let _ = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    r#"kill -s KILL -- "-$1" 2>/dev/null || true"#,
+                    "sh",
+                    &pgid.to_string(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+fn exercise_owners_controller_loss_coop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ctrl = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "native_stop", "--nocapture"])
+        .env("FIXTURE_CONTROLLER", dir)
+        .env("FIXTURE_CONTROLLER_MODE", "owners_pgid_coop")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut guard = CtrlCleanupGuard {
+        ctrl: Some(ctrl),
+        pgid: None,
+    };
+    wait_until(
+        Instant::now() + 10 * SECOND,
+        "owners_pgid_coop ready",
+        || {
+            dir.join("ready").exists()
+                && dir.join("child_ready").exists()
+                && dir.join("beats").exists()
+                && read_pid_file(&dir.join("root_pid")).is_some()
+                && read_pid_file(&dir.join("child_pid")).is_some()
+        },
+    );
+    let root_pid = read_pid_file(&dir.join("root_pid")).unwrap();
+    let child_pid = read_pid_file(&dir.join("child_pid")).unwrap();
+    guard.pgid = Some(root_pid);
+    assert_ne!(child_pid, root_pid, "child must be distinct from root sh");
+    assert_eq!(
+        proc_stat_pgrp(child_pid),
+        Some((false, root_pid)),
+        "cooperative child must share root process group"
+    );
+
+    let lost = Instant::now();
+    guard.kill_ctrl();
+
+    wait_until(
+        Instant::now() + 3 * SECOND,
+        "owners_pgid_coop TERM markers and empty",
+        || {
+            dir.join("parent_term").exists()
+                && dir.join("child_term").exists()
+                && pgid_counts(root_pid) == (0, 0)
+                && proc_stat_pgrp(child_pid).is_none()
+        },
+    );
+    let empty_elapsed = lost.elapsed();
+    assert!(
+        dir.join("parent_term").exists(),
+        "cooperative owners controller loss: root missed SIGTERM"
+    );
+    assert!(
+        dir.join("child_term").exists(),
+        "cooperative owners controller loss: child missed SIGTERM"
+    );
+    assert!(
+        empty_elapsed < Duration::from_millis(1500),
+        "cooperative owners controller loss took {empty_elapsed:?}; expected prompt SIGTERM exit < 1.5 s"
+    );
+    assert_tree_empty_independently(dir);
+    guard.disarm();
+}
+
+fn exercise_owners_controller_loss_orphaned_pgid_survivor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ctrl = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "native_stop", "--nocapture"])
+        .env("FIXTURE_CONTROLLER", dir)
+        .env("FIXTURE_CONTROLLER_MODE", "owners_pgid_orphan_stubborn")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let ctrl_pid = ctrl.id();
+    let mut guard = CtrlCleanupGuard {
+        ctrl: Some(ctrl),
+        pgid: None,
+    };
+    wait_until(
+        Instant::now() + 10 * SECOND,
+        "owners_pgid_orphan_stubborn ready",
+        || {
+            dir.join("ready").exists()
+                && dir.join("child_ready").exists()
+                && dir.join("beats").exists()
+                && read_pid_file(&dir.join("root_pid")).is_some()
+                && read_pid_file(&dir.join("child_pid")).is_some()
+        },
+    );
+    let root_pid = read_pid_file(&dir.join("root_pid")).unwrap();
+    let child_pid = read_pid_file(&dir.join("child_pid")).unwrap();
+    guard.pgid = Some(root_pid);
+    assert_ne!(child_pid, root_pid, "child must be distinct from root sh");
+    assert_eq!(
+        proc_stat_pgrp(child_pid),
+        Some((false, root_pid)),
+        "stubborn child must share root process group"
+    );
+
+    // Freeze the controller so root exits cleanly before controller loss / scan_host_tree runs,
+    // leaving an orphaned SIGTERM-ignoring survivor in PGID `root_pid`.
+    let stop_status = Command::new("/bin/sh")
+        .args(["-c", r#"kill -s STOP "$1""#, "sh", &ctrl_pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("send SIGSTOP to controller");
+    assert!(stop_status.success(), "failed to pause controller");
+    wait_until(Instant::now() + 3 * SECOND, "controller stopped", || {
+        matches!(proc_stat_state(ctrl_pid), Some('T' | 't'))
+    });
+
+    fs::write(dir.join("exit_root"), b"1").unwrap();
+    wait_until(
+        Instant::now() + 3 * SECOND,
+        "root exited before controller loss",
+        || {
+            proc_stat_pgrp(root_pid).is_none_or(|(zombie, _)| zombie)
+                && proc_stat_ppid(child_pid) != Some(root_pid)
+        },
+    );
+    assert_eq!(
+        proc_stat_pgrp(child_pid),
+        Some((false, root_pid)),
+        "orphaned stubborn child must remain live in PGID {root_pid} before controller loss"
+    );
+
+    let lost = Instant::now();
+    guard.kill_ctrl();
+
+    wait_until(
+        Instant::now() + 4 * SECOND,
+        "owners_pgid_orphan_stubborn empty",
+        || pgid_counts(root_pid) == (0, 0) && proc_stat_pgrp(child_pid).is_none(),
+    );
+    let empty_elapsed = lost.elapsed();
+    assert!(
+        empty_elapsed < 4 * SECOND,
+        "orphaned owners controller loss took {empty_elapsed:?}"
+    );
+    assert!(
+        empty_elapsed >= Duration::from_millis(1800),
+        "orphaned owners controller loss exited early before 2 s TERM grace: {empty_elapsed:?}"
+    );
+    assert_tree_empty_independently(dir);
+    guard.disarm();
 }
 
 fn exercise_owners_trap_spawned_pgid_survivor(trigger: &str) {
@@ -1311,6 +1554,8 @@ fn exercise_owners_short_lived_children_fd_bounded() {
 fn run_controller_fixture(dir: &Path, mode: &str) {
     let (owners, fenced, cmd) = match mode {
         "owners_pgid_stubborn" => (true, false, OWNERS_PGID_STUBBORN_CMD.to_string()),
+        "owners_pgid_coop" => (true, false, OWNERS_PGID_COOP_CMD.to_string()),
+        "owners_pgid_orphan_stubborn" => (true, false, OWNERS_PGID_ORPHAN_STUBBORN_CMD.to_string()),
         "sh_esc" => (false, true, SH_ESC_CMD.to_string()),
         "sh_h1" => (false, true, SH_H1_CMD.to_string()),
         "py_h2" => (
@@ -1427,6 +1672,8 @@ fn native_stop() {
     exercise_controller_loss("py_h2");
     exercise_controller_loss("py_coop_redir");
     exercise_owners_controller_loss_pgid_survivor();
+    exercise_owners_controller_loss_coop();
+    exercise_owners_controller_loss_orphaned_pgid_survivor();
     exercise_owners_trap_spawned_pgid_survivor("revoked");
     exercise_owners_trap_spawned_pgid_survivor("short_lease");
     exercise_owners_short_lived_children_fd_bounded();

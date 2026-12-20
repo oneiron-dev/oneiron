@@ -113,14 +113,14 @@ elapsed_ms() {
   el=$((i * 50))
 }
 is_live() {
-  st=""
-  while read -r k v _
+  il_st=""
+  while read -r il_k il_v _
   do
-    case "$k" in
-      State:) st="$v" ;;
+    case "$il_k" in
+      State:) il_st="$il_v" ;;
     esac
   done < "/proc/$1/status" 2>/dev/null
-  [ -n "$st" ] && [ "$st" != "Z" ] && [ "$st" != "X" ]
+  [ -n "$il_st" ] && [ "$il_st" != "Z" ] && [ "$il_st" != "X" ]
 }
 proc_info() {
   pi_st=""
@@ -129,34 +129,34 @@ proc_info() {
   pi_pgid=""
   pi_sid=""
   pi_trap=0
-  while read -r k rest
+  while read -r pi_k pi_rest
   do
-    case "$k" in
+    case "$pi_k" in
       State:)
-        set -- $rest
+        set -- $pi_rest
         pi_st="$1" ;;
       PPid:)
-        set -- $rest
+        set -- $pi_rest
         pi_ppid="$1" ;;
       NSpid:)
-        for tok in $rest
+        for pi_tok in $pi_rest
         do
-          pi_np="$tok"
+          pi_np="$pi_tok"
         done ;;
       NSpgid:)
-        for tok in $rest
+        for pi_tok in $pi_rest
         do
-          pi_pgid="$tok"
+          pi_pgid="$pi_tok"
         done ;;
       NSsid:)
-        for tok in $rest
+        for pi_tok in $pi_rest
         do
-          pi_sid="$tok"
+          pi_sid="$pi_tok"
         done ;;
       SigCgt:|SigIgn:|SigBlk:)
-        set -- $rest
-        low="${1#${1%????}}"
-        if [ -n "$low" ] && [ $(( (0x$low >> 14) & 1 )) -eq 1 ]
+        set -- $pi_rest
+        pi_low="${1#${1%????}}"
+        if [ -n "$pi_low" ] && [ $(( (0x$pi_low >> 14) & 1 )) -eq 1 ]
         then
           pi_trap=1
         fi ;;
@@ -444,11 +444,11 @@ root_live() {
 }
 pgid_live() {
   pl_pg="$1"
-  if kill -0 -- "-$pl_pg" 2>/dev/null
+  if kill -s 0 -- "-$pl_pg" 2>/dev/null
   then
     return 0
   fi
-  pl_err=$(kill -0 -- "-$pl_pg" 2>&1)
+  pl_err=$(kill -s 0 -- "-$pl_pg" 2>&1)
   case "$pl_err" in
     *"Operation not permitted"*|*"not permitted"*) return 0 ;;
   esac
@@ -587,7 +587,7 @@ kill_host_tree() {
   scan_host_tree "$kh_root"
   if [ "$sig" = "TERM" ]
   then
-    kill -TERM -- "-$kh_root" 2>/dev/null || true
+    kill -s TERM -- "-$kh_root" 2>/dev/null || true
     if root_live "$kh_root" && proc_start "$kh_root" && [ "$ps_pgrp" != "$kh_root" ]
     then
       kill -TERM "$kh_root" 2>/dev/null || true
@@ -619,7 +619,7 @@ kill_host_tree() {
     then
       kill "-$sig" "$kh_root" 2>/dev/null || true
     fi
-    kill "-$sig" -- "-$kh_root" 2>/dev/null || true
+    kill -s "$sig" -- "-$kh_root" 2>/dev/null || true
   fi
 }
 find_init "$1"
@@ -2884,5 +2884,404 @@ mod tests {
             owned_c.try_wait().is_err(),
             "pidfd-bound zombie child C should already be reaped by waitid(P_PIDFD)"
         );
+    }
+
+    fn posix_shells() -> Vec<&'static str> {
+        let mut shells = vec!["/bin/sh"];
+        for dash in ["/usr/bin/dash", "/bin/dash"] {
+            if Path::new(dash).exists() {
+                shells.push(dash);
+                break;
+            }
+        }
+        shells
+    }
+
+    struct PgidGuard {
+        pgid: u32,
+        child_fd: Option<OwnedFd>,
+    }
+
+    impl Drop for PgidGuard {
+        fn drop(&mut self) {
+            signal_group(self.pgid, SIGKILL);
+            if let Some(fd) = &self.child_fd {
+                pidfd_signal(fd, SIGKILL);
+            }
+        }
+    }
+
+    fn run_native_watch_with(shell: &str, pgid: u32) -> (std::process::Output, Duration) {
+        let t0 = Instant::now();
+        let out = Command::new(shell)
+            .args(["-c", NATIVE_WATCH, "sh", &pgid.to_string(), "0"])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap_or_else(|e| panic!("{shell}: failed to execute NATIVE_WATCH: {e}"));
+        (out, t0.elapsed())
+    }
+
+    fn wait_for_file(path: &Path, limit: Instant, what: &str) {
+        while !path.exists() {
+            assert!(Instant::now() < limit, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn native_watch_uses_posix_pgid_kill_syntax() {
+        assert!(
+            NATIVE_WATCH.contains(r#"kill -s 0 -- "-$pl_pg""#),
+            "pgid_live must use POSIX kill -s 0 --"
+        );
+        assert!(
+            NATIVE_WATCH.contains(r#"kill -s TERM -- "-$kh_root""#),
+            "kill_host_tree TERM must use POSIX kill -s TERM --"
+        );
+        assert!(
+            NATIVE_WATCH.contains(r#"kill -s "$sig" -- "-$kh_root""#),
+            "kill_host_tree force-kill must use POSIX kill -s \"$sig\" --"
+        );
+
+        let mut pgid_kill_count = 0usize;
+        for (line_no, raw_line) in NATIVE_WATCH.lines().enumerate() {
+            let line = raw_line.trim();
+            for clause in line.split("&&").flat_map(|s| s.split("||")) {
+                let tokens: Vec<&str> = clause.split_whitespace().collect();
+                for idx in 0..tokens.len() {
+                    let is_kill = tokens[idx] == "kill"
+                        || tokens[idx].ends_with("$(kill")
+                        || tokens[idx] == "(kill";
+                    if !is_kill {
+                        continue;
+                    }
+                    let rest = &tokens[idx + 1..];
+                    let has_double_dash = rest.contains(&"--");
+                    let targets_neg_pgid = rest.iter().skip(1).any(|tok| {
+                        tok.starts_with("\"-")
+                            || tok.starts_with("'-")
+                            || (tok.starts_with('-')
+                                && tok.len() > 1
+                                && *tok != "--"
+                                && tok.as_bytes()[1].is_ascii_digit())
+                    });
+                    if has_double_dash || targets_neg_pgid {
+                        assert!(
+                            rest.len() >= 4 && rest[0] == "-s" && rest[2] == "--",
+                            "non-POSIX process-group kill on NATIVE_WATCH line {}: {line}",
+                            line_no + 1
+                        );
+                        assert!(
+                            !rest[1].starts_with("SIG"),
+                            "POSIX kill -s signal must omit SIG prefix on line {}: {line}",
+                            line_no + 1
+                        );
+                        pgid_kill_count += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            pgid_kill_count >= 4,
+            "expected at least 4 POSIX process-group kill sites in NATIVE_WATCH, found {pgid_kill_count}"
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir for syntax check");
+        let script = tmp.path().join("native_watch.sh");
+        fs::write(&script, NATIVE_WATCH).expect("write NATIVE_WATCH");
+        for shell in posix_shells() {
+            let out = Command::new(shell)
+                .arg("-n")
+                .arg(&script)
+                .output()
+                .unwrap_or_else(|e| panic!("{shell} -n failed to spawn: {e}"));
+            assert!(
+                out.status.success(),
+                "{shell} -n rejected NATIVE_WATCH: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn native_watch_posix_shells_handle_orphaned_stubborn_and_cooperative_pgids() {
+        for shell in posix_shells() {
+            // 1. Orphaned SIGTERM-ignoring PGID member after root has already exited and been
+            //    reaped: NATIVE_WATCH must detect it via pgid_live + scan_host_tree, honour the
+            //    2 s grace window, and force-kill it instead of exiting early.
+            {
+                let tmp = tempfile::tempdir().expect("tempdir for orphaned stubborn pgid");
+                let dir = tmp.path();
+                let mut root = Command::new(shell)
+                    .args([
+                        "-c",
+                        r#""$1" -c '
+trap "" TERM
+echo $$ > child_pid
+touch child_ready
+while true
+do
+  sleep 0.05
+done
+' >/dev/null 2>&1 </dev/null &
+while [ ! -f child_ready ]
+do
+  sleep 0.01
+done
+exit 0"#,
+                        "sh",
+                        shell,
+                    ])
+                    .current_dir(dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap_or_else(|e| panic!("{shell}: spawn orphaned stubborn root: {e}"));
+                let root_pid = root.id();
+                let mut guard = PgidGuard {
+                    pgid: root_pid,
+                    child_fd: None,
+                };
+                let status = root.wait().expect("reap orphaned stubborn root");
+                assert!(status.success(), "{shell}: root did not exit cleanly");
+                assert!(
+                    proc_status(root_pid).is_none(),
+                    "{shell}: root {root_pid} still present after wait"
+                );
+                let child_pid: u32 = fs::read_to_string(dir.join("child_pid"))
+                    .expect("read stubborn child_pid")
+                    .trim()
+                    .parse()
+                    .expect("parse stubborn child_pid");
+                assert_ne!(child_pid, root_pid);
+                let child_fd = open_pidfd(child_pid).expect("open stubborn child pidfd");
+                guard.child_fd = Some(child_fd);
+                assert!(
+                    pgid_alive(root_pid),
+                    "{shell}: orphaned stubborn PGID {root_pid} must be live before NATIVE_WATCH"
+                );
+                assert!(
+                    proc_status(child_pid)
+                        .is_some_and(|st| !st.zombie && st.ns_pgid == Some(root_pid)),
+                    "{shell}: orphaned stubborn child {child_pid} must remain live in PGID {root_pid}"
+                );
+
+                let (out, elapsed) = run_native_watch_with(shell, root_pid);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "{shell}: NATIVE_WATCH failed on orphaned stubborn PGID: {stderr}"
+                );
+                assert!(
+                    !stderr.contains("Illegal number"),
+                    "{shell}: non-POSIX kill error in stderr: {stderr}"
+                );
+                assert!(
+                    pidfd_exited(guard.child_fd.as_ref().unwrap()),
+                    "{shell}: orphaned stubborn child {child_pid} survived NATIVE_WATCH"
+                );
+                assert!(
+                    !pgid_alive(root_pid),
+                    "{shell}: orphaned stubborn PGID {root_pid} still alive after NATIVE_WATCH"
+                );
+                assert!(
+                    elapsed >= Duration::from_millis(1800),
+                    "{shell}: NATIVE_WATCH exited early ({elapsed:?}) on orphaned stubborn PGID"
+                );
+                assert!(
+                    elapsed < Duration::from_secs(6),
+                    "{shell}: NATIVE_WATCH took too long ({elapsed:?}) on orphaned stubborn PGID"
+                );
+            }
+
+            // 2. Orphaned cooperative PGID member after root has already exited: NATIVE_WATCH
+            //    must deliver SIGTERM via POSIX kill -s TERM -- and exit well before 2 s.
+            {
+                let tmp = tempfile::tempdir().expect("tempdir for orphaned coop pgid");
+                let dir = tmp.path();
+                let mut root = Command::new(shell)
+                    .args([
+                        "-c",
+                        r#""$1" -c '
+trap "echo c > child_term; exit 0" TERM
+echo $$ > child_pid
+touch child_ready
+while true
+do
+  sleep 0.05
+done
+' >/dev/null 2>&1 </dev/null &
+while [ ! -f child_ready ]
+do
+  sleep 0.01
+done
+exit 0"#,
+                        "sh",
+                        shell,
+                    ])
+                    .current_dir(dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap_or_else(|e| panic!("{shell}: spawn orphaned coop root: {e}"));
+                let root_pid = root.id();
+                let mut guard = PgidGuard {
+                    pgid: root_pid,
+                    child_fd: None,
+                };
+                let status = root.wait().expect("reap orphaned coop root");
+                assert!(status.success(), "{shell}: coop root did not exit cleanly");
+                assert!(
+                    proc_status(root_pid).is_none(),
+                    "{shell}: coop root {root_pid} still present after wait"
+                );
+                let child_pid: u32 = fs::read_to_string(dir.join("child_pid"))
+                    .expect("read coop child_pid")
+                    .trim()
+                    .parse()
+                    .expect("parse coop child_pid");
+                assert_ne!(child_pid, root_pid);
+                let child_fd = open_pidfd(child_pid).expect("open coop child pidfd");
+                guard.child_fd = Some(child_fd);
+                assert!(
+                    pgid_alive(root_pid),
+                    "{shell}: orphaned coop PGID {root_pid} must be live before NATIVE_WATCH"
+                );
+
+                let (out, elapsed) = run_native_watch_with(shell, root_pid);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "{shell}: NATIVE_WATCH failed on orphaned coop PGID: {stderr}"
+                );
+                assert!(
+                    !stderr.contains("Illegal number"),
+                    "{shell}: non-POSIX kill error in stderr: {stderr}"
+                );
+                assert!(
+                    dir.join("child_term").exists(),
+                    "{shell}: orphaned coop PGID member missed SIGTERM"
+                );
+                assert!(
+                    pidfd_exited(guard.child_fd.as_ref().unwrap()),
+                    "{shell}: orphaned coop child {child_pid} survived NATIVE_WATCH"
+                );
+                assert!(
+                    !pgid_alive(root_pid),
+                    "{shell}: orphaned coop PGID {root_pid} still alive after NATIVE_WATCH"
+                );
+                assert!(
+                    elapsed < Duration::from_millis(1500),
+                    "{shell}: orphaned coop PGID took {elapsed:?}; expected prompt SIGTERM exit < 1.5 s"
+                );
+            }
+
+            // 3. Live cooperative root + child sharing PGID: both must receive SIGTERM promptly
+            //    and exit well before the 2 s SIGKILL fallback.
+            {
+                let tmp = tempfile::tempdir().expect("tempdir for live coop pgid");
+                let dir = tmp.path();
+                let mut root = Command::new(shell)
+                    .args([
+                        "-c",
+                        r#""$1" -c '
+trap "echo c > child_term; exit 0" TERM
+echo $$ > child_pid
+touch child_ready
+while true
+do
+  sleep 0.05
+done
+' >/dev/null 2>&1 </dev/null &
+trap 'echo r > root_term; exit 0' TERM
+touch root_ready
+while true
+do
+  sleep 0.05
+done"#,
+                        "sh",
+                        shell,
+                    ])
+                    .current_dir(dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap_or_else(|e| panic!("{shell}: spawn live coop root: {e}"));
+                let root_pid = root.id();
+                let mut guard = PgidGuard {
+                    pgid: root_pid,
+                    child_fd: None,
+                };
+                let limit = Instant::now() + Duration::from_secs(3);
+                wait_for_file(&dir.join("child_ready"), limit, "live coop child_ready");
+                wait_for_file(&dir.join("root_ready"), limit, "live coop root_ready");
+                let child_pid: u32 = fs::read_to_string(dir.join("child_pid"))
+                    .expect("read live coop child_pid")
+                    .trim()
+                    .parse()
+                    .expect("parse live coop child_pid");
+                assert_ne!(child_pid, root_pid);
+                let root_fd = open_pidfd(root_pid).expect("open live coop root pidfd");
+                let child_fd = open_pidfd(child_pid).expect("open live coop child pidfd");
+                guard.child_fd = Some(child_fd);
+                assert!(
+                    proc_status(child_pid)
+                        .is_some_and(|st| !st.zombie && st.ns_pgid == Some(root_pid)),
+                    "{shell}: live coop child {child_pid} must share root PGID {root_pid}"
+                );
+
+                // Reap root promptly on exit (matching init/subreaper after controller loss).
+                let root_waiter = thread::spawn(move || root.wait());
+                let (out, elapsed) = run_native_watch_with(shell, root_pid);
+                let root_status = root_waiter
+                    .join()
+                    .expect("join root waiter")
+                    .expect("wait live coop root");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "{shell}: NATIVE_WATCH failed on live coop PGID: {stderr}"
+                );
+                assert!(
+                    !stderr.contains("Illegal number"),
+                    "{shell}: non-POSIX kill error in stderr: {stderr}"
+                );
+                assert!(
+                    root_status.success(),
+                    "{shell}: live coop root did not exit 0 via SIGTERM trap: {root_status:?}"
+                );
+                assert!(
+                    dir.join("root_term").exists(),
+                    "{shell}: live coop root missed SIGTERM"
+                );
+                assert!(
+                    dir.join("child_term").exists(),
+                    "{shell}: live coop child missed SIGTERM"
+                );
+                assert!(
+                    pidfd_exited(&root_fd) && pidfd_exited(guard.child_fd.as_ref().unwrap()),
+                    "{shell}: live coop PGID processes survived NATIVE_WATCH"
+                );
+                assert!(
+                    !pgid_alive(root_pid),
+                    "{shell}: live coop PGID {root_pid} still alive after NATIVE_WATCH"
+                );
+                assert!(
+                    elapsed < Duration::from_millis(1500),
+                    "{shell}: live coop PGID took {elapsed:?}; expected prompt SIGTERM exit < 1.5 s"
+                );
+            }
+        }
     }
 }
