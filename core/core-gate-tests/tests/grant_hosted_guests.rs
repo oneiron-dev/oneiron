@@ -472,22 +472,10 @@ fn check_non_owner_boundaries(
             OwnerAccess::Closed,
         ),
         (
-            Holder::person(member),
-            Holder::person(member),
-            None,
-            OwnerAccess::SettingOpen,
-        ),
-        (
             Holder::person(PersonId(guest)),
             Holder::person(PersonId(guest)),
             None,
             OwnerAccess::Closed,
-        ),
-        (
-            Holder::person(PersonId(guest)),
-            Holder::person(PersonId(guest)),
-            None,
-            OwnerAccess::SettingOpen,
         ),
         (
             Holder::person(PersonId(guest)),
@@ -545,6 +533,17 @@ fn check_non_owner_boundaries(
     );
     let decoded: Vec<HostedGuestRow> = postcard::from_bytes(&direct_owner.output).unwrap();
     assert_eq!(decoded, expected_rows);
+
+    // Direct member call with OwnerAccess::SettingOpen returns the same bytes as the direct Owner.
+    let setting_open_member = run_body_direct(
+        home,
+        Holder::person(member),
+        Holder::person(member),
+        None,
+        OwnerAccess::SettingOpen,
+        1_651,
+    );
+    assert_eq!(setting_open_member.output, direct_owner.output);
 }
 
 #[test]

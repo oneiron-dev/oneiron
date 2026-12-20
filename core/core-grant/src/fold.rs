@@ -737,7 +737,42 @@ pub fn fold_act_proved_rooted(
     handed: &Handed<'_>,
     root_holder: Option<PersonId>,
 ) -> Result<(), Refusal> {
-    fold_signed(part, act, proves.actor(), proves.carries_owning(), handed.people, handed.role_table, handed.chain, handed.history, root_holder)
+    fold_act_proved_rooted_opened(
+        part,
+        act,
+        proves,
+        handed,
+        root_holder,
+        || core_decls::grant::OwnerAccess::Closed,
+    )
+}
+
+/// [`fold_act_proved_rooted`] handing a lazy Owner-access opening check invoked only when a
+/// local pact re-sign or local pact disconnect falls back past direct Owner verification (`Named`
+/// or `SettingOpen` at the act's parents, else `Closed`).
+pub fn fold_act_proved_rooted_opened(
+    part: &mut GrantPart,
+    act: &SignedAct,
+    proves: &SignerProves,
+    handed: &Handed<'_>,
+    root_holder: Option<PersonId>,
+    pact_opening: impl FnOnce() -> core_decls::grant::OwnerAccess,
+) -> Result<(), Refusal> {
+    fold_decided(
+        part,
+        &act.body.kind,
+        &act.body.payload,
+        act.id(),
+        act.body.at,
+        proves.actor(),
+        proves.carries_owning(),
+        handed.people,
+        handed.role_table,
+        handed.chain,
+        handed.history,
+        root_holder,
+        pact_opening,
+    )
 }
 
 fn signer_unknown() -> Refusal {
@@ -748,7 +783,21 @@ fn signer_unknown() -> Refusal {
 /// T1), which Vault hands on only once it has verified the signature: the rule of
 /// [`crate::rule::GrantRule`].
 pub(crate) fn fold_parts(part: &mut GrantPart, act: &core_rows::act::ActParts, proves: &SignerProves, handed: &Handed<'_>) -> Result<(), Refusal> {
-    fold_decided(part, &act.kind, &act.payload, ActId(act.id), act.at, proves.actor(), proves.carries_owning(), handed.people, handed.role_table, handed.chain, handed.history, None)
+    fold_decided(
+        part,
+        &act.kind,
+        &act.payload,
+        ActId(act.id),
+        act.at,
+        proves.actor(),
+        proves.carries_owning(),
+        handed.people,
+        handed.role_table,
+        handed.chain,
+        handed.history,
+        None,
+        || core_decls::grant::OwnerAccess::Closed,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -763,7 +812,21 @@ fn fold_signed(
     history: &BTreeSet<ActId>,
     root_holder: Option<PersonId>,
 ) -> Result<(), Refusal> {
-    fold_decided(part, &act.body.kind, &act.body.payload, act.id(), act.body.at, signer, owning, people, role_table, parents, history, root_holder)
+    fold_decided(
+        part,
+        &act.body.kind,
+        &act.body.payload,
+        act.id(),
+        act.body.at,
+        signer,
+        owning,
+        people,
+        role_table,
+        parents,
+        history,
+        root_holder,
+        || core_decls::grant::OwnerAccess::Closed,
+    )
 }
 
 /// One signed act, from either carrier, applied on a copy of the part that replaces it only on a yes.
@@ -781,6 +844,7 @@ fn fold_decided(
     chain: &ParentChain,
     history: &BTreeSet<ActId>,
     root_holder: Option<PersonId>,
+    pact_opening: impl FnOnce() -> core_decls::grant::OwnerAccess,
 ) -> Result<(), Refusal> {
     let (signer, unsigned) = match signer {
         Ok(p) => (Some(p), None),
@@ -788,7 +852,7 @@ fn fold_decided(
     };
     let decided = Decided { signer, unsigned, seed: id.0, act_id: Some(id), at, history: History::Ancestors(history), root_holder, owning };
     let mut next = part.clone();
-    apply(&mut next, kind, payload, &decided, people, role_table, chain)?;
+    apply_opened(&mut next, kind, payload, &decided, people, role_table, chain, pact_opening)?;
     *part = next;
     Ok(())
 }
@@ -857,6 +921,22 @@ pub(crate) fn apply(
     role_table: &Value,
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
+    apply_opened(part, kind, bytes, d, people, role_table, chain, || {
+        core_decls::grant::OwnerAccess::Closed
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_opened(
+    part: &mut GrantPart,
+    kind: &Name,
+    bytes: &[u8],
+    d: &Decided,
+    people: &PeoplePart,
+    role_table: &Value,
+    chain: &ParentChain,
+    pact_opening: impl FnOnce() -> core_decls::grant::OwnerAccess,
+) -> Result<(), Refusal> {
     let table = RoleTable::read(role_table);
     let table = table.as_ref();
     use act_kinds as k;
@@ -901,13 +981,15 @@ pub(crate) fn apply(
     } else if *kind == k::PACT_OFFER {
         crate::pact::offer(part, decode(bytes)?, d, people)
     } else if *kind == k::PACT_MATCH {
-        crate::pact::sign(part, decode(bytes)?, d, people, true)
+        crate::pact::sign(part, decode(bytes)?, d, people, true, || {
+            core_decls::grant::OwnerAccess::Closed
+        })
     } else if *kind == k::PACT_RESIGN {
-        crate::pact::sign(part, decode(bytes)?, d, people, false)
+        crate::pact::sign(part, decode(bytes)?, d, people, false, pact_opening)
     } else if *kind == k::PACT_NARROW {
         crate::pact::narrow(part, decode(bytes)?, d, people)
     } else if *kind == k::PACT_END_V2 {
-        crate::pact::end(part, decode(bytes)?, d, people)
+        crate::pact::end(part, decode(bytes)?, d, people, pact_opening)
     } else {
         Err(refuse(words::NOT_A_KIND_OF_GRANT, format!("{kind} is not one of Grant's kinds of signed act")))
     }

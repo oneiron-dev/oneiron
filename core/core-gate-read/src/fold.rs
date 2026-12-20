@@ -1145,7 +1145,36 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, 
         .and_then(|g| core_grant::HolderPerson::as_person(&g.holder));
     let grant_before = owner_given.map(|_| f.grant.clone());
     // Card T23: the act counts for the person People says its signer proves, and for nobody else.
-    core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)?;
+    let mut next_grant = f.grant.clone();
+    {
+        let s: &Folded = proved_at.unwrap_or(f);
+        let pact_opening = || {
+            [
+                (grant_kinds::PACT_END_V2, Name::new("grant.pact_disconnect")),
+                (grant_kinds::PACT_RESIGN, Name::new("grant.pact_resign")),
+            ]
+            .into_iter()
+            .find(|(kind, _)| kind == k)
+            .map(|(_, verb)| (signer_owner_access(s, cx, act, &verb), verb))
+            .filter(|(access, verb)| {
+                matches!(
+                    access,
+                    core_decls::grant::OwnerAccess::Named { .. }
+                        | core_decls::grant::OwnerAccess::SettingOpen
+                ) && matches!(signer_holds(s, act, verb), Power::Holds)
+            })
+            .map_or(core_decls::grant::OwnerAccess::Closed, |(access, _)| access)
+        };
+        core_grant::fold::fold_act_proved_rooted_opened(
+            &mut next_grant,
+            act,
+            &proves,
+            &handed,
+            root_holder,
+            pact_opening,
+        )?;
+    }
+    f.grant = next_grant;
     if let (Some(person), Some(before)) = (owner_given, grant_before)
         && let Err(r) = owner_keys_pinned_at_give(f, cx, act, &person)
     {

@@ -16,8 +16,8 @@ use crate::{GRANT_LIFE, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_decls::grant::{
-    GuestPower, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding, PactId, PactProof, PactShare,
-    PactState, PactTerms, PactView,
+    GuestPower, OwnerAccess, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding,
+    PactId, PactProof, PactShare, PactState, PactTerms, PactView,
 };
 use core_people::{PeoplePart, PersonId};
 use core_rows::scope::Place;
@@ -100,6 +100,66 @@ fn owner_signs(part: &crate::GrantPart, d: &Decided, people: &PeoplePart) -> Res
     owner_grant_of(by, &authority(part, d), people).map(|_| by).ok_or_else(|| refuse(words::OWNER_ONLY, "only an Owner moves a pact with another vault"))
 }
 
+/// Owner's own act first ([`owner_signs`]); otherwise, when `allow_open` holds for a proved
+/// non-Owner signer, evaluates `opening` lazily and lets only a verified `Named` or `SettingOpen`
+/// opening proceed without becoming the pact's `made_by`.
+fn owner_or_opened(
+    part: &crate::GrantPart,
+    d: &Decided,
+    people: &PeoplePart,
+    allow_open: bool,
+    opening: impl FnOnce() -> OwnerAccess,
+) -> Result<Option<PersonId>, Refusal> {
+    match owner_signs(part, d, people) {
+        Ok(by) => Ok(Some(by)),
+        Err(refusal) if allow_open && signer(d).is_ok() => match opening() {
+            OwnerAccess::Named { .. } | OwnerAccess::SettingOpen => Ok(None),
+            OwnerAccess::Direct | OwnerAccess::Closed => Err(refusal),
+        },
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Looks up an existing pact that was known live at `d`'s parents, preserving its real `made_by`
+/// and refusing to fabricate a record out of order for a delegated local move.
+fn known_live_pact_mut<'a>(
+    part: &'a mut crate::GrantPart,
+    id: &PactId,
+    peer_vault: &Id,
+    d: &Decided,
+    require_signed: bool,
+) -> Result<&'a mut Pact, Refusal> {
+    let pact = part
+        .pacts
+        .get_mut(id)
+        .ok_or_else(|| refuse(words::UNKNOWN_PACT, "no such pact"))?;
+    if pact.peer_vault != *peer_vault {
+        return Err(refuse(
+            words::PACT_TERMS_MALFORMED,
+            "the pact names another vault",
+        ));
+    }
+    let live = (!require_signed || !pact.moves.is_empty()) && known_live_at_parents(pact, d);
+    if !live {
+        return Err(refuse(
+            words::PACT_NOT_STANDING,
+            "only a known live pact may be moved under an Owner opening",
+        ));
+    }
+    Ok(pact)
+}
+
+/// Whether `pact` was known live at `d`'s parents: standing for a `pact_make` pact, live on
+/// linear history, and with both-signed terms known and no known local end on rooted history.
+fn known_live_at_parents(pact: &Pact, d: &Decided) -> bool {
+    let m = &pact.moves;
+    match d.history {
+        _ if m.is_empty() => pact.standing,
+        History::Linear => view(pact).state == PactState::Live,
+        h => m.signed_in.iter().any(|a| h.knows(a)) && !m.ended_in.iter().any(|a| h.knows(a)),
+    }
+}
+
 /// What a set of terms must hold on its own: two different vaults in the one order, the other vault among them,
 /// an epoch from 1.
 fn check_terms(terms: &PactTerms, peer_vault: &Id) -> Result<(), Refusal> {
@@ -176,8 +236,15 @@ pub(crate) fn offer(part: &mut crate::GrantPart, p: PactOffer, d: &Decided, peop
 }
 
 /// A match (`first`: epoch 1) or a re-signing (a higher epoch): both proofs over these exact terms.
-pub(crate) fn sign(part: &mut crate::GrantPart, p: PactSignedTerms, d: &Decided, people: &PeoplePart, first: bool) -> Result<(), Refusal> {
-    let by = owner_signs(part, d, people)?;
+pub(crate) fn sign(
+    part: &mut crate::GrantPart,
+    p: PactSignedTerms,
+    d: &Decided,
+    people: &PeoplePart,
+    first: bool,
+    opening: impl FnOnce() -> OwnerAccess,
+) -> Result<(), Refusal> {
+    let by = owner_or_opened(part, d, people, !first, opening)?;
     check_terms(&p.terms, &p.peer_vault)?;
     if first != (p.terms.epoch == 1) {
         return Err(refuse(words::PACT_TERMS_MALFORMED, "a match signs epoch 1; a re-signing signs a higher epoch"));
@@ -187,7 +254,10 @@ pub(crate) fn sign(part: &mut crate::GrantPart, p: PactSignedTerms, d: &Decided,
     if !both {
         return Err(refuse(words::PACT_PROOF_INVALID, "a pact needs both Owners' own proofs over these exact terms"));
     }
-    let pact = record(part, p.terms.pact_id(), p.peer_vault, Some(by))?;
+    let pact = match by {
+        Some(owner) => record(part, p.terms.pact_id(), p.peer_vault, Some(owner))?,
+        None => known_live_pact_mut(part, &p.terms.pact_id(), &p.peer_vault, d, true)?,
+    };
     pact.moves.signed.insert(p.terms);
     pact.moves.signed_in.extend(d.act_id);
     settle(pact)
@@ -209,20 +279,34 @@ pub(crate) fn narrow(part: &mut crate::GrantPart, p: PactNarrow, d: &Decided, pe
 /// a known signer carries it, the proof is the other vault's by the key it carries, and the pact is not one made by
 /// `grant.act.pact_make` (no key record proves an end of it). When the pact is read, the end counts only once terms
 /// signed by both name that key, so an end that arrives first still counts once the terms arrive.
-pub(crate) fn end(part: &mut crate::GrantPart, p: PactEndV2, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
-    let by = match &p.proof {
-        None => Some(owner_signs(part, d, people)?),
+pub(crate) fn end(
+    part: &mut crate::GrantPart,
+    p: PactEndV2,
+    d: &Decided,
+    people: &PeoplePart,
+    opening: impl FnOnce() -> OwnerAccess,
+) -> Result<(), Refusal> {
+    let pact = match &p.proof {
+        None => match owner_or_opened(
+            part,
+            d,
+            people,
+            p.ending.kind == PactEndKind::Disconnect,
+            opening,
+        )? {
+            Some(owner) => record(part, p.ending.pact, p.peer_vault, Some(owner))?,
+            None => known_live_pact_mut(part, &p.ending.pact, &p.peer_vault, d, false)?,
+        },
         Some(e) => {
             signer(d)?;
             let made_by_pact_make = part.pacts.get(&p.ending.pact).is_some_and(|pact| pact.moves.is_empty());
             if made_by_pact_make || e.proof.vault != p.peer_vault || !verifies(&e.key, &e.proof, PURPOSE_PACT_ENDING, &p.ending.signed_bytes()) {
                 return Err(refuse(words::PACT_PROOF_INVALID, "an end carries the other Owner's own proof over it, by a key of the pact's terms"));
             }
-            None
+            record(part, p.ending.pact, p.peer_vault, None)?
         }
     };
-    let pact = record(part, p.ending.pact, p.peer_vault, by)?;
-    if by.is_some() {
+    if p.proof.is_none() {
         pact.moves.ended_in.extend(d.act_id);
     }
     pact.moves.endings.insert((p.ending.kind, p.proof.map(|e| e.proof)));
@@ -317,4 +401,441 @@ pub(crate) fn lets_guest(pact: &Pact, power: GuestPower, place: &Place) -> bool 
     let terms = in_force(ceiling, &pact.moves);
     let Some(peer) = terms.party_of(&pact.peer_vault) else { return false };
     terms.shows[1 - peer].iter().any(|s| s.powers.contains(&power) && place.is_inside(&s.place))
+}
+
+#[cfg(test)]
+mod owner_open_tests {
+    use super::*;
+    use crate::GrantPart;
+    use crate::fold::{
+        FirstGrants, Handed, SignerProves, act_kinds, fold_act_proved_rooted_opened, payload,
+    };
+    use crate::role_table::default_role_table;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_base::register::Name;
+    use core_decls::grant::PactParty;
+    use core_people::{HowProved, PeoplePart, PersonId, PersonKind, Rooting};
+    use core_rows::scope::{Moment, Place};
+    use core_scope::ParentChain;
+    use core_secret::{KeyHandle, Keystore};
+    use core_vault::{ActBody, ActId, SignedAct};
+
+    const P: Purpose = Purpose::new("grant.pact.owner_open_test");
+
+    fn tid(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    struct PactFixture {
+        part: GrantPart,
+        people: PeoplePart,
+        ks: Keystore,
+        owner: PersonId,
+        owner_key: KeyHandle,
+        delegate: PersonId,
+        delegate_key: KeyHandle,
+        peer_key: KeyHandle,
+        ours: Id,
+        peer: Id,
+        first_act: ActId,
+        seq: u64,
+    }
+
+    impl PactFixture {
+        fn new() -> Self {
+            let mut ks = Keystore::in_memory();
+            let owner_key = ks.generate();
+            let delegate_key = ks.generate();
+            let peer_key = ks.generate();
+            let owner = PersonId(tid("owner"));
+            let delegate = PersonId(tid("delegate"));
+            let mut people = PeoplePart::default();
+            people.admit(owner, PersonKind::Human);
+            people.admit(delegate, PersonKind::Human);
+            let mut fx = Self {
+                part: GrantPart::default(),
+                people,
+                ks,
+                owner,
+                owner_key,
+                delegate,
+                delegate_key,
+                peer_key,
+                ours: tid("vault-a"),
+                peer: tid("vault-b"),
+                first_act: ActId(tid("placeholder")),
+                seq: 0,
+            };
+            let first = fx.sign(
+                owner_key,
+                act_kinds::FIRST_GRANTS,
+                payload(&FirstGrants::of_build(owner, vec![])),
+            );
+            fx.first_act = first.id();
+            fx.fold_as(&first, owner, &BTreeSet::new(), || {
+                panic!("FIRST_GRANTS must not consult pact_opening")
+            })
+            .expect("first grants");
+            fx
+        }
+
+        fn sign(&mut self, key: KeyHandle, kind: Name, payload: Vec<u8>) -> SignedAct {
+            self.seq += 1;
+            let body = ActBody {
+                vault: None,
+                kind,
+                payload,
+                signer: self.ks.public(&key).expect("pub"),
+                seq: self.seq,
+                parents: vec![],
+                at: Moment(100 + self.seq),
+                actor: None,
+            };
+            SignedAct::sign(body, &self.ks, &key).expect("sign")
+        }
+
+        fn fold_as(
+            &mut self,
+            act: &SignedAct,
+            actor: PersonId,
+            history: &BTreeSet<ActId>,
+            opening: impl FnOnce() -> OwnerAccess,
+        ) -> Result<(), Refusal> {
+            let role_table = default_role_table();
+            let chain = ParentChain::default();
+            let handed = Handed {
+                people: &self.people,
+                role_table: &role_table,
+                chain: &chain,
+                history,
+                rooting: Rooting::None,
+            };
+            let proves = SignerProves::Person {
+                actor,
+                by: HowProved::OwnKey,
+                owner_grade: true,
+            };
+            fold_act_proved_rooted_opened(
+                &mut self.part,
+                act,
+                &proves,
+                &handed,
+                Some(self.owner),
+                opening,
+            )
+        }
+
+        fn terms(&self, tag: &str, epoch: u64) -> PactTerms {
+            let ours_party = PactParty {
+                vault: self.ours,
+                key: self.ks.public(&self.owner_key).unwrap().to_stored().to_vec(),
+            };
+            let peer_party = PactParty {
+                vault: self.peer,
+                key: self.ks.public(&self.peer_key).unwrap().to_stored().to_vec(),
+            };
+            let share: BTreeSet<PactShare> = [PactShare {
+                place: Place::whole_world(tid("world")),
+                powers: [GuestPower::Read].into(),
+            }]
+            .into();
+            PactTerms::new(tid(tag), epoch, (ours_party, share.clone()), (peer_party, share))
+        }
+
+        fn signed_terms(&self, terms: PactTerms) -> PactSignedTerms {
+            let msg = terms.signed_bytes();
+            let p_ours = PactProof {
+                vault: self.ours,
+                signature: self
+                    .ks
+                    .sign(&self.owner_key, PURPOSE_PACT_TERMS, &msg)
+                    .unwrap()
+                    .to_stored(),
+            };
+            let p_peer = PactProof {
+                vault: self.peer,
+                signature: self
+                    .ks
+                    .sign(&self.peer_key, PURPOSE_PACT_TERMS, &msg)
+                    .unwrap()
+                    .to_stored(),
+            };
+            PactSignedTerms {
+                peer_vault: self.peer,
+                terms,
+                proofs: [p_ours, p_peer],
+            }
+        }
+    }
+
+    #[test]
+    fn owner_and_peer_proof_acts_never_consult_opening_and_peer_end_stays_out_of_order() {
+        let mut fx = PactFixture::new();
+        let base_hist: BTreeSet<ActId> = [fx.first_act].into();
+        let t1 = fx.terms("ooo-peer", 1);
+        let pact_id = t1.pact_id();
+        let ending = PactEnding {
+            pact: pact_id,
+            kind: PactEndKind::Disconnect,
+        };
+        let peer_sig = fx
+            .ks
+            .sign(&fx.peer_key, PURPOSE_PACT_ENDING, &ending.signed_bytes())
+            .unwrap()
+            .to_stored();
+        let peer_end = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending,
+                proof: Some(PactEndProof {
+                    proof: PactProof {
+                        vault: fx.peer,
+                        signature: peer_sig,
+                    },
+                    key: fx.ks.public(&fx.peer_key).unwrap().to_stored().to_vec(),
+                }),
+            }),
+        );
+        // Out-of-order peer-proof end BEFORE match succeeds without consulting pact_opening.
+        fx.fold_as(&peer_end, fx.delegate, &base_hist, || {
+            panic!("peer-proof end must not consult pact_opening")
+        })
+        .expect("out-of-order peer-proof end stands");
+
+        let match_act = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_MATCH,
+            payload(&fx.signed_terms(t1)),
+        );
+        fx.fold_as(&match_act, fx.owner, &base_hist, || {
+            panic!("PACT_MATCH must not consult pact_opening")
+        })
+        .expect("owner match stands");
+        assert_eq!(
+            fx.part.pact_view(&pact_id).unwrap().state,
+            PactState::Disconnected
+        );
+
+        // Owner local resign & local end never consult pact_opening.
+        let t1b = fx.terms("owner-lazy", 1);
+        let pid_b = t1b.pact_id();
+        let m_b = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_MATCH,
+            payload(&fx.signed_terms(t1b)),
+        );
+        fx.fold_as(&m_b, fx.owner, &base_hist, || {
+            panic!("match must not consult pact_opening")
+        })
+        .unwrap();
+        let hist_b: BTreeSet<ActId> = [fx.first_act, m_b.id()].into();
+        let t2b = fx.terms("owner-lazy", 2);
+        let resign_owner = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_RESIGN,
+            payload(&fx.signed_terms(t2b)),
+        );
+        fx.fold_as(&resign_owner, fx.owner, &hist_b, || {
+            panic!("Owner resign must not consult pact_opening")
+        })
+        .unwrap();
+        let end_owner = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending: PactEnding {
+                    pact: pid_b,
+                    kind: PactEndKind::Disconnect,
+                },
+                proof: None,
+            }),
+        );
+        fx.fold_as(&end_owner, fx.owner, &hist_b, || {
+            panic!("Owner disconnect must not consult pact_opening")
+        })
+        .unwrap();
+
+        // Non-Owner Dissolve never consults pact_opening either.
+        let dissolve = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending: PactEnding {
+                    pact: pid_b,
+                    kind: PactEndKind::Dissolve,
+                },
+                proof: None,
+            }),
+        );
+        assert_eq!(
+            fx.fold_as(&dissolve, fx.delegate, &hist_b, || {
+                panic!("non-Owner Dissolve must not consult pact_opening")
+            })
+            .unwrap_err()
+            .word,
+            words::OWNER_ONLY
+        );
+    }
+
+    #[test]
+    fn delegated_local_disconnect_and_resign_require_known_live_pact_at_parents() {
+        let mut fx = PactFixture::new();
+        let base_hist: BTreeSet<ActId> = [fx.first_act].into();
+        let unknown_id = PactId::of(&[b"missing-pact"]);
+
+        // 1. Unknown pact: rejected without creating a phantom pact record.
+        let unk_disc = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending: PactEnding {
+                    pact: unknown_id,
+                    kind: PactEndKind::Disconnect,
+                },
+                proof: None,
+            }),
+        );
+        assert_eq!(
+            fx.fold_as(&unk_disc, fx.delegate, &base_hist, || OwnerAccess::SettingOpen)
+                .unwrap_err()
+                .word,
+            words::UNKNOWN_PACT
+        );
+        assert!(fx.part.pact(&unknown_id).is_none());
+
+        // 2. Offered-only pact: rejected as not standing.
+        let t_off = fx.terms("offered-only", 1);
+        let off_id = t_off.pact_id();
+        let offer_act = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_OFFER,
+            payload(&PactOffer {
+                peer_vault: fx.peer,
+                terms: t_off,
+            }),
+        );
+        fx.fold_as(&offer_act, fx.owner, &base_hist, || OwnerAccess::Closed).unwrap();
+        let off_hist: BTreeSet<ActId> = [fx.first_act, offer_act.id()].into();
+        let off_disc = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending: PactEnding {
+                    pact: off_id,
+                    kind: PactEndKind::Disconnect,
+                },
+                proof: None,
+            }),
+        );
+        assert_eq!(
+            fx.fold_as(&off_disc, fx.delegate, &off_hist, || OwnerAccess::SettingOpen)
+                .unwrap_err()
+                .word,
+            words::PACT_NOT_STANDING
+        );
+        assert_eq!(fx.part.pact_view(&off_id).unwrap().state, PactState::Offered);
+
+        // 3. Match visible in working fold `part`, ABSENT from delegate act's parents `history`!
+        let t1 = fx.terms("live-pact", 1);
+        let pid = t1.pact_id();
+        let match_act = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_MATCH,
+            payload(&fx.signed_terms(t1)),
+        );
+        fx.fold_as(&match_act, fx.owner, &base_hist, || OwnerAccess::Closed).unwrap();
+
+        let blind_disc = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending: PactEnding {
+                    pact: pid,
+                    kind: PactEndKind::Disconnect,
+                },
+                proof: None,
+            }),
+        );
+        assert_eq!(
+            fx.fold_as(&blind_disc, fx.delegate, &base_hist, || OwnerAccess::SettingOpen)
+                .unwrap_err()
+                .word,
+            words::PACT_NOT_STANDING
+        );
+        assert_eq!(fx.part.pact_view(&pid).unwrap().state, PactState::Live);
+
+        let t2 = fx.terms("live-pact", 2);
+        let blind_resign = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_RESIGN,
+            payload(&fx.signed_terms(t2.clone())),
+        );
+        assert_eq!(
+            fx.fold_as(&blind_resign, fx.delegate, &base_hist, || OwnerAccess::SettingOpen)
+                .unwrap_err()
+                .word,
+            words::PACT_NOT_STANDING
+        );
+        assert_eq!(fx.part.pact_view(&pid).unwrap().epoch, 1);
+
+        // 4. With match in parents: delegated resign & disconnect succeed, preserving made_by.
+        let with_match: BTreeSet<ActId> = [fx.first_act, match_act.id()].into();
+        let ok_resign = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_RESIGN,
+            payload(&fx.signed_terms(t2)),
+        );
+        fx.fold_as(&ok_resign, fx.delegate, &with_match, || OwnerAccess::SettingOpen)
+            .expect("delegated resign with known live pact at parents");
+        assert_eq!(fx.part.pact_view(&pid).unwrap().epoch, 2);
+        assert_eq!(fx.part.pact(&pid).unwrap().made_by, fx.owner);
+
+        let ok_disc = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending: PactEnding {
+                    pact: pid,
+                    kind: PactEndKind::Disconnect,
+                },
+                proof: None,
+            }),
+        );
+        fx.fold_as(&ok_disc, fx.delegate, &with_match, || OwnerAccess::SettingOpen)
+            .expect("delegated disconnect with known live pact at parents");
+        assert_eq!(
+            fx.part.pact_view(&pid).unwrap().state,
+            PactState::Disconnected
+        );
+        assert_eq!(fx.part.pact(&pid).unwrap().made_by, fx.owner);
+
+        // 5. Already locally ended at parents: second delegated local disconnect refused.
+        let after_end: BTreeSet<ActId> = [fx.first_act, match_act.id(), ok_disc.id()].into();
+        let dup_disc = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending: PactEnding {
+                    pact: pid,
+                    kind: PactEndKind::Disconnect,
+                },
+                proof: None,
+            }),
+        );
+        assert_eq!(
+            fx.fold_as(&dup_disc, fx.delegate, &after_end, || OwnerAccess::SettingOpen)
+                .unwrap_err()
+                .word,
+            words::PACT_NOT_STANDING
+        );
+    }
 }
