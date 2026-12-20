@@ -277,7 +277,10 @@ proptest! {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 e8c22dd90941fe85b24f172c1654f905d87d72f440ce90b13593e0801a59ba9d");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 27032d5775ea98c2ec3e005edfe7b7f9b9f409603b7d7a9e95780f762383a318",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]

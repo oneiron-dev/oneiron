@@ -71,7 +71,10 @@ mod body_rules {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 2a0afe5d754358bd3fb2f5fa90c5967be4d72e98738a2e4fd971711efb9a50c6");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.3.0 cc90aead86c76611b8066e71356539d48d7dc6e69979386d1f1b9b89f9e01c3a",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
