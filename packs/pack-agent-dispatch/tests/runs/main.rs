@@ -4,6 +4,7 @@
 
 mod critic;
 mod definition;
+mod hold_defects;
 mod seat;
 mod writer;
 

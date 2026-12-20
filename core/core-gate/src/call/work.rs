@@ -34,6 +34,7 @@ pub(super) fn batch_of(
     read: &ReadState,
     f: &Flight,
     judged: &Judged,
+    output: &[u8],
     enqueued: &[EnqueueWork],
     about: &[core_pack_api::WorkAbout],
     next: &NextMove,
@@ -58,12 +59,14 @@ pub(super) fn batch_of(
             ),
         ));
     }
-    if super::run_cut::spawn::is_blind_submitted(f.call) {
+    if super::run_cut::spawn::is_blind_submitted(f.call)
+        || active_cut.is_some_and(|a| a.is_dispatch_seat_fill(f))
+    {
         super::run_cut::spawn::clear_flight(f.call);
         if !enqueued.is_empty() {
             return Err(Refusal::new(
                 carry::words::CARRY_ANSWER_NOT_KEPT,
-                "a seat fill enqueues no work after submitting a forward",
+                "a bound seat fill enqueues no work",
             ));
         }
     }
@@ -73,7 +76,7 @@ pub(super) fn batch_of(
     }
     if super::run_cut::spawn::is_production_dispatch_spawn_judged(read, judged) {
         let spawn_batch = dispatch_spawn_batch(
-            gate, read, &here, f, judged, enqueued, about, under, active_cut,
+            gate, read, &here, f, judged, output, enqueued, about, under, active_cut,
         );
         super::run_cut::spawn::clear_flight(f.call);
         out = out.and(spawn_batch?);
@@ -240,6 +243,7 @@ fn dispatch_spawn_batch(
     here: &core_run::Here,
     f: &Flight,
     judged: &Judged,
+    output: &[u8],
     enqueued: &[EnqueueWork],
     about: &[core_pack_api::WorkAbout],
     under: &[Id],
@@ -248,14 +252,14 @@ fn dispatch_spawn_batch(
     let bound = super::run_cut::spawn::bind_spawn(read, f, judged, active_cut)?;
     let prior_cut = super::run_cut::prior_cut_for_work(&read.snapshot, bound.work)?;
     if enqueued.is_empty() {
-        super::run_cut::spawn::validate_spawn_repeat(prior_cut.as_ref(), &bound)?;
+        super::run_cut::spawn::validate_spawn_repeat(prior_cut.as_ref(), &bound, output)?;
         return Ok(Batch::new());
     }
-    if enqueued.len() != 1 || prior_cut.is_some() || !bound.wrote_child {
+    if enqueued.len() != 1 || prior_cut.is_some() || bound.child_draft.is_none() {
         return Err(super::run_cut::run_narrowed());
     }
     let piece = &enqueued[0];
-    super::run_cut::spawn::validate_spawn_enqueue(piece, &bound, active_cut)?;
+    super::run_cut::spawn::validate_spawn_enqueue(piece, &bound, active_cut, output)?;
     let rows: Vec<core_rows::store::RowKey> = about
         .iter()
         .filter(|a| a.kind == piece.kind && a.key == piece.key)

@@ -3586,6 +3586,17 @@ fn write(
         );
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    if active_seen
+        .as_ref()
+        .is_some_and(|a| a.is_dispatch_seat_fill(f))
+        && !out.outside.is_empty()
+    {
+        let r = Refusal::new(
+            core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a bound seat fill makes no outside requests",
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
     // Needs SLATE-CR-3 and CLIP-N3: the word the body says its done act's receipt ends in is one its own pack declared.
     let ends_in = match receipt_word(gate, judged, out.ends_in.take()) {
         Ok(word) => word,
@@ -3663,6 +3674,7 @@ fn write(
         judged,
         &allowed,
         &out.batch,
+        &output,
         out.owner_access,
     ) {
         Ok(active) => active,
@@ -3728,6 +3740,17 @@ fn write(
         _ => None,
     };
     let firing = firing.as_ref().map(|(job, about)| (*job, about));
+    if active_pre
+        .as_ref()
+        .is_some_and(|a| a.is_dispatch_seat_fill(f))
+        && !out.arms.is_empty()
+    {
+        let r = Refusal::new(
+            core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a bound seat fill arms or disarms no jobs",
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
     let arm_view = run_cut::apply_sight(judged.view(&read), active_pre.as_ref());
     let armed = match arming::batch_of(
         gate,
@@ -3750,6 +3773,7 @@ fn write(
         &read,
         f,
         judged,
+        &output,
         &out.work,
         &out.work_about,
         &out.next,
@@ -4194,6 +4218,7 @@ fn refuse_with(
     times: Times,
     bookkeeping: Batch,
 ) -> CallAnswer {
+    run_cut::spawn::clear_flight(f.call);
     // "Sign this first" is no end of the act: nothing is written, so the same call's id lands it when it is told
     // again with the device's signature. An act that held something by then (a wait, a hold of a line) ends here
     // as every refusal does, and its caller starts again under a new id. A held act resumed on its yes (q58) stays

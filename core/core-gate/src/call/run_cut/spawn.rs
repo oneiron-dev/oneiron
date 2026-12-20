@@ -57,6 +57,12 @@ pub(crate) struct SpawnArgs {
     pub(crate) id: Option<Id>,
 }
 
+/// Published wire form of `dispatch.spawn` output (read-only Gate decoder).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Spawned {
+    pub(crate) child: Id,
+}
+
 /// Published wire form of `dispatch.step` queued work bytes (read-only Gate decoder).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StepWork {
@@ -217,7 +223,7 @@ pub(crate) struct BoundSpawn {
     pub(crate) powers: BTreeSet<Name>,
     pub(crate) binding: SpawnBinding,
     pub(crate) sign_in_alone: bool,
-    pub(crate) wrote_child: bool,
+    pub(crate) child_draft: Option<ChildRecord>,
 }
 
 /// Authenticated inner read observation captured inside `GateCalls::inner_act`.
@@ -244,7 +250,7 @@ struct FlightTrack {
     original: Option<OriginalStart>,
     reads: Vec<CapturedRead>,
     blind_submitted: bool,
-    wrote_child: bool,
+    child_draft: Option<ChildRecord>,
 }
 
 thread_local! {
@@ -309,9 +315,9 @@ pub(crate) fn is_blind_submitted(call: CallId) -> bool {
     with_flight_ref(call, |t| t.is_some_and(|e| e.blind_submitted))
 }
 
-fn mark_wrote_child(call: CallId, wrote: bool) {
+fn record_child_draft(call: CallId, draft: Option<ChildRecord>) {
     with_flight_mut(call, |t| {
-        t.wrote_child = wrote;
+        t.child_draft = draft;
     });
 }
 
@@ -474,12 +480,17 @@ pub(crate) fn check_spawn_batch(
     f: &super::super::Flight,
     judged: &Judged,
     batch: &Batch,
+    output: &[u8],
 ) -> Result<(), Refusal> {
     let args = decode_spawn_args(&f.input).ok_or_else(run_narrowed)?;
     let expected_child = child_id(f.actor.holder().id, args.id.unwrap_or(f.call.0));
+    let reported: Spawned = decode_exact(output).ok_or_else(run_narrowed)?;
+    if reported.child != expected_child || !batch.uses.is_empty() {
+        return Err(run_narrowed());
+    }
     let expected_key = RowKey::by_id(DISPATCH_CHILD_TABLE, expected_child);
     if batch.wants.is_empty() {
-        mark_wrote_child(f.call, false);
+        record_child_draft(f.call, None);
         return Ok(());
     }
     if batch.wants.len() != 1 {
@@ -506,7 +517,7 @@ pub(crate) fn check_spawn_batch(
     {
         return Err(run_narrowed());
     }
-    mark_wrote_child(f.call, true);
+    record_child_draft(f.call, Some(rec));
     Ok(())
 }
 
@@ -534,8 +545,10 @@ pub(crate) fn bind_spawn(
     let agentdef_pin = verify_active_pack(read, &AGENTDEF_PACK)?;
     let _dispatch_pin = verify_active_pack(read, &DISPATCH_PACK)?;
 
-    let (reads, wrote_child) = with_flight_ref(f.call, |t| {
-        t.map_or((Vec::new(), false), |e| (e.reads.clone(), e.wrote_child))
+    let (reads, child_draft) = with_flight_ref(f.call, |t| {
+        t.map_or((Vec::new(), None), |e| {
+            (e.reads.clone(), e.child_draft.clone())
+        })
     });
 
     verify_live_read_power(read, f, &expected_chain, &AGENTDEF_GET, judged.input.place)?;
@@ -615,7 +628,7 @@ pub(crate) fn bind_spawn(
         powers,
         binding,
         sign_in_alone,
-        wrote_child,
+        child_draft,
     })
 }
 
@@ -624,13 +637,16 @@ pub(crate) fn validate_spawn_enqueue(
     piece: &EnqueueWork,
     bound: &BoundSpawn,
     parent: Option<&ActiveCut>,
+    output: &[u8],
 ) -> Result<(), Refusal> {
+    let reported: Spawned = decode_exact(output).ok_or_else(run_narrowed)?;
     if piece.kind != DISPATCH_STEP || piece.key != bound.child.to_stored() {
         return Err(run_narrowed());
     }
     let sw: StepWork = decode_exact(&piece.bytes).ok_or_else(run_narrowed)?;
     let expected_parent = parent.map(|p| p.record.run_id);
     if sw.child != bound.child
+        || reported.child != sw.child
         || sw.asker != bound.binding.asker.id
         || sw.agent != bound.agent
         || sw.seat != bound.seat_pin.name
@@ -643,6 +659,24 @@ pub(crate) fn validate_spawn_enqueue(
     {
         return Err(run_narrowed());
     }
+    let Some(rec) = &bound.child_draft else {
+        return Err(run_narrowed());
+    };
+    if rec.child != sw.child
+        || rec.asker != sw.asker
+        || rec.parent != sw.parent
+        || rec.place != bound.binding.launch_place
+        || rec.definition != sw.definition
+        || rec.requested_version != bound.binding.requested_version
+        || rec.resolved_version != sw.version
+        || rec.agent != sw.agent
+        || rec.seat != sw.seat
+        || rec.need != sw.need
+        || rec.prompt != sw.prompt
+        || rec.narrowing != sw.narrowing
+    {
+        return Err(run_narrowed());
+    }
     Ok(())
 }
 
@@ -650,14 +684,17 @@ pub(crate) fn validate_spawn_enqueue(
 pub(crate) fn validate_spawn_repeat(
     prior: Option<&RunCutRecord>,
     bound: &BoundSpawn,
+    output: &[u8],
 ) -> Result<(), Refusal> {
-    if bound.wrote_child {
+    if bound.child_draft.is_some() {
         return Err(run_narrowed());
     }
+    let reported: Spawned = decode_exact(output).ok_or_else(run_narrowed)?;
     let Some(rec) = prior else {
         return Err(run_narrowed());
     };
     if rec.run_id != bound.child
+        || reported.child != rec.run_id
         || rec.agent != bound.agent
         || rec.seat.as_ref() != Some(&bound.seat_pin)
         || rec.spawn.as_ref() != Some(&bound.binding)

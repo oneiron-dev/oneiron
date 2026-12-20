@@ -179,9 +179,6 @@ impl GateCalls<'_> {
             &session.id.0.to_stored()[..],
             &cut_ref.binding.to_stored()[..],
             &step_tag[..],
-            &self.outer.0.to_stored()[..],
-            &n.to_le_bytes()[..],
-            verb.as_str().as_bytes(),
         ]);
         let carried = CarriedBy {
             session: session.id,

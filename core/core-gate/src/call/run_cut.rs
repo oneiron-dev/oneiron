@@ -938,11 +938,18 @@ pub(crate) fn check_body_writes(
         spawn::clear_flight(f.call);
         return Err(Refusal::new(
             carry::words::CARRY_ANSWER_NOT_KEPT,
-            "a seat fill writes no rows after submitting a forward",
+            "a bound seat fill writes no rows",
         ));
     }
     let active = cut_for(read, f)?;
     if let Some(a) = &active {
+        if a.is_dispatch_seat_fill(f) && !batch.is_empty() {
+            spawn::clear_flight(f.call);
+            return Err(Refusal::new(
+                carry::words::CARRY_ANSWER_NOT_KEPT,
+                "a bound seat fill writes no rows",
+            ));
+        }
         check_write_places(&read.snapshot, a, batch)?;
     }
     Ok(active)
@@ -955,17 +962,18 @@ pub(crate) fn check_pre_commit_cut(
     judged: &Judged,
     allowed: &core_grant::Allowed,
     batch: &Batch,
+    output: &[u8],
     owner_access_used: Option<OwnerAccess>,
 ) -> Result<Option<ActiveCut>, Refusal> {
     if spawn::is_blind_submitted(f.call) && !batch.is_empty() {
         spawn::clear_flight(f.call);
         return Err(Refusal::new(
             carry::words::CARRY_ANSWER_NOT_KEPT,
-            "a seat fill writes no rows after submitting a forward",
+            "a bound seat fill writes no rows",
         ));
     }
     if spawn::is_production_dispatch_spawn_judged(read, judged) {
-        spawn::check_spawn_batch(f, judged, batch)?;
+        spawn::check_spawn_batch(f, judged, batch, output)?;
     }
     let active = cut_for(read, f)?;
     if let Some(a) = &active {
@@ -1002,6 +1010,13 @@ pub(crate) fn admit_cut_pre_commit(
         return Ok(());
     }
     if active.is_dispatch_seat_fill(f) {
+        if !batch.is_empty() {
+            spawn::clear_flight(f.call);
+            return Err(Refusal::new(
+                carry::words::CARRY_ANSWER_NOT_KEPT,
+                "a bound seat fill writes no rows",
+            ));
+        }
         return check_seat_fill_pins(read, active);
     }
     for c in &active.record.ceilings {
