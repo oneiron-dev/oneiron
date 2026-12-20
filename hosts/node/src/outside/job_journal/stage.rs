@@ -63,38 +63,34 @@ pub trait Host {
 pub fn materialise(root: &Path, m: &Manifest, host: &dyn Host) -> Result<PathBuf, Error> {
     require_grants(host, m)?;
     let plan = ValidatedManifest::build(m)?;
-    let (mut root_guard, abs_root, dir_lock, state) = open_or_prepare_root(root, &plan)?;
+    let (mut locked, state) = open_or_prepare_root(root, &plan)?;
 
-    let mirror = abs_root.join(&plan.mirror_name);
-    let pending = abs_root.join(&plan.pending_name);
+    let mirror = locked.abs_root.join(&plan.mirror_name);
+    let pending = locked.abs_root.join(&plan.pending_name);
     if let Some(pending_ack) = state.warm_pending() {
-        verify_published_tree(&mirror, &plan.expected_files, &plan.expected_dirs, false)?;
-        root_guard.disarm();
-        drop(dir_lock);
+        locked.root_guard.disarm();
+        verify_published_tree(&mirror, &plan.expected_files, &plan.expected_dirs)?;
         if pending_ack {
             host.published(&mirror)?;
-            clear_pending_ack(&abs_root, &pending)?;
+            clear_pending_ack_locked(&locked.dir_lock, &pending)?;
         }
         return Ok(mirror);
     }
 
-    let mut temp_guard = stage_into_temp(&abs_root, m, host, &plan)?;
+    let mut temp_guard = stage_into_temp(&locked.abs_root, m, host, &plan)?;
     require_grants(host, m)?;
     ensure_absent(&mirror)?;
+    let mut pending_guard =
+        record_pending_ack_locked(&locked.dir_lock, &pending, state.has_stale_pending())?;
     fs::rename(&temp_guard.path, &mirror).map_err(io)?;
     temp_guard.disarm();
-    root_guard.disarm();
-    dir_lock.sync_all().map_err(io)?;
+    locked.root_guard.disarm();
+    pending_guard.disarm();
+    locked.dir_lock.sync_all().map_err(io)?;
 
-    verify_published_tree(&mirror, &plan.expected_files, &plan.expected_dirs, true)?;
-    drop(dir_lock);
-    if let Err(err) = host.published(&mirror) {
-        record_pending_ack(&abs_root, &pending)?;
-        return Err(err);
-    }
-    if state.has_stale_pending() {
-        clear_pending_ack(&abs_root, &pending)?;
-    }
+    verify_published_tree(&mirror, &plan.expected_files, &plan.expected_dirs)?;
+    host.published(&mirror)?;
+    clear_pending_ack_locked(&locked.dir_lock, &pending)?;
     Ok(mirror)
 }
 
@@ -108,14 +104,6 @@ fn require_grants(host: &dyn Host, m: &Manifest) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::Authority)
-    }
-}
-
-fn resolve_root_path(root: &Path) -> Result<PathBuf, Error> {
-    if root.components().any(|c| matches!(c, Component::ParentDir)) {
-        fs::canonicalize(root).map_err(io)
-    } else {
-        std::path::absolute(root).map_err(io)
     }
 }
 
@@ -218,7 +206,7 @@ fn validate_file_path(path: &Path) -> Result<Vec<OsString>, Error> {
 
 fn validate_cwd_path(path: &Path) -> Result<Vec<OsString>, Error> {
     let raw = path.as_os_str().as_bytes();
-    if raw.is_empty() || raw == b"." {
+    if raw.is_empty() {
         return Ok(Vec::new());
     }
     validate_clean_rel_segments(path, raw)
@@ -338,87 +326,184 @@ impl Drop for RootGuard {
     }
 }
 
+struct LockedRoot {
+    root_guard: RootGuard,
+    dir_lock: File,
+    abs_root: PathBuf,
+}
+
+enum CreateOutcome {
+    Ready(RootGuard),
+    Retry,
+}
+
 fn open_or_prepare_root(
     root: &Path,
     plan: &ValidatedManifest,
-) -> Result<(RootGuard, PathBuf, File, RootState), Error> {
+) -> Result<(LockedRoot, RootState), Error> {
     let raw = root.as_os_str().as_bytes();
     if raw.is_empty() || raw.contains(&0) {
         return Err(Error::Invalid);
     }
-    match fs::symlink_metadata(root) {
+    for _ in 0..8 {
+        let (abs_root, to_create) = inspect_root_components(root)?;
+        if !to_create.is_empty() && plan.over_allowance {
+            return Err(Error::Pin);
+        }
+        let root_guard = match prepare_root_dirs(&to_create)? {
+            CreateOutcome::Ready(guard) => guard,
+            CreateOutcome::Retry => continue,
+        };
+        let Some(dir_lock) = lock_directory_if_present(&abs_root)? else {
+            continue;
+        };
+        let mut locked = LockedRoot {
+            root_guard,
+            dir_lock,
+            abs_root,
+        };
+        if !verify_locked_dir(&locked.abs_root, &locked.dir_lock)? {
+            locked.root_guard.disarm();
+            continue;
+        }
+        let state = scan_root_locked(&mut locked, plan)?;
+        if plan.over_allowance {
+            return Err(Error::Pin);
+        }
+        return Ok((locked, state));
+    }
+    Err(Error::Io)
+}
+
+fn scan_root_locked(locked: &mut LockedRoot, plan: &ValidatedManifest) -> Result<RootState, Error> {
+    match scan_root(&locked.abs_root, plan) {
+        Ok(state) => Ok(state),
+        Err(Error::Conflict) => {
+            locked.root_guard.disarm();
+            Err(Error::Conflict)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn check_component_dir(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(Error::Invalid);
+                Err(Error::Invalid)
+            } else {
+                Ok(true)
             }
-            let abs_root = resolve_root_path(root)?;
-            let dir_lock = lock_directory(&abs_root)?;
-            let state = scan_root(&abs_root, plan)?;
-            if plan.over_allowance {
-                return Err(Error::Pin);
-            }
-            Ok((RootGuard::none(), abs_root, dir_lock, state))
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            if plan.over_allowance {
-                return Err(Error::Pin);
-            }
-            let root_guard = create_missing_root(root)?;
-            let abs_root = resolve_root_path(root)?;
-            let dir_lock = lock_directory(&abs_root)?;
-            Ok((
-                root_guard,
-                abs_root,
-                dir_lock,
-                RootState::Cold {
-                    stale_pending: false,
-                },
-            ))
-        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
         Err(_) => Err(Error::Io),
     }
 }
 
-fn create_missing_root(root: &Path) -> Result<RootGuard, Error> {
+fn inspect_root_components(root: &Path) -> Result<(PathBuf, Vec<PathBuf>), Error> {
+    let full = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir().map_err(io)?.join(root)
+    };
+    let mut cur = PathBuf::new();
     let mut to_create = Vec::new();
-    let mut probe = root.to_path_buf();
-    loop {
-        match fs::symlink_metadata(&probe) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    let mut missing_started = false;
+    for comp in full.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => {
+                cur.push(Component::RootDir);
+                if !check_component_dir(&cur)? {
+                    return Err(Error::Io);
+                }
+            }
+            Component::CurDir => {
+                if missing_started {
                     return Err(Error::Invalid);
                 }
-                break;
             }
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                to_create.push(probe.clone());
-                let Some(parent) = probe.parent() else {
-                    return Err(Error::Io);
-                };
-                if parent.as_os_str().is_empty() {
-                    break;
+            Component::ParentDir => {
+                if missing_started {
+                    return Err(Error::Invalid);
                 }
-                probe = parent.to_path_buf();
+                cur.pop();
             }
-            Err(_) => return Err(Error::Io),
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if missing_started || !check_component_dir(&cur)? {
+                    missing_started = true;
+                    to_create.push(cur.clone());
+                }
+            }
         }
     }
-    to_create.reverse();
-    let mut guard = RootGuard::none();
-    for dir in to_create {
-        DirBuilder::new()
-            .mode(DIR_WRITABLE)
-            .create(&dir)
-            .map_err(io)?;
-        guard.created_dirs.push(dir);
+    if cur.as_os_str().is_empty() {
+        return Err(Error::Invalid);
     }
-    Ok(guard)
+    Ok((cur, to_create))
 }
 
-fn lock_directory(dir: &Path) -> Result<File, Error> {
-    let file = File::open(dir).map_err(io)?;
+fn prepare_root_dirs(to_create: &[PathBuf]) -> Result<CreateOutcome, Error> {
+    let mut guard = RootGuard::none();
+    for dir in to_create {
+        match DirBuilder::new().mode(DIR_WRITABLE).create(dir) {
+            Ok(()) => guard.created_dirs.push(dir.clone()),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                if !check_component_dir(dir)? {
+                    return Ok(CreateOutcome::Retry);
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(CreateOutcome::Retry),
+            Err(err) => return Err(io(err)),
+        }
+    }
+    Ok(CreateOutcome::Ready(guard))
+}
+
+fn lock_directory_if_present(dir: &Path) -> Result<Option<File>, Error> {
+    let file = match File::open(dir) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io(err)),
+    };
     file.lock().map_err(io)?;
-    Ok(file)
+    Ok(Some(file))
+}
+
+fn verify_locked_dir(abs_root: &Path, dir_lock: &File) -> Result<bool, Error> {
+    let mut cur = PathBuf::new();
+    for comp in abs_root.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => {
+                cur.push(Component::RootDir);
+                if !check_component_dir(&cur)? {
+                    return Ok(false);
+                }
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if !check_component_dir(&cur)? {
+                    return Ok(false);
+                }
+            }
+            _ => return Err(Error::Invalid),
+        }
+    }
+    let path_meta = match fs::symlink_metadata(abs_root) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(Error::Io),
+    };
+    if path_meta.file_type().is_symlink() || !path_meta.file_type().is_dir() {
+        return Err(Error::Invalid);
+    }
+    let opened = dir_lock.metadata().map_err(io)?;
+    if !opened.is_dir() {
+        return Err(Error::Invalid);
+    }
+    Ok(opened.dev() == path_meta.dev() && opened.ino() == path_meta.ino())
 }
 
 fn parse_mirror_name(name: &str) -> Option<(&str, &str)> {
@@ -488,34 +573,79 @@ fn scan_root(abs_root: &Path, plan: &ValidatedManifest) -> Result<RootState, Err
     }
 }
 
-fn record_pending_ack(abs_root: &Path, pending: &Path) -> Result<(), Error> {
-    let dir_lock = lock_directory(abs_root)?;
-    match OpenOptions::new()
+struct PendingGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PendingGuard {
+    fn armed(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarmed() -> Self {
+        Self {
+            path: PathBuf::new(),
+            armed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn record_pending_ack_locked(
+    dir_lock: &File,
+    pending: &Path,
+    stale_pending: bool,
+) -> Result<PendingGuard, Error> {
+    if stale_pending {
+        let meta = fs::symlink_metadata(pending).map_err(io)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(Error::Pin);
+        }
+        let file = File::open(pending).map_err(io)?;
+        file.sync_all().map_err(io)?;
+        dir_lock.sync_all().map_err(io)?;
+        return Ok(PendingGuard::disarmed());
+    }
+    let file = match OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(FILE_IMMUTABLE)
         .open(pending)
     {
-        Ok(file) => file.sync_all().map_err(io)?,
+        Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {
             let meta = fs::symlink_metadata(pending).map_err(io)?;
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 return Err(Error::Pin);
             }
+            return Err(Error::Io);
         }
         Err(err) => return Err(io(err)),
-    }
+    };
+    let guard = PendingGuard::armed(pending.to_path_buf());
+    file.sync_all().map_err(io)?;
     dir_lock.sync_all().map_err(io)?;
-    Ok(())
+    Ok(guard)
 }
 
-fn clear_pending_ack(abs_root: &Path, pending: &Path) -> Result<(), Error> {
-    let dir_lock = lock_directory(abs_root)?;
-    match fs::remove_file(pending) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(io(err)),
+fn clear_pending_ack_locked(dir_lock: &File, pending: &Path) -> Result<(), Error> {
+    let meta = fs::symlink_metadata(pending).map_err(io)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(Error::Pin);
     }
+    fs::remove_file(pending).map_err(io)?;
     dir_lock.sync_all().map_err(io)?;
     Ok(())
 }
@@ -678,13 +808,12 @@ fn verify_published_tree(
     mirror: &Path,
     expected_files: &BTreeMap<PathBuf, (ContentHash, u64)>,
     expected_dirs: &[PathBuf],
-    require_readonly: bool,
 ) -> Result<(), Error> {
     let root_meta = fs::symlink_metadata(mirror).map_err(io)?;
     if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
         return Err(Error::Pin);
     }
-    if require_readonly && !root_meta.permissions().readonly() {
+    if !root_meta.permissions().readonly() {
         return Err(Error::Pin);
     }
     let expected_dir_set: BTreeSet<&Path> = expected_dirs.iter().map(PathBuf::as_path).collect();
@@ -695,7 +824,6 @@ fn verify_published_tree(
         Path::new(""),
         expected_files,
         &expected_dir_set,
-        require_readonly,
         &mut seen_files,
         &mut seen_dirs,
     )?;
@@ -710,7 +838,6 @@ fn walk_verify(
     rel: &Path,
     expected_files: &BTreeMap<PathBuf, (ContentHash, u64)>,
     expected_dirs: &BTreeSet<&Path>,
-    require_readonly: bool,
     seen_files: &mut BTreeSet<PathBuf>,
     seen_dirs: &mut BTreeSet<PathBuf>,
 ) -> Result<(), Error> {
@@ -733,9 +860,7 @@ fn walk_verify(
             return Err(Error::Pin);
         }
         if ft.is_dir() {
-            if !expected_dirs.contains(child_rel.as_path())
-                || (require_readonly && !meta.permissions().readonly())
-            {
+            if !expected_dirs.contains(child_rel.as_path()) || !meta.permissions().readonly() {
                 return Err(Error::Pin);
             }
             seen_dirs.insert(child_rel.clone());
@@ -744,7 +869,6 @@ fn walk_verify(
                 &child_rel,
                 expected_files,
                 expected_dirs,
-                require_readonly,
                 seen_files,
                 seen_dirs,
             )?;
@@ -752,7 +876,7 @@ fn walk_verify(
             let Some(&(want_digest, want_bytes)) = expected_files.get(&child_rel) else {
                 return Err(Error::Pin);
             };
-            verify_regular_file(&child_abs, &meta, want_bytes, want_digest, require_readonly)?;
+            verify_regular_file(&child_abs, &meta, want_bytes, want_digest)?;
             seen_files.insert(child_rel);
         } else {
             return Err(Error::Invalid);
@@ -766,12 +890,11 @@ fn verify_regular_file(
     meta: &fs::Metadata,
     want_bytes: u64,
     want_digest: ContentHash,
-    require_readonly: bool,
 ) -> Result<(), Error> {
     if meta.nlink() != 1 {
         return Err(Error::Pin);
     }
-    if (require_readonly && !meta.permissions().readonly()) || meta.len() != want_bytes {
+    if !meta.permissions().readonly() || meta.len() != want_bytes {
         return Err(Error::Pin);
     }
     let mut file = File::open(path).map_err(io)?;
@@ -783,7 +906,7 @@ fn verify_regular_file(
     {
         return Err(Error::Invalid);
     }
-    if opened.len() != want_bytes {
+    if !opened.permissions().readonly() || opened.len() != want_bytes {
         return Err(Error::Pin);
     }
     verify_stream_digest(&mut file, want_bytes, want_digest)
@@ -844,9 +967,7 @@ mod tests {
             }
             let p = Path::new(&joined);
             prop_assert_eq!(validate_file_path(p), Err(Error::Invalid));
-            if joined != "." {
-                prop_assert_eq!(validate_cwd_path(p), Err(Error::Invalid));
-            }
+            prop_assert_eq!(validate_cwd_path(p), Err(Error::Invalid));
         }
 
         #[test]
@@ -860,5 +981,11 @@ mod tests {
                 prop_assert_eq!(got.as_bytes(), want.as_bytes());
             }
         }
+    }
+
+    #[test]
+    fn empty_cwd_is_allowed_and_dot_cwd_is_rejected() {
+        assert_eq!(validate_cwd_path(Path::new("")), Ok(Vec::new()));
+        assert_eq!(validate_cwd_path(Path::new(".")), Err(Error::Invalid));
     }
 }

@@ -11,6 +11,10 @@ use std::fs::{self, Permissions};
 use std::io::{Cursor, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
+use std::time::Duration;
 use tempfile::TempDir;
 
 fn key(tag: &[u8]) -> Id {
@@ -545,14 +549,36 @@ fn mirror_matches_pin() {
     let zero_mirror = materialise(zero_root.path(), &m_zero, &host_zero).unwrap();
     assert_eq!(fs::read(zero_mirror.join("run")).unwrap(), b"");
 
+    // Empty cwd succeeds and warm-reuses cleanly; raw "." cwd is rejected before any read.
+    let empty_cwd_root = CleanDir::new();
+    let (mut m_empty_cwd, host_empty_cwd) = base_fixture();
+    m_empty_cwd.cwd = PathBuf::from("");
+    let empty_cwd_mirror =
+        materialise(empty_cwd_root.path(), &m_empty_cwd, &host_empty_cwd).unwrap();
+    host_empty_cwd.reset_counts();
+    assert_eq!(
+        materialise(empty_cwd_root.path(), &m_empty_cwd, &host_empty_cwd).unwrap(),
+        empty_cwd_mirror
+    );
+    assert_eq!(host_empty_cwd.total_reads(), 0);
+    assert!(host_empty_cwd.published_paths.borrow().is_empty());
+
     let dot_cwd_root = CleanDir::new();
+    let dot_before = snapshot_tree(dot_cwd_root.path());
     let (mut m_dot, host_dot) = base_fixture();
     m_dot.cwd = PathBuf::from(".");
-    let dot_mirror = materialise(dot_cwd_root.path(), &m_dot, &host_dot).unwrap();
+    host_dot.reset_counts();
     assert_eq!(
-        materialise(dot_cwd_root.path(), &m_dot, &host_dot).unwrap(),
-        dot_mirror
+        materialise(dot_cwd_root.path(), &m_dot, &host_dot),
+        Err(Error::Invalid)
     );
+    assert_eq!(host_dot.total_reads(), 0);
+    assert!(host_dot.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(dot_cwd_root.path()), dot_before);
+
+    assert_warm_and_pending_require_readonly();
+    assert_durable_pending_and_serialized_replay();
+    assert_missing_root_concurrent_conflict();
 }
 
 #[test]
@@ -659,6 +685,7 @@ fn reject_outside_input() {
         assert_eq!(snapshot_tree(path_root.path()), path_before);
     }
     for bad_cwd in [
+        ".",
         "..",
         "../escape",
         "a/../b",
@@ -672,28 +699,47 @@ fn reject_outside_input() {
         let mut bad_m = m.clone();
         bad_m.cwd = PathBuf::from(bad_cwd);
         host.reset_counts();
-        assert!(materialise(path_root.path(), &bad_m, &host).is_err());
+        assert_eq!(
+            materialise(path_root.path(), &bad_m, &host),
+            Err(Error::Invalid)
+        );
         assert_eq!(host.total_reads(), 0);
+        assert!(host.published_paths.borrow().is_empty());
         assert_eq!(snapshot_tree(path_root.path()), path_before);
     }
     // Duplicate and prefix-colliding targets.
     let mut dup_target = m.clone();
     dup_target.inputs[0].path = dup_target.entry.path.clone();
     host.reset_counts();
-    assert!(materialise(path_root.path(), &dup_target, &host).is_err());
+    assert_eq!(
+        materialise(path_root.path(), &dup_target, &host),
+        Err(Error::Invalid)
+    );
     assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(path_root.path()), path_before);
 
     let mut prefix_collision = m.clone();
     prefix_collision.inputs[1].path = PathBuf::from("data/a.bin/child");
     host.reset_counts();
-    assert!(materialise(path_root.path(), &prefix_collision, &host).is_err());
+    assert_eq!(
+        materialise(path_root.path(), &prefix_collision, &host),
+        Err(Error::Invalid)
+    );
     assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(path_root.path()), path_before);
 
     let mut cwd_on_file = m.clone();
     cwd_on_file.cwd = cwd_on_file.entry.path.clone();
     host.reset_counts();
-    assert!(materialise(path_root.path(), &cwd_on_file, &host).is_err());
+    assert_eq!(
+        materialise(path_root.path(), &cwd_on_file, &host),
+        Err(Error::Invalid)
+    );
     assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(path_root.path()), path_before);
 
     // 3. Allowance + 1 over-budget manifest is refused before any read; exact allowance succeeds.
     let mut over_budget = m.clone();
@@ -704,19 +750,29 @@ fn reject_outside_input() {
     assert!(host.published_paths.borrow().is_empty());
     assert_eq!(snapshot_tree(path_root.path()), path_before);
 
-    // 4. Symlink root and symlink ancestor of an existing root are refused without reads or
-    // altering outside directories.
+    // 4. Symlink root and symlink ancestors (including existing child and nested missing child)
+    // are refused without reads, published callbacks, or altering outside directories.
+    let outside_existing = outside.path().join("existing-sub");
+    fs::create_dir(&outside_existing).unwrap();
+    fs::write(outside_existing.join("keep.txt"), b"keep-outside-child").unwrap();
     let link_holder = CleanDir::new();
     let link_root = link_holder.path().join("escape-root");
     symlink(outside.path(), &link_root).unwrap();
-    host.reset_counts();
-    assert!(materialise(&link_root, &m, &host).is_err());
-    assert_eq!(host.total_reads(), 0);
-    assert_eq!(fs::read(&outside_file).unwrap(), outside_bytes);
-
-    host.reset_counts();
-    assert!(materialise(&link_root.join("missing-sub"), &m, &host).is_err());
-    assert_eq!(host.total_reads(), 0);
+    let link_holder_before = snapshot_tree(link_holder.path());
+    let outside_before = snapshot_tree(outside.path());
+    for candidate in [
+        link_root.clone(),
+        link_root.join("missing-sub"),
+        link_root.join("existing-sub"),
+        link_root.join("existing-sub/missing-grandchild"),
+    ] {
+        host.reset_counts();
+        assert_eq!(materialise(&candidate, &m, &host), Err(Error::Invalid));
+        assert_eq!(host.total_reads(), 0);
+        assert!(host.published_paths.borrow().is_empty());
+        assert_eq!(snapshot_tree(link_holder.path()), link_holder_before);
+        assert_eq!(snapshot_tree(outside.path()), outside_before);
+    }
 
     // 5. Symlink escape replacing warm mirror with identical outside tree is refused, then
     // restoring the original renamed mirror allows warm reuse again.
@@ -726,11 +782,13 @@ fn reject_outside_input() {
     fs::rename(&mirror, &aside).unwrap();
     symlink(&outside_clone, &mirror).unwrap();
     let symlink_snap = snapshot_tree(root.path());
+    let outside_clone_snap = snapshot_tree(&outside_clone);
     host.reset_counts();
-    assert!(materialise(root.path(), &m, &host).is_err());
+    assert_eq!(materialise(root.path(), &m, &host), Err(Error::Pin));
     assert_eq!(host.total_reads(), 0);
     assert!(host.published_paths.borrow().is_empty());
     assert_eq!(snapshot_tree(root.path()), symlink_snap);
+    assert_eq!(snapshot_tree(&outside_clone), outside_clone_snap);
     fs::remove_file(&mirror).unwrap();
     fs::rename(&aside, &mirror).unwrap();
     assert_eq!(materialise(root.path(), &m, &host).unwrap(), mirror);
@@ -745,21 +803,30 @@ fn reject_outside_input() {
     let nested_cwd = work_dir.join("nested");
     let outside_cwd = outside.path().join("outside-cwd");
     fs::create_dir(&outside_cwd).unwrap();
+    fs::write(outside_cwd.join("marker.txt"), b"outside-cwd-sentinel").unwrap();
     fs::set_permissions(&work_dir, Permissions::from_mode(0o700)).unwrap();
     fs::remove_dir(&nested_cwd).unwrap();
     fs::set_permissions(&work_dir, Permissions::from_mode(0o500)).unwrap();
+    let missing_cwd_snap = snapshot_tree(root.path());
+    let outside_cwd_snap = snapshot_tree(&outside_cwd);
     host.reset_counts();
     assert_eq!(materialise(root.path(), &m, &host), Err(Error::Pin));
     assert_eq!(host.total_reads(), 0);
     assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root.path()), missing_cwd_snap);
+    assert_eq!(snapshot_tree(&outside_cwd), outside_cwd_snap);
 
     fs::set_permissions(&work_dir, Permissions::from_mode(0o700)).unwrap();
     symlink(&outside_cwd, &nested_cwd).unwrap();
     fs::set_permissions(&work_dir, Permissions::from_mode(0o500)).unwrap();
+    let linked_cwd_snap = snapshot_tree(root.path());
+    let outside_cwd_snap = snapshot_tree(&outside_cwd);
     host.reset_counts();
     assert_eq!(materialise(root.path(), &m, &host), Err(Error::Pin));
     assert_eq!(host.total_reads(), 0);
     assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root.path()), linked_cwd_snap);
+    assert_eq!(snapshot_tree(&outside_cwd), outside_cwd_snap);
 
     fs::set_permissions(&work_dir, Permissions::from_mode(0o700)).unwrap();
     fs::remove_file(&nested_cwd).unwrap();
@@ -778,19 +845,28 @@ fn reject_outside_input() {
     fs::remove_file(&staged_a).unwrap();
     symlink(&outside_identical, &staged_a).unwrap();
     fs::set_permissions(&data_dir, Permissions::from_mode(0o500)).unwrap();
+    let linked_in_root_snap = snapshot_tree(root.path());
+    let outside_identical_snap = snapshot_tree(&outside_identical);
     host.reset_counts();
-    assert!(materialise(root.path(), &m, &host).is_err());
+    assert_eq!(materialise(root.path(), &m, &host), Err(Error::Pin));
     assert_eq!(host.total_reads(), 0);
-    assert_eq!(fs::read(&outside_identical).unwrap(), b"alpha-input-bytes");
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root.path()), linked_in_root_snap);
+    assert_eq!(snapshot_tree(&outside_identical), outside_identical_snap);
 
     // 7. Hard-link escape to outside file with identical bytes is also refused.
     fs::set_permissions(&data_dir, Permissions::from_mode(0o700)).unwrap();
     fs::remove_file(&staged_a).unwrap();
     fs::hard_link(&outside_identical, &staged_a).unwrap();
     fs::set_permissions(&data_dir, Permissions::from_mode(0o500)).unwrap();
+    let hardlink_root_snap = snapshot_tree(root.path());
+    let outside_hardlink_snap = snapshot_tree(&outside_identical);
     host.reset_counts();
-    assert!(materialise(root.path(), &m, &host).is_err());
+    assert_eq!(materialise(root.path(), &m, &host), Err(Error::Pin));
     assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root.path()), hardlink_root_snap);
+    assert_eq!(snapshot_tree(&outside_identical), outside_hardlink_snap);
 
     // Restore clean file, then add an extra warm file and verify refusal.
     fs::set_permissions(&data_dir, Permissions::from_mode(0o700)).unwrap();
@@ -815,9 +891,12 @@ fn reject_outside_input() {
     fs::write(&staged_a, b"alpha-input-byteS").unwrap();
     fs::set_permissions(&staged_a, Permissions::from_mode(0o400)).unwrap();
     fs::set_permissions(&data_dir, Permissions::from_mode(0o500)).unwrap();
+    let flipped_snap = snapshot_tree(root.path());
     host.reset_counts();
     assert_eq!(materialise(root.path(), &m, &host), Err(Error::Pin));
     assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root.path()), flipped_snap);
 
     // Outside sentinel file was never altered.
     assert_eq!(fs::read(&outside_file).unwrap(), outside_bytes);
@@ -839,4 +918,360 @@ fn copy_tree(src: &Path, dst: &Path) {
         }
     }
     fs::set_permissions(dst, Permissions::from_mode(0o500)).unwrap();
+}
+
+fn assert_writable_mirror_entries_refused(
+    root: &Path,
+    mirror: &Path,
+    m: &Manifest,
+    host: &FakeHost,
+) {
+    let staged_file = mirror.join("data/a.bin");
+    fs::set_permissions(&staged_file, Permissions::from_mode(0o600)).unwrap();
+    let file_snap = snapshot_tree(root);
+    host.reset_counts();
+    assert_eq!(materialise(root, m, host), Err(Error::Pin));
+    assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root), file_snap);
+    fs::set_permissions(&staged_file, Permissions::from_mode(0o400)).unwrap();
+
+    let subdir = mirror.join("work/nested");
+    fs::set_permissions(&subdir, Permissions::from_mode(0o700)).unwrap();
+    let subdir_snap = snapshot_tree(root);
+    host.reset_counts();
+    assert_eq!(materialise(root, m, host), Err(Error::Pin));
+    assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root), subdir_snap);
+    fs::set_permissions(&subdir, Permissions::from_mode(0o500)).unwrap();
+
+    fs::set_permissions(mirror, Permissions::from_mode(0o700)).unwrap();
+    let mirror_snap = snapshot_tree(root);
+    host.reset_counts();
+    assert_eq!(materialise(root, m, host), Err(Error::Pin));
+    assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+    assert_eq!(snapshot_tree(root), mirror_snap);
+    fs::set_permissions(mirror, Permissions::from_mode(0o500)).unwrap();
+}
+
+fn assert_warm_and_pending_require_readonly() {
+    let warm_root = CleanDir::new();
+    let (m, host) = base_fixture();
+    let mirror = materialise(warm_root.path(), &m, &host).unwrap();
+    assert_writable_mirror_entries_refused(warm_root.path(), &mirror, &m, &host);
+    host.reset_counts();
+    assert_eq!(materialise(warm_root.path(), &m, &host).unwrap(), mirror);
+    assert_eq!(host.total_reads(), 0);
+    assert!(host.published_paths.borrow().is_empty());
+
+    let pending_root = CleanDir::new();
+    let (m_pend, host_pend) = base_fixture();
+    host_pend.publish_result.set(Err(Error::Io));
+    assert_eq!(
+        materialise(pending_root.path(), &m_pend, &host_pend),
+        Err(Error::Io)
+    );
+    let pending_mirror = host_pend.published_paths.borrow()[0].clone();
+    host_pend.publish_result.set(Ok(()));
+    assert_writable_mirror_entries_refused(
+        pending_root.path(),
+        &pending_mirror,
+        &m_pend,
+        &host_pend,
+    );
+    host_pend.reset_counts();
+    assert_eq!(
+        materialise(pending_root.path(), &m_pend, &host_pend).unwrap(),
+        pending_mirror
+    );
+    assert_eq!(host_pend.total_reads(), 0);
+    assert_eq!(host_pend.published_paths.borrow().len(), 1);
+}
+
+struct ChmodHookHost {
+    inner: FakeHost,
+    chmod_on_data: RefCell<Option<PathBuf>>,
+    chmod_on_publish: RefCell<Option<PathBuf>>,
+}
+
+impl ChmodHookHost {
+    fn new(inner: FakeHost) -> Self {
+        Self {
+            inner,
+            chmod_on_data: RefCell::new(None),
+            chmod_on_publish: RefCell::new(None),
+        }
+    }
+}
+
+impl Host for ChmodHookHost {
+    fn grants(&self, request: &Manifest) -> Grants {
+        self.inner.grants(request)
+    }
+
+    fn code(&self, commit: &str, path: &Path) -> Result<Box<dyn Read>, Error> {
+        self.inner.code(commit, path)
+    }
+
+    fn data(&self, digest: ContentHash) -> Result<Box<dyn Read>, Error> {
+        if let Some(dir) = self.chmod_on_data.borrow_mut().take() {
+            fs::set_permissions(dir, Permissions::from_mode(0o500)).unwrap();
+        }
+        self.inner.data(digest)
+    }
+
+    fn published(&self, mirror: &Path) -> Result<(), Error> {
+        if let Some(dir) = self.chmod_on_publish.borrow_mut().take() {
+            fs::set_permissions(dir, Permissions::from_mode(0o500)).unwrap();
+        }
+        self.inner.published(mirror)
+    }
+}
+
+struct SyncHost {
+    code_store: BTreeMap<(String, PathBuf), Vec<u8>>,
+    data_store: BTreeMap<ContentHash, Vec<u8>>,
+    data_delay: Duration,
+    publish_delay: Duration,
+    publish_result: Mutex<Result<(), Error>>,
+    code_calls: AtomicUsize,
+    data_calls: AtomicUsize,
+    publish_calls: AtomicUsize,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+}
+
+impl SyncHost {
+    fn from_fixture(m: &Manifest) -> Self {
+        let entry_bytes = b"#!/bin/sh\necho pinned entry\n".to_vec();
+        let data_a = b"alpha-input-bytes".to_vec();
+        let data_b = b"beta-nested-payload-12345".to_vec();
+        let mut code_store = BTreeMap::new();
+        code_store.insert((m.commit.clone(), m.entry.path.clone()), entry_bytes);
+        let mut data_store = BTreeMap::new();
+        data_store.insert(m.inputs[0].digest, data_a);
+        data_store.insert(m.inputs[1].digest, data_b);
+        Self {
+            code_store,
+            data_store,
+            data_delay: Duration::ZERO,
+            publish_delay: Duration::ZERO,
+            publish_result: Mutex::new(Ok(())),
+            code_calls: AtomicUsize::new(0),
+            data_calls: AtomicUsize::new(0),
+            publish_calls: AtomicUsize::new(0),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+        }
+    }
+
+    fn total_reads(&self) -> usize {
+        self.code_calls.load(Ordering::SeqCst) + self.data_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl Host for SyncHost {
+    fn grants(&self, _request: &Manifest) -> Grants {
+        Grants {
+            execution: true,
+            source: true,
+            destination: true,
+        }
+    }
+
+    fn code(&self, commit: &str, path: &Path) -> Result<Box<dyn Read>, Error> {
+        self.code_calls.fetch_add(1, Ordering::SeqCst);
+        match self
+            .code_store
+            .get(&(commit.to_string(), path.to_path_buf()))
+        {
+            Some(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
+            None => Err(Error::Invalid),
+        }
+    }
+
+    fn data(&self, digest: ContentHash) -> Result<Box<dyn Read>, Error> {
+        self.data_calls.fetch_add(1, Ordering::SeqCst);
+        if !self.data_delay.is_zero() {
+            thread::sleep(self.data_delay);
+        }
+        match self.data_store.get(&digest) {
+            Some(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
+            None => Err(Error::Invalid),
+        }
+    }
+
+    fn published(&self, _mirror: &Path) -> Result<(), Error> {
+        let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(active, Ordering::SeqCst);
+        self.publish_calls.fetch_add(1, Ordering::SeqCst);
+        if !self.publish_delay.is_zero() {
+            thread::sleep(self.publish_delay);
+        }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        *self.publish_result.lock().unwrap()
+    }
+}
+
+fn assert_durable_pending_and_serialized_replay() {
+    // 1. Failing to record unacknowledged state (root made read-only before publish) fails
+    // cleanly without publishing a mirror, so replay stages and calls published() once.
+    let ro_data_root = CleanDir::new();
+    let (m1, base1) = base_fixture();
+    let hook1 = ChmodHookHost::new(base1);
+    *hook1.chmod_on_data.borrow_mut() = Some(ro_data_root.path().to_path_buf());
+    assert_eq!(
+        materialise(ro_data_root.path(), &m1, &hook1),
+        Err(Error::Io)
+    );
+    assert!(hook1.inner.published_paths.borrow().is_empty());
+    fs::set_permissions(ro_data_root.path(), Permissions::from_mode(0o700)).unwrap();
+    let has_mirror = fs::read_dir(ro_data_root.path())
+        .unwrap()
+        .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("m-"));
+    assert!(!has_mirror);
+    hook1.inner.reset_counts();
+    let staged1 = materialise(ro_data_root.path(), &m1, &hook1.inner).unwrap();
+    assert_eq!(hook1.inner.published_paths.borrow().len(), 1);
+    assert!(staged1.is_dir());
+
+    // 2. Root made read-only during a failing published() still leaves unacknowledged state
+    // durably recorded from before published(), so replay calls published() once with 0 reads.
+    let ro_pub_root = CleanDir::new();
+    let (m2, base2) = base_fixture();
+    base2.publish_result.set(Err(Error::Io));
+    let hook2 = ChmodHookHost::new(base2);
+    *hook2.chmod_on_publish.borrow_mut() = Some(ro_pub_root.path().to_path_buf());
+    assert_eq!(materialise(ro_pub_root.path(), &m2, &hook2), Err(Error::Io));
+    fs::set_permissions(ro_pub_root.path(), Permissions::from_mode(0o700)).unwrap();
+    hook2.inner.publish_result.set(Ok(()));
+    hook2.inner.reset_counts();
+    let recovered2 = materialise(ro_pub_root.path(), &m2, &hook2.inner).unwrap();
+    assert_eq!(hook2.inner.total_reads(), 0);
+    assert_eq!(hook2.inner.published_paths.borrow().len(), 1);
+    hook2.inner.reset_counts();
+    assert_eq!(
+        materialise(ro_pub_root.path(), &m2, &hook2.inner).unwrap(),
+        recovered2
+    );
+    assert_eq!(hook2.inner.total_reads(), 0);
+    assert!(hook2.inner.published_paths.borrow().is_empty());
+
+    // 3. Root made read-only during a succeeding published() fails clearing pending cleanly
+    // instead of silently returning Ok.
+    let ro_clear_root = CleanDir::new();
+    let (m3, base3) = base_fixture();
+    let hook3 = ChmodHookHost::new(base3);
+    *hook3.chmod_on_publish.borrow_mut() = Some(ro_clear_root.path().to_path_buf());
+    assert_eq!(
+        materialise(ro_clear_root.path(), &m3, &hook3),
+        Err(Error::Io)
+    );
+    fs::set_permissions(ro_clear_root.path(), Permissions::from_mode(0o700)).unwrap();
+    hook3.inner.reset_counts();
+    let recovered3 = materialise(ro_clear_root.path(), &m3, &hook3.inner).unwrap();
+    assert_eq!(hook3.inner.total_reads(), 0);
+    assert_eq!(hook3.inner.published_paths.borrow().len(), 1);
+    hook3.inner.reset_counts();
+    assert_eq!(
+        materialise(ro_clear_root.path(), &m3, &hook3.inner).unwrap(),
+        recovered3
+    );
+    assert!(hook3.inner.published_paths.borrow().is_empty());
+
+    // 4. Two concurrent replays of an unacknowledged mirror serialize under the lock so only
+    // one invokes published() and zero source reads happen.
+    let conc_root = CleanDir::new();
+    let (m4, seed_host) = base_fixture();
+    seed_host.publish_result.set(Err(Error::Io));
+    assert_eq!(
+        materialise(conc_root.path(), &m4, &seed_host),
+        Err(Error::Io)
+    );
+    let mut shared = SyncHost::from_fixture(&m4);
+    shared.publish_delay = Duration::from_millis(40);
+    let shared = Arc::new(shared);
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let root_path = conc_root.path().to_path_buf();
+        let m_clone = m4.clone();
+        let h_clone = Arc::clone(&shared);
+        let b_clone = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b_clone.wait();
+            materialise(&root_path, &m_clone, h_clone.as_ref())
+        }));
+    }
+    let first = handles.remove(0).join().unwrap().unwrap();
+    let second = handles.remove(0).join().unwrap().unwrap();
+    assert_eq!(first, second);
+    assert_eq!(shared.total_reads(), 0);
+    assert_eq!(shared.publish_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.max_in_flight.load(Ordering::SeqCst), 1);
+}
+
+fn assert_missing_root_concurrent_conflict() {
+    let holder = CleanDir::new();
+    let missing_root = holder.path().join("shared-missing-root");
+    let (mut m1, _) = base_fixture();
+    m1.commit = "commit-race-one".to_string();
+    let mut m2 = m1.clone();
+    m2.commit = "commit-race-two".to_string();
+
+    let mut h1 = SyncHost::from_fixture(&m1);
+    h1.data_delay = Duration::from_millis(25);
+    let mut h2 = SyncHost::from_fixture(&m2);
+    h2.data_delay = Duration::from_millis(25);
+    let h1 = Arc::new(h1);
+    let h2 = Arc::new(h2);
+    let barrier = Arc::new(Barrier::new(2));
+
+    let t1 = {
+        let root = missing_root.clone();
+        let m = m1.clone();
+        let h = Arc::clone(&h1);
+        let b = Arc::clone(&barrier);
+        thread::spawn(move || {
+            b.wait();
+            materialise(&root, &m, h.as_ref())
+        })
+    };
+    let t2 = {
+        let root = missing_root.clone();
+        let m = m2.clone();
+        let h = Arc::clone(&h2);
+        let b = Arc::clone(&barrier);
+        thread::spawn(move || {
+            b.wait();
+            materialise(&root, &m, h.as_ref())
+        })
+    };
+
+    let r1 = t1.join().unwrap();
+    let r2 = t2.join().unwrap();
+    let (winner, winner_m, winner_host, loser_host) = match (r1, r2) {
+        (Ok(p), Err(Error::Conflict)) => (p, &m1, &h1, &h2),
+        (Err(Error::Conflict), Ok(p)) => (p, &m2, &h2, &h1),
+        other => panic!("expected one Ok and one Conflict, got {other:?}"),
+    };
+    assert_eq!(winner_host.publish_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(loser_host.total_reads(), 0);
+    assert_eq!(loser_host.publish_calls.load(Ordering::SeqCst), 0);
+
+    let entries: Vec<_> = fs::read_dir(&missing_root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec![winner.file_name().unwrap().to_os_string()]);
+
+    let verify_host = SyncHost::from_fixture(winner_m);
+    assert_eq!(
+        materialise(&missing_root, winner_m, &verify_host).unwrap(),
+        winner
+    );
+    assert_eq!(verify_host.total_reads(), 0);
+    assert_eq!(verify_host.publish_calls.load(Ordering::SeqCst), 0);
 }
