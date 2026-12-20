@@ -1536,3 +1536,461 @@ fn assert_reentrant_publish_for_unrelated_key() {
 fn published_callback_stages_unrelated_key_without_deadlock() {
     assert_reentrant_publish_for_unrelated_key();
 }
+
+enum FailMode {
+    None,
+    CodeBadBytes,
+    CodeIoError,
+    RevokeGrantAtCall(usize),
+}
+
+struct GateHost {
+    code_store: BTreeMap<(String, PathBuf), Vec<u8>>,
+    data_store: BTreeMap<ContentHash, Vec<u8>>,
+    fail_mode: FailMode,
+    pause_on_code: Option<(Mutex<Option<mpsc::Sender<()>>>, Mutex<mpsc::Receiver<()>>)>,
+    pause_on_grant_call: Option<(
+        usize,
+        Mutex<Option<mpsc::Sender<()>>>,
+        Mutex<mpsc::Receiver<()>>,
+    )>,
+    grant_calls: AtomicUsize,
+    code_calls: AtomicUsize,
+    data_calls: AtomicUsize,
+    publish_calls: AtomicUsize,
+}
+
+impl GateHost {
+    fn from_manifest(m: &Manifest, entry_bytes: &[u8], data_bytes: &[u8]) -> Self {
+        let mut code_store = BTreeMap::new();
+        code_store.insert(
+            (m.commit.clone(), m.entry.path.clone()),
+            entry_bytes.to_vec(),
+        );
+        let mut data_store = BTreeMap::new();
+        for item in &m.inputs {
+            data_store.insert(item.digest, data_bytes.to_vec());
+        }
+        Self {
+            code_store,
+            data_store,
+            fail_mode: FailMode::None,
+            pause_on_code: None,
+            pause_on_grant_call: None,
+            grant_calls: AtomicUsize::new(0),
+            code_calls: AtomicUsize::new(0),
+            data_calls: AtomicUsize::new(0),
+            publish_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn total_reads(&self) -> usize {
+        self.code_calls.load(Ordering::SeqCst) + self.data_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl Host for GateHost {
+    fn grants(&self, _request: &Manifest) -> Grants {
+        let call = self.grant_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some((target_call, entered_tx, release_rx)) = &self.pause_on_grant_call {
+            if call == *target_call {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }
+        }
+        if let FailMode::RevokeGrantAtCall(target_call) = self.fail_mode {
+            if call == target_call {
+                return Grants {
+                    execution: true,
+                    source: true,
+                    destination: false,
+                };
+            }
+        }
+        Grants {
+            execution: true,
+            source: true,
+            destination: true,
+        }
+    }
+
+    fn code(&self, commit: &str, path: &Path) -> Result<Box<dyn Read>, Error> {
+        self.code_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some((entered_tx, release_rx)) = &self.pause_on_code {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        }
+        match self.fail_mode {
+            FailMode::CodeBadBytes => {
+                Ok(Box::new(Cursor::new(b"corrupted-entry-payload".to_vec())))
+            }
+            FailMode::CodeIoError => Err(Error::Io),
+            FailMode::None | FailMode::RevokeGrantAtCall(_) => match self
+                .code_store
+                .get(&(commit.to_string(), path.to_path_buf()))
+            {
+                Some(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
+                None => Err(Error::Invalid),
+            },
+        }
+    }
+
+    fn data(&self, digest: ContentHash) -> Result<Box<dyn Read>, Error> {
+        self.data_calls.fetch_add(1, Ordering::SeqCst);
+        match self.data_store.get(&digest) {
+            Some(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
+            None => Err(Error::Invalid),
+        }
+    }
+
+    fn published(&self, _mirror: &Path) -> Result<(), Error> {
+        self.publish_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn manifest_for_rollback_test(
+    key_tag: &[u8],
+    commit: &str,
+    entry_bytes: &[u8],
+    data_bytes: &[u8],
+) -> Manifest {
+    let entry = input("code/run.sh", entry_bytes);
+    let data = input("data/in.bin", data_bytes);
+    Manifest {
+        key: key(key_tag),
+        issuer: machine(b"issuer-rollback"),
+        target: machine(b"target-rollback"),
+        commit: commit.to_string(),
+        allowance: entry.bytes + data.bytes,
+        entry,
+        inputs: vec![data],
+        cwd: PathBuf::from("work"),
+    }
+}
+
+fn wait_until_dir_empty(dir: &Path, timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match fs::read_dir(dir) {
+            Ok(mut entries) => {
+                if entries.next().is_none() {
+                    return;
+                }
+            }
+            Err(err) => panic!("root disappeared while dir_lock was held: {err}"),
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for temp staging dir to be removed"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn assert_verified_mirror_only(
+    root: &Path,
+    mirror: &Path,
+    manifest: &Manifest,
+    entry_bytes: &[u8],
+    data_bytes: &[u8],
+) {
+    assert_eq!(
+        fs::read(mirror.join(&manifest.entry.path)).unwrap(),
+        entry_bytes
+    );
+    assert_eq!(
+        fs::read(mirror.join(&manifest.inputs[0].path)).unwrap(),
+        data_bytes
+    );
+    assert_eq!(
+        fs::symlink_metadata(mirror).unwrap().permissions().mode() & 0o777,
+        0o500
+    );
+    assert_eq!(
+        fs::symlink_metadata(mirror.join(&manifest.entry.path))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+    assert_eq!(
+        fs::symlink_metadata(mirror.join(&manifest.inputs[0].path))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+    let entries: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec![mirror.file_name().unwrap().to_os_string()]);
+
+    let replay_host = GateHost::from_manifest(manifest, entry_bytes, data_bytes);
+    assert_eq!(materialise(root, manifest, &replay_host).unwrap(), mirror);
+    assert_eq!(replay_host.total_reads(), 0);
+    assert_eq!(replay_host.publish_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn missing_root_rollback_respects_dir_lock_and_concurrent_caller() {
+    let entry_a = b"#!/bin/sh\necho rollback-a\n";
+    let data_a = b"rollback-payload-a";
+    let entry_b = b"#!/bin/sh\necho rollback-b\n";
+    let data_b = b"rollback-payload-b";
+
+    let manifest_a = manifest_for_rollback_test(b"rollback-key-a", "commit-rb-a", entry_a, data_a);
+    let manifest_b = manifest_for_rollback_test(b"rollback-key-b", "commit-rb-b", entry_b, data_b);
+
+    // 1. Deterministic dir_lock exclusion: while an external caller holds flock on a newly created
+    // nested root, caller A's RootGuard rollback must block on dir_lock instead of unlinking root,
+    // and then cleanly remove both root and its newly created parent once dir_lock is released.
+    {
+        let holder = CleanDir::new();
+        let nested_parent = holder.path().join("missing-parent");
+        let missing_root = nested_parent.join("missing-root");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let mut host_a = GateHost::from_manifest(&manifest_a, entry_a, data_a);
+        host_a.fail_mode = FailMode::CodeBadBytes;
+        host_a.pause_on_code = Some((Mutex::new(Some(entered_tx)), Mutex::new(release_rx)));
+        let host_a = Arc::new(host_a);
+
+        let root_a = missing_root.clone();
+        let m_a = manifest_a.clone();
+        let h_a = Arc::clone(&host_a);
+        let worker_a = thread::spawn(move || {
+            let res = materialise(&root_a, &m_a, h_a.as_ref());
+            let _ = done_tx.send(res);
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("caller A did not enter populate_temp_dir");
+        let lock_file = fs::File::open(&missing_root).expect("missing_root must exist");
+        lock_file
+            .try_lock()
+            .expect("dir_lock must not be held during populate_temp_dir");
+        let before_meta = fs::symlink_metadata(&missing_root).unwrap();
+        let before_id = (before_meta.dev(), before_meta.ino());
+
+        release_tx.send(()).unwrap();
+        wait_until_dir_empty(&missing_root, Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(40));
+
+        assert!(
+            matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "caller A completed rollback without waiting for dir_lock"
+        );
+        let during_meta = fs::symlink_metadata(&missing_root)
+            .expect("caller A unlinked root out from under held dir_lock");
+        assert_eq!((during_meta.dev(), during_meta.ino()), before_id);
+
+        drop(lock_file);
+        assert_eq!(
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("caller A hung after dir_lock release"),
+            Err(Error::Pin)
+        );
+        worker_a.join().unwrap();
+        assert_eq!(host_a.publish_calls.load(Ordering::SeqCst), 0);
+        assert!(!missing_root.exists());
+        assert!(!nested_parent.exists());
+    }
+
+    // 2. Deterministic concurrent caller B entering materialise while caller A fails in
+    // populate_temp_dir on the same newly created root: root identity stays intact and B succeeds.
+    {
+        let holder = CleanDir::new();
+        let missing_root = holder.path().join("concurrent-populate-root");
+        let (a_entered_tx, a_entered_rx) = mpsc::channel();
+        let (a_release_tx, a_release_rx) = mpsc::channel();
+        let (b_entered_tx, b_entered_rx) = mpsc::channel();
+        let (b_release_tx, b_release_rx) = mpsc::channel();
+
+        let mut host_a = GateHost::from_manifest(&manifest_a, entry_a, data_a);
+        host_a.fail_mode = FailMode::CodeBadBytes;
+        host_a.pause_on_code = Some((Mutex::new(Some(a_entered_tx)), Mutex::new(a_release_rx)));
+        let host_a = Arc::new(host_a);
+
+        let mut host_b = GateHost::from_manifest(&manifest_b, entry_b, data_b);
+        host_b.pause_on_code = Some((Mutex::new(Some(b_entered_tx)), Mutex::new(b_release_rx)));
+        let host_b = Arc::new(host_b);
+
+        let worker_a = {
+            let root = missing_root.clone();
+            let m = manifest_a.clone();
+            let h = Arc::clone(&host_a);
+            thread::spawn(move || materialise(&root, &m, h.as_ref()))
+        };
+
+        a_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("caller A did not enter populate_temp_dir");
+        let initial_meta = fs::symlink_metadata(&missing_root).unwrap();
+        let initial_id = (initial_meta.dev(), initial_meta.ino());
+
+        let worker_b = {
+            let root = missing_root.clone();
+            let m = manifest_b.clone();
+            let h = Arc::clone(&host_b);
+            thread::spawn(move || materialise(&root, &m, h.as_ref()))
+        };
+
+        b_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("caller B did not enter populate_temp_dir");
+
+        a_release_tx.send(()).unwrap();
+        assert_eq!(worker_a.join().unwrap(), Err(Error::Pin));
+        assert_eq!(host_a.publish_calls.load(Ordering::SeqCst), 0);
+
+        let after_a_meta = fs::symlink_metadata(&missing_root)
+            .expect("caller A rollback unlinked root while caller B was staging");
+        assert_eq!((after_a_meta.dev(), after_a_meta.ino()), initial_id);
+
+        b_release_tx.send(()).unwrap();
+        let mirror_b = worker_b.join().unwrap().unwrap();
+        assert_eq!(host_b.publish_calls.load(Ordering::SeqCst), 1);
+        assert_verified_mirror_only(&missing_root, &mirror_b, &manifest_b, entry_b, data_b);
+    }
+
+    // 3. Direct dir_lock handoff on an empty root between caller A's RootGuard rollback (after
+    // failing in populate_temp_dir or post-populate require_grants) and concurrent caller B.
+    for round in 0..12 {
+        let holder = CleanDir::new();
+        let missing_root = holder.path().join(format!("handoff-root-{round}"));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let mut host_a = GateHost::from_manifest(&manifest_a, entry_a, data_a);
+        let expected_err = match round % 3 {
+            0 => {
+                host_a.fail_mode = FailMode::CodeBadBytes;
+                host_a.pause_on_code = Some((Mutex::new(Some(entered_tx)), Mutex::new(release_rx)));
+                Error::Pin
+            }
+            1 => {
+                host_a.fail_mode = FailMode::CodeIoError;
+                host_a.pause_on_code = Some((Mutex::new(Some(entered_tx)), Mutex::new(release_rx)));
+                Error::Io
+            }
+            _ => {
+                // Call 1: initial require_grants; Call 2: input loop; Call 3: post-populate.
+                host_a.fail_mode = FailMode::RevokeGrantAtCall(3);
+                host_a.pause_on_grant_call =
+                    Some((3, Mutex::new(Some(entered_tx)), Mutex::new(release_rx)));
+                Error::Authority
+            }
+        };
+        let host_a = Arc::new(host_a);
+        let host_b = Arc::new(GateHost::from_manifest(&manifest_b, entry_b, data_b));
+
+        let worker_a = {
+            let root = missing_root.clone();
+            let m = manifest_a.clone();
+            let h = Arc::clone(&host_a);
+            thread::spawn(move || materialise(&root, &m, h.as_ref()))
+        };
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("caller A did not reach failure point");
+        let lock_file = fs::File::open(&missing_root).expect("missing_root must exist");
+        lock_file
+            .try_lock()
+            .expect("dir_lock must be unlocked before failure point");
+        let before_meta = fs::symlink_metadata(&missing_root).unwrap();
+
+        release_tx.send(()).unwrap();
+        wait_until_dir_empty(&missing_root, Duration::from_secs(5));
+        let during_meta =
+            fs::symlink_metadata(&missing_root).expect("root unlinked while dir_lock was held");
+        assert_eq!(
+            (during_meta.dev(), during_meta.ino()),
+            (before_meta.dev(), before_meta.ino())
+        );
+
+        let worker_b = {
+            let root = missing_root.clone();
+            let m = manifest_b.clone();
+            let h = Arc::clone(&host_b);
+            thread::spawn(move || materialise(&root, &m, h.as_ref()))
+        };
+        thread::sleep(Duration::from_millis(5));
+        drop(lock_file);
+
+        assert_eq!(worker_a.join().unwrap(), Err(expected_err));
+        assert_eq!(host_a.publish_calls.load(Ordering::SeqCst), 0);
+        let mirror_b = worker_b
+            .join()
+            .unwrap()
+            .expect("concurrent caller B failed with ENOENT/Error::Io during caller A rollback");
+        assert_eq!(host_b.publish_calls.load(Ordering::SeqCst), 1);
+        assert_verified_mirror_only(&missing_root, &mirror_b, &manifest_b, entry_b, data_b);
+    }
+
+    // 4. Un-gated barrier race across missing roots: caller A fails in populate_temp_dir or
+    // post-populate require_grants while concurrent caller B stages an unrelated key.
+    for round in 0..16 {
+        let holder = CleanDir::new();
+        let missing_root = holder.path().join(format!("barrier-race-root-{round}"));
+        let mut host_a = GateHost::from_manifest(&manifest_a, entry_a, data_a);
+        let expected_err = if round % 2 == 0 {
+            host_a.fail_mode = FailMode::CodeBadBytes;
+            Error::Pin
+        } else {
+            host_a.fail_mode = FailMode::RevokeGrantAtCall(3);
+            Error::Authority
+        };
+        let host_a = Arc::new(host_a);
+        let host_b = Arc::new(GateHost::from_manifest(&manifest_b, entry_b, data_b));
+        let barrier = Arc::new(Barrier::new(2));
+
+        let worker_a = {
+            let root = missing_root.clone();
+            let m = manifest_a.clone();
+            let h = Arc::clone(&host_a);
+            let b = Arc::clone(&barrier);
+            thread::spawn(move || {
+                b.wait();
+                materialise(&root, &m, h.as_ref())
+            })
+        };
+        let worker_b = {
+            let root = missing_root.clone();
+            let m = manifest_b.clone();
+            let h = Arc::clone(&host_b);
+            let b = Arc::clone(&barrier);
+            thread::spawn(move || {
+                b.wait();
+                materialise(&root, &m, h.as_ref())
+            })
+        };
+
+        assert_eq!(worker_a.join().unwrap(), Err(expected_err));
+        assert_eq!(host_a.publish_calls.load(Ordering::SeqCst), 0);
+        let mirror_b = worker_b
+            .join()
+            .unwrap()
+            .expect("concurrent caller B must succeed cleanly");
+        assert_eq!(host_b.publish_calls.load(Ordering::SeqCst), 1);
+        assert_verified_mirror_only(&missing_root, &mirror_b, &manifest_b, entry_b, data_b);
+    }
+}

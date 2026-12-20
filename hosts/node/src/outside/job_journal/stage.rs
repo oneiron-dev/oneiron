@@ -66,28 +66,26 @@ pub trait Host {
 pub fn materialise(root: &Path, m: &Manifest, host: &dyn Host) -> Result<PathBuf, Error> {
     require_grants(host, m)?;
     let plan = ValidatedManifest::build(m)?;
-    let (mut session, dir_lock, state) = prepare_and_lock_key(root, &plan)?;
+    let (mut locked, state) = prepare_and_lock_key(root, &plan)?;
 
-    let mirror = session.abs_root.join(&plan.mirror_name);
-    let pending = session.abs_root.join(&plan.pending_name);
+    let mirror = locked.abs_root().join(&plan.mirror_name);
+    let pending = locked.abs_root().join(&plan.pending_name);
     if let Some(pending_ack) = state.warm_pending() {
-        session.root_guard.disarm();
-        drop(dir_lock);
+        locked.disarm_root_guard();
+        let session = locked.unlock();
         return finish_warm_path(&session, &mirror, &pending, host, &plan, pending_ack);
     }
 
-    let mut temp_guard = create_temp_dir(&session.abs_root)?;
-    drop(dir_lock);
+    let staged = locked.create_temp_and_unlock()?;
 
-    populate_temp_dir(&temp_guard.path, m, host, &plan)?;
+    populate_temp_dir(&staged.temp_guard.path, m, host, &plan)?;
     require_grants(host, m)?;
 
-    match commit_publish_under_dir_lock(&mut session, &mut temp_guard, &mirror, &pending, &plan)? {
-        PublishOutcome::AlreadyWarm { pending_ack } => {
-            drop(temp_guard);
+    match commit_publish_under_dir_lock(staged, &mirror, &pending, &plan)? {
+        (session, PublishOutcome::AlreadyWarm { pending_ack }) => {
             finish_warm_path(&session, &mirror, &pending, host, &plan, pending_ack)
         }
-        PublishOutcome::Published(writable_pending) => complete_writable_publication(
+        (session, PublishOutcome::Published(writable_pending)) => complete_writable_publication(
             &session,
             &mirror,
             &pending,
@@ -297,8 +295,13 @@ fn register_part_prefixes(dir_set: &mut BTreeSet<PathBuf>, parts: &[OsString]) {
     }
 }
 
+struct CreatedDir {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
 struct RootGuard {
-    created_dirs: Vec<PathBuf>,
+    created_dirs: Vec<CreatedDir>,
 }
 
 impl RootGuard {
@@ -311,14 +314,88 @@ impl RootGuard {
     fn disarm(&mut self) {
         self.created_dirs.clear();
     }
+
+    fn matches_root(&self, abs_root: &Path, root_id: (u64, u64)) -> bool {
+        match self.created_dirs.last() {
+            Some(deepest) if deepest.path == abs_root => deepest.id == root_id,
+            _ => true,
+        }
+    }
+
+    fn rollback_with_held_lock(&mut self, abs_root: &Path, root_id: (u64, u64), dir_lock: File) {
+        let dirs = std::mem::take(&mut self.created_dirs);
+        if dirs.is_empty() {
+            drop(dir_lock);
+            return;
+        }
+        let mut iter = dirs.into_iter().rev().peekable();
+        if iter.peek().is_some_and(|dir| dir.path == abs_root) {
+            let deepest = iter.next().expect("peeked deepest created dir");
+            let removed = remove_dir_under_held_lock(&deepest, root_id, &dir_lock);
+            drop(dir_lock);
+            if !removed {
+                return;
+            }
+        } else {
+            drop(dir_lock);
+        }
+        for dir in iter {
+            if !lock_and_remove_dir(&dir) {
+                break;
+            }
+        }
+    }
+
+    fn rollback_unlocked(&mut self) {
+        let dirs = std::mem::take(&mut self.created_dirs);
+        for dir in dirs.into_iter().rev() {
+            if !lock_and_remove_dir(&dir) {
+                break;
+            }
+        }
+    }
 }
 
 impl Drop for RootGuard {
     fn drop(&mut self) {
-        for dir in self.created_dirs.iter().rev() {
-            let _ = fs::remove_dir(dir);
-        }
+        self.rollback_unlocked();
     }
+}
+
+fn dir_is_empty(path: &Path) -> bool {
+    match fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(_) => false,
+    }
+}
+
+fn remove_dir_under_held_lock(dir: &CreatedDir, root_id: (u64, u64), dir_lock: &File) -> bool {
+    if dir.id != root_id {
+        return false;
+    }
+    let Ok(Some(cur_id)) = verify_locked_dir(&dir.path, dir_lock) else {
+        return false;
+    };
+    if cur_id != dir.id || !dir_is_empty(&dir.path) {
+        return false;
+    }
+    fs::remove_dir(&dir.path).is_ok()
+}
+
+fn lock_and_remove_dir(dir: &CreatedDir) -> bool {
+    if !matches!(check_component_dir(&dir.path), Ok(true)) {
+        return false;
+    }
+    let Ok(Some(dir_lock)) = lock_directory_if_present(&dir.path) else {
+        return false;
+    };
+    let Ok(Some(cur_id)) = verify_locked_dir(&dir.path, &dir_lock) else {
+        return false;
+    };
+    if cur_id != dir.id || !dir_is_empty(&dir.path) {
+        return false;
+    }
+    fs::remove_dir(&dir.path).is_ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -393,6 +470,91 @@ struct KeySession {
     _key_lock: KeyLockGuard,
 }
 
+struct LockedKeySession {
+    dir_lock: Option<File>,
+    session: Option<KeySession>,
+}
+
+impl LockedKeySession {
+    fn from_parts(session: KeySession, dir_lock: File) -> Self {
+        Self {
+            dir_lock: Some(dir_lock),
+            session: Some(session),
+        }
+    }
+
+    fn abs_root(&self) -> &Path {
+        &self
+            .session
+            .as_ref()
+            .expect("locked session active")
+            .abs_root
+    }
+
+    fn dir_lock(&self) -> &File {
+        self.dir_lock.as_ref().expect("locked session active")
+    }
+
+    fn disarm_root_guard(&mut self) {
+        self.session
+            .as_mut()
+            .expect("locked session active")
+            .root_guard
+            .disarm();
+    }
+
+    fn unlock(mut self) -> KeySession {
+        drop(self.dir_lock.take());
+        self.session.take().expect("locked session active")
+    }
+
+    fn create_temp_and_unlock(self) -> Result<StagedWork, Error> {
+        let temp_guard = create_temp_dir(self.abs_root())?;
+        let session = self.unlock();
+        Ok(StagedWork {
+            temp_guard,
+            session,
+        })
+    }
+}
+
+impl Drop for LockedKeySession {
+    fn drop(&mut self) {
+        if let (Some(mut session), Some(dir_lock)) = (self.session.take(), self.dir_lock.take()) {
+            session.root_guard.rollback_with_held_lock(
+                &session.abs_root,
+                session.root_id,
+                dir_lock,
+            );
+            drop(session);
+        }
+    }
+}
+
+// Field order is load-bearing: `temp_guard` drops before `session` so `.stage-*` is removed
+// before `RootGuard` rolls back a newly created root under `dir_lock`.
+struct StagedWork {
+    temp_guard: TempGuard,
+    session: KeySession,
+}
+
+impl StagedWork {
+    fn lock_verified_dir(self) -> Result<LockedStagedWork, Error> {
+        let dir_lock = lock_verified_session_dir(&self.session)?;
+        Ok(LockedStagedWork {
+            temp_guard: self.temp_guard,
+            locked: LockedKeySession::from_parts(self.session, dir_lock),
+        })
+    }
+}
+
+// Field order is load-bearing: `temp_guard` drops before `locked` so `.stage-*` is removed
+// before `LockedKeySession::drop` rolls back `RootGuard` under the held `dir_lock`.
+struct LockedStagedWork {
+    temp_guard: TempGuard,
+    locked: LockedKeySession,
+}
+
 enum CreateOutcome {
     Ready(RootGuard),
     Retry,
@@ -401,12 +563,12 @@ enum CreateOutcome {
 fn prepare_and_lock_key(
     root: &Path,
     plan: &ValidatedManifest,
-) -> Result<(KeySession, File, RootState), Error> {
+) -> Result<(LockedKeySession, RootState), Error> {
     let raw = root.as_os_str().as_bytes();
     if raw.is_empty() || raw.contains(&0) {
         return Err(Error::Invalid);
     }
-    for _ in 0..8 {
+    for _ in 0..16 {
         let (abs_root, to_create) = inspect_root_components(root)?;
         if !to_create.is_empty() && plan.over_allowance {
             return Err(Error::Pin);
@@ -425,6 +587,9 @@ fn prepare_and_lock_key(
             };
             root_id
         };
+        if !root_guard.matches_root(&abs_root, root_id) {
+            root_guard.disarm();
+        }
         let key_lock = acquire_key_lock(KeyLockId {
             dev: root_id.0,
             ino: root_id.1,
@@ -441,16 +606,19 @@ fn prepare_and_lock_key(
             root_guard.disarm();
             continue;
         }
-        let mut session = KeySession {
-            abs_root,
-            root_id,
-            root_guard,
-            _key_lock: key_lock,
-        };
-        let state = match scan_root(&session.abs_root, plan) {
+        let mut locked = LockedKeySession::from_parts(
+            KeySession {
+                abs_root,
+                root_id,
+                root_guard,
+                _key_lock: key_lock,
+            },
+            dir_lock,
+        );
+        let state = match scan_root(locked.abs_root(), plan) {
             Ok(state) => state,
             Err(Error::Conflict) => {
-                session.root_guard.disarm();
+                locked.disarm_root_guard();
                 return Err(Error::Conflict);
             }
             Err(err) => return Err(err),
@@ -458,7 +626,7 @@ fn prepare_and_lock_key(
         if plan.over_allowance {
             return Err(Error::Pin);
         }
-        return Ok((session, dir_lock, state));
+        return Ok((locked, state));
     }
     Err(Error::Io)
 }
@@ -538,7 +706,22 @@ fn prepare_root_dirs(to_create: &[PathBuf]) -> Result<CreateOutcome, Error> {
     let mut guard = RootGuard::none();
     for dir in to_create {
         match DirBuilder::new().mode(DIR_WRITABLE).create(dir) {
-            Ok(()) => guard.created_dirs.push(dir.clone()),
+            Ok(()) => {
+                let meta = match fs::symlink_metadata(dir) {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        return Ok(CreateOutcome::Retry);
+                    }
+                    Err(err) => return Err(io(err)),
+                };
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(Error::Invalid);
+                }
+                guard.created_dirs.push(CreatedDir {
+                    path: dir.clone(),
+                    id: (meta.dev(), meta.ino()),
+                });
+            }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
                 if !check_component_dir(dir)? {
                     return Ok(CreateOutcome::Retry);
@@ -742,37 +925,47 @@ impl Drop for PendingGuard {
 }
 
 fn commit_publish_under_dir_lock(
-    session: &mut KeySession,
-    temp_guard: &mut TempGuard,
+    staged: StagedWork,
     mirror: &Path,
     pending: &Path,
     plan: &ValidatedManifest,
-) -> Result<PublishOutcome, Error> {
-    let dir_lock = lock_verified_session_dir(session)?;
-    let state = match scan_root(&session.abs_root, plan) {
+) -> Result<(KeySession, PublishOutcome), Error> {
+    let mut locked_staged = staged.lock_verified_dir()?;
+    let state = match scan_root(locked_staged.locked.abs_root(), plan) {
         Ok(state) => state,
         Err(Error::Conflict) => {
-            session.root_guard.disarm();
+            locked_staged.locked.disarm_root_guard();
             return Err(Error::Conflict);
         }
         Err(err) => return Err(err),
     };
     let stale_pending = match state {
         RootState::Warm { pending_ack } => {
-            session.root_guard.disarm();
-            return Ok(PublishOutcome::AlreadyWarm { pending_ack });
+            locked_staged.locked.disarm_root_guard();
+            let LockedStagedWork { temp_guard, locked } = locked_staged;
+            drop(temp_guard);
+            let session = locked.unlock();
+            return Ok((session, PublishOutcome::AlreadyWarm { pending_ack }));
         }
         RootState::Cold { stale_pending } => stale_pending,
     };
-    ensure_absent(mirror)?;
+    if let Err(err) = ensure_absent(mirror) {
+        if err == Error::Conflict {
+            locked_staged.locked.disarm_root_guard();
+        }
+        return Err(err);
+    }
     let (mut pending_guard, writable) =
-        create_pending_ack_locked(&dir_lock, pending, stale_pending)?;
-    fs::rename(&temp_guard.path, mirror).map_err(io)?;
-    temp_guard.disarm();
-    session.root_guard.disarm();
+        create_pending_ack_locked(locked_staged.locked.dir_lock(), pending, stale_pending)?;
+    fs::rename(&locked_staged.temp_guard.path, mirror).map_err(io)?;
+    locked_staged.temp_guard.disarm();
+    locked_staged.locked.disarm_root_guard();
     pending_guard.disarm();
-    dir_lock.sync_all().map_err(io)?;
-    Ok(PublishOutcome::Published(writable))
+    locked_staged.locked.dir_lock().sync_all().map_err(io)?;
+    let LockedStagedWork { temp_guard, locked } = locked_staged;
+    drop(temp_guard);
+    let session = locked.unlock();
+    Ok((session, PublishOutcome::Published(writable)))
 }
 
 fn finish_warm_path(
@@ -1587,5 +1780,68 @@ mod tests {
         let mut dot_input = base;
         dot_input.inputs[0].path = PathBuf::from(".");
         check_materialise_rejected(bad_root.path(), &dot_input, &host).unwrap();
+    }
+
+    #[test]
+    fn locked_session_drop_rolls_back_under_held_dir_lock_without_deadlock() {
+        let holder = TestDir::new();
+        let nested_parent = holder.path().join("locked-drop-parent");
+        let missing_root = nested_parent.join("root");
+        let (m, _host) = sample_fixture();
+        let plan = ValidatedManifest::build(&m).unwrap();
+
+        let (locked, state) = prepare_and_lock_key(&missing_root, &plan).unwrap();
+        assert_eq!(
+            state,
+            RootState::Cold {
+                stale_pending: false
+            }
+        );
+        assert!(missing_root.is_dir());
+
+        let probe = File::open(&missing_root).unwrap();
+        assert!(
+            probe.try_lock().is_err(),
+            "LockedKeySession must hold dir_lock"
+        );
+        drop(probe);
+
+        drop(locked);
+        assert!(!missing_root.exists());
+        assert!(!nested_parent.exists());
+    }
+
+    #[test]
+    fn root_guard_skips_non_empty_or_replaced_dir() {
+        let holder = TestDir::new();
+        let dir_non_empty = holder.path().join("non-empty-root");
+        let CreateOutcome::Ready(guard_non_empty) =
+            prepare_root_dirs(std::slice::from_ref(&dir_non_empty)).unwrap()
+        else {
+            panic!("expected Ready");
+        };
+        fs::write(dir_non_empty.join("keep"), b"busy").unwrap();
+        drop(guard_non_empty);
+        assert!(dir_non_empty.is_dir());
+        assert!(dir_non_empty.join("keep").is_file());
+
+        let dir_replaced = holder.path().join("replaced-root");
+        let CreateOutcome::Ready(guard_replaced) =
+            prepare_root_dirs(std::slice::from_ref(&dir_replaced)).unwrap()
+        else {
+            panic!("expected Ready");
+        };
+        let old_meta = fs::symlink_metadata(&dir_replaced).unwrap();
+        fs::remove_dir(&dir_replaced).unwrap();
+        // Create a different directory at another path first, then recreate the target path so
+        // the replacement gets a distinct inode if the filesystem immediately reuses freed inodes.
+        let decoy = holder.path().join("decoy-inode");
+        fs::create_dir(&decoy).unwrap();
+        fs::create_dir(&dir_replaced).unwrap();
+        let new_meta = fs::symlink_metadata(&dir_replaced).unwrap();
+        drop(guard_replaced);
+        if (new_meta.dev(), new_meta.ino()) != (old_meta.dev(), old_meta.ino()) {
+            assert!(dir_replaced.is_dir());
+        }
     }
 }
