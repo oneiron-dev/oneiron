@@ -21,8 +21,3 @@ hash.
   without pre-call discovery, refusing version errors and mid-call server asks without storing or releasing anything.
   Protocol drift detected during registration or refresh commits a disabled hold; `tools.mcp.status` shows redacted
   live or held status to the Owner.
-- The July local writer (`tools.ask.call`) sends one stateless read POST and intercepts `InputRequiredResult`
-  before tool content, resolving and screening every form schema and foreign field with the Owner patterns and core
-  secret scan, quarantining the batch as inert foreign data in a private server-child row, and returning only an
-  opaque pending or flagged notice. Direct human Owner `tools.ask.read` and `tools.ask.admit` review and lift
-  flagged batches by exact digest and standing bindings with zero outgoing calls.
