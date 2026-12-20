@@ -294,7 +294,10 @@ fn the_findings_written_for_a_review_are_its_ids_only_rows_and_a_triage_shown_fe
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 ec7f1ae92e350605246fd3b4f3ad81d021f626d93ecca628114b10f58c35fb0a");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 25d19a7cbe85a2e9ae64ce7a3b47f612decfb52ab835f68802b2021440139804",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]

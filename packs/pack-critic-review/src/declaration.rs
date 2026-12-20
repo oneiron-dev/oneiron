@@ -14,7 +14,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's seed of exploration, 0.35 (old `DEFAULT_UCB_EXPLORATION`), per mille: a Setting's value has no fraction.
 pub const EXPLORE_PER_MILLE: i64 = 350;
