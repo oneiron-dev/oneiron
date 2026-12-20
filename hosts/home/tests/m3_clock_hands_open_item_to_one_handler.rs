@@ -23,6 +23,7 @@ use tempfile::TempDir;
 const LIMIT: Duration = Duration::from_secs(45);
 const POLL: Duration = Duration::from_millis(100);
 const KINDS: [&str; 3] = ["fetch", "queue-order", "picture"];
+const COMPANY: &str = "P";
 
 fn id(v: &Value) -> Id {
     serde_json::from_value(v.clone()).unwrap()
@@ -197,13 +198,20 @@ impl Home {
         );
         who
     }
+    fn key_dir(&self, seat: &str) -> PathBuf {
+        let folder = match seat {
+            "lead" | "carrier" => format!("{seat}-{COMPANY}"),
+            _ => seat.to_owned(),
+        };
+        self.root.path().join(folder)
+    }
     fn seat(&self, label: &str) -> Id {
         let who = self.person(label);
         self.at(
             "machine.name_agent",
             json!({"agent":who,"machine":self.status["machine"],"moved_from":null}),
         );
-        let key = OwnKey::make(&self.root.path().join(label)).unwrap();
+        let key = OwnKey::make(&self.key_dir(label)).unwrap();
         self.at(
             "people.enrol_key",
             json!(key.enrol_args(
@@ -214,7 +222,7 @@ impl Home {
         who
     }
     fn invoke(&self, seat: &str, params: Value) -> Value {
-        let key = OwnKey::open(&self.root.path().join(seat)).unwrap();
+        let key = OwnKey::open(&self.key_dir(seat)).unwrap();
         door::call_as(&self.seats, &key, &params.to_string())
             .unwrap()
             .0
@@ -453,7 +461,8 @@ impl Lab {
         chmod(&harness, 0o700);
         let cmd = program(d);
         let path = Path::new(cmd.get_program());
-        let lead_key = d.join("lead");
+        let lead_key = h.key_dir("lead");
+        let carrier_key = h.key_dir("carrier");
         let mcp = json!({"mcpServers":{"oneiron":{
             "command":path, "args":["--as",lead_key,"mcp"],
             "env":{
@@ -463,10 +472,36 @@ impl Lab {
         }}});
         fs::write(d.join("new/.mcp.json"), mcp.to_string()).unwrap();
         let receivers: Vec<_> = self.peers.iter().map(|p| &p.receiver).collect();
-        let profile = json!({"vault":h.status["vault"],"place":h.place,"room":h.room,"lead":self.lead,"carrier":self.carrier,"seats":h.seats,"carrier_key":d.join("carrier"),"lead_key":lead_key,"new":d.join("new"),"program":path,"harness":harness,"resume":"fixed-session","receivers":receivers});
+        let profile = json!({"vault":h.status["vault"],"place":h.place,"room":h.room,"lead":self.lead,"carrier":self.carrier,"seats":h.seats,"carrier_key":carrier_key,"lead_key":lead_key,"new":d.join("new"),"program":path,"harness":harness,"resume":"fixed-session","receivers":receivers});
         let file = d.join("profile");
         fs::write(&file, profile.to_string()).unwrap();
         chmod(&file, 0o600);
+        let lead_made = lead_key.with_added_extension("made");
+        fs::write(
+            &lead_made,
+            format!(
+                "company={COMPANY}\nroom={}\nperson={}\nplace={}\nnew_seat={}\n",
+                id(&h.room).to_hex(),
+                self.lead.to_hex(),
+                h.place,
+                d.join("new").display()
+            ),
+        )
+        .unwrap();
+        chmod(&lead_made, 0o600);
+        let carrier_made = carrier_key.with_added_extension("made");
+        fs::write(
+            &carrier_made,
+            format!(
+                "company={COMPANY}\nroom={}\nperson={}\nplace={}\nkey={}\n",
+                id(&h.room).to_hex(),
+                self.carrier.to_hex(),
+                h.place,
+                json!(OwnKey::open(&carrier_key).unwrap().public())
+            ),
+        )
+        .unwrap();
+        chmod(&carrier_made, 0o600);
         host_node::clock::read_profile(&file).unwrap();
     }
     fn request(&self, kind: &str, text: &str) -> Id {
@@ -940,7 +975,7 @@ fn removed_carrier_cannot_handoff() {
     let mut clock = l.start();
     clock.until("first handoff", || l.all_received());
     l.assert_receipts(&[first]);
-    let key = OwnKey::open(&l.h.root.path().join("carrier")).unwrap();
+    let key = OwnKey::open(&l.h.key_dir("carrier")).unwrap();
     l.h.vault(
         "people.remove_key",
         json!({"person":l.carrier,"key":key.public()}),
