@@ -19,7 +19,6 @@ use pack_model_routing::job_offer::{
 use pack_model_routing::{keys as model_keys, kinds as model_kinds, role_binding};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Product {
@@ -175,18 +174,17 @@ fn map_skip(skip: Skip) -> Exclusion {
 }
 
 pub(crate) fn is_plain_rel(path: &str) -> bool {
-    if path.is_empty() || path.trim().is_empty() || path.bytes().any(|b| b == 0) {
+    if path.is_empty()
+        || path.trim().is_empty()
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
         return false;
     }
-    let p = Path::new(path);
-    let mut count = 0usize;
-    for comp in p.components() {
-        match comp {
-            Component::Normal(_) => count += 1,
-            _ => return false,
-        }
-    }
-    count > 0
+    path.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 pub(crate) fn decode_plan_v1(rule: &str) -> Option<Selection> {
@@ -224,9 +222,9 @@ pub(crate) fn validate_dispatch_shape(
         return Err(Error::Invalid);
     }
     let mut seen_paths = BTreeSet::new();
-    seen_paths.insert(PathBuf::from(&dispatch.entry));
+    seen_paths.insert(dispatch.entry.as_str());
     for (name, _) in &dispatch.inputs {
-        if !is_plain_rel(name) || !seen_paths.insert(PathBuf::from(name)) {
+        if !is_plain_rel(name) || !seen_paths.insert(name.as_str()) {
             return Err(Error::Invalid);
         }
     }
@@ -1004,5 +1002,119 @@ mod tests {
             shown: Err(PlanRefusal::NoAnswer),
         };
         assert_eq!(prepare(&sample_dispatch(), &no_facts), Err(Error::NoAnswer));
+    }
+
+    #[test]
+    fn prepare_rejects_non_canonical_entry_and_input_paths() {
+        let cat = sample_catalogue();
+        let bad_paths = [
+            "bin/worker/",
+            "data/./in.txt",
+            "data//in.txt",
+            "data\\in.txt",
+            "/abs",
+            "../up",
+            "a/../b",
+            ".",
+            "..",
+            "",
+            "   ",
+            "data/\0in.txt",
+            "data/\nin.txt",
+            "data/\x7fin.txt",
+        ];
+        for bad in bad_paths {
+            let mut bad_entry = sample_dispatch();
+            bad_entry.entry = bad.into();
+            assert_eq!(
+                prepare(&bad_entry, &cat),
+                Err(Error::Invalid),
+                "entry {bad:?} must fail with Error::Invalid"
+            );
+
+            let mut bad_input = sample_dispatch();
+            bad_input.inputs = vec![(bad.into(), file_hash(b"input"))];
+            assert_eq!(
+                prepare(&bad_input, &cat),
+                Err(Error::Invalid),
+                "input {bad:?} must fail with Error::Invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_skips_carried_paid_by_use_offer_with_cost_and_selects_plan() {
+        let mut cat = sample_catalogue();
+        if let Ok(facts) = &mut cat.facts {
+            facts.roles = SettingValue::Map(BTreeMap::from([(
+                "build.hard".into(),
+                SettingValue::List(vec![
+                    SettingValue::Text("use-carried".into()),
+                    SettingValue::Text("outside".into()),
+                    SettingValue::Text("no-acct".into()),
+                    SettingValue::Text("primary".into()),
+                    SettingValue::Text("backup".into()),
+                ]),
+            )]));
+            facts.offers.insert(
+                "use-carried".into(),
+                OfferFacts {
+                    account: String::new(),
+                    revision: tid("rev-use-carried"),
+                    gate_open: true,
+                    allowed_needs: vec!["source".into()],
+                    quota_left: 10,
+                    model_room: 4,
+                    family: "fam".into(),
+                    reviewer: None,
+                    subscription: None,
+                    cost_micro_usd: 1,
+                },
+            );
+        }
+        if let Ok(shown) = &mut cat.shown {
+            shown.offers.able.insert(
+                0,
+                OfferAble {
+                    offer: "use-carried".into(),
+                    model: "fam/use".into(),
+                    provider: "prov-use".into(),
+                    locality: Locality::ThirdParty,
+                    paid: PaidBy::Use,
+                },
+            );
+            shown.routes.insert(
+                0,
+                OfferRoute {
+                    offer: "use-carried".into(),
+                    route_name: route_name_of("use-carried"),
+                    host: Some("use.invalid".into()),
+                },
+            );
+        }
+        let ticket = prepare(&sample_dispatch(), &cat).expect("prepare succeeds");
+        let choice = decode_plan_v1(&ticket.rule).expect("canonical selection");
+        assert_eq!(choice.auto, "primary");
+        assert_eq!(choice.selected.offer, "primary");
+        assert_eq!(
+            choice.skips.first(),
+            Some(&("use-carried".into(), Exclusion::Cost))
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn is_plain_rel_matches_canonical_segment_law(path in ".*") {
+            let expected = !path.is_empty()
+                && !path.trim().is_empty()
+                && !path.starts_with('/')
+                && !path.ends_with('/')
+                && !path.contains('\\')
+                && !path.chars().any(char::is_control)
+                && path
+                    .split('/')
+                    .all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+            proptest::prop_assert_eq!(is_plain_rel(&path), expected);
+        }
     }
 }

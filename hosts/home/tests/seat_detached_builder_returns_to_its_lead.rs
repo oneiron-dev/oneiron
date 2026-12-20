@@ -6,18 +6,22 @@
 
 use core_gate::core_body::part_a::scope as core_scope;
 use core_gate::core_body::part_b::line::{LineArgs, LineSeen};
+use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::meter::Stage as MeterStage;
 use core_gate::types::Times;
 use core_line::{LineId, LineSpec, Unit, UnitClass};
 use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
 use core_pack_api::base::hex;
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::{SettingPlace, SlotValue, Value as SettingValue};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::BlobHash;
-use core_pack_api::{ContentHash, FormWalker, WorkTry};
+use core_pack_api::rows::store::{BlobHash, View};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, ContentHash, CoreCalls, FarAnswer, FormWalker, HookOutcome,
+    HookPoint, Pin, TestRun, WorkTry,
+};
 use host_job_unit::{Backend, Cause, End as UnitEnd, Error as UnitError, Observation, Plan};
 use host_node::detached::{
     Completion, Dispatch, Error as DetachedError, Exclusion, Product, Selection,
@@ -32,8 +36,8 @@ use pack_budget_presets::policy::{
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys as gpu_keys, verbs as gpu_verbs, words as gpu_words};
 use pack_model_routing::forms::{
-    CacheWindows, CallKind, Locality, LoginHandle, Model, OfferRow, PaidBy, PassedOver, Provider,
-    RowsChanged, Unable,
+    CacheWindows, CallKind, Locality, LoginHandle, Model, OfferAble, OfferRoute, OfferRow,
+    OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Unable, route_name_of,
 };
 use pack_model_routing::{keys as model_keys, verbs as model_verbs};
 use pack_model_wire::Wire;
@@ -2598,6 +2602,691 @@ fn review_wake_summary_lists_only_must_fix() {
                 "clean wake summary: {text_clean}"
             );
             assert!(!text_clean.contains("Nit:"));
+        },
+    );
+    host.close();
+}
+
+struct CarriedUseModelBody {
+    inner: pack_model_routing::ModelBody,
+    carried_offer: String,
+    model_id: String,
+    provider_name: String,
+    host: Option<String>,
+}
+
+impl CompiledBody for CarriedUseModelBody {
+    fn pin(&self) -> Pin {
+        self.inner.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let mut ans = self.inner.call(name, cx, view, input, core)?;
+        if name == &model_verbs::OFFERS {
+            let mut shown: OffersShownOnRoutes =
+                postcard::from_bytes(&ans.output).expect("decode OffersShownOnRoutes");
+            let before = shown.offers.unable.len();
+            shown
+                .offers
+                .unable
+                .retain(|p| !(p.offer == self.carried_offer && p.why == Unable::PaidNotCarried));
+            if shown.offers.unable.len() < before {
+                shown.offers.able.insert(
+                    0,
+                    OfferAble {
+                        offer: self.carried_offer.clone(),
+                        model: self.model_id.clone(),
+                        provider: self.provider_name.clone(),
+                        locality: Locality::ThirdParty,
+                        paid: PaidBy::Use,
+                    },
+                );
+                shown.routes.insert(
+                    0,
+                    OfferRoute {
+                        offer: self.carried_offer.clone(),
+                        route_name: route_name_of(&self.carried_offer),
+                        host: self.host.clone(),
+                    },
+                );
+                ans.output = postcard::to_allocvec(&shown).expect("encode OffersShownOnRoutes");
+            }
+        }
+        Ok(ans)
+    }
+
+    fn hook(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.inner.hook(hook, cx, view, point)
+    }
+
+    fn budget_progress(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.inner.budget_progress(hook, cx, view, point)
+    }
+
+    fn test_run(&self) -> TestRun {
+        self.inner.test_run()
+    }
+}
+
+fn linked_home_packs_with_carried_use() -> Linked {
+    let mut home = Linked::default()
+        .pack(
+            pack_talk::declaration(),
+            pack_talk::body(),
+            pack_talk::forms,
+        )
+        .pack(
+            pack_notes::declaration(),
+            pack_notes::body(),
+            pack_notes::forms,
+        )
+        .pack(
+            pack_tasks::declaration(),
+            pack_tasks::body(),
+            pack_tasks::forms,
+        )
+        .pack(
+            pack_model_routing::declaration(),
+            CarriedUseModelBody {
+                inner: pack_model_routing::body(),
+                carried_offer: "offer-use".into(),
+                model_id: "fam/use-1".into(),
+                provider_name: "prov-use".into(),
+                host: Some("use.invalid".into()),
+            },
+            pack_model_routing::forms,
+        )
+        .pack(
+            pack_model_wire::declaration(Wire::Chat),
+            pack_model_wire::body(Wire::Chat),
+            pack_model_wire::forms,
+        )
+        .pack(
+            pack_budget_presets::declaration(),
+            pack_budget_presets::BudgetBody::new(),
+            budget_forms,
+        )
+        .pack(
+            pack_gpu_jobs::declaration(),
+            pack_gpu_jobs::body(),
+            pack_gpu_jobs::forms,
+        )
+        .pack(
+            pack_linux_scope::declaration(),
+            pack_linux_scope::body(),
+            pack_linux_scope::forms,
+        );
+    home.forms.push(|forms| {
+        pack_budget_presets::forms(forms);
+        forms.form::<WorkTry>(pack_budget_presets::forms::names::TELL_ARGS);
+    });
+    home
+}
+
+#[test]
+fn carried_paid_by_use_offer_skips_with_cost_and_rejects_forged_plan() {
+    let env = HomeEnv::setup();
+    let mut opening = env.machine.opening();
+    let packs = linked_home_packs_with_carried_use();
+    opening.compiled = packs.compiled;
+    opening.bodies = packs.bodies;
+    opening.forms = packs.forms;
+    local_scope::install(&mut opening, env.scope(), env.backend.clone())
+        .expect("local_scope::install succeeds");
+    let mut host = proofs_host::open(opening);
+
+    run_serving(
+        &mut host,
+        &env.owner_sock,
+        &env.seats_sock,
+        &env.machine,
+        |door| {
+            let (dispatch, _) = env.build_dispatch(
+                door,
+                "carried-use-ok",
+                "build",
+                Difficulty::Hard,
+                Some("high"),
+                None,
+                Product::Result,
+                8_000,
+                1_000,
+            );
+            let ticket = env.lead.job_authorize_ok(door.seats, env.place, &dispatch);
+            let choice = decode_selection(&ticket.rule);
+            assert_eq!(choice.auto, "offer-alpha");
+            assert_eq!(choice.selected.offer, "offer-alpha");
+            assert_eq!(
+                choice.skips,
+                vec![
+                    ("offer-use".into(), Exclusion::Cost),
+                    (
+                        "offer-outside".into(),
+                        Exclusion::Catalogue(PassedOver {
+                            offer: "offer-outside".into(),
+                            why: Unable::OutsideAgent,
+                        })
+                    ),
+                    ("offer-noacct".into(), Exclusion::Account),
+                ]
+            );
+
+            // Forged ticket omitting (offer-use, Cost) and claiming auto = offer-use is refused.
+            let (forged_auto_d, _) = env.build_dispatch(
+                door,
+                "forged-auto-use",
+                "build",
+                Difficulty::Hard,
+                Some("high"),
+                None,
+                Product::Result,
+                8_000,
+                1_000,
+            );
+            let mut forged_auto_choice = choice.clone();
+            forged_auto_choice
+                .skips
+                .retain(|(name, _)| name != "offer-use");
+            forged_auto_choice.auto = "offer-use".into();
+            forged_auto_choice.requested = Some("offer-alpha".into());
+            let forged_auto_ticket = JobTicket {
+                ticket: forged_auto_d.ticket,
+                target: forged_auto_d.target.clone(),
+                assignment: forged_auto_d.assignment.clone(),
+                order: forged_auto_d.order.clone(),
+                rule: format!(
+                    "plan-v1:{}",
+                    hex::encode(&postcard::to_allocvec(&forged_auto_choice).unwrap())
+                ),
+                ..ticket.clone()
+            };
+            assert_eq!(
+                env.lead.cli_refused(
+                    door.seats,
+                    env.place,
+                    gpu_verbs::ORDER_AUTHORIZE.as_str(),
+                    &forged_auto_ticket,
+                ),
+                gpu_words::INVALID_BINDING.as_str()
+            );
+
+            // Forged ticket omitting (offer-use, Cost) while keeping auto = offer-alpha is refused.
+            let (forged_skip_d, _) = env.build_dispatch(
+                door,
+                "forged-omit-cost-skip",
+                "build",
+                Difficulty::Hard,
+                Some("high"),
+                None,
+                Product::Result,
+                8_000,
+                1_000,
+            );
+            let mut forged_skip_choice = choice.clone();
+            forged_skip_choice
+                .skips
+                .retain(|(name, _)| name != "offer-use");
+            let forged_skip_ticket = JobTicket {
+                ticket: forged_skip_d.ticket,
+                target: forged_skip_d.target.clone(),
+                assignment: forged_skip_d.assignment.clone(),
+                order: forged_skip_d.order.clone(),
+                rule: format!(
+                    "plan-v1:{}",
+                    hex::encode(&postcard::to_allocvec(&forged_skip_choice).unwrap())
+                ),
+                ..ticket.clone()
+            };
+            assert_eq!(
+                env.lead.cli_refused(
+                    door.seats,
+                    env.place,
+                    gpu_verbs::ORDER_AUTHORIZE.as_str(),
+                    &forged_skip_ticket,
+                ),
+                gpu_words::INVALID_BINDING.as_str()
+            );
+        },
+    );
+    host.close();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum LegacyStoredCause {
+    Exited,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct LegacyObservedEnd {
+    key: Id,
+    unit: String,
+    start: Moment,
+    empty: Moment,
+    cause: LegacyStoredCause,
+    exit: Option<i32>,
+    release: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct LegacyAttemptMetaV1 {
+    order: Id,
+    attempt: u16,
+    cutoff_at: Moment,
+    outputs: Vec<String>,
+    observed_end: Option<LegacyObservedEnd>,
+    settlement_receipt: Option<Id>,
+    forgotten: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct LegacyDurableStateV1 {
+    version: u32,
+    receipts: BTreeMap<(Id, String, Id), Vec<u8>>,
+    by_request: BTreeMap<(Id, u32), Vec<u8>>,
+    attempts: BTreeMap<Id, LegacyAttemptMetaV1>,
+}
+
+fn scope_send<Req: Serialize, Resp: DeserializeOwned>(
+    port: &dyn OutsidePort,
+    act: Id,
+    path: &str,
+    payload: &Req,
+) -> Resp {
+    let wire = WireRequest {
+        act,
+        number: 1,
+        destination: "linux-scope.host".into(),
+        method: "POST".into(),
+        path: path.into(),
+        query: vec![],
+        headers: vec![],
+        header: None,
+        payload: postcard::to_allocvec(payload).expect("encode payload"),
+        is_look_up: false,
+        within_ms: None,
+    };
+    let raw = postcard::to_allocvec(&wire).expect("encode wire");
+    match port.send(act, &raw) {
+        SendOutcome::Sent { answer } => {
+            let far = FarAnswer::read(&answer).expect("decode FarAnswer");
+            assert_eq!(far.status, 200);
+            postcard::from_bytes(&far.body).expect("decode response")
+        }
+        other => panic!("unexpected SendOutcome for {path}: {other:?}"),
+    }
+}
+
+#[test]
+fn legacy_seven_field_receipts_bin_opens_and_round_trips_with_detached() {
+    let env = HomeEnv::setup();
+    let legacy_key_ended = test_id("legacy-ended-attempt");
+    let legacy_key_forgotten = test_id("legacy-forgotten-attempt");
+    let legacy_act = test_id("legacy-act");
+    let legacy_receipt = FarAnswer {
+        status: 200,
+        body: b"legacy-receipt-body".to_vec(),
+        headers: vec![],
+    }
+    .encode();
+    let legacy_req_answer = FarAnswer {
+        status: 200,
+        body: b"legacy-by-request-body".to_vec(),
+        headers: vec![],
+    }
+    .encode();
+    let legacy_state = LegacyDurableStateV1 {
+        version: 1,
+        receipts: BTreeMap::from([(
+            (legacy_key_ended, "launch".into(), legacy_act),
+            legacy_receipt.clone(),
+        )]),
+        by_request: BTreeMap::from([((legacy_act, 1), legacy_req_answer.clone())]),
+        attempts: BTreeMap::from([
+            (
+                legacy_key_ended,
+                LegacyAttemptMetaV1 {
+                    order: test_id("legacy-order-1"),
+                    attempt: 1,
+                    cutoff_at: Moment(15_000),
+                    outputs: vec!["OUT".into()],
+                    observed_end: Some(LegacyObservedEnd {
+                        key: legacy_key_ended,
+                        unit: "legacy-unit-1".into(),
+                        start: Moment(1_000),
+                        empty: Moment(4_200),
+                        cause: LegacyStoredCause::Exited,
+                        exit: Some(0),
+                        release: test_id("legacy-release-1"),
+                    }),
+                    settlement_receipt: Some(test_id("legacy-settle-1")),
+                    forgotten: false,
+                },
+            ),
+            (
+                legacy_key_forgotten,
+                LegacyAttemptMetaV1 {
+                    order: test_id("legacy-order-2"),
+                    attempt: 1,
+                    cutoff_at: Moment(12_000),
+                    outputs: vec![],
+                    observed_end: Some(LegacyObservedEnd {
+                        key: legacy_key_forgotten,
+                        unit: "legacy-unit-2".into(),
+                        start: Moment(500),
+                        empty: Moment(900),
+                        cause: LegacyStoredCause::Exited,
+                        exit: Some(0),
+                        release: test_id("legacy-release-2"),
+                    }),
+                    settlement_receipt: Some(test_id("legacy-settle-2")),
+                    forgotten: true,
+                },
+            ),
+        ]),
+    };
+    let legacy_body = postcard::to_allocvec(&legacy_state).expect("encode legacy state");
+    let mut legacy_file = Vec::with_capacity(32 + legacy_body.len());
+    legacy_file.extend_from_slice(&ContentHash::of(&legacy_body).0);
+    legacy_file.extend_from_slice(&legacy_body);
+    fs::write(env.fixture.state.join("receipts.bin"), &legacy_file)
+        .expect("write legacy receipts.bin");
+
+    let assert_legacy_present = |port: &dyn OutsidePort| {
+        let probe_act = test_id("probe-act");
+        let facts: ScopeFacts = scope_send(port, probe_act, "/scope/describe", &());
+        assert!(facts.ended.contains(&legacy_key_ended));
+        assert!(!facts.ended.contains(&legacy_key_forgotten));
+
+        let looked: ScopeState = scope_send(
+            port,
+            probe_act,
+            "/scope/look_up",
+            &ScopeKey {
+                key: legacy_key_ended,
+            },
+        );
+        match looked {
+            ScopeState::Ended { end, .. } => {
+                assert_eq!(end.cause, gpu_words::EXITED);
+                assert_eq!(end.occupied_ms, 3_200);
+                assert_eq!(end.exit, Some(0));
+            }
+            other => panic!("expected Ended for legacy attempt, got {other:?}"),
+        }
+
+        let receipt_wire = WireRequest {
+            act: legacy_act,
+            number: 1,
+            destination: "linux-scope.host".into(),
+            method: "GET".into(),
+            path: "/scope/receipt".into(),
+            query: vec![
+                ("key".into(), legacy_key_ended.to_hex()),
+                ("op".into(), "launch".into()),
+                ("act".into(), legacy_act.to_hex()),
+            ],
+            headers: vec![],
+            header: None,
+            payload: vec![],
+            is_look_up: true,
+            within_ms: None,
+        };
+        assert_eq!(
+            port.look_up(
+                legacy_act,
+                &postcard::to_allocvec(&receipt_wire).expect("encode receipt wire"),
+            ),
+            LookUp::Answered {
+                answer: legacy_receipt.clone(),
+            }
+        );
+
+        let by_req_wire = WireRequest {
+            act: legacy_act,
+            number: 1,
+            destination: "linux-scope.host".into(),
+            method: "POST".into(),
+            path: "/scope/launch".into(),
+            query: vec![],
+            headers: vec![],
+            header: None,
+            payload: vec![],
+            is_look_up: false,
+            within_ms: None,
+        };
+        assert_eq!(
+            port.look_up(
+                legacy_act,
+                &postcard::to_allocvec(&by_req_wire).expect("encode by_req wire"),
+            ),
+            LookUp::Sent {
+                answer: legacy_req_answer.clone(),
+            }
+        );
+    };
+
+    let assert_legacy_receipts_present = |port: &dyn OutsidePort| {
+        let receipt_wire = WireRequest {
+            act: legacy_act,
+            number: 1,
+            destination: "linux-scope.host".into(),
+            method: "GET".into(),
+            path: "/scope/receipt".into(),
+            query: vec![
+                ("key".into(), legacy_key_ended.to_hex()),
+                ("op".into(), "launch".into()),
+                ("act".into(), legacy_act.to_hex()),
+            ],
+            headers: vec![],
+            header: None,
+            payload: vec![],
+            is_look_up: true,
+            within_ms: None,
+        };
+        assert_eq!(
+            port.look_up(
+                legacy_act,
+                &postcard::to_allocvec(&receipt_wire).expect("encode receipt wire"),
+            ),
+            LookUp::Answered {
+                answer: legacy_receipt.clone(),
+            }
+        );
+
+        let by_req_wire = WireRequest {
+            act: legacy_act,
+            number: 1,
+            destination: "linux-scope.host".into(),
+            method: "POST".into(),
+            path: "/scope/launch".into(),
+            query: vec![],
+            headers: vec![],
+            header: None,
+            payload: vec![],
+            is_look_up: false,
+            within_ms: None,
+        };
+        assert_eq!(
+            port.look_up(
+                legacy_act,
+                &postcard::to_allocvec(&by_req_wire).expect("encode by_req wire"),
+            ),
+            LookUp::Sent {
+                answer: legacy_req_answer.clone(),
+            }
+        );
+    };
+
+    // 1. Open Host on legacy 7-field receipts.bin; verify every legacy attempt & receipt loaded cleanly.
+    //    `POST /scope/look_up` persists the upgraded state so closing and reopening checks pure legacy round-trip.
+    let opening1 = env.build_opening(Some(env.scope()));
+    let port1 = opening1
+        .ports
+        .outside
+        .get(&Name::new("linux-scope.host"))
+        .expect("linux-scope.host installed")
+        .clone();
+    let host1 = proofs_host::open(opening1);
+    assert_legacy_present(port1.as_ref());
+    host1.close();
+
+    // 2. Reopen Host after legacy upgrade save; verify all legacy records survived and start a new detached job.
+    let opening_mid = env.build_opening(Some(env.scope()));
+    let port_mid = opening_mid
+        .ports
+        .outside
+        .get(&Name::new("linux-scope.host"))
+        .expect("linux-scope.host installed")
+        .clone();
+    let mut host_mid = proofs_host::open(opening_mid);
+    assert_legacy_present(port_mid.as_ref());
+
+    let (order_id, ticket_id, new_attempt_key) = run_serving(
+        &mut host_mid,
+        &env.owner_sock,
+        &env.seats_sock,
+        &env.machine,
+        |door| {
+            env.install_default_limits(door);
+            let (dispatch, _) = env.build_dispatch(
+                door,
+                "after-legacy-upgrade",
+                "build",
+                Difficulty::Hard,
+                Some("high"),
+                None,
+                Product::Result,
+                8_000,
+                1_000,
+            );
+            let ticket = env.lead.job_authorize_ok(door.seats, env.place, &dispatch);
+            let outcome: OrderOutcome = env.carrier.cli_done(
+                door.seats,
+                env.place,
+                gpu_verbs::ORDER_PLACE_BOUND.as_str(),
+                &Redemption {
+                    ticket: ticket.ticket,
+                    request: ticket.target.request,
+                    expected: None,
+                },
+                None,
+            );
+            let ak = Id::of(
+                pack_gpu_jobs::purposes::ATTEMPT_KEY,
+                &[outcome.order.as_bytes(), &1u16.to_be_bytes()],
+            );
+            env.wait_for_running(door, outcome.order, ak);
+            (outcome.order, ticket.ticket, ak)
+        },
+    );
+    host_mid.close();
+
+    // 3. Reopen Host again; verify legacy receipts AND the persisted 9-field detached attempt survived
+    //    and completes verification cleanly from reloaded DetachedExpectation.
+    let opening2 = env.build_opening(Some(env.scope()));
+    let port2 = opening2
+        .ports
+        .outside
+        .get(&Name::new("linux-scope.host"))
+        .expect("linux-scope.host installed")
+        .clone();
+    let mut host2 = proofs_host::open(opening2);
+    assert_legacy_receipts_present(port2.as_ref());
+
+    let facts2: ScopeFacts = scope_send(port2.as_ref(), test_id("probe-2"), "/scope/describe", &());
+    assert!(facts2.running.iter().any(|r| r.key == new_attempt_key));
+
+    run_serving(
+        &mut host2,
+        &env.owner_sock,
+        &env.seats_sock,
+        &env.machine,
+        |door| {
+            env.write_worker_outputs(
+                new_attempt_key,
+                ticket_id,
+                Product::Result,
+                "upgraded result\n",
+                "passed\n",
+                "fam/alpha-1@rev",
+            );
+            let ended = env.backend.finish_exited(new_attempt_key, 0, 1_100);
+            env.machine.at(ended.empty.0.saturating_add(100));
+            let res = env.wait_for_result(door, order_id);
+            assert_eq!(res.result.expect("verified result").verdict, "passed");
+        },
+    );
+    host2.close();
+}
+
+#[test]
+fn prepare_and_job_authorize_reject_non_canonical_paths_as_invalid() {
+    let env = HomeEnv::setup();
+    let mut host = env.open_bound();
+
+    run_serving(
+        &mut host,
+        &env.owner_sock,
+        &env.seats_sock,
+        &env.machine,
+        |door| {
+            let (base_dispatch, _) = env.build_dispatch(
+                door,
+                "non-canonical-paths",
+                "build",
+                Difficulty::Hard,
+                Some("high"),
+                None,
+                Product::Result,
+                8_000,
+                1_000,
+            );
+            for bad in [
+                "bin/worker/",
+                "data/./in.txt",
+                "data//in.txt",
+                "data\\in.txt",
+                "/abs",
+                "../up",
+                "",
+            ] {
+                let mut bad_entry = base_dispatch.clone();
+                bad_entry.entry = bad.into();
+                assert_eq!(
+                    env.lead
+                        .job_authorize_err(door.seats, env.place, &bad_entry),
+                    DetachedError::Invalid,
+                    "entry {bad:?} must fail with Error::Invalid"
+                );
+
+                let mut bad_input = base_dispatch.clone();
+                bad_input.inputs = vec![(bad.into(), file_hash(b"input"))];
+                assert_eq!(
+                    env.lead
+                        .job_authorize_err(door.seats, env.place, &bad_input),
+                    DetachedError::Invalid,
+                    "input {bad:?} must fail with Error::Invalid"
+                );
+            }
         },
     );
     host.close();

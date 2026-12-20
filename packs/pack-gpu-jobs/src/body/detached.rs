@@ -326,7 +326,7 @@ fn is_plain_rel(path: &str) -> bool {
         || path.starts_with('/')
         || path.ends_with('/')
         || path.contains('\\')
-        || path.bytes().any(|b| b == 0)
+        || path.chars().any(char::is_control)
     {
         return false;
     }
@@ -633,12 +633,24 @@ pub(super) fn verify_authorize_plan_v1(
     let providers = nearest_by_name::<WireProvider>(provider_rows, |p| p.name.clone());
     let models = nearest_by_name::<WireModel>(model_rows, |m| m.id.clone());
 
+    verify_plan_bindings(&selection, &names, &shown, &offers, &providers, &models)?;
+    Ok(None)
+}
+
+fn verify_plan_bindings(
+    selection: &WireSelection,
+    names: &[String],
+    shown: &WireOffersShownOnRoutes,
+    offers: &BTreeMap<String, (Id, WireOfferRow)>,
+    providers: &BTreeMap<String, WireProvider>,
+    models: &BTreeMap<String, WireModel>,
+) -> Result<(), Refusal> {
     // Recompute the exact expected skips and auto/selected bindings from live state.
     let mut expected_skips: Vec<(String, WireExclusion)> = Vec::new();
     let mut expected_auto: Option<String> = None;
     let mut selected_verified: Option<(WireOfferAble, WireOfferRoute, Id, String)> = None;
 
-    for name in &names {
+    for name in names {
         if let Some(passed) = shown.offers.unable.iter().find(|p| p.offer == *name) {
             expected_skips.push((name.clone(), WireExclusion::Catalogue(passed.clone())));
             continue;
@@ -666,16 +678,29 @@ pub(super) fn verify_authorize_plan_v1(
             expected_skips.push((name.clone(), WireExclusion::Missing));
             continue;
         };
-        if !models.contains_key(&offer_row.model) {
+        let Some(model) = models.get(&offer_row.model) else {
             expected_skips.push((name.clone(), WireExclusion::Missing));
             continue;
-        }
+        };
         let account = provider
             .login
             .map(|l| l.account.to_hex())
             .unwrap_or_default();
-        if able.paid == WirePaidBy::Plan && account.is_empty() {
+        if able.paid == WirePaidBy::Plan
+            && (offer_row.paid != WirePaidBy::Plan || account.is_empty())
+        {
             expected_skips.push((name.clone(), WireExclusion::Account));
+            continue;
+        }
+        let cost_micro_usd = match able.paid {
+            WirePaidBy::Use => model.prices.input.max(model.prices.output).max(1),
+            WirePaidBy::Plan | WirePaidBy::Free => match offer_row.paid {
+                WirePaidBy::Use => model.prices.input.max(model.prices.output).max(1),
+                WirePaidBy::Plan | WirePaidBy::Free => 0,
+            },
+        };
+        if cost_micro_usd > 0 {
+            expected_skips.push((name.clone(), WireExclusion::Cost));
             continue;
         }
         if expected_auto.is_none() {
@@ -701,7 +726,7 @@ pub(super) fn verify_authorize_plan_v1(
     {
         return Err(invalid());
     }
-    Ok(None)
+    Ok(())
 }
 
 fn list_admits(listed: &[String], model: &str) -> bool {
@@ -1131,5 +1156,244 @@ mod tests {
             digest_nums.join(",")
         );
         assert!(parse_completion_json(blank.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn is_plain_rel_rejects_non_canonical_and_control_paths() {
+        for valid in [
+            "bin/worker",
+            "data/in.txt",
+            "worker",
+            "data/.hidden",
+            "a/b/c.txt",
+        ] {
+            assert!(is_plain_rel(valid), "expected valid: {valid:?}");
+        }
+        for invalid in [
+            "",
+            "   ",
+            "/abs",
+            "bin/worker/",
+            "data/./in.txt",
+            "data//in.txt",
+            "data\\in.txt",
+            "../up",
+            "a/../b",
+            ".",
+            "..",
+            "data/\0in.txt",
+            "data/\nin.txt",
+            "data/\x7fin.txt",
+        ] {
+            assert!(!is_plain_rel(invalid), "expected invalid: {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn verify_plan_bindings_excludes_carried_paid_by_use_as_cost() {
+        let tid = |label: &str| Id::of(Purpose::new("test.gpu.detached.plan"), &[label.as_bytes()]);
+        let acct_plan = tid("acct-plan");
+        let rev_use = tid("rev-use");
+        let rev_plan = tid("rev-plan");
+
+        let mk_provider = |name: &str, host: &str, account: Option<Id>| WireProvider {
+            name: name.into(),
+            filler: Name::new("wire_chat"),
+            locality: WireLocality::ThirdParty,
+            host: Some(host.into()),
+            base_path: "/v1".into(),
+            login: account.map(|a| WireLoginHandle {
+                login: tid(name),
+                account: a,
+            }),
+            codecs: BTreeMap::from([(WireCallKind::Generate, "openai.chat".into())]),
+            requests_a_minute: 0,
+            cache: WireCacheWindows::default(),
+            prepaid: false,
+            sends_output_cap: false,
+            max_output_tokens: 0,
+        };
+        let mk_model = |id: &str, input: u64, output: u64| WireModel {
+            id: id.into(),
+            kinds: vec![WireCallKind::Generate],
+            takes_images: false,
+            takes_audio: false,
+            context_tokens: 32_768,
+            max_output_tokens: 4_096,
+            prices: WirePrices {
+                input,
+                output,
+                ..WirePrices::default()
+            },
+            descriptions: [id.into(), String::new(), String::new(), String::new()],
+            scores: vec![],
+            retires_at: None,
+            abilities: vec![],
+        };
+
+        let names = vec!["offer-use".to_string(), "offer-plan".to_string()];
+        let able_use = WireOfferAble {
+            offer: "offer-use".into(),
+            model: "fam/use".into(),
+            provider: "prov-use".into(),
+            locality: WireLocality::ThirdParty,
+            paid: WirePaidBy::Use,
+        };
+        let able_plan = WireOfferAble {
+            offer: "offer-plan".into(),
+            model: "fam/plan".into(),
+            provider: "prov-plan".into(),
+            locality: WireLocality::ThirdParty,
+            paid: WirePaidBy::Plan,
+        };
+        let route_use = WireOfferRoute {
+            offer: "offer-use".into(),
+            route_name: route_name_of("offer-use"),
+            host: Some("use.invalid".into()),
+        };
+        let route_plan = WireOfferRoute {
+            offer: "offer-plan".into(),
+            route_name: route_name_of("offer-plan"),
+            host: Some("plan.invalid".into()),
+        };
+        let shown = WireOffersShownOnRoutes {
+            offers: WireOffersShown {
+                role: "build.hard".into(),
+                able: vec![able_use.clone(), able_plan.clone()],
+                unable: vec![],
+            },
+            routes: vec![route_use.clone(), route_plan.clone()],
+        };
+        let offers = BTreeMap::from([
+            (
+                "offer-use".into(),
+                (
+                    rev_use,
+                    WireOfferRow {
+                        name: "offer-use".into(),
+                        model: "fam/use".into(),
+                        provider: "prov-use".into(),
+                        wire_model: "use".into(),
+                        kinds: vec![WireCallKind::Generate],
+                        paid: WirePaidBy::Use,
+                        outside_agent: false,
+                    },
+                ),
+            ),
+            (
+                "offer-plan".into(),
+                (
+                    rev_plan,
+                    WireOfferRow {
+                        name: "offer-plan".into(),
+                        model: "fam/plan".into(),
+                        provider: "prov-plan".into(),
+                        wire_model: "plan".into(),
+                        kinds: vec![WireCallKind::Generate],
+                        paid: WirePaidBy::Plan,
+                        outside_agent: false,
+                    },
+                ),
+            ),
+        ]);
+        let providers = BTreeMap::from([
+            (
+                "prov-use".into(),
+                mk_provider("prov-use", "use.invalid", None),
+            ),
+            (
+                "prov-plan".into(),
+                mk_provider("prov-plan", "plan.invalid", Some(acct_plan)),
+            ),
+        ]);
+        let models = BTreeMap::from([
+            ("fam/use".into(), mk_model("fam/use", 0, 0)),
+            ("fam/plan".into(), mk_model("fam/plan", 0, 0)),
+        ]);
+
+        let valid = WireSelection {
+            role: "build".into(),
+            person: tid("lead"),
+            rule_revision: tid("rule-rev"),
+            revision: rev_plan,
+            skips: vec![("offer-use".into(), WireExclusion::Cost)],
+            selected: able_plan.clone(),
+            route: route_plan.clone(),
+            auto: "offer-plan".into(),
+            requested: None,
+            effort: Some("high".into()),
+            account: acct_plan.to_hex(),
+            maximum_ms: 8_000,
+            at: Moment(10_000),
+        };
+        verify_plan_bindings(&valid, &names, &shown, &offers, &providers, &models)
+            .expect("legitimate plan skipping carried PaidBy::Use as Cost succeeds");
+
+        // Even when prov-use carries a login and non-zero prices, PaidBy::Use skips with Cost.
+        let mut providers_with_login = providers.clone();
+        providers_with_login.insert(
+            "prov-use".into(),
+            mk_provider("prov-use", "use.invalid", Some(tid("acct-use"))),
+        );
+        let mut priced_models = models.clone();
+        priced_models.insert("fam/use".into(), mk_model("fam/use", 500, 1_500));
+        verify_plan_bindings(
+            &valid,
+            &names,
+            &shown,
+            &offers,
+            &providers_with_login,
+            &priced_models,
+        )
+        .expect("priced PaidBy::Use with login still skips as Cost");
+
+        // Forged selection omitting Cost skip and claiming auto == offer-use is refused.
+        let mut forged_auto_use = valid.clone();
+        forged_auto_use.skips.clear();
+        forged_auto_use.auto = "offer-use".into();
+        forged_auto_use.requested = Some("offer-plan".into());
+        let err = verify_plan_bindings(
+            &forged_auto_use,
+            &names,
+            &shown,
+            &offers,
+            &providers,
+            &models,
+        )
+        .expect_err("forged auto == offer-use without Cost skip must fail");
+        assert_eq!(err.word, words::INVALID_BINDING);
+
+        // Forged selection omitting Cost skip while keeping auto == offer-plan is refused.
+        let mut forged_no_skip = valid.clone();
+        forged_no_skip.skips.clear();
+        let err = verify_plan_bindings(
+            &forged_no_skip,
+            &names,
+            &shown,
+            &offers,
+            &providers,
+            &models,
+        )
+        .expect_err("forged omission of Cost skip must fail");
+        assert_eq!(err.word, words::INVALID_BINDING);
+
+        // Forged selection claiming selected == offer-use is refused.
+        let mut forged_select_use = valid;
+        forged_select_use.skips.clear();
+        forged_select_use.auto = "offer-use".into();
+        forged_select_use.selected = able_use;
+        forged_select_use.route = route_use;
+        forged_select_use.revision = rev_use;
+        forged_select_use.account = String::new();
+        let err = verify_plan_bindings(
+            &forged_select_use,
+            &names,
+            &shown,
+            &offers,
+            &providers,
+            &models,
+        )
+        .expect_err("forged selected == offer-use must fail");
+        assert_eq!(err.word, words::INVALID_BINDING);
     }
 }
