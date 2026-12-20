@@ -13,7 +13,7 @@ use crate::forms::{
 };
 use crate::pure::{self, CutRow};
 use crate::{gpu as gpu_names, keys, kinds, ports, verbs, words};
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::{
@@ -23,15 +23,14 @@ use core_pack_api::rows::memory::{
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint,
-    InnerCall, Pin, PortCall, read_input,
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall,
+    Pin, PortCall, read_input,
 };
 use gpu_order::Behind;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
-use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// The compiled body. It holds its own declaration.
 #[derive(Clone, Debug)]
@@ -181,17 +180,22 @@ impl<'a> RunAccess<'a> {
     }
 }
 
-/// The Gate's held-act purpose (`HeldId::PURPOSE`), binding a held continuation to the exact
-/// inner call (`cx.act`) that Check-in approves and resumes.
-const PURPOSE_HELD: Purpose = Purpose::new("gate.held");
+/// How a private inner continuation (`train.pin_dispatch` or `train.mark_discarding`) was
+/// authorized by its same-pack outer verb.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContinuationAuth {
+    /// Synchronous same-stack nested call from the outer verb, which just verified `RunAccess`.
+    Synchronous,
+    /// Resumed held inner act verified durably against the Gate's persisted `gate.waiting` row;
+    /// the inner verb must freshly re-evaluate `RunAccess` on the live Vault state.
+    ResumedHeld,
+}
 
-/// One checked start or discard authorizes just its own inner commit, whether it runs
-/// synchronously on this call stack or is held by Check-in and resumed later (including on
-/// another thread or after closing and reopening the vault). The Gate proves the calling pack,
-/// but not which run it checked. Keep the exact arguments (including the run) here — and for a
-/// held inner call, bound to its held-act id — never in a credential a caller could supply or
-/// replay.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// One checked start or discard authorizes just its own synchronous inner commit via `PENDING`.
+/// When Check-in holds the inner act, nothing is cached in process RAM: on resume, the Gate
+/// verifies the durable `gate.waiting` row against this exact act, actor, `for_whom`, place,
+/// verb, and arguments, and the inner verb re-evaluates live `RunAccess`.
+#[derive(PartialEq)]
 struct Continuation {
     actor: Holder,
     for_whom: Holder,
@@ -202,31 +206,6 @@ struct Continuation {
 
 thread_local! {
     static PENDING: RefCell<Option<Continuation>> = const { RefCell::new(None) };
-}
-
-static HELD: OnceLock<Mutex<BTreeSet<(HeldAct, Continuation)>>> = OnceLock::new();
-
-fn held_continuations() -> MutexGuard<'static, BTreeSet<(HeldAct, Continuation)>> {
-    HELD.get_or_init(|| Mutex::new(BTreeSet::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn held_act_of(act: Id) -> HeldAct {
-    HeldAct(Id::of(PURPOSE_HELD, &[&act.to_stored()]))
-}
-
-fn park_held(held: HeldAct) {
-    if let Some(pending) = PENDING.take() {
-        held_continuations().insert((held, pending));
-    }
-}
-
-fn take_continuation(act: Id, expected: Continuation) -> bool {
-    PENDING
-        .with_borrow_mut(|slot| slot.take_if(|pending| *pending == expected))
-        .is_some()
-        || held_continuations().remove(&(held_act_of(act), expected))
 }
 
 struct Restore(Option<Continuation>);
@@ -269,22 +248,34 @@ impl Continuation {
                 Ok(None)
             }
             InnerCall::DoneNotAtHand(_) => Ok(None),
-            InnerCall::Held(held) => {
-                park_held(held);
-                Ok(Some(Answer::waiting_on(held)))
-            }
+            InnerCall::Held(held) => Ok(Some(Answer::waiting_on(held))),
             InnerCall::Refused(refusal) => Err(refusal),
         }
     }
 
     /// A nested call with no matching parent must not reveal whether its run exists.
-    fn consume(self, act: Id, core: &dyn CoreCalls) -> Result<(), Refusal> {
+    fn consume(
+        self,
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        allowed_outer: &[Name],
+    ) -> Result<ContinuationAuth, Refusal> {
         if core.calling_pack() != Some(crate::PACK) {
             return Err(TrainBody::no_run());
         }
-        take_continuation(act, self)
-            .then_some(())
-            .ok_or_else(TrainBody::no_run)
+        if PENDING
+            .with_borrow_mut(|slot| slot.take_if(|expected| *expected == self))
+            .is_some()
+        {
+            return Ok(ContinuationAuth::Synchronous);
+        }
+        let Some(outer_verb) = core.take_waiting_outer_verb(cx, &self.verb, &self.args) else {
+            return Err(TrainBody::no_run());
+        };
+        if !allowed_outer.contains(&outer_verb) {
+            return Err(TrainBody::no_run());
+        }
+        Ok(ContinuationAuth::ResumedHeld)
     }
 }
 
@@ -681,8 +672,15 @@ impl TrainBody {
                 "train.pin_dispatch is reached from train.start and train.start.outside alone",
             );
         }
-        Continuation::new(cx, verbs::PIN_DISPATCH, &args).consume(cx.act, core)?;
-        let (row, mut body) = Self::run_at(cx, view, args.run)?;
+        let auth = Continuation::new(cx, verbs::PIN_DISPATCH, &args).consume(
+            cx,
+            core,
+            &[verbs::START, verbs::START_OUTSIDE],
+        )?;
+        let (row, mut body) = match auth {
+            ContinuationAuth::Synchronous => Self::run_at(cx, view, args.run)?,
+            ContinuationAuth::ResumedHeld => RunAccess::new(cx, core).row(view, args.run)?,
+        };
         if body.state != RunState::Prepared {
             return refuse(
                 words::WRONG_STATE,
@@ -1210,16 +1208,71 @@ impl TrainBody {
                 "train.mark_discarding is reached from train.discard alone",
             );
         }
-        Continuation::new(cx, verbs::MARK_DISCARDING, &RunRef { run }).consume(cx.act, core)?;
-        let (row, mut body) = Self::run_at(cx, view, run)?;
-        if Self::running(&body.state) {
-            return refuse(
-                words::WRONG_STATE,
-                "a bound or running run is unbound or cancelled first",
-            );
-        }
+        let auth = Continuation::new(cx, verbs::MARK_DISCARDING, &RunRef { run }).consume(
+            cx,
+            core,
+            &[verbs::DISCARD],
+        )?;
+        let (row, mut body) = match auth {
+            ContinuationAuth::Synchronous => {
+                let (row, body) = Self::run_at(cx, view, run)?;
+                if Self::running(&body.state) {
+                    return refuse(
+                        words::WRONG_STATE,
+                        "a bound or running run is unbound or cancelled first",
+                    );
+                }
+                (row, body)
+            }
+            ContinuationAuth::ResumedHeld => {
+                let access = RunAccess::new(cx, core);
+                let (row, body) = access.row(view, run)?;
+                if Self::running(&body.state) {
+                    return refuse(
+                        words::WRONG_STATE,
+                        "a bound or running run is unbound or cancelled first",
+                    );
+                }
+                Self::check_discard_parts(view, core, &body, &access, true)?;
+                (row, body)
+            }
+        };
         body.state = RunState::Discarding;
         self.outcome(run, &row, body)
+    }
+
+    fn check_discard_parts(
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        body: &RunRow,
+        access: &RunAccess<'_>,
+        check_waiting_outer: bool,
+    ) -> Result<Vec<RowKey>, Refusal> {
+        let parts: Vec<RowKey> = body
+            .sets
+            .iter()
+            .map(|id| record_key(RecordId(*id)))
+            .collect();
+        // Absence from the starter's narrowed view does not prove a pinned part is
+        // gone. Before marking, require Memory to give each part (including archives)
+        // or require this discard's opening. On a retry a prior delete can already
+        // have removed a part; a standing unreadable record still needs the opening.
+        let memory = core.memory();
+        let unreadable = |key: &RowKey| {
+            if view.get(key).is_some() {
+                return memory.read_row(view, key).is_none();
+            }
+            body.state != RunState::Discarding
+                && memory.read_archived_row(view, key).is_none()
+                && (!check_waiting_outer || !core.waiting_outer_reads_record(key))
+        };
+        if parts.iter().any(unreadable) && !access.opened() {
+            return refuse(
+                words::PART_GONE,
+                "a part of the run's set is not given to this act (it waits for OWN-SEALED): the Owner discards the run",
+            );
+        }
+        Ok(parts)
     }
 
     fn running(state: &RunState) -> bool {
@@ -1254,28 +1307,8 @@ impl TrainBody {
                 "a bound or running run is unbound or cancelled first",
             );
         }
-        let parts: Vec<RowKey> = body
-            .sets
-            .iter()
-            .map(|id| record_key(RecordId(*id)))
-            .collect();
-        // Absence from the starter's narrowed view does not prove a pinned part is
-        // gone. Before marking, require Memory to give each part (including archives)
-        // or require this discard's opening. On a retry a prior delete can already
-        // have removed a part; a standing unreadable record still needs the opening.
+        let parts = Self::check_discard_parts(view, core, &body, &access, false)?;
         let memory = core.memory();
-        let unreadable = |key: &RowKey| {
-            if view.get(key).is_some() {
-                return memory.read_row(view, key).is_none();
-            }
-            body.state != RunState::Discarding && memory.read_archived_row(view, key).is_none()
-        };
-        if parts.iter().any(unreadable) && !access.opened() {
-            return refuse(
-                words::PART_GONE,
-                "a part of the run's set is not given to this act (it waits for OWN-SEALED): the Owner discards the run",
-            );
-        }
         if body.state != RunState::Discarding {
             let mark = RunOutcome {
                 run,

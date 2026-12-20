@@ -165,6 +165,20 @@ impl From<Vec<Holder>> for InnerCaller {
     }
 }
 
+/// One-shot Gate-verified durable `gate.waiting` binding for a resumed held inner act.
+pub(crate) struct WaitingInner {
+    pub(crate) act: core_base::fingerprint::Id,
+    pub(crate) actor: Holder,
+    pub(crate) for_whom: Holder,
+    pub(crate) place: Place,
+    pub(crate) verb: Name,
+    pub(crate) args: Vec<u8>,
+    pub(crate) outer_verb: Name,
+    pub(crate) row_key: RowKey,
+    pub(crate) row_version: core_base::fingerprint::Id,
+    pub(crate) outer_view: Option<crate::view::NarrowedView>,
+}
+
 /// The Gate's `CoreCalls` for one run of one pack's body.
 pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
@@ -229,6 +243,10 @@ pub(crate) struct GateCalls<'g> {
     blind_submitted: Cell<bool>,
     /// Call-bound per-run Owner-access decision and usage tracker for this body.
     owner_access: super::owner_access::Tracker,
+    /// One-shot durable `gate.waiting` proof for a resumed held inner act of the same pack.
+    waiting_inner: RefCell<Option<WaitingInner>>,
+    /// The waiting outer act's live narrowed view, unlocked only after `take_waiting_outer_verb`.
+    waiting_outer_view: RefCell<Option<crate::view::NarrowedView>>,
     /// Row gate-run-session-lanes: the run this act belongs to (`session::run_of`), handed to the
     /// acts its body starts (`FromOuter::scope`).
     scope: Option<super::session::RunScope>,
@@ -302,6 +320,8 @@ impl<'g> GateCalls<'g> {
             carried_answer: Cell::new(false),
             blind_submitted: Cell::new(false),
             owner_access: super::owner_access::Tracker::new(core_decls::grant::OwnerAccess::Closed),
+            waiting_inner: RefCell::new(None),
+            waiting_outer_view: RefCell::new(None),
             scope: None,
             run_cut: None,
             plain_carry_work: None,
@@ -362,6 +382,14 @@ impl<'g> GateCalls<'g> {
     ) -> GateCalls<'g> {
         GateCalls {
             owner_access: super::owner_access::Tracker::new(decision),
+            ..self
+        }
+    }
+
+    /// Binds the durable `gate.waiting` proof for a resumed held inner act of the same pack.
+    pub(crate) fn with_waiting_inner(self, waiting: Option<WaitingInner>) -> GateCalls<'g> {
+        GateCalls {
+            waiting_inner: RefCell::new(waiting),
             ..self
         }
     }
@@ -2270,6 +2298,46 @@ impl CoreCalls for GateCalls<'_> {
             &gate.folded.grant,
             &receipt,
         )
+    }
+
+    fn take_waiting_outer_verb(
+        &self,
+        cx: &core_pack_api::ActContext,
+        verb: &Name,
+        args: &[u8],
+    ) -> Option<Name> {
+        if self.stopped.borrow().is_some() {
+            return None;
+        }
+        let matched = self.waiting_inner.borrow_mut().take_if(|w| {
+            w.act == cx.act
+                && w.actor == cx.actor
+                && w.for_whom == cx.for_whom
+                && w.place == cx.place
+                && w.verb == *verb
+                && w.args.as_slice() == args
+        })?;
+        self.bound
+            .borrow_mut()
+            .insert(matched.row_key, matched.row_version);
+        *self.waiting_outer_view.borrow_mut() = matched.outer_view;
+        Some(matched.outer_verb)
+    }
+
+    fn waiting_outer_reads_record(&self, key: &RowKey) -> bool {
+        if self.stopped.borrow().is_some() {
+            return false;
+        }
+        let view = self.waiting_outer_view.borrow();
+        let Some(outer) = view.as_ref() else {
+            return false;
+        };
+        let memory = outer.memory();
+        if outer.get(key).is_some() {
+            core_rows::memory::MemoryCalls::read_row(&memory, outer, key).is_some()
+        } else {
+            core_rows::memory::MemoryCalls::read_archived_row(&memory, outer, key).is_some()
+        }
     }
 }
 

@@ -3027,6 +3027,26 @@ fn run_body_with_input(
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
             let owner_decision = owner_access::decide(&read, f, judged);
+            let waiting_inner =
+                waiting::verified_waiting_outer(&read, f, judged).and_then(|(waiting, version)| {
+                    let args = postcard::from_bytes::<core_pack_api::ActInput>(input)
+                        .ok()?
+                        .args;
+                    let outer_view =
+                        waiting_outer_view(&read, judged, &waiting, active_cut.as_ref());
+                    Some(nested::WaitingInner {
+                        act: f.call.0,
+                        actor: judged.actor.holder(),
+                        for_whom: judged.for_whom,
+                        place: judged.input.place,
+                        verb: judged.verb.name.clone(),
+                        args,
+                        outer_verb: waiting.verb,
+                        row_key: waiting_key(&waiting.inner),
+                        row_version: version,
+                        outer_view,
+                    })
+                });
             let lanes = session::run_of(gate, f);
             let agent_run = run_cut::agent_run_of(&read, f, active_cut.as_ref());
             let plain_carry = if active_cut.is_none() {
@@ -3057,7 +3077,8 @@ fn run_body_with_input(
                 plain_carry,
                 agent_run,
             )
-            .with_owner_access(owner_decision);
+            .with_owner_access(owner_decision)
+            .with_waiting_inner(waiting_inner);
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, input, &calls);
             let answer = body_span(steps.as_ref(), owner, called);
@@ -3184,6 +3205,53 @@ fn run_body_with_input(
             }))
         }
     }
+}
+
+/// Live narrowed view of a verified same-pack `WaitingAct`, excluding the inner pack holder added
+/// for the nested call so the inner verb can test Memory record readability as the outer verb sees
+/// it without widening its own view.
+fn waiting_outer_view(
+    read: &ReadState,
+    judged: &Judged,
+    waiting: &WaitingAct,
+    active_cut: Option<&run_cut::ActiveCut>,
+) -> Option<crate::view::NarrowedView> {
+    let waiting_actor = waiting.actor.thaw();
+    let mut holders = match &waiting_actor {
+        judge::ProvedActor::Carried { chain, .. } => chain.clone(),
+        other => vec![other.holder()],
+    };
+    if let Some(who) = waiting.for_whom
+        && !holders.contains(&who)
+    {
+        holders.push(who);
+    }
+    let mut readers = Vec::with_capacity(holders.len());
+    for holder in &holders {
+        let idx = judged.power.holders.iter().position(|h| h == holder)?;
+        readers.push(judged.readers.get(idx)?.clone());
+    }
+    let mut iter = readers.into_iter();
+    let caller = iter.next()?;
+    let others: Vec<_> = iter.collect();
+    let judges: Vec<bool> = holders
+        .iter()
+        .map(|h| h.kind != core_decls::grant::HolderKind::Pack)
+        .collect();
+    let packs: Vec<bool> = holders
+        .iter()
+        .map(|h| h.kind == core_decls::grant::HolderKind::Pack)
+        .collect();
+    let view = crate::view::NarrowedView::new(
+        read,
+        crate::view::BodyOf::Pack(judged.owner.clone()),
+        caller,
+        others,
+    )
+    .judging_writes_by(&judges)
+    .with_packs_on_the_way(&packs)
+    .kept_rows_from(waiting.at);
+    Some(run_cut::apply_sight(view, active_cut))
 }
 
 /// The read state a body runs on, and the step profile's handle of the host's call when this act is that call (never an

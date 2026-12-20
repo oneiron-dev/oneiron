@@ -203,25 +203,136 @@ pub(crate) fn is_valid_owner_open_decl(decl: &KeyDecl) -> bool {
         && decl.places == [PlaceKind::Vault]
 }
 
+struct Decided {
+    access: OwnerAccess,
+    policy_verb: Name,
+    actor_person: Option<PersonId>,
+    waiting_pin: Option<(RowKey, Id)>,
+}
+
 /// Evaluates the single Owner-access policy freshly on `read` for `(f, judged)`.
 pub(crate) fn decide(read: &ReadState, f: &Flight, judged: &Judged) -> OwnerAccess {
+    decide_detail(read, f, judged).access
+}
+
+fn decide_detail(read: &ReadState, f: &Flight, judged: &Judged) -> Decided {
     if let Some(person) = direct_person(read, f, judged) {
-        return decide_direct(read, person, judged);
+        return Decided {
+            access: decide_direct(read, person, judged),
+            policy_verb: judged.verb.name.clone(),
+            actor_person: Some(person),
+            waiting_pin: None,
+        };
     }
     if nested_setting_open(read, f, judged) {
-        return OwnerAccess::SettingOpen;
+        return Decided {
+            access: OwnerAccess::SettingOpen,
+            policy_verb: judged.verb.name.clone(),
+            actor_person: None,
+            waiting_pin: None,
+        };
     }
-    OwnerAccess::Closed
+    if let Some(decided) = decide_resumed_waiting(read, f, judged) {
+        return decided;
+    }
+    Decided {
+        access: OwnerAccess::Closed,
+        policy_verb: judged.verb.name.clone(),
+        actor_person: None,
+        waiting_pin: None,
+    }
+}
+
+/// When `f` is a resumed held inner act whose own verb declares no `owner_open` key, evaluates
+/// live `owner_open` access against its verified durable `gate.waiting` outer verb.
+fn decide_resumed_waiting(read: &ReadState, f: &Flight, judged: &Judged) -> Option<Decided> {
+    if declared_owner_open_key(&read.tables.keys, &judged.verb.name).is_some() {
+        return None;
+    }
+    let (waiting, waiting_version) = super::waiting::verified_waiting_outer(read, f, judged)?;
+    declared_owner_open_key(&read.tables.keys, &waiting.verb)?;
+    let waiting_pin = Some((super::waiting::waiting_key(&waiting.inner), waiting_version));
+    let origin = waiting.origin.thaw();
+    let actor = waiting.actor.thaw();
+    let holder = actor.holder();
+    let for_whom = waiting.for_whom.unwrap_or(holder);
+    let holders = waiting_holders(&actor, waiting.for_whom);
+    if matches!(origin, Origin::Host)
+        && let ProvedActor::Person(proved) = &actor
+        && for_whom == holder
+        && holders == [holder]
+        && person_stands(read, proved)
+    {
+        let reach = core_decls::grant::Reach::At(waiting.at);
+        let access = decide_direct_for(read, proved.person, &waiting.verb, &waiting.at, &reach);
+        return Some(Decided {
+            access,
+            policy_verb: waiting.verb,
+            actor_person: Some(proved.person),
+            waiting_pin,
+        });
+    }
+    if let Origin::Nested { carried: None, .. } = origin
+        && let ProvedActor::Carried { first, chain, .. } = &actor
+        && first.kind == HolderKind::Person
+        && for_whom == *first
+        && holders == *chain
+        && read.folded.people.is_in(&PersonId(first.id))
+        && declared_owner_open_key(&read.tables.keys, &waiting.verb)
+            .is_some_and(|key| setting_is_open(read, &key))
+    {
+        return Some(Decided {
+            access: OwnerAccess::SettingOpen,
+            policy_verb: waiting.verb,
+            actor_person: None,
+            waiting_pin,
+        });
+    }
+    Some(Decided {
+        access: OwnerAccess::Closed,
+        policy_verb: waiting.verb,
+        actor_person: None,
+        waiting_pin,
+    })
+}
+
+fn waiting_holders(actor: &ProvedActor, for_whom: Option<Holder>) -> Vec<Holder> {
+    let mut out = match actor {
+        ProvedActor::Carried { chain, .. } => chain.clone(),
+        other => vec![other.holder()],
+    };
+    if let Some(who) = for_whom
+        && !out.contains(&who)
+    {
+        out.push(who);
+    }
+    out
 }
 
 fn decide_direct(read: &ReadState, person: PersonId, judged: &Judged) -> OwnerAccess {
+    decide_direct_for(
+        read,
+        person,
+        &judged.verb.name,
+        &judged.power.place,
+        &judged.power.reach,
+    )
+}
+
+fn decide_direct_for(
+    read: &ReadState,
+    person: PersonId,
+    verb: &Name,
+    place: &core_rows::scope::Place,
+    reach: &core_decls::grant::Reach,
+) -> OwnerAccess {
     if is_owner(person, &read.folded.grant, &read.folded.people) {
         return OwnerAccess::Direct;
     }
-    let Some(key) = declared_owner_open_key(&read.tables.keys, &judged.verb.name) else {
+    let Some(key) = declared_owner_open_key(&read.tables.keys, verb) else {
         return OwnerAccess::Closed;
     };
-    let Ok(chain) = crate::judge::parent_chain_of(read, &judged.power.place) else {
+    let Ok(chain) = crate::judge::parent_chain_of(read, place) else {
         return OwnerAccess::Closed;
     };
     let pause_after = pause_after_in_force(read, &chain);
@@ -229,8 +340,8 @@ fn decide_direct(read: &ReadState, person: PersonId, judged: &Judged) -> OwnerAc
     let input = OwnerAccessIn {
         caller: Some(person),
         direct_eligible: true,
-        verb: &judged.verb.name,
-        at: &judged.power.reach,
+        verb,
+        at: reach,
         grants: &read.folded.grant,
         people: &read.folded.people,
         chain: &chain,
@@ -298,29 +409,31 @@ fn revalidate_for_commit(
     let Some(used) = used else {
         return Ok(Batch::new());
     };
-    let now = decide(read, f, judged);
-    if now != used {
-        return Err(changed_refusal(&judged.verb.name, used, now));
+    let now = decide_detail(read, f, judged);
+    if now.access != used {
+        return Err(changed_refusal(&now.policy_verb, used, now.access));
     }
-    match used {
-        OwnerAccess::Direct => Ok(owner_grant_pin(read, f)),
+    let mut pins = match used {
+        OwnerAccess::Direct => now
+            .actor_person
+            .map_or_else(Batch::new, |person| owner_grant_pin(read, person)),
         OwnerAccess::Named { grant, giver } => {
             under.push(grant.0);
-            Ok(named_pins(read, grant, giver))
+            named_pins(read, grant, giver)
         }
         OwnerAccess::SettingOpen => {
-            let Some(key) = owner_open_key(judged.verb.name.as_str()) else {
-                return Err(changed_refusal(
-                    &judged.verb.name,
-                    used,
-                    OwnerAccess::Closed,
-                ));
+            let Some(key) = owner_open_key(now.policy_verb.as_str()) else {
+                return Err(changed_refusal(&now.policy_verb, used, OwnerAccess::Closed));
             };
             under.push(owner_open_setting_basis(&key));
-            Ok(setting_pins(read, &key))
+            setting_pins(read, &key)
         }
-        OwnerAccess::Closed => Ok(Batch::new()),
+        OwnerAccess::Closed => Batch::new(),
+    };
+    if let Some((key, version)) = now.waiting_pin {
+        pins = pins.expect(key, Expected::Version(version));
     }
+    Ok(pins)
 }
 
 /// Verifies on a repeat of a kept call (including no-sources returns) that if the original receipt
@@ -426,6 +539,15 @@ pub(crate) fn receipt_head_made_by_owner_access(
     })
 }
 
+fn person_stands(read: &ReadState, proved: &core_people::Proved) -> bool {
+    if let core_people::ProofKind::Key { key, .. } = proved.kind
+        && read.folded.people.person_of_key(&key) != Some(proved.person)
+    {
+        return false;
+    }
+    read.folded.people.is_in(&proved.person)
+}
+
 fn direct_person(read: &ReadState, f: &Flight, judged: &Judged) -> Option<PersonId> {
     if !matches!(f.origin, Origin::Host) {
         return None;
@@ -437,15 +559,7 @@ fn direct_person(read: &ReadState, f: &Flight, judged: &Judged) -> Option<Person
     if judged.for_whom != holder || judged.power.holders != [holder] {
         return None;
     }
-    if let core_people::ProofKind::Key { key, .. } = proved.kind
-        && read.folded.people.person_of_key(&key) != Some(proved.person)
-    {
-        return None;
-    }
-    read.folded
-        .people
-        .is_in(&proved.person)
-        .then_some(proved.person)
+    person_stands(read, proved).then_some(proved.person)
 }
 
 fn pause_after_in_force(read: &ReadState, chain: &core_scope::ParentChain) -> Value {
@@ -519,14 +633,11 @@ fn pin_grant(read: &ReadState, id: GrantId, batch: Batch) -> Batch {
     }
 }
 
-fn owner_grant_pin(read: &ReadState, f: &Flight) -> Batch {
-    let ProvedActor::Person(proved) = &f.actor else {
-        return Batch::new();
-    };
+fn owner_grant_pin(read: &ReadState, person: PersonId) -> Batch {
     let Some(own) = read
         .folded
         .grant
-        .standing_of(&Holder::person(proved.person))
+        .standing_of(&Holder::person(person))
         .into_iter()
         .find(|g| is_owner_grant(g))
     else {

@@ -8,7 +8,8 @@ use core_gate::core_body::{
     part_a::setting,
     part_b::{checkin, grant},
 };
-use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
+use core_gate::tick::TickBudget;
+use core_gate::types::{CallAnswer, CallId, Clock, Receipt, ReceiptEnd, Times};
 use core_grant::fold::TakeBack;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -33,11 +34,11 @@ use pack_model_training::forms::{
 use pack_model_training::{
     PACK, TrainBody, body, declaration, gpu as orders, kinds, ports, verbs, words,
 };
-use proofs_host::{LetIn, calling_pack, decode, setting_key_power};
+use proofs_host::{Host, LetIn, Opening, calling_pack, decode, setting_key_power};
 use serde::Serialize;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 const VERBS: [Name; 8] = [
@@ -172,6 +173,12 @@ impl CoreCalls for Calls<'_> {
     }
     fn calling_pack(&self) -> Option<Name> {
         self.gate.calling_pack()
+    }
+    fn take_waiting_outer_verb(&self, cx: &ActContext, verb: &Name, args: &[u8]) -> Option<Name> {
+        self.gate.take_waiting_outer_verb(cx, verb, args)
+    }
+    fn waiting_outer_reads_record(&self, key: &RowKey) -> bool {
+        self.gate.waiting_outer_reads_record(key)
     }
     fn memory(&self) -> &dyn MemoryCalls {
         self.gate.memory()
@@ -1335,6 +1342,362 @@ impl HeldCase {
     }
 }
 
+const CHILD_DATA_ENV: &str = "TRAIN_HELD_CHILD_DATA_DIR";
+const CHILD_KEYS_ENV: &str = "TRAIN_HELD_CHILD_KEYS_DIR";
+const CHILD_NOW_ENV: &str = "TRAIN_HELD_CHILD_NOW_MS";
+const CHILD_SPARE_ENV: &str = "TRAIN_HELD_CHILD_SPARE_HEX";
+const CHILD_RELAY_ENV: &str = "TRAIN_HELD_CHILD_RELAY_VERB";
+const CHILD_EXPECT_VERB_ENV: &str = "TRAIN_HELD_CHILD_EXPECT_VERB";
+const CHILD_ASK_ENV: &str = "TRAIN_HELD_CHILD_ASK_HEX";
+const CHILD_EXPECT_REFUSED_ENV: &str = "TRAIN_HELD_CHILD_EXPECT_REFUSED";
+const CHILD_UNWRAPPED_ENV: &str = "TRAIN_HELD_CHILD_UNWRAPPED";
+
+struct ChildClock(AtomicU64);
+
+impl Clock for ChildClock {
+    fn now(&self) -> Times {
+        let at = core_pack_api::rows::scope::Moment(self.0.load(Ordering::SeqCst));
+        Times {
+            authority: at,
+            recording: at,
+        }
+    }
+}
+
+fn decode_hex_id(hex: &str) -> Id {
+    assert_eq!(hex.len() % 2, 0, "even hex length");
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("valid hex byte"))
+        .collect();
+    Id::from_stored(&bytes).expect("stored Id")
+}
+
+fn maybe_run_child_phase() -> bool {
+    let Some(data_dir) = std::env::var_os(CHILD_DATA_ENV) else {
+        return false;
+    };
+    let keys_dir = std::env::var_os(CHILD_KEYS_ENV).expect("keys dir env");
+    let now_ms: u64 = std::env::var(CHILD_NOW_ENV)
+        .expect("now_ms env")
+        .parse()
+        .expect("u64 now_ms");
+    let expect_verb = Name::parse(&std::env::var(CHILD_EXPECT_VERB_ENV).expect("expect verb env"))
+        .expect("valid expect verb");
+    let target_ask = core_checkin::AskId(decode_hex_id(
+        &std::env::var(CHILD_ASK_ENV).expect("ask hex env"),
+    ));
+    let expect_refused = std::env::var(CHILD_EXPECT_REFUSED_ENV)
+        .ok()
+        .filter(|v| !v.is_empty());
+    let unwrapped = std::env::var(CHILD_UNWRAPPED_ENV).as_deref() == Ok("1");
+
+    let clock = Arc::new(ChildClock(AtomicU64::new(now_ms)));
+    let mut opening = Opening::on_this_machine(data_dir.into(), keys_dir.into());
+    opening.clock = clock.clone();
+    opening.compiled.push(proofs_test_client::declaration());
+    opening.bodies.push(Arc::new(proofs_test_client::body()));
+    if unwrapped {
+        opening.compiled.push(pack_gpu_jobs::declaration());
+        opening.bodies.push(Arc::new(pack_gpu_jobs::body()));
+        opening.compiled.push(declaration());
+        opening.bodies.push(Arc::new(body()));
+    } else {
+        let trace = Arc::new(Trace::default());
+        trace.place_order.store(true, Ordering::SeqCst);
+        let spare_hex = std::env::var(CHILD_SPARE_ENV).expect("spare hex env");
+        *trace.spare.lock().unwrap() = Some(decode_hex_id(&spare_hex));
+        let relay_verb = Name::parse(&std::env::var(CHILD_RELAY_ENV).expect("relay verb env"))
+            .expect("valid relay verb");
+        let (relay, caller) = calling_pack::calling(relay_verb);
+        opening.compiled.push(declaration());
+        opening.bodies.push(Arc::new(Observed {
+            train: body(),
+            trace,
+        }));
+        opening.compiled.push(relay);
+        opening.bodies.push(Arc::new(caller));
+    }
+
+    let mut host = Host::open(opening).expect("child opens vault on disk");
+    let asks_answer = host
+        .call_with_this_machines_key(
+            CallId::of(&[b"child-open-asks"]),
+            checkin::OPEN_ASKS,
+            frame(&()).encode(),
+            log_place(),
+        )
+        .expect("machine key signs open_asks");
+    let asks: Vec<checkin::OpenAskSeen> = decode(&done(asks_answer, &checkin::OPEN_ASKS).0);
+    let ask = asks
+        .into_iter()
+        .find(|a| a.ask == target_ask)
+        .unwrap_or_else(|| panic!("child expected open ask {target_ask:?} for {expect_verb}"));
+    assert_eq!(ask.verb.as_ref(), Some(&expect_verb));
+    let confirm = checkin::AnswerArgs {
+        ask: ask.ask,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+        effect: ask.effect,
+    };
+    let ans = host
+        .call_with_this_machines_key(
+            CallId::of(&[b"child-approve", &ask.ask.0.to_stored()]),
+            checkin::ANSWER,
+            frame(&confirm).encode(),
+            log_place(),
+        )
+        .expect("machine key signs answer");
+    done(ans, &checkin::ANSWER);
+
+    let mut receipts = Vec::new();
+    for _ in 0..8 {
+        clock.0.fetch_add(1_000, Ordering::SeqCst);
+        let report = host.tick(TickBudget::default());
+        let quiet = report.receipts.is_empty() && report.drained == 0 && !report.more;
+        receipts.extend(report.receipts);
+        if quiet && !host.gate().owes_work() {
+            break;
+        }
+    }
+    if let Some(expected_word) = expect_refused {
+        let refused_inner = receipts
+            .iter()
+            .find(|r| r.verb == expect_verb && r.end == ReceiptEnd::Refused)
+            .unwrap_or_else(|| {
+                panic!("child expected refused receipt for {expect_verb}: {receipts:?}")
+            });
+        assert_eq!(
+            refused_inner.word.as_ref().map(Name::as_str),
+            Some(expected_word.as_str()),
+            "child refusal word for {expect_verb}: {refused_inner:?}"
+        );
+    } else {
+        assert!(
+            receipts
+                .iter()
+                .any(|r| r.verb == expect_verb && r.end == ReceiptEnd::Applied),
+            "child expected applied receipt for {expect_verb}: {receipts:?}"
+        );
+    }
+    host.close();
+    true
+}
+
+fn approve_in_child_process(
+    v: &mut Vault,
+    test_name: &str,
+    ask: &checkin::OpenAskSeen,
+    expect_verb: &Name,
+    relay_target: Option<&Name>,
+    spare: Option<Id>,
+    expect_refused: Option<&Name>,
+) {
+    let data_dir = v.machine.data();
+    let keys_dir = v.machine.keys();
+    let now_ms = v.now();
+    v.close();
+    let exe = std::env::current_exe().expect("current test executable");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--exact")
+        .arg(test_name)
+        .arg("--nocapture")
+        .env(CHILD_DATA_ENV, &data_dir)
+        .env(CHILD_KEYS_ENV, &keys_dir)
+        .env(CHILD_NOW_ENV, now_ms.to_string())
+        .env(CHILD_EXPECT_VERB_ENV, expect_verb.as_str())
+        .env(CHILD_ASK_ENV, ask.ask.0.to_hex());
+    if let Some(word) = expect_refused {
+        cmd.env(CHILD_EXPECT_REFUSED_ENV, word.as_str());
+    } else {
+        cmd.env_remove(CHILD_EXPECT_REFUSED_ENV);
+    }
+    match (relay_target, spare) {
+        (Some(relay), Some(spare_id)) => {
+            cmd.env(CHILD_RELAY_ENV, relay.as_str())
+                .env(CHILD_SPARE_ENV, spare_id.to_hex())
+                .env_remove(CHILD_UNWRAPPED_ENV);
+        }
+        _ => {
+            cmd.env(CHILD_UNWRAPPED_ENV, "1")
+                .env_remove(CHILD_RELAY_ENV)
+                .env_remove(CHILD_SPARE_ENV);
+        }
+    }
+    let output = cmd.output().expect("spawn child test process");
+    assert!(
+        output.status.success(),
+        "child process failed (status {:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    v.reopen();
+}
+
+fn approve_ask_collecting(
+    v: &mut Vault,
+    approver: Option<core_secret::KeyHandle>,
+    ask: &checkin::OpenAskSeen,
+) -> (Vec<Receipt>, Vec<Refusal>) {
+    let confirm = checkin::AnswerArgs {
+        ask: ask.ask,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+        effect: ask.effect,
+    };
+    done(
+        v.call(approver, checkin::ANSWER, frame(&confirm), log_place()),
+        &checkin::ANSWER,
+    );
+    v.ticks_and_refusals(8)
+}
+
+fn take_back_grant(v: &mut Vault, grant_id: Id) {
+    let answer = v.owner_answer(
+        grant::TAKE_BACK,
+        &TakeBack {
+            grant: GrantId(grant_id),
+        },
+        log_place(),
+    );
+    v.done_or_confirmed(answer, &grant::TAKE_BACK);
+}
+
+fn promote_to_owner(v: &mut Vault, person: LetIn) -> Id {
+    let made = v.owner_answer(
+        grant::MAKE_OWNER,
+        &Holder::person(person.person),
+        log_place(),
+    );
+    let receipt = match made {
+        CallAnswer::Done { receipt, .. } => receipt,
+        CallAnswer::Held { held, receipt } => {
+            v.answer_the_ask_of(held);
+            v.ticks(8)
+                .into_iter()
+                .find(|r| r.call == receipt.call && r.end == ReceiptEnd::Applied)
+                .expect("make_owner applied")
+        }
+        other => panic!("make_owner: {other:?}"),
+    };
+    GrantId::of(&[&receipt.acts[0].0.to_stored()]).0
+}
+
+fn clear_mode_at(v: &mut Vault, class: Name, at: Reach, whom: Whom) {
+    let owner = v.owner_person();
+    let mode_id = mode_row_id(
+        &Subject::Class(class),
+        &at,
+        &whom,
+        &Author::PolicyHolder(owner),
+    );
+    let cleared = v.owner_answer(
+        checkin::WRITE_MODE_ROW,
+        &checkin::ModeChange::Clear(mode_id),
+        log_place(),
+    );
+    v.done_or_confirmed(cleared, &checkin::WRITE_MODE_ROW);
+}
+
+impl HeldCase {
+    fn let_in_with_held_inner(&mut self, label: &str) -> LetIn {
+        let person = self.v.let_in(label, None);
+        let mut outer_powers = VERBS.to_vec();
+        outer_powers.extend([
+            verbs::PREPARE,
+            proofs_test_client::verbs::PUT,
+            powers::READ,
+            powers::DELETE,
+            calling_pack::CALL,
+            checkin::OPEN_ASKS,
+            checkin::ANSWER,
+        ]);
+        give_with_role(&mut self.v, person, Some(roles::MEMBER), &outer_powers);
+        give_with_role(
+            &mut self.v,
+            person,
+            None,
+            &[verbs::PIN_DISPATCH, verbs::MARK_DISCARDING],
+        );
+        person
+    }
+
+    /// Holds `train.pin_dispatch` from `train.start.outside` on a starter's `Prepared` run for
+    /// a non-Owner delegate: because `train.prepare` seals set parts to starter+Owner in Scope,
+    /// the delegate temporarily holds an Owner Grant only during the `parts_stand` check while
+    /// `REVERSIBLE_WORK` is `AlwaysAsk` so `train.pin_dispatch` holds directly; the temporary
+    /// Owner Grant and mode row are immediately removed before approval so the caller stands
+    /// solely as a non-Owner delegate at resume time.
+    fn hold_start_outside_pin_for_delegate(&mut self, run: Id) -> (Id, checkin::OpenAskSeen) {
+        let temp_owner = promote_to_owner(&mut self.v, self.delegate);
+        set_mode_at(
+            &mut self.v,
+            classes::REVERSIBLE_WORK,
+            Reach::At(home()),
+            Whom::Person(self.delegate.person),
+            Mode::AlwaysAsk,
+        );
+        let args = self.start_outside_args(run);
+        let held = hold_inner_continuation(
+            &mut self.v,
+            Some(self.delegate.key),
+            None,
+            verbs::START_OUTSIDE,
+            args,
+            verbs::PIN_DISPATCH,
+        );
+        clear_mode_at(
+            &mut self.v,
+            classes::REVERSIBLE_WORK,
+            Reach::At(home()),
+            Whom::Person(self.delegate.person),
+        );
+        take_back_grant(&mut self.v, temp_owner);
+        held
+    }
+
+    fn prepare_as(&mut self, who: LetIn) -> Id {
+        let rows = (0..12)
+            .map(|i| {
+                harness::note(
+                    &mut self.v,
+                    Some(who.key),
+                    &format!("held continuation own line {i}"),
+                )
+            })
+            .collect();
+        let prepare = PrepareArgs {
+            seat: Seat::Role {
+                role: "chat".into(),
+            },
+            rows,
+            held_out_permille: 300,
+        };
+        let answer = self
+            .v
+            .call(Some(who.key), verbs::PREPARE, frame(&prepare), home());
+        match answer {
+            CallAnswer::Done { output, .. } => decode::<Prepared>(&output).run,
+            CallAnswer::Held { held, receipt } => {
+                self.v.answer_the_ask_of(held);
+                let receipts = self.v.ticks(8);
+                assert!(
+                    receipts
+                        .iter()
+                        .any(|r| r.call == receipt.call && r.end == ReceiptEnd::Applied),
+                    "prepare_as applied: {receipts:?}"
+                );
+                Id::of(
+                    pack_model_training::pure::PURPOSE_RUN,
+                    &[&receipt.call.0.to_stored()],
+                )
+            }
+            other => panic!("prepare_as: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn held_pin_dispatch_succeeds_across_reopen_and_thread() {
     let mut c = HeldCase::new(verbs::PIN_DISPATCH);
@@ -1442,6 +1805,9 @@ fn held_pin_dispatch_succeeds_across_reopen_and_thread() {
 
 #[test]
 fn held_mark_discarding_succeeds_for_starter_owner_and_delegates_across_reopen() {
+    if maybe_run_child_phase() {
+        return;
+    }
     let mut c = HeldCase::new(verbs::MARK_DISCARDING);
 
     // 1. Starter `train.discard` under default Vault settings: `train.mark_discarding` holds
@@ -1541,60 +1907,91 @@ fn held_mark_discarding_succeeds_for_starter_owner_and_delegates_across_reopen()
         words::NO_SUCH_RUN
     );
 
-    // 4. Owner `train.discard` on starter's run under AlwaysAsk at `home()` for the Owner:
-    //    survives vault close/reopen and finishes `Discarded` once approved by a second Owner.
-    let approver = c.add_approver();
-    let owner = c.v.owner_person();
+    // 4. Direct Owner `train.discard` holding inner `train.mark_discarding` directly:
+    //    close Setting `train.owner_open.discard`, hold `train.mark_discarding` directly, then
+    //    promote the actor to Direct Owner (`MAKE_OWNER`) and revoke the temporary opening Grant
+    //    so only `OwnerAccess::Direct` stands at resume across vault close/reopen AND across a
+    //    real OS child-process restart.
+    set(&mut c.v, &verbs::DISCARD, false);
+    let second_owner = c.let_in_with_held_inner("Alder");
+    let temp_open = give(
+        &mut c.v,
+        second_owner,
+        &[setting_key_power(&key(&verbs::DISCARD)).unwrap()],
+    );
     let run_owner = c.prepare_starter();
-    set_mode_at(
-        &mut c.v,
-        classes::REVERSIBLE_WORK,
-        Reach::At(home()),
-        Whom::Person(owner),
-        Mode::AlwaysAsk,
-    );
-    set_mode_at(
-        &mut c.v,
-        classes::REVERSIBLE_WORK,
-        Reach::At(home()),
-        Whom::Role(roles::MEMBER),
-        Mode::AlwaysAsk,
-    );
     let (call_owner, ask_owner) = hold_inner_continuation(
         &mut c.v,
+        Some(second_owner.key),
         None,
-        Some(approver.key),
         verbs::DISCARD,
         frame(&RunRef { run: run_owner }),
-        verbs::DISCARD,
+        verbs::MARK_DISCARDING,
     );
     assert_eq!(c.row(run_owner).state, RunState::Prepared);
+    promote_to_owner(&mut c.v, second_owner);
+    take_back_grant(&mut c.v, temp_open);
     c.v.close();
     c.v.reopen();
-    let receipts = approve_ask_as(&mut c.v, Some(approver.key), &ask_owner);
+    let receipts = approve_ask_as(&mut c.v, None, &ask_owner);
+    let applied_owner = receipts
+        .iter()
+        .find(|r| r.call.0 == call_owner && r.end == ReceiptEnd::Applied)
+        .expect("direct Owner train.discard applied after held mark_discarding");
     assert!(
-        receipts
-            .iter()
-            .any(|r| r.call.0 == call_owner && r.end == ReceiptEnd::Applied),
-        "owner train.discard applied: {receipts:?}"
+        !applied_owner.under.contains(&temp_open)
+            && !applied_owner
+                .under
+                .contains(&owner_open_setting_basis(&key(&verbs::DISCARD))),
+        "direct Owner discard used OwnerAccess::Direct alone: {:?}",
+        applied_owner.under
     );
     assert_eq!(
         refused(c.v.owner_answer(verbs::READ, &RunRef { run: run_owner }, home())).word,
         words::NO_SUCH_RUN
     );
-    let (about, author) = (
-        Subject::Class(classes::REVERSIBLE_WORK),
-        Author::PolicyHolder(owner),
+
+    // 4b. Direct Owner held `train.mark_discarding` approved in a brand-new OS child process.
+    let third_owner = c.let_in_with_held_inner("Cedar");
+    let temp_open_child = give(
+        &mut c.v,
+        third_owner,
+        &[setting_key_power(&key(&verbs::DISCARD)).unwrap()],
     );
-    for whom in [Whom::Person(owner), Whom::Role(roles::MEMBER)] {
-        let mode_id = mode_row_id(&about, &Reach::At(home()), &whom, &author);
-        let cleared = c.v.owner_answer(
-            checkin::WRITE_MODE_ROW,
-            &checkin::ModeChange::Clear(mode_id),
-            log_place(),
-        );
-        c.v.done_or_confirmed(cleared, &checkin::WRITE_MODE_ROW);
-    }
+    let run_owner_child = c.prepare_starter();
+    let (_, ask_owner_child) = hold_inner_continuation(
+        &mut c.v,
+        Some(third_owner.key),
+        None,
+        verbs::DISCARD,
+        frame(&RunRef {
+            run: run_owner_child,
+        }),
+        verbs::MARK_DISCARDING,
+    );
+    assert_eq!(c.row(run_owner_child).state, RunState::Prepared);
+    promote_to_owner(&mut c.v, third_owner);
+    take_back_grant(&mut c.v, temp_open_child);
+    approve_in_child_process(
+        &mut c.v,
+        "held_mark_discarding_succeeds_for_starter_owner_and_delegates_across_reopen",
+        &ask_owner_child,
+        &verbs::MARK_DISCARDING,
+        Some(&verbs::MARK_DISCARDING),
+        Some(c.spare),
+        None,
+    );
+    assert_eq!(
+        refused(c.v.owner_answer(
+            verbs::READ,
+            &RunRef {
+                run: run_owner_child
+            },
+            home()
+        ))
+        .word,
+        words::NO_SUCH_RUN
+    );
 
     // 5. Different-pack nested call to `train.mark_discarding` refuses with `train.no_such_run`.
     let untouched = c.prepare_starter();
@@ -1846,4 +2243,815 @@ fn multiple_held_continuations_and_security_boundaries() {
         }
     );
     assert_eq!(c.row(c.spare).state, RunState::Prepared);
+}
+
+#[test]
+fn held_pin_dispatch_succeeds_for_owner_delegates_and_child_process_restart() {
+    if maybe_run_child_phase() {
+        return;
+    }
+    const THIS_TEST: &str =
+        "held_pin_dispatch_succeeds_for_owner_delegates_and_child_process_restart";
+    let mut c = HeldCase::new(verbs::PIN_DISPATCH);
+
+    // 1. Starter `train.start` and `train.start.outside`: held `train.pin_dispatch` survives a
+    //    real OS child-process restart (brand-new process, empty RAM).
+    let run_starter_local = c.prepare_starter();
+    let args = c.start_args(run_starter_local);
+    let (_, ask_starter_local) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.starter.key),
+        None,
+        verbs::START,
+        args,
+        verbs::PIN_DISPATCH,
+    );
+    assert_eq!(c.row(run_starter_local).state, RunState::Prepared);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_starter_local,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    let expected_starter_order =
+        gpu::order_id_by_key(&home(), c.starter.person.0, &run_starter_local.to_stored());
+    assert_eq!(
+        c.row(run_starter_local).state,
+        RunState::Ordered {
+            order: expected_starter_order
+        }
+    );
+
+    let run_starter_out = c.prepare_starter();
+    let args = c.start_outside_args(run_starter_out);
+    let (_, ask_starter_out) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.starter.key),
+        None,
+        verbs::START_OUTSIDE,
+        args,
+        verbs::PIN_DISPATCH,
+    );
+    assert_eq!(c.row(run_starter_out).state, RunState::Prepared);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_starter_out,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    assert_eq!(
+        c.row(run_starter_out).state,
+        RunState::SentOut {
+            key: run_starter_out
+        }
+    );
+
+    // 2. Direct Owner `train.start.outside` on starter's run: held `train.pin_dispatch` approved
+    //    by First Owner in a brand-new OS child process -> `SentOut`.
+    let second_owner = c.add_approver();
+    set_mode_at(
+        &mut c.v,
+        classes::REVERSIBLE_WORK,
+        Reach::At(home()),
+        Whom::Person(second_owner.person),
+        Mode::AlwaysAsk,
+    );
+    let run_owner_out = c.prepare_starter();
+    let args = c.start_outside_args(run_owner_out);
+    let (_, ask_owner_out) = hold_inner_continuation(
+        &mut c.v,
+        Some(second_owner.key),
+        None,
+        verbs::START_OUTSIDE,
+        args,
+        verbs::PIN_DISPATCH,
+    );
+    assert_eq!(c.row(run_owner_out).state, RunState::Prepared);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_owner_out,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    assert_eq!(
+        c.row(run_owner_out).state,
+        RunState::SentOut { key: run_owner_out }
+    );
+
+    // 3. Direct Owner `train.start` on own run (holding `train.pin_dispatch` directly, then
+    //    promoted to Direct Owner before approval in a brand-new OS child process -> `Ordered`),
+    //    while Direct Owner `train.start` on another starter's run still stops at
+    //    `DISPATCH_NOT_SETTLED` without pinning.
+    let owner_local = c.let_in_with_held_inner("Maple");
+    let run_owner_local = c.prepare_as(owner_local);
+    let args = c.start_args(run_owner_local);
+    let (_, ask_owner_local) = hold_inner_continuation(
+        &mut c.v,
+        Some(owner_local.key),
+        None,
+        verbs::START,
+        args,
+        verbs::PIN_DISPATCH,
+    );
+    assert_eq!(c.row(run_owner_local).state, RunState::Prepared);
+    promote_to_owner(&mut c.v, owner_local);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_owner_local,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    let expected_owner_order =
+        gpu::order_id_by_key(&home(), owner_local.person.0, &run_owner_local.to_stored());
+    assert_eq!(
+        c.row(run_owner_local).state,
+        RunState::Ordered {
+            order: expected_owner_order
+        }
+    );
+    let starter_unpinned = c.prepare_starter();
+    let owner_other_start = c.v.owner_answer(
+        verbs::START,
+        &StartArgs {
+            run: starter_unpinned,
+            base: c.base.clone(),
+            recipe: "small".into(),
+            request: request(),
+            writes: vec![(FileKind::Weights, "model.safetensors".into())],
+        },
+        home(),
+    );
+    assert_eq!(refused(owner_other_start).word, words::DISPATCH_NOT_SETTLED);
+    assert_eq!(c.row(starter_unpinned).state, RunState::Prepared);
+
+    // 4. Authorized non-Owner delegate via direct Owner Grant (`train.owner_open.start.outside`
+    //    and `train.owner_open.start`): held `train.pin_dispatch` survives close/reopen,
+    //    different thread, AND brand-new OS child-process restart.
+    let open_start_outside = give(
+        &mut c.v,
+        c.delegate,
+        &[setting_key_power(&key(&verbs::START_OUTSIDE)).unwrap()],
+    );
+    let open_start = give(
+        &mut c.v,
+        c.delegate,
+        &[setting_key_power(&key(&verbs::START)).unwrap()],
+    );
+
+    // 4a. Delegate `train.start.outside` on starter's run: close/reopen + different thread.
+    let run_del_grant_thread = c.prepare_starter();
+    let (call_del_grant, ask_del_grant) =
+        c.hold_start_outside_pin_for_delegate(run_del_grant_thread);
+    assert_eq!(c.row(run_del_grant_thread).state, RunState::Prepared);
+    c.v.close();
+    c.v.reopen();
+    let (v, receipts) = approve_ask_on_other_thread(c.v, None, ask_del_grant);
+    c.v = v;
+    let applied = receipts
+        .iter()
+        .find(|r| r.call.0 == call_del_grant && r.end == ReceiptEnd::Applied)
+        .expect("delegate direct-grant train.start.outside applied");
+    assert_eq!(applied.under, vec![c.delegate_member, open_start_outside]);
+    assert_eq!(
+        c.row(run_del_grant_thread).state,
+        RunState::SentOut {
+            key: run_del_grant_thread
+        }
+    );
+
+    // 4b. Delegate `train.start.outside` on starter's run: brand-new OS child process.
+    let run_del_grant_child = c.prepare_starter();
+    let (_, ask_del_grant_child) = c.hold_start_outside_pin_for_delegate(run_del_grant_child);
+    assert_eq!(c.row(run_del_grant_child).state, RunState::Prepared);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_del_grant_child,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    assert_eq!(
+        c.row(run_del_grant_child).state,
+        RunState::SentOut {
+            key: run_del_grant_child
+        }
+    );
+
+    // 4c. Delegate `train.start` with `train.owner_open.start` direct Grant: own run pins across
+    //     OS child-process restart, while starter's run reaches `for_the_starter` cleanly.
+    give_with_role(
+        &mut c.v,
+        c.delegate,
+        Some(roles::MEMBER),
+        &[verbs::PREPARE, proofs_test_client::verbs::PUT],
+    );
+    let run_del_own_grant = c.prepare_as(c.delegate);
+    let args = c.start_args(run_del_own_grant);
+    let (_, ask_del_own_grant) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::START,
+        args,
+        verbs::PIN_DISPATCH,
+    );
+    assert_eq!(c.row(run_del_own_grant).state, RunState::Prepared);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_del_own_grant,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    let expected_del_order =
+        gpu::order_id_by_key(&home(), c.delegate.person.0, &run_del_own_grant.to_stored());
+    assert_eq!(
+        c.row(run_del_own_grant).state,
+        RunState::Ordered {
+            order: expected_del_order
+        }
+    );
+    let del_other_start = c.v.call(
+        Some(c.delegate.key),
+        verbs::START,
+        c.start_args(starter_unpinned),
+        home(),
+    );
+    assert_eq!(refused(del_other_start).word, words::DISPATCH_NOT_SETTLED);
+
+    // 5. Authorized non-Owner delegate via Setting `K = true` (after revoking both direct Owner
+    //    Grants!): held `train.pin_dispatch` survives close/reopen, different thread, AND
+    //    brand-new OS child-process restart.
+    take_back_grant(&mut c.v, open_start_outside);
+    take_back_grant(&mut c.v, open_start);
+    set(&mut c.v, &verbs::START_OUTSIDE, true);
+    set(&mut c.v, &verbs::START, true);
+
+    // 5a. Delegate `train.start.outside` on starter's run via Setting: reopen + different thread.
+    let run_del_set_thread = c.prepare_starter();
+    let (call_del_set, ask_del_set) = c.hold_start_outside_pin_for_delegate(run_del_set_thread);
+    assert_eq!(c.row(run_del_set_thread).state, RunState::Prepared);
+    c.v.close();
+    c.v.reopen();
+    let (v, receipts) = approve_ask_on_other_thread(c.v, None, ask_del_set);
+    c.v = v;
+    let applied = receipts
+        .iter()
+        .find(|r| r.call.0 == call_del_set && r.end == ReceiptEnd::Applied)
+        .expect("delegate setting-open train.start.outside applied");
+    assert_eq!(
+        applied.under,
+        vec![
+            c.delegate_member,
+            owner_open_setting_basis(&key(&verbs::START_OUTSIDE))
+        ]
+    );
+    assert_eq!(
+        c.row(run_del_set_thread).state,
+        RunState::SentOut {
+            key: run_del_set_thread
+        }
+    );
+
+    // 5b. Delegate `train.start.outside` on starter's run via Setting: OS child-process restart.
+    let run_del_set_child = c.prepare_starter();
+    let (_, ask_del_set_child) = c.hold_start_outside_pin_for_delegate(run_del_set_child);
+    assert_eq!(c.row(run_del_set_child).state, RunState::Prepared);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_del_set_child,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    assert_eq!(
+        c.row(run_del_set_child).state,
+        RunState::SentOut {
+            key: run_del_set_child
+        }
+    );
+
+    // 5c. Delegate `train.start` with Setting `train.owner_open.start = true`: own run pins across
+    //     OS child-process restart, while starter's run reaches `for_the_starter` cleanly.
+    let run_del_own_set = c.prepare_as(c.delegate);
+    let args = c.start_args(run_del_own_set);
+    let (_, ask_del_own_set) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::START,
+        args,
+        verbs::PIN_DISPATCH,
+    );
+    assert_eq!(c.row(run_del_own_set).state, RunState::Prepared);
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_del_own_set,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        None,
+    );
+    let expected_del_set_order =
+        gpu::order_id_by_key(&home(), c.delegate.person.0, &run_del_own_set.to_stored());
+    assert_eq!(
+        c.row(run_del_own_set).state,
+        RunState::Ordered {
+            order: expected_del_set_order
+        }
+    );
+    let del_other_start_set = c.v.call(
+        Some(c.delegate.key),
+        verbs::START,
+        c.start_args(starter_unpinned),
+        home(),
+    );
+    assert_eq!(
+        refused(del_other_start_set).word,
+        words::DISPATCH_NOT_SETTLED
+    );
+
+    // 6. Unwrapped `pack_model_training::body()` + real `pack_gpu_jobs::body()` across a real OS
+    //    child-process restart for both held `train.pin_dispatch` (starter `train.start`) and
+    //    held `train.mark_discarding` (delegate `train.discard`).
+    let build = Build::default()
+        .with_pack(
+            proofs_test_client::declaration(),
+            proofs_test_client::body(),
+        )
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
+        .with_pack(declaration(), body());
+    let mut uv = Vault::open(build);
+    for d in [
+        proofs_test_client::declaration(),
+        pack_gpu_jobs::declaration(),
+        declaration(),
+    ] {
+        uv.install(&d);
+    }
+    set_mode(&mut uv, classes::DELETE_ITEMS, Mode::NeverAsk);
+    let starter = uv.let_in("Hazel", None);
+    let delegate = uv.let_in("Willow", None);
+    let starter_outer = [
+        verbs::PREPARE,
+        verbs::START,
+        verbs::READ,
+        verbs::DISCARD,
+        proofs_test_client::verbs::PUT,
+        powers::READ,
+        powers::DELETE,
+        pack_gpu_jobs::verbs::WORKLOAD_PIN,
+        pack_gpu_jobs::verbs::ORDER_PLACE,
+        pack_gpu_jobs::verbs::ORDER_BY_KEY,
+        pack_gpu_jobs::verbs::ORDER_CANCEL,
+    ];
+    give_with_role(&mut uv, starter, Some(roles::MEMBER), &starter_outer);
+    give_with_role(
+        &mut uv,
+        starter,
+        None,
+        &[verbs::PIN_DISPATCH, verbs::MARK_DISCARDING],
+    );
+    give_with_role(
+        &mut uv,
+        delegate,
+        Some(roles::MEMBER),
+        &[verbs::DISCARD, powers::READ, powers::DELETE],
+    );
+    give_with_role(&mut uv, delegate, None, &[verbs::MARK_DISCARDING]);
+    give(
+        &mut uv,
+        delegate,
+        &[setting_key_power(&key(&verbs::DISCARD)).unwrap()],
+    );
+    let base = keep(&mut uv);
+    let rows: Vec<_> = (0..12)
+        .map(|i| harness::note(&mut uv, Some(starter.key), &format!("unwrapped line {i}")))
+        .collect();
+    let prep = PrepareArgs {
+        seat: Seat::Role {
+            role: "chat".into(),
+        },
+        rows,
+        held_out_permille: 300,
+    };
+    let run_u_start = uv
+        .done_by::<_, Prepared>(Some(starter.key), verbs::PREPARE, &prep, home())
+        .run;
+    let run_u_discard = uv
+        .done_by::<_, Prepared>(Some(starter.key), verbs::PREPARE, &prep, home())
+        .run;
+    let (_, ask_u_start) = hold_inner_continuation(
+        &mut uv,
+        Some(starter.key),
+        None,
+        verbs::START,
+        frame(&StartArgs {
+            run: run_u_start,
+            base,
+            recipe: "small".into(),
+            request: request(),
+            writes: vec![(FileKind::Weights, "model.safetensors".into())],
+        }),
+        verbs::PIN_DISPATCH,
+    );
+    approve_in_child_process(
+        &mut uv,
+        THIS_TEST,
+        &ask_u_start,
+        &verbs::PIN_DISPATCH,
+        None,
+        None,
+        None,
+    );
+    let seen_start: RunSeen = uv.owner(verbs::READ, &RunRef { run: run_u_start }, home());
+    assert_eq!(
+        seen_start.row.state,
+        RunState::Ordered {
+            order: gpu::order_id_by_key(&home(), starter.person.0, &run_u_start.to_stored())
+        }
+    );
+
+    let (_, ask_u_discard) = hold_inner_continuation(
+        &mut uv,
+        Some(delegate.key),
+        None,
+        verbs::DISCARD,
+        frame(&RunRef { run: run_u_discard }),
+        verbs::MARK_DISCARDING,
+    );
+    approve_in_child_process(
+        &mut uv,
+        THIS_TEST,
+        &ask_u_discard,
+        &verbs::MARK_DISCARDING,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        refused(uv.owner_answer(verbs::READ, &RunRef { run: run_u_discard }, home())).word,
+        words::NO_SUCH_RUN
+    );
+}
+
+#[test]
+fn held_continuation_refuses_when_opening_revoked_or_part_gone_mid_hold() {
+    if maybe_run_child_phase() {
+        return;
+    }
+    const THIS_TEST: &str = "held_continuation_refuses_when_opening_revoked_or_part_gone_mid_hold";
+    let mut c = HeldCase::new(verbs::PIN_DISPATCH);
+
+    // 1. `train.start.outside`: direct Owner Grant revoked via `grant.take_back` BEFORE Check-in
+    //    approval (leaving delegate's ordinary `train.pin_dispatch` and Member powers intact):
+    //    approval MUST refuse and leave `RunRow` at `Prepared` (both reopen and OS child restart).
+    let grant_out = give(
+        &mut c.v,
+        c.delegate,
+        &[setting_key_power(&key(&verbs::START_OUTSIDE)).unwrap()],
+    );
+    let run_out_grant = c.prepare_starter();
+    let (call_out_grant, ask_out_grant) = c.hold_start_outside_pin_for_delegate(run_out_grant);
+    let run_out_grant_child = c.prepare_starter();
+    let (_, ask_out_grant_child) = c.hold_start_outside_pin_for_delegate(run_out_grant_child);
+    assert_eq!(c.row(run_out_grant).state, RunState::Prepared);
+    assert_eq!(c.row(run_out_grant_child).state, RunState::Prepared);
+    take_back_grant(&mut c.v, grant_out);
+    c.v.close();
+    c.v.reopen();
+    let (receipts, _) = approve_ask_collecting(&mut c.v, None, &ask_out_grant);
+    let inner_ref = receipts
+        .iter()
+        .find(|r| r.verb == verbs::PIN_DISPATCH && r.end == ReceiptEnd::Refused)
+        .expect("revoked pin_dispatch refused");
+    assert_eq!(inner_ref.word, Some(words::NO_SUCH_RUN));
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.call.0 == call_out_grant && r.end == ReceiptEnd::Refused),
+        "outer train.start.outside refused: {receipts:?}"
+    );
+    assert_eq!(c.row(run_out_grant).state, RunState::Prepared);
+
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_out_grant_child,
+        &verbs::PIN_DISPATCH,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        Some(&words::NO_SUCH_RUN),
+    );
+    assert_eq!(c.row(run_out_grant_child).state, RunState::Prepared);
+
+    // 2. `train.start.outside`: Setting flipped `= false` BEFORE Check-in approval -> refuses
+    //    and leaves `RunRow` at `Prepared`.
+    set(&mut c.v, &verbs::START_OUTSIDE, true);
+    let run_out_set = c.prepare_starter();
+    let (call_out_set, ask_out_set) = c.hold_start_outside_pin_for_delegate(run_out_set);
+    assert_eq!(c.row(run_out_set).state, RunState::Prepared);
+    set(&mut c.v, &verbs::START_OUTSIDE, false);
+    c.v.close();
+    c.v.reopen();
+    let (receipts, _) = approve_ask_collecting(&mut c.v, None, &ask_out_set);
+    assert!(
+        receipts.iter().any(|r| r.verb == verbs::PIN_DISPATCH
+            && r.end == ReceiptEnd::Refused
+            && r.word == Some(words::NO_SUCH_RUN)),
+        "setting-revoked pin_dispatch refused: {receipts:?}"
+    );
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.call.0 == call_out_set && r.end == ReceiptEnd::Refused),
+        "outer train.start.outside refused: {receipts:?}"
+    );
+    assert_eq!(c.row(run_out_set).state, RunState::Prepared);
+
+    // 3. `train.discard`: direct Owner Grant revoked via `grant.take_back` BEFORE Check-in
+    //    approval (leaving ordinary `train.mark_discarding` and Member powers intact): refuses
+    //    and leaves `RunRow` at `Prepared` (both reopen and OS child-process restart).
+    let grant_disc = give(
+        &mut c.v,
+        c.delegate,
+        &[setting_key_power(&key(&verbs::DISCARD)).unwrap()],
+    );
+    let run_disc_grant = c.prepare_starter();
+    let (call_disc_grant, ask_disc_grant) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::DISCARD,
+        frame(&RunRef {
+            run: run_disc_grant,
+        }),
+        verbs::MARK_DISCARDING,
+    );
+    let run_disc_grant_child = c.prepare_starter();
+    let (_, ask_disc_grant_child) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::DISCARD,
+        frame(&RunRef {
+            run: run_disc_grant_child,
+        }),
+        verbs::MARK_DISCARDING,
+    );
+    assert_eq!(c.row(run_disc_grant).state, RunState::Prepared);
+    assert_eq!(c.row(run_disc_grant_child).state, RunState::Prepared);
+    take_back_grant(&mut c.v, grant_disc);
+    c.v.close();
+    c.v.reopen();
+    let (receipts, _) = approve_ask_collecting(&mut c.v, None, &ask_disc_grant);
+    assert!(
+        receipts.iter().any(|r| r.verb == verbs::MARK_DISCARDING
+            && r.end == ReceiptEnd::Refused
+            && r.word == Some(words::NO_SUCH_RUN)),
+        "revoked mark_discarding refused: {receipts:?}"
+    );
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.call.0 == call_disc_grant && r.end == ReceiptEnd::Refused),
+        "outer train.discard refused: {receipts:?}"
+    );
+    assert_eq!(c.row(run_disc_grant).state, RunState::Prepared);
+
+    approve_in_child_process(
+        &mut c.v,
+        THIS_TEST,
+        &ask_disc_grant_child,
+        &verbs::MARK_DISCARDING,
+        Some(&verbs::PIN_DISPATCH),
+        Some(c.spare),
+        Some(&words::NO_SUCH_RUN),
+    );
+    assert_eq!(c.row(run_disc_grant_child).state, RunState::Prepared);
+
+    // 4. `train.discard`: Setting flipped `= false` BEFORE Check-in approval -> refuses and
+    //    leaves `RunRow` at `Prepared`.
+    set(&mut c.v, &verbs::DISCARD, true);
+    let run_disc_set = c.prepare_starter();
+    let (call_disc_set, ask_disc_set) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::DISCARD,
+        frame(&RunRef { run: run_disc_set }),
+        verbs::MARK_DISCARDING,
+    );
+    assert_eq!(c.row(run_disc_set).state, RunState::Prepared);
+    set(&mut c.v, &verbs::DISCARD, false);
+    c.v.close();
+    c.v.reopen();
+    let (receipts, _) = approve_ask_collecting(&mut c.v, None, &ask_disc_set);
+    assert!(
+        receipts.iter().any(|r| r.verb == verbs::MARK_DISCARDING
+            && r.end == ReceiptEnd::Refused
+            && r.word == Some(words::NO_SUCH_RUN)),
+        "setting-revoked mark_discarding refused: {receipts:?}"
+    );
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.call.0 == call_disc_set && r.end == ReceiptEnd::Refused),
+        "outer train.discard refused: {receipts:?}"
+    );
+    assert_eq!(c.row(run_disc_set).state, RunState::Prepared);
+
+    // 5. `train.start`: mid-hold revocation (direct Owner Grant taken back AND Setting flipped
+    //    `= false`) before Check-in approval refuses with `NO_SUCH_RUN` (never reaching
+    //    `DISPATCH_NOT_SETTLED` or mutating `RunRow`).
+    let run_start_grant = c.prepare_starter();
+    let run_start_set = c.prepare_starter();
+    set_mode_at(
+        &mut c.v,
+        classes::REVERSIBLE_WORK,
+        Reach::At(home()),
+        Whom::Role(roles::MEMBER),
+        Mode::AlwaysAsk,
+    );
+    let grant_start = give(
+        &mut c.v,
+        c.delegate,
+        &[setting_key_power(&key(&verbs::START)).unwrap()],
+    );
+    let start_grant_args = c.start_args(run_start_grant);
+    let (call_start_grant, ask_start_grant) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::START,
+        start_grant_args,
+        verbs::START,
+    );
+    take_back_grant(&mut c.v, grant_start);
+    let (receipts, _) = approve_ask_collecting(&mut c.v, None, &ask_start_grant);
+    assert!(
+        receipts.iter().any(|r| r.call.0 == call_start_grant
+            && r.end == ReceiptEnd::Refused
+            && r.word == Some(words::NO_SUCH_RUN)),
+        "revoked train.start refused with NO_SUCH_RUN: {receipts:?}"
+    );
+    assert_eq!(c.row(run_start_grant).state, RunState::Prepared);
+
+    set(&mut c.v, &verbs::START, true);
+    let start_set_args = c.start_args(run_start_set);
+    let (call_start_set, ask_start_set) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::START,
+        start_set_args,
+        verbs::START,
+    );
+    set(&mut c.v, &verbs::START, false);
+    let (receipts, _) = approve_ask_collecting(&mut c.v, None, &ask_start_set);
+    assert!(
+        receipts.iter().any(|r| r.call.0 == call_start_set
+            && r.end == ReceiptEnd::Refused
+            && r.word == Some(words::NO_SUCH_RUN)),
+        "setting-revoked train.start refused with NO_SUCH_RUN: {receipts:?}"
+    );
+    assert_eq!(c.row(run_start_set).state, RunState::Prepared);
+
+    clear_mode_at(
+        &mut c.v,
+        classes::REVERSIBLE_WORK,
+        Reach::At(home()),
+        Whom::Role(roles::MEMBER),
+    );
+
+    // 6. `PART_GONE` on resumed held `train.mark_discarding` when `!access.opened()`:
+    //    if a part disappears mid-hold, starter's approval refuses with `PART_GONE` and keeps
+    //    `RunRow` at `Prepared`; while an opened delegate succeeds and finishes `Discarded`.
+    let run_part_gone = c.prepare_starter();
+    let part_key = record_key(RecordId(c.row(run_part_gone).sets[0]));
+    let (call_pg, ask_pg) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.starter.key),
+        None,
+        verbs::DISCARD,
+        frame(&RunRef { run: run_part_gone }),
+        verbs::MARK_DISCARDING,
+    );
+    let delete_frame = ActInput {
+        place: Some(home()),
+        args: bytes(&part_key),
+        ..Default::default()
+    };
+    done(
+        c.v.call(None, powers::DELETE, delete_frame, home()),
+        &powers::DELETE,
+    );
+    let (receipts, _) = approve_ask_collecting(&mut c.v, None, &ask_pg);
+    assert!(
+        receipts.iter().any(|r| r.verb == verbs::MARK_DISCARDING
+            && r.end == ReceiptEnd::Refused
+            && r.word == Some(words::PART_GONE)),
+        "starter mark_discarding with gone part refused PART_GONE: {receipts:?}"
+    );
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.call.0 == call_pg && r.end == ReceiptEnd::Refused),
+        "outer starter discard refused: {receipts:?}"
+    );
+    assert_eq!(c.row(run_part_gone).state, RunState::Prepared);
+
+    // Opened delegate can still discard `run_part_gone` across held `train.mark_discarding`.
+    let grant_disc_pg = give(
+        &mut c.v,
+        c.delegate,
+        &[setting_key_power(&key(&verbs::DISCARD)).unwrap()],
+    );
+    let (call_pg_open, ask_pg_open) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.delegate.key),
+        None,
+        verbs::DISCARD,
+        frame(&RunRef { run: run_part_gone }),
+        verbs::MARK_DISCARDING,
+    );
+    let receipts = approve_ask_as(&mut c.v, None, &ask_pg_open);
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.call.0 == call_pg_open && r.end == ReceiptEnd::Applied),
+        "opened delegate discards run with missing part: {receipts:?}"
+    );
+    assert_eq!(
+        refused(c.v.owner_answer(verbs::READ, &RunRef { run: run_part_gone }, home())).word,
+        words::NO_SUCH_RUN
+    );
+    take_back_grant(&mut c.v, grant_disc_pg);
+
+    // 7. Denied held continuation leaves zero stale state: denying leaves `RunRow` `Prepared`,
+    //    and a fresh subsequent start succeeds.
+    let run_deny = c.prepare_starter();
+    let deny_args = c.start_args(run_deny);
+    let (_, ask_deny) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.starter.key),
+        None,
+        verbs::START,
+        deny_args,
+        verbs::PIN_DISPATCH,
+    );
+    let deny = checkin::AnswerArgs {
+        ask: ask_deny.ask,
+        reply: core_checkin::Reply::Deny,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+        effect: ask_deny.effect,
+    };
+    done(
+        c.v.call(None, checkin::ANSWER, frame(&deny), log_place()),
+        &checkin::ANSWER,
+    );
+    let _ = c.v.ticks_and_refusals(8);
+    assert_eq!(c.row(run_deny).state, RunState::Prepared);
+
+    let retry_args = c.start_args(run_deny);
+    let (call_retry, ask_retry) = hold_inner_continuation(
+        &mut c.v,
+        Some(c.starter.key),
+        None,
+        verbs::START,
+        retry_args,
+        verbs::PIN_DISPATCH,
+    );
+    let receipts = approve_ask_as(&mut c.v, None, &ask_retry);
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.call.0 == call_retry && r.end == ReceiptEnd::Applied),
+        "retry after deny succeeds: {receipts:?}"
+    );
+    assert_eq!(
+        c.row(run_deny).state,
+        RunState::Ordered {
+            order: gpu::order_id_by_key(&home(), c.starter.person.0, &run_deny.to_stored())
+        }
+    );
 }

@@ -950,6 +950,24 @@ pub trait CoreCalls {
         let _ = (view, row, version);
         false
     }
+    /// When this body executes a resumed held inner act whose durable `gate.waiting` row still
+    /// stands in the Gate for the same pack, verifies that `(cx, verb, args)` matches the exact
+    /// resumed inner act (act id, actor, `for_whom`, place, verb, and arguments), consumes that
+    /// one-shot match for this body run, and returns the waiting outer act's verb name. Returns
+    /// `None` for any non-resumed call, any mismatched context/verb/arguments, any second call in
+    /// the same body run, and by default.
+    fn take_waiting_outer_verb(&self, cx: &ActContext, verb: &Name, args: &[u8]) -> Option<Name> {
+        let _ = (cx, verb, args);
+        None
+    }
+    /// For a resumed held inner act whose durable `gate.waiting` row matched
+    /// [`CoreCalls::take_waiting_outer_verb`], reports whether `key` is readable (live or
+    /// archived) as a Memory record through the waiting outer act's live narrowed view. Returns
+    /// `false` by default and before a waiting outer act matches; exposes no row bytes.
+    fn waiting_outer_reads_record(&self, key: &RowKey) -> bool {
+        let _ = key;
+        false
+    }
     /// Calls a declared verb under a Gate-checked model-window plan and wait mode, returning the
     /// answer alongside the ordered leave report and optional local selection handle, or a typed
     /// no-send / immediate-unavailable / unavailable result. Absent support fails closed and never

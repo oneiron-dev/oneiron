@@ -151,6 +151,55 @@ pub fn read_waiting(view: &dyn View, inner: &HeldId) -> Option<(WaitingAct, Id)>
     Some((row.read()?, row.version()))
 }
 
+/// For a resumed held inner act (`f.resumed == Some((held, _))`), returns the live durable
+/// `gate.waiting` (`WaitingAct`) row and its version ONLY when it stands pending in
+/// `read.snapshot` and matches this exact inner `HeldId`, outer `CallId`, same-pack calling pack,
+/// actor, `for_whom`, and judged place.
+pub(super) fn verified_waiting_outer(
+    read: &crate::types::ReadState,
+    f: &Flight,
+    judged: &Judged,
+) -> Option<(WaitingAct, Id)> {
+    let (held, _) = f.resumed.as_ref()?;
+    let crate::types::Origin::Nested {
+        outer,
+        carried: None,
+        ..
+    } = &f.origin
+    else {
+        return None;
+    };
+    let by_pack = f.from_outer.by_pack.as_ref()?;
+    if *by_pack != judged.owner {
+        return None;
+    }
+    let (waiting, version) = read_waiting(&read.snapshot, &held.id)?;
+    if waiting.inner != held.id
+        || waiting.inner_dropped.is_some()
+        || waiting.handed.is_some()
+        || waiting.call != *outer
+        || held.origin.outer() != Some(waiting.call)
+        || held.origin.called_by().as_ref() != Some(by_pack)
+    {
+        return None;
+    }
+    let outer_verb = read.verbs.get(&waiting.verb)?;
+    if outer_verb.owner != *by_pack {
+        return None;
+    }
+    let waiting_actor = waiting.actor.thaw();
+    let waiting_holder = waiting_actor.holder();
+    let waiting_for_whom = waiting.for_whom.unwrap_or(waiting_holder);
+    if waiting_holder != judged.actor.holder()
+        || held.actor.thaw().holder() != judged.actor.holder()
+        || waiting_for_whom != judged.for_whom
+        || waiting.at != judged.input.place
+    {
+        return None;
+    }
+    Some((waiting, version))
+}
+
 /// The body of `f` answered that it waits on `inner`: ONE commit keeps the act, with its receipt and
 /// the key of its call at the stage "held" (GA-1). Nothing the body answered is applied.
 pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], awaited: Option<Awaited>, times: Times) -> CallAnswer {
