@@ -54,6 +54,7 @@ struct ItemDecision {
 #[derive(Deserialize, Serialize)]
 struct Routed {
     items: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decisions: Vec<ItemDecision>,
 }
 
@@ -256,4 +257,69 @@ pub(super) fn current(p: &Profile, c: &Candidate, cut: &Cut, stop: &str) -> Resu
         return Err(Fault::Paused);
     }
     Ok(())
+}
+
+// Once the first answer closes a request it no longer appears in the open
+// projection. A further answer still needs the original source and recipient.
+fn same_route(p: &Profile, b: &Binding) -> Option<()> {
+    let setting = read(p, &p.lead_key, &p.lead, "setting.read", json!("talk.carry"))?;
+    let key = format!("{}:*:*:*", p.place.world.to_hex());
+    let entry = &setting["output"]["value"]["Map"][key]["Map"];
+    let handler = &entry["handlers"]["Map"][&b.key.kind]["Map"];
+    (setting["output"]["mark"] == "Risky"
+        && setting["output"]["standing"] == "Settled"
+        && entry["room"]["Text"] == p.room
+        && entry["lead"]["Text"] == p.lead
+        && handler["via"]["Text"] == "person"
+        && handler["to"]["Text"] == json!(b.handler)
+        && handler["accepts"]["List"]
+            .as_array()?
+            .contains(&json!({"Text":b.key.kind})))
+    .then_some(())
+}
+
+/// Recheck after the outside lookup and any durable write. The source read as L
+/// and both permissions read as C belong to the same door snapshot.
+pub(super) fn returning(
+    p: &Profile,
+    b: &Binding,
+    home: Id,
+    stop: &str,
+    follow_up: bool,
+) -> Option<()> {
+    p.installed().ok()?;
+    let status = host_door_client::ask(&p.seats, "status", &json!({})).ok()?;
+    if status["result"]["vault"] != p.vault || status["result"]["machine"] != json!(home) {
+        return None;
+    }
+    if follow_up {
+        same_route(p, b)?;
+    }
+    let [asks, wake, note, room]: [Value; 4] = snapshot(p, b.key.item)?.try_into().ok()?;
+    let w: Wake = serde_json::from_value(wake["output"].clone()).ok()?;
+    if w.taken || w.live()?.stop_revision != stop || asks["receipt"]["machine"] != json!(home) {
+        return None;
+    }
+    let n = &note["output"]["note"];
+    let text = note["output"]["text"].as_str()?;
+    let at = Moment(n["written"].as_u64()?);
+    if n["note"] != json!(b.key.item)
+        || n["writer"] != p.lead
+        || n["editor"] != p.lead
+        || b.asker != b.lead
+        || n["version"].is_null()
+        || note["output"]["version"] != n["version"]
+        || source_revision(b.key.item, &b.key.kind, at, b.asker, text, &b.messages) != b.source
+    {
+        return None;
+    }
+    let routed = routed(p, &asks)?;
+    if !routed.iter().any(|c| c.binding == *b) {
+        let items = asks["output"]["items"].as_array()?;
+        if !follow_up || items.iter().any(|i| i["id"] == json!(b.key.item)) {
+            return None;
+        }
+    }
+    idle(p, &room["output"])?;
+    (!stopping()).then_some(())
 }
