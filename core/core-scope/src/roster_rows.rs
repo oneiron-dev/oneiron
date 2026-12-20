@@ -3,7 +3,7 @@
 //! [`Rosters`] and writes the rows from it with [`rewrite_rows`]. In a vault with no root nothing is
 //! signed, and [`Rosters::from_rows`] reads the rosters back from the rows a body wrote.
 
-use crate::acts::{ACT_ROOM_LINE, LineOfAct, Rosters};
+use crate::acts::{ACT_ROOM_LINE, ACT_ROOM_LINKED, ACT_THREAD_LINE, ACT_THREAD_STARTED, LineOfAct, RoomProject, Rosters};
 use crate::description::TABLE_DESCRIPTION;
 use crate::log::ChangeWhat;
 use crate::room::RoomRoster;
@@ -97,6 +97,80 @@ impl Rosters {
     pub fn room_place_of(&self, act: &ActParts) -> Option<&Place> {
         let line = (act.kind == ACT_ROOM_LINE).then(|| core_rows::form::decode::<LineOfAct>(&act.payload).ok()).flatten()?;
         self.rooms.get(&line.roster).map(RoomRoster::place)
+    }
+
+    /// The exact Owner-openable Scope operation and target place carried by `act`, if any.
+    /// Every non-openable kind or line variant (`room.made`, `Leave`, `Erase`, thread `SetRole`,
+    /// or an act naming an unknown roster) maps to `None` so the fold never upgrades unrelated
+    /// `Mover` actions.
+    pub fn owner_open_act(&self, act: &ActParts) -> Option<(OwnerOpenAct, Place)> {
+        if act.kind == ACT_ROOM_LINKED {
+            let pair: RoomProject = core_rows::form::decode(&act.payload).ok()?;
+            return Some((OwnerOpenAct::LinkRoomProject, *self.rooms.get(&pair.room)?.place()));
+        }
+        if act.kind == ACT_THREAD_STARTED {
+            let made: PrivateThread = core_rows::form::decode(&act.payload).ok()?;
+            return Some((OwnerOpenAct::StartThread, *made.place()));
+        }
+        if act.kind == ACT_ROOM_LINE {
+            return self.room_line_op(act);
+        }
+        if act.kind == ACT_THREAD_LINE {
+            return self.thread_line_op(act);
+        }
+        None
+    }
+
+    fn room_line_op(&self, act: &ActParts) -> Option<(OwnerOpenAct, Place)> {
+        let line: LineOfAct = core_rows::form::decode(&act.payload).ok()?;
+        let place = *self.rooms.get(&line.roster)?.place();
+        let op = match line.line.what() {
+            ChangeWhat::Add { .. } => OwnerOpenAct::AddToRoom,
+            ChangeWhat::SetRole { .. } => OwnerOpenAct::SetRoomRole,
+            ChangeWhat::Remove { .. } => OwnerOpenAct::RemoveFromRoom,
+            ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } => return None,
+        };
+        Some((op, place))
+    }
+
+    fn thread_line_op(&self, act: &ActParts) -> Option<(OwnerOpenAct, Place)> {
+        let line: LineOfAct = core_rows::form::decode(&act.payload).ok()?;
+        let place = *self.threads.get(&line.roster)?.place();
+        let op = match line.line.what() {
+            ChangeWhat::Add { .. } => OwnerOpenAct::AddToThread,
+            ChangeWhat::Remove { .. } => OwnerOpenAct::RemoveFromThread,
+            ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } | ChangeWhat::SetRole { .. } => return None,
+        };
+        Some((op, place))
+    }
+}
+
+/// The exact signed Scope operation that has an Owner-openable branch.
+/// Encoding the seven signed operations as a closed enum prevents the fold from mapping any
+/// non-openable Scope act (`room.made`, `Leave`, `Erase`) or sharing one key across sibling acts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerOpenAct {
+    LinkRoomProject,
+    StartThread,
+    AddToRoom,
+    SetRoomRole,
+    RemoveFromRoom,
+    AddToThread,
+    RemoveFromThread,
+}
+
+impl OwnerOpenAct {
+    /// The exact Scope verb name whose `scope.owner_open.<rest>` key governs this operation.
+    pub const fn verb(self) -> Name {
+        match self {
+            Self::LinkRoomProject => Name::new("scope.link_room_project"),
+            Self::StartThread => Name::new("scope.start_thread"),
+            Self::AddToRoom => Name::new("scope.add_to_room"),
+            Self::SetRoomRole => Name::new("scope.set_room_role"),
+            Self::RemoveFromRoom => Name::new("scope.remove_from_room"),
+            Self::AddToThread => Name::new("scope.add_to_thread"),
+            Self::RemoveFromThread => Name::new("scope.remove_from_thread"),
+        }
     }
 }
 
@@ -274,5 +348,105 @@ mod tests {
         let erasing = act(9, "first", erase.as_act(), &[&acts[7]]);
         assert_eq!((erasure_in(&erasing), erasure_in(&acts[7])), (Some(id("second")), None));
         assert_eq!(erasure_in(&act(9, "first", (ACT_ROOM_LINE, head_payload(room)), &[])), None, "a payload that is no line names nobody");
+    }
+
+    #[test]
+    fn owner_open_act_matches_only_the_seven_signed_operations() {
+        let acts = graph();
+        let state = folded(&acts, &(0..8).collect::<Vec<_>>());
+        let room = state.rooms.values().next().unwrap();
+        let thread = state.threads.values().find(|t| t.state_of(&id("second")) == crate::thread::ThreadState::In).unwrap();
+        let first = human(id("first"));
+
+        // Non-openable: making a room.
+        assert_eq!(state.owner_open_act(&acts[0]), None);
+
+        // Room lines: Add, SetRole, Remove map to their exact verbs; Leave and Erase map to None.
+        assert_eq!(
+            state.owner_open_act(&acts[1]),
+            Some((OwnerOpenAct::AddToRoom, *room.place()))
+        );
+        assert_eq!(OwnerOpenAct::AddToRoom.verb(), Name::new("scope.add_to_room"));
+
+        let role_set = room.set_role(&first, id("second"), crate::roles::ADMIN, Moment(10)).unwrap();
+        let role_act = act(10, "first", role_set.as_act(), &[&acts[7]]);
+        assert_eq!(
+            state.owner_open_act(&role_act),
+            Some((OwnerOpenAct::SetRoomRole, *room.place()))
+        );
+        assert_eq!(OwnerOpenAct::SetRoomRole.verb(), Name::new("scope.set_room_role"));
+
+        let removed = room.remove(&first, id("second"), Moment(11)).unwrap();
+        let remove_act = act(11, "first", removed.as_act(), &[&acts[7]]);
+        assert_eq!(
+            state.owner_open_act(&remove_act),
+            Some((OwnerOpenAct::RemoveFromRoom, *room.place()))
+        );
+        assert_eq!(OwnerOpenAct::RemoveFromRoom.verb(), Name::new("scope.remove_from_room"));
+
+        let left = room.leave(&human(id("second")), Moment(12)).unwrap();
+        let leave_act = act(12, "second", left.as_act(), &[&acts[7]]);
+        assert_eq!(state.owner_open_act(&leave_act), None);
+
+        let erased = room.erase(id("second"), id("first"), Moment(13));
+        let erase_act = act(13, "first", erased.as_act(), &[&acts[7]]);
+        assert_eq!(state.owner_open_act(&erase_act), None);
+
+        // Room link maps to scope.link_room_project at the room's place (unknown room -> None).
+        let link_act = act(
+            14,
+            "first",
+            (ACT_ROOM_LINKED, head_payload(&RoomProject { room: room.room(), project: id("proj") })),
+            &[&acts[7]],
+        );
+        assert_eq!(
+            state.owner_open_act(&link_act),
+            Some((OwnerOpenAct::LinkRoomProject, *room.place()))
+        );
+        assert_eq!(OwnerOpenAct::LinkRoomProject.verb(), Name::new("scope.link_room_project"));
+
+        let unknown_link = act(
+            15,
+            "first",
+            (ACT_ROOM_LINKED, head_payload(&RoomProject { room: id("missing"), project: id("proj") })),
+            &[&acts[7]],
+        );
+        assert_eq!(state.owner_open_act(&unknown_link), None);
+
+        // Thread start maps to scope.start_thread at the thread's own place.
+        assert_eq!(
+            state.owner_open_act(&acts[3]),
+            Some((OwnerOpenAct::StartThread, *thread.place()))
+        );
+        assert_eq!(OwnerOpenAct::StartThread.verb(), Name::new("scope.start_thread"));
+
+        // Thread lines: Add and Remove map to their exact verbs; Leave, Erase, and SetRole map to None.
+        assert_eq!(
+            state.owner_open_act(&acts[4]),
+            Some((OwnerOpenAct::AddToThread, *thread.place()))
+        );
+        assert_eq!(OwnerOpenAct::AddToThread.verb(), Name::new("scope.add_to_thread"));
+
+        let t_rem = thread.remove_by(&first, VaultStanding::Other, id("second"), Moment(16)).unwrap();
+        let t_rem_act = act(16, "first", t_rem.as_act(), &[&acts[4]]);
+        assert_eq!(
+            state.owner_open_act(&t_rem_act),
+            Some((OwnerOpenAct::RemoveFromThread, *thread.place()))
+        );
+        assert_eq!(OwnerOpenAct::RemoveFromThread.verb(), Name::new("scope.remove_from_thread"));
+
+        let t_left = thread.leave(&human(id("second")), Moment(17)).unwrap();
+        assert_eq!(state.owner_open_act(&act(17, "second", t_left.as_act(), &[&acts[4]])), None);
+
+        let t_erased = thread.erase(id("second"), id("first"), Moment(18));
+        assert_eq!(state.owner_open_act(&act(18, "first", t_erased.as_act(), &[&acts[4]])), None);
+
+        let bad_thread_role = act(
+            19,
+            "first",
+            (ACT_THREAD_LINE, crate::acts::line_payload(thread.thread(), &role_set.line)),
+            &[&acts[4]],
+        );
+        assert_eq!(state.owner_open_act(&bad_thread_role), None);
     }
 }

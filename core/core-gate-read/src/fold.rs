@@ -1025,6 +1025,18 @@ pub(crate) fn signer_owner_access(
     act: &SignedAct,
     verb: &Name,
 ) -> core_decls::grant::OwnerAccess {
+    signer_owner_access_at(f, cx, act, verb, &Reach::Vault)
+}
+
+/// Signed-act Owner-access predicate evaluated at `reach` from verified signer and parent
+/// authority alone, preserving deterministic historical replay (no wall clock, no local rows).
+pub(crate) fn signer_owner_access_at(
+    f: &Folded,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+    reach: &Reach,
+) -> core_decls::grant::OwnerAccess {
     if act.body.actor.is_some() || signer_machine(f, act).is_some() {
         return core_decls::grant::OwnerAccess::Closed;
     }
@@ -1039,7 +1051,7 @@ pub(crate) fn signer_owner_access(
         caller: Some(proves.person),
         direct_eligible: proves.owner_grade(),
         verb,
-        at: &Reach::Vault,
+        at: reach,
         grants: &f.grant,
         people: &f.people,
         chain: &ParentChain::default(),
@@ -1381,7 +1393,7 @@ fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 // TRIAL[join-scope-fold]: two values are not yet as the act knew them: `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place, which Scope now names: `Rosters::room_place_of`); `erased` is never handed (`core_scope::acts::erasure_in` names the person; People's part does not say which act erased a person); `let_back_in` is People's put-out and let-back-in as the act knew them (`erased_before`), not which roster erasure came last.
 fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     use core_scope::acts::Mover;
-    use core_scope::{ActorKind, VaultStanding};
+    use core_scope::ActorKind;
     let nobody = || Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault");
     let (parts, proves) = (parts.ok_or_else(nobody)?, signer_proves(f, act).ok_or_else(nobody)?);
     let person = proves.person;
@@ -1389,19 +1401,7 @@ fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Opti
         Some(core_people::PersonKind::Agent) => ActorKind::Agent,
         _ => ActorKind::Human,
     };
-    let at = act_at(f, act.id(), act);
-    let admin = || {
-        f.grant.standing_of(&Holder::person(person)).iter().any(|g| {
-            g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == Reach::Vault && core_grant::stands_for(&f.grant, &g.id, &at)
-        })
-    };
-    let standing = if owner_grade_at(f, act, &proves) {
-        VaultStanding::Owner
-    } else if admin() {
-        VaultStanding::Admin
-    } else {
-        VaultStanding::Other
-    };
+    let standing = scope_standing(f, cx, act, &parts, &proves);
     // The counted acts of Scope nearest before this act: the walk goes from its parents through
     // the acts of every other notion, and through Scope's acts that counted for nothing.
     let (mut todo, mut seen, mut before) = (act.body.parents.clone(), BTreeSet::new(), Vec::new());
@@ -1427,6 +1427,47 @@ fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Opti
     });
     let mover = Mover { before: &before, who: person.0, kind, standing, agent_joins_by_itself, erased: None, let_back_in };
     SCOPE_RULE.fold_act(&mut f.scope, &parts, &mover)
+}
+
+/// Vault standing of the signer of a signed Scope act: direct owner-grade proof, else a verified
+/// verb-local Owner-access opening for that exact operation at its target place, else vault Admin
+/// standing at the act's parents, else `Other`.
+fn scope_standing(
+    f: &Folded,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    parts: &ActParts,
+    proves: &core_people::SignerProves,
+) -> core_scope::VaultStanding {
+    use core_scope::VaultStanding;
+    let person = proves.person;
+    if owner_grade_at(f, act, proves) || scope_owner_opened(f, cx, act, parts, person) {
+        return VaultStanding::Owner;
+    }
+    let at = act_at(f, act.id(), act);
+    let admin = f.grant.standing_of(&Holder::person(person)).iter().any(|g| {
+        g.role == Some(core_decls::grant::roles::ADMIN)
+            && g.reach == Reach::Vault
+            && core_grant::stands_for(&f.grant, &g.id, &at)
+    });
+    if admin { VaultStanding::Admin } else { VaultStanding::Other }
+}
+
+/// Verified verb-local Owner-access opening for a single signed Scope operation at its target
+/// place. Owners stay on `owner_grade_at` so direct signer-grade rules remain intact.
+fn scope_owner_opened(
+    f: &Folded,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    parts: &ActParts,
+    person: PersonId,
+) -> bool {
+    if owner_at(f, act, person) {
+        return false;
+    }
+    f.scope.owner_open_act(parts).is_some_and(|(op, place)| {
+        signer_owner_access_at(f, cx, act, &op.verb(), &Reach::At(place)).is_open()
+    })
 }
 
 fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {

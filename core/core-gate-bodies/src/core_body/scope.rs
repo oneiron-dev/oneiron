@@ -567,16 +567,46 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
 /// sign-in, never a device key or a limited key). With no root nothing is signed and no fold judges the move: Grant's
 /// answer stands alone. A line written on a standing the fold rebuilds otherwise (Outside against Roster) would count
 /// for nothing; an Owner whom no key here signs for stands as anyone else, and the Gate refuses the act's drafts.
-fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
-    let (grant, people) = (&facts.folded.grant, &facts.folded.people);
-    let Some(person) = cx.actor.as_person().filter(|p| core_grant::is_owner(*p, grant, people)) else { return VaultStanding::Other };
-    let proves_owner_grade = |key: &core_secret::PublicKey| {
-        core_people::whom_signer_proves(people, &facts.folded.rooting(), &core_people::SignerSeen::key_now(*key)).is_some_and(|s| s.person == person && s.owner_grade())
-    };
-    match !facts.folded.rooted || facts.signer.as_ref().is_some_and(proves_owner_grade) {
-        true => VaultStanding::Owner,
-        false => VaultStanding::Other,
+fn proved_signer(
+    facts: &CoreFacts<'_>,
+    person: core_people::PersonId,
+) -> Option<core_people::SignerProves> {
+    let key = facts.signer.as_ref()?;
+    core_people::whom_signer_proves(
+        &facts.folded.people,
+        &facts.folded.rooting(),
+        &core_people::SignerSeen::key_now(*key),
+    )
+    .filter(|s| s.person == person)
+}
+
+fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
+    if facts.owner_access().is_open() { VaultStanding::Owner } else { VaultStanding::Other }
+}
+
+fn standing_for_proved(
+    proved: core_people::SignerProves,
+    facts: &CoreFacts<'_>,
+) -> VaultStanding {
+    let (can_direct, can_open) = (proved.owner_grade(), proved.how().more_than_a_sign_in());
+    if !can_direct && !can_open {
+        return VaultStanding::Other;
     }
+    let allowed = match facts.owner_access() {
+        core_decls::grant::OwnerAccess::Direct => can_direct,
+        core_decls::grant::OwnerAccess::Named { .. }
+        | core_decls::grant::OwnerAccess::SettingOpen => can_open,
+        core_decls::grant::OwnerAccess::Closed => false,
+    };
+    if allowed { VaultStanding::Owner } else { VaultStanding::Other }
+}
+
+fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
+    let Some(person) = cx.actor.as_person() else { return VaultStanding::Other };
+    if !facts.folded.rooted {
+        return read_standing(facts);
+    }
+    proved_signer(facts, person).map_or(VaultStanding::Other, |proved| standing_for_proved(proved, facts))
 }
 
 /// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
@@ -735,11 +765,26 @@ fn leave_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 /// A private thread in a room, at the act's place, which shares no row with the room's. Scope's
 /// checked start (`PrivateThread::start_in`) judges it: the room is known, the starter is in it or
 /// is the vault's Owner, and the thread's id is the fingerprint of its start.
+fn start_thread_standing(
+    room: &RoomRoster,
+    starter: &Actor,
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+) -> VaultStanding {
+    if room.state_of(&starter.who) == RoomState::In {
+        VaultStanding::Other
+    } else {
+        owner_standing(cx, facts)
+    }
+}
+
 fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let room: Id = args(&start_thread_decl(), cx, input)?;
     let starter = actor(cx, facts)?;
     let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
-    let started = PrivateThread::start_in(&RoomRoster::from_bytes(&row.body)?, cx.place, &starter, owner_standing(cx, facts), cx.at)?;
+    let room_roster = RoomRoster::from_bytes(&row.body)?;
+    let standing = start_thread_standing(&room_roster, &starter, cx, facts);
+    let started = PrivateThread::start_in(&room_roster, cx.place, &starter, standing, cx.at)?;
     let thread = started.roster.thread();
     if view.get(&thread_key(thread)).is_some() {
         return Ok(answer(&thread, Batch::new()));
@@ -807,16 +852,26 @@ fn read_roster(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
     Ok(read_answer(&roster_seen(cx, view, facts, &query)))
 }
 
+fn room_roster_seen(
+    cx: &ActContext,
+    row: &Row,
+    reader: &Id,
+    within: &Window,
+    facts: &CoreFacts<'_>,
+) -> Option<(core_rows::scope::Place, Option<Vec<core_scope::roster_read::SeenMember>>)> {
+    let room = RoomRoster::from_bytes(&row.body).ok()?;
+    let place = *room.place();
+    inside_act_place(cx, &place).ok()?;
+    Some((place, room.read_by(reader, read_standing(facts), within)))
+}
+
 fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &ScopeRosterQuery) -> Option<ScopeRoster> {
     let person = person_of(cx, facts).ok()?.0;
     let reader = person.0;
-    // A read is no signed act and no fold judges it: an Owner is Grant's answer, whichever key of theirs the act runs
-    // under (the signed moves keep `owner_standing`).
-    let standing = if core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people) { VaultStanding::Owner } else { VaultStanding::Other };
     let (private_thread, place, seen) = match (view.get(&room_key(query.of)), view.get(&thread_key(query.of))) {
         (Some(row), _) => {
-            let room = RoomRoster::from_bytes(&row.body).ok()?;
-            (false, *room.place(), room.read_by(&reader, standing, &query.within))
+            let (place, seen) = room_roster_seen(cx, &row, &reader, &query.within, facts)?;
+            (false, place, seen)
         }
         (None, Some(row)) => {
             let thread = PrivateThread::of_thread(&query.of, &row.body).ok()?;
@@ -861,11 +916,7 @@ fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Ro
         return Vec::new();
     };
     let reader = person.0;
-    let standing = if core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people) {
-        VaultStanding::Owner
-    } else {
-        VaultStanding::Other
-    };
+    let standing = read_standing(facts);
     let rooms = view
         .scan(&TABLE_ROOM, b"")
         .into_iter()
