@@ -90,6 +90,8 @@ pub fn declaration() -> Declaration {
         ),
     ];
     d.requests.shapes = read_rows_at_the_bound_logins_destination();
+    // Extends the declaration with the July MCP companion, status, bounds, ask quarantine row,
+    // July local writer, and direct human Owner review/lift verbs (`body/modern.rs`).
     crate::body::modern::extend(&mut d);
     d
 }

@@ -6,6 +6,9 @@
 //! - One request a call: discovery runs ONLY at registration and refresh, NEVER before `tools.call.read`.
 //! - A read stays a read: NO Inside port/operation, NO `tools.mcp.read` writer, NO self-power entry.
 
+#[path = "questions.rs"]
+pub(crate) mod questions;
+
 use super::call::{outcome_not_taken, verb_of, wrong_class};
 use super::discover::{
     self, DiscoverOutcome, DriftEvidence, ExchangeError, ExchangeReply, JULY_PIN, KIND_MCP_SERVER,
@@ -110,6 +113,7 @@ pub(crate) fn extend(d: &mut Declaration) {
         WORD_DRIFT_HELD,
         WORD_REGISTRATION_REQUIRED,
     ]);
+    questions::extend(d);
 }
 
 /// True when `row` is a `Requests` server pinned to `2026-07-28`.
@@ -192,7 +196,7 @@ pub(crate) fn july_parse_bounds(body: &ToolsBody, cx: &ActContext) -> (ParseBoun
 
 /// Dispatches modern MCP verbs owned by this module (`tools.mcp.status`).
 pub(crate) fn dispatch(
-    _body: &ToolsBody,
+    body: &ToolsBody,
     name: &Name,
     cx: &ActContext,
     view: &dyn View,
@@ -202,7 +206,7 @@ pub(crate) fn dispatch(
     if name == &VERB_MCP_STATUS {
         return Some(status(cx, view, core, args));
     }
-    None
+    questions::dispatch(body, name, cx, view, args, core)
 }
 
 /// Direct Owner `tools.mcp.status` read: returns redacted status bytes for one server.
