@@ -45,17 +45,6 @@ fn list(vault: &mut Vault, caller: LetIn) -> Vec<u8> {
 fn surface(bytes: &[u8]) -> CallerSurface {
     let surface = build_caller_surface_from_list_verbs(bytes).unwrap();
     let catalogue: Vec<pack::VerbListed> = postcard::from_bytes(bytes).unwrap();
-    let mirror = decode_list_verbs(bytes).unwrap();
-    assert_eq!(mirror.len(), catalogue.len());
-    for (listed, decoded) in catalogue.iter().zip(&mirror) {
-        assert_eq!(decoded.name, listed.name);
-        assert_eq!(
-            decoded.opening,
-            listed.opening.as_ref().map(|o| (o.key.clone(), o.opened))
-        );
-    }
-    assert!(mirror.iter().any(|v| v.opening.is_some()));
-    assert!(mirror.iter().any(|v| v.opening.is_none()));
     let mut expected: Vec<_> = catalogue
         .into_iter()
         .filter(|v| v.granted && v.not_here.is_none())
