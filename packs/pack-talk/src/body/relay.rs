@@ -1,0 +1,775 @@
+//! Relay binding and Owner-addressed mail export (`talk.relay.bind`, `talk.relay.read`).
+//!
+//! Authority, Grant standing, exact reach, giver identity, active membership, and commit pinning
+//! are enforced by the Gate commit guard (`core-gate`) and checked defensively here. Reads never
+//! consume or mutate rows and emit opaque, binding-scoped continuations and end-only marks.
+
+use super::{Call, done};
+use crate::forms::{
+    End, RelayBindArgs, RelayBound, RelayMailItem, RelayMailKind, RelayMailPage, RelayReadArgs,
+    Turn,
+};
+use crate::kept_forms::{conversation_prefix, conversation_row_key, message_of, own_id, turn_of};
+use crate::{keys, kinds, turn_plan, verbs};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::hex;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
+use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The one named band ceiling for relay mail export: Sensitive (2).
+/// Restricted (3), sealed, and holder-only rows are never exported.
+pub(crate) const RELAY_BAND_CEILING: u8 = level::SENSITIVE;
+
+/// Uniform refusal word for scope misses and unknown targets alike.
+pub(crate) const RELAY_DENIED: Name = Name::new("relay.denied");
+const RELAY_DENIED_WHY: &str = "relay access denied";
+
+const PURPOSE_BINDING: Purpose = Purpose::new("talk.relay.binding");
+const PURPOSE_TOKEN_TAG: Purpose = Purpose::new("talk.relay.token.tag");
+const PURPOSE_TOKEN_MASK: Purpose = Purpose::new("talk.relay.token.mask");
+
+const TOKEN_VERSION: u8 = 1;
+const TOKEN_KIND_MARK: u8 = 1;
+const TOKEN_KIND_PAGE: u8 = 2;
+
+pub(crate) fn denied() -> Refusal {
+    Refusal::new(RELAY_DENIED, RELAY_DENIED_WHY)
+}
+
+/// Exact partition boundary over room commit moments `(at, turn_id)`.
+///
+/// Every turn is either `is_at_or_before` or `is_strictly_after` a watermark, never both and
+/// never neither, even when multiple turns share the same recording-clock millisecond.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Watermark {
+    pub at: Moment,
+    pub at_ids: Vec<Id>,
+}
+
+impl Watermark {
+    fn is_canonical(&self) -> bool {
+        self.at_ids.windows(2).all(|pair| pair[0] < pair[1])
+    }
+
+    pub(crate) fn is_at_or_before(&self, at: Moment, id: Id) -> bool {
+        at < self.at || (at == self.at && self.at_ids.binary_search(&id).is_ok())
+    }
+
+    pub(crate) fn is_strictly_after(&self, at: Moment, id: Id) -> bool {
+        !self.is_at_or_before(at, id)
+    }
+}
+
+/// Stored binding row in `talk.relay.binding`.
+/// Layout is mirrored by the Gate's relay commit guard (`core-gate`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RelayBinding {
+    pub binding: Id,
+    pub grant: Id,
+    pub place: Place,
+    pub room: Id,
+    pub lead: Id,
+    pub giver: Id,
+    pub route: String,
+    pub bound_watermark: Watermark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct MarkPayload {
+    binding: Id,
+    room: Id,
+    watermark: Watermark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PagePayload {
+    binding: Id,
+    room: Id,
+    text_floor: Watermark,
+    high_water: Watermark,
+    cursor_at: Moment,
+    cursor_turn: Id,
+}
+
+struct MsgEntry {
+    order: u32,
+    id: Id,
+    text: String,
+    level: u8,
+    place: Place,
+    has_readers: bool,
+    answers: Option<Id>,
+    end: Option<End>,
+}
+
+struct TurnEntry {
+    id: Id,
+    turn: Turn,
+    level: u8,
+    place: Place,
+    has_readers: bool,
+    msgs: Vec<MsgEntry>,
+}
+
+struct RoomSnapshot {
+    turns: Vec<TurnEntry>,
+    answered: BTreeSet<Id>,
+}
+
+/// Key of one binding row, hung under the room's conversation so it goes with the conversation's
+/// erase.
+pub(crate) fn binding_key(room: Id, binding: Id) -> RowKey {
+    let conv = conversation_row_key(room).key;
+    let mut key = Vec::with_capacity(conv.len() + 7 + 33);
+    key.extend_from_slice(&conv);
+    key.extend_from_slice(b"/relay/");
+    key.extend_from_slice(&binding.to_stored());
+    RowKey::new(kinds::RELAY_BINDING, key)
+}
+
+/// Dispatches `talk.relay.bind` and `talk.relay.read`, or returns `no_entry` for any other verb.
+pub(crate) fn dispatch(call: &Call<'_>, name: &Name, input: &[u8]) -> Result<Answer, Refusal> {
+    if name == &verbs::RELAY_BIND {
+        let raw = call.body.raw_args(name, call.cx, input)?;
+        bind(call, &raw)
+    } else if name == &verbs::RELAY_READ {
+        let raw = call.body.raw_args(name, call.cx, input)?;
+        read(call, &raw)
+    } else {
+        Err(super::no_entry(name))
+    }
+}
+
+/// `talk.relay.bind`: records one binding row under the room's conversation at its exact place.
+pub(crate) fn bind(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> {
+    let Ok((args, [])) = postcard::take_from_bytes::<RelayBindArgs>(raw_args) else {
+        return Err(denied());
+    };
+    let giver = verify_bind_caller(call, &args)?;
+    let bound_watermark = bind_watermark(call, args.room);
+    let binding_id = Id::of(
+        PURPOSE_BINDING,
+        &[
+            &call.cx.act.to_stored(),
+            &args.grant.to_stored(),
+            &args.room.to_stored(),
+            &args.lead.to_stored(),
+            args.route.as_bytes(),
+        ],
+    );
+    let stored = RelayBinding {
+        binding: binding_id,
+        grant: args.grant,
+        place: call.cx.place,
+        room: args.room,
+        lead: args.lead,
+        giver,
+        route: args.route,
+        bound_watermark,
+    };
+    let key = binding_key(args.room, binding_id);
+    let body = postcard::to_allocvec(&stored).map_err(|_| denied())?;
+    let batch = Batch::new()
+        .expect(key.clone(), Expected::Absent)
+        .put(Draft::new(key, kinds::RELAY_BINDING, call.cx.place, body));
+    Ok(done(
+        &RelayBound {
+            binding: binding_id,
+        },
+        batch,
+    ))
+}
+
+fn verify_bind_caller(call: &Call<'_>, args: &RelayBindArgs) -> Result<Id, Refusal> {
+    if call.core.called_by_a_body()
+        || call.core.carry_session().is_some()
+        || call.cx.for_whom != call.cx.actor
+        || args.route.trim().is_empty()
+    {
+        return Err(denied());
+    }
+    let Some(giver) = call.cx.actor.person_id() else {
+        return Err(denied());
+    };
+    let is_owner = call
+        .core
+        .owners()
+        .is_ok_and(|owners| owners.contains(&giver));
+    if !is_owner || args.lead == giver {
+        return Err(denied());
+    }
+    if !call.core.room_has_member(args.room, args.lead)
+        || !call.core.room_has_member(args.room, giver)
+    {
+        return Err(denied());
+    }
+    Ok(giver)
+}
+
+fn bind_watermark(call: &Call<'_>, room: Id) -> Watermark {
+    let snapshot = scan_room_mail(call, room);
+    let mut max_at = call.cx.at;
+    for entry in &snapshot.turns {
+        if effective_end(entry) == End::Complete && entry.turn.at > max_at {
+            max_at = entry.turn.at;
+        }
+    }
+    let mut at_ids: Vec<Id> = snapshot
+        .turns
+        .iter()
+        .filter(|entry| effective_end(entry) == End::Complete && entry.turn.at == max_at)
+        .map(|entry| entry.id)
+        .collect();
+    at_ids.sort();
+    at_ids.dedup();
+    Watermark { at: max_at, at_ids }
+}
+
+/// `talk.relay.read`: reads Owner-addressed mail from the bound lead without consumption.
+pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> {
+    let Ok((args, [])) = postcard::take_from_bytes::<RelayReadArgs>(raw_args) else {
+        return Err(denied());
+    };
+    let binding = load_verified_binding(call, &args)?;
+    let rows_limit = call
+        .body
+        .page_rows(call.cx, args.rows, &keys::READ_ROOM_PAGE_MAX)
+        .map_err(|_| denied())?;
+    let (mark_tok, page_tok) = decode_tokens(&args, &binding)?;
+    let snapshot = scan_room_mail(call, binding.room);
+    let (text_floor, high_water, cursor) = resolve_bounds(&binding, &snapshot, mark_tok, page_tok);
+    let eligible = select_eligible_items(call, &binding, &snapshot, &text_floor, &high_water);
+    let page = build_page(
+        &binding,
+        eligible,
+        &text_floor,
+        &high_water,
+        cursor,
+        rows_limit,
+    )?;
+    Ok(done(&page, Batch::new()))
+}
+
+fn load_verified_binding(call: &Call<'_>, args: &RelayReadArgs) -> Result<RelayBinding, Refusal> {
+    if call.core.called_by_a_body()
+        || call.core.carry_session().is_some()
+        || call.cx.for_whom != call.cx.actor
+    {
+        return Err(denied());
+    }
+    let Some(relay) = call.cx.actor.person_id() else {
+        return Err(denied());
+    };
+    if call
+        .core
+        .owners()
+        .is_ok_and(|owners| owners.contains(&relay))
+    {
+        return Err(denied());
+    }
+    let key = binding_key(args.room, args.binding);
+    let Some(row) = call.view.get(&key) else {
+        return Err(denied());
+    };
+    if row.kind != kinds::RELAY_BINDING || row.place != call.cx.place {
+        return Err(denied());
+    }
+    let Ok((binding, [])) = postcard::take_from_bytes::<RelayBinding>(&row.body) else {
+        return Err(denied());
+    };
+    if binding.binding != args.binding
+        || binding.room != args.room
+        || binding.place != call.cx.place
+        || binding.lead == relay
+        || binding.giver == relay
+        || binding.lead == binding.giver
+        || !binding.bound_watermark.is_canonical()
+    {
+        return Err(denied());
+    }
+    if !call.core.room_has_member(binding.room, relay)
+        || !call.core.room_has_member(binding.room, binding.lead)
+        || !call.core.room_has_member(binding.room, binding.giver)
+    {
+        return Err(denied());
+    }
+    Ok(binding)
+}
+
+fn decode_tokens(
+    args: &RelayReadArgs,
+    binding: &RelayBinding,
+) -> Result<(Option<MarkPayload>, Option<PagePayload>), Refusal> {
+    let mark = match args.after.as_deref() {
+        Some(tok) => {
+            let payload: MarkPayload = decode_token(tok, TOKEN_KIND_MARK, binding)?;
+            if payload.binding != binding.binding
+                || payload.room != binding.room
+                || !payload.watermark.is_canonical()
+            {
+                return Err(denied());
+            }
+            Some(payload)
+        }
+        None => None,
+    };
+    let page = match args.page.as_deref() {
+        Some(tok) => {
+            let payload: PagePayload = decode_token(tok, TOKEN_KIND_PAGE, binding)?;
+            if payload.binding != binding.binding
+                || payload.room != binding.room
+                || !payload.text_floor.is_canonical()
+                || !payload.high_water.is_canonical()
+            {
+                return Err(denied());
+            }
+            if let Some(m) = &mark
+                && m.watermark != payload.text_floor
+            {
+                return Err(denied());
+            }
+            Some(payload)
+        }
+        None => None,
+    };
+    Ok((mark, page))
+}
+
+fn scan_room_mail(call: &Call<'_>, room: Id) -> RoomSnapshot {
+    let prefix = conversation_prefix(room);
+    let mut msgs_by_turn: BTreeMap<Id, Vec<MsgEntry>> = BTreeMap::new();
+    for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+        let (Some(mid), Some((msg, text, msg_level))) = (own_id(&mkey), message_of(&mrow)) else {
+            continue;
+        };
+        msgs_by_turn.entry(msg.turn).or_default().push(MsgEntry {
+            order: msg.order,
+            id: mid,
+            text,
+            level: msg_level,
+            place: mrow.place,
+            has_readers: mrow.readers.is_some(),
+            answers: msg.answers,
+            end: msg.end,
+        });
+    }
+    for msgs in msgs_by_turn.values_mut() {
+        msgs.sort_by_key(|m| (m.order, m.id));
+    }
+
+    let mut turns = Vec::new();
+    let mut answered = BTreeSet::new();
+    for (tkey, trow) in call.view.scan(&TABLE_TURN, &prefix) {
+        let (Some(tid), Some((turn, _, turn_level))) = (own_id(&tkey), turn_of(&trow)) else {
+            continue;
+        };
+        if turn.room != room {
+            continue;
+        }
+        let msgs = msgs_by_turn.remove(&tid).unwrap_or_default();
+        if turn.asks_again.is_none() {
+            answered.extend(turn.answers);
+            for m in &msgs {
+                answered.extend(m.answers);
+            }
+        }
+        turns.push(TurnEntry {
+            id: tid,
+            turn,
+            level: turn_level,
+            place: trow.place,
+            has_readers: trow.readers.is_some(),
+            msgs,
+        });
+    }
+    for msgs in msgs_by_turn.values() {
+        for m in msgs {
+            answered.extend(m.answers);
+        }
+    }
+    RoomSnapshot { turns, answered }
+}
+
+fn resolve_bounds(
+    binding: &RelayBinding,
+    snapshot: &RoomSnapshot,
+    mark_tok: Option<MarkPayload>,
+    page_tok: Option<PagePayload>,
+) -> (Watermark, Watermark, Option<(Moment, Id)>) {
+    if let Some(p) = page_tok {
+        return (
+            p.text_floor,
+            p.high_water,
+            Some((p.cursor_at, p.cursor_turn)),
+        );
+    }
+    let text_floor = mark_tok
+        .map(|m| m.watermark)
+        .unwrap_or_else(|| binding.bound_watermark.clone());
+    let high_water = snapshot_watermark(&snapshot.turns, &text_floor, &binding.bound_watermark);
+    (text_floor, high_water, None)
+}
+
+fn effective_end(entry: &TurnEntry) -> End {
+    entry
+        .msgs
+        .last()
+        .and_then(|m| m.end)
+        .unwrap_or(entry.turn.end)
+}
+
+fn snapshot_watermark(
+    turns: &[TurnEntry],
+    text_floor: &Watermark,
+    bound_watermark: &Watermark,
+) -> Watermark {
+    let mut max_at = text_floor.at.max(bound_watermark.at);
+    for entry in turns {
+        if effective_end(entry) == End::Complete && entry.turn.at > max_at {
+            max_at = entry.turn.at;
+        }
+    }
+    let mut at_ids: Vec<Id> = turns
+        .iter()
+        .filter(|e| effective_end(e) == End::Complete && e.turn.at == max_at)
+        .map(|e| e.id)
+        .collect();
+    if text_floor.at == max_at {
+        at_ids.extend_from_slice(&text_floor.at_ids);
+    }
+    if bound_watermark.at == max_at {
+        at_ids.extend_from_slice(&bound_watermark.at_ids);
+    }
+    at_ids.sort();
+    at_ids.dedup();
+    Watermark { at: max_at, at_ids }
+}
+
+fn is_unlinked_answer_header(text: &str) -> bool {
+    text.lines().next().is_some_and(|line| {
+        line.starts_with("answer to ask ") || line.starts_with("answer to request ")
+    })
+}
+
+fn messages_fully_visible(call: &Call<'_>, binding: &RelayBinding, entry: &TurnEntry) -> bool {
+    if entry.msgs.is_empty() {
+        return false;
+    }
+    let mut seen_orders = BTreeSet::new();
+    let mut max_order = 0u32;
+    for m in &entry.msgs {
+        if m.place != binding.place || m.has_readers || m.level > RELAY_BAND_CEILING {
+            return false;
+        }
+        seen_orders.insert(m.order);
+        max_order = max_order.max(m.order);
+    }
+    if let Some(tail_row) = call.view.get(&turn_plan::tail_key(binding.room, entry.id)) {
+        let Ok(last_order) = postcard::from_bytes::<u32>(&tail_row.body) else {
+            return false;
+        };
+        max_order = max_order.max(last_order);
+    }
+    (0..=max_order).all(|order| seen_orders.contains(&order))
+}
+
+fn eligible_turn_text(
+    call: &Call<'_>,
+    binding: &RelayBinding,
+    entry: &TurnEntry,
+) -> Option<(String, bool)> {
+    let t = &entry.turn;
+    if t.room != binding.room
+        || t.thread.is_some()
+        || entry.place != binding.place
+        || t.author != binding.lead
+        || t.addressed_to.as_slice() != [binding.giver]
+        || t.asks_again.is_some()
+        || t.mark.is_some()
+        || entry.has_readers
+        || entry.level > RELAY_BAND_CEILING
+        || effective_end(entry) != End::Complete
+        || !messages_fully_visible(call, binding, entry)
+    {
+        return None;
+    }
+    let text: String = entry.msgs.iter().map(|m| m.text.as_str()).collect();
+    let is_linked_reply = t.answers.is_some() || entry.msgs.iter().any(|m| m.answers.is_some());
+    Some((text, is_linked_reply))
+}
+
+fn classify_turn(
+    call: &Call<'_>,
+    binding: &RelayBinding,
+    entry: &TurnEntry,
+    answered: &BTreeSet<Id>,
+    text_floor: &Watermark,
+) -> Option<RelayMailItem> {
+    let (text, is_linked_reply) = eligible_turn_text(call, binding, entry)?;
+    if is_linked_reply {
+        if !binding
+            .bound_watermark
+            .is_strictly_after(entry.turn.at, entry.id)
+            || !text_floor.is_strictly_after(entry.turn.at, entry.id)
+        {
+            return None;
+        }
+        return Some(RelayMailItem {
+            kind: RelayMailKind::Text,
+            turn: entry.id,
+            text,
+        });
+    }
+    if is_unlinked_answer_header(&text) {
+        return None;
+    }
+    if entry.msgs.iter().any(|m| answered.contains(&m.id)) {
+        return None;
+    }
+    Some(RelayMailItem {
+        kind: RelayMailKind::Ask,
+        turn: entry.id,
+        text,
+    })
+}
+
+fn select_eligible_items(
+    call: &Call<'_>,
+    binding: &RelayBinding,
+    snapshot: &RoomSnapshot,
+    text_floor: &Watermark,
+    high_water: &Watermark,
+) -> Vec<(Moment, Id, RelayMailItem)> {
+    let mut items = Vec::new();
+    for entry in &snapshot.turns {
+        if !high_water.is_at_or_before(entry.turn.at, entry.id) {
+            continue;
+        }
+        if let Some(item) = classify_turn(call, binding, entry, &snapshot.answered, text_floor) {
+            items.push((entry.turn.at, entry.id, item));
+        }
+    }
+    items.sort_by_key(|(at, id, _)| (*at, *id));
+    items
+}
+
+fn build_page(
+    binding: &RelayBinding,
+    eligible: Vec<(Moment, Id, RelayMailItem)>,
+    text_floor: &Watermark,
+    high_water: &Watermark,
+    cursor: Option<(Moment, Id)>,
+    rows_limit: usize,
+) -> Result<RelayMailPage, Refusal> {
+    let remaining: Vec<(Moment, Id, RelayMailItem)> = match cursor {
+        Some(after) => eligible
+            .into_iter()
+            .filter(|(at, id, _)| (*at, *id) > after)
+            .collect(),
+        None => eligible,
+    };
+    let has_more = remaining.len() > rows_limit;
+    let slice: Vec<(Moment, Id, RelayMailItem)> = remaining.into_iter().take(rows_limit).collect();
+    if has_more {
+        let (cursor_at, cursor_turn, _) = slice.last().ok_or_else(denied)?;
+        let next = encode_token(
+            TOKEN_KIND_PAGE,
+            binding,
+            &PagePayload {
+                binding: binding.binding,
+                room: binding.room,
+                text_floor: text_floor.clone(),
+                high_water: high_water.clone(),
+                cursor_at: *cursor_at,
+                cursor_turn: *cursor_turn,
+            },
+        )?;
+        Ok(RelayMailPage {
+            items: slice.into_iter().map(|(_, _, item)| item).collect(),
+            next: Some(next),
+            mark: None,
+            line: None,
+        })
+    } else {
+        let mark = encode_token(
+            TOKEN_KIND_MARK,
+            binding,
+            &MarkPayload {
+                binding: binding.binding,
+                room: binding.room,
+                watermark: high_water.clone(),
+            },
+        )?;
+        Ok(RelayMailPage {
+            items: slice.into_iter().map(|(_, _, item)| item).collect(),
+            next: None,
+            mark: Some(mark),
+            line: None,
+        })
+    }
+}
+
+fn token_tag(kind: u8, binding: &RelayBinding, payload: &[u8]) -> Id {
+    Id::of(
+        PURPOSE_TOKEN_TAG,
+        &[
+            &binding.binding.to_stored(),
+            &binding.grant.to_stored(),
+            &binding.room.to_stored(),
+            &[kind],
+            payload,
+        ],
+    )
+}
+
+fn xor_mask(binding: &RelayBinding, tag: Id, bytes: &mut [u8]) {
+    let b = binding.binding.to_stored();
+    let g = binding.grant.to_stored();
+    let r = binding.room.to_stored();
+    let t = tag.to_stored();
+    for (block_idx, chunk) in bytes.chunks_mut(32).enumerate() {
+        let counter = (block_idx as u32).to_le_bytes();
+        let keystream = Id::of(PURPOSE_TOKEN_MASK, &[&b, &g, &r, &t, &counter]).to_stored();
+        for (dst, &k) in chunk.iter_mut().zip(&keystream[1..]) {
+            *dst ^= k;
+        }
+    }
+}
+
+fn encode_token<T: Serialize>(
+    kind: u8,
+    binding: &RelayBinding,
+    value: &T,
+) -> Result<String, Refusal> {
+    let mut payload = postcard::to_allocvec(value).map_err(|_| denied())?;
+    let tag = token_tag(kind, binding, &payload);
+    xor_mask(binding, tag, &mut payload);
+    let mut out = Vec::with_capacity(2 + 33 + payload.len());
+    out.push(TOKEN_VERSION);
+    out.push(kind);
+    out.extend_from_slice(&tag.to_stored());
+    out.extend_from_slice(&payload);
+    Ok(hex::encode(&out))
+}
+
+fn decode_token<T: for<'de> Deserialize<'de>>(
+    token: &str,
+    expected_kind: u8,
+    binding: &RelayBinding,
+) -> Result<T, Refusal> {
+    let raw = hex::decode_vec(token).ok_or_else(denied)?;
+    if raw.len() < 35 || raw[0] != TOKEN_VERSION || raw[1] != expected_kind {
+        return Err(denied());
+    }
+    let tag = Id::from_stored(&raw[2..35]).ok_or_else(denied)?;
+    let mut payload = raw[35..].to_vec();
+    xor_mask(binding, tag, &mut payload);
+    if token_tag(expected_kind, binding, &payload) != tag {
+        return Err(denied());
+    }
+    let (decoded, rest) = postcard::take_from_bytes(&payload).map_err(|_| denied())?;
+    if !rest.is_empty() {
+        return Err(denied());
+    }
+    Ok(decoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+    use proptest::prelude::*;
+
+    const TEST: Purpose = Purpose::new("talk.relay_unit_test");
+
+    fn tid(n: u64) -> Id {
+        Id::of(TEST, &[&n.to_be_bytes()])
+    }
+
+    fn sample_binding(seed: u64) -> RelayBinding {
+        RelayBinding {
+            binding: tid(100 + seed),
+            grant: tid(200 + seed),
+            place: Place::whole_world(tid(300 + seed)),
+            room: tid(400 + seed),
+            lead: tid(500 + seed),
+            giver: tid(600 + seed),
+            route: format!("route-{seed}"),
+            bound_watermark: Watermark {
+                at: Moment(1_000),
+                at_ids: Vec::new(),
+            },
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn watermark_partitions_every_turn_without_gap_or_overlap(
+            wm_at in 0u64..100,
+            wm_seeds in prop::collection::vec(0u64..32, 0..10),
+            t_at in 0u64..100,
+            t_seed in 0u64..32,
+        ) {
+            let mut at_ids: Vec<Id> = wm_seeds.into_iter().map(tid).collect();
+            at_ids.sort();
+            at_ids.dedup();
+            let wm = Watermark { at: Moment(wm_at), at_ids };
+            prop_assert!(wm.is_canonical());
+            let before = wm.is_at_or_before(Moment(t_at), tid(t_seed));
+            let after = wm.is_strictly_after(Moment(t_at), tid(t_seed));
+            prop_assert_ne!(before, after);
+        }
+
+        #[test]
+        fn opaque_tokens_are_binding_scoped_tamper_evident_and_hide_raw_ids(
+            s1 in 1u64..50,
+            s2 in 51u64..100,
+            at in 1u64..100_000,
+            turn_seed in 1000u64..2000,
+            flip_pos in 0usize..200,
+        ) {
+            let b1 = sample_binding(s1);
+            let b2 = sample_binding(s2);
+            let turn = tid(turn_seed);
+            let wm = Watermark { at: Moment(at), at_ids: vec![turn] };
+            let mark_payload = MarkPayload {
+                binding: b1.binding,
+                room: b1.room,
+                watermark: wm.clone(),
+            };
+            let mark = encode_token(TOKEN_KIND_MARK, &b1, &mark_payload).expect("encode mark");
+            // Never leaks raw turn id hex.
+            prop_assert!(!mark.contains(&turn.to_hex()));
+            // Round-trips under owning binding.
+            let back: MarkPayload = decode_token(&mark, TOKEN_KIND_MARK, &b1).expect("decode mark");
+            prop_assert_eq!(back, mark_payload);
+            // Rejected under another binding or wrong token kind.
+            prop_assert!(decode_token::<MarkPayload>(&mark, TOKEN_KIND_MARK, &b2).is_err());
+            prop_assert!(decode_token::<PagePayload>(&mark, TOKEN_KIND_PAGE, &b1).is_err());
+            // Any flipped nibble fails verification.
+            let mut bytes = mark.into_bytes();
+            let idx = flip_pos % bytes.len();
+            bytes[idx] = if bytes[idx] == b'0' { b'1' } else { b'0' };
+            let tampered = String::from_utf8(bytes).unwrap();
+            prop_assert!(decode_token::<MarkPayload>(&tampered, TOKEN_KIND_MARK, &b1).is_err());
+        }
+
+        #[test]
+        fn unlinked_answer_headers_are_detected_and_ordinary_lines_are_preserved(
+            prefix_kind in 0u8..2,
+            tail in "[a-z0-9 -]{0,40}",
+            rest in "\\PC{0,40}",
+        ) {
+            let prefix = if prefix_kind == 0 { "answer to ask " } else { "answer to request " };
+            let header_text = format!("{prefix}{tail}\n{rest}");
+            prop_assert!(is_unlinked_answer_header(&header_text));
+            let ordinary = format!("question: {tail}\n{prefix}{tail}");
+            prop_assert!(!is_unlinked_answer_header(&ordinary));
+        }
+    }
+}

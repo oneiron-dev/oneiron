@@ -1691,6 +1691,7 @@ pub(crate) fn judge_flight(
     if let Some(active) = &active_cut {
         run_cut::admit_cut_after_power(read, active, f, &judged)?;
     }
+    relay::check_in_judge_flight(read, f, &mut judged)?;
     if !judged.verb.is_write() {
         return Ok(judged);
     }
@@ -2323,7 +2324,7 @@ fn to_the_end(
     }
     // Ruling 0015: the shared Closed write exit binds a denial the family signalled on its bound check.
     let exit = closed_write::Exit::open(&read, &judged.verb);
-    let mut out = match exit.of(run_body(gate, &f, &judged, times)) {
+    let mut out = match exit.of(relay::run_body_guarded(gate, &read, &f, &judged, times)) {
         Ok(Ran::Answered(out)) => out,
         // Need G2: an entry that hears does its stretch in ONE commit, with the cursor; it cannot wait on a held act.
         Ok(Ran::WaitsOn(..)) if f.heard.is_some() => {
@@ -3535,7 +3536,7 @@ fn write(
     // every entry holds `&mut Gate` and the commit door is the one writer.
     let read = gate.read_state(times);
     let (allowed, under, owner_pins) =
-        match owner_access::judge_again_for_commit(&read, f, judged, out.owner_access) {
+        match relay::judge_again_for_commit(&read, f, judged, out.owner_access, &out.batch) {
             Ok(checked) => checked,
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
         };
@@ -4789,4 +4790,833 @@ pub(crate) fn drop_held_clearing(
         commit::commit_call_at(gate, plan, times, row.request).map(|done| done.receipt)?;
     session::retire_dropped_direct(gate, &row.origin, row.call);
     Ok(receipt)
+}
+
+mod relay {
+    use super::{Flight, Judged, Ran, Times, owner_access};
+    use crate::Gate;
+    use crate::judge::{self, ProvedActor};
+    use crate::types::{Origin, ReadState};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_base::register::{Name, Refusal};
+    use core_decls::grant::{GrantId, Holder, OwnerAccess, Reach};
+    use core_decls::setting::Value;
+    use core_grant::judge::{is_owner, is_owner_grant};
+    use core_grant::{Allowed, Giver, GrantState, HolderPerson, RoleTable, Verdict, judge_under};
+    use core_memory::Body as _;
+    use core_people::{PersonId, PersonKind, ProofKind};
+    use core_rows::scope::{Moment, Place};
+    use core_rows::store::{Batch, Expected, RowKey, View, Want, WholeView};
+    use core_scope::room::{RoomRoster, RoomState};
+    use serde::{Deserialize, Serialize};
+
+    const PACK_TALK: &str = "talk";
+    const VERB_BIND: &str = "talk.relay.bind";
+    const VERB_READ: &str = "talk.relay.read";
+    const TABLE_BINDING: Name = Name::new("talk.relay.binding");
+    const POWER_READ: Name = Name::new("talk.relay.read");
+    const KEY_WAKE_CLOCK: Name = Name::new("talk.wake.clock");
+    const RELAY_POWERS: [&str; 4] = [
+        "talk.relay.read",
+        "talk.relay.say",
+        "talk.relay.press",
+        "notes.relay_stop",
+    ];
+    const RELAY_DENIED: Name = Name::new("relay.denied");
+    const RELAY_DENIED_WHY: &str = "relay access denied";
+    const PURPOSE_CONVERSATION: Purpose = Purpose::new("talk.conversation");
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct BindArgs {
+        grant: Id,
+        room: Id,
+        lead: Id,
+        route: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct ReadArgs {
+        binding: Id,
+        room: Id,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        page: Option<String>,
+        #[serde(default)]
+        rows: Option<u32>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Watermark {
+        at: Moment,
+        at_ids: Vec<Id>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct StoredBinding {
+        binding: Id,
+        grant: Id,
+        place: Place,
+        room: Id,
+        lead: Id,
+        giver: Id,
+        route: String,
+        bound_watermark: Watermark,
+    }
+
+    struct BindChecked {
+        args: BindArgs,
+        giver: PersonId,
+        owner_grant: GrantId,
+        room_key: RowKey,
+        room_version: Id,
+    }
+
+    struct ReadChecked {
+        grant: GrantId,
+        owner_grant: GrantId,
+        allowed: Allowed,
+        binding_key: RowKey,
+        binding_version: Id,
+        room_key: RowKey,
+        room_version: Id,
+    }
+
+    fn denied() -> Refusal {
+        Refusal::new(RELAY_DENIED, RELAY_DENIED_WHY)
+    }
+
+    fn is_relay_verb(judged: &Judged) -> bool {
+        judged.owner.as_str() == PACK_TALK
+            && matches!(judged.verb.name.as_str(), VERB_BIND | VERB_READ)
+    }
+
+    fn binding_row_key(room: Id, binding: Id) -> RowKey {
+        let conv = Id::of(PURPOSE_CONVERSATION, &[room.to_stored().as_slice()]).to_stored();
+        let mut key = Vec::with_capacity(conv.len() + 7 + 33);
+        key.extend_from_slice(&conv);
+        key.extend_from_slice(b"/relay/");
+        key.extend_from_slice(&binding.to_stored());
+        RowKey::new(TABLE_BINDING, key)
+    }
+
+    #[derive(Serialize)]
+    struct PausedMailPage {
+        items: Vec<()>,
+        next: Option<String>,
+        mark: Option<String>,
+        line: Option<String>,
+    }
+
+    pub(super) fn run_body_guarded(
+        gate: &mut Gate,
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+        times: Times,
+    ) -> Result<Ran, Refusal> {
+        check_before_body(read, f, judged)?;
+        let ran = super::run_body(gate, f, judged, times)?;
+        if judged.owner.as_str() == PACK_TALK
+            && judged.verb.name.as_str() == VERB_READ
+            && wake_paused(read, judged)
+        {
+            if let Ran::Answered(mut out) = ran {
+                let Ok((args, [])) = postcard::take_from_bytes::<ReadArgs>(&judged.input.args)
+                else {
+                    return Err(denied());
+                };
+                let paused = PausedMailPage {
+                    items: Vec::new(),
+                    next: None,
+                    mark: args.after,
+                    line: Some("paused".into()),
+                };
+                out.output = postcard::to_allocvec(&paused).map_err(|_| denied())?;
+                out.served.clear();
+                out.shown.clear();
+                out.sources = core_scope::reader::Sources::Proved(Vec::new());
+                out.floor = None;
+                return Ok(Ran::Answered(out));
+            }
+        }
+        Ok(ran)
+    }
+
+    pub(super) fn judge_again_for_commit(
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+        owner_used: Option<OwnerAccess>,
+        body_batch: &Batch,
+    ) -> Result<(Allowed, Vec<Id>, Batch), Refusal> {
+        let (allowed, under, owner_pins) =
+            owner_access::judge_again_for_commit(read, f, judged, owner_used)?;
+        if !is_relay_verb(judged) {
+            return Ok((allowed, under, owner_pins));
+        }
+        let (allowed, under, relay_pins) =
+            check_at_commit(read, f, judged, allowed, under, body_batch)?;
+        Ok((allowed, under, owner_pins.and(relay_pins)))
+    }
+
+    pub(super) fn check_in_judge_flight(
+        read: &ReadState,
+        f: &Flight,
+        judged: &mut Judged,
+    ) -> Result<(), Refusal> {
+        if !is_relay_verb(judged) {
+            return Ok(());
+        }
+        if judged.verb.name.as_str() == VERB_BIND {
+            check_bind(read, f, judged).map(|_| ())
+        } else {
+            let checked = check_read(read, f, judged)?;
+            judged.power.allowed = checked.allowed;
+            Ok(())
+        }
+    }
+
+    fn check_before_body(read: &ReadState, f: &Flight, judged: &Judged) -> Result<(), Refusal> {
+        if !is_relay_verb(judged) {
+            return Ok(());
+        }
+        if judged.verb.name.as_str() == VERB_BIND {
+            check_bind(read, f, judged).map(|_| ())
+        } else {
+            check_read(read, f, judged).map(|_| ())
+        }
+    }
+
+    fn check_at_commit(
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+        allowed: Allowed,
+        under: Vec<Id>,
+        body_batch: &Batch,
+    ) -> Result<(Allowed, Vec<Id>, Batch), Refusal> {
+        if judged.verb.name.as_str() == VERB_BIND {
+            let checked = check_bind(read, f, judged)?;
+            check_bind_batch(&checked, judged.input.place, body_batch)?;
+            let pins = pin_rows(
+                read,
+                &[checked.args.grant, checked.owner_grant.0],
+                &[(checked.room_key, checked.room_version)],
+            );
+            return Ok((allowed, under, pins));
+        }
+        let checked = check_read(read, f, judged)?;
+        if !body_batch.wants.is_empty() {
+            return Err(denied());
+        }
+        let pins = pin_rows(
+            read,
+            &[checked.grant.0, checked.owner_grant.0],
+            &[
+                (checked.room_key, checked.room_version),
+                (checked.binding_key, checked.binding_version),
+            ],
+        );
+        Ok((checked.allowed, vec![checked.grant.0], pins))
+    }
+
+    fn pin_rows(read: &ReadState, grants: &[Id], rows: &[(RowKey, Id)]) -> Batch {
+        let mut batch = Batch::new();
+        for &grant_id in grants {
+            let key = RowKey::by_id(core_grant::rows::TABLE_GRANT, grant_id);
+            if let Some(row) = read.snapshot.get(&key) {
+                batch = batch.expect(key, Expected::Version(row.version()));
+            }
+        }
+        for (key, version) in rows {
+            batch = batch.expect(key.clone(), Expected::Version(*version));
+        }
+        batch
+    }
+
+    fn check_bind(read: &ReadState, f: &Flight, judged: &Judged) -> Result<BindChecked, Refusal> {
+        if !read.copy.joined || !matches!(f.origin, Origin::Host) {
+            return Err(denied());
+        }
+        if !judge::proved_owner(read, &f.actor) {
+            return Err(denied());
+        }
+        let ProvedActor::Person(proved) = &f.actor else {
+            return Err(denied());
+        };
+        let holder = Holder::person(proved.person);
+        if judged.for_whom != holder || judged.power.holders != [holder] {
+            return Err(denied());
+        }
+        if let ProofKind::Key { key, .. } = proved.kind
+            && read.folded.people.person_of_key(&key) != Some(proved.person)
+        {
+            return Err(denied());
+        }
+        let Ok((args, [])) = postcard::take_from_bytes::<BindArgs>(&judged.input.args) else {
+            return Err(denied());
+        };
+        if args.route.trim().is_empty() {
+            return Err(denied());
+        }
+        let (relay_pid, owner_grant, _) =
+            validate_grant(read, args.grant, judged.input.place, proved.person, None)?;
+        let giver_id = proved.person.0;
+        let relay_id = relay_pid.0;
+        let lead_id = args.lead;
+        if lead_id == relay_id
+            || lead_id == giver_id
+            || relay_id == giver_id
+            || !read.folded.people.is_in(&PersonId(lead_id))
+        {
+            return Err(denied());
+        }
+        let (room_key, room_version) = check_room_roster(
+            read,
+            args.room,
+            judged.input.place,
+            &[relay_id, lead_id, giver_id],
+        )?;
+        check_unique_live_binding(read, args.grant, &args.route)?;
+        Ok(BindChecked {
+            args,
+            giver: proved.person,
+            owner_grant,
+            room_key,
+            room_version,
+        })
+    }
+
+    fn check_bind_batch(
+        checked: &BindChecked,
+        place: Place,
+        body_batch: &Batch,
+    ) -> Result<(), Refusal> {
+        let [Want::Put(draft)] = body_batch.wants.as_slice() else {
+            return Err(denied());
+        };
+        if draft.kind != TABLE_BINDING || draft.place != place {
+            return Err(denied());
+        }
+        let Ok((stored, [])) = postcard::take_from_bytes::<StoredBinding>(&draft.body) else {
+            return Err(denied());
+        };
+        let matches = stored.grant == checked.args.grant
+            && stored.room == checked.args.room
+            && stored.lead == checked.args.lead
+            && stored.giver == checked.giver.0
+            && stored.place == place
+            && stored.route == checked.args.route
+            && draft.key == binding_row_key(checked.args.room, stored.binding);
+        if !matches {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    fn check_read(read: &ReadState, f: &Flight, judged: &Judged) -> Result<ReadChecked, Refusal> {
+        if !read.copy.joined || !matches!(f.origin, Origin::Host) {
+            return Err(denied());
+        }
+        let ProvedActor::Person(proved) = &f.actor else {
+            return Err(denied());
+        };
+        let holder = Holder::person(proved.person);
+        if judged.for_whom != holder || judged.power.holders != [holder] {
+            return Err(denied());
+        }
+        let ProofKind::Key { key, .. } = proved.kind else {
+            return Err(denied());
+        };
+        if read.folded.people.person_of_key(&key) != Some(proved.person)
+            || !read.folded.people.is_in(&proved.person)
+            || read.folded.people.kind(&proved.person) != Some(PersonKind::Agent)
+            || is_owner(proved.person, &read.folded.grant, &read.folded.people)
+        {
+            return Err(denied());
+        }
+        let Ok((args, [])) = postcard::take_from_bytes::<ReadArgs>(&judged.input.args) else {
+            return Err(denied());
+        };
+        let binding_key = binding_row_key(args.room, args.binding);
+        let Some(row) = read.snapshot.get(&binding_key) else {
+            return Err(denied());
+        };
+        if row.kind != TABLE_BINDING || row.place != judged.input.place {
+            return Err(denied());
+        }
+        let Ok((binding, [])) = postcard::take_from_bytes::<StoredBinding>(&row.body) else {
+            return Err(denied());
+        };
+        if binding.binding != args.binding
+            || binding.room != args.room
+            || binding.place != judged.input.place
+            || binding.route.trim().is_empty()
+        {
+            return Err(denied());
+        }
+        let (relay_pid, owner_grant, allowed) = validate_grant(
+            read,
+            binding.grant,
+            binding.place,
+            PersonId(binding.giver),
+            Some(&POWER_READ),
+        )?;
+        if relay_pid != proved.person {
+            return Err(denied());
+        }
+        if binding.lead == relay_pid.0
+            || binding.lead == binding.giver
+            || relay_pid.0 == binding.giver
+            || !read.folded.people.is_in(&PersonId(binding.lead))
+        {
+            return Err(denied());
+        }
+        let (room_key, room_version) = check_room_roster(
+            read,
+            binding.room,
+            binding.place,
+            &[relay_pid.0, binding.lead, binding.giver],
+        )?;
+        Ok(ReadChecked {
+            grant: GrantId(binding.grant),
+            owner_grant,
+            allowed,
+            binding_key,
+            binding_version: row.version(),
+            room_key,
+            room_version,
+        })
+    }
+
+    fn validate_grant(
+        read: &ReadState,
+        grant_id: Id,
+        place: Place,
+        expected_giver: PersonId,
+        required_power: Option<&Name>,
+    ) -> Result<(PersonId, GrantId, Allowed), Refusal> {
+        let Some((grant, state)) = read.folded.grant.grant(&GrantId(grant_id)) else {
+            return Err(denied());
+        };
+        if state != GrantState::Standing {
+            return Err(denied());
+        }
+        let Some(relay_pid) = grant.holder.as_person() else {
+            return Err(denied());
+        };
+        if !read.folded.people.is_in(&relay_pid)
+            || read.folded.people.kind(&relay_pid) != Some(PersonKind::Agent)
+            || is_owner(relay_pid, &read.folded.grant, &read.folded.people)
+            || !read
+                .folded
+                .grant
+                .standing_of(&grant.holder)
+                .iter()
+                .any(|g| g.id == grant.id)
+        {
+            return Err(denied());
+        }
+        if grant.role.is_some()
+            || !grant.kind.is_delegate()
+            || !grant
+                .kind
+                .ends()
+                .is_some_and(|ends| ends > read.times.authority)
+            || grant.giver != Giver::Person(expected_giver)
+            || !is_owner(expected_giver, &read.folded.grant, &read.folded.people)
+            || grant.reach != Reach::At(place)
+        {
+            return Err(denied());
+        }
+        let Some(parent) = grant.parent else {
+            return Err(denied());
+        };
+        let parent_ok = read.folded.grant.grant(&parent).is_some_and(|(pg, ps)| {
+            ps == GrantState::Standing
+                && pg.holder == Holder::person(expected_giver)
+                && is_owner_grant(pg)
+        });
+        if !parent_ok {
+            return Err(denied());
+        }
+        if grant.powers.is_empty()
+            || !grant
+                .powers
+                .iter()
+                .all(|p| RELAY_POWERS.contains(&p.as_str()))
+        {
+            return Err(denied());
+        }
+        let chain = judge::parent_chain_of(read, &place).map_err(|_| denied())?;
+        let pause_after = pause_after_in_force(read, &chain);
+        core_grant::access::paused(
+            grant,
+            core_grant::access::last_use_of(&read.snapshot, &grant.id),
+            &pause_after,
+            &read.folded.people,
+            read.times.recording,
+        )
+        .map_err(|_| denied())?;
+        let role_table = role_table_in_force(read, &chain);
+        let allowed = judge_grant_power(read, grant, place, &chain, &role_table, required_power)?;
+        Ok((relay_pid, parent, allowed))
+    }
+
+    fn judge_grant_power(
+        read: &ReadState,
+        grant: &core_grant::Grant,
+        place: Place,
+        chain: &core_scope::ParentChain,
+        role_table: &Result<RoleTable, Refusal>,
+        required_power: Option<&Name>,
+    ) -> Result<Allowed, Refusal> {
+        let reach = Reach::At(place);
+        if let Some(power) = required_power {
+            if !grant.powers.contains(power) {
+                return Err(denied());
+            }
+            return match judge_under(
+                grant.id,
+                &grant.holder,
+                power,
+                &reach,
+                &read.folded.grant,
+                role_table.as_ref(),
+                &read.folded.people,
+                chain,
+                read.times.authority,
+            ) {
+                Verdict::Yes(allowed) => Ok(allowed),
+                Verdict::No(_) => Err(denied()),
+            };
+        }
+        grant
+            .powers
+            .iter()
+            .find_map(|power| {
+                match judge_under(
+                    grant.id,
+                    &grant.holder,
+                    power,
+                    &reach,
+                    &read.folded.grant,
+                    role_table.as_ref(),
+                    &read.folded.people,
+                    chain,
+                    read.times.authority,
+                ) {
+                    Verdict::Yes(allowed) => Some(allowed),
+                    Verdict::No(_) => None,
+                }
+            })
+            .ok_or_else(denied)
+    }
+
+    fn pause_after_in_force(read: &ReadState, chain: &core_scope::ParentChain) -> Value {
+        let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+        if read.tables.keys.get(&key).is_none() {
+            return Value::Absent;
+        }
+        let at = core_setting::ReadAt {
+            chain: chain.clone(),
+            person: None,
+            machine: None,
+            item: None,
+            row: None,
+        };
+        match core_setting::value_in_force(&read.snapshot, &read.tables.keys, &key, &at) {
+            Ok(in_force) => in_force.value,
+            Err(_) => Value::Int(0),
+        }
+    }
+
+    fn role_table_in_force(
+        read: &ReadState,
+        chain: &core_scope::ParentChain,
+    ) -> Result<RoleTable, Refusal> {
+        let at = core_setting::ReadAt {
+            chain: chain.clone(),
+            person: None,
+            machine: None,
+            item: None,
+            row: None,
+        };
+        let value = core_setting::value_in_force(
+            &read.snapshot,
+            &read.tables.keys,
+            &core_grant::KEY_ROLE_TABLE,
+            &at,
+        )
+        .map_err(|_| denied())?
+        .value;
+        RoleTable::read(&value).map_err(|_| denied())
+    }
+
+    fn check_room_roster(
+        read: &ReadState,
+        room: Id,
+        place: Place,
+        members: &[Id],
+    ) -> Result<(RowKey, Id), Refusal> {
+        let key = RowKey::by_id(core_scope::TABLE_ROOM, room);
+        let Some(row) = read.snapshot.get(&key) else {
+            return Err(denied());
+        };
+        let Ok(roster) = RoomRoster::from_bytes(&row.body) else {
+            return Err(denied());
+        };
+        if *roster.place() != place {
+            return Err(denied());
+        }
+        if !members
+            .iter()
+            .all(|member| roster.state_of(member) == RoomState::In)
+        {
+            return Err(denied());
+        }
+        Ok((key, row.version()))
+    }
+
+    fn is_grant_still_live(read: &ReadState, grant_id: Id) -> bool {
+        let Some((grant, state)) = read.folded.grant.grant(&GrantId(grant_id)) else {
+            return false;
+        };
+        state == GrantState::Standing
+            && read
+                .folded
+                .grant
+                .standing_of(&grant.holder)
+                .iter()
+                .any(|g| g.id == grant.id)
+            && grant
+                .kind
+                .ends()
+                .is_some_and(|ends| ends > read.times.authority)
+    }
+
+    fn check_unique_live_binding(
+        read: &ReadState,
+        grant_id: Id,
+        route: &str,
+    ) -> Result<(), Refusal> {
+        for (_, row) in read.snapshot.scan(&TABLE_BINDING, &[]) {
+            if row.kind != TABLE_BINDING {
+                continue;
+            }
+            let Ok((existing, [])) = postcard::take_from_bytes::<StoredBinding>(&row.body) else {
+                continue;
+            };
+            if !is_grant_still_live(read, existing.grant) {
+                continue;
+            }
+            if existing.grant == grant_id || existing.route == route {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    }
+
+    fn note_kind(kind: &Name) -> bool {
+        matches!(kind.as_str(), "notes.note" | "notes.private_note")
+    }
+
+    fn wake_clock_enrolled(
+        place: Place,
+        settings: &std::collections::BTreeMap<Name, Value>,
+    ) -> bool {
+        let Some(Value::Map(worlds)) = settings.get(&KEY_WAKE_CLOCK) else {
+            return false;
+        };
+        if place != Place::whole_world(place.world) || worlds.len() != 1 {
+            return false;
+        }
+        let Some(Value::Map(fields)) = worlds.get(&place.world.to_hex()) else {
+            return false;
+        };
+        let positive = |key: &str| match fields.get(key)? {
+            Value::Int(n) if *n > 0 => u64::try_from(*n).ok(),
+            _ => None,
+        };
+        let gap = positive("gap_s").and_then(|v| v.checked_mul(1_000));
+        let deadline = positive("deadline_s").and_then(|v| v.checked_mul(1_000));
+        fields.len() == 3 && gap.is_some() && positive("per_hour").is_some() && deadline.is_some()
+    }
+
+    struct WakePauseNote {
+        key: RowKey,
+        id: Id,
+        place: Place,
+        title: String,
+        written: Moment,
+        writer: Id,
+    }
+
+    fn newest_wake_pause_note(
+        snapshot: &core_store::Snapshot,
+        place: Place,
+    ) -> Option<WakePauseNote> {
+        let mut best: Option<WakePauseNote> = None;
+        for (key_bytes, row) in snapshot.scan(&core_rows::memory::TABLE_ENTITY, b"") {
+            if !note_kind(&row.kind) || !row.place.is_inside(&place) {
+                continue;
+            }
+            let Some(id) = Id::from_stored(&key_bytes) else {
+                continue;
+            };
+            let key = RowKey::new(core_rows::memory::TABLE_ENTITY, key_bytes);
+            if core_memory::presence(snapshot, &key)
+                != Some(core_memory::life::PresenceState::Shown)
+            {
+                continue;
+            }
+            let Some(body) = row.read::<core_rows::memory::EntityBody>() else {
+                continue;
+            };
+            let tagged = body
+                .fields
+                .get("tags")
+                .is_some_and(|t| t.lines().any(|tag| tag == "wake-pause"));
+            if !tagged {
+                continue;
+            }
+            let cand = WakePauseNote {
+                key,
+                id,
+                place: row.place,
+                title: body.label,
+                written: row.stamp.when,
+                writer: row.stamp.who,
+            };
+            let newer = match &best {
+                None => true,
+                Some(cur) => {
+                    cand.written > cur.written || (cand.written == cur.written && cand.id < cur.id)
+                }
+            };
+            if newer {
+                best = Some(cand);
+            }
+        }
+        best
+    }
+
+    fn wake_pause_tag(row: &core_rows::store::Row) -> Option<bool> {
+        if !note_kind(&row.kind) {
+            return Some(false);
+        }
+        let body = row.body::<core_rows::memory::EntityBody>()?;
+        Some(
+            body.fields
+                .get("tags")
+                .is_some_and(|s| s.lines().any(|t| t == "wake-pause")),
+        )
+    }
+
+    fn is_last_wake_pause(view: &dyn WholeView, place: Place, key: &RowKey) -> bool {
+        use core_memory::index::{IndexedRow, TABLE_ORDER, facet_of_tag, order_prefix};
+        let Some(current) = view.get(key) else {
+            return false;
+        };
+        let Some(commit) = view.written_at(key) else {
+            return false;
+        };
+        let earlier = |other: &RowKey, when| {
+            when < current.stamp.when && view.written_at(other).is_some_and(|n| n < commit)
+        };
+        let mut found = false;
+        let prefix = order_prefix(&place, false, &facet_of_tag("wake-pause"));
+        for (_, entry) in view.scan(&TABLE_ORDER, &prefix) {
+            let Some(other) = entry.body::<IndexedRow>() else {
+                return false;
+            };
+            if other.row == *key {
+                found = true;
+            } else if other.place == place && !earlier(&other.row, other.written) {
+                return false;
+            }
+        }
+        found
+            && archived_pauses_earlier(view, place, &earlier)
+            && removed_pauses_earlier(view, place, &earlier)
+    }
+
+    fn archived_pauses_earlier(
+        view: &dyn View,
+        place: Place,
+        earlier: &dyn Fn(&RowKey, Moment) -> bool,
+    ) -> bool {
+        use core_memory::shapes::TABLE_ARCHIVED;
+        for (bytes, archive) in view.scan(&TABLE_ARCHIVED, &[]) {
+            if archive.place != place {
+                continue;
+            }
+            let Some(other) = core_memory::row_of_archive_key(&RowKey::new(TABLE_ARCHIVED, bytes))
+            else {
+                return false;
+            };
+            if other.table != core_rows::memory::TABLE_ENTITY {
+                continue;
+            }
+            let Some(row) = view.get(&other) else {
+                return false;
+            };
+            let Some(tagged) = wake_pause_tag(&row) else {
+                return false;
+            };
+            if tagged && !earlier(&other, row.stamp.when) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn removed_pauses_earlier(
+        view: &dyn View,
+        place: Place,
+        earlier: &dyn Fn(&RowKey, Moment) -> bool,
+    ) -> bool {
+        use core_memory::shapes::TABLE_MARK;
+        for (bytes, mark) in view.scan(&TABLE_MARK, &[]) {
+            let key = RowKey::new(TABLE_MARK, bytes);
+            if mark.place.world != place.world || earlier(&key, mark.stamp.when) {
+                continue;
+            }
+            let Some(other) = core_memory::row_of_mark_key(&key) else {
+                return false;
+            };
+            let Some(decoded) = mark.body::<core_memory::Mark>() else {
+                return false;
+            };
+            if other.table == core_rows::memory::TABLE_ENTITY
+                && decoded.kept_kind().is_none_or(note_kind)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Exact owner-view mirror of Talk's `talk.wake.read` pause control so `talk.relay.read`
+    /// answers `line: "paused"` on the exact same states even when the relay joined with
+    /// `History::FromNow` or the pause note is `notes.private_note`.
+    fn wake_paused(read: &ReadState, judged: &Judged) -> bool {
+        let place = judged.input.place;
+        let enrolled = wake_clock_enrolled(place, &judged.settings);
+        let Some(note) = newest_wake_pause_note(&read.snapshot, place) else {
+            return enrolled;
+        };
+        if note.title != "resumed"
+            || note.place != place
+            || !is_owner(
+                PersonId(note.writer),
+                &read.folded.grant,
+                &read.folded.people,
+            )
+        {
+            return true;
+        }
+        enrolled && !is_last_wake_pause(&read.snapshot, place, &note.key)
+    }
 }

@@ -5,6 +5,7 @@ mod carrier;
 mod job_end;
 mod kept;
 mod placed_wake;
+mod relay;
 mod stream;
 mod watch;
 
@@ -60,7 +61,7 @@ impl TalkBody {
     }
 
     /// The verb's raw arguments from the core's frame, before inner-form decoding.
-    fn raw_args(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+    pub(crate) fn raw_args(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         let decl = self.decl.verbs.iter().find(|v| v.name == *verb).ok_or_else(|| no_entry(verb))?;
         Ok(read_input(decl, &cx.place, input)?.args)
     }
@@ -142,7 +143,7 @@ pub(crate) fn refuse(word: Name, why: String) -> Refusal {
     Refusal::new(word, why)
 }
 
-fn no_entry(name: &Name) -> Refusal {
+pub(crate) fn no_entry(name: &Name) -> Refusal {
     refuse(words::NO_SUCH_ENTRY, format!("{name} is none of this pack's entries"))
 }
 
@@ -228,7 +229,7 @@ impl CompiledBody for TalkBody {
             let _request: board_section::SectionRequest = self.args(name, cx, input)?;
             Ok(done(&board_section::SectionAnswer::default(), Batch::new()))
         } else {
-            Err(no_entry(name))
+            relay::dispatch(&call, name, input)
         }
     }
 

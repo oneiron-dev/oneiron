@@ -46,6 +46,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.kinds.push(watch_hit());
     d.kinds.push(wake_slot());
+    d.kinds.push(relay_binding());
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -95,6 +96,13 @@ fn watch_hit() -> KindDecl {
 /// The place-level fence and K1 start accounting for guarded wakes, keyed by whole place.
 fn wake_slot() -> KindDecl {
     KindDecl::new(kinds::WAKE_SLOT, kinds::WAKE_SLOT, Shape::Table)
+}
+
+/// A relay binding (`body::relay`), keyed under the room's conversation so it goes with the
+/// conversation's erase.
+fn relay_binding() -> KindDecl {
+    let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
+    KindDecl::new(kinds::RELAY_BINDING, kinds::RELAY_BINDING, Shape::Table).goes_with(&conversation)
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -176,6 +184,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
             Undo::Unstated,
             powers::WATCH_SAMPLE,
         )),
+        at_the_room(write(
+            verbs::RELAY_BIND,
+            form::RELAY_BIND_ARGS,
+            form::RELAY_BOUND,
+            Undo::Unstated,
+            powers::RELAY_BIND,
+        )),
+        VerbDecl {
+            power: powers::RELAY_READ,
+            ..VerbDecl::read(
+                verbs::RELAY_READ,
+                form::RELAY_READ_ARGS,
+                form::RELAY_MAIL_PAGE,
+            )
+        },
         VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(board_section::PORT, board_section::FILL),
     ]
 }

@@ -49,6 +49,10 @@ pub mod names {
     pub const LAST_ACTIVITIES: Name = Name::new("talk.form.last_activities");
     pub const SAMPLE: Name = Name::new("talk.form.watch_sample");
     pub const SAMPLED: Name = Name::new("talk.form.watch_sampled");
+    pub const RELAY_BIND_ARGS: Name = Name::new("talk.form.relay_bind_args");
+    pub const RELAY_BOUND: Name = Name::new("talk.form.relay_bound");
+    pub const RELAY_READ_ARGS: Name = Name::new("talk.form.relay_read_args");
+    pub const RELAY_MAIL_PAGE: Name = Name::new("talk.form.relay_mail_page");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -1210,6 +1214,62 @@ pub struct Sampled {
     pub current: u64,
 }
 
+/// `talk.relay.bind`: binds one expiring role-less Delegate Grant to a room, lead and unique
+/// route at the room's exact place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayBindArgs {
+    pub grant: Id,
+    pub room: Id,
+    pub lead: Id,
+    pub route: String,
+}
+
+/// `talk.relay.bind`'s answer: the distinct binding id written for that Grant and route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayBound {
+    pub binding: Id,
+}
+
+/// `talk.relay.read`: reads addressed mail for one bound relay seat without consumption.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayReadArgs {
+    pub binding: Id,
+    pub room: Id,
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
+    pub rows: Option<u32>,
+}
+
+/// The kind of one item returned by `talk.relay.read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayMailKind {
+    Ask,
+    Text,
+}
+
+/// One exported mail item from `talk.relay.read`: exact shape `{kind, turn, text}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayMailItem {
+    pub kind: RelayMailKind,
+    pub turn: Id,
+    pub text: String,
+}
+
+/// `talk.relay.read`'s answer: `{items, next, mark}` with optional `line` (`"paused"` when paused).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayMailPage {
+    pub items: Vec<RelayMailItem>,
+    pub next: Option<String>,
+    pub mark: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The idle
 /// end's input is the core's frame of the armed row: its `args` are that row's key.
@@ -1254,6 +1314,10 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<LastActivities>(names::LAST_ACTIVITIES);
     w.form::<Sample>(names::SAMPLE);
     w.form::<Sampled>(names::SAMPLED);
+    w.form::<RelayBindArgs>(names::RELAY_BIND_ARGS);
+    w.form::<RelayBound>(names::RELAY_BOUND);
+    w.form::<RelayReadArgs>(names::RELAY_READ_ARGS);
+    w.form::<RelayMailPage>(names::RELAY_MAIL_PAGE);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }

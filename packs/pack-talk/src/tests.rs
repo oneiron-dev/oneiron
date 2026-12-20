@@ -88,6 +88,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             kinds::WAKE_MARK,
             kinds::WATCH_HIT,
             kinds::WAKE_SLOT,
+            kinds::RELAY_BINDING,
         ],
         "a kind is declared with the code that writes it"
     );

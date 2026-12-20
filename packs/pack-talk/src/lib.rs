@@ -86,6 +86,9 @@ pub mod kinds {
     pub const WAKE_MARK: Name = Name::new("talk.wake.mark");
     /// The place-level fence and start accounting for guarded wakes (`placed::SlotState`), keyed by whole place.
     pub const WAKE_SLOT: Name = Name::new("talk.wake.slot");
+    /// One bound relay route for a room, keyed under the room's conversation so it goes with the
+    /// conversation's erase.
+    pub const RELAY_BINDING: Name = Name::new("talk.relay.binding");
     /// A watch rule's last sample of each subject it watches, and each hit that made the lead's
     /// wake due: one for each rule, subject and episode or civil slot. Keyed under the room's
     /// conversation, so it goes with the conversation's erase.
@@ -155,6 +158,12 @@ pub mod verbs {
     /// Write: one attested sample of a watch rule's stored read (`forms::Sample` to
     /// `forms::Sampled`), by the rule's reader at the rule's exact place, under a power of its own.
     pub const WATCH_SAMPLE: Name = Name::new("talk.watch.sample");
+    /// Direct proved Owner binds one expiring role-less Delegate Grant to a room, lead and route at the
+    /// room's exact place (`forms::RelayBindArgs` to `forms::RelayBound`).
+    pub const RELAY_BIND: Name = Name::new("talk.relay.bind");
+    /// Bound relay seat reads addressed mail from its bound lead to the Grant's Owner giver without
+    /// consumption (`forms::RelayReadArgs` to `forms::RelayMailPage`), under a power of its own.
+    pub const RELAY_READ: Name = Name::new("talk.relay.read");
 }
 
 /// The three powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
@@ -172,6 +181,9 @@ pub mod powers {
     pub const CARRY_ANSWER: Name = super::verbs::TURN_CARRY_ANSWER;
     /// A watch rule's reader, under its own power that no role preset holds.
     pub const WATCH_SAMPLE: Name = super::verbs::WATCH_SAMPLE;
+    /// Relay binding and mail read, each under its own power that no role preset holds.
+    pub const RELAY_BIND: Name = super::verbs::RELAY_BIND;
+    pub const RELAY_READ: Name = super::verbs::RELAY_READ;
 }
 
 /// Its Setting keys. The wake clock, lead kit and watch rules are Risky.
