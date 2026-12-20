@@ -21,6 +21,7 @@
 mod arguments;
 mod event_reads;
 mod events;
+mod form;
 mod invoke;
 mod queries;
 mod tasks;
@@ -171,7 +172,9 @@ fn framed_error(id: &Value, refusal: Refusal) -> String {
 /// A result of this revision: its discriminator set (a result that has it keeps it where it stands).
 fn complete(mut result: Value) -> Value {
     if let Some(fields) = result.as_object_mut() {
-        fields.insert("resultType".into(), json!("complete"));
+        fields
+            .entry("resultType")
+            .or_insert_with(|| json!("complete"));
     }
     result
 }

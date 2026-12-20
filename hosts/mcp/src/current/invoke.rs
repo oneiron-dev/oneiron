@@ -8,7 +8,8 @@
 //! as is a reader whose board no longer reads.
 
 use super::{
-    Group, Refusal, Replies, Request, Server, arguments, framed, framed_error, scope, tasks, tools,
+    Group, Refusal, Replies, Request, Server, arguments, form, framed, framed_error, scope, tasks,
+    tools,
 };
 use crate::{
     CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part,
@@ -37,6 +38,10 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
     };
     let asked = request.id;
     match call.name.as_str() {
+        MORE_TOOL | MAP_TOOL if form::has_round_trip(request) => Err(Refusal::Params(format!(
+            "tool {} does not accept form requestState or inputResponses",
+            call.name
+        ))),
         MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
         MAP_TOOL => Ok(pages.budgeted(asked, server.start_map(), None, false)),
         _ => invoke_tool(server, &pages, request, &call),
@@ -51,6 +56,14 @@ fn invoke_tool(
     request: &Request,
     call: &CallParams,
 ) -> Result<Value, Refusal> {
+    match form::handle(server, pages, request, call)? {
+        form::Decision::Reply(reply) => return Ok(reply),
+        form::Decision::Dispatch(completed) => {
+            let result = server.call_tool(&completed).map_err(Refusal::of)?;
+            return Ok(delivered(server, pages, request.id, result));
+        }
+        form::Decision::Ordinary => {}
+    }
     let prepared = tasks::prepare(server, request, call);
     let result = server.call_tool(call).map_err(Refusal::of)?;
     match prepared.and_then(|ready| tasks::wrap(server, ready, &result)) {
@@ -155,8 +168,8 @@ fn with_start(mut result: Value, extra: Option<&str>) -> Value {
 
 /// The pages of one reader: the session's budget and the replies of this revision it holds, each handle ending in the
 /// scope of the reader it was cut for.
-struct Pages<'a> {
-    replies: &'a Replies,
+pub(super) struct Pages<'a> {
+    pub(super) replies: &'a Replies,
     scope: String,
 }
 
@@ -238,7 +251,16 @@ impl Pages<'_> {
     /// text when room remains; else a shorter compliant JSON-RPC error frame fitted to the budget, without holding a
     /// new page or advancing any held reply or board.
     fn refused(&self, asked: &Value, why: &str) -> Result<Value, Refusal> {
-        let whole = refused_result(why, json!({"word": "reply_more.refused", "message": why}));
+        self.refused_word(asked, "reply_more.refused", why)
+    }
+
+    pub(super) fn refused_word(
+        &self,
+        asked: &Value,
+        word: &str,
+        why: &str,
+    ) -> Result<Value, Refusal> {
+        let whole = refused_result(why, json!({"word": word, "message": why}));
         let budget = self.replies.budget;
         if budget == 0 || sent(asked, &whole) <= budget {
             return Ok(whole);
