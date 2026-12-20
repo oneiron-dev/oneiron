@@ -289,7 +289,12 @@ impl Gate {
     /// ```
     // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
     pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
-        connection::dispatch_host_call(self, req, None, times)
+        let before = self.seq();
+        let answer = connection::dispatch_host_call(self, req, None, times);
+        if self.seq() != before {
+            self.notify_observing_ports(times);
+        }
+        answer
     }
 
     /// [`Gate::call`] for a call whose challenge the host handed out earlier, at `asked` ([`Gate::challenge_for`]).
@@ -2536,7 +2541,7 @@ fn take_money(
         unit: Unit::new(line.unit.class, unit.clone()),
         held_for: HeldFor::Act(f.call.0),
     };
-    let permission = judge::payer_permission(&judged.power);
+    let permission = judge::payer_permission(read, *person, &judged.power);
     let caller = judge::payer_caller(*person, &permission, &judged.power);
     let header = f.header(judged.input.place, judged.under());
     match crate::budget::draw(gate, &header, &caller, &request, None, times)? {
@@ -3996,7 +4001,7 @@ fn write(
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
         }
     }
-    let header = f.header(place, under);
+    let mut header = f.header(place, under);
     let (end, from, by, to) = if out.outside.is_empty() {
         (
             ReceiptEnd::Applied,
@@ -4005,6 +4010,30 @@ fn write(
             ActState::Applied,
         )
     } else {
+        let mut hold = f.hold;
+        if let Some((meter_batch, meter_hold, beneficiary, extra_under)) =
+            match crate::meter::meter_nested_fill(
+                gate,
+                &read,
+                f,
+                judged,
+                &header,
+                &out.outside,
+                times,
+            ) {
+                Ok(found) => found,
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+            }
+        {
+            hold = Some(meter_hold);
+            header.for_whom = beneficiary;
+            for g in extra_under {
+                if !header.under.contains(&g) {
+                    header.under.push(g);
+                }
+            }
+            batch = batch.and(meter_batch);
+        }
         // The seam's header names where the act came from: a resumed act is journalled under
         // `Origin::HeldResume`, the one origin `journal_with` binds a held act's answer for.
         // TRIAL[gate-j1-2]: G6-call bound a resumed act's answer itself and froze the act's first origin, while G7-effect binds it only for `Origin::HeldResume`: both readings bind; the design (C29, step 3 1.17 "bind and journal") gives the bind to the journal step, so `call` hands that origin and binds nothing itself; a resumed nested act's intent then names no outer act.
@@ -4064,7 +4093,7 @@ fn write(
             &read.snapshot,
             &journal_header,
             &out.outside,
-            f.hold,
+            hold,
             &facts,
             times,
         ) {

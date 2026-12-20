@@ -165,6 +165,10 @@ struct Meter {
     booking: Option<period::Booking>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dispute: Option<Dispute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authorizer_verb: Option<Name>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound_row: Option<(RowKey, Id)>,
 }
 
 fn key(prefix: u8, id: Id) -> RowKey {
@@ -292,6 +296,9 @@ struct Reservation<'a> {
     explicit_beneficiary: bool,
     intent: Option<IntentKey>,
     issuer_cap: Option<u64>,
+    nested_payer: Option<(Id, &'a judge::Power)>,
+    authorizer_verb: Option<Name>,
+    bound_row: Option<(RowKey, Id)>,
 }
 
 enum Proposal {
@@ -303,6 +310,7 @@ impl Reservation<'_> {
     fn propose(
         self,
         gate: &Gate,
+        read: &crate::ReadState,
         view: &dyn View,
         judged: &judge::Judged,
     ) -> Result<Proposal, Refusal> {
@@ -325,8 +333,14 @@ impl Reservation<'_> {
         } else {
             (ReceiptEnd::Applied, None)
         };
-        let permission = judge::payer_permission(&judged.power);
-        let caller = judge::payer_caller(self.header.actor.id, &permission, &judged.power);
+        let (payer_person, permission) = match self.nested_payer {
+            Some((person, auth_power)) => (person, judge::payer_permission(read, person, auth_power)),
+            None => (
+                self.header.actor.id,
+                judge::payer_permission(read, self.header.actor.id, &judged.power),
+            ),
+        };
+        let caller = judge::payer_caller(payer_person, &permission, &judged.power);
         let draw = budget::draw(
             gate,
             self.header,
@@ -392,6 +406,8 @@ impl Reservation<'_> {
             receipts: vec![receipt],
             booking: None,
             dispute: None,
+            authorizer_verb: self.authorizer_verb,
+            bound_row: self.bound_row,
         };
         if self.intent.is_none() {
             meter.booking = Some(meter.book(gate, view, self.header.under.clone())?);
@@ -456,8 +472,11 @@ impl Gate {
             explicit_beneficiary: req.for_whom.is_some(),
             intent: None,
             issuer_cap: None,
+            nested_payer: None,
+            authorizer_verb: None,
+            bound_row: None,
         };
-        match proposal.propose(self, view, &judged)? {
+        match proposal.propose(self, &read, view, &judged)? {
             Proposal::Reserved(batch, admission) => {
                 commit::commit_at(self, plan(header, ReceiptEnd::Applied, batch), times)?;
                 Ok(admission)
@@ -696,6 +715,168 @@ pub(crate) struct MeterSettlement {
     pub quantum_ms: u64,
     pub units: u64,
     pub settled: Option<SettledMeasure>,
+}
+
+/// Private Gate entry for metering a nested fill whose outside port requires issuer metering.
+/// Proves the authorising person solely from the receipt of the fill's unchanged bound row
+/// (direct call of a person, verb of the calling pack, same place), re-judges that person's
+/// leave on today's state, obtains policy facts from the host port alone, and produces the
+/// hold + meter batch to commit atomically with the intent.
+#[allow(clippy::type_complexity)]
+pub(crate) fn meter_nested_fill(
+    gate: &Gate,
+    read: &crate::ReadState,
+    f: &call::Flight,
+    judged: &judge::Judged,
+    header: &ActHeader,
+    outside: &[effect::OutsideRequest],
+    times: Times,
+) -> Result<Option<(Batch, HoldId, core_decls::grant::Holder, Vec<Id>)>, Refusal> {
+    let mut metered_port = None;
+    for req in outside {
+        if let Some(port) = gate.ports.outside.get(&req.port)
+            && port.meters_operation(req.operation.as_ref())
+        {
+            if metered_port.is_some() {
+                return Err(conflict());
+            }
+            metered_port = Some((req, port.clone()));
+        }
+    }
+    let Some((req, port)) = metered_port else {
+        return Ok(None);
+    };
+    if outside.len() != 1 || f.hold.is_some() || gate.metered.is_some() {
+        return Err(conflict());
+    }
+    let Origin::Nested {
+        fills: Some(fill),
+        bound,
+        ..
+    } = &f.origin
+    else {
+        return Err(unavailable());
+    };
+    let Some((bound_key, bound_rev)) = bound.last() else {
+        return Err(unavailable());
+    };
+    let view = &read.snapshot;
+    let Some(bound_row) = view.get(bound_key) else {
+        return Err(unavailable());
+    };
+    if bound_row.version() != *bound_rev || bound_row.place != judged.input.place {
+        return Err(unavailable());
+    }
+    let Some(auth_receipt) = commit::read_receipt(view, &ReceiptId(bound_row.stamp.basis)) else {
+        return Err(unavailable());
+    };
+    if auth_receipt.end != ReceiptEnd::Applied
+        || auth_receipt.outer.is_some()
+        || auth_receipt.carried.is_some()
+        || auth_receipt.proved.is_none()
+        || auth_receipt.actor.kind != core_decls::grant::HolderKind::Person
+        || auth_receipt.for_whom != auth_receipt.actor
+        || auth_receipt.place != judged.input.place
+        || bound_row.stamp.who != auth_receipt.actor.id
+        || !auth_receipt.changed.contains(bound_key)
+    {
+        return Err(unavailable());
+    }
+    let Some(order_verb_row) = gate.verbs.get(&auth_receipt.verb) else {
+        return Err(unavailable());
+    };
+    if order_verb_row.owner != fill.by_pack {
+        return Err(unavailable());
+    }
+    let person_id = auth_receipt.actor.id;
+    let person = core_people::PersonId(person_id);
+    if !read.folded.people.is_in(&person) {
+        return Err(unavailable());
+    }
+    let beneficiary = core_decls::grant::Holder::person(person);
+    let beneficiary_actor = judge::ProvedActor::Carried {
+        outer: f.call,
+        first: beneficiary,
+        chain: vec![beneficiary],
+        owner_grade: false,
+        sign_in_alone: false,
+    };
+    let authorizer_power = judge::judge_power_under(
+        read,
+        &order_verb_row.entry.decl,
+        &order_verb_row.entry.decl.power,
+        core_grant::Reach::At(judged.input.place),
+        &beneficiary_actor,
+        None,
+        &judged.input.place,
+    )
+    .map_err(|_| unavailable())?;
+    let mut quote = port.meter_quote(
+        read,
+        f.call,
+        person_id,
+        judged.input.place,
+        req.operation.as_ref(),
+        &req.request,
+        times.authority,
+    )?;
+    // Gate alone binds quote.person from the proved authorizer receipt.
+    quote.person = person_id;
+    if quote.mode != Mode::Measured
+        || quote.request.hold.held_for != HeldFor::Act(f.call.0)
+        || find(view, quote.effect)?.is_some()
+    {
+        return Err(conflict());
+    }
+    let extra_under: Vec<Id> = authorizer_power
+        .allowed
+        .under
+        .iter()
+        .filter_map(|u| u.basis.grant().map(|g| g.0))
+        .collect();
+    let mut meter_header = header.clone();
+    meter_header.for_whom = beneficiary;
+    for g in &extra_under {
+        if !meter_header.under.contains(g) {
+            meter_header.under.push(*g);
+        }
+    }
+    // Tightest maxima across the authorizer and holders on the way; permission comes ONLY from
+    // authorizer_power (never from a pack or holder on the way).
+    let mut meter_judged = judged.clone();
+    meter_judged.for_whom = beneficiary;
+    for (&line_id, &most) in &authorizer_power.allowed.line_maxima {
+        meter_judged
+            .power
+            .allowed
+            .line_maxima
+            .entry(line_id)
+            .and_modify(|m| *m = (*m).min(most))
+            .or_insert(most);
+    }
+    let line = limits::authorize(gate, view, &quote, &meter_judged)?;
+    let intent = IntentKey {
+        call: f.call,
+        number: 0,
+    };
+    let reservation = Reservation {
+        header: &meter_header,
+        quote: &quote,
+        line,
+        request: f.request,
+        explicit_beneficiary: true,
+        intent: Some(intent),
+        issuer_cap: None,
+        nested_payer: Some((person_id, &authorizer_power)),
+        authorizer_verb: Some(auth_receipt.verb.clone()),
+        bound_row: Some((bound_key.clone(), *bound_rev)),
+    };
+    match reservation.propose(gate, read, view, &meter_judged)? {
+        Proposal::Reserved(batch, admission) => {
+            Ok(Some((batch, admission.lease.hold, beneficiary, extra_under)))
+        }
+        Proposal::Blocked(_) => Err(no_room()),
+    }
 }
 
 pub(crate) fn read_settlement(

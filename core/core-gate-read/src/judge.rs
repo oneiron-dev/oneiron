@@ -1841,10 +1841,104 @@ pub enum Money {
     Hold { line: LineRow, amount: u64, unit: Name, cap: Cap, person: Id },
 }
 
-/// The payers' permission the Gate proved for one caller.
-// TRIAL[join-payer-permission]: Grant's `Allowed` does not say who gave the Grant that names a line, so no permission of another payer can be proved: the permission is "the caller is the line's payer" (Line's own first rule) and nothing else.
-pub fn payer_permission(_power: &Power) -> PayerPermission {
-    PayerPermission::new()
+/// Whether a standing Grant naming `line_id` traces to `payer` or a current Owner.
+fn line_naming_traces_to_payer_or_owner(
+    grants: &core_grant::GrantPart,
+    owners: &[PersonId],
+    now: Moment,
+    line_id: Id,
+    grant_id: core_grant::GrantId,
+    payer: Id,
+    seen: &mut BTreeSet<core_grant::GrantId>,
+) -> bool {
+    if !seen.insert(grant_id) {
+        return false;
+    }
+    let Some((grant, state)) = grants.grant(&grant_id) else {
+        return false;
+    };
+    if state != core_grant::GrantState::Standing
+        || core_grant::lapse_due(grants, &grant_id, now)
+        || !grant.line_maxima.contains_key(&line_id)
+    {
+        return false;
+    }
+    match grant.giver {
+        core_grant::Giver::Person(giver) => {
+            if giver.0 == payer || owners.contains(&giver) {
+                return true;
+            }
+            if let Some(parent) = grant.parent
+                && line_naming_traces_to_payer_or_owner(grants, owners, now, line_id, parent, payer, seen)
+            {
+                return true;
+            }
+            grants
+                .standing_of(&Holder::person(giver))
+                .into_iter()
+                .filter(|g| g.line_maxima.contains_key(&line_id))
+                .any(|g| line_naming_traces_to_payer_or_owner(grants, owners, now, line_id, g.id, payer, seen))
+        }
+        core_grant::Giver::Build { .. } | core_grant::Giver::Root => false,
+    }
+}
+
+/// The payers' permission the Gate proved for one caller (`person`), from that caller's own
+/// standing Grants under `power` alone: never from a pack's or another holder's Grant on the way,
+/// never from a build default Grant, and only when the line naming traces to the line's payer of
+/// today or a current Owner.
+pub fn payer_permission(read: &ReadState, person: Id, power: &Power) -> PayerPermission {
+    let grants = &read.folded.grant;
+    let now = read.times.authority;
+    let mut own_under = Vec::new();
+    let mut own_maxima = BTreeMap::new();
+    for under in &power.allowed.under {
+        if under.holder.id != person {
+            continue;
+        }
+        let Some(grant_id) = under.basis.grant() else {
+            continue;
+        };
+        let Some((grant, state)) = grants.grant(&grant_id) else {
+            continue;
+        };
+        if state != core_grant::GrantState::Standing || core_grant::lapse_due(grants, &grant_id, now) {
+            continue;
+        }
+        own_under.push(under.clone());
+        for (&line_id, &most) in &grant.line_maxima {
+            own_maxima
+                .entry(line_id)
+                .and_modify(|m: &mut u64| *m = (*m).min(most))
+                .or_insert(most);
+        }
+    }
+    let own = Allowed {
+        under: own_under,
+        line_maxima: own_maxima,
+    };
+    let owners = read.folded.owners();
+    let mut permission = PayerPermission::new();
+    for (line_id, giver) in own.line_givers(grants) {
+        let core_grant::Giver::Person(giver_person) = giver else {
+            continue;
+        };
+        let Some(line) = read_line(&read.snapshot, &LineId(line_id)) else {
+            continue;
+        };
+        if giver_person.0 == line.payer || owners.contains(&giver_person) {
+            permission.insert(line.line, line.payer);
+            continue;
+        }
+        let traces = own.under.iter().filter_map(|u| u.basis.grant()).any(|grant_id| {
+            let mut seen = BTreeSet::new();
+            line_naming_traces_to_payer_or_owner(grants, owners, now, line_id, grant_id, line.payer, &mut seen)
+        });
+        if traces {
+            permission.insert(line.line, line.payer);
+        }
+    }
+    permission
 }
 
 /// Line's caller for the hold of one act: the proved caller alone (an agent is its own person, a
@@ -1864,7 +1958,8 @@ pub fn payer_must_be_asked(payer: &Id, line: &LineId) -> Refusal {
 /// whose permission does not stand is refused here, before anything is written (Line's `judge_payer`).
 // TRIAL[gate-g3-19]: nothing says when an effect runs on one of the owner's own machines, so the line's payer is always the one charged and `Charged::OwnersOwnMachine` is never handed in.
 pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Money, Refusal> {
-    match money_and_payer(read, verb, input, actor, power, &payer_permission(power))? {
+    let permission = payer_permission(read, actor.holder().id, power);
+    match money_and_payer(read, verb, input, actor, power, &permission)? {
         (Money::Hold { line, .. }, Some(payer)) => Err(payer_must_be_asked(&payer.0, &line.line)),
         (money, _) => Ok(money),
     }
@@ -1874,18 +1969,19 @@ pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &Prove
 /// `None` when the act needs no hold, the caller pays the line, or the payer's permission stands. The Gate's door
 /// hands it to [`does_it_wait_paying`] before it takes any hold.
 pub fn payer_to_ask_for(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Option<PersonId>, Refusal> {
-    Ok(money_and_payer(read, verb, input, actor, power, &payer_permission(power))?.1)
+    let permission = payer_permission(read, actor.holder().id, power);
+    Ok(money_and_payer(read, verb, input, actor, power, &permission)?.1)
 }
 
 /// [`money`] for an act resumed after `payer` settled its ask with a go for this exact effect: that yes is the
 /// payer's permission for the line of this one hold, and for no other line and no other payer.
 pub fn money_after_the_payers_yes(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, payer: PersonId) -> Result<Money, Refusal> {
-    let asked = money_and_payer(read, verb, input, actor, power, &payer_permission(power))?;
+    let mut permission = payer_permission(read, actor.holder().id, power);
+    let asked = money_and_payer(read, verb, input, actor, power, &permission)?;
     let (Money::Hold { line, .. }, Some(to_ask)) = &asked else { return Ok(asked.0) };
     if *to_ask != payer {
         return Err(payer_must_be_asked(&to_ask.0, &line.line));
     }
-    let mut permission = payer_permission(power);
     permission.insert(line.line, payer.0);
     Ok(money_and_payer(read, verb, input, actor, power, &permission)?.0)
 }

@@ -210,6 +210,10 @@ impl Backend for Host {
             release: Host::release(plan),
         }))
     }
+
+    fn stop(&self, _plan: &Plan) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// A host that answers one fixed observation, whatever the unit does.
@@ -227,6 +231,9 @@ impl Backend for Says {
     }
     fn observe(&self, _: &Plan) -> Result<Observation, Error> {
         self.0.clone()
+    }
+    fn stop(&self, _: &Plan) -> Result<(), Error> {
+        Ok(())
     }
 }
 

@@ -264,6 +264,23 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
         report.refused.push(r);
         return report;
     }
+    let before_seq = gate.seq();
+    let observing: Vec<_> = gate
+        .ports
+        .outside
+        .values()
+        .filter(|p| p.observes_vault())
+        .cloned()
+        .collect();
+    if !observing.is_empty() {
+        let read = gate.read_state(times);
+        for port in &observing {
+            port.on_tick(&read);
+        }
+        for port in &observing {
+            port.reconcile_tick(gate);
+        }
+    }
     let mut pass = Pass { times, budget: budget.max_steps, used: 0, core_jobs, report: &mut report, stop_after, stopped: false, door: None };
     // The encryption switch: once after an open and once after this copy joined by receiving, every act parked for
     // the policy is owed its next run (`gate.inner_decided`, drained below). A change of the policy's row owes it in
@@ -306,6 +323,12 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
             pass.refuse(r);
             break;
         }
+    }
+    if gate.seq() != before_seq {
+        gate.notify_observing_ports(times);
+    }
+    for port in &observing {
+        port.reconcile_tick(gate);
     }
     report
 }

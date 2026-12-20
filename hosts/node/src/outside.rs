@@ -8,6 +8,7 @@ pub mod confine;
 mod door_path;
 mod http;
 pub mod job_journal;
+pub mod local_scope;
 pub mod paired_job;
 mod process;
 pub mod rented;

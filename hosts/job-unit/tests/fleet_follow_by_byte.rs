@@ -145,6 +145,9 @@ impl Backend for Host {
             release: key(5),
         }))
     }
+    fn stop(&self, _: &Plan) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 fn request(root: &Path) -> Request {

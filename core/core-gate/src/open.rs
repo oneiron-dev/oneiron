@@ -595,6 +595,12 @@ impl Gate {
         }
         // A kit's keys were held for the rooting's proof of possession alone: from here on only the kit signs with them.
         gate.keystore.let_kit_go();
+        if !gate.ports.outside.is_empty() {
+            let read = gate.read_state(times);
+            for port in gate.ports.outside.values() {
+                port.on_open(&read)?;
+            }
+        }
         Ok(gate)
     }
 

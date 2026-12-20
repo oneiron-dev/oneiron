@@ -145,6 +145,11 @@ pub fn linked() -> Linked {
             pack_gpu_jobs::declaration(),
             pack_gpu_jobs::body(),
             pack_gpu_jobs::forms,
+        )
+        .pack(
+            pack_linux_scope::declaration(),
+            pack_linux_scope::body(),
+            pack_linux_scope::forms,
         );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's

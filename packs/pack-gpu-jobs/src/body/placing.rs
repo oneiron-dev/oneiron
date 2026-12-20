@@ -961,7 +961,13 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 // may have launched the key and not yet brought its row. "Never started" is the serving machine's
                 // word alone; until then the order waits, and a cancel or the Owner's write-off is its way out.
                 None => {
-                    if let Some(row) = expired_placement(&placement, n, now, window_ms) {
+                    let suspended = call
+                        .view
+                        .get(&super::serving::meter_suspension_key(id, n))
+                        .is_some();
+                    if !suspended
+                        && let Some(row) = expired_placement(&placement, n, now, window_ms)
+                    {
                         let attempt_key = numbered(kinds::ATTEMPT, id, n);
                         let batch = std::mem::take(&mut state.batch);
                         state.batch = batch.expect(attempt_key.clone(), Expected::Absent).put(

@@ -33,6 +33,7 @@ pack-dreamer = { path = "../../packs/pack-dreamer" }
 pack-git-bridge = { path = "../../packs/pack-git-bridge" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
 pack-lens = { path = "../../packs/pack-lens" }
+pack-linux-scope = { path = "../../packs/pack-linux-scope" }
 pack-memory-consolidation = { path = "../../packs/pack-memory-consolidation" }
 pack-model-library = { path = "../../packs/pack-model-library" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
@@ -48,6 +49,7 @@ postcard = { workspace = true }
 
 [dev-dependencies]
 core-memory = { workspace = true }
+host-job-unit = { path = "../job-unit" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 serde = { workspace = true }

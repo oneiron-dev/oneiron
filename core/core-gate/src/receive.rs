@@ -117,6 +117,9 @@ impl Gate {
         let before = self.seq();
         let report = self.receive_through(from, units, times, &mut None);
         self.note_came_in(before);
+        if self.seq() != before {
+            self.notify_observing_ports(times);
+        }
         report
     }
 
@@ -128,6 +131,9 @@ impl Gate {
         let before = self.seq();
         let report = self.receive_through(from, units, times, &mut Some(ask));
         self.note_came_in(before);
+        if self.seq() != before {
+            self.notify_observing_ports(times);
+        }
         report
     }
 

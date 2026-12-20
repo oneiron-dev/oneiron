@@ -171,6 +171,48 @@ pub trait OutsidePort {
         let why = "this port starts no named send";
         Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, why))
     }
+    /// Called once when the Gate finishes opening a vault, before returning the opened `Gate`.
+    fn on_open(&self, _read: &crate::types::ReadState) -> Result<(), Refusal> {
+        Ok(())
+    }
+    /// True when this host-owned port asks the Gate to pass fresh read snapshots on open, ticks,
+    /// commits and before sends without exposing `Gate` internals.
+    fn observes_vault(&self) -> bool {
+        false
+    }
+    /// Called with a fresh read snapshot whenever vault state is observed by the Gate.
+    fn observe_vault(&self, _read: &crate::types::ReadState) {}
+    /// Called at the start of a Gate tick with a fresh read snapshot.
+    fn on_tick(&self, _read: &crate::types::ReadState) {}
+    /// Called at the start and end of a Gate tick so a local port can settle or return metered holds.
+    fn reconcile_tick(&self, _gate: &mut crate::Gate) {}
+    /// True while this port tracks live local work requiring prompt tick wakeups.
+    fn has_live_work(&self) -> bool {
+        false
+    }
+    /// True when this host-owned port requires issuer metering on `operation`.
+    fn meters_operation(&self, _operation: Option<&Name>) -> bool {
+        false
+    }
+    /// Builds the host's metering [`crate::meter::Quote`] for a metered operation from the Gate's
+    /// read state. The Gate binds `quote.person` to the proved beneficiary and validates all
+    /// limits, Grants and Line authority itself.
+    #[allow(clippy::too_many_arguments)]
+    fn meter_quote(
+        &self,
+        _read: &crate::types::ReadState,
+        _call: CallId,
+        _person: Id,
+        _place: core_rows::scope::Place,
+        _operation: Option<&Name>,
+        _request: &[u8],
+        _now: core_rows::scope::Moment,
+    ) -> Result<crate::meter::Quote, Refusal> {
+        Err(Refusal::new(
+            crate::words::NOT_AVAILABLE_HERE,
+            "this port provides no metering quote",
+        ))
+    }
 }
 
 /// How a send that a port runs beside its caller's loop stands ([`OutsidePort::send_beside`]).

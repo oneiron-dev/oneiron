@@ -1,0 +1,2383 @@
+//! Bounded local job execution scope on one enrolled home machine.
+//!
+//! Connects the linked home's `linux-scope.host` outside port to the durable local
+//! [`job_journal::Journal`] under `state/journal`, [`host_job_unit::JobControl`] under
+//! `state/units`, and checksummed atomic binary postcard receipts under `state/receipts.bin`.
+
+use crate::outside::job_journal::{
+    self, Environment, Facts, Journal, Probe, Record, Request as JournalRequest, Resource,
+    State as JournalState, UnitManager,
+};
+use core_base::fingerprint::{FileHasher, Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_gate::effect::{
+    IntentKey, IntentOutcome, IntentState, LookUp, OutsidePort, RequestFrame, SendOutcome,
+    WireRequest,
+};
+use core_gate::meter::{
+    End as MeterEnd, Mode, Quote, Restriction, Scope as MeterScope, Stage as MeterStage,
+};
+use core_gate::types::{CallId, Clock, ReadState, ReceiptId};
+use core_gate::{Gate, commit, judge};
+use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, UnitClass};
+use core_machine::MachineId;
+use core_memory::Body as _;
+use core_memory::shapes::{TABLE_ARCHIVED, TABLE_MARK};
+use core_pack_api::decls::grant::{Holder, HolderKind, OwnerAccess};
+use core_pack_api::decls::setting::{SettingPlace, SlotStanding, Value};
+use core_pack_api::{
+    ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, RequestKey, ScopeRoster,
+    ScopeRosterQuery,
+};
+use core_people::PersonId;
+use core_rows::memory::{EntityBody, TABLE_ENTITY};
+use core_rows::scope::{Moment, Place, Window};
+use core_rows::store::{BlobHash, Row, RowKey, View};
+use core_secret::{KeyHandle, Keystore, PublicKey, PurposeSigner};
+use host_job_unit::{
+    Backend, Bounds, Cause, End as UnitEnd, Error as UnitError, JobControl, Request as UnitRequest,
+};
+use pack_budget_presets::{kinds as budget_kinds, limits_snapshot, policy};
+use pack_gpu_jobs::forms::{
+    End as GpuEnd, JobTicket, NETWORK_NONE, PlacementRow, RunningHere, ScopeFacts, ScopeKey,
+    ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState,
+};
+use pack_gpu_jobs::{keys as gpu_keys, kinds as gpu_kinds, scope_bounds, words as gpu_words};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The workload scope form name for bounded local Linux units.
+pub const UNIT: Name = Name::new("linux-scope.form.unit");
+
+const HOST_PORT: &str = "linux-scope.host";
+const LAUNCH_OP: &str = "linux-scope.host.launch";
+const PROVIDER_NAME: &str = "linux-scope";
+const PURPOSE_NOT_SENT: Purpose = Purpose::new("host.local_scope.not_sent");
+const PURPOSE_SIGNER_KEY: Purpose = Purpose::new("host.local_scope.signer");
+const LOCAL_SCOPE_INVALID: Name = Name::new("host.local_scope_invalid");
+const METER_UNAVAILABLE: Name = Name::new("gate.meter_unavailable");
+const METER_NO_ROOM: Name = Name::new("gate.meter_no_room");
+const RECEIPTS_VERSION: u32 = 1;
+const MIB: u64 = 1_048_576;
+
+/// Local bounded unit descriptor carried inside `WorkloadPin.spec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitSpec {
+    pub entry: String,
+    pub pin: ContentHash,
+    pub inputs: Vec<(String, ContentHash)>,
+    pub tasks: u32,
+    pub grace_ms: u64,
+}
+
+/// Protected operator configuration for one local bounded scope on this home host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalScope {
+    pub machine: Id,
+    pub place: Place,
+    pub room: Id,
+    pub lead: Id,
+    pub mirror: PathBuf,
+    pub state: PathBuf,
+    pub scratch: PathBuf,
+    pub account: String,
+    pub line: Id,
+    pub unit: Name,
+}
+
+/// Installs the private local-scope adapter for `linux-scope.host` on `opening`.
+pub fn install(
+    opening: &mut crate::Opening,
+    scope: LocalScope,
+    backend: Arc<dyn Backend + Send + Sync>,
+) -> Result<(), String> {
+    validate_descriptor(&scope)?;
+    let port = Arc::new(LocalScopePort::new(scope, backend, opening.clock.clone()));
+    opening.ports.outside.insert(Name::new(HOST_PORT), port);
+    Ok(())
+}
+
+/// Exact structural and filesystem checks on `LocalScope` before opening the vault.
+fn validate_descriptor(scope: &LocalScope) -> Result<(), String> {
+    let roots = [
+        ("mirror", scope.mirror.as_path()),
+        ("state", scope.state.as_path()),
+        ("scratch", scope.scratch.as_path()),
+    ];
+    let mut canonical = Vec::with_capacity(3);
+    for (label, path) in roots {
+        if !is_absolute_plain(path) {
+            return Err(format!("LocalScope.{label} must be an absolute plain path"));
+        }
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("LocalScope.{label} does not exist: {e}"))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "LocalScope.{label} must be an existing directory, not a symlink"
+            ));
+        }
+        #[cfg(unix)]
+        if matches!(label, "state" | "scratch") {
+            use std::os::unix::fs::MetadataExt;
+            if (meta.mode() & 0o077) != 0 {
+                return Err(format!(
+                    "LocalScope.{label} must have no access for group or others"
+                ));
+            }
+        }
+        let real = path
+            .canonicalize()
+            .map_err(|e| format!("LocalScope.{label} cannot be canonicalized: {e}"))?;
+        canonical.push(real);
+    }
+    let raw = [
+        scope.mirror.as_path(),
+        scope.state.as_path(),
+        scope.scratch.as_path(),
+    ];
+    let resolved = [
+        canonical[0].as_path(),
+        canonical[1].as_path(),
+        canonical[2].as_path(),
+    ];
+    if !disjoint_three(&raw) || !disjoint_three(&resolved) {
+        return Err("LocalScope mirror, state and scratch roots must be disjoint".into());
+    }
+    if !valid_account(&scope.account) {
+        return Err("LocalScope.account must be a non-root local OS worker account name".into());
+    }
+    if scope.unit.as_str().trim().is_empty() {
+        return Err("LocalScope.unit must not be empty".into());
+    }
+    Ok(())
+}
+
+fn is_plain(path: &Path) -> bool {
+    let mut parts = path.components().peekable();
+    parts.peek().is_some() && parts.all(|p| matches!(p, Component::Normal(_)))
+}
+
+fn is_absolute_plain(path: &Path) -> bool {
+    path.strip_prefix("/").is_ok_and(is_plain)
+}
+
+fn disjoint_three(roots: &[&Path; 3]) -> bool {
+    let apart = |a: &Path, b: &Path| !a.starts_with(b) && !b.starts_with(a);
+    apart(roots[0], roots[1]) && apart(roots[0], roots[2]) && apart(roots[1], roots[2])
+}
+
+fn valid_account(name: &str) -> bool {
+    let lead = name
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b == b'_');
+    let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-';
+    lead && name.len() <= 32 && name.bytes().all(word) && name != "root"
+}
+
+fn offered_bounds() -> Vec<Name> {
+    vec![
+        Name::new("gpu.require.tree_kill.kernel"),
+        Name::new("gpu.require.cutoff_without_engine.kernel"),
+        Name::new("gpu.require.emptiness.kernel"),
+        Name::new("gpu.require.file_wall.kernel"),
+        Name::new("gpu.require.own_account.kernel"),
+        Name::new("gpu.require.closed_network.kernel"),
+        Name::new("gpu.require.memory_cap.kernel"),
+        Name::new("gpu.require.disk_cap.kernel"),
+    ]
+}
+
+fn invalid_scope(why: impl Into<String>) -> Refusal {
+    Refusal::new(LOCAL_SCOPE_INVALID, why)
+}
+
+fn meter_unavailable(why: impl Into<String>) -> Refusal {
+    Refusal::new(METER_UNAVAILABLE, why)
+}
+
+fn meter_no_room(why: impl Into<String>) -> Refusal {
+    Refusal::new(METER_NO_ROOM, why)
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("local scope value encodes")
+}
+
+fn decode_exact<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let (value, rest) = postcard::take_from_bytes(bytes).ok()?;
+    rest.is_empty().then_some(value)
+}
+
+fn far_answer(status: u16, body: Vec<u8>) -> Vec<u8> {
+    FarAnswer {
+        status,
+        body,
+        headers: Vec::new(),
+    }
+    .encode()
+}
+
+fn gpu_part(kind: Name, order: Id, rest: &[u8]) -> RowKey {
+    let mut key = order.to_stored().to_vec();
+    key.push(b'/');
+    key.extend_from_slice(rest);
+    RowKey::new(kind, key)
+}
+
+fn gpu_parted(key: &[u8]) -> Option<(Id, &[u8])> {
+    let (id, rest) = key.split_at_checked(33)?;
+    Some((Id::from_stored(id)?, rest.strip_prefix(b"/")?))
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredBinding {
+    ticket: JobTicket,
+    #[allow(dead_code)]
+    authorised_by: Id,
+    placed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ObservedEnd {
+    key: Id,
+    unit: String,
+    start: Moment,
+    empty: Moment,
+    cause: StoredCause,
+    exit: Option<i32>,
+    release: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum StoredCause {
+    Exited,
+    Cutoff,
+    Stopped,
+}
+
+impl From<&UnitEnd> for ObservedEnd {
+    fn from(end: &UnitEnd) -> Self {
+        Self {
+            key: end.key,
+            unit: end.unit.clone(),
+            start: end.start,
+            empty: end.empty,
+            cause: match end.cause {
+                Cause::Exited => StoredCause::Exited,
+                Cause::Cutoff => StoredCause::Cutoff,
+                Cause::Stopped => StoredCause::Stopped,
+            },
+            exit: end.exit,
+            release: end.release,
+        }
+    }
+}
+
+impl ObservedEnd {
+    fn to_gpu_end(&self) -> GpuEnd {
+        let cause = match self.cause {
+            StoredCause::Exited => gpu_words::EXITED,
+            StoredCause::Cutoff => gpu_words::TIME_LIMIT,
+            StoredCause::Stopped => gpu_words::STOPPED,
+        };
+        GpuEnd {
+            cause,
+            occupied_ms: self.empty.0.saturating_sub(self.start.0),
+            exit: self.exit,
+            checkpoint: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AttemptMeta {
+    order: Id,
+    attempt: u16,
+    cutoff_at: Moment,
+    outputs: Vec<String>,
+    observed_end: Option<ObservedEnd>,
+    settlement_receipt: Option<Id>,
+    forgotten: bool,
+}
+
+/// Durable binary postcard state stored under `LocalScope.state/receipts.bin`.
+/// Never parsed as UTF-8; protected by a 32-byte ContentHash prefix and atomic rename.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DurableState {
+    version: u32,
+    receipts: BTreeMap<(Id, String, Id), Vec<u8>>,
+    by_request: BTreeMap<(Id, u32), Vec<u8>>,
+    attempts: BTreeMap<Id, AttemptMeta>,
+}
+
+impl Default for DurableState {
+    fn default() -> Self {
+        Self {
+            version: RECEIPTS_VERSION,
+            receipts: BTreeMap::new(),
+            by_request: BTreeMap::new(),
+            attempts: BTreeMap::new(),
+        }
+    }
+}
+
+impl DurableState {
+    fn path(state_dir: &Path) -> PathBuf {
+        state_dir.join("receipts.bin")
+    }
+
+    fn load(state_dir: &Path) -> Result<Self, Refusal> {
+        let path = Self::path(state_dir);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => {
+                return Err(invalid_scope(format!(
+                    "cannot read local-scope receipts: {e}"
+                )));
+            }
+        };
+        let (digest, body) = bytes
+            .split_first_chunk::<32>()
+            .ok_or_else(|| invalid_scope("corrupt local-scope receipts: truncated header"))?;
+        if ContentHash::of(body).0 != *digest {
+            return Err(invalid_scope(
+                "corrupt local-scope receipts: checksum mismatch",
+            ));
+        }
+        let state: Self = decode_exact(body)
+            .ok_or_else(|| invalid_scope("corrupt local-scope receipts: malformed postcard"))?;
+        if state.version != RECEIPTS_VERSION {
+            return Err(invalid_scope(format!(
+                "unsupported local-scope receipts version {}",
+                state.version
+            )));
+        }
+        Ok(state)
+    }
+
+    fn save(&self, state_dir: &Path) -> Result<(), String> {
+        let body = encode(self);
+        let digest = ContentHash::of(&body).0;
+        let next = state_dir.join("receipts.bin.next");
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut file = opts
+            .open(&next)
+            .map_err(|e| format!("open receipts staging: {e}"))?;
+        file.write_all(&digest)
+            .and_then(|_| file.write_all(&body))
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("write receipts staging: {e}"))?;
+        fs::rename(&next, Self::path(state_dir)).map_err(|e| format!("rename receipts: {e}"))?;
+        if let Ok(dir) = File::open(state_dir) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct VaultFacts {
+    execution_on: bool,
+    filled_by_linux_scope: bool,
+    network_empty: bool,
+    k1_resumed: bool,
+    room_valid: bool,
+    line_generation: Option<u64>,
+    cancelled_orders: BTreeSet<Id>,
+    /// Keyed by `attempt_key` -> `(order_id, attempt_n, ticket_deadline)`
+    placements: BTreeMap<Id, (Id, u16, Option<Moment>)>,
+    /// Intent keys proved to have failed before send (`before_send: true`).
+    before_send_failed: BTreeSet<IntentKey>,
+}
+
+struct Runtime {
+    machine: MachineId,
+    journal_dir: PathBuf,
+    journal: Journal,
+    job_control: JobControl,
+    start_signer: PurposeSigner,
+    stop_signer: PurposeSigner,
+    durable: DurableState,
+    facts: VaultFacts,
+}
+
+/// Private local-scope host adapter wired into `Opening.ports.outside["linux-scope.host"]`.
+struct LocalScopePort {
+    scope: LocalScope,
+    backend: Arc<dyn Backend + Send + Sync>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    runtime: Mutex<Option<Runtime>>,
+}
+
+impl LocalScopePort {
+    fn new(
+        scope: LocalScope,
+        backend: Arc<dyn Backend + Send + Sync>,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) -> Self {
+        Self {
+            scope,
+            backend,
+            clock,
+            runtime: Mutex::new(None),
+        }
+    }
+
+    fn lock_runtime(&self) -> std::sync::MutexGuard<'_, Option<Runtime>> {
+        self.runtime.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Validates `LocalScope` against the opened vault and initializes durable state.
+    /// Allows a fresh vault before `line.open` or `scope.make_room` has run, while rejecting
+    /// wrong machine identity, wrong existing line class/unit, wrong existing room/lead, or
+    /// corrupt durable state before serving.
+    fn bind_on_open(&self, read: &ReadState) -> Result<(), Refusal> {
+        let actual_machine = read.machine;
+        if self.scope.machine != actual_machine {
+            return Err(invalid_scope(
+                "LocalScope.machine does not match the installed machine",
+            ));
+        }
+        // Line, room, K1 and policy authority are checked live at booking/launch time so
+        // `Host::open` succeeds cleanly across fresh vaults, setup sequences, and restarts.
+
+        let journal_dir = self.scope.state.join("journal");
+        let units_dir = self.scope.state.join("units");
+        let signer_dir = self.scope.state.join("signer");
+        ensure_protected_dir(&journal_dir)?;
+        ensure_protected_dir(&units_dir)?;
+        ensure_protected_dir(&signer_dir)?;
+
+        let machine = MachineId(actual_machine);
+        let journal = if journal_dir.join("owner").exists() {
+            Journal::open(&journal_dir, machine)
+        } else {
+            Journal::init(&journal_dir, machine)
+        }
+        .map_err(|e| invalid_scope(format!("local-scope journal failed to open: {e:?}")))?;
+
+        let job_control = JobControl::open(&units_dir).map_err(|e| {
+            invalid_scope(format!("local-scope unit control failed to open: {e:?}"))
+        })?;
+
+        let (start_signer, stop_signer) = open_or_create_signers(&signer_dir)?;
+        let durable = DurableState::load(&self.scope.state)?;
+        let facts = collect_vault_facts(read, &self.scope, actual_machine);
+
+        *self.lock_runtime() = Some(Runtime {
+            machine,
+            journal_dir,
+            journal,
+            job_control,
+            start_signer,
+            stop_signer,
+            durable,
+            facts,
+        });
+        Ok(())
+    }
+
+    fn refresh_from_read(&self, read: &ReadState) {
+        let facts = collect_vault_facts(read, &self.scope, read.machine);
+        if let Some(rt) = self.lock_runtime().as_mut() {
+            rt.facts = facts;
+        }
+    }
+
+    /// True while at least one local unit is still live (used to cap Host::run sleep to 1 s).
+    fn has_live_units(&self) -> bool {
+        let guard = self.lock_runtime();
+        let Some(rt) = guard.as_ref() else {
+            return false;
+        };
+        rt.durable.attempts.iter().any(|(key, meta)| {
+            meta.observed_end.is_none()
+                && !meta.forgotten
+                && job_journal::committed(&rt.journal_dir, *key)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.state != JournalState::Closed)
+        })
+    }
+
+    /// Runs at the start of `Gate::tick`: refreshes vault facts, enforces active place pause and
+    /// order cancellations by requesting stops immediately, and polls backend observations on live
+    /// units.
+    fn run_on_tick(&self, read: &ReadState) {
+        let facts = collect_vault_facts(read, &self.scope, read.machine);
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
+            return;
+        };
+        rt.facts = facts;
+        let keys: Vec<Id> = rt.durable.attempts.keys().copied().collect();
+        let paused = !rt.facts.k1_resumed;
+        let mut dirty = false;
+        for key in keys {
+            let Some(meta) = rt.durable.attempts.get(&key).cloned() else {
+                continue;
+            };
+            if meta.forgotten {
+                continue;
+            }
+            let cancelled = rt.facts.cancelled_orders.contains(&meta.order);
+            if (paused || cancelled)
+                && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
+                && matches!(record.state, JournalState::Intent | JournalState::Running)
+            {
+                let _ = stop_record(rt, self.backend.as_ref(), self.clock.as_ref(), &record);
+            }
+            if meta.observed_end.is_none()
+                && let Ok(Some(end)) = poll_unit_end(rt, self.backend.as_ref(), key)
+            {
+                if let Some(entry) = rt.durable.attempts.get_mut(&key) {
+                    entry.observed_end = Some(ObservedEnd::from(&end));
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            let _ = rt.durable.save(&self.scope.state);
+        }
+    }
+
+    /// Reconciles metered leases against observed unit ends and proved pre-send losses.
+    fn reconcile_meters(&self, gate: &mut Gate) {
+        let now = self.clock.now();
+        let (candidates, before_send_failed): (
+            Vec<(Id, Option<ObservedEnd>)>,
+            BTreeSet<IntentKey>,
+        ) = {
+            let mut guard = self.lock_runtime();
+            let Some(rt) = guard.as_mut() else {
+                return;
+            };
+            let keys: Vec<Id> = rt.durable.attempts.keys().copied().collect();
+            let mut dirty = false;
+            for key in keys {
+                let needs_poll = rt
+                    .durable
+                    .attempts
+                    .get(&key)
+                    .is_some_and(|m| !m.forgotten && m.observed_end.is_none());
+                if needs_poll
+                    && let Ok(Some(end)) = poll_unit_end(rt, self.backend.as_ref(), key)
+                    && let Some(entry) = rt.durable.attempts.get_mut(&key)
+                {
+                    entry.observed_end = Some(ObservedEnd::from(&end));
+                    dirty = true;
+                }
+            }
+            if dirty {
+                let _ = rt.durable.save(&self.scope.state);
+            }
+            let mut cands: Vec<(Id, Option<ObservedEnd>)> = rt
+                .durable
+                .attempts
+                .iter()
+                .filter(|(_, m)| m.settlement_receipt.is_none())
+                .map(|(k, m)| (*k, m.observed_end.clone()))
+                .collect();
+            for &placement_key in rt.facts.placements.keys() {
+                if !cands.iter().any(|(k, _)| *k == placement_key) {
+                    cands.push((placement_key, None));
+                }
+            }
+            (cands, rt.facts.before_send_failed.clone())
+        };
+
+        let mut settled_updates: Vec<(Id, Id)> = Vec::new();
+        for (key, maybe_end) in candidates {
+            let Ok(Some(reading)) = gate.read_metered(key, now) else {
+                continue;
+            };
+            if matches!(reading.stage, MeterStage::Settled | MeterStage::Returned) {
+                continue;
+            }
+            // Case 1: Authenticated unit end observed -> settle measured exposure once.
+            if let Some(end) = maybe_end
+                && reading.stage == MeterStage::Accepted
+                && end.empty <= now.authority
+            {
+                let meter_end = MeterEnd::Measured {
+                    evidence: end.release,
+                    start: end.start,
+                    empty: end.empty,
+                };
+                if let Ok(receipt) = gate.finish_metered(&reading.admission.lease, &meter_end, now)
+                {
+                    settled_updates.push((key, receipt.id.0));
+                }
+                continue;
+            }
+            // Case 2: Proved pre-send refusal (`before_send: true`) and never in journal/units.
+            if reading.stage != MeterStage::Accepted
+                && let Some(evidence) =
+                    proved_pre_send_loss(&before_send_failed, &reading.intents, &self.runtime, key)
+            {
+                let meter_end = MeterEnd::NotSent { evidence };
+                if let Ok(receipt) = gate.finish_metered(&reading.admission.lease, &meter_end, now)
+                {
+                    settled_updates.push((key, receipt.id.0));
+                }
+            }
+        }
+
+        if !settled_updates.is_empty() {
+            let mut guard = self.lock_runtime();
+            if let Some(rt) = guard.as_mut() {
+                for (key, receipt_id) in settled_updates {
+                    if let Some(meta) = rt.durable.attempts.get_mut(&key) {
+                        meta.settlement_receipt = Some(receipt_id);
+                    }
+                }
+                let _ = rt.durable.save(&self.scope.state);
+            }
+        }
+    }
+
+    fn handle_describe(&self, payload: &[u8]) -> SendOutcome {
+        if decode_exact::<()>(payload).is_none() {
+            return SendOutcome::Failed {
+                why: "describe expects unit payload".into(),
+            };
+        }
+        let guard = self.lock_runtime();
+        let Some(rt) = guard.as_ref() else {
+            return SendOutcome::Failed {
+                why: "local scope is not bound".into(),
+            };
+        };
+        let (threads_total, memory_total_mib, disk_total_mib) = host_capacity(&self.scope.scratch);
+        let mut threads_used: u32 = 0;
+        let mut mem_used_mib: u64 = 0;
+        let mut disk_used_mib: u64 = 0;
+        let mut running = Vec::new();
+        let mut ended = Vec::new();
+
+        for (key, meta) in &rt.durable.attempts {
+            if meta.forgotten {
+                continue;
+            }
+            if meta.observed_end.is_some() {
+                ended.push(*key);
+                continue;
+            }
+            if let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, *key)
+                && record.state != JournalState::Closed
+            {
+                threads_used = threads_used.saturating_add(record.request.threads);
+                mem_used_mib =
+                    mem_used_mib.saturating_add(record.request.memory_bytes.div_ceil(MIB));
+                disk_used_mib =
+                    disk_used_mib.saturating_add(record.request.disk_bytes.div_ceil(MIB));
+                running.push(RunningHere {
+                    key: *key,
+                    cutoff_at: Some(record.request.cutoff),
+                });
+            }
+        }
+
+        let facts = ScopeFacts {
+            machine: self.scope.machine,
+            scopes: vec![UNIT],
+            bounds: offered_bounds(),
+            tools: Vec::new(),
+            warm: Vec::new(),
+            devices: Vec::new(),
+            threads_total,
+            threads_free: threads_total.saturating_sub(threads_used),
+            memory_total_mib,
+            memory_free_mib: memory_total_mib.saturating_sub(mem_used_mib),
+            disk_free_mib: disk_total_mib.saturating_sub(disk_used_mib),
+            running,
+            ended,
+            ready: true,
+            drained_since: None,
+        };
+        SendOutcome::Sent {
+            answer: far_answer(200, encode(&facts)),
+        }
+    }
+
+    fn handle_launch(&self, wire: &WireRequest) -> SendOutcome {
+        let req_key = RequestKey {
+            act: wire.act,
+            number: u32::from(wire.number),
+        };
+        let Some(ask) = decode_exact::<ScopeLaunch>(&wire.payload) else {
+            return SendOutcome::Failed {
+                why: "malformed ScopeLaunch payload".into(),
+            };
+        };
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
+            return SendOutcome::Failed {
+                why: "local scope is not bound".into(),
+            };
+        };
+        if let Some(saved) = rt.durable.by_request.get(&(req_key.act, req_key.number)) {
+            return SendOutcome::Sent {
+                answer: saved.clone(),
+            };
+        }
+        let receipt_key = (ask.key, "launch".to_string(), wire.act);
+        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
+            return SendOutcome::Sent {
+                answer: saved.clone(),
+            };
+        }
+
+        // Idempotency: if this attempt key already exists in the durable journal, never start a
+        // second unit; observe and answer its real state.
+        if let Ok(Some(existing)) = job_journal::committed(&rt.journal_dir, ask.key) {
+            let state = observe_scope_state(
+                rt,
+                self.backend.as_ref(),
+                &self.scope.scratch,
+                ask.key,
+                Some(&existing),
+            );
+            let ans = far_answer(200, encode(&state));
+            rt.durable.receipts.insert(receipt_key, ans.clone());
+            rt.durable
+                .by_request
+                .insert((req_key.act, req_key.number), ans.clone());
+            let _ = rt.durable.save(&self.scope.state);
+            return SendOutcome::Sent { answer: ans };
+        }
+
+        let now = self.clock.now().authority;
+        let Ok(validated) =
+            validate_launch_inputs(&self.scope, &ask, now, rt.facts.placements.get(&ask.key))
+        else {
+            return SendOutcome::Failed {
+                why: "launch failed local validation".into(),
+            };
+        };
+        let Some(generation) = rt.facts.line_generation else {
+            return SendOutcome::Failed {
+                why: "local scope line is not open".into(),
+            };
+        };
+        if !rt.facts.execution_on
+            || !rt.facts.filled_by_linux_scope
+            || !rt.facts.network_empty
+            || !rt.facts.k1_resumed
+            || !rt.facts.room_valid
+            || rt.facts.cancelled_orders.contains(&validated.order)
+        {
+            return SendOutcome::Failed {
+                why: "local scope authority or order state no longer permits start".into(),
+            };
+        }
+
+        let scratch_dir = self.scope.scratch.join(ask.key.to_hex());
+        if let Err(e) = ensure_protected_dir(&scratch_dir) {
+            return SendOutcome::Failed {
+                why: format!("cannot prepare scratch directory: {e}"),
+            };
+        }
+
+        let journal_req = JournalRequest {
+            key: ask.key,
+            issuer: rt.machine,
+            generation,
+            order: validated.order,
+            attempt: validated.attempt,
+            pin: validated.spec.pin,
+            starter: self.scope.machine,
+            machine: rt.machine,
+            resource: Resource::Cpu,
+            threads: ask.request.threads,
+            memory_bytes: validated.memory_bytes,
+            disk_bytes: validated.disk_bytes,
+            entry: self.scope.mirror.join(&validated.spec.entry),
+            args: ask.args.clone(),
+            valid_from: now,
+            // Allow stop requests even after cutoff if unit observation lags.
+            expires: Moment(u64::MAX / 2),
+            cutoff: validated.effective_cutoff,
+        };
+        let unit_req = UnitRequest {
+            key: ask.key,
+            mirror: self.scope.mirror.clone(),
+            entry: PathBuf::from(&validated.spec.entry),
+            pin: validated.spec.pin,
+            args: ask.args.clone(),
+            inputs: validated
+                .spec
+                .inputs
+                .iter()
+                .map(|(p, h)| (PathBuf::from(p), *h))
+                .collect(),
+            scratch: scratch_dir,
+            outputs: ask.outputs.iter().map(PathBuf::from).collect(),
+            account: self.scope.account.clone(),
+            bounds: Bounds {
+                memory_bytes: validated.memory_bytes,
+                tasks: validated.spec.tasks,
+                disk_bytes: validated.disk_bytes,
+                device: None,
+                maximum_ms: validated.maximum_ms,
+                grace_ms: validated.spec.grace_ms,
+            },
+        };
+
+        let sig = rt.start_signer.sign(&encode(&journal_req));
+        let env = LocalEnv {
+            now,
+            machine: rt.machine,
+            signer: rt.start_signer.public(),
+            generation,
+            starter: self.scope.machine,
+            enabled: rt.facts.execution_on
+                && rt.facts.filled_by_linux_scope
+                && rt.facts.network_empty,
+            paused: !rt.facts.k1_resumed || !rt.facts.room_valid,
+            scratch: &self.scope.scratch,
+        };
+        let manager = LocalUnitManager {
+            job_control: &rt.job_control,
+            backend: self.backend.as_ref(),
+            now,
+            launch_req: Some(&unit_req),
+        };
+
+        match rt.journal.start(&journal_req, &sig, &env, &manager) {
+            Ok(_record) => {
+                rt.durable.attempts.insert(
+                    ask.key,
+                    AttemptMeta {
+                        order: validated.order,
+                        attempt: validated.attempt,
+                        cutoff_at: validated.effective_cutoff,
+                        outputs: ask.outputs.clone(),
+                        observed_end: None,
+                        settlement_receipt: None,
+                        forgotten: false,
+                    },
+                );
+                let state = ScopeState::Running {
+                    cutoff_at: Some(validated.effective_cutoff),
+                };
+                let ans = far_answer(200, encode(&state));
+                rt.durable.receipts.insert(receipt_key, ans.clone());
+                rt.durable
+                    .by_request
+                    .insert((req_key.act, req_key.number), ans.clone());
+                let _ = rt.durable.save(&self.scope.state);
+                SendOutcome::Sent { answer: ans }
+            }
+            Err(job_journal::Error::Uncertain) => {
+                rt.durable.attempts.entry(ask.key).or_insert(AttemptMeta {
+                    order: validated.order,
+                    attempt: validated.attempt,
+                    cutoff_at: validated.effective_cutoff,
+                    outputs: ask.outputs.clone(),
+                    observed_end: None,
+                    settlement_receipt: None,
+                    forgotten: false,
+                });
+                let _ = rt.durable.save(&self.scope.state);
+                SendOutcome::Unknown
+            }
+            Err(err) => SendOutcome::Failed {
+                why: format!("local job journal refused start: {err:?}"),
+            },
+        }
+    }
+
+    fn handle_look_up(&self, payload: &[u8]) -> SendOutcome {
+        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(payload) else {
+            return SendOutcome::Failed {
+                why: "malformed ScopeKey payload".into(),
+            };
+        };
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
+            return SendOutcome::Failed {
+                why: "local scope is not bound".into(),
+            };
+        };
+        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.scratch, key, None);
+        let _ = rt.durable.save(&self.scope.state);
+        SendOutcome::Sent {
+            answer: far_answer(200, encode(&state)),
+        }
+    }
+
+    fn handle_stop(&self, wire: &WireRequest) -> SendOutcome {
+        let req_key = RequestKey {
+            act: wire.act,
+            number: u32::from(wire.number),
+        };
+        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(&wire.payload) else {
+            return SendOutcome::Failed {
+                why: "malformed ScopeKey payload".into(),
+            };
+        };
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
+            return SendOutcome::Failed {
+                why: "local scope is not bound".into(),
+            };
+        };
+        let receipt_key = (key, "stop".to_string(), wire.act);
+        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
+            return SendOutcome::Sent {
+                answer: saved.clone(),
+            };
+        }
+        let state = match job_journal::committed(&rt.journal_dir, key) {
+            Ok(Some(record)) if record.state == JournalState::Closed => observe_scope_state(
+                rt,
+                self.backend.as_ref(),
+                &self.scope.scratch,
+                key,
+                Some(&record),
+            ),
+            Ok(Some(record)) => {
+                match stop_record(rt, self.backend.as_ref(), self.clock.as_ref(), &record) {
+                    Ok(_) => ScopeState::Stopping,
+                    Err(_) => ScopeState::CannotTell,
+                }
+            }
+            Ok(None) => ScopeState::NotKnown,
+            Err(_) => ScopeState::CannotTell,
+        };
+        let ans = far_answer(200, encode(&state));
+        rt.durable.receipts.insert(receipt_key, ans.clone());
+        rt.durable
+            .by_request
+            .insert((req_key.act, req_key.number), ans.clone());
+        let _ = rt.durable.save(&self.scope.state);
+        SendOutcome::Sent { answer: ans }
+    }
+
+    fn handle_signal(&self, wire: &WireRequest) -> SendOutcome {
+        let req_key = RequestKey {
+            act: wire.act,
+            number: u32::from(wire.number),
+        };
+        let Some(ScopeSignal { key, .. }) = decode_exact::<ScopeSignal>(&wire.payload) else {
+            return SendOutcome::Failed {
+                why: "malformed ScopeSignal payload".into(),
+            };
+        };
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
+            return SendOutcome::Failed {
+                why: "local scope is not bound".into(),
+            };
+        };
+        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.scratch, key, None);
+        let ans = far_answer(200, encode(&state));
+        rt.durable
+            .receipts
+            .insert((key, "signal".to_string(), wire.act), ans.clone());
+        rt.durable
+            .by_request
+            .insert((req_key.act, req_key.number), ans.clone());
+        let _ = rt.durable.save(&self.scope.state);
+        SendOutcome::Sent { answer: ans }
+    }
+
+    fn handle_forget(&self, wire: &WireRequest) -> SendOutcome {
+        let req_key = RequestKey {
+            act: wire.act,
+            number: u32::from(wire.number),
+        };
+        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(&wire.payload) else {
+            return SendOutcome::Failed {
+                why: "malformed ScopeKey payload".into(),
+            };
+        };
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
+            return SendOutcome::Failed {
+                why: "local scope is not bound".into(),
+            };
+        };
+        let state = if let Some(meta) = rt.durable.attempts.get_mut(&key) {
+            if meta.observed_end.is_some() {
+                meta.forgotten = true;
+                let scratch = self.scope.scratch.join(key.to_hex());
+                let _ = fs::remove_dir_all(&scratch);
+                ScopeState::NotKnown
+            } else {
+                observe_scope_state(rt, self.backend.as_ref(), &self.scope.scratch, key, None)
+            }
+        } else {
+            ScopeState::NotKnown
+        };
+        let ans = far_answer(200, encode(&state));
+        rt.durable
+            .receipts
+            .insert((key, "forget".to_string(), wire.act), ans.clone());
+        rt.durable
+            .by_request
+            .insert((req_key.act, req_key.number), ans.clone());
+        let _ = rt.durable.save(&self.scope.state);
+        SendOutcome::Sent { answer: ans }
+    }
+
+    fn handle_output(&self, payload: &[u8]) -> SendOutcome {
+        let Some(ask) = decode_exact::<ScopeOutputAsk>(payload) else {
+            return SendOutcome::Failed {
+                why: "malformed ScopeOutputAsk payload".into(),
+            };
+        };
+        let rel = Path::new(&ask.name);
+        if !is_plain(rel) {
+            return SendOutcome::Sent {
+                answer: far_answer(404, Vec::new()),
+            };
+        }
+        let base = self.scope.scratch.join(ask.key.to_hex());
+        match read_regular_slice(&base, rel, ask.from, ask.len) {
+            Some(bytes) => SendOutcome::Sent {
+                answer: far_answer(200, bytes),
+            },
+            None => SendOutcome::Sent {
+                answer: far_answer(404, Vec::new()),
+            },
+        }
+    }
+}
+
+impl OutsidePort for LocalScopePort {
+    fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        let Some(wire) = WireRequest::read(request) else {
+            return SendOutcome::Failed {
+                why: "unreadable wire request".into(),
+            };
+        };
+        if wire.act != act
+            || wire.destination != HOST_PORT
+            || wire.header.is_some()
+            || wire.is_look_up
+            || wire.method != "POST"
+        {
+            return SendOutcome::Failed {
+                why: "unexpected destination, method or credential header on local scope port"
+                    .into(),
+            };
+        }
+        match wire.path.as_str() {
+            "/scope/describe" => self.handle_describe(&wire.payload),
+            "/scope/launch" => self.handle_launch(&wire),
+            "/scope/look_up" => self.handle_look_up(&wire.payload),
+            "/scope/stop" => self.handle_stop(&wire),
+            "/scope/signal" => self.handle_signal(&wire),
+            "/scope/forget" => self.handle_forget(&wire),
+            "/scope/output" => self.handle_output(&wire.payload),
+            _ => SendOutcome::Failed {
+                why: format!("unknown local scope path {}", wire.path),
+            },
+        }
+    }
+
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
+        let Some(wire) = WireRequest::read(request) else {
+            return LookUp::CannotTell;
+        };
+        if wire.act != act || wire.destination != HOST_PORT || wire.header.is_some() {
+            return LookUp::CannotTell;
+        }
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
+            return LookUp::CannotTell;
+        };
+        if wire.is_look_up {
+            if wire.method != "GET" || wire.path != "/scope/receipt" {
+                return LookUp::CannotTell;
+            }
+            let query_of = |name: &str| {
+                wire.query
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.as_str())
+            };
+            let (Some(key_hex), Some(op), Some(act_hex)) =
+                (query_of("key"), query_of("op"), query_of("act"))
+            else {
+                return LookUp::CannotTell;
+            };
+            if act_hex != wire.act.to_hex() {
+                return LookUp::CannotTell;
+            }
+            let Some(key_bytes) = core_base::hex::decode::<33>(key_hex) else {
+                return LookUp::CannotTell;
+            };
+            let Some(key) = Id::from_stored(&key_bytes) else {
+                return LookUp::CannotTell;
+            };
+            if let Some(saved) = rt.durable.receipts.get(&(key, op.to_string(), wire.act)) {
+                return LookUp::Answered {
+                    answer: saved.clone(),
+                };
+            }
+            if op == "launch"
+                && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
+            {
+                let state = observe_scope_state(
+                    rt,
+                    self.backend.as_ref(),
+                    &self.scope.scratch,
+                    key,
+                    Some(&record),
+                );
+                if matches!(
+                    state,
+                    ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }
+                ) {
+                    let ans = far_answer(200, encode(&state));
+                    rt.durable
+                        .receipts
+                        .insert((key, op.to_string(), wire.act), ans.clone());
+                    let _ = rt.durable.save(&self.scope.state);
+                    return LookUp::Answered { answer: ans };
+                }
+            }
+            return LookUp::CannotTell;
+        }
+        let req_key = RequestKey {
+            act: wire.act,
+            number: u32::from(wire.number),
+        };
+        match rt.durable.by_request.get(&(req_key.act, req_key.number)) {
+            Some(saved) => LookUp::Sent {
+                answer: saved.clone(),
+            },
+            None => LookUp::CannotTell,
+        }
+    }
+
+    fn on_open(&self, read: &ReadState) -> Result<(), Refusal> {
+        self.bind_on_open(read)
+    }
+
+    fn observes_vault(&self) -> bool {
+        true
+    }
+
+    fn observe_vault(&self, read: &ReadState) {
+        self.refresh_from_read(read);
+    }
+
+    fn on_tick(&self, read: &ReadState) {
+        self.run_on_tick(read);
+    }
+
+    fn reconcile_tick(&self, gate: &mut Gate) {
+        self.reconcile_meters(gate);
+    }
+
+    fn has_live_work(&self) -> bool {
+        self.has_live_units()
+    }
+
+    fn meters_operation(&self, operation: Option<&Name>) -> bool {
+        operation.is_some_and(|op| op.as_str() == LAUNCH_OP)
+    }
+
+    fn meter_quote(
+        &self,
+        read: &ReadState,
+        call: CallId,
+        person: Id,
+        place: Place,
+        operation: Option<&Name>,
+        request: &[u8],
+        now: Moment,
+    ) -> Result<Quote, Refusal> {
+        let view: &dyn View = &read.snapshot;
+        if operation.map(Name::as_str) != Some(LAUNCH_OP) {
+            return Err(meter_unavailable("unsupported metered operation"));
+        }
+        let frame = RequestFrame::read(request)
+            .ok_or_else(|| meter_unavailable("launch request frame unreadable"))?;
+        if frame.host != HOST_PORT
+            || frame.method != "POST"
+            || frame.path != "/scope/launch"
+            || !frame.headers.is_empty()
+            || frame.login.is_some()
+        {
+            return Err(meter_unavailable("launch request frame mismatch"));
+        }
+        let ask: ScopeLaunch = decode_exact(&frame.body)
+            .ok_or_else(|| meter_unavailable("launch payload unreadable"))?;
+        if place != self.scope.place {
+            return Err(meter_unavailable(
+                "launch place does not match LocalScope.place",
+            ));
+        }
+
+        // Verify live host & K1 authority directly from `read` (Owner decisions on settings, room/lead, K1 pause).
+        if self.lock_runtime().is_none() {
+            return Err(meter_unavailable("local scope is not bound"));
+        }
+        let owners = read.folded.owners();
+        let room_valid = room_has_lead(read, self.scope.room, self.scope.place, self.scope.lead);
+        if !owner_settings_active(view, owners, self.scope.machine, self.scope.place)
+            || !room_valid
+            || !k1_wake_pause_resumed_in_view(view, owners, self.scope.place)
+        {
+            return Err(meter_unavailable(
+                "local scope execution, K1 wake clock, or room authority does not stand",
+            ));
+        }
+
+        // Find the matching committed placement and binding in the live snapshot.
+        let (order_id, attempt_n, ticket_deadline) = find_bound_placement(
+            view,
+            self.scope.machine,
+            self.scope.place,
+            self.scope.room,
+            ask.key,
+        )?;
+        if view
+            .get(&gpu_part(gpu_kinds::CANCEL, order_id, &[]))
+            .is_some()
+        {
+            return Err(meter_unavailable("order is cancelled"));
+        }
+
+        // Strictly validate unit spec, bounds, pins, and deadline before taking any hold.
+        let validated = validate_launch_inputs(
+            &self.scope,
+            &ask,
+            now,
+            Some(&(order_id, attempt_n, Some(ticket_deadline))),
+        )?;
+
+        // Check `LocalScope.line` stands in the vault as a ComputeSeconds line on this machine.
+        let line = core_line::read_line(view, &LineId(self.scope.line))
+            .ok_or_else(|| meter_unavailable("LocalScope.line is not open"))?;
+        if line.issuer != MachineId(self.scope.machine)
+            || line.unit.class != UnitClass::ComputeSeconds
+        {
+            return Err(meter_unavailable(
+                "LocalScope.line must be a ComputeSeconds line issued by this machine",
+            ));
+        }
+
+        // Evaluate signed limits from `budget.limits` via `limits_snapshot` -> `policy::show`.
+        let snapshot = limits_snapshot(view).map_err(|_| meter_unavailable("limits unreadable"))?;
+        let amount = validated.maximum_ms.div_ceil(1_000);
+        if amount == 0 {
+            return Err(Refusal::new(
+                gpu_words::CUTOFF_NEEDED,
+                "launch cutoff must be positive",
+            ));
+        }
+        let policy_scope = policy::Scope {
+            line: policy::LineKey {
+                provider: PROVIDER_NAME.to_string(),
+                payer: line.payer,
+                class: policy::Class::ComputeSeconds,
+                unit: line.unit.name.clone(),
+            },
+            place,
+            account: None,
+            person: Some(person),
+            tree: None,
+            project: None,
+            purpose: None,
+        };
+        let query = policy::Query {
+            scope: policy_scope,
+            ancestors: Vec::new(),
+            at: now,
+            line_cap: None,
+            duration_ms: validated.maximum_ms,
+            price: policy::Tariff {
+                quantum_ms: 1_000,
+                units: 1,
+            },
+            usage: Vec::new(),
+        };
+        let shown = policy::show(&snapshot, &query)
+            .map_err(|_| meter_unavailable("signed budget limits failed evaluation"))?;
+        let has_authority = shown
+            .effective
+            .iter()
+            .flat_map(|e| &e.change.limits)
+            .any(|l| l.kind == policy::Kind::Authority);
+        if !has_authority {
+            return Err(meter_unavailable(
+                "no signed authority limit covers this local scope launch",
+            ));
+        }
+        let has_pause = shown
+            .effective
+            .iter()
+            .flat_map(|e| &e.change.limits)
+            .any(|l| l.kind == policy::Kind::Pause);
+        if has_pause {
+            return Err(meter_unavailable("a signed pause limit blocks this launch"));
+        }
+        if shown.slots_left == Some(0) {
+            return Err(meter_no_room("signed slot limit leaves no room"));
+        }
+        if !shown.allowed && shown.room.is_none_or(|r| shown.quote <= r) {
+            return Err(meter_unavailable(
+                "signed price ceiling rejects this tariff",
+            ));
+        }
+
+        // Map each active bounding limit to a pinned Gate meter `Restriction`.
+        let mut entry_rows: BTreeMap<Id, (RowKey, Id)> = BTreeMap::new();
+        for (raw_key, row) in view.scan(&budget_kinds::TABLE_LIMITS, &[]) {
+            if let Ok(entry) = row.read_in_form::<policy::Entry>() {
+                entry_rows.insert(
+                    entry.signed.act,
+                    (
+                        RowKey::new(budget_kinds::TABLE_LIMITS, raw_key),
+                        row.version(),
+                    ),
+                );
+            }
+        }
+        let mut restrictions = Vec::new();
+        for entry in &shown.effective {
+            let Some((row_key, version)) = entry_rows.get(&entry.signed.act) else {
+                return Err(meter_unavailable(
+                    "effective limit row missing from snapshot",
+                ));
+            };
+            for limit in &entry.change.limits {
+                if !matches!(limit.kind, policy::Kind::Authority | policy::Kind::Ceiling) {
+                    continue;
+                }
+                let scope = if let Some(p) = limit.scope.person {
+                    MeterScope::Person(p)
+                } else if let Some(t) = limit.scope.tree {
+                    MeterScope::Tree(t)
+                } else if limit.scope.account.is_some() {
+                    MeterScope::Account
+                } else {
+                    MeterScope::Provider
+                };
+                let mut cap = limit.cap;
+                for w in &limit.windows {
+                    if (w.from..w.until).contains(&now) {
+                        cap = cap.min(w.cap);
+                    }
+                }
+                restrictions.push(Restriction {
+                    scope,
+                    row: row_key.clone(),
+                    version: *version,
+                    cap,
+                });
+            }
+        }
+
+        Ok(Quote {
+            request: IssuerRequest {
+                issuer: MachineId(self.scope.machine),
+                generation: line.generation,
+                hold: HoldRequest {
+                    line: line.line,
+                    amount,
+                    unit: line.unit,
+                    held_for: HeldFor::Act(call.0),
+                },
+            },
+            effect: ask.key,
+            client: MachineId(self.scope.machine),
+            person,
+            provider: PROVIDER_NAME.to_string(),
+            account: self.scope.account.clone(),
+            parents: Vec::new(),
+            mode: Mode::Measured,
+            quantum_ms: 1_000,
+            units: 1,
+            restrictions,
+        })
+    }
+}
+
+struct ValidatedLaunch {
+    order: Id,
+    attempt: u16,
+    spec: UnitSpec,
+    memory_bytes: u64,
+    disk_bytes: u64,
+    effective_cutoff: Moment,
+    maximum_ms: u64,
+}
+
+fn validate_launch_inputs(
+    scope: &LocalScope,
+    ask: &ScopeLaunch,
+    now: Moment,
+    placement_meta: Option<&(Id, u16, Option<Moment>)>,
+) -> Result<ValidatedLaunch, Refusal> {
+    let invalid = |why: &str| Refusal::new(gpu_words::INVALID_BINDING, why);
+    let Some((order, attempt, ticket_deadline)) = placement_meta.copied() else {
+        return Err(invalid("attempt key matches no committed local placement"));
+    };
+    if ask.scope_form != UNIT
+        || ask.network != NETWORK_NONE
+        || !ask.devices.is_empty()
+        || !ask.request.devices.is_empty()
+    {
+        return Err(invalid(
+            "local launch must use UNIT form, NETWORK_NONE, and no devices",
+        ));
+    }
+    let Some(cutoff_at) = ask.cutoff_at else {
+        return Err(Refusal::new(
+            gpu_words::CUTOFF_NEEDED,
+            "local bounded launch requires a nonzero cutoff",
+        ));
+    };
+    let effective_cutoff = match ticket_deadline {
+        Some(deadline) => Moment(cutoff_at.0.min(deadline.0)),
+        None => cutoff_at,
+    };
+    let Some(maximum_ms) = effective_cutoff.0.checked_sub(now.0).filter(|ms| *ms > 0) else {
+        return Err(Refusal::new(
+            gpu_words::CUTOFF_NEEDED,
+            "local launch cutoff must be strictly after now",
+        ));
+    };
+    if !scope_bounds::missing(&offered_bounds(), &ask.require).is_empty() {
+        return Err(Refusal::new(
+            gpu_words::BOUND_MISSING,
+            "local scope cannot satisfy all required isolation bounds",
+        ));
+    }
+    let spec: UnitSpec = decode_exact(&ask.spec)
+        .filter(|s| encode(s) == ask.spec)
+        .ok_or_else(|| invalid("WorkloadPin.spec is not a canonical UnitSpec"))?;
+    if ask.request.threads == 0
+        || ask.request.memory_mib == 0
+        || ask.request.disk_mib == 0
+        || spec.tasks == 0
+        || spec.grace_ms == 0
+        || spec.grace_ms >= maximum_ms
+    {
+        return Err(invalid(
+            "local launch resource bounds or grace window invalid",
+        ));
+    }
+    let memory_bytes = ask
+        .request
+        .memory_mib
+        .checked_mul(MIB)
+        .ok_or_else(|| invalid("memory_mib overflow"))?;
+    let disk_bytes = ask
+        .request
+        .disk_mib
+        .checked_mul(MIB)
+        .ok_or_else(|| invalid("disk_mib overflow"))?;
+
+    // Check entry, inputs, and outputs are distinct plain relative paths with verified hashes and no symlinks.
+    let mut seen_reads = BTreeSet::new();
+    let entry_rel = Path::new(&spec.entry);
+    if !is_plain(entry_rel) || !seen_reads.insert(entry_rel.to_path_buf()) {
+        return Err(invalid("UnitSpec.entry must be a plain relative path"));
+    }
+    if read_regular_hash(&scope.mirror, entry_rel) != Some(spec.pin) {
+        return Err(invalid("UnitSpec.entry digest mismatch or unsafe path"));
+    }
+    for (input_name, hash) in &spec.inputs {
+        let rel = Path::new(input_name);
+        if !is_plain(rel) || !seen_reads.insert(rel.to_path_buf()) {
+            return Err(invalid(
+                "UnitSpec.inputs must be distinct plain relative paths",
+            ));
+        }
+        if read_regular_hash(&scope.mirror, rel) != Some(*hash) {
+            return Err(invalid("UnitSpec input digest mismatch or unsafe path"));
+        }
+    }
+    let mut seen_outputs = BTreeSet::new();
+    for out_name in &ask.outputs {
+        let rel = Path::new(out_name);
+        if !is_plain(rel) || !seen_outputs.insert(rel.to_path_buf()) {
+            return Err(invalid(
+                "declared outputs must be distinct plain relative paths",
+            ));
+        }
+    }
+
+    Ok(ValidatedLaunch {
+        order,
+        attempt,
+        spec,
+        memory_bytes,
+        disk_bytes,
+        effective_cutoff,
+        maximum_ms,
+    })
+}
+
+fn find_bound_placement(
+    view: &dyn View,
+    machine: Id,
+    place: Place,
+    room: Id,
+    attempt_key: Id,
+) -> Result<(Id, u16, Moment), Refusal> {
+    let invalid = |why: &str| Refusal::new(gpu_words::INVALID_BINDING, why);
+    for (raw_key, row) in view.scan(&gpu_kinds::PLACEMENT, &[]) {
+        if row.place != place {
+            continue;
+        }
+        let Some((order_id, rest)) = gpu_parted(&raw_key) else {
+            continue;
+        };
+        let Ok(n_bytes) = <[u8; 2]>::try_from(rest) else {
+            continue;
+        };
+        let n = u16::from_be_bytes(n_bytes);
+        let Ok(placement) = row.read_in_form::<PlacementRow>() else {
+            continue;
+        };
+        if placement.key != attempt_key || placement.machine != machine {
+            continue;
+        }
+        let Some(bind_row) = view.get(&gpu_part(gpu_kinds::BINDING, order_id, &[])) else {
+            return Err(invalid("local launch requires a bound order"));
+        };
+        if bind_row.place != place {
+            return Err(invalid("binding place mismatch"));
+        }
+        let binding: StoredBinding = bind_row
+            .read_in_form()
+            .map_err(|_| invalid("binding row unreadable"))?;
+        if !binding.placed
+            || binding.ticket.target.place != place
+            || binding.ticket.target.room != room
+        {
+            return Err(invalid("binding place, room or placed state mismatch"));
+        }
+        return Ok((order_id, n, binding.ticket.deadline));
+    }
+    Err(invalid("no bound placement found for attempt key"))
+}
+
+struct LocalEnv<'a> {
+    now: Moment,
+    machine: MachineId,
+    signer: PublicKey,
+    generation: u64,
+    starter: Id,
+    enabled: bool,
+    paused: bool,
+    scratch: &'a Path,
+}
+
+impl Environment for LocalEnv<'_> {
+    fn observe(&self, _key: Id) -> Result<Facts, job_journal::Error> {
+        let (threads, mem_mib, disk_mib) = host_capacity(self.scratch);
+        Ok(Facts {
+            now: self.now,
+            issuer: self.machine,
+            signer: self.signer,
+            generation: self.generation,
+            starter: self.starter,
+            machine: self.machine,
+            enabled: self.enabled,
+            paused: self.paused,
+            draining: false,
+            available: true,
+            free_threads: threads,
+            free_bytes: mem_mib.saturating_mul(MIB),
+            free_disk: disk_mib.saturating_mul(MIB),
+            free_devices: Vec::new(),
+        })
+    }
+}
+
+struct LocalUnitManager<'a> {
+    job_control: &'a JobControl,
+    backend: &'a dyn Backend,
+    now: Moment,
+    launch_req: Option<&'a UnitRequest>,
+}
+
+impl UnitManager for LocalUnitManager<'_> {
+    fn create(&self, intent: &Record) -> Result<(), job_journal::Error> {
+        let req = self.launch_req.ok_or(job_journal::Error::Invalid)?;
+        if req.key != intent.key {
+            return Err(job_journal::Error::Invalid);
+        }
+        match self.job_control.launch(req, self.now, self.backend) {
+            Ok(_) => Ok(()),
+            Err(UnitError::Pin) => Err(job_journal::Error::Pin),
+            Err(UnitError::Exists) => Err(job_journal::Error::Conflict),
+            Err(_) => Err(job_journal::Error::Uncertain),
+        }
+    }
+
+    fn inspect(&self, unit: &str) -> Result<Probe, job_journal::Error> {
+        let key = parse_unit_key(unit).ok_or(job_journal::Error::Invalid)?;
+        match self.job_control.collect(key, self.backend) {
+            Ok(Some(_)) => Ok(Probe::EmptyClean),
+            Ok(None) => Ok(Probe::Running),
+            Err(UnitError::Late) => match self.job_control.end(key) {
+                Ok(Some(_)) => Ok(Probe::EmptyClean),
+                _ => Ok(Probe::Unknown),
+            },
+            Err(_) => Ok(Probe::Unknown),
+        }
+    }
+
+    fn stop(&self, unit: &str) -> Result<(), job_journal::Error> {
+        let key = parse_unit_key(unit).ok_or(job_journal::Error::Invalid)?;
+        self.job_control
+            .stop(key, self.backend)
+            .map_err(|_| job_journal::Error::Uncertain)
+    }
+}
+
+fn parse_unit_key(unit: &str) -> Option<Id> {
+    let hex = unit.strip_prefix("oneiron-job-")?;
+    let bytes = core_base::hex::decode::<33>(hex)?;
+    Id::from_stored(&bytes)
+}
+
+fn stop_record(
+    rt: &Runtime,
+    backend: &dyn Backend,
+    clock: &dyn Clock,
+    record: &Record,
+) -> Result<Record, job_journal::Error> {
+    let now = clock.now().authority;
+    let sig = rt.stop_signer.sign(&encode(&record.request));
+    let env = LocalEnv {
+        now,
+        machine: rt.machine,
+        signer: rt.stop_signer.public(),
+        generation: record.request.generation,
+        starter: record.request.starter,
+        enabled: true,
+        paused: false,
+        scratch: &rt.journal_dir,
+    };
+    let manager = LocalUnitManager {
+        job_control: &rt.job_control,
+        backend,
+        now,
+        launch_req: None,
+    };
+    rt.journal.stop(&record.request, &sig, &env, &manager)
+}
+
+fn poll_unit_end(
+    rt: &Runtime,
+    backend: &dyn Backend,
+    key: Id,
+) -> Result<Option<UnitEnd>, UnitError> {
+    let manager = LocalUnitManager {
+        job_control: &rt.job_control,
+        backend,
+        now: Moment(0),
+        launch_req: None,
+    };
+    let _ = rt.journal.status(key, &manager);
+    match rt.job_control.collect(key, backend) {
+        Ok(Some(end)) => Ok(Some(end)),
+        Ok(None) => Ok(None),
+        Err(UnitError::Late) => rt.job_control.end(key),
+        Err(UnitError::Unknown) => rt.job_control.end(key),
+        Err(e) => Err(e),
+    }
+}
+
+fn observe_scope_state(
+    rt: &mut Runtime,
+    backend: &dyn Backend,
+    scratch_root: &Path,
+    key: Id,
+    fallback_record: Option<&Record>,
+) -> ScopeState {
+    if let Some(meta) = rt.durable.attempts.get(&key)
+        && meta.forgotten
+    {
+        return ScopeState::NotKnown;
+    }
+    let manager = LocalUnitManager {
+        job_control: &rt.job_control,
+        backend,
+        now: Moment(0),
+        launch_req: None,
+    };
+    let status = rt.journal.status(key, &manager);
+    let observed_end = match rt.job_control.end(key) {
+        Ok(Some(end)) => Some(ObservedEnd::from(&end)),
+        _ => rt
+            .durable
+            .attempts
+            .get(&key)
+            .and_then(|m| m.observed_end.clone()),
+    };
+    if let Some(end) = observed_end {
+        let declared = rt
+            .durable
+            .attempts
+            .get(&key)
+            .map(|m| m.outputs.clone())
+            .unwrap_or_default();
+        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
+            meta.observed_end = Some(end.clone());
+        }
+        let outputs = collect_existing_outputs(scratch_root, key, &declared);
+        return ScopeState::Ended {
+            end: end.to_gpu_end(),
+            outputs,
+        };
+    }
+    match status {
+        Ok(Some(record)) => match record.state {
+            JournalState::Intent | JournalState::Running => ScopeState::Running {
+                cutoff_at: Some(record.request.cutoff),
+            },
+            JournalState::Stopping => ScopeState::Stopping,
+            JournalState::Uncertain => ScopeState::CannotTell,
+            JournalState::Closed => ScopeState::CannotTell,
+        },
+        Ok(None) => match fallback_record {
+            Some(r) if r.state == JournalState::Stopping => ScopeState::Stopping,
+            Some(r) if matches!(r.state, JournalState::Intent | JournalState::Running) => {
+                ScopeState::Running {
+                    cutoff_at: Some(r.request.cutoff),
+                }
+            }
+            _ => ScopeState::NotKnown,
+        },
+        Err(_) => ScopeState::CannotTell,
+    }
+}
+
+fn collect_existing_outputs(scratch_root: &Path, key: Id, declared: &[String]) -> Vec<ScopeOutput> {
+    let base = scratch_root.join(key.to_hex());
+    let mut out = Vec::new();
+    for name in declared {
+        let rel = Path::new(name);
+        if !is_plain(rel) {
+            continue;
+        }
+        if let Some((hash, bytes)) = read_regular_file_hash(&base, rel) {
+            out.push(ScopeOutput {
+                name: name.clone(),
+                hash,
+                bytes,
+            });
+        }
+    }
+    out
+}
+
+fn proved_pre_send_loss(
+    before_send_failed: &BTreeSet<IntentKey>,
+    intents: &[(IntentKey, IntentState)],
+    runtime: &Mutex<Option<Runtime>>,
+    key: Id,
+) -> Option<Id> {
+    if intents.is_empty() {
+        return None;
+    }
+    let mut before_send_key = None;
+    for (intent_key, state) in intents {
+        if *state != IntentState::Closed || !before_send_failed.contains(intent_key) {
+            return None;
+        }
+        before_send_key = Some(*intent_key);
+    }
+    let intent_key = before_send_key?;
+    let guard = runtime.lock().unwrap_or_else(PoisonError::into_inner);
+    let rt = guard.as_ref()?;
+    if job_journal::committed(&rt.journal_dir, key)
+        .ok()
+        .flatten()
+        .is_some()
+        || rt.job_control.end(key).ok().flatten().is_some()
+    {
+        return None;
+    }
+    Some(Id::of(
+        PURPOSE_NOT_SENT,
+        &[
+            key.as_bytes(),
+            intent_key.call.0.as_bytes(),
+            &intent_key.number.to_be_bytes(),
+        ],
+    ))
+}
+
+fn ensure_protected_dir(dir: &Path) -> Result<(), Refusal> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(invalid_scope(format!(
+                    "{} must be a directory, not a symlink",
+                    dir.display()
+                )));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (meta.mode() & 0o077) != 0 {
+                    return Err(invalid_scope(format!(
+                        "{} must have no group/other permissions",
+                        dir.display()
+                    )));
+                }
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)
+                .map_err(|e| invalid_scope(format!("create {}: {e}", dir.display())))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| invalid_scope(format!("chmod {}: {e}", dir.display())))?;
+            }
+            Ok(())
+        }
+        Err(e) => Err(invalid_scope(format!("stat {}: {e}", dir.display()))),
+    }
+}
+
+fn open_or_create_signers(signer_dir: &Path) -> Result<(PurposeSigner, PurposeSigner), Refusal> {
+    let mut ks = Keystore::open(signer_dir)
+        .map_err(|e| invalid_scope(format!("open local-scope signer keystore: {e}")))?;
+    let handle_path = signer_dir.join("journal.handle");
+    let handle = if handle_path.exists() {
+        let bytes = fs::read(&handle_path)
+            .map_err(|e| invalid_scope(format!("read local-scope signer handle: {e}")))?;
+        let handle: KeyHandle = decode_exact(&bytes)
+            .ok_or_else(|| invalid_scope("corrupt local-scope signer handle"))?;
+        if !ks.holds(&handle) {
+            return Err(invalid_scope(
+                "local-scope signer key missing from keystore",
+            ));
+        }
+        handle
+    } else {
+        let handle = ks
+            .try_generate()
+            .map_err(|e| invalid_scope(format!("generate local-scope signer key: {e}")))?;
+        ks.save()
+            .map_err(|e| invalid_scope(format!("save local-scope signer keystore: {e}")))?;
+        let encoded = encode(&handle);
+        let next = signer_dir.join("journal.handle.next");
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts
+            .open(&next)
+            .map_err(|e| invalid_scope(format!("write signer handle: {e}")))?;
+        f.write_all(&encoded)
+            .and_then(|_| f.sync_all())
+            .map_err(|e| invalid_scope(format!("sync signer handle: {e}")))?;
+        fs::rename(&next, &handle_path)
+            .map_err(|e| invalid_scope(format!("rename signer handle: {e}")))?;
+        let _ = PURPOSE_SIGNER_KEY;
+        handle
+    };
+    let start = ks
+        .signer_for(&handle, job_journal::START)
+        .ok_or_else(|| invalid_scope("local-scope start signer unavailable"))?;
+    let stop = ks
+        .signer_for(&handle, job_journal::STOP)
+        .ok_or_else(|| invalid_scope("local-scope stop signer unavailable"))?;
+    Ok((start, stop))
+}
+
+fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> VaultFacts {
+    let view = &read.snapshot;
+    let owners = read.folded.owners().to_vec();
+    let chain = judge::parent_chain_of(read, &scope.place).unwrap_or_default();
+    let gpu =
+        judge::settings_in_force(read, &pack_gpu_jobs::PACK, &chain, None).unwrap_or_default();
+    let execution_on = gpu
+        .get(&gpu_keys::MACHINE_EXECUTION)
+        .and_then(Value::as_name)
+        .is_some_and(|n| n.as_str() == "on")
+        && setting_set_by_owner_at_machine_or_vault(
+            view,
+            &owners,
+            &gpu_keys::MACHINE_EXECUTION,
+            machine,
+        );
+    let filled_by_linux_scope = gpu
+        .get(&gpu_keys::SCOPE_FILLED_BY)
+        .and_then(Value::as_text)
+        .is_some_and(|t| t == PROVIDER_NAME)
+        && setting_set_by_owner_at_machine_or_vault(
+            view,
+            &owners,
+            &gpu_keys::SCOPE_FILLED_BY,
+            machine,
+        );
+    let network_empty = gpu
+        .get(&gpu_keys::MACHINE_NETWORK)
+        .and_then(Value::as_list)
+        .is_none_or(|list| list.is_empty());
+
+    let k1_clock_ok = k1_wake_clock_setting_ok(read, &owners, scope.place);
+    let k1_resumed = k1_clock_ok && k1_wake_pause_resumed_in_view(view, &owners, scope.place);
+    let room_valid = room_has_lead(read, scope.room, scope.place, scope.lead);
+    let line_generation = core_line::read_line(view, &LineId(scope.line))
+        .filter(|l| l.issuer == MachineId(machine) && l.unit.class == UnitClass::ComputeSeconds)
+        .map(|l| l.generation);
+
+    let mut cancelled_orders = BTreeSet::new();
+    for (raw_key, _) in view.scan(&gpu_kinds::CANCEL, &[]) {
+        if let Some((order_id, _)) = gpu_parted(&raw_key) {
+            cancelled_orders.insert(order_id);
+        }
+    }
+
+    let mut placements = BTreeMap::new();
+    for (raw_key, row) in view.scan(&gpu_kinds::PLACEMENT, &[]) {
+        if row.place != scope.place {
+            continue;
+        }
+        let Some((order_id, rest)) = gpu_parted(&raw_key) else {
+            continue;
+        };
+        let Ok(n_bytes) = <[u8; 2]>::try_from(rest) else {
+            continue;
+        };
+        let n = u16::from_be_bytes(n_bytes);
+        let Ok(placement) = row.read_in_form::<PlacementRow>() else {
+            continue;
+        };
+        if placement.machine != machine {
+            continue;
+        }
+        let deadline = view
+            .get(&gpu_part(gpu_kinds::BINDING, order_id, &[]))
+            .and_then(|r| r.read_in_form::<StoredBinding>().ok())
+            .filter(|b| {
+                b.placed
+                    && b.ticket.target.place == scope.place
+                    && b.ticket.target.room == scope.room
+            })
+            .map(|b| b.ticket.deadline);
+        placements.insert(placement.key, (order_id, n, deadline));
+    }
+
+    let mut before_send_failed = BTreeSet::new();
+    for (_, row) in view.scan(&core_gate::kinds::TABLE_INTENT, &[]) {
+        if let Ok(intent) = row.read_in_form::<core_gate::effect::rows::IntentRow>()
+            && intent.state == IntentState::Closed
+            && matches!(
+                intent.outcome,
+                Some(IntentOutcome::Failed {
+                    before_send: true,
+                    ..
+                })
+            )
+        {
+            before_send_failed.insert(intent.key);
+        }
+    }
+
+    VaultFacts {
+        execution_on,
+        filled_by_linux_scope,
+        network_empty,
+        k1_resumed,
+        room_valid,
+        line_generation,
+        cancelled_orders,
+        placements,
+        before_send_failed,
+    }
+}
+
+fn setting_row_key(key: &Name, machine: Option<Id>) -> RowKey {
+    let mut bytes = key.as_str().as_bytes().to_vec();
+    bytes.push(0);
+    match machine {
+        None => bytes.push(0), // SettingPlace::Vault
+        Some(id) => {
+            bytes.push(3); // SettingPlace::Machine(id)
+            bytes.extend_from_slice(&id.to_stored());
+        }
+    }
+    RowKey::new(Name::new("setting.value"), bytes)
+}
+
+#[derive(Deserialize)]
+struct StoredSettingValueRow {
+    #[allow(dead_code)]
+    key: Name,
+    #[allow(dead_code)]
+    place: SettingPlace,
+    value: StoredRowValue,
+    standing: SlotStanding,
+}
+
+#[derive(Deserialize)]
+enum StoredRowValue {
+    Set(Value),
+    Unreadable,
+}
+
+fn read_owner_setting_value(
+    view: &dyn View,
+    owners: &[PersonId],
+    key: &Name,
+    machine: Option<Id>,
+) -> Option<Value> {
+    let row = view.get(&setting_row_key(key, machine))?;
+    if !is_direct_owner_write(view, owners, &row) {
+        return None;
+    }
+    let stored: StoredSettingValueRow = row.read()?;
+    if stored.standing != SlotStanding::Settled {
+        return None;
+    }
+    match stored.value {
+        StoredRowValue::Set(v) => Some(v),
+        StoredRowValue::Unreadable => None,
+    }
+}
+
+fn read_owner_machine_or_vault_setting(
+    view: &dyn View,
+    owners: &[PersonId],
+    key: &Name,
+    machine: Id,
+) -> Option<Value> {
+    if view.get(&setting_row_key(key, Some(machine))).is_some() {
+        read_owner_setting_value(view, owners, key, Some(machine))
+    } else {
+        read_owner_setting_value(view, owners, key, None)
+    }
+}
+
+fn setting_set_by_owner_at_machine_or_vault(
+    view: &dyn View,
+    owners: &[PersonId],
+    key: &Name,
+    machine: Id,
+) -> bool {
+    let row = view
+        .get(&setting_row_key(key, Some(machine)))
+        .or_else(|| view.get(&setting_row_key(key, None)));
+    row.is_some_and(|row| is_direct_owner_write(view, owners, &row))
+}
+
+fn is_direct_owner_write(view: &dyn View, owners: &[PersonId], row: &Row) -> bool {
+    let writer = PersonId(row.stamp.who);
+    if !owners.contains(&writer) {
+        return false;
+    }
+    let Some(receipt) = commit::read_receipt(view, &ReceiptId(row.stamp.basis)) else {
+        return false;
+    };
+    receipt.outer.is_none()
+        && receipt.carried.is_none()
+        && receipt.actor.kind == HolderKind::Person
+        && receipt.actor.id == row.stamp.who
+        && owners.contains(&PersonId(receipt.actor.id))
+}
+
+fn owner_settings_active(view: &dyn View, owners: &[PersonId], machine: Id, place: Place) -> bool {
+    let exec_ok =
+        read_owner_machine_or_vault_setting(view, owners, &gpu_keys::MACHINE_EXECUTION, machine)
+            .and_then(|v| v.as_name().cloned())
+            .is_some_and(|n| n.as_str() == "on");
+    let filler_ok =
+        read_owner_machine_or_vault_setting(view, owners, &gpu_keys::SCOPE_FILLED_BY, machine)
+            .and_then(|v| v.as_text().map(str::to_owned))
+            .is_some_and(|t| t == PROVIDER_NAME);
+    let net_ok = [Some(machine), None].into_iter().all(|slot| {
+        view.get(&setting_row_key(&gpu_keys::MACHINE_NETWORK, slot))
+            .and_then(|r| r.read::<StoredSettingValueRow>())
+            .is_none_or(|s| match s.value {
+                StoredRowValue::Set(Value::List(l)) => l.is_empty(),
+                StoredRowValue::Set(Value::Absent) => true,
+                _ => false,
+            })
+    });
+    let wake_ok = read_owner_setting_value(view, owners, &Name::new("talk.wake.clock"), None)
+        .is_some_and(|v| valid_wake_clock_value(&v, place));
+    exec_ok && filler_ok && net_ok && wake_ok
+}
+
+fn k1_wake_clock_setting_ok(read: &ReadState, owners: &[PersonId], place: Place) -> bool {
+    let key = Name::new("talk.wake.clock");
+    let Some(raw) = read_owner_setting_value(&read.snapshot, owners, &key, None) else {
+        return false;
+    };
+    valid_wake_clock_value(&raw, place)
+}
+
+fn valid_wake_clock_value(value: &Value, place: Place) -> bool {
+    let Value::Map(worlds) = value else {
+        return false;
+    };
+    if place != Place::whole_world(place.world) || worlds.len() != 1 {
+        return false;
+    }
+    let Some(Value::Map(fields)) = worlds.get(&place.world.to_hex()) else {
+        return false;
+    };
+    let positive = |k: &str| match fields.get(k)? {
+        Value::Int(n) if *n > 0 => u64::try_from(*n).ok(),
+        _ => None,
+    };
+    let (Some(gap), Some(_per_hour), Some(deadline)) = (
+        positive("gap_s"),
+        positive("per_hour"),
+        positive("deadline_s"),
+    ) else {
+        return false;
+    };
+    fields.len() == 3 && gap.checked_mul(1_000).is_some() && deadline.checked_mul(1_000).is_some()
+}
+
+fn note_kind(kind: &Name) -> bool {
+    matches!(kind.as_str(), "notes.note" | "notes.private_note")
+}
+
+fn has_wake_pause_tag(row: &Row) -> bool {
+    if !note_kind(&row.kind) {
+        return false;
+    }
+    let Some(body) = row.body::<EntityBody>() else {
+        return false;
+    };
+    body.fields
+        .get("tags")
+        .is_some_and(|s| s.lines().any(|t| t == "wake-pause"))
+}
+
+fn k1_wake_pause_resumed_in_view(view: &dyn View, owners: &[PersonId], place: Place) -> bool {
+    let mut latest: Option<(Moment, RowKey, Row)> = None;
+    for (raw, row) in view.scan(&TABLE_ENTITY, &[]) {
+        if row.place != place || !has_wake_pause_tag(&row) {
+            continue;
+        }
+        let key = RowKey::new(TABLE_ENTITY, raw);
+        if latest
+            .as_ref()
+            .is_none_or(|(when, k, _)| (row.stamp.when, &key) > (*when, k))
+        {
+            latest = Some((row.stamp.when, key, row));
+        }
+    }
+    let Some((resumed_at, resumed_key, row)) = latest else {
+        return false;
+    };
+    let Some(body) = row.body::<EntityBody>() else {
+        return false;
+    };
+    if body.label != "resumed" || !owners.contains(&PersonId(row.stamp.who)) {
+        return false;
+    }
+    // Ensure no newer archived or removed wake-pause note supersedes this resume decision.
+    for (bytes, archive) in view.scan(&TABLE_ARCHIVED, &[]) {
+        if archive.place != place {
+            continue;
+        }
+        let Some(other) = core_memory::row_of_archive_key(&RowKey::new(TABLE_ARCHIVED, bytes))
+        else {
+            continue;
+        };
+        if other == resumed_key {
+            return false;
+        }
+        if other.table == TABLE_ENTITY
+            && let Some(r) = view.get(&other)
+            && has_wake_pause_tag(&r)
+            && r.stamp.when >= resumed_at
+        {
+            return false;
+        }
+    }
+    for (bytes, mark) in view.scan(&TABLE_MARK, &[]) {
+        if mark.place.world != place.world || mark.stamp.when <= resumed_at {
+            continue;
+        }
+        let key = RowKey::new(TABLE_MARK, bytes);
+        if let Some(other) = core_memory::row_of_mark_key(&key)
+            && other.table == TABLE_ENTITY
+            && mark
+                .body::<core_memory::Mark>()
+                .is_none_or(|m| m.kept_kind().is_none_or(note_kind))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
+    let Some(row) = read
+        .snapshot
+        .get(&RowKey::by_id(Name::new("scope.room"), room))
+    else {
+        return false;
+    };
+    if row.place != place || !read.folded.people.is_in(&PersonId(lead)) {
+        return false;
+    }
+    let Some(verb) = core_gate_bodies::core_body::all()
+        .into_iter()
+        .find(|v| v.decl.name == READ_ROSTER)
+    else {
+        return false;
+    };
+    let actor = Holder::person(PersonId(lead));
+    let scope = judge::scope_now(read, &actor, &place)
+        .unwrap_or_else(|| core_rows::scope::ScopeValue::nothing(lead, read.times.authority));
+    let cx = ActContext {
+        act: Id::of(
+            Purpose::new("host.local_scope.roster_check"),
+            &[room.as_bytes()],
+        ),
+        actor,
+        for_whom: actor,
+        place,
+        at: read.times.authority,
+        settings: BTreeMap::new(),
+        scope,
+    };
+    let query = ScopeRosterQuery {
+        of: room,
+        within: Window::ALWAYS,
+        labels: false,
+    };
+    let input = ActInput {
+        args: encode(&query),
+        ..ActInput::default()
+    }
+    .encode();
+    let no_blobs = |_: &RowKey| Vec::new();
+    let no_children = |_: &RowKey, _: &str| Vec::new();
+    let no_owner_access = || OwnerAccess::Closed;
+    let facts = core_gate::types::CoreFacts {
+        folded: &read.folded,
+        tables: &read.tables,
+        machine: read.machine,
+        copy: read.copy,
+        times: read.times,
+        signer: None,
+        large_bytes_of: &no_blobs,
+        called_by: None,
+        parent_fields: &[],
+        children_in_vault: &no_children,
+        owner_access_of: &no_owner_access,
+    };
+    let Ok(ans) = (verb.run)(&cx, &read.snapshot, &input, &facts) else {
+        return false;
+    };
+    let Ok(Some(roster)) = postcard::from_bytes::<Option<ScopeRoster>>(&ans.output) else {
+        return false;
+    };
+    !roster.private_thread && roster.member(&lead).is_some_and(|m| m.in_now)
+}
+
+fn read_regular_bytes(base: &Path, rel: &Path) -> Option<Vec<u8>> {
+    let mut at = base.to_path_buf();
+    let mut last = None;
+    for part in rel.components() {
+        let Component::Normal(seg) = part else {
+            return None;
+        };
+        at.push(seg);
+        let meta = fs::symlink_metadata(&at).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        last = Some(meta);
+    }
+    let seen = last.filter(|m| m.is_file())?;
+    let mut file = File::open(&at).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().ok()?;
+        if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+            return None;
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn read_regular_hash(base: &Path, rel: &Path) -> Option<ContentHash> {
+    read_regular_bytes(base, rel).map(|b| ContentHash::of(&b))
+}
+
+fn read_regular_file_hash(base: &Path, rel: &Path) -> Option<(BlobHash, u64)> {
+    let bytes = read_regular_bytes(base, rel)?;
+    let mut h = FileHasher::new();
+    h.update(&bytes);
+    Some((BlobHash(h.finish()), bytes.len() as u64))
+}
+
+fn read_regular_slice(base: &Path, rel: &Path, from: u64, len: u64) -> Option<Vec<u8>> {
+    let mut at = base.to_path_buf();
+    let mut last = None;
+    for part in rel.components() {
+        let Component::Normal(seg) = part else {
+            return None;
+        };
+        at.push(seg);
+        let meta = fs::symlink_metadata(&at).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        last = Some(meta);
+    }
+    let seen = last.filter(|m| m.is_file())?;
+    let total = seen.len();
+    if from.checked_add(len).is_none_or(|end| end > total) {
+        return None;
+    }
+    let mut file = File::open(&at).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = vec![0u8; usize::try_from(len).ok()?];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn host_capacity(_scratch: &Path) -> (u32, u64, u64) {
+    let threads = std::thread::available_parallelism()
+        .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+        .unwrap_or(4)
+        .max(4);
+    let mem_mib = read_mem_total_mib().unwrap_or(4096).max(1024);
+    let disk_mib = 16_384;
+    (threads, mem_mib, disk_mib)
+}
+
+fn read_mem_total_mib() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024);
+        }
+    }
+    None
+}

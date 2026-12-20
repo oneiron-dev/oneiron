@@ -1,7 +1,7 @@
 //! The verbs a person or another pack calls: pin and withdraw a workload, place and cancel an order, and the reads.
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
-use crate::forms::{CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
+use crate::forms::{Blocker, CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
 use crate::forms::{
     BoundOrder, DispatchQuery, DispatchSeen, JobTicket, Redemption, ReturnPath, TicketSeen,
 };
@@ -249,12 +249,34 @@ pub(super) fn person(call: &Call) -> Result<Id, Refusal> {
     call.cx.actor.person_id().ok_or_else(invalid)
 }
 
+pub(super) fn ticket_key_at(place: Place, ticket: Id) -> RowKey {
+    RowKey::new(kinds::TICKET, encode(&(place, ticket)))
+}
+
 fn ticket_key(call: &Call, ticket: Id) -> RowKey {
-    RowKey::new(kinds::TICKET, encode(&(call.cx.place, ticket)))
+    ticket_key_at(call.cx.place, ticket)
 }
 
 pub(super) fn binding_key(order: Id) -> RowKey {
     part(kinds::BINDING, order, &[])
+}
+
+pub(super) fn order_binding(call: &Call, id: Id) -> Option<Binding> {
+    call.row(&binding_key(id))
+}
+
+fn can_access_bound(call: &Call, id: Id) -> Result<bool, Refusal> {
+    let Some(authority) = order_binding(call, id) else {
+        return Ok(true);
+    };
+    if call.own {
+        return Ok(true);
+    }
+    if call.cx.actor_is_owner(&call.core.owners()?) {
+        return Ok(true);
+    }
+    Ok(person(call).ok() == Some(authority.ticket.target.lead)
+        && authority.ticket.target.place == call.cx.place)
 }
 
 pub(super) fn ticket_order(ticket: &JobTicket) -> Id {
@@ -697,8 +719,25 @@ fn bound(call: &Call) -> Result<Answer, Refusal> {
     if !authority.placed || person(call)? != authority.ticket.target.lead {
         return Err(invalid());
     }
+    let mut seen = order_seen(call, id)?;
+    if let Some((n, placement)) = seen.placements.last()
+        && !seen.attempts.iter().any(|(m, _)| m == n)
+        && let Some(super::serving::MeterSuspension::NoRoom { machine }) =
+            call.row(&super::serving::meter_suspension_key(id, *n))
+        && machine == placement.machine
+    {
+        seen.state.state = OrderState::Open {
+            blocked: vec![Blocker {
+                word: words::CAP_FULL,
+                machine: Some(machine),
+                key: None,
+                clears_at: None,
+            }],
+            earliest: None,
+        };
+    }
     Ok(answer(&BoundOrder {
-        order: order_seen(call, id)?,
+        order: seen,
         ticket: authority.ticket,
         authorised_by: authority.authorised_by,
     }))
@@ -747,6 +786,9 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
         None => id,
     };
     order(call, id)?;
+    if !can_access_bound(call, id)? {
+        return Err(refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"));
+    }
     let state = call.state(id).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
     if matches!(state.state, OrderState::Done | OrderState::GivenUp { .. } | OrderState::Cancelled) {
         return Err(refuse(words::ORDER_CLOSED, "the order is closed already"));
@@ -784,6 +826,9 @@ fn visible_state(call: &Call, id: Id) -> Option<OrderStateRow> {
 
 pub(super) fn order_seen(call: &Call, id: Id) -> Result<OrderSeen, Refusal> {
     let row = order(call, id)?;
+    if !can_access_bound(call, id)? {
+        return Err(refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"));
+    }
     let state = visible_state(call, id)
         .ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
     Ok(OrderSeen { order: id, row, state, cancelled: call.row(&part(kinds::CANCEL, id, &[])), placements: call.placements(id), attempts: call.attempts(id), outputs: outputs_of(call, id) })
@@ -799,12 +844,18 @@ pub(super) fn order_by_key(call: &Call) -> Result<Answer, Refusal> {
 
 pub(super) fn order_list(call: &Call) -> Result<Answer, Refusal> {
     let orders = call.rows::<OrderRow>(&kinds::ORDER, &[]).into_iter();
-    let listed: Vec<OrderListed> = orders
-        .filter_map(|(key, row)| {
-            let id = Id::from_stored(&key)?;
-            Some(OrderListed { order: id, class: row.class, state: visible_state(call, id)?.state })
-        })
-        .collect();
+    let mut listed: Vec<OrderListed> = Vec::new();
+    for (key, row) in orders {
+        let Some(id) = Id::from_stored(&key) else {
+            continue;
+        };
+        if !can_access_bound(call, id)? {
+            continue;
+        }
+        if let Some(state) = visible_state(call, id) {
+            listed.push(OrderListed { order: id, class: row.class, state: state.state });
+        }
+    }
     Ok(answer(&listed))
 }
 

@@ -92,6 +92,39 @@ impl OutsidePort for Beside {
     ) -> Result<Box<dyn Job>, Refusal> {
         self.inner.start_named(endpoint, sent_under, wire_bytes)
     }
+    fn on_open(&self, read: &core_gate::types::ReadState) -> Result<(), Refusal> {
+        self.inner.on_open(read)
+    }
+    fn observes_vault(&self) -> bool {
+        self.inner.observes_vault()
+    }
+    fn observe_vault(&self, read: &core_gate::types::ReadState) {
+        self.inner.observe_vault(read)
+    }
+    fn on_tick(&self, read: &core_gate::types::ReadState) {
+        self.inner.on_tick(read)
+    }
+    fn reconcile_tick(&self, gate: &mut core_gate::Gate) {
+        self.inner.reconcile_tick(gate)
+    }
+    fn has_live_work(&self) -> bool {
+        self.inner.has_live_work()
+    }
+    fn meters_operation(&self, operation: Option<&core_base::register::Name>) -> bool {
+        self.inner.meters_operation(operation)
+    }
+    fn meter_quote(
+        &self,
+        read: &core_gate::types::ReadState,
+        call: core_gate::types::CallId,
+        person: Id,
+        place: core_rows::scope::Place,
+        operation: Option<&core_base::register::Name>,
+        request: &[u8],
+        now: core_rows::scope::Moment,
+    ) -> Result<core_gate::meter::Quote, Refusal> {
+        self.inner.meter_quote(read, call, person, place, operation, request, now)
+    }
 }
 
 #[cfg(test)]

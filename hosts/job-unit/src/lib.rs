@@ -119,6 +119,7 @@ pub trait Backend {
     fn arm(&self, plan: &Plan, recorder: &Path) -> Result<(), Error>;
     fn exec(&self, plan: &Plan) -> Result<(), Error>;
     fn observe(&self, plan: &Plan) -> Result<Observation, Error>;
+    fn stop(&self, plan: &Plan) -> Result<(), Error>;
 }
 
 /// The production backend: the host's own service manager (systemd) holds the unit.
@@ -174,6 +175,16 @@ impl JobControl {
         self.check_end(&plan, &end)?;
         let end = self.journal.record(end)?;
         on_time(&plan, end)
+    }
+
+    /// Requests that the host authority stop `key`, without recording an end. Only a later
+    /// [`JobControl::collect`] observing an empty unit records an [`End`].
+    pub fn stop(&self, key: Id, backend: &dyn Backend) -> Result<(), Error> {
+        let plan = self.journal.plan(key)?.ok_or(Error::Unknown)?;
+        if self.journal.end(key)?.is_some() {
+            return Ok(());
+        }
+        backend.stop(&plan)
     }
 
     /// The recorded end of `key`, without asking any host: `None` until one is recorded.

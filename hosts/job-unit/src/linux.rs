@@ -144,6 +144,13 @@ impl Backend for Linux {
             release: release_of(field("InvocationID")).ok_or(Error::Unknown)?,
         }))
     }
+
+    fn stop(&self, plan: &Plan) -> Result<(), Error> {
+        let service = format!("{}.service", plan.unit);
+        run("systemctl", &words(["stop", "--no-block", &service]))
+            .map(drop)
+            .ok_or(Error::Unknown)
+    }
 }
 
 /// The cutoff fired before the unit ended; else a main process killed in a clean stop was

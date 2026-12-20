@@ -18,6 +18,9 @@ pub(super) fn hold_error(r: Refusal) -> Refusal {
     if r.word == words::ACT_HAS_A_HOLD {
         return conflict();
     }
+    if r.word == words::PAYER_MUST_BE_ASKED {
+        return unavailable();
+    }
     r
 }
 
@@ -239,6 +242,55 @@ impl Meter {
         q.live_try(view, self.call)?;
         let source = stored(view, &self.admission.receipt)?;
         still_authorized(gate, &source.under, now)?;
+        if let Some((ref row_key, rev)) = self.bound_row
+            && view
+                .get(row_key)
+                .is_none_or(|row| row.version() != rev || row.place != self.place)
+        {
+            return Err(unavailable());
+        }
+        if let Some(ref verb_name) = self.authorizer_verb {
+            let read = gate.read_state(Times {
+                recording: now,
+                authority: now,
+            });
+            let person = core_people::PersonId(q.person);
+            if !read.folded.people.is_in(&person) {
+                return Err(unavailable());
+            }
+            let Some(verb_row) = gate.verbs.get(verb_name) else {
+                return Err(unavailable());
+            };
+            let holder = core_decls::grant::Holder::person(person);
+            let actor = judge::ProvedActor::Carried {
+                outer: self.call,
+                first: holder,
+                chain: vec![holder],
+                owner_grade: false,
+                sign_in_alone: false,
+            };
+            let auth_power = judge::judge_power_under(
+                &read,
+                &verb_row.entry.decl,
+                &verb_row.entry.decl.power,
+                core_grant::Reach::At(self.place),
+                &actor,
+                None,
+                &self.place,
+            )
+            .map_err(|_| unavailable())?;
+            let permission = judge::payer_permission(&read, q.person, &auth_power);
+            let caller = judge::payer_caller(q.person, &permission, &auth_power);
+            match core_line::judge_payer(&caller, &line) {
+                core_line::PayerVerdict::AskPayer { .. } => return Err(unavailable()),
+                core_line::PayerVerdict::OwnLine { maximum }
+                | core_line::PayerVerdict::Granted { maximum } => {
+                    if maximum.is_some_and(|limit| limit < q.request.hold.amount) {
+                        return Err(no_room());
+                    }
+                }
+            }
+        }
         policy(view, q, gate, &line, false, now)?;
         Ok(())
     }
@@ -256,7 +308,7 @@ fn is_other_line_setting(r: &Restriction, line: LineId) -> bool {
     )
 }
 
-fn retained(q: &Quote, previous: &Quote) -> bool {
+fn retained(view: &dyn View, q: &Quote, previous: &Quote) -> bool {
     previous
         .restrictions
         .iter()
@@ -264,9 +316,11 @@ fn retained(q: &Quote, previous: &Quote) -> bool {
         .filter(|r| previous.includes(&r.scope, q))
         .all(|old| {
             q.restrictions.iter().any(|r| {
-                r.row == old.row
-                    && r.scope == old.scope
-                    && (r.version != old.version || r.cap <= old.cap)
+                r.scope == old.scope
+                    && ((r.row == old.row && (r.version != old.version || r.cap <= old.cap))
+                        || (r.row.table == old.row.table
+                            && r.row != old.row
+                            && period::supersedes(view, &old.row, &r.row)))
             })
         })
 }
@@ -284,7 +338,7 @@ fn policy(
     if all.iter().any(|m| m.blocks(q)) {
         return Err(no_room());
     }
-    if !all.iter().all(|m| retained(q, &m.quote)) {
+    if !all.iter().all(|m| retained(view, q, &m.quote)) {
         return Err(unavailable());
     }
     let id = q.request.hold.line;

@@ -328,13 +328,17 @@ fn fill_leaving_ports(
     compiled: &[Declaration],
     port: Arc<dyn OutsidePort + Send + Sync>,
     serving: &Arc<AtomicBool>,
+    allow_linux_scope_http: bool,
 ) {
     let beside: Arc<dyn OutsidePort + Send + Sync> =
         Arc::new(outside::Beside::new(port.clone(), serving.clone()));
     let leaving = compiled
         .iter()
         .flat_map(|d| &d.ports_offered)
-        .filter(|p| p.operations.iter().any(PortOperation::leaves_vault));
+        .filter(|p| {
+            (allow_linux_scope_http || p.name.as_str() != "linux-scope.host")
+                && p.operations.iter().any(PortOperation::leaves_vault)
+        });
     for (name, awaited) in leaving
         .map(|p| {
             (
@@ -458,6 +462,7 @@ pub struct Host {
     /// the door takes a handle of it for each line it reads and says each recorded call's steps
     /// ([`door::STEP_PROFILE_VAR`]). `None` when the profile is off.
     steps: Option<Arc<core_rows::time::StepObserver>>,
+    outside_ports: Vec<Arc<dyn OutsidePort + Send + Sync>>,
 }
 
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
@@ -636,13 +641,17 @@ impl Host {
         // A host that reaches no destination fills no leaving port: the Gate then refuses a verb that needs one at
         // the call ("not available here"), before anything is journalled.
         if !network.leads_to.is_empty() {
+            let allow_linux_scope_http = network.leads_to.contains_key("linux-scope.host");
             fill_leaving_ports(
                 &mut ports.outside,
                 &compiled,
                 Arc::new(HttpPort::new(network)),
                 &serving,
+                allow_linux_scope_http,
             );
         }
+        let outside_ports: Vec<Arc<dyn OutsidePort + Send + Sync>> =
+            ports.outside.values().cloned().collect();
         let linked = compiled.clone();
         let request = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
             .compiled(compiled)
@@ -690,6 +699,7 @@ impl Host {
             speakers,
             came_in,
             steps,
+            outside_ports,
         };
         host.gate.wait_reads_for(read_wait);
         host.take_back_came_in();
@@ -1380,7 +1390,12 @@ impl Host {
                     .filter_map(|handed| handed.next_try(commit))
                     .min();
                 let wake = self.until(turn.tick.next_wake.into_iter().chain(retry).min());
-                std::thread::sleep(wake.min(longest_sleep).min(self.reads_wait_left()));
+                let scope_cap = if self.outside_ports.iter().any(|p| p.has_live_work()) {
+                    longest_sleep.min(Duration::from_secs(1))
+                } else {
+                    longest_sleep
+                };
+                std::thread::sleep(wake.min(scope_cap).min(self.reads_wait_left()));
             }
         }
     }
@@ -1464,7 +1479,7 @@ mod tests {
         let hosts: Arc<dyn OutsidePort + Send + Sync> =
             Arc::new(HttpPort::new(Network::reaching_nothing()));
         let mut outside = BTreeMap::from([(Name::new("p.reads"), mine.clone())]);
-        fill_leaving_ports(&mut outside, &[pack], hosts.clone(), &Arc::default());
+        fill_leaving_ports(&mut outside, &[pack], hosts.clone(), &Arc::default(), false);
         assert_eq!(
             outside.keys().map(Name::as_str).collect::<Vec<_>>(),
             ["p.reads", "p.wire", OUTSIDE_USE.as_str()]

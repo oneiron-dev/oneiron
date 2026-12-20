@@ -173,6 +173,24 @@ fn pick(entry: &Entry, limit: &Limit, m: &Meter) -> Option<(Rank, Booking)> {
     Some((rank, booking))
 }
 
+/// True when `newer` in the same append-only table carries a strictly higher revision
+/// replacing the same `(source, place)` policy document as `older`.
+pub(super) fn supersedes(view: &dyn View, older: &RowKey, newer: &RowKey) -> bool {
+    let (Some(old_row), Some(new_row)) = (view.get(older), view.get(newer)) else {
+        return false;
+    };
+    let (Some(old_entries), Some(new_entries)) = (entries(&old_row.body), entries(&new_row.body))
+    else {
+        return false;
+    };
+    let (Some(old), Some(new)) = (old_entries.last(), new_entries.last()) else {
+        return false;
+    };
+    old.change.source == new.change.source
+        && old.change.place == new.change.place
+        && new.change.revision > old.change.revision
+}
+
 fn signed(bytes: &[u8], m: &Meter) -> Option<(Rank, Booking)> {
     let entries = entries(bytes)?;
     let mut sources = std::collections::BTreeSet::new();

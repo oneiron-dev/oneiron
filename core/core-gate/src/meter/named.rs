@@ -187,8 +187,12 @@ pub(crate) fn prepare(
         explicit_beneficiary: header.actor != header.for_whom,
         intent: Some(intent),
         issuer_cap: issuer.line.cap,
+        nested_payer: None,
+        authorizer_verb: None,
+        bound_row: None,
     };
-    let Proposal::Reserved(batch, admission) = reservation.propose(gate, &view, judged)? else {
+    let read = gate.read_state(judged.times);
+    let Proposal::Reserved(batch, admission) = reservation.propose(gate, &read, &view, judged)? else {
         return Err(no_room());
     };
     let record = Record::freeze(facts, issuer, issued);

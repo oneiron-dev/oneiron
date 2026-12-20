@@ -489,6 +489,9 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     }
     *sent_now = true;
     report.sends += usize::from(!left);
+    if port.observes_vault() {
+        port.observe_vault(&gate.read_state(times));
+    }
     let sent = broker::send_beside(gate, &view, &broker::Leaving { within_ms, ..broker::Leaving::of(&row) }, port.as_ref());
     // A login the issuer ended at this send's renewal is ended in custody now, before anything else is tried.
     if let Err(refusal) = super::renewal::settle(gate, times) {

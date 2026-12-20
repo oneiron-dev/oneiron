@@ -126,7 +126,11 @@ pub const LARGEST_ANSWER: usize = 1 << 20;
 /// clear (beyond this machine too when the address is not this machine's loopback). `reach` wins over a declared
 /// host of the same name.
 pub fn network_of(compiled: &[Declaration], reach: &[(String, SocketAddr)], deadline: Duration, largest_answer: usize) -> Network {
-    let declared = compiled.iter().flat_map(|d| &d.requests.shapes).filter(|shape| !shape.host.starts_with('@')).map(|shape| {
+    let declared = compiled
+        .iter()
+        .flat_map(|d| &d.requests.shapes)
+        .filter(|shape| !shape.host.starts_with('@') && shape.host != "linux-scope.host")
+        .map(|shape| {
         (shape.host.clone(), Reached { address: Address::ResolvedAtPort(443), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false })
     });
     let own = reach.iter().map(|(name, address)| {
@@ -333,28 +337,39 @@ impl Program {
         let path = DoorPath::new();
         let mut peers = Vec::new();
         let mut seats = None;
+        let mut local_scope_file: Option<&str> = None;
         let mut hidden = Vec::new();
         let (mut reach, mut deadline, mut largest_answer) = (Vec::new(), DEADLINE, LARGEST_ANSWER);
         let mut code_fence = true;
-        for pair in rest.chunks(2) {
-            match pair {
-                ["--seats", at] => seats = Some(*at),
-                ["--code-fence", "none"] => code_fence = false,
-                ["--hide", folder] => hidden.push((*folder).to_string()),
-                ["--reach", named] => {
+        let mut iter = rest.iter().copied();
+        while let Some(flag) = iter.next() {
+            let Some(val) = iter.next() else {
+                return self.usage();
+            };
+            match (flag, val) {
+                ("--seats", at) => seats = Some(at),
+                ("--local-scope", file) => {
+                    if local_scope_file.is_some() || file.starts_with("--") {
+                        return self.usage();
+                    }
+                    local_scope_file = Some(file);
+                }
+                ("--code-fence", "none") => code_fence = false,
+                ("--hide", folder) => hidden.push(folder.to_string()),
+                ("--reach", named) => {
                     let Some((name, at)) = named.split_once('=') else { return bad(&format!("--reach takes <name>=<host:port>: {named}")) };
                     let Some(address) = at.to_socket_addrs().ok().and_then(|mut found| found.next()) else { return bad(&format!("--reach names no address (host:port): {at}")) };
                     reach.push((name.to_string(), address));
                 }
-                ["--deadline-secs", secs] => match secs.parse() {
+                ("--deadline-secs", secs) => match secs.parse() {
                     Ok(secs) => deadline = Duration::from_secs(secs),
                     Err(_) => return bad(&format!("--deadline-secs takes a number of seconds: {secs}")),
                 },
-                ["--largest-answer", bytes] => match bytes.parse() {
+                ("--largest-answer", bytes) => match bytes.parse() {
                     Ok(bytes) => largest_answer = bytes,
                     Err(_) => return bad(&format!("--largest-answer takes a number of bytes: {bytes}")),
                 },
-                ["--peer", peer] => {
+                ("--peer", peer) => {
                     let Some((machine, at)) = peer.split_once('=') else { return bad(&format!("--peer takes <machine>=<door>: {peer}")) };
                     let Some(machine) = machine_of(machine) else { return bad(&format!("--peer names no machine id: {machine}")) };
                     path.peer(machine, at);
@@ -364,6 +379,30 @@ impl Program {
             }
         }
         let mut opening = self.opening(data, keys);
+        if let Some(file) = local_scope_file {
+            let text = match std::fs::read_to_string(file) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("host.local_scope_invalid: cannot read {file}: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let scope: crate::outside::local_scope::LocalScope = match serde_json::from_str(&text) {
+                Ok(scope) => scope,
+                Err(e) => {
+                    eprintln!("host.local_scope_invalid: invalid local-scope JSON in {file}: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            if let Err(e) = crate::outside::local_scope::install(
+                &mut opening,
+                scope,
+                Arc::new(host_job_unit::Linux),
+            ) {
+                eprintln!("host.local_scope_invalid: {e}");
+                return ExitCode::from(1);
+            }
+        }
         switch_step_profile(&mut opening.ports);
         let kept: Vec<&str> = seats.into_iter().collect();
         let port = ProcessPort::of_vault(data, keys, &hidden, &kept).with_speakers(opening.speakers.clone());
