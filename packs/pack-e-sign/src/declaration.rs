@@ -13,7 +13,7 @@ use core_pack_api::{
     Reach, RolePreset, Undo, VerbDecl, Version, Words, WorkDecl,
 };
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The rules that come with the pack (version 1): shipped by hash, bytes unchanged. Its rows quote laws.
 pub const RULES_SEED: &[u8] = include_bytes!("../rules_seed_v1.json");

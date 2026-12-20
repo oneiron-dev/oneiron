@@ -555,7 +555,7 @@ fn a_row_written_from_a_place_whose_sources_memory_does_not_answer_is_not_writte
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.1.0 3a26ff7e2d13bf18b91a47802098dc87ce0a6d6a32ff985b5c7055c3024253b8",
+        "0.2.0 a3abce2e26a1d34791ad19d3cf0cfc9cfcb87d3506b0a5a29e2dbd5c35357d32",
     );
 }
 

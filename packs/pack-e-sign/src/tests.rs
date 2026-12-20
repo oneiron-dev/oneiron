@@ -268,7 +268,7 @@ fn the_expirys_job_is_tried_again_after_a_failed_try() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 cba59004e8e6feae68b8c126803f638110e21dc49f0c0a841437459342a86b20",
+        "0.3.0 53e4b121dd246e64f4037bebe3f803c148619994ab6442446d4afc31f40359f3",
     );
 }
 
