@@ -997,12 +997,13 @@ fn upgrade(
     catalogue_move(&pv::UPGRADE, cx, view, input, facts)
 }
 
-/// `pack.accept_upgrade` (need CODEH-N4): the Owner takes a pack's changed declaration in ONE act. The input is the
-/// new declaration (the one this program links, as `pack.install` takes one). By the Owner's own hand alone: no other
-/// key, and no pack's body, moves a pin or widens a pack's Grant. In this one commit the pin moves to the new
-/// declaration, the Grant that came with the old pin counts under the new hash, and the Owner gives the pack what the
-/// new declaration asks beyond what it holds (recorded against the new hash). The test run of new code stays owed
-/// and its verdict is recorded on the active row, as after `pack.lift_hold`. A refusal writes nothing.
+/// `pack.accept_upgrade` (need CODEH-N4): takes a pack's changed declaration in ONE act. The input is the
+/// new declaration (the one this program links, as `pack.install` takes one). By a direct call with Owner access
+/// alone: no pack's body moves a pin or widens a pack's Grant. In this one commit the pin moves to the new
+/// declaration, the Grant that came with the old pin counts under the new hash, and the actual installer gives the
+/// pack what the new declaration asks beyond what it holds and what that installer may give (recorded against the new
+/// hash). The test run of new code stays owed and its verdict is recorded on the active row, as after
+/// `pack.lift_hold`. A refusal writes nothing.
 fn accept_upgrade(
     cx: &ActContext,
     view: &dyn View,
@@ -1029,9 +1030,7 @@ fn accepted(
     facts: &CoreFacts<'_>,
 ) -> Result<Moved, Refusal> {
     let decl = declaration(&pv::ACCEPT_UPGRADE, cx, input)?;
-    let owners_own = core_grant::HolderPerson::as_person(&cx.actor)
-        .is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people));
-    if !owners_own || facts.called_by.is_some() {
+    if facts.called_by.is_some() || !facts.owner_access().is_open() {
         return Err(Refusal::new(
             core_pack::words::UPGRADE_WAITS,
             format!(
