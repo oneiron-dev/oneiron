@@ -24,7 +24,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Sh
 // marked `Carried`, the carrier's own, confers no standing).
 // 0.8.0: the read talk.read.last_activity, for each room a caller names the moment of the
 // newest turn it is shown there.
-pub const VERSION: Version = Version::new(0, 16, 0);
+pub const VERSION: Version = Version::new(0, 17, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;

@@ -16,7 +16,7 @@ use proofs_host::{Build, LetIn, Vault};
 const TEST: Purpose = Purpose::new("notes.read_row_key");
 
 /// The pin of `declaration()` at VERSION 0.3.0, the line `declaration_pin` already holds.
-const PIN: &str = "0.4.0 9f6c9111ae6901c8ad169ca9a84475756ab75ba18b41e3c91c1780a26c1d8372";
+const PIN: &str = "0.5.0 ad8136a30248c594c779caf47937eaf446d6391c2fd9ae1e65612fd2808f0f0d";
 
 fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home"]))
