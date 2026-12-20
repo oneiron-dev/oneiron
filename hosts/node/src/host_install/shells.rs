@@ -27,10 +27,13 @@ pub(super) fn run(to: &str, from: Option<&str>, no_shell_changes: bool) -> ExitC
             return ExitCode::FAILURE;
         }
     };
-    if let Err(message) = preflight(&engine_home, no_shell_changes) {
-        eprintln!("host init: {message}");
-        return ExitCode::FAILURE;
-    }
+    let plan = match preflight(&engine_home, no_shell_changes) {
+        Ok(plan) => plan,
+        Err(message) => {
+            eprintln!("host init: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let installed = match super::install(Path::new(to), from) {
         Ok(path) => path,
         Err(error) => {
@@ -41,17 +44,23 @@ pub(super) fn run(to: &str, from: Option<&str>, no_shell_changes: bool) -> ExitC
     if !no_shell_changes {
         println!("{}", installed.display());
     }
-    apply_shells(&engine_home, no_shell_changes)
+    apply_shells(&engine_home, plan)
 }
 
-fn apply_shells(engine_home: &str, no_shell_changes: bool) -> ExitCode {
-    let args: Vec<&str> = if no_shell_changes {
+enum ShellPlan {
+    Preview,
+    ZshOnly,
+    Both,
+}
+
+fn apply_shells(engine_home: &str, plan: ShellPlan) -> ExitCode {
+    let args: Vec<&str> = if matches!(plan, ShellPlan::Preview) {
         vec!["--to", engine_home, "--no-shell-changes"]
     } else {
         vec!["--to", engine_home]
     };
     let zsh_code = crate::init_zsh_path::main("oneiron", &args);
-    if zsh_code != ExitCode::SUCCESS {
+    if zsh_code != ExitCode::SUCCESS || matches!(plan, ShellPlan::ZshOnly) {
         return zsh_code;
     }
     let _suppress_path = SuppressPath::new();
@@ -106,7 +115,7 @@ fn resolve_engine_home(to: &str) -> Result<String, String> {
         .map_err(|_| "engine home is not valid UTF-8".to_string())
 }
 
-fn preflight(engine_home: &str, no_shell_changes: bool) -> Result<(), String> {
+fn preflight(engine_home: &str, no_shell_changes: bool) -> Result<ShellPlan, String> {
     preflight_with_env(
         std::env::var_os("HOME"),
         std::env::var_os("ZDOTDIR"),
@@ -122,12 +131,29 @@ fn preflight_with_env(
     xdg_raw: Option<OsString>,
     engine_home: &str,
     no_shell_changes: bool,
-) -> Result<(), String> {
+) -> Result<ShellPlan, String> {
     let (home_display, home_canon) = validate_home(home_raw)?;
-    validate_engine_bin(&home_display, &home_canon, engine_home)?;
-    preflight_zsh(&home_display, &home_canon, zdotdir_raw, no_shell_changes)?;
-    preflight_fish(&home_display, &home_canon, xdg_raw, no_shell_changes)?;
-    Ok(())
+    let engine_canon = validate_engine_bin(&home_display, &home_canon, engine_home)?;
+    let zshrc = preflight_zsh(&home_display, &home_canon, zdotdir_raw, no_shell_changes)?;
+    let (fish_file, fish_present) =
+        preflight_fish(&home_display, &home_canon, xdg_raw, no_shell_changes)?;
+    for target in [zshrc, fish_file] {
+        if engine_canon.starts_with(&target) || Path::new(engine_home).starts_with(&target) {
+            return Err(format!(
+                "destination conflicts with startup file {}",
+                target.display()
+            ));
+        }
+    }
+
+    // Installing into the fish directory can create it, but that must not opt in to fish setup.
+    Ok(if no_shell_changes {
+        ShellPlan::Preview
+    } else if fish_present {
+        ShellPlan::Both
+    } else {
+        ShellPlan::ZshOnly
+    })
 }
 
 fn validate_home(raw: Option<OsString>) -> Result<(PathBuf, PathBuf), String> {
@@ -156,9 +182,9 @@ fn validate_engine_bin(
     home_display: &Path,
     home_canon: &Path,
     engine_home: &str,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let engine_clean = clean_absolute_path(Path::new(engine_home), "engine home")?;
-    resolve_in_home(home_canon, &engine_clean, "engine home")?;
+    let engine_canon = resolve_in_home(home_canon, &engine_clean, "engine home")?;
     let bin_raw = engine_clean.join(BIN_DIR);
     let bin_canon = resolve_in_home(home_canon, &bin_raw, "bin directory")?;
     let rel = bin_canon.strip_prefix(home_canon).map_err(|_| {
@@ -176,7 +202,8 @@ fn validate_engine_bin(
     let bin_canon_text = bin_canon
         .to_str()
         .ok_or_else(|| "resolved bin directory path is not valid UTF-8".to_string())?;
-    check_bin_entry(bin_canon_text)
+    check_bin_entry(bin_canon_text)?;
+    Ok(engine_canon)
 }
 
 fn preflight_zsh(
@@ -184,24 +211,23 @@ fn preflight_zsh(
     home_canon: &Path,
     zdotdir_raw: Option<OsString>,
     no_shell_changes: bool,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let (zdot_display, zdot_canon) = validate_zdotdir(home_display, home_canon, zdotdir_raw)?;
     let target_display = zdot_display.join(ZSHRC_NAME);
     let target_text = target_display
         .to_str()
         .ok_or_else(|| "startup target path is not valid UTF-8".to_string())?;
     check_no_line_breaks(target_text, "startup target path")?;
-    if no_shell_changes {
-        return Ok(());
-    }
-    if let Some(bytes) = read_existing_regular(&zdot_canon.join(ZSHRC_NAME))?
+    let target = zdot_canon.join(ZSHRC_NAME);
+    if !no_shell_changes
+        && let Some(bytes) = read_existing_regular(&target)?
         && count_managed_zsh_lines(&bytes) > 1
     {
         return Err(
             "refusing to edit startup file: found multiple `# oneiron PATH` lines".to_string(),
         );
     }
-    Ok(())
+    Ok(target)
 }
 
 fn validate_zdotdir(
@@ -244,7 +270,7 @@ fn preflight_fish(
     home_canon: &Path,
     xdg_raw: Option<OsString>,
     no_shell_changes: bool,
-) -> Result<(), String> {
+) -> Result<(PathBuf, bool), String> {
     let (config_clean, label) = match xdg_raw.filter(|v| Path::new(v).is_absolute()) {
         Some(value) => (
             clean_absolute_path(Path::new(&value), "XDG_CONFIG_HOME")?,
@@ -255,7 +281,9 @@ fn preflight_fish(
     let config_canon = resolve_in_home(home_canon, &config_clean, label)?;
     let fish_raw = config_canon.join(FISH_DIR);
     match fs::symlink_metadata(&fish_raw) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok((fish_raw.join(CONF_D_DIR).join(MANAGED_FISH_FILE), false));
+        }
         Err(err) => {
             return Err(format!(
                 "cannot inspect fish config directory {}: {err}",
@@ -279,17 +307,16 @@ fn preflight_fish(
         .to_str()
         .ok_or_else(|| "startup target path is not valid UTF-8".to_string())?;
     check_no_line_breaks(target_text, "startup target path")?;
-    if no_shell_changes {
-        return Ok(());
-    }
-    if let Some(bytes) = read_existing_regular(&conf_d_canon.join(MANAGED_FISH_FILE))?
+    let target = conf_d_canon.join(MANAGED_FISH_FILE);
+    if !no_shell_changes
+        && let Some(bytes) = read_existing_regular(&target)?
         && !starts_with_marker_line(&bytes)
     {
         return Err(
             "refusing to overwrite startup file: does not start with `# oneiron PATH`".to_string(),
         );
     }
-    Ok(())
+    Ok((target, true))
 }
 
 fn clean_absolute_path(raw: &Path, label: &str) -> Result<PathBuf, String> {

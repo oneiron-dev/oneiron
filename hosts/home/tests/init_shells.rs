@@ -145,6 +145,22 @@ impl EnvDirs {
             .unwrap()
     }
 
+    fn install_shells(&self, to: &Path, staged: &Path, preview: bool) -> Output {
+        let mut args = vec![
+            "host",
+            "init",
+            "--shells",
+            "--to",
+            to.to_str().unwrap(),
+            "--from",
+            staged.to_str().unwrap(),
+        ];
+        if preview {
+            args.push("--no-shell-changes");
+        }
+        self.run_oneiron(Path::new(ONEIRON), OsStr::new(SYSTEM_PATH), &args)
+    }
+
     fn expected_previews(&self, path_env: &OsStr) -> (String, String) {
         let engine = self.engine.to_str().unwrap();
         let zsh_out = self.run_oneiron(
@@ -667,6 +683,68 @@ fn missing_fish_dir_skips_fish_cleanly_while_updating_zsh() {
         stdout_str(&zsh_run),
         format!("{}\nzsh-only-ok\n", env.installed_exe().display())
     );
+}
+
+#[test]
+fn installing_into_missing_fish_dir_keeps_fish_startup_absent() {
+    let _guard = EXEC_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let path_env = OsStr::new(SYSTEM_PATH);
+    for preview in [true, false] {
+        let mut env = EnvDirs::new(false);
+        env.engine = env.fish_dir();
+        let staged = stage_fixture(&env.root().join("stage"), "zsh-only");
+        let (zsh_preview, fish_preview) = env.expected_previews(path_env);
+        assert!(!env.fish_dir().exists());
+
+        let out = env.install_shells(&env.engine, &staged, preview);
+        assert!(out.status.success(), "{}", stderr_str(&out));
+        assert_eq!(
+            fs::read(env.installed_exe()).unwrap(),
+            fs::read(&staged).unwrap()
+        );
+        assert!(!env.fish_conf_d().exists());
+        if preview {
+            assert_eq!(stdout_str(&out), format!("{zsh_preview}{fish_preview}"));
+            assert!(!env.zshrc().exists());
+        } else {
+            assert_eq!(fs::read_to_string(env.zshrc()).unwrap(), zsh_preview);
+            fs::remove_file(staged).unwrap();
+            let run = env.run_zsh(&find_zsh(), path_env, "whence -p oneiron\noneiron\n");
+            assert!(run.status.success(), "{}", stderr_str(&run));
+            assert_eq!(
+                stdout_str(&run),
+                format!("{}\nzsh-only\n", env.installed_exe().display())
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_install_at_or_below_startup_files_before_writing() {
+    let _guard = EXEC_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    for fish_present in [true, false] {
+        let env = EnvDirs::new(fish_present);
+        if fish_present {
+            fs::create_dir(env.fish_conf_d()).unwrap();
+        }
+        let staged = stage_fixture(&env.root().join("stage"), "not-installed");
+        for to in [
+            env.zshrc(),
+            env.zshrc().join("nested"),
+            env.fish_managed(),
+            env.fish_managed().join("nested"),
+        ] {
+            for preview in [true, false] {
+                let out = env.install_shells(&to, &staged, preview);
+                assert_eq!(out.status.code(), Some(1), "{to:?} preview={preview}");
+                assert!(!to.join("bin/oneiron").exists());
+                assert!(!env.zshrc().exists());
+                assert!(!env.fish_managed().exists());
+                assert_eq!(env.fish_conf_d().exists(), fish_present);
+                assert_eq!(env.fish_dir().exists(), fish_present);
+            }
+        }
+    }
 }
 
 #[test]
