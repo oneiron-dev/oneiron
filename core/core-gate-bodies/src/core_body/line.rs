@@ -3,6 +3,15 @@
 //! a hold back; write off a hold (an Owner's act); move the issuer. Holding and settling are steps
 //! of the Gate's `call` (LN-3, LN-4), not verbs.
 
+#[path = "spend.rs"]
+mod spend;
+
+use super::vault::ReceiptsCursor;
+use core_base::Id;
+use core_gate_read::types::{CallId, ReceiptId};
+use core_line::{HeldFor, Unit};
+use core_rows::scope::{Moment, Place};
+
 use super::{args, effects, output, read, this_machine, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
@@ -11,8 +20,108 @@ use core_line::{HandOnBasis, HoldId, LineCount, LineId, LineRow, LineSpec, NotHa
 use core_machine::MachineId;
 use core_pack_api::{ActContext, Undo};
 use core_base::register::{Name, Refusal};
-use core_rows::store::{Batch, View};
+use core_rows::store::View;
 use serde::{Deserialize, Serialize};
+
+pub const SPEND: Name = Name::new("line.spend");
+pub const SPEND_ASK: Name = Name::new("line.spend_ask");
+pub const SPEND_PAGE: Name = Name::new("line.spend_page");
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpendAsk {
+    pub line: LineId,
+    pub from: Moment,
+    pub to: Moment,
+    pub under: Option<Id>,
+    pub after: Option<ReceiptsCursor>,
+    pub size: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpendOperation {
+    Turn(Id),
+    Job { order: Id, attempt: u16 },
+    Act(CallId),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Transition {
+    Reserved,
+    Intended,
+    Accepted,
+    Unknown,
+    Returned,
+    Settled,
+    Adjusted,
+    Resolved,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpendEntry {
+    pub at: Moment,
+    pub receipt: ReceiptId,
+    pub call: CallId,
+    pub place: Place,
+    pub under: Vec<Id>,
+    pub line: LineId,
+    pub generation: u64,
+    pub hold: HoldId,
+    pub take: u32,
+    pub held_for: HeldFor,
+    pub effect: Id,
+    pub operation: SpendOperation,
+    pub provider: String,
+    pub account: String,
+    pub payer: Id,
+    pub person: Id,
+    pub parents: Vec<Id>,
+    pub period: String,
+    pub from: Moment,
+    pub until: Moment,
+    pub unit: Unit,
+    pub policy: Id,
+    pub policy_revision: u64,
+    pub quote: Id,
+    pub quantum_ms: u64,
+    pub units: u64,
+    pub transition: Transition,
+    pub amount: u64,
+    pub charged: u64,
+    pub reported: Option<u64>,
+    pub returned: u64,
+    pub exposure: u64,
+    pub occupied: bool,
+    pub occupied_ms: Option<u64>,
+    pub cash: Option<u64>,
+    pub evidence: Option<Id>,
+    pub corrects: Option<ReceiptId>,
+    pub suspended: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Group {
+    Line,
+    Provider(String),
+    Account { provider: String, account: String },
+    Person(Id),
+    Job(Id),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpendTotal {
+    pub group: Group,
+    pub unit: Unit,
+    pub period: String,
+    pub from: Moment,
+    pub until: Moment,
+    pub actual: u64,
+    pub exposure: u64,
+    pub slots: u32,
+    pub returned: u64,
+    pub remaining: Option<u64>,
+    pub cash: Option<u64>,
+    pub suspended: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpendPage {
+    pub entries: Vec<SpendEntry>,
+    pub next: Option<ReceiptsCursor>,
+    pub totals: Vec<SpendTotal>,
+}
 
 pub const OPEN: Name = Name::new("line.open");
 pub const READ: Name = Name::new("line.read");
@@ -63,6 +172,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
         CoreVerb { decl: write(OPEN, "line.line_spec", "line.line_id", classes::BILLING, Undo::Unstated, &lines, &[], powers::BILLING), run: open },
         CoreVerb { decl: read(READ, "line.line_args", "line.line_seen", powers::BILLING), run: read_line },
+        CoreVerb {
+            decl: read(SPEND, "line.spend_ask", "line.spend_page", SPEND),
+            run: read_spend,
+        },
         CoreVerb { decl: write(GIVE_BACK, "line.give_back_args", "line.nothing", classes::BILLING, Undo::OneWay, &lines, &[], powers::BILLING), run: give_back },
         // The effect may have happened: money that left is no longer counted against the line.
         CoreVerb { decl: write(WRITE_OFF, "line.write_off_args", "line.nothing", classes::BILLING, Undo::OneWay, &lines, &[], WRITE_OFF), run: write_off },
@@ -88,8 +201,37 @@ fn read_line(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     let a: LineArgs = args(&READ, input)?;
     let reach = crate::core_body::within_reach(cx, view, facts, powers::BILLING);
     let line = core_line::read_line(&reach, &a.line).ok_or_else(|| Refusal::new(super::words::ROW_MISSING, "no such line here"))?;
-    let LineCount { held, spent, .. } = core_line::read_line_count(view, &a.line)?;
-    Ok(CoreAnswer { output: output(&LineSeen { line, held, spent }), batch: Batch::new(), acts: Vec::new() })
+    let seen = with_count(view, &a.line, line)?;
+    Ok(CoreAnswer {
+        output: output(&seen),
+        ..Default::default()
+    })
+}
+
+// Both reads use the count of the requested key across every generation, never
+// a count inferred from a subset of the receipts.
+fn with_count(view: &dyn View, id: &LineId, line: LineRow) -> Result<LineSeen, Refusal> {
+    let LineCount { held, spent } = core_line::read_line_count(view, id)?;
+    Ok(LineSeen { line, held, spent })
+}
+
+fn read_spend(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let ask = spend::ask(input)?;
+    let reach = crate::core_body::within_reach(cx, view, facts, SPEND);
+    let missing = || Refusal::new(super::words::ROW_MISSING, "no such line here");
+    let line = core_line::read_line(view, &ask.line)
+        .filter(|line| reach.covers(&line.place) || cx.place.is_inside(&line.place))
+        .ok_or_else(missing)?;
+    let page = spend::page(cx, &reach, facts, line, ask)?;
+    Ok(CoreAnswer {
+        output: output(&page),
+        ..Default::default()
+    })
 }
 
 fn give_back(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -179,6 +321,8 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<LineId>(Name::new("line.line_id"));
     w.form::<LineArgs>(Name::new("line.line_args"));
     w.form::<LineSeen>(Name::new("line.line_seen"));
+    w.form::<SpendAsk>(SPEND_ASK);
+    w.form::<SpendPage>(SPEND_PAGE);
     w.form::<GiveBackArgs>(Name::new("line.give_back_args"));
     w.form::<WriteOffArgs>(Name::new("line.write_off_args"));
     w.form::<MoveIssuerArgs>(Name::new("line.move_issuer_args"));
