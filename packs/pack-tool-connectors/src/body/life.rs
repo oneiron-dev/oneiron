@@ -8,16 +8,20 @@
 
 use super::listing::{declaration_hash, shape_of, with_shape};
 use super::{
-    ToolsBody, encode, owner_only, put, qualification_key, read, refuse, server_answer, server_key,
-    server_row, tool_key, tool_row, tool_rows,
+    ToolsBody, delegated_report_hash, encode, put, qualification_key, read, refuse, server_answer,
+    server_key, server_row, tool_key, tool_row, tool_rows,
 };
 use crate::declaration_drift::{DeclarationDrift, ResolvedDeclaration, ToolDeclaration};
 use crate::forms::*;
-use crate::qualification_receipt::{OWNER_ATTESTED_QUALIFICATION_SUITE, QualificationReceipt};
+use crate::qualification_receipt::{
+    DELEGATED_ATTESTED_QUALIFICATION_SUITE, OWNER_ATTESTED_QUALIFICATION_SUITE,
+    QualificationReceipt,
+};
 use crate::slate_forms as slate;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::grant::OwnerAccess;
 use core_pack_api::rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, RowKey, View};
@@ -723,7 +727,13 @@ impl ToolsBody {
         core: &dyn CoreCalls,
         args: AdmitFlaggedArgs,
     ) -> Result<Answer, Stop> {
-        owner_only(cx, core, "admits a tool the screen kept out")?;
+        if !core.owner_access().is_open() {
+            return Err(refuse(
+                words::OWNER_ONLY,
+                "only the Owner, by his own call, admits a tool the screen kept out",
+            )
+            .into());
+        }
         let (at, mut row) = server_row(cx, view, args.server)?;
         super::modern::guard_live_server(cx, view, args.server, &at, &row)?;
         switched_on(&row)?;
@@ -783,7 +793,16 @@ impl ToolsBody {
         core: &dyn CoreCalls,
         args: AttestArgs,
     ) -> Result<Answer, Refusal> {
-        owner_only(cx, core, "attests a server")?;
+        let delegated = match core.owner_access() {
+            OwnerAccess::Closed => {
+                return Err(refuse(
+                    words::OWNER_ONLY,
+                    "only the Owner, by his own call, attests a server",
+                ));
+            }
+            OwnerAccess::Direct => false,
+            OwnerAccess::Named { .. } | OwnerAccess::SettingOpen => true,
+        };
         let (at, mut row) = server_row(cx, view, args.server)?;
         if row.state == ServerState::Removed {
             return Err(refuse(words::NO_SUCH_SERVER, "the server is removed"));
@@ -792,24 +811,45 @@ impl ToolsBody {
         if row.declaration_hash != args.declaration_hash {
             return Err(stale(&row.declaration_hash));
         }
-        let report_hash = super::hex(&Id::of(
-            crate::purposes::DECLARATION,
-            &[
-                b"owner_attested",
-                &cx.actor.id.to_stored(),
-                row.declaration_hash.as_bytes(),
-            ],
-        ));
-        let receipt = QualificationReceipt::owner_attested(
-            report_hash,
-            row.revision.clone(),
-            *row.declaration_hash.as_bytes(),
-            cx.at.0 / 1000,
-        )
-        .map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
-        receipt
-            .validate_as(OWNER_ATTESTED_QUALIFICATION_SUITE)
+        let (receipt, attested_by, supporting_act, ending_word) = if delegated {
+            let report_hash = delegated_report_hash(cx.actor.id, cx.act, row.declaration_hash);
+            let receipt = QualificationReceipt::delegated_attested(
+                report_hash,
+                row.revision.clone(),
+                *row.declaration_hash.as_bytes(),
+                cx.at.0 / 1000,
+            )
             .map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
+            receipt
+                .validate_as(DELEGATED_ATTESTED_QUALIFICATION_SUITE)
+                .map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
+            (
+                receipt,
+                Some(cx.actor.id),
+                Some(cx.act),
+                words::DELEGATED_ATTESTED,
+            )
+        } else {
+            let report_hash = super::hex(&Id::of(
+                crate::purposes::DECLARATION,
+                &[
+                    b"owner_attested",
+                    &cx.actor.id.to_stored(),
+                    row.declaration_hash.as_bytes(),
+                ],
+            ));
+            let receipt = QualificationReceipt::owner_attested(
+                report_hash,
+                row.revision.clone(),
+                *row.declaration_hash.as_bytes(),
+                cx.at.0 / 1000,
+            )
+            .map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
+            receipt
+                .validate_as(OWNER_ATTESTED_QUALIFICATION_SUITE)
+                .map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
+            (receipt, None, None, words::OWNER_ATTESTED)
+        };
         let tools: Vec<ToolRow> = tool_rows(cx, view, args.server)
             .into_iter()
             .map(|(_, _, tool)| tool)
@@ -831,25 +871,64 @@ impl ToolsBody {
                 .filter(|t| t.state == ToolState::Admitted && before.contains(&t.hash))
                 .map(|t| t.hash),
         );
+        let memory = core.memory();
+        let writer = WriteContext {
+            writer: memory.writer().unwrap_or(Writer {
+                id: cx.actor.id,
+                class: WriterClass::Human,
+            }),
+            at: cx.at,
+        };
+        let source = match writer.writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::ToolOutput,
+        };
+        let (evidence_text, evidence_fields) = if delegated {
+            let actor_hex = super::hex(&cx.actor.id);
+            let act_hex = super::hex(&cx.act);
+            let text = format!(
+                "{} {} {} {} {} {}",
+                receipt.suite,
+                receipt.report_hash,
+                receipt.protocol_revision,
+                super::hex(&row.declaration_hash),
+                actor_hex,
+                act_hex,
+            );
+            let fields = BTreeMap::from([
+                ("suite".to_owned(), receipt.suite.clone()),
+                ("report_hash".to_owned(), receipt.report_hash.clone()),
+                ("attested_by".to_owned(), actor_hex),
+                ("supporting_act".to_owned(), act_hex),
+            ]);
+            (text, fields)
+        } else {
+            (
+                format!(
+                    "{} {} {} {}",
+                    receipt.suite,
+                    receipt.report_hash,
+                    receipt.protocol_revision,
+                    super::hex(&row.declaration_hash)
+                ),
+                BTreeMap::new(),
+            )
+        };
         // TOOLS-N8: the receipt kept as evidence is a Record of Memory's written FROM the server's row this batch
         // puts: the server row's readers read it, and an erase of that row takes it by its lineage.
         let evidence = NewRecord {
             place: at.place,
-            text: format!(
-                "{} {} {} {}",
-                receipt.suite,
-                receipt.report_hash,
-                receipt.protocol_revision,
-                super::hex(&row.declaration_hash)
-            ),
-            fields: Default::default(),
-            source: Source::UserStated,
+            text: evidence_text,
+            fields: evidence_fields,
+            source,
             level: level::PUBLIC,
             written_from: vec![server_key(args.server)],
             origin: [
                 args.server.to_stored().as_slice(),
                 row.declaration_hash.as_bytes(),
                 &cx.at.0.to_be_bytes(),
+                &cx.act.to_stored(),
             ]
             .concat(),
         };
@@ -860,6 +939,8 @@ impl ToolsBody {
             declaration_hash: row.declaration_hash,
             qualified_at_ms: cx.at.0,
             shapes: shapes.into_iter().collect(),
+            attested_by,
+            supporting_act,
         };
         row.qualified_for = Some(row.declaration_hash);
         if row.state == ServerState::Stamped {
@@ -881,21 +962,13 @@ impl ToolsBody {
             .iter()
             .find(|kind| kind.name == kinds::EVIDENCE)
             .expect("the pack declares its evidence kind");
-        let memory = core.memory();
-        let writer = WriteContext {
-            writer: memory.writer().unwrap_or(Writer {
-                id: cx.actor.id,
-                class: WriterClass::Human,
-            }),
-            at: cx.at,
-        };
         let (_, written) = memory.put_record_in_batch(view, kind, &writer, evidence, &batch)?;
         Ok(Answer {
             output: encode(&server_answer(args.server, &row, &tools)),
             batch: batch.and(written),
             ..Answer::default()
         }
-        .ending_in(words::OWNER_ATTESTED))
+        .ending_in(ending_word))
     }
 
     /// Switches a server off, or removes it: nothing of it is called, and nothing already journalled leaves. Its

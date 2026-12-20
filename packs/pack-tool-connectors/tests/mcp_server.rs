@@ -1371,6 +1371,8 @@ fn unverified_legacy_july_row_never_grandfathered_and_makes_zero_requests() {
         declaration_hash: decl_hash,
         qualified_at_ms: 1,
         shapes: vec![hash],
+        attested_by: None,
+        supporting_act: None,
     };
 
     let mut rows = BTreeMap::new();

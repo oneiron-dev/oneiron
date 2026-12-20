@@ -42,10 +42,12 @@ impl ToolsBody {
         cx: &ActContext,
         view: &dyn View,
         server: core_pack_api::base::fingerprint::Id,
+        server_name: &str,
         tool: &ToolRow,
     ) -> Result<(), Refusal> {
-        let qualified =
-            super::qualification(view, server).is_some_and(|q| q.shapes.contains(&tool.hash));
+        let qualified = super::qualification(view, server).is_some_and(|q| {
+            super::qualification_is_valid(&q, server_name) && q.shapes.contains(&tool.hash)
+        });
         let must_qualify = super::modern::requalification_required(view, server);
         if !qualified && (must_qualify || !self.switch(cx, &keys::CALL_UNQUALIFIED)) {
             let msg = format!(
@@ -88,7 +90,7 @@ impl ToolsBody {
         }
         // A qualification is of the exact shape: the receipt names the tool shapes it was made for, and a shape
         // admitted or changed since waits for its own (old `lifecycle/manifest_ops.rs`).
-        self.check_qualified(cx, view, args.server, &tool)?;
+        self.check_qualified(cx, view, args.server, &server.name, &tool)?;
         // A stated price is held on the payer's line before the request, or no request is made: no line can hold a
         // tool's price yet (TOOLS-N1), so a call of a priced tool is refused here.
         if tool.price_micros.is_some() {

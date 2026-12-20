@@ -187,9 +187,18 @@ pub mod words {
     pub const FLAGGED: Name = Name::new("tools.flagged");
     pub const ADMITTED: Name = Name::new("tools.admitted");
     pub const OWNER_ATTESTED: Name = Name::new("tools.owner_attested");
+    pub const DELEGATED_ATTESTED: Name = Name::new("tools.delegated_attested");
     pub const STAGED: Name = Name::new("tools.staged");
     pub const CALLED: Name = Name::new("tools.called");
-    pub const RECEIPT_WORDS: [Name; 6] = [REGISTERED, FLAGGED, ADMITTED, OWNER_ATTESTED, STAGED, CALLED];
+    pub const RECEIPT_WORDS: [Name; 7] = [
+        REGISTERED,
+        FLAGGED,
+        ADMITTED,
+        OWNER_ATTESTED,
+        DELEGATED_ATTESTED,
+        STAGED,
+        CALLED,
+    ];
 
     /// The server is not active, its tool is not admitted, or neither the probes nor the Owner vouched for it
     /// (the Setting `tools.call.unqualified` lets a call through without).

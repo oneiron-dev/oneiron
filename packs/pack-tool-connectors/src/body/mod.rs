@@ -129,11 +129,53 @@ pub(crate) fn qualification_key(server: Id) -> RowKey {
     RowKey::new(kinds::QUALIFICATION, under(server, b"/qualification"))
 }
 
-/// The qualification receipt of a server, when one stands.
+/// The deterministic `report_hash` of a delegated attestation: binds the tag, actual actor,
+/// supporting act id and server declaration hash.
+pub(crate) fn delegated_report_hash(
+    actor: Id,
+    supporting_act: Id,
+    declaration_hash: Id,
+) -> String {
+    hex(&Id::of(
+        purposes::DECLARATION,
+        &[
+            b"delegated_attested",
+            &actor.to_stored(),
+            &supporting_act.to_stored(),
+            declaration_hash.as_bytes(),
+        ],
+    ))
+}
+
+/// Validates a stored [`QualificationRow`] on re-read against `QualificationReceipt::validate_for_server`
+/// and delegated attestation provenance invariants.
+pub(crate) fn qualification_is_valid(q: &QualificationRow, server_name: &str) -> bool {
+    let receipt = crate::qualification_receipt::QualificationReceipt {
+        suite: q.suite.clone(),
+        report_hash: q.report_hash.clone(),
+        protocol_revision: q.revision.clone(),
+        manifest_hash: *q.declaration_hash.as_bytes(),
+        qualified_at: q.qualified_at_ms / 1000,
+    };
+    if receipt.validate_for_server(server_name, None).is_err() {
+        return false;
+    }
+    if q.suite == crate::qualification_receipt::DELEGATED_ATTESTED_QUALIFICATION_SUITE {
+        let (Some(actor), Some(supporting_act)) = (q.attested_by, q.supporting_act) else {
+            return false;
+        };
+        q.report_hash == delegated_report_hash(actor, supporting_act, q.declaration_hash)
+    } else {
+        q.attested_by.is_none() && q.supporting_act.is_none()
+    }
+}
+
+/// The qualification receipt of a server, when one stands and validates.
 pub(crate) fn qualification(view: &dyn View, server: Id) -> Option<QualificationRow> {
     view.get(&qualification_key(server))
         .filter(|row| row.kind == kinds::QUALIFICATION)
         .and_then(|row| row.read_in_form::<QualificationRow>().ok())
+        .filter(|q| qualification_is_valid(q, ""))
 }
 
 pub(crate) fn refuse(word: Name, text: impl Into<String>) -> Refusal {
@@ -282,7 +324,7 @@ impl ToolsBody {
         core: &dyn CoreCalls,
         asked: CatalogArgs,
     ) -> Catalog {
-        let owner = owner_only(cx, core, "").is_ok();
+        let mut owner_open: Option<bool> = None;
         let mut catalog = Catalog {
             servers: Vec::new(),
             tools: Vec::new(),
@@ -312,8 +354,9 @@ impl ToolsBody {
             for (_, _, t) in tool_rows(cx, view, server) {
                 let kept = kept_from_readers(&t);
                 let description = if kept { String::new() } else { t.description };
-                let name = if kept && t.name_trips && !owner {
-                    String::new()
+                let name = if kept && t.name_trips {
+                    let open = *owner_open.get_or_insert_with(|| core.owner_access().is_open());
+                    if open { t.name } else { String::new() }
                 } else {
                     t.name
                 };
@@ -347,12 +390,11 @@ impl ToolsBody {
     ) -> Result<ToolDescribed, Refusal> {
         server_row(cx, view, asked.server)?;
         let (_, _, tool) = tool_row(cx, view, asked.server, &asked.tool)?;
-        if kept_from_readers(&tool) && owner_only(cx, core, "").is_err() {
+        if kept_from_readers(&tool) && !core.owner_access().is_open() {
             return Err(refuse(
                 words::NOT_ADMITTED,
                 format!(
-                    "the screen kept this tool out ({}); the Owner may admit it with {}",
-                    tool.finding.as_deref().unwrap_or("flagged"),
+                    "the screen kept this tool out; the Owner may admit it with {}",
                     verbs::ADMIT_FLAGGED
                 ),
             ));

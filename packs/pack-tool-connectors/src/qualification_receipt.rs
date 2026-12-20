@@ -19,6 +19,8 @@ pub const BUILTIN_PROBE_QUALIFICATION_SUITE: &str = "oneiron.connector.builtin_p
 pub const PROXY_ADMISSION_QUALIFICATION_SUITE: &str = "oneiron.connector.proxy_admission.v1";
 /// The receipt an Owner-attested server activates under.
 pub const OWNER_ATTESTED_QUALIFICATION_SUITE: &str = "oneiron.connector.owner_attested.v1";
+/// The receipt a delegated-attested server activates under.
+pub const DELEGATED_ATTESTED_QUALIFICATION_SUITE: &str = "oneiron.connector.delegated_attested.v1";
 
 const INVALID_RECEIPT: &str = "invalid connector qualification receipt";
 
@@ -77,15 +79,23 @@ impl QualificationReceipt {
         Self::made(OWNER_ATTESTED_QUALIFICATION_SUITE, report_hash, protocol_revision, manifest_hash, qualified_at)
     }
 
-    /// A server's receipt: the probe suite's, the Owner's attestation, or, on the proxy's own server
-    /// (`proxy_server`, the name the spine declares for it), the proxy admission's. A caller cannot hand in a
-    /// report it graded itself: any other suite is refused.
+    /// A delegated-attested server; its digest names the delegated actor, the supporting act and the declaration hash.
+    pub fn delegated_attested(report_hash: String, protocol_revision: String, manifest_hash: [u8; 32], qualified_at: u64) -> Result<Self, String> {
+        Self::made(DELEGATED_ATTESTED_QUALIFICATION_SUITE, report_hash, protocol_revision, manifest_hash, qualified_at)
+    }
+
+    /// A server's receipt: the probe suite's, the Owner's attestation, a delegated attestation, or, on the proxy's
+    /// own server (`proxy_server`, the name the spine declares for it), the proxy admission's. A caller cannot hand
+    /// in a report it graded itself: any other suite is refused.
     pub fn validate_for_server(&self, server: &str, proxy_server: Option<&str>) -> Result<(), String> {
         if self.suite == PROXY_ADMISSION_QUALIFICATION_SUITE && proxy_server == Some(server) {
             return self.validate_as(PROXY_ADMISSION_QUALIFICATION_SUITE);
         }
         if self.suite == OWNER_ATTESTED_QUALIFICATION_SUITE {
             return self.validate_as(OWNER_ATTESTED_QUALIFICATION_SUITE);
+        }
+        if self.suite == DELEGATED_ATTESTED_QUALIFICATION_SUITE {
+            return self.validate_as(DELEGATED_ATTESTED_QUALIFICATION_SUITE);
         }
         self.validate_as(CONNECTOR_QUALIFICATION_SUITE)
     }
@@ -182,5 +192,15 @@ mod tests {
             expected.extend_from_slice(json);
         }
         assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn delegated_attestation_suite_validates_for_server_and_unknown_suites_still_fail() {
+        let delegated = QualificationReceipt::delegated_attested(HASH.into(), "2025-06-18".into(), [7; 32], 1).unwrap();
+        assert_eq!(delegated.suite, DELEGATED_ATTESTED_QUALIFICATION_SUITE);
+        assert!(delegated.validate_for_server("notes", None).is_ok());
+        let mut forged = delegated.clone();
+        forged.suite = "oneiron.connector.forged.v1".into();
+        assert!(forged.validate_for_server("notes", None).is_err());
     }
 }

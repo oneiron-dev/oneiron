@@ -5,6 +5,7 @@ use crate::forms::events;
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
@@ -332,6 +333,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// The Setting keys. The three that guard outside text steering an agent, a secret leaving and data with no copy
 /// are RISKY; the cadence and the parsers' bounds are NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
+    let owner_open = |verb: Name| {
+        KeyDecl::new(
+            owner_open_key(verb.as_str()).expect("tools verb has an opening key"),
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .risky()
+    };
     let mut b = ParseBounds::default();
     let bounds = Value::Map(
         b.entries()
@@ -380,6 +390,10 @@ fn declared_keys() -> Vec<KeyDecl> {
             bounds,
             CompareRule::NotComparable,
         ),
+        owner_open(verbs::ADMIT_FLAGGED),
+        owner_open(verbs::ATTEST),
+        owner_open(verbs::DESCRIBE),
+        owner_open(verbs::CATALOG),
     ]
 }
 

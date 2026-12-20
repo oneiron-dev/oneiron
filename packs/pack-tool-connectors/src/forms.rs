@@ -222,6 +222,12 @@ pub struct QualificationRow {
     /// shapes in force that the receipt before it qualified. A tool runs only in a shape named here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<Id>,
+    /// The delegated caller who attested the server, when `suite` is delegated attestation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attested_by: Option<Id>,
+    /// The act id of the delegated attestation, bound into `report_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supporting_act: Option<Id>,
 }
 
 /// The input of `tools.register`.
