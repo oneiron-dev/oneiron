@@ -243,7 +243,10 @@ mod whose_done_result_keeps {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 fefba38c0cb5b0c98f4ccd8946faaf7fc9759e053e3cd715752ddf0a13a0ecd5");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 d656ecd0d1404a056341c350e173d58672878cc8ee327f4fedf7114b62cdfa95",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
