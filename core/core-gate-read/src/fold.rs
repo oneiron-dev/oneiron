@@ -1132,9 +1132,25 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, 
     // The owner's ruling of 1 Dec 2026 (the holder of the root always stays), in Grant's own rule: the
     // person whose key roots the vault in this state. Of two Owners who take each other's Owner
     // Grant back at one moment, the take-back of the root holder's is the one that counts for nothing.
-    let root_holder = {
+    let (root_holder, pact_opening) = {
         let s: &Folded = proved_at.unwrap_or(f);
-        s.vault.root().and_then(|r| s.people.person_of_key(&r.key))
+        let root_holder = s.vault.root().and_then(|r| s.people.person_of_key(&r.key));
+        let opening = [
+            (grant_kinds::PACT_END_V2, Name::new("grant.pact_disconnect")),
+            (grant_kinds::PACT_RESIGN, Name::new("grant.pact_resign")),
+        ]
+        .into_iter()
+        .find(|(kind, _)| kind == k)
+        .map(|(_, verb)| (signer_owner_access(s, cx, act, &verb), signer_holds(s, act, &verb)))
+        .filter(|(access, power)| {
+            matches!(
+                access,
+                core_decls::grant::OwnerAccess::Named { .. }
+                    | core_decls::grant::OwnerAccess::SettingOpen
+            ) && matches!(power, Power::Holds)
+        })
+        .map_or(core_decls::grant::OwnerAccess::Closed, |(access, _)| access);
+        (root_holder, opening)
     };
     let handed = core_grant::fold::Handed { people, role_table, chain: &chain, history: &history, rooting };
     // S1 of the pin line: a give of the Owner's role is judged after Grant's rule, over a copy of Grant's part.
@@ -1145,7 +1161,7 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, 
         .and_then(|g| core_grant::HolderPerson::as_person(&g.holder));
     let grant_before = owner_given.map(|_| f.grant.clone());
     // Card T23: the act counts for the person People says its signer proves, and for nobody else.
-    core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)?;
+    core_grant::fold::fold_act_proved_rooted_opened(&mut f.grant, act, &proves, &handed, root_holder, pact_opening)?;
     if let (Some(person), Some(before)) = (owner_given, grant_before)
         && let Err(r) = owner_keys_pinned_at_give(f, cx, act, &person)
     {
