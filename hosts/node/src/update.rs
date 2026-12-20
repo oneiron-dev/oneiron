@@ -1,98 +1,121 @@
-//! The installation update mode, kept in one file in the engine home:
-//! `$HOME/.oneiron/update-mode.json`.
+//! The installation updater and update mode, factored into three submodules:
+//! - [`policy`]: `$HOME/.oneiron/update-mode.json`, pin/unpin, and read-only policy selection.
+//! - [`place`]: safe exclusive staging, retire-before-install placement, and waiting-slot writes.
+//! - [`notice`]: rendering and reporting already-completed outcomes and paired metadata.
 //!
-//! `<program> host update` sets, pins, unpins and reports that mode. An absent
-//! file means `automatic`. A damaged file is never silently read as
-//! `automatic`: only `--mode` and `--unpin` replace it.
-//!
-//! [`offer_verified`] offers this idle installation an executable already selected and trusted,
-//! as that mode says: `automatic` makes it the command `$HOME/.oneiron/bin/oneiron`, `on-press`
-//! keeps it waiting in `$HOME/.oneiron/update-waiting` until `host update --now` installs it,
-//! and a pin refuses it.
+//! `<program> host update` sets, pins, unpins and reports that mode, and `--now` installs a
+//! waiting release. [`offer_verified`] preserves the legacy idle byte-only contract, and
+//! [`offer_release`] pairs release identity, executable bytes, and supplied change metadata
+//! atomically end-to-end.
+
+mod notice;
+mod place;
+mod policy;
 
 use serde_json::{Map, Value, json};
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-const MODE_FILE: &str = "update-mode.json";
-/// The folder of the installed command, in the engine home.
-const BIN_DIR: &str = "bin";
 /// The folder of the update that waits for `--now`, in the engine home.
 const WAITING_DIR: &str = "update-waiting";
-/// The name of the command, installed in [`BIN_DIR`] and waiting in [`WAITING_DIR`].
+/// The name of the command, installed in `bin` and waiting in [`WAITING_DIR`].
 const COMMAND: &str = "oneiron";
-/// Beside the waiting command: `{"version": ...}`, the version it is.
+/// Beside the waiting command: `{"version": ..., "changes": [...], "executable_hash": ...}`.
 const WAITING_VERSION: &str = "version.json";
-/// Number of distinct exclusive staging paths tried before failing on `AlreadyExists`.
-const STAGE_ATTEMPTS: usize = 128;
 
-static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Prior {
-    Automatic,
-    OnPress,
+/// Where a verified release's executable bytes are read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseSource {
+    /// A verified executable file on disk (read only; never executed by the updater).
+    Path(PathBuf),
+    /// Verified executable bytes already held in memory.
+    Bytes(Vec<u8>),
 }
 
-impl Prior {
-    fn as_str(self) -> &'static str {
-        match self {
-            Prior::Automatic => "automatic",
-            Prior::OnPress => "on-press",
+/// A verified release pairing its release identity (`version`), executable source, and supplied
+/// change metadata as one value from supply through placement and notice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedRelease {
+    version: String,
+    source: ReleaseSource,
+    changes: Vec<String>,
+}
+
+impl VerifiedRelease {
+    /// Pairs `version`, a verified executable at `executable`, and supplied `changes`.
+    pub fn from_path(
+        version: impl Into<String>,
+        executable: impl Into<PathBuf>,
+        changes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            version: version.into(),
+            source: ReleaseSource::Path(executable.into()),
+            changes: changes.into_iter().map(Into::into).collect(),
         }
     }
 
-    fn mode(self) -> Mode {
-        match self {
-            Prior::Automatic => Mode::Automatic,
-            Prior::OnPress => Mode::OnPress,
+    /// Pairs `version`, verified executable `bytes`, and supplied `changes`.
+    pub fn from_bytes(
+        version: impl Into<String>,
+        bytes: impl Into<Vec<u8>>,
+        changes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            version: version.into(),
+            source: ReleaseSource::Bytes(bytes.into()),
+            changes: changes.into_iter().map(Into::into).collect(),
         }
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub fn source(&self) -> &ReleaseSource {
+        &self.source
+    }
+
+    pub fn changes(&self) -> &[String] {
+        &self.changes
     }
 }
 
-#[derive(Clone)]
-enum Mode {
-    Automatic,
-    OnPress,
-    Pinned { version: String, before: Prior },
+/// The completed outcome of [`offer_release`], carrying the exact release metadata and rendered
+/// notice of what actually completed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfferOutcome {
+    /// Placed at `$HOME/.oneiron/bin/oneiron`, with any stale waiting update retired.
+    Installed {
+        version: String,
+        changes: Vec<String>,
+        notice: String,
+    },
+    /// Kept waiting in `$HOME/.oneiron/update-waiting` for `host update --now`; the installed
+    /// command was not changed.
+    Waiting {
+        version: String,
+        changes: Vec<String>,
+        notice: String,
+    },
 }
 
-impl Mode {
-    fn name(&self) -> &'static str {
-        match self {
-            Mode::Automatic => "automatic",
-            Mode::OnPress => "on-press",
-            Mode::Pinned { .. } => "pinned",
-        }
-    }
-
-    fn pinned_version(&self) -> Option<&str> {
-        match self {
-            Mode::Pinned { version, .. } => Some(version),
-            _ => None,
-        }
-    }
-
-    fn prior(&self) -> Prior {
-        match self {
-            Mode::Automatic => Prior::Automatic,
-            Mode::OnPress => Prior::OnPress,
-            Mode::Pinned { before, .. } => *before,
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WaitingMetadata {
+    version: String,
+    changes: Vec<String>,
+    executable_hash: Option<String>,
 }
 
-enum Stored {
-    Absent,
-    Valid(Mode),
-    /// The bytes were read but hold no valid mode: only `--mode` and `--unpin` replace them.
-    Damaged(String),
-    /// Reading the file failed for a reason other than its absence: every command that reads
-    /// it fails and leaves it as it is.
-    ReadError(String),
+impl WaitingMetadata {
+    fn new(version: String, changes: Vec<String>, executable_hash: Option<String>) -> Self {
+        Self {
+            version,
+            changes,
+            executable_hash,
+        }
+    }
 }
 
 /// Runs `<program> host update` on the words after `host update`.
@@ -105,133 +128,70 @@ pub fn main(args: &[&str]) -> ExitCode {
         ["--status", "--json"] => status(true),
         ["--json", "--status"] => status(true),
         ["--now"] => now(),
-        _ => usage(),
+        _ => notice::report(notice::Outcome::Usage),
     }
-}
-
-fn usage() -> ExitCode {
-    eprintln!("usage: host update --mode automatic|on-press | --pin | --unpin");
-    eprintln!("usage: host update --status [--json] | --now");
-    ExitCode::from(2)
-}
-
-fn fail(message: String) -> ExitCode {
-    eprintln!("{message}");
-    ExitCode::from(1)
 }
 
 fn set_mode(value: &str) -> ExitCode {
-    let mode = match value {
-        "automatic" => Mode::Automatic,
-        "on-press" => Mode::OnPress,
-        _ => {
-            eprintln!("unknown update mode: {value}");
-            return ExitCode::from(2);
+    match policy::set_mode(value) {
+        Ok(mode) => notice::report(notice::Outcome::ModeSet(&mode)),
+        Err(policy::ModeError::BadUsage(message)) => {
+            notice::report(notice::Outcome::BadUsage(&message))
         }
-    };
-    let Ok(path) = mode_path() else {
-        return fail(home_error());
-    };
-    let message = format!("update mode set to {}", mode.name());
-    finish_write(write_mode(&path, &mode, ensure_mode_dir), message)
+        Err(policy::ModeError::Failed(message)) => {
+            notice::report(notice::Outcome::Failed(&message))
+        }
+    }
 }
 
 fn pin() -> ExitCode {
-    let Ok(path) = mode_path() else {
-        return fail(home_error());
-    };
-    let before = match read_stored(&path) {
-        Stored::Absent => Prior::Automatic,
-        Stored::Valid(mode) => mode.prior(),
-        Stored::Damaged(message) | Stored::ReadError(message) => return fail(message),
-    };
-    let version = env!("CARGO_PKG_VERSION").to_string();
-    let message = format!("update mode pinned to version {version}");
-    let mode = Mode::Pinned { version, before };
-    finish_write(write_mode(&path, &mode, ensure_dir), message)
+    match policy::pin() {
+        Ok(version) => notice::report(notice::Outcome::Pinned(&version)),
+        Err(message) => notice::report(notice::Outcome::Failed(&message)),
+    }
 }
 
 fn unpin() -> ExitCode {
-    let Ok(path) = mode_path() else {
-        return fail(home_error());
-    };
-    let mode = match read_stored(&path) {
-        Stored::Absent => Mode::Automatic,
-        Stored::Valid(Mode::Pinned { before, .. }) => before.mode(),
-        Stored::Valid(mode) => mode,
-        Stored::Damaged(_) => Mode::Automatic,
-        Stored::ReadError(message) => return fail(message),
-    };
-    let message = format!("update mode unpinned to {}", mode.name());
-    finish_write(write_mode(&path, &mode, ensure_dir), message)
+    match policy::unpin() {
+        Ok(mode) => notice::report(notice::Outcome::Unpinned(&mode)),
+        Err(message) => notice::report(notice::Outcome::Failed(&message)),
+    }
 }
 
 fn status(as_json: bool) -> ExitCode {
-    let Ok(engine) = engine_home() else {
-        return fail(home_error());
+    let engine = match policy::engine_home() {
+        Ok(engine) => engine,
+        Err(message) => return notice::report(notice::Outcome::Failed(&message)),
     };
-    // A dangling engine link would otherwise look like an absent mode file.
-    if engine.is_symlink() && !engine.is_dir() {
-        return fail(format!("not a directory {}", engine.display()));
-    }
-    let path = engine.join(MODE_FILE);
-    let mode = match read_stored(&path) {
-        Stored::Absent => Mode::Automatic,
-        Stored::Valid(mode) => mode,
-        Stored::Damaged(message) | Stored::ReadError(message) => return fail(message),
+    let (path, mode) = match policy::read_for_status(&engine) {
+        Ok(found) => found,
+        Err(message) => return notice::report(notice::Outcome::Failed(&message)),
     };
-    let waiting = match waiting_version(&engine.join(WAITING_DIR)) {
+    let waiting = match read_waiting(&engine.join(WAITING_DIR)) {
         Ok(waiting) => waiting,
-        Err(error) => return fail(error.to_string()),
+        Err(error) => return notice::report(notice::Outcome::Failed(&error.to_string())),
     };
-    if as_json {
-        print_status_json(&path, &mode, waiting.as_deref());
-    } else {
-        print_status(&mode, waiting.as_deref());
-    }
-    ExitCode::SUCCESS
+    notice::report(notice::Outcome::Status {
+        path: &path,
+        mode: &mode,
+        waiting: waiting.as_ref(),
+        as_json,
+    })
 }
 
 fn now() -> ExitCode {
-    let Ok(engine) = engine_home() else {
-        return fail(home_error());
+    let engine = match policy::engine_home() {
+        Ok(engine) => engine,
+        Err(message) => return notice::report(notice::Outcome::Failed(&message)),
     };
-    if let Err(message) = unpinned_mode(&engine.join(MODE_FILE)) {
-        return fail(message);
+    if let Err(message) = policy::select(&engine) {
+        return notice::report(notice::Outcome::Failed(&message));
     }
     match press(&engine) {
-        Ok(Some(version)) => println!("installed waiting update: {version}"),
-        Ok(None) => println!("no waiting update is present"),
-        Err(error) => return fail(error.to_string()),
+        Ok(Some(meta)) => notice::report(notice::Outcome::InstalledWaiting(&meta)),
+        Ok(None) => notice::report(notice::Outcome::NoWaitingUpdate),
+        Err(error) => notice::report(notice::Outcome::Failed(&error.to_string())),
     }
-    ExitCode::SUCCESS
-}
-
-fn print_status(mode: &Mode, waiting: Option<&str>) {
-    match mode.pinned_version() {
-        Some(version) => {
-            println!("update mode: pinned (pinned version {version})");
-        }
-        None => println!("update mode: {}", mode.name()),
-    }
-    if let Some(version) = waiting {
-        println!("waiting update: {version}");
-    }
-}
-
-fn print_status_json(path: &Path, mode: &Mode, waiting: Option<&str>) {
-    let pinned = match mode.pinned_version() {
-        Some(version) => Value::String(version.to_string()),
-        None => Value::Null,
-    };
-    let value = json!({
-        "mode": mode.name(),
-        "installed_version": env!("CARGO_PKG_VERSION"),
-        "pinned_version": pinned,
-        "waiting_version": waiting,
-        "path": path.display().to_string(),
-    });
-    println!("{value}");
 }
 
 /// Offers this idle installation `executable`, a release of `version` already selected and
@@ -242,442 +202,249 @@ fn print_status_json(path: &Path, mode: &Mode, waiting: Option<&str>) {
 /// `host update --now` installs it; it is not run. A pin, a damaged mode file and one that
 /// cannot be read refuse it and change nothing. The mode file is never written, and
 /// `executable` is only read.
-pub fn offer_verified(version: &str, executable: &std::path::Path) -> std::io::Result<()> {
-    let engine = engine_home().map_err(io::Error::other)?;
-    let mode = unpinned_mode(&engine.join(MODE_FILE)).map_err(io::Error::other)?;
-    let source = open_executable(executable)?;
-    match mode {
-        Prior::Automatic => install_automatic(&engine, source),
-        Prior::OnPress => keep_waiting(&engine, version, source),
-    }
+pub fn offer_verified(version: &str, executable: &Path) -> io::Result<()> {
+    let source = ReleaseSource::Path(executable.to_path_buf());
+    offer_inner(version, &source, &[], false).map(|_| ())
 }
 
-/// The stored mode when an update may go through it: an absent file is `automatic`; a pin
-/// (named in its message), a damaged file and a file that cannot be read are refused.
-fn unpinned_mode(path: &Path) -> Result<Prior, String> {
-    match read_stored(path) {
-        Stored::Absent => Ok(Prior::Automatic),
-        Stored::Valid(Mode::Pinned { version, .. }) => {
-            Err(format!("update is pinned to version {version}"))
+/// Offers this idle installation a [`VerifiedRelease`], keeping its release identity, executable
+/// bytes, and supplied change metadata atomically paired through `automatic` placement, deferred
+/// `on-press` waiting state, waiting replacement, and `host update --now`.
+pub fn offer_release(release: &VerifiedRelease) -> io::Result<OfferOutcome> {
+    offer_inner(&release.version, &release.source, &release.changes, true)
+}
+
+fn offer_inner(
+    version: &str,
+    source: &ReleaseSource,
+    changes: &[String],
+    require_non_empty_version: bool,
+) -> io::Result<OfferOutcome> {
+    let engine = policy::engine_home().map_err(io::Error::other)?;
+    let selection = policy::select(&engine).map_err(io::Error::other)?;
+    if require_non_empty_version && version.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "release version cannot be empty",
+        ));
+    }
+    let reader = place::open_source(source)?;
+    match selection {
+        policy::Selection::Automatic => {
+            place::install(&engine, reader)?;
+            let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
+            let notice = notice::render(notice::Outcome::InstalledRelease(&meta)).text;
+            Ok(OfferOutcome::Installed {
+                version: meta.version,
+                changes: meta.changes,
+                notice,
+            })
         }
-        Stored::Valid(mode) => Ok(mode.prior()),
-        Stored::Damaged(message) | Stored::ReadError(message) => Err(message),
+        policy::Selection::OnPress => {
+            place::stage_waiting(&engine, reader, |hash| {
+                waiting_metadata_json(version, changes, hash)
+            })?;
+            let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
+            let notice = notice::render(notice::Outcome::DeferredRelease(&meta)).text;
+            Ok(OfferOutcome::Waiting {
+                version: meta.version,
+                changes: meta.changes,
+                notice,
+            })
+        }
     }
 }
 
-/// `--now` installs the waiting release itself, not a newer automatic offer. Keep the
-/// waiting files in place for a retry until the staged command has replaced the old one.
-fn press(engine: &Path) -> io::Result<Option<String>> {
+fn press(engine: &Path) -> io::Result<Option<WaitingMetadata>> {
     let dir = engine.join(WAITING_DIR);
-    let Some(version) = waiting_version(&dir)? else {
+    let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);
     };
-    let waiting = dir.join(COMMAND);
-    let source = open_executable(&waiting)?;
-    let (command, staged) = stage_install(engine, source)?;
-    // Probe with our own temporary file: a read-only waiting folder must block installation.
-    inspect_dir(&dir)?;
-    drop(create_exclusive(&waiting, 0o600)?);
-    staged.rename_to(&command)?;
-    clear_waiting(&dir)?;
-    Ok(Some(version))
+    place::install_waiting(engine, meta.executable_hash.as_deref())?;
+    Ok(Some(meta))
 }
 
-/// Makes `source` the command `$HOME/.oneiron/bin/oneiron` and retires any waiting update before
-/// committing the rename. Symlinks or non-directories at the engine home, `bin` or
-/// `update-waiting` are refused before modifying the installed command.
-fn install_automatic(engine: &Path, source: File) -> io::Result<()> {
-    let waiting = engine.join(WAITING_DIR);
-    inspect_dir(engine)?;
-    inspect_dir(&waiting)?;
-    let (command, staged) = stage_install(engine, source)?;
-    clear_waiting(&waiting)?;
-    staged.rename_to(&command)
+fn waiting_metadata_json(version: &str, changes: &[String], executable_hash: &str) -> String {
+    let value = if changes.is_empty() {
+        json!({
+            "version": version,
+            "executable_hash": executable_hash,
+        })
+    } else {
+        json!({
+            "version": version,
+            "changes": changes,
+            "executable_hash": executable_hash,
+        })
+    };
+    format!("{value}\n")
 }
 
-/// Stages `source` beside `$HOME/.oneiron/bin/oneiron`, leaving the current command untouched
-/// until the caller commits the rename.
-fn stage_install(engine: &Path, source: File) -> io::Result<(PathBuf, Staged)> {
-    let bin = engine.join(BIN_DIR);
-    make_dirs(engine, &bin)?;
-    let command = bin.join(COMMAND);
-    let staged = stage(&command, 0o755, source)?;
-    Ok((command, staged))
-}
-
-/// Keeps `source` waiting in `$HOME/.oneiron/update-waiting` (user-only) as a user-only copy,
-/// with its version beside it, in place of any update that waited before. Both are staged
-/// first, so a failed staging keeps what waited; then the superseded copy is removed before
-/// the new version is renamed in, and the new copy last: a waiting copy is never shown under
-/// another copy's version.
-fn keep_waiting(engine: &Path, version: &str, source: File) -> io::Result<()> {
-    let dir = engine.join(WAITING_DIR);
-    make_dirs(engine, &dir)?;
-    let (command, label) = (dir.join(COMMAND), dir.join(WAITING_VERSION));
-    let text = format!("{}\n", json!({ "version": version }));
-    let staged_label = stage(&label, 0o600, text.as_bytes())?;
-    let staged = stage(&command, 0o700, source)?;
-    remove_present(&command)?;
-    staged_label.rename_to(&label)?;
-    staged.rename_to(&command)
-}
-
-/// The version of the update waiting in `dir`, or `None` when no copy waits there. A symlink or
-/// non-directory at `dir`, or a copy whose version cannot be read or parsed, is an error, never
-/// "no update waiting".
-fn waiting_version(dir: &Path) -> io::Result<Option<String>> {
-    if !inspect_dir(dir)? {
+/// Reads and verifies the waiting release metadata in `dir`, or returns `Ok(None)` when no copy
+/// waits there. A symlink or non-directory at `dir`, an unsafe file at `oneiron` or
+/// `version.json`, unparseable metadata, or a byte hash mismatch is an error, never "no update
+/// waiting".
+fn read_waiting(dir: &Path) -> io::Result<Option<WaitingMetadata>> {
+    if !place::inspect_dir(dir)? {
         return Ok(None);
     }
     let command = dir.join(COMMAND);
-    match std::fs::symlink_metadata(&command) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(at(&command, "cannot read waiting update", error)),
+    if !place::inspect_regular_or_absent(&command, "cannot read waiting update")? {
+        return Ok(None);
     }
     let path = dir.join(WAITING_VERSION);
+    place::inspect_regular_file(&path, "cannot read waiting update version")?;
     let bytes = std::fs::read(&path)
-        .map_err(|error| at(&path, "cannot read waiting update version", error))?;
-    let version = serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .and_then(|value| value.get("version")?.as_str().map(str::to_string));
-    match version {
-        Some(version) => Ok(Some(version)),
-        None => Err(io::Error::new(
+        .map_err(|error| place::at(&path, "cannot read waiting update version", error))?;
+    let meta = parse_waiting_metadata(&bytes).map_err(|_| {
+        io::Error::new(
             io::ErrorKind::InvalidData,
             format!("cannot parse waiting update version {}", path.display()),
-        )),
-    }
-}
-
-/// Clears the waiting update without traversing a symlink at `dir`. Its copy goes first: a
-/// version left alone by a failure reads as no update waiting.
-fn clear_waiting(dir: &Path) -> io::Result<()> {
-    if !inspect_dir(dir)? {
-        return Ok(());
-    }
-    remove_present(&dir.join(COMMAND))?;
-    remove_present(&dir.join(WAITING_VERSION))
-}
-
-/// Checks `dir` with `symlink_metadata`: `Ok(true)` when it is a real directory, `Ok(false)` when
-/// absent, and `Err` when it is a symlink, a non-directory, or cannot be inspected.
-fn inspect_dir(dir: &Path) -> io::Result<bool> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("refusing symlink directory {}", dir.display()),
-        )),
-        Ok(meta) if meta.is_dir() => Ok(true),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("not a directory {}", dir.display()),
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(at(dir, "cannot inspect directory", error)),
-    }
-}
-
-fn open_executable(path: &Path) -> io::Result<File> {
-    File::open(path).map_err(|error| at(path, "cannot read executable", error))
-}
-
-fn make_dirs(engine: &Path, dir: &Path) -> io::Result<()> {
-    ensure_dir(engine)?;
-    ensure_dir(dir)
-}
-
-/// A file created exclusively beside the file it is to replace. Dropped before it is renamed into
-/// place, it is removed; after the rename succeeds, cleanup is disarmed.
-struct Staged {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl Staged {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn rename_to(mut self, dest: &Path) -> io::Result<()> {
-        std::fs::rename(&self.path, dest).map_err(|error| at(dest, "cannot replace", error))?;
-        self.armed = false;
-        Ok(())
-    }
-}
-
-impl Drop for Staged {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
+        )
+    })?;
+    if let Some(expected) = meta.executable_hash.as_deref() {
+        let actual = place::hash_file(&command)?;
+        if actual != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "waiting update bytes at {} do not match waiting metadata",
+                    command.display()
+                ),
+            ));
         }
     }
+    Ok(Some(meta))
 }
 
-/// A whole copy of `source` with `mode`, synced to disk, in a brand-new exclusive file beside
-/// `dest`; nothing is left behind when it fails, and no pre-existing path is unlinked.
-fn stage(dest: &Path, mode: u32, mut source: impl Read) -> io::Result<Staged> {
-    let (staged, mut file) = create_exclusive(dest, mode)?;
-    write_staged(&mut file, mode, &mut source)
-        .map_err(|error| at(&staged.path, "cannot stage", error))?;
-    Ok(staged)
-}
-
-fn create_exclusive(dest: &Path, mode: u32) -> io::Result<(Staged, File)> {
-    let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    let pid = std::process::id();
-    for _ in 0..STAGE_ATTEMPTS {
-        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nonce = random_nonce()?;
-        let path = dest.with_file_name(format!(".{name}.staged-{pid}-{seq}-{nonce:016x}"));
-        match open_new(&path, mode) {
-            Ok(file) => return Ok((Staged::new(path), file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(at(&path, "cannot stage", error)),
-        }
-    }
-    Err(at(
-        dest,
-        "cannot stage",
-        io::Error::new(io::ErrorKind::AlreadyExists, "no free staging name"),
-    ))
-}
-
-fn open_new(path: &Path, mode: u32) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    options.open(path)
-}
-
-fn random_nonce() -> io::Result<u64> {
-    let mut bytes = [0u8; 8];
-    getrandom::getrandom(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
-    Ok(u64::from_le_bytes(bytes))
-}
-
-fn write_staged(file: &mut File, mode: u32, source: &mut impl Read) -> io::Result<()> {
-    io::copy(source, file)?;
-    set_permission_bits(file, mode)?;
-    file.sync_all()
-}
-
-fn remove_present(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(at(path, "cannot remove", error))
-        }
-        _ => Ok(()),
-    }
-}
-
-fn at(path: &Path, what: &str, error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{what} {}: {error}", path.display()))
-}
-
-fn finish_write(result: Result<(), String>, message: String) -> ExitCode {
-    match result {
-        Ok(()) => {
-            println!("{message}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => fail(message),
-    }
-}
-
-fn home_error() -> String {
-    "HOME is not set or is empty; cannot find the engine home".to_string()
-}
-
-/// `$HOME/.oneiron`.
-fn engine_home() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .ok_or_else(home_error)?;
-    Ok(PathBuf::from(home).join(".oneiron"))
-}
-
-fn mode_path() -> Result<PathBuf, String> {
-    Ok(engine_home()?.join(MODE_FILE))
-}
-
-fn read_stored(path: &Path) -> Stored {
-    match std::fs::read(path) {
-        Ok(bytes) => match parse_mode(&bytes) {
-            Ok(mode) => Stored::Valid(mode),
-            Err(reason) => {
-                let message = format!("cannot parse update mode file {}: {reason}", path.display());
-                Stored::Damaged(message)
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored::Absent,
-        Err(error) => {
-            let message = format!("cannot read update mode file {}: {error}", path.display());
-            Stored::ReadError(message)
-        }
-    }
-}
-
-fn parse_mode(bytes: &[u8]) -> Result<Mode, String> {
+fn parse_waiting_metadata(bytes: &[u8]) -> Result<WaitingMetadata, String> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|error| format!("invalid JSON: {error}"))?;
     let object = value
         .as_object()
-        .ok_or_else(|| "file is not a JSON object".to_string())?;
-    let mode = object
-        .get("mode")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "missing or non-string mode".to_string())?;
-    match mode {
-        "automatic" => Ok(Mode::Automatic),
-        "on-press" => Ok(Mode::OnPress),
-        "pinned" => parse_pinned(object),
-        other => Err(format!("unrecognized mode: {other}")),
-    }
-}
-
-fn parse_pinned(object: &Map<String, Value>) -> Result<Mode, String> {
+        .ok_or_else(|| "waiting metadata is not a JSON object".to_string())?;
     let version = object
-        .get("pinned_version")
+        .get("version")
         .and_then(Value::as_str)
-        .filter(|version| !version.is_empty())
-        .ok_or_else(|| "pinned mode is missing a non-empty pinned_version".to_string())?;
-    let before = object
-        .get("before_pin")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "pinned mode is missing before_pin".to_string())?;
-    let before = match before {
-        "automatic" => Prior::Automatic,
-        "on-press" => Prior::OnPress,
-        other => {
-            return Err(format!("invalid before_pin: {other}"));
-        }
+        .ok_or_else(|| "missing or non-string version".to_string())?
+        .to_string();
+    let changes = parse_waiting_changes(object)?;
+    let executable_hash = parse_waiting_hash(object)?;
+    Ok(WaitingMetadata::new(version, changes, executable_hash))
+}
+
+fn parse_waiting_changes(object: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let Some(raw) = object.get("changes") else {
+        return Ok(Vec::new());
     };
-    Ok(Mode::Pinned {
-        version: version.to_string(),
-        before,
-    })
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = raw
+        .as_array()
+        .ok_or_else(|| "changes is not a JSON array".to_string())?;
+    items
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "changes entry is not a string".to_string())
+        })
+        .collect()
 }
 
-fn mode_json(mode: &Mode) -> String {
-    let pinned = match mode.pinned_version() {
-        Some(version) => Value::String(version.to_string()),
-        None => Value::Null,
+fn parse_waiting_hash(object: &Map<String, Value>) -> Result<Option<String>, String> {
+    let Some(raw) = object.get("executable_hash") else {
+        return Ok(None);
     };
-    let before = match mode {
-        Mode::Pinned { before, .. } => Value::String(before.as_str().to_string()),
-        _ => Value::Null,
-    };
-    let value = json!({
-        "mode": mode.name(),
-        "pinned_version": pinned,
-        "before_pin": before,
-    });
-    format!("{value}\n")
+    let hash = raw
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| "executable_hash must be a non-empty string".to_string())?;
+    Ok(Some(hash.to_string()))
 }
 
-/// Only `--mode` may write through a directory link. Do not chmod its target or create it.
-fn ensure_mode_dir(dir: &Path) -> io::Result<()> {
-    if dir.is_symlink() && dir.is_dir() {
-        return Ok(());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notice_never_reports_installed_on_deferred_or_failed_outcomes() {
+        let meta = WaitingMetadata::new(
+            "2.0.0-b".to_string(),
+            vec!["fix staging".to_string(), "pair metadata".to_string()],
+            None,
+        );
+
+        let deferred = notice::render(notice::Outcome::DeferredRelease(&meta));
+        assert!(!deferred.is_error);
+        assert_eq!(deferred.exit, 0);
+        assert!(!deferred.text.contains("installed"), "{}", deferred.text);
+        assert!(deferred.text.contains("waiting update: 2.0.0-b"));
+        assert!(deferred.text.contains("- fix staging"));
+        assert!(deferred.text.contains("- pair metadata"));
+
+        let failed = notice::render(notice::Outcome::Failed("update is pinned to version 0.0.1"));
+        assert!(failed.is_error);
+        assert_eq!(failed.exit, 1);
+        assert!(!failed.text.contains("installed"), "{}", failed.text);
+        assert!(failed.text.contains("pinned"));
+
+        let installed = notice::render(notice::Outcome::InstalledWaiting(&meta));
+        assert!(!installed.is_error);
+        assert_eq!(installed.exit, 0);
+        assert!(installed.text.contains("installed waiting update: 2.0.0-b"));
+        assert!(installed.text.contains("- fix staging"));
+        assert!(installed.text.contains("- pair metadata"));
     }
-    ensure_dir(dir)
-}
 
-fn write_mode(
-    path: &Path,
-    mode: &Mode,
-    prepare: fn(&Path) -> io::Result<()>,
-) -> Result<(), String> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| "update mode file has no parent folder".to_string())?;
-    prepare(dir).map_err(|error| error.to_string())?;
-    let temp_name = format!(".update-mode.json.tmp-{}", std::process::id());
-    let temp = dir.join(temp_name);
-    if let Err(message) = write_temp(&temp, &mode_json(mode)) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(message);
+    #[test]
+    fn waiting_metadata_round_trips_and_rejects_damaged_fields() {
+        let json_text = waiting_metadata_json(
+            "3.1.0",
+            &["first change".to_string(), "second change".to_string()],
+            "abcd",
+        );
+        let parsed = parse_waiting_metadata(json_text.as_bytes()).unwrap();
+        assert_eq!(parsed.version, "3.1.0");
+        assert_eq!(parsed.changes, vec!["first change", "second change"]);
+        assert_eq!(parsed.executable_hash.as_deref(), Some("abcd"));
+
+        let legacy = parse_waiting_metadata(br#"{"version":"1.0.0"}"#).unwrap();
+        assert_eq!(legacy.version, "1.0.0");
+        assert!(legacy.changes.is_empty());
+        assert_eq!(legacy.executable_hash, None);
+
+        assert!(parse_waiting_metadata(br#"{"version":"1.0.0","changes":"bad"}"#).is_err());
+        assert!(parse_waiting_metadata(br#"{"version":"1.0.0","changes":[123]}"#).is_err());
+        assert!(parse_waiting_metadata(br#"{"version":"1.0.0","executable_hash":""}"#).is_err());
     }
-    match std::fs::rename(&temp, path) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = std::fs::remove_file(&temp);
-            Err(format!(
-                "cannot write update mode file {}: {error}",
-                path.display()
-            ))
-        }
+
+    #[test]
+    fn policy_select_distinguishes_absent_modes_pin_damaged_and_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join(".oneiron");
+        assert_eq!(
+            policy::select(&engine).unwrap(),
+            policy::Selection::Automatic
+        );
+
+        std::fs::create_dir_all(&engine).unwrap();
+        let mode_file = engine.join(policy::MODE_FILE);
+        std::fs::write(&mode_file, b"{\"mode\":\"on-press\"}\n").unwrap();
+        assert_eq!(policy::select(&engine).unwrap(), policy::Selection::OnPress);
+
+        std::fs::write(
+            &mode_file,
+            b"{\"mode\":\"pinned\",\"pinned_version\":\"0.0.1\",\"before_pin\":\"on-press\"}\n",
+        )
+        .unwrap();
+        let err = policy::select(&engine).unwrap_err();
+        assert!(err.contains("pinned to version 0.0.1"), "{err}");
+
+        std::fs::write(&mode_file, b"{ bad json").unwrap();
+        let err = policy::select(&engine).unwrap_err();
+        assert!(err.contains("cannot parse"), "{err}");
     }
-}
-
-#[cfg(unix)]
-fn ensure_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-
-    if !inspect_dir(dir)? {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        builder.mode(0o700);
-        builder
-            .create(dir)
-            .map_err(|error| at(dir, "cannot create engine home", error))?;
-        inspect_dir(dir)?;
-    }
-    let permissions = std::fs::Permissions::from_mode(0o700);
-    std::fs::set_permissions(dir, permissions)
-        .map_err(|error| at(dir, "cannot set engine home mode", error))
-}
-
-#[cfg(not(unix))]
-fn ensure_dir(dir: &Path) -> io::Result<()> {
-    if !inspect_dir(dir)? {
-        std::fs::create_dir_all(dir)
-            .map_err(|error| at(dir, "cannot create engine home", error))?;
-        inspect_dir(dir)?;
-    }
-    Ok(())
-}
-
-fn write_temp(path: &Path, text: &str) -> Result<(), String> {
-    let _ = std::fs::remove_file(path);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(path)
-        .map_err(|error| format!("cannot create update mode file {}: {error}", path.display()))?;
-    set_file_mode(&file)?;
-    file.write_all(text.as_bytes())
-        .map_err(|error| format!("cannot write update mode file {}: {error}", path.display()))?;
-    file.sync_all()
-        .map_err(|error| format!("cannot write update mode file {}: {error}", path.display()))
-}
-
-#[cfg(unix)]
-fn set_file_mode(file: &std::fs::File) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let permissions = std::fs::Permissions::from_mode(0o600);
-    file.set_permissions(permissions)
-        .map_err(|error| format!("cannot set update mode file mode: {error}"))
-}
-
-#[cfg(not(unix))]
-fn set_file_mode(_file: &std::fs::File) -> Result<(), String> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn set_permission_bits(file: &File, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    file.set_permissions(std::fs::Permissions::from_mode(mode))
-}
-
-#[cfg(not(unix))]
-fn set_permission_bits(_file: &File, _mode: u32) -> io::Result<()> {
-    Ok(())
 }
