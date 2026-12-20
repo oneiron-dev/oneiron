@@ -1127,6 +1127,34 @@ fn collect_argument_values(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReflectionSurface {
+    Metadata,
+    SchemaValue,
+    Prose,
+    SchemaPattern,
+    SchemaBound,
+}
+
+fn is_schema_value_keyword(key: &str) -> bool {
+    matches!(key, "default" | "const" | "enum" | "examples")
+}
+
+fn is_schema_bound_keyword(key: &str) -> bool {
+    matches!(
+        key,
+        "minimum"
+            | "maximum"
+            | "exclusiveMinimum"
+            | "exclusiveMaximum"
+            | "multipleOf"
+            | "minLength"
+            | "maxLength"
+            | "minItems"
+            | "maxItems"
+    )
+}
+
 fn batch_reflects_caller(
     parsed: &ParsedBatch,
     stored: &[McpAskQuestion],
@@ -1135,29 +1163,29 @@ fn batch_reflects_caller(
     if parsed
         .request_state
         .as_deref()
-        .is_some_and(|s| text_reflects_caller(s, caller, true))
+        .is_some_and(|s| text_reflects_caller(s, caller, ReflectionSurface::Metadata))
     {
         return true;
     }
     if parsed
         .result_meta
         .as_ref()
-        .is_some_and(|m| json_reflects_caller(m, caller, true, false, true))
+        .is_some_and(|m| json_reflects_caller(m, caller, ReflectionSurface::Metadata, false, true))
     {
         return true;
     }
     for (q, stored_q) in parsed.questions.iter().zip(stored.iter()) {
-        if text_reflects_caller(&q.request_id, caller, false)
-            || text_reflects_caller(&q.message, caller, false)
-            || json_reflects_caller(&q.raw_schema, caller, false, true, false)
-            || q.extra_params
-                .as_ref()
-                .is_some_and(|e| json_reflects_caller(e, caller, true, false, false))
+        if text_reflects_caller(&q.request_id, caller, ReflectionSurface::Prose)
+            || text_reflects_caller(&q.message, caller, ReflectionSurface::Prose)
+            || json_reflects_caller(&q.raw_schema, caller, ReflectionSurface::Prose, true, false)
+            || q.extra_params.as_ref().is_some_and(|e| {
+                json_reflects_caller(e, caller, ReflectionSurface::Metadata, false, false)
+            })
         {
             return true;
         }
         if let Ok(resolved) = serde_json::from_str::<Value>(&stored_q.resolved_schema_json)
-            && json_reflects_caller(&resolved, caller, false, true, false)
+            && json_reflects_caller(&resolved, caller, ReflectionSurface::Prose, true, false)
         {
             return true;
         }
@@ -1168,26 +1196,26 @@ fn batch_reflects_caller(
 fn json_reflects_caller(
     root: &Value,
     caller: &CallerMaterial,
-    is_metadata: bool,
+    initial_surface: ReflectionSurface,
     is_schema: bool,
     skip_protocol_version: bool,
 ) -> bool {
-    let mut stack = vec![(root, skip_protocol_version)];
-    while let Some((node, is_root_meta)) = stack.pop() {
+    let mut stack = vec![(root, skip_protocol_version, initial_surface, false)];
+    while let Some((node, is_root_meta, surface, in_schema_map)) = stack.pop() {
         match node {
             Value::String(s) => {
-                if text_reflects_caller(s, caller, is_metadata) {
+                if text_reflects_caller(s, caller, surface) {
                     return true;
                 }
             }
             Value::Number(n) => {
-                if text_reflects_caller(&n.to_string(), caller, is_metadata) {
+                if text_reflects_caller(&n.to_string(), caller, surface) {
                     return true;
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    stack.push((item, false));
+                    stack.push((item, false, surface, false));
                 }
             }
             Value::Object(map) => {
@@ -1195,15 +1223,28 @@ fn json_reflects_caller(
                     if is_root_meta && k == META_PROTOCOL_VERSION && v.as_str() == Some(JULY_PIN) {
                         continue;
                     }
-                    if (!is_schema || !is_json_schema_keyword(k))
-                        && text_reflects_caller(k, caller, is_metadata)
+                    if (!is_schema || in_schema_map || !is_json_schema_keyword(k))
+                        && text_reflects_caller(k, caller, surface)
                     {
                         return true;
                     }
                     if object_entry_matches_kv(k, v, &caller.kv_pairs) {
                         return true;
                     }
-                    stack.push((v, false));
+                    let child_in_schema_map =
+                        is_schema && !in_schema_map && matches!(k.as_str(), "properties" | "$defs");
+                    let child_surface = if surface == ReflectionSurface::Metadata {
+                        ReflectionSurface::Metadata
+                    } else if is_schema && !in_schema_map && is_schema_value_keyword(k) {
+                        ReflectionSurface::SchemaValue
+                    } else if is_schema && !in_schema_map && k == "pattern" {
+                        ReflectionSurface::SchemaPattern
+                    } else if is_schema && !in_schema_map && is_schema_bound_keyword(k) {
+                        ReflectionSurface::SchemaBound
+                    } else {
+                        surface
+                    };
+                    stack.push((v, false, child_surface, child_in_schema_map));
                 }
             }
             Value::Null | Value::Bool(_) => {}
@@ -1262,7 +1303,11 @@ fn is_json_schema_keyword(key: &str) -> bool {
     )
 }
 
-fn text_reflects_caller(raw_text: &str, caller: &CallerMaterial, is_metadata: bool) -> bool {
+fn text_reflects_caller(
+    raw_text: &str,
+    caller: &CallerMaterial,
+    surface: ReflectionSurface,
+) -> bool {
     let norm = nfkc_lower(raw_text);
     if norm.contains("mcp-param-") || norm.contains("x-mcp-header") {
         return true;
@@ -1273,39 +1318,64 @@ fn text_reflects_caller(raw_text: &str, caller: &CallerMaterial, is_metadata: bo
     if caller
         .header_names
         .iter()
-        .any(|hdr| needle_matches(&norm, hdr, is_metadata, true))
+        .any(|hdr| needle_matches(&norm, hdr, surface, true))
     {
         return true;
     }
     if caller
         .scalar_values
         .iter()
-        .any(|val| needle_matches(&norm, val, is_metadata, false))
+        .any(|val| needle_matches(&norm, val, surface, false))
     {
         return true;
     }
     caller.kv_pairs.iter().any(|(k, v)| kv_matches(&norm, k, v))
 }
 
-fn needle_matches(haystack: &str, needle: &str, is_metadata: bool, is_header_name: bool) -> bool {
+fn needle_matches(
+    haystack: &str,
+    needle: &str,
+    surface: ReflectionSurface,
+    is_header_name: bool,
+) -> bool {
     let len = needle.len();
     if len == 0 {
         return false;
     }
+    let haystack_trimmed = haystack.trim();
     let has_non_alpha = !needle.chars().all(|c| c.is_ascii_alphabetic());
-    if len >= 6 || (len >= 3 && (has_non_alpha || is_metadata)) {
+    if len >= 6 || (len >= 3 && (has_non_alpha || surface == ReflectionSurface::Metadata)) {
         return haystack.contains(needle);
     }
     if len >= 3 {
         return contains_token_bounded(haystack, needle);
     }
+    if surface == ReflectionSurface::SchemaBound {
+        return is_header_name
+            && (haystack_trimmed == needle || contains_token_bounded(haystack, needle));
+    }
+    if surface == ReflectionSurface::SchemaPattern {
+        return haystack_trimmed == needle
+            || (is_header_name && contains_token_bounded(haystack, needle));
+    }
+    if matches!(
+        surface,
+        ReflectionSurface::Metadata | ReflectionSurface::SchemaValue
+    ) || is_header_name
+    {
+        return haystack_trimmed == needle || contains_token_bounded(haystack, needle);
+    }
+    if haystack_trimmed == needle {
+        return true;
+    }
     if len == 2 {
-        if is_metadata || is_header_name {
-            return haystack == needle || contains_token_bounded(haystack, needle);
-        }
         return !is_two_letter_stopword(needle) && contains_token_bounded(haystack, needle);
     }
-    is_metadata && haystack == needle
+    !is_one_letter_stopword(needle) && contains_token_bounded(haystack, needle)
+}
+
+fn is_one_letter_stopword(word: &str) -> bool {
+    matches!(word, "a" | "i")
 }
 
 fn kv_matches(haystack: &str, key: &str, val: &str) -> bool {
@@ -1748,7 +1818,9 @@ fn is_representable_form_field(field: &Value) -> bool {
 }
 
 fn is_representable_string_field(obj: &Map<String, Value>, default: Option<&Value>) -> bool {
-    default.is_none_or(Value::is_string)
+    let mixed_choices = obj.contains_key("enum") && obj.contains_key("oneOf");
+    !mixed_choices
+        && default.is_none_or(Value::is_string)
         && obj.get("const").is_none_or(Value::is_string)
         && obj.get("enum").is_none_or(is_non_empty_string_list)
         && obj.get("oneOf").is_none_or(is_choice_list)
@@ -1771,12 +1843,21 @@ fn is_representable_multiselect(obj: &Map<String, Value>, default: Option<&Value
     let item_type_ok = items
         .get("type")
         .is_none_or(|t| t.as_str() == Some("string"));
+    let item_text_ok = items.get("title").is_none_or(Value::is_string)
+        && items.get("description").is_none_or(Value::is_string);
+    let choice_ok = match (items.get("anyOf"), items.get("enum")) {
+        (Some(any_of), None) => is_choice_list(any_of),
+        (None, Some(choices)) => {
+            items.get("type").and_then(Value::as_str) == Some("string")
+                && is_non_empty_string_list(choices)
+        }
+        _ => false,
+    };
     item_keys_ok
         && item_type_ok
-        && default.is_none_or(is_string_list)
-        && (items.get("anyOf").is_some_and(is_choice_list)
-            || (items.get("type").and_then(Value::as_str) == Some("string")
-                && items.get("enum").is_some_and(is_non_empty_string_list)))
+        && item_text_ok
+        && choice_ok
+        && default.is_none_or(|d| multiselect_default_matches_choices(items, d))
 }
 
 fn is_json_integer(v: &Value) -> bool {
@@ -1814,6 +1895,35 @@ fn default_matches_enum_and_const(obj: &Map<String, Value>, default: Option<&Val
     }
     if let Some(options) = obj.get("enum").and_then(Value::as_array)
         && !options.contains(def)
+    {
+        return false;
+    }
+    if let Some(choices) = obj.get("oneOf").and_then(Value::as_array)
+        && !choices
+            .iter()
+            .any(|choice| choice.get("const") == Some(def))
+    {
+        return false;
+    }
+    true
+}
+
+fn multiselect_default_matches_choices(items: &Map<String, Value>, default: &Value) -> bool {
+    if !is_string_list(default) {
+        return false;
+    }
+    let Some(defaults) = default.as_array() else {
+        return false;
+    };
+    if let Some(options) = items.get("enum").and_then(Value::as_array)
+        && !defaults.iter().all(|d| options.contains(d))
+    {
+        return false;
+    }
+    if let Some(choices) = items.get("anyOf").and_then(Value::as_array)
+        && !defaults
+            .iter()
+            .all(|d| choices.iter().any(|choice| choice.get("const") == Some(d)))
     {
         return false;
     }
@@ -2233,9 +2343,80 @@ fn prompt_asks_for_secret(raw: &str) -> bool {
         "pin",
         "pins",
     ];
+    const PIN_NOUNS: &[&str] = &["pin", "pins"];
+    const PIN_CONTEXT_WORDS: &[&str] = &[
+        "card",
+        "cards",
+        "bank",
+        "banking",
+        "atm",
+        "debit",
+        "credit",
+        "account",
+        "accounts",
+        "wallet",
+        "wallets",
+        "device",
+        "devices",
+        "phone",
+        "phones",
+        "sim",
+        "unlock",
+        "unlocks",
+        "unlocking",
+        "lock",
+        "lockscreen",
+        "security",
+        "login",
+        "signin",
+        "auth",
+        "authentication",
+        "access",
+        "passcode",
+        "digit",
+        "digits",
+        "code",
+        "codes",
+        "number",
+        "numbers",
+        "numeric",
+        "personal",
+        "private",
+        "secret",
+        "user",
+        "payment",
+        "payments",
+        "transaction",
+        "transactions",
+        "transfer",
+        "transfers",
+        "withdrawal",
+        "withdraw",
+        "keypad",
+        "terminal",
+        "vault",
+    ];
     const ASKING_CUES: &[&str] = &[
         "enter", "provide", "paste", "type", "input", "supply", "give", "share", "submit", "your",
-        "value", "confirm", "verify", "required", "needed", "insert",
+        "value", "confirm", "verify", "required", "needed", "insert", "tell", "send", "need",
+        "specify", "write", "reply",
+    ];
+    const ASKING_PHRASES: &[&str] = &[
+        "what is",
+        "what s",
+        "what are",
+        "what was",
+        "what were",
+        "what would",
+        "what could",
+        "what pin",
+        "what pins",
+        "which pin",
+        "which pins",
+        "tell me",
+        "send me",
+        "fill in",
+        "key in",
     ];
 
     let normalized_words = normalize_identifier(raw).replace('_', " ");
@@ -2248,8 +2429,13 @@ fn prompt_asks_for_secret(raw: &str) -> bool {
     }
     let words_vec: Vec<&str> = normalized_words.split_whitespace().collect();
     let has_noun = words_vec.iter().any(|w| CONTEXTUAL_NOUNS.contains(w));
-    let has_cue = words_vec.iter().any(|w| ASKING_CUES.contains(w));
-    has_noun && (has_cue || words_vec.len() <= 2)
+    let has_cue = words_vec.iter().any(|w| ASKING_CUES.contains(w))
+        || ASKING_PHRASES
+            .iter()
+            .any(|phrase| padded.contains(&format!(" {phrase} ")));
+    let has_pin_context = words_vec.iter().any(|w| PIN_NOUNS.contains(w))
+        && words_vec.iter().any(|w| PIN_CONTEXT_WORDS.contains(w));
+    has_pin_context || (has_noun && (has_cue || words_vec.len() <= 2))
 }
 
 /// Re-screens a standing quarantined row under the current policy, bounds, and core secret scan.

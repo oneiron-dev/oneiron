@@ -43,6 +43,8 @@ const JULY_PIN: &str = "2026-07-28";
 const MCP_ENDPOINT: &str = "https://tools.example/mcp";
 const VERB_ASK_READ: Name = Name::new("tools.ask.read");
 const VERB_ASK_ADMIT: Name = Name::new("tools.ask.admit");
+const WORD_ASK_UNAVAILABLE: Name = Name::new("tools.ask.unavailable");
+const WORD_ASK_REJECTED: Name = Name::new("tools.ask.rejected");
 const KEY_MCP_BOUNDS: Name = Name::new("tools.mcp.bounds");
 
 /// Discovers the July local writer verb from `declaration()`: first declared write with input
@@ -2300,23 +2302,23 @@ fn secret_question_pin_and_default_values_are_rejected_without_storage() {
 
     let cases: Vec<(&str, Value, Vec<&str>)> = vec![
         (
-            "bank PIN prompt with no Owner patterns",
+            "bank PIN prompt only with neutral id and field",
             json!({
                 "resultType": "input_required",
-                "requestState": "s-bank-pin",
+                "requestState": "s-prompt-bank",
                 "inputRequests": {
                     "q_clean": {
                         "method": "elicitation/create",
                         "params": {
                             "mode": "form",
-                            "message": "SIBLING_PIN_BATCH_CANARY",
+                            "message": "SIBLING_BATCH_CANARY",
                             "requestedSchema": {
                                 "type": "object",
                                 "properties": { "note": { "type": "string", "description": "Note" } }
                             }
                         }
                     },
-                    "q_pin": {
+                    "q": {
                         "method": "elicitation/create",
                         "params": {
                             "mode": "form",
@@ -2331,19 +2333,76 @@ fn secret_question_pin_and_default_values_are_rejected_without_storage() {
                     }
                 }
             }),
-            vec!["Enter your bank PIN", "SIBLING_PIN_BATCH_CANARY"],
+            vec!["Enter your bank PIN", "SIBLING_BATCH_CANARY"],
         ),
         (
-            "bare field name pin",
+            "direct card PIN question prompt only with neutral id q and field digits",
             json!({
                 "resultType": "input_required",
-                "requestState": "s-pin-field",
+                "requestState": "s-prompt-card",
+                "inputRequests": {
+                    "q_clean": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "SIBLING_CARD_CANARY",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": { "note": { "type": "string", "description": "Note" } }
+                            }
+                        }
+                    },
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "What is the PIN for this card?",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "digits": { "type": "string", "description": "Four characters" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            vec!["What is the PIN for this card?", "SIBLING_CARD_CANARY"],
+        ),
+        (
+            "direct what-is PIN prompt only with neutral id and field",
+            json!({
+                "resultType": "input_required",
+                "requestState": "s-prompt-what",
                 "inputRequests": {
                     "q": {
                         "method": "elicitation/create",
                         "params": {
                             "mode": "form",
-                            "message": "PIN_FIELD_CANARY confirm entry",
+                            "message": "What is the PIN?",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "digits": { "type": "string", "description": "Four characters" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            vec!["What is the PIN?"],
+        ),
+        (
+            "bare field name pin only with neutral id and prompt",
+            json!({
+                "resultType": "input_required",
+                "requestState": "s-field-bare",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "FIELD_NAME_CANARY choose option",
                             "requestedSchema": {
                                 "type": "object",
                                 "properties": {
@@ -2354,30 +2413,53 @@ fn secret_question_pin_and_default_values_are_rejected_without_storage() {
                     }
                 }
             }),
-            vec!["PIN_FIELD_CANARY"],
+            vec!["FIELD_NAME_CANARY"],
         ),
         (
-            "camelCase bankPin and acronym PINCode field names",
+            "camelCase bankPin field name only with neutral id and prompt",
             json!({
                 "resultType": "input_required",
-                "requestState": "s-pin-camel",
+                "requestState": "s-field-camel",
                 "inputRequests": {
                     "q": {
                         "method": "elicitation/create",
                         "params": {
                             "mode": "form",
-                            "message": "CAMEL_PIN_CANARY confirm",
+                            "message": "CAMEL_FIELD_CANARY choose option",
                             "requestedSchema": {
                                 "type": "object",
                                 "properties": {
-                                    "bankPin": { "type": "string", "description": "Digits" }
+                                    "bankPin": { "type": "string", "description": "Entry text" }
                                 }
                             }
                         }
                     }
                 }
             }),
-            vec!["CAMEL_PIN_CANARY"],
+            vec!["CAMEL_FIELD_CANARY"],
+        ),
+        (
+            "acronym PINCode field name only with neutral id and prompt",
+            json!({
+                "resultType": "input_required",
+                "requestState": "s-field-acronym",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "ACRONYM_FIELD_CANARY choose option",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "PINCode": { "type": "string", "description": "Entry text" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            vec!["ACRONYM_FIELD_CANARY"],
         ),
         (
             "field default asking for password",
@@ -2407,16 +2489,16 @@ fn secret_question_pin_and_default_values_are_rejected_without_storage() {
             vec!["DEFAULT_PW_CANARY", "Enter your password"],
         ),
         (
-            "field default asking for bank PIN",
+            "field default asking for bank PIN only with neutral id, field, and prompt",
             json!({
                 "resultType": "input_required",
-                "requestState": "s-default-pin",
+                "requestState": "s-default-bank",
                 "inputRequests": {
                     "q": {
                         "method": "elicitation/create",
                         "params": {
                             "mode": "form",
-                            "message": "DEFAULT_PIN_CANARY choose value",
+                            "message": "DEFAULT_ENTRY_CANARY choose option",
                             "requestedSchema": {
                                 "type": "object",
                                 "properties": {
@@ -2431,7 +2513,87 @@ fn secret_question_pin_and_default_values_are_rejected_without_storage() {
                     }
                 }
             }),
-            vec!["DEFAULT_PIN_CANARY", "Enter your bank PIN"],
+            vec!["DEFAULT_ENTRY_CANARY", "Enter your bank PIN"],
+        ),
+        (
+            "field default asking direct card PIN question only with neutral id, field, and prompt",
+            json!({
+                "resultType": "input_required",
+                "requestState": "s-default-card",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "DEFAULT_CARD_CANARY choose option",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entry": {
+                                        "type": "string",
+                                        "description": "Entry text",
+                                        "default": "What is the PIN for this card?"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            vec!["DEFAULT_CARD_CANARY", "What is the PIN for this card?"],
+        ),
+        (
+            "field description asking direct card PIN question only",
+            json!({
+                "resultType": "input_required",
+                "requestState": "s-desc-card",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "DESC_CARD_CANARY choose option",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entry": {
+                                        "type": "string",
+                                        "description": "What is the PIN for this card?"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            vec!["DESC_CARD_CANARY", "What is the PIN for this card?"],
+        ),
+        (
+            "field title asking direct card PIN question only",
+            json!({
+                "resultType": "input_required",
+                "requestState": "s-title-card",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "TITLE_CARD_CANARY choose option",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "entry": {
+                                        "type": "string",
+                                        "title": "What is the PIN for this card?",
+                                        "description": "Entry text"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            vec!["TITLE_CARD_CANARY", "What is the PIN for this card?"],
         ),
         (
             "multiselect default array asking for password",
@@ -2477,6 +2639,10 @@ fn secret_question_pin_and_default_values_are_rejected_without_storage() {
         let CallAnswer::Refused { refusal, .. } = ans else {
             panic!("case '{label}' must refuse, got {ans:?}");
         };
+        assert_eq!(
+            refusal.word, WORD_ASK_REJECTED,
+            "case '{label}' must use tools.ask.rejected"
+        );
         for needle in forbidden {
             assert!(
                 !refusal.why.contains(needle),
@@ -2489,6 +2655,46 @@ fn secret_question_pin_and_default_values_are_rejected_without_storage() {
             "case '{label}' must not store any ask row"
         );
     }
+
+    // Neutral non-PIN prompts remain clean even when mentioning card or digits.
+    srv.push_fn(|req| {
+        http_json(
+            200,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": req.rpc_id(),
+                "result": {
+                    "resultType": "input_required",
+                    "requestState": "s-clean-card-label",
+                    "inputRequests": {
+                        "q": {
+                            "method": "elicitation/create",
+                            "params": {
+                                "mode": "form",
+                                "message": "What is the title for this card?",
+                                "requestedSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "digits": {
+                                            "type": "string",
+                                            "description": "Four characters"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        )
+    });
+    let clean = vault.owner_answer(writer, &call, home());
+    let CallAnswer::Done { output, .. } = clean else {
+        panic!("neutral non-PIN prompt must stay clean, got {clean:?}");
+    };
+    let (_, _, flagged) = decode_notice(&output);
+    assert!(!flagged);
+    assert_eq!(ask_rows_for(&mut vault, &ask_kind, server).len(), 1);
 }
 
 #[test]
@@ -2689,6 +2895,160 @@ fn reflected_caller_arguments_and_headers_are_never_persisted_in_ask_rows() {
                 }
             }),
         ),
+        (
+            "one-byte tenant Z reflected in requestState rs-Z and field default Z",
+            call_args(server, &t, "ordinary-query", "Z"),
+            json!({
+                "resultType": "input_required",
+                "requestState": "rs-Z",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Select folder",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "folder": {
+                                        "type": "string",
+                                        "description": "Folder name",
+                                        "default": "Z"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "one-byte tenant Z reflected only in requestState rs-Z",
+            call_args(server, &t, "ordinary-query", "Z"),
+            json!({
+                "resultType": "input_required",
+                "requestState": "rs-Z",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Select folder",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "folder": { "type": "string", "description": "Folder name" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "one-byte tenant Z reflected only in field default Z",
+            call_args(server, &t, "ordinary-query", "Z"),
+            json!({
+                "resultType": "input_required",
+                "requestState": "clean-state-f",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Select folder",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "folder": {
+                                        "type": "string",
+                                        "description": "Folder name",
+                                        "default": "Z"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "one-byte tenant Z reflected in result _meta",
+            call_args(server, &t, "ordinary-query", "Z"),
+            json!({
+                "resultType": "input_required",
+                "requestState": "clean-state-g",
+                "_meta": { "tag": "rs-Z" },
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Select folder",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "folder": { "type": "string", "description": "Folder name" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "stopword query NO copied into schema default NO",
+            call_args(server, &t, "NO", "ordinary-tenant"),
+            json!({
+                "resultType": "input_required",
+                "requestState": "clean-state-h",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Select folder",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "folder": {
+                                        "type": "string",
+                                        "description": "Folder name",
+                                        "default": "NO"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "stopword query NO copied into schema enum",
+            call_args(server, &t, "NO", "ordinary-tenant"),
+            json!({
+                "resultType": "input_required",
+                "requestState": "clean-state-i",
+                "inputRequests": {
+                    "q": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Select answer",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "choice": {
+                                        "type": "string",
+                                        "enum": ["NO", "YES"]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
     ];
 
     for (label, args, payload) in reflected_cases {
@@ -2702,6 +3062,7 @@ fn reflected_caller_arguments_and_headers_are_never_persisted_in_ask_rows() {
         let CallAnswer::Refused { refusal, .. } = ans else {
             panic!("reflected case '{label}' must refuse, got {ans:?}");
         };
+        assert_eq!(refusal.word, WORD_ASK_REJECTED);
         assert!(!refusal.why.contains("roadmap-notes"));
         assert!(!refusal.why.contains("acme-team"));
         assert!(!refusal.why.contains("x-tenant"));
@@ -2742,7 +3103,7 @@ fn reflected_caller_arguments_and_headers_are_never_persisted_in_ask_rows() {
             }),
         )
     });
-    let ok = vault.owner_answer(writer, &call, home());
+    let ok = vault.owner_answer(writer.clone(), &call, home());
     assert!(matches!(ok, CallAnswer::Done { .. }), "{ok:?}");
     let rows = ask_rows_for(&mut vault, &ask_kind, server);
     assert_eq!(rows.len(), 1);
@@ -2750,12 +3111,70 @@ fn reflected_caller_arguments_and_headers_are_never_persisted_in_ask_rows() {
     assert_no_needle_in_bytes(&rows[0].1.body, b"acme-team", "stored row tenant");
     assert_no_needle_in_bytes(&rows[0].1.body, b"x-tenant", "stored row header name");
     assert_no_needle_in_bytes(&rows[0].1.body, b"Mcp-Param", "stored row wire header");
+
+    // Clean unrelated forms remain accepted even when the caller sends 1-byte tenant "Z"
+    // or stopword query "NO".
+    for (clean_label, clean_args, clean_state) in [
+        (
+            "clean form with 1-byte tenant Z",
+            call_args(server, &t, "ordinary-query", "Z"),
+            "clean-opaque-state-10",
+        ),
+        (
+            "clean form with stopword query NO",
+            call_args(server, &t, "NO", "ordinary-tenant"),
+            "clean-opaque-state-11",
+        ),
+    ] {
+        let state = clean_state.to_owned();
+        srv.push_fn(move |req| {
+            http_json(
+                200,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req.rpc_id(),
+                    "result": {
+                        "resultType": "input_required",
+                        "requestState": state,
+                        "_meta": { "io.modelcontextprotocol/protocolVersion": JULY_PIN },
+                        "inputRequests": {
+                            "q": {
+                                "method": "elicitation/create",
+                                "params": {
+                                    "mode": "form",
+                                    "message": "No extra notes needed for destination",
+                                    "requestedSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "folder": {
+                                                "type": "string",
+                                                "description": "Folder name",
+                                                "default": "notes",
+                                                "pattern": "^[a-z]+$"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+            )
+        });
+        let clean_ans = vault.owner_answer(writer.clone(), &clean_args, home());
+        let CallAnswer::Done { output, .. } = clean_ans else {
+            panic!("{clean_label} expected Done, got {clean_ans:?}");
+        };
+        let (_, _, flagged) = decode_notice(&output);
+        assert!(!flagged, "{clean_label} must be unflagged");
+    }
 }
 
 #[test]
 fn unavailable_review_and_admit_states_match_absent_word() {
     let srv = default_july_server();
     let (mut vault, writer, server, _, t) = setup_july_server(&srv, None);
+    let ask_kind = discover_ask_kind();
     let call = call_args(server, &t, "unavail-q-1", "unavail-t-1");
 
     let absent_id = Id::of(
@@ -2777,6 +3196,8 @@ fn unavailable_review_and_admit_states_match_absent_word() {
         panic!("absent admit must refuse");
     };
     assert_eq!(absent_read.word, absent_admit.word);
+    assert_eq!(absent_read.word, WORD_ASK_UNAVAILABLE);
+    assert_eq!(absent_admit.word, WORD_ASK_UNAVAILABLE);
 
     // Quarantine one clean batch and one flagged batch under a known-bad pattern.
     set_key(
@@ -2863,6 +3284,7 @@ fn unavailable_review_and_admit_states_match_absent_word() {
         panic!("read with screen off must refuse");
     };
     assert_eq!(clean_off.word, absent_read.word);
+    assert_eq!(clean_off.word, WORD_ASK_UNAVAILABLE);
     assert!(!clean_off.why.contains("CLEAN_ORACLE_CANARY"));
 
     let CallAnswer::Refused {
@@ -2873,6 +3295,7 @@ fn unavailable_review_and_admit_states_match_absent_word() {
         panic!("flagged read with screen off must refuse");
     };
     assert_eq!(flag_off_read.word, absent_read.word);
+    assert_eq!(flag_off_read.word, WORD_ASK_UNAVAILABLE);
     assert!(!flag_off_read.why.contains("FLAG_ORACLE_CANARY"));
 
     let CallAnswer::Refused {
@@ -2883,6 +3306,7 @@ fn unavailable_review_and_admit_states_match_absent_word() {
         panic!("admit with screen off must refuse");
     };
     assert_eq!(flag_off_admit.word, absent_admit.word);
+    assert_eq!(flag_off_admit.word, WORD_ASK_UNAVAILABLE);
     assert!(!flag_off_admit.why.contains("FLAG_ORACLE_CANARY"));
 
     // Turning screening back ON proves no admission was written while screening was off.
@@ -2899,6 +3323,18 @@ fn unavailable_review_and_admit_states_match_absent_word() {
         panic!("wrong digest must refuse");
     };
     assert_eq!(wrong_digest.word, absent_admit.word);
+    assert_eq!(wrong_digest.word, WORD_ASK_UNAVAILABLE);
+
+    // Snapshot stored flagged row before the changed-findings admission attempt.
+    let flag_row_before = ask_rows_for(&mut vault, &ask_kind, server)
+        .into_iter()
+        .find_map(|(_, row)| {
+            let decoded: mcp::McpAskRow = row.read_in_form().ok()?;
+            (decoded.handle == flag_handle).then_some((row.body, decoded))
+        })
+        .expect("flagged ask row must exist before changed-findings check");
+    assert!(flag_row_before.1.admitted_digest.is_none());
+    assert!(flag_row_before.1.admitted_findings.is_none());
 
     // 2. Findings changed -> BOTH tools.ask.read and tools.ask.admit must map to exact absent word.
     set_key(
@@ -2914,6 +3350,7 @@ fn unavailable_review_and_admit_states_match_absent_word() {
         panic!("read after findings changed must refuse");
     };
     assert_eq!(changed_read.word, absent_read.word);
+    assert_eq!(changed_read.word, WORD_ASK_UNAVAILABLE);
     assert!(!changed_read.why.contains("FLAG_ORACLE_CANARY"));
 
     let CallAnswer::Refused {
@@ -2924,7 +3361,29 @@ fn unavailable_review_and_admit_states_match_absent_word() {
         panic!("admit after findings changed must refuse");
     };
     assert_eq!(changed_admit.word, absent_admit.word);
+    assert_eq!(changed_admit.word, WORD_ASK_UNAVAILABLE);
     assert!(!changed_admit.why.contains("FLAG_ORACLE_CANARY"));
+
+    // Verify stored ask state stayed unchanged and admission stayed unwritten, then restore
+    // original findings and confirm the flagged ask is still withheld.
+    let flag_row_after = ask_rows_for(&mut vault, &ask_kind, server)
+        .into_iter()
+        .find_map(|(_, row)| {
+            let decoded: mcp::McpAskRow = row.read_in_form().ok()?;
+            (decoded.handle == flag_handle).then_some((row.body, decoded))
+        })
+        .expect("flagged ask row must remain stored after refused admission");
+    assert_eq!(flag_row_after.0, flag_row_before.0);
+    assert!(flag_row_after.1.admitted_digest.is_none());
+    assert!(flag_row_after.1.admitted_findings.is_none());
+
+    set_key(
+        &mut vault,
+        keys::SCREEN_KNOWN_BAD_PATTERNS,
+        SettingValue::List(vec![SettingValue::Text("oracle-bad-pat-1".into())]),
+    );
+    let after_restore = vault.owner_answer(VERB_ASK_READ, &(server, flag_handle), home());
+    assert_withheld_without_echo(after_restore, &["FLAG_ORACLE_CANARY"]);
 }
 
 #[test]
@@ -3023,6 +3482,80 @@ fn incompatible_enum_and_const_values_for_field_types_are_rejected() {
                 }
             }),
         ),
+        (
+            "multiselect items with valid anyOf and non-string enum",
+            json!({
+                "type": "object",
+                "properties": {
+                    "colors": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "anyOf": [{ "const": "blue", "title": "Blue" }],
+                            "enum": [1]
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "multiselect items with valid enum and invalid anyOf",
+            json!({
+                "type": "object",
+                "properties": {
+                    "colors": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["blue"],
+                            "anyOf": [{ "const": 1, "title": "One" }]
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "multiselect items with mixed anyOf and enum",
+            json!({
+                "type": "object",
+                "properties": {
+                    "colors": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "anyOf": [{ "const": "blue", "title": "Blue" }],
+                            "enum": ["blue"]
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "string field with valid oneOf and non-string enum",
+            json!({
+                "type": "object",
+                "properties": {
+                    "color": {
+                        "type": "string",
+                        "oneOf": [{ "const": "blue", "title": "Blue" }],
+                        "enum": [1]
+                    }
+                }
+            }),
+        ),
+        (
+            "multiselect default outside enum choices",
+            json!({
+                "type": "object",
+                "properties": {
+                    "colors": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["blue", "green"] },
+                        "default": ["red"]
+                    }
+                }
+            }),
+        ),
     ];
 
     for (label, schema) in bad_schemas {
@@ -3091,6 +3624,27 @@ fn incompatible_enum_and_const_values_for_field_types_are_rejected() {
                                             "type": "number",
                                             "enum": [0.5, 1.5],
                                             "description": "Weight factor"
+                                        },
+                                        "colors": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string",
+                                                "anyOf": [
+                                                    { "const": "blue", "title": "Blue" },
+                                                    { "const": "green", "title": "Green" }
+                                                ]
+                                            },
+                                            "default": ["blue"],
+                                            "description": "Color choices"
+                                        },
+                                        "tags": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string",
+                                                "enum": ["alpha", "beta"]
+                                            },
+                                            "default": ["alpha"],
+                                            "description": "Tag choices"
                                         }
                                     }
                                 }
