@@ -1,6 +1,5 @@
 //! One handoff per open item, under the foreground clock's vault/world lock.
 //! Only consumer evidence can move a published intent out of unknown.
-mod answer;
 mod intent;
 mod job;
 mod peer;
@@ -186,13 +185,7 @@ pub(super) fn sweep(p: &Profile, store: &Store, wake: &Wake) -> ClockResult<()> 
     };
     // A read proves the carrier still has its own authority. Resolve all old
     // bindings before considering even a valid replacement route.
-    let Some(home) = open["receipt"]["machine"]
-        .as_str()
-        .and_then(projection::parse)
-    else {
-        return Ok(());
-    };
-    let keys = intent::recover(p, store, home, &control.stop_revision)?;
+    let keys = intent::recover(p, store)?;
     let Some(items) = projection::routed(p, &open) else {
         return Ok(());
     };

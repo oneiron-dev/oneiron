@@ -17,7 +17,6 @@ mod record;
 mod turn;
 
 pub mod handoff;
-pub mod returns;
 
 use ClockError::{Busy, InvalidProfile, Unavailable};
 use core_base::Id;
@@ -87,8 +86,6 @@ pub struct Profile {
         deserialize_with = "deserialize_entries"
     )]
     pub entries: Option<Vec<ModelEntry>>,
-    #[serde(skip)]
-    validated_scope: Option<returns::Scope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,7 +315,7 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
     let bytes = fs::read(&profile_path).map_err(profile_io_err)?;
     let raw = json_bytes(&bytes)?;
     validate_raw_entries(&raw)?;
-    let mut p: Profile = serde_json::from_value(raw.clone()).map_err(|_| InvalidProfile)?;
+    let p: Profile = serde_json::from_value(raw.clone()).map_err(|_| InvalidProfile)?;
     p.entries.as_deref().map_or(Ok(()), validate_entries)?;
     valid(raw["place"] == json!(p.place) && p.place == Place::whole_world(p.place.world))?;
     valid(
@@ -332,7 +329,6 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
         place(table)?;
     }
     p.paths(&profile_path)?;
-    p.validated_scope = returns::Scope::of(&p);
     Ok(p)
 }
 
@@ -835,13 +831,7 @@ impl Profile {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
             return Ok(());
         }
-        let mut resolved = resolve_entry(self.entries.as_deref(), w.entry);
-        let scope = self.validated_scope.as_ref().ok_or(InvalidProfile)?;
-        for hold in scope.outstanding(store.events()).map_err(|_| Unavailable)? {
-            resolved
-                .opening_lines
-                .push(format!("Carrying held: cap ({})", hold.suspension));
-        }
+        let resolved = resolve_entry(self.entries.as_deref(), w.entry);
         self.run(profile_arg, store, req, c, &reason, &resolved)
     }
 

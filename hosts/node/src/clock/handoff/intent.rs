@@ -1,6 +1,5 @@
 //! Crash boundary for an external send. The clock directory's lifetime lock
-//! serializes publishers. The binding and acceptance are shared by all returns.
-use super::answer::{Carry, Frame};
+//! serializes publishers. There is no queued payload and no replay operation.
 use super::{Binding, Fault, Id, ItemKey, Profile, Receiver, Reply, Request, Status, job, peer};
 use crate::clock::{Store, current_euid, record, stopping};
 use serde::{Deserialize, Serialize};
@@ -32,8 +31,6 @@ pub(super) struct Intent {
     binding: Binding,
     pub destination: Destination,
     evidence: Evidence,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    returns: Vec<Carry>,
 }
 
 fn name(k: &ItemKey) -> String {
@@ -56,12 +53,7 @@ fn check_dir(dir: &Path) -> io::Result<()> {
     check(m.is_dir() && m.uid() == current_euid() && m.mode() & 0o077 == 0)
 }
 
-pub(super) fn recover(
-    p: &Profile,
-    store: &Store,
-    home: Id,
-    stop: &str,
-) -> io::Result<Vec<ItemKey>> {
+pub(super) fn recover(p: &Profile, store: &Store) -> io::Result<Vec<ItemKey>> {
     let mut keys = Vec::new();
     let mut dir = store.dir.clone();
     for part in ["handoff", &p.vault, &p.room] {
@@ -80,7 +72,7 @@ pub(super) fn recover(
                 continue;
             }
             let mut intent = Intent::load(&path, store, p)?;
-            intent.reconcile(p, store, home, stop)?;
+            intent.reconcile(p, store)?;
             keys.push(intent.binding.key);
         }
     }
@@ -94,7 +86,6 @@ impl Intent {
             binding,
             destination,
             evidence: Evidence::Unknown(Fault::Unknown),
-            returns: Vec::new(),
         }
     }
 
@@ -103,13 +94,7 @@ impl Intent {
         check(m.is_file() && m.uid() == current_euid() && m.mode() & 0o077 == 0 && m.nlink() == 1)?;
         let i: Self = serde_json::from_slice(&fs::read(path)?)?;
         let key = &i.binding.key;
-        check(
-            i.name == name(key)
-                && store.dir.join(&i.name) == path
-                && key.place == p.place
-                && key.vault.to_hex() == p.vault
-                && key.room.to_hex() == p.room,
-        )?;
+        check(i.name == name(key) && store.dir.join(&i.name) == path && key.place == p.place)?;
         match &i.destination {
             Destination::Person(r) => check(r.person == i.binding.handler && key.kind != "job")?,
             Destination::Ticket(_) => {
@@ -154,48 +139,44 @@ impl Intent {
         };
     }
 
-    pub(super) fn observe(&mut self, result: Result<Reply, Fault>) -> Option<super::Outcome> {
+    pub(super) fn observe(&mut self, result: Result<Reply, Fault>) {
         let prior = match self.evidence {
-            Evidence::Accepted(id) | Evidence::Finished { receipt: id, .. } => Some(id),
+            Evidence::Accepted(id) => Some(id),
             _ => None,
         };
         let verified = result.and_then(|r| peer::check(&r, &self.binding, prior).map(|()| r));
         match verified {
-            Ok(Reply::Accepted(a)) if prior.is_none() => {
-                self.evidence = Evidence::Accepted(a.receipt)
-            }
+            Ok(Reply::Accepted(a)) => self.evidence = Evidence::Accepted(a.receipt),
             Ok(Reply::Finished(o)) => {
                 self.evidence = Evidence::Finished {
                     receipt: o.accepted.receipt,
                     answer: o.answer,
-                    status: o.status.clone(),
-                };
-                return Some(o);
+                    status: o.status,
+                }
             }
             Err(f) if prior.is_none() => self.evidence = Evidence::Unknown(f),
             _ => (),
         }
-        None
     }
 
-    fn reconcile(&mut self, p: &Profile, store: &Store, home: Id, stop: &str) -> io::Result<()> {
+    fn reconcile(&mut self, p: &Profile, store: &Store) -> io::Result<()> {
         if stopping()
             || self.binding.lead.to_hex() != p.lead
             || self.binding.carrier.to_hex() != p.carrier
         {
             return Ok(());
         }
+        if matches!(
+            self.evidence,
+            Evidence::Order(_) | Evidence::Finished { .. }
+        ) {
+            return Ok(());
+        }
         let before = self.evidence.clone();
         match &self.destination {
             Destination::Ticket(t) => {
-                if !matches!(self.evidence, Evidence::Order(_))
-                    && let Some(id) = job::lookup(p, &self.binding, *t)
-                {
+                if let Some(id) = job::lookup(p, &self.binding, *t) {
                     self.evidence = Evidence::Order(id);
-                    self.save(store)?;
-                }
-                if let Evidence::Order(order) = self.evidence {
-                    job::deliver(p, &self.binding, order, home, stop);
                 }
             }
             Destination::Person(r) => {
@@ -203,39 +184,10 @@ impl Intent {
                 let answer = peer::connect(p, r)
                     .map_err(|_| Fault::Unknown)
                     .and_then(|s| peer::exchange(s, request));
-                let outcome = self.observe(answer);
-                if before != self.evidence {
-                    self.save(store)?;
-                }
-                if let Some(o) = outcome {
-                    self.carry(p, store, Frame::new(home, &o), stop)?;
-                }
-                for i in 0..self.returns.len() {
-                    if self.returns[i].confirm(p, &self.binding) {
-                        self.save(store)?;
-                    }
-                }
+                self.observe(answer);
             }
         }
-        Ok(())
-    }
-
-    fn carry(&mut self, p: &Profile, store: &Store, frame: Frame, stop: &str) -> io::Result<()> {
-        let i = match self
-            .returns
-            .iter()
-            .position(|c| c.frame.answer == frame.answer)
-        {
-            Some(i) if self.returns[i].frame == frame => i,
-            Some(_) => return Ok(()), // never substitute changed words, status or home
-            None => {
-                self.returns.push(Carry::frozen(frame));
-                self.save(store)?;
-                self.returns.len() - 1
-            }
-        };
-        let follow_up = self.returns.iter().any(Carry::applied);
-        if self.returns[i].send(p, &self.binding, stop, follow_up) {
+        if before != self.evidence {
             self.save(store)?;
         }
         Ok(())

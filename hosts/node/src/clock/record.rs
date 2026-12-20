@@ -170,10 +170,6 @@ fn private_file(path: &Path) -> Result<File> {
     File::open(path)
 }
 
-pub(super) fn read_events(dir: &Path, vault: &str, world: &str) -> Result<Vec<Value>> {
-    Ok(Journal::lines(dir, vault, world)?.events)
-}
-
 impl Journal {
     fn lines(dir: &Path, vault: &str, world: &str) -> Result<Self> {
         use std::io::{BufRead, BufReader};

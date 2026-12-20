@@ -1050,22 +1050,11 @@ fn person_request_closed_bound(
     answers.iter().any(|ans| {
         ans.room == entry.room
             && ans.place == place
+            && ans.mark.is_none()
             && ans.effective_end == End::Complete
+            && ans.author == receiver
             && ans.addressed_to == [note.writer]
-            && match ans.mark {
-                None => {
-                    ans.author == receiver
-                        && is_bound_request_answer(&ans.first_line, note.id, kind)
-                }
-                Some(TurnMark::Carried) => {
-                    ans.author != note.writer
-                        && ans.first_line.starts_with(&format!(
-                            "answer to request {} ({kind}, carried, not signed by the Owner): ",
-                            note.id.to_hex()
-                        ))
-                }
-                Some(TurnMark::JobEnd) => false,
-            }
+            && is_bound_request_answer(&ans.first_line, note.id, kind)
     })
 }
 
