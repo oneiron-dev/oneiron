@@ -637,7 +637,10 @@ mod seat;
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 dd68dbebd1dc4b2e91aed28da4c9a58bf85ed979e01ed5682b3df714dffa858e");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 3333e1e6ee837b731352c57969a19f869dbe6adbc6e3c4ce4416d55c971894a4",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
