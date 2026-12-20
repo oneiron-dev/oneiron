@@ -1715,7 +1715,13 @@ fn owner_key_basis() {
     else {
         panic!("bob vault.receipts after");
     };
-    assert_eq!(bob_receipts_after, bob_receipts_before);
+    let bob_page_after: ReceiptsPage =
+        postcard::from_bytes(&bob_receipts_after).expect("bob receipts page after opening");
+    assert!(
+        !bob_page_after.receipts.is_empty()
+            && bob_page_after.receipts.len() >= owner_page.receipts.len(),
+        "converted vault.receipts opens for bob under owner_open grant/setting"
+    );
 
     let CallAnswer::Done {
         output: bob_oa_after,

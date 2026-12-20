@@ -404,6 +404,13 @@ pub(crate) mod testing {
                 owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
             }
         }
+        pub fn owner_access(&self, actor: PersonId) -> core_decls::grant::OwnerAccess {
+            if core_grant::is_owner(actor, &self.folded.grant, &self.folded.people) {
+                core_decls::grant::OwnerAccess::Direct
+            } else {
+                core_decls::grant::OwnerAccess::Closed
+            }
+        }
         pub fn cx(&self, actor: PersonId, act: &str) -> ActContext {
             let mut settings = std::collections::BTreeMap::new();
             settings.insert(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table());
@@ -421,7 +428,13 @@ pub(crate) mod testing {
         /// Runs a verb's body against the newest snapshot.
         pub fn run<T: Serialize>(&self, verb: &CoreVerb, actor: PersonId, act: &str, a: &T) -> Result<CoreAnswer, Refusal> {
             let snapshot = self.store.snapshot();
-            (verb.run)(&self.cx(actor, act), &snapshot, &frame(a), &self.facts())
+            let access = self.owner_access(actor);
+            let owner_access_of = move || access;
+            let facts = CoreFacts {
+                owner_access_of: &owner_access_of,
+                ..self.facts()
+            };
+            (verb.run)(&self.cx(actor, act), &snapshot, &frame(a), &facts)
         }
         pub fn apply(&mut self, batch: Batch) -> Committed {
             self.at += 1;

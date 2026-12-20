@@ -6,7 +6,6 @@
 use super::{draft, effects, needs_root, output, read, write};
 use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, Receipt, ReceiptEnd, ReceiptId};
 use core_decls::grant::Holder;
-use core_grant::HolderPerson;
 use core_rows::scope::Moment;
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
@@ -363,17 +362,14 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
 /// per-page `upkeep` counts. Older forms ([`ReceiptsRecordAsk`], [`ReceiptsByGrantAsk`],
 /// [`ReceiptsAsk`]) and asks with no new selector answer with the legacy [`ReceiptsPage`] bytes.
 pub fn receipts(
-    cx: &ActContext,
+    _cx: &ActContext,
     view: &dyn View,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let ask = record_filter::decode_ask(input)?;
     let size = page_size(ask.size)?;
-    let owner = cx.actor.as_person().is_some_and(|person| {
-        core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people)
-    });
-    let page = if owner {
+    let page = if facts.owner_access().is_open() {
         record_filter::collect_page(view, &ask, size)
     } else {
         ReceiptsCountedPage::empty(ask.is_counted())
