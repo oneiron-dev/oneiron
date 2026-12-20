@@ -74,7 +74,23 @@ fn every_key_is_normal_and_holds_todays_number() {
     assert_eq!(int(keys::OUTCOME_RESTED_KEEP_SECS), Some(86_400), "the rest after the re-ask has a key of its own");
     let switch = d.keys.iter().find(|k| k.name == keys::BRIEF_EXTERNAL_ONLY).and_then(|k| k.default.as_bool());
     assert_eq!(switch, Some(true), "the registered switch is on");
-    assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal), "ruling (a): no key is risky");
+    // Ruling (a) applies only to the pack's own keys.
+    let owner_open: std::collections::BTreeSet<_> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    let own_keys: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|k| !owner_open.contains(&k.name))
+        .collect();
+    assert!(
+        own_keys
+            .iter()
+            .all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal),
+        "ruling (a): no key is risky"
+    );
 }
 
 fn outcome() -> impl Strategy<Value = Outcome> {

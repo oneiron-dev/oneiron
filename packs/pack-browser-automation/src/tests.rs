@@ -87,8 +87,19 @@ fn every_word_the_body_refuses_with_and_every_key_it_reads_is_declared() {
     for key in [keys::SIGNED_IN_UNLISTED_EFFECT, keys::MASK_SECRET_FIELDS, keys::PERSON_HOLDS_KEEPS_SCREEN, keys::STEP_PICTURE, keys::ENGINE_FIRST] {
         assert!(decl.keys.iter().any(|declared| declared.name == key), "{key}");
     }
-    // The three risky keys carry the mark, and no role preset holds the pay press.
-    let risky: Vec<_> = decl.keys.iter().filter(|key| key.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|key| key.name.clone()).collect();
+    // Count risky settings only among the pack's own keys.
+    let owner_open: std::collections::BTreeSet<_> = decl
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    let risky: Vec<_> = decl
+        .keys
+        .iter()
+        .filter(|key| !owner_open.contains(&key.name))
+        .filter(|key| key.set_by == core_pack_api::decls::setting::SetBy::Risky)
+        .map(|key| key.name.clone())
+        .collect();
     assert_eq!(risky, [keys::SIGNED_IN_UNLISTED_EFFECT, keys::MASK_SECRET_FIELDS, keys::PERSON_HOLDS_KEEPS_SCREEN]);
     assert!(decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::PRESS_PAY)));
 }
@@ -122,7 +133,12 @@ fn every_word_a_refusal_in_the_bodies_names_is_among_the_declared_error_words() 
     let declared: Vec<&str> = list.split(|c: char| !(c.is_ascii_uppercase() || c == '_')).filter(|word| !word.is_empty()).collect();
     let mut refused_with = std::collections::BTreeSet::new();
     for body in [include_str!("body/mod.rs"), include_str!("body/page.rs"), include_str!("body/seat.rs")] {
-        refused_with.extend(body.split("Refusal::new(words::").skip(1).map(word_of));
+        refused_with.extend(
+            body.split("Refusal::new(")
+                .skip(1)
+                .filter_map(|rest| rest.trim_ascii_start().strip_prefix("words::"))
+                .map(word_of),
+        );
     }
     assert!(refused_with.len() >= 20, "the bodies' refusals were found: {refused_with:?}");
     for word in &refused_with {
