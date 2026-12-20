@@ -1,0 +1,365 @@
+//! Submit a mechanical inverse against today's tree, not the published tip.
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::{Declaration, Version};
+use pack_tasks::forms::{CreateArgs, Created};
+use proofs_host::{Build, Vault};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use tempfile::TempDir;
+
+const SOURCE: &str = "packs/pack-notes/src/declaration.rs";
+const OWN: &str = "packs/pack-notes/src/tests.rs";
+const COPY: &str = "packs/pack-notes/tests/notes_read_row_key.rs";
+const ADD: &str = "    d.words.purposes.push(Name::new(\"notes.first\"));\n";
+const LATER: &str = "    d.words.receipt_words.push(Name::new(\"notes.later\"));\n";
+const MARK: &str = "// Beside a generated line.\n";
+const DRIVER: &str = r#"
+import importlib.util, json, subprocess, sys
+from pathlib import Path
+
+def installed(name):
+    spec = importlib.util.spec_from_file_location(name, Path(sys.argv[1]) / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def git(*args):
+    return subprocess.check_output(['git', *args], text=True).strip()
+
+policy = installed('day_stamp')
+remote = sys.argv[2]
+request = json.loads(sys.argv[3])
+if 'prepare' in request:
+    print(json.dumps(policy.prepare(*request['prepare'])))
+    sys.exit(0)
+
+client = installed('day_revert')
+base, target, verdict = request['send']
+calls = []
+
+def submit(head, hand, kinds, stamp):
+    assert not calls and base == head
+    assert git('rev-list', '--parents', '-1', hand).split() == [hand, head]
+    body = git('show', '-s', '--format=%B', hand).splitlines()[1:]
+    assert f'This reverts commit {target}.' in body
+    assert stamp == policy.prepare(head, [hand], [kinds]) and 'tree' in stamp
+    calls.append(dict(hand=hand, kinds=kinds, stamp=stamp))
+    if verdict == {'state': 'green', 'receipt': request['work']} and request['work']:
+        assert git('--git-dir', remote, 'rev-parse', 'shared') == head
+        tip = git('commit-tree', stamp['tree'], '-p', head, '-m', 'Checked inverse')
+        git('push', remote, tip + ':refs/heads/shared')
+    return verdict
+
+outcome = client.revert(base, target, submit)
+print(json.dumps(dict(outcome=outcome, calls=calls)))
+"#;
+
+fn run(command: &mut Command) -> String {
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{command:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+struct Repo {
+    local: TempDir,
+    remote: TempDir,
+}
+
+impl Repo {
+    fn seed() -> Self {
+        let r = Self {
+            local: tempfile::tempdir().unwrap(),
+            remote: tempfile::tempdir().unwrap(),
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        run(Command::new("cp")
+            .current_dir(root)
+            .args([
+                "-R",
+                "Cargo.toml",
+                "Cargo.lock",
+                "rust-toolchain.toml",
+                "core",
+                "leaves",
+                "packs",
+                "hosts",
+                "proofs",
+                "import",
+                "workspace-hack",
+            ])
+            .arg(r.local.path()));
+        r.git(&["init", "-q", "-b", "shared"]);
+        r.git(&["config", "user.name", "Fixture"]);
+        r.git(&["config", "user.email", "fixture@example.invalid"]);
+        r.write("example", "before\nother\n");
+        r.write("removed", "restore this");
+        r.commit();
+        r
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        run(Command::new("git")
+            .current_dir(self.local.path())
+            .args(args))
+        .trim_end()
+        .to_owned()
+    }
+
+    fn bare(&self, args: &[&str]) -> String {
+        run(Command::new("git")
+            .current_dir(self.remote.path())
+            .args(args))
+        .trim_end()
+        .to_owned()
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        fs::write(self.local.path().join(path), text).unwrap();
+    }
+
+    fn insert(&self, path: &str, before: &str, addition: &str) {
+        let text = fs::read_to_string(self.local.path().join(path)).unwrap();
+        assert_eq!(text.matches(before).count(), 1);
+        self.write(path, &text.replace(before, &format!("{addition}{before}")));
+    }
+
+    fn commit(&self) -> String {
+        self.git(&["add", "-f", "."]);
+        self.git(&["commit", "-qm", "Ordinary work"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn driver(&self, case: Value) -> Value {
+        let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/lane");
+        let text = run(Command::new("python3")
+            .current_dir(self.local.path())
+            .args(["-I", "-B", "-c", DRIVER])
+            .arg(kit)
+            .arg(self.remote.path())
+            .arg(case.to_string()));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Land an addition in the fixture, including its real generated bytes.
+    fn addition(&self) -> String {
+        let head = self.git(&["rev-parse", "HEAD"]);
+        self.git(&["add", "-u"]);
+        let tree = self.git(&["write-tree"]);
+        let hand = self.git(&["commit-tree", &tree, "-p", &head, "-m", "Addition"]);
+        let stamp = self.driver(json!({"prepare":[head, [hand], [{"pack-notes":"adds"}]]}));
+        let stamped = stamp["tree"].as_str().unwrap_or_else(|| panic!("{stamp}"));
+        self.git(&["read-tree", "--reset", "-u", stamped]);
+        self.commit()
+    }
+
+    fn caller(&self) -> Vec<String> {
+        vec![
+            self.git(&["symbolic-ref", "HEAD"]),
+            self.git(&["show-ref"]),
+            self.git(&["ls-files", "-s", "-z"]),
+            self.git(&["diff", "--binary"]),
+            self.git(&["ls-files", "--others", "-z"]),
+            fs::read_to_string(self.local.path().join("untracked")).unwrap(),
+        ]
+    }
+
+    fn send(&self, base: &str, target: &str, verdict: Value, work: &str) -> Value {
+        let caller = self.caller();
+        let remote = self.bare(&["show-ref"]);
+        let reply = self.driver(json!({"send": [base, target, verdict], "work":work}));
+        assert_eq!(self.caller(), caller);
+        if work.is_empty() {
+            assert_eq!(self.bare(&["show-ref"]), remote);
+        }
+        reply
+    }
+
+    fn conflict(&self, base: &str, target: &str) -> String {
+        let reply = self.send(base, target, Value::Null, "");
+        assert_eq!(reply["calls"], json!([]), "{reply}");
+        let outcome = &reply["outcome"];
+        assert_eq!(outcome["conflict"], true, "{reply}");
+        for key in ["tree", "handin", "hand_in", "H"] {
+            assert!(outcome[key].is_null());
+        }
+        let why = outcome["reason"].as_str().unwrap();
+        assert!(!why.is_empty());
+        why.to_owned()
+    }
+
+    fn queued(&self, base: &str, target: &str, verdict: Value, work: &str) -> Value {
+        let reply = self.send(base, target, verdict.clone(), work);
+        assert_eq!(reply["outcome"], verdict, "{reply}");
+        assert_eq!(reply["calls"].as_array().unwrap().len(), 1);
+        reply["calls"][0].clone()
+    }
+
+    fn show(&self, tree: &str, path: &str) -> String {
+        run(Command::new("git")
+            .current_dir(self.local.path())
+            .args(["show", &format!("{tree}:{path}")]))
+    }
+}
+
+fn code_only(r: &Repo, base: &str, code: &str) {
+    let refused = json!({"state":"refused", "reason":"review withheld"});
+    let call = r.queued(base, code, refused, "");
+    assert_eq!(
+        call,
+        r.queued(
+            base,
+            code,
+            json!({"state":"wait", "reason":"checks busy"}),
+            ""
+        )
+    );
+    assert_eq!(call["kinds"], json!({}));
+    let hand = call["hand"].as_str().unwrap();
+    assert_eq!(
+        call["stamp"]["tree"],
+        r.git(&["rev-parse", &format!("{hand}^{{tree}}")])
+    );
+    assert_eq!(call["stamp"]["generated_diff"], "");
+    assert_eq!(call["stamp"]["caller_pins"], json!({}));
+    assert_eq!(
+        r.git(&["diff", "--name-only", base, hand]),
+        "added\nexample\nremoved"
+    );
+    assert_eq!(r.show(hand, "example"), "before\nlater\n");
+    assert_eq!(r.show(hand, "removed"), "restore this");
+    assert!(r.git(&["ls-tree", hand, "added"]).is_empty());
+}
+
+fn pin_line(d: &Declaration) -> String {
+    format!("{} {}", d.version, hex::encode(&d.content_hash().0))
+}
+
+fn version(d: &Declaration) -> String {
+    let v = d.version;
+    format!("Version::new({}, {}, {})", v.major, v.minor, v.patch)
+}
+
+fn shape(r: &Repo, base: &str, target: &str) {
+    let mut vault =
+        Vault::open(Build::default().with_pack(pack_tasks::declaration(), pack_tasks::body()));
+    vault.install(&pack_tasks::declaration());
+    let place = Place::whole_world(Id::of(Purpose::new("test.inverse"), &[b"project"]));
+    let due: Created = vault.owner(
+        pack_tasks::verbs::CREATE,
+        &CreateArgs::line(&format!("Reverse {target} on {base}")),
+        place,
+    );
+    let work = due.task.to_hex();
+    let call = r.queued(
+        base,
+        target,
+        json!({"state":"green", "receipt":work}),
+        &work,
+    );
+    assert_eq!(call["kinds"], json!({"pack-notes":"changes"}));
+    let tip = r.bare(&["rev-parse", "shared"]);
+    assert_eq!(r.bare(&["rev-parse", "shared^"]), base);
+    assert_eq!(r.bare(&["rev-parse", "published"]), target);
+    r.bare(&["merge-base", "--is-ancestor", target, &tip]);
+    assert_eq!(
+        call["stamp"]["tree"],
+        r.bare(&["rev-parse", "shared^{tree}"])
+    );
+    let mut current = pack_notes::declaration();
+    current.words.receipt_words.push(Name::new("notes.later"));
+    current.version.patch += 2; // The two fixture additions.
+    let mut after = current.clone();
+    current.words.purposes.push(Name::new("notes.first"));
+    let v = current.version;
+    after.version = Version::new(v.major, v.minor + 1, 0);
+    let old = pin_line(&current);
+    let pins = &call["stamp"]["caller_pins"];
+    let pin = pins[COPY].as_str().unwrap();
+    assert_eq!(pin, pin_line(&after));
+    assert_eq!(*pins, json!({(COPY):pin}));
+    let hand = call["hand"].as_str().unwrap();
+    for path in [SOURCE, OWN, COPY] {
+        let raw = r.show(base, path).replace(ADD, "").replace(MARK, "");
+        assert_eq!(r.show(hand, path), raw);
+        let stamped = raw
+            .replace(&old, pin)
+            .replace(&version(&current), &version(&after));
+        assert_eq!(r.show(&tip, path), stamped);
+    }
+    assert!(r.show(&tip, SOURCE).contains(LATER));
+
+    // A fresh request at the advanced head restores the addition. An
+    // absent queue result must not be turned into a second send.
+    r.conflict(&tip, target);
+    let reverse = r.queued(&tip, &tip, Value::Null, "");
+    assert_eq!(reverse["kinds"], json!({"pack-notes":"adds"}));
+    current.version = after.version;
+    current.version.patch += 1;
+    assert_eq!(reverse["stamp"]["caller_pins"][COPY], pin_line(&current));
+}
+
+fn refusals(r: &Repo, root: &str, base: &str, code: &str) {
+    let staged = |file: &str, contents: &str| {
+        r.write(file, contents);
+        r.git(&["add", file]);
+        r.git(&[
+            "commit-tree",
+            &r.git(&["write-tree"]),
+            "-p",
+            base,
+            "-m",
+            "Another edit",
+        ])
+    };
+    let clash = staged("example", "overlap\nlater\n");
+    let partial = staged("example", "before\nlater\n");
+    let copy = staged("packs/pack-notes/tests/extra.rs", &r.show(base, COPY));
+    let merge = r.git(&[
+        "commit-tree",
+        &r.git(&["write-tree"]),
+        "-p",
+        base,
+        "-p",
+        &clash,
+        "-m",
+        "Merge",
+    ]);
+    r.write(SOURCE, "not Rust\n");
+    r.write("untracked", "private\n");
+    r.conflict(base, root);
+    r.conflict(base, &code[..10]);
+    r.conflict(&merge, &merge);
+    r.conflict(&merge, &clash);
+    r.conflict(&clash, code);
+    r.conflict(&partial, code);
+    assert!(r.conflict(&copy, &copy).contains("pin"));
+}
+
+#[test]
+fn lane_piece() {
+    let r = Repo::seed();
+    let root = r.git(&["rev-parse", "HEAD"]);
+    r.write("example", "landed\nother\n");
+    r.write("added", "only this landing\n");
+    fs::remove_file(r.local.path().join("removed")).unwrap();
+    let code = r.commit();
+    r.insert(SOURCE, "pub const VERSION:", MARK);
+    r.insert(SOURCE, "    d.kinds = declared_kinds();", ADD);
+    r.insert(OWN, "#[test]\nfn declaration_pin()", MARK);
+    r.insert(COPY, "const PIN: &str =", MARK);
+    let target = r.addition();
+    r.git(&["branch", "published", &target]);
+    r.write("example", "landed\nlater\n");
+    r.insert(SOURCE, "    d.files = vec!", LATER);
+    let base = r.addition();
+    r.git(&["clone", "--bare", ".", r.remote.path().to_str().unwrap()]);
+    refusals(&r, &root, &base, &code);
+    code_only(&r, &base, &code);
+    shape(&r, &base, &target);
+}
