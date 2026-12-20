@@ -9,11 +9,14 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, gpu, hooks, jobs, keys, kinds, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::powers;
+use core_pack_api::decls::grant::{owner_open_key, powers};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo,
+    VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -57,29 +60,47 @@ pub fn declaration() -> Declaration {
     // the lane's project as their source, so its erase takes them with the body off. An arm's reviews, notices and
     // claims are keyed under the arm and go with its erase. NOT YET the shapes of the brief's section 2 (an Entity
     // for a period and an arm, a Record for a seat, a review and a notice): see NOTES.md.
-    d.kinds = [kinds::PERIOD, kinds::SEAT, kinds::ARM, kinds::CLAIM, kinds::REVIEW, kinds::PROPOSAL, kinds::NOTICE]
-        .into_iter()
-        .map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table))
-        .map(|mut kind| {
-            if kind.name == kinds::ARM {
-                kind.erased_with = vec![kinds::REVIEW, kinds::NOTICE, kinds::CLAIM];
-            }
-            // A seat is keyed by its family's project: the erase of that project takes it (the brief: erased with the family).
-            if kind.name == kinds::SEAT {
-                kind = kind.goes_with(&[PROJECT_KIND]);
-            }
-            kind
-        })
-        .collect();
-    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.kinds = [
+        kinds::PERIOD,
+        kinds::SEAT,
+        kinds::ARM,
+        kinds::CLAIM,
+        kinds::REVIEW,
+        kinds::PROPOSAL,
+        kinds::NOTICE,
+    ]
+    .into_iter()
+    .map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table))
+    .map(|mut kind| {
+        if kind.name == kinds::ARM {
+            kind.erased_with = vec![kinds::REVIEW, kinds::NOTICE, kinds::CLAIM];
+        }
+        // A seat is keyed by its family's project: the erase of that project takes it (the brief: erased with the family).
+        if kind.name == kinds::SEAT {
+            kind = kind.goes_with(&[PROJECT_KIND]);
+        }
+        kind
+    })
+    .collect();
+    d.effects = vec![EffectDecl {
+        name: EFFECT_ROWS,
+        guarded: false,
+    }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // Armed for one arm by a promote; it fires once, where its due row is, as the pack's own act at the arm's place.
     // CHOICE[lane-overdue-machine]: the brief says "on the home machine"; a job for the home machine that is armed on another machine never fires, so it fires on the machine of the promote.
-    d.jobs = vec![JobDecl::new(jobs::REVIEW_OVERDUE, When::PerArming).at_its_subject().under_power(jobs::REVIEW_OVERDUE)];
+    d.jobs = vec![
+        JobDecl::new(jobs::REVIEW_OVERDUE, When::PerArming)
+            .at_its_subject()
+            .under_power(jobs::REVIEW_OVERDUE),
+    ];
     d.hooks = vec![managed_offer_hook()];
     d.words = Words {
-        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        purposes: purposes::ALL
+            .iter()
+            .map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name"))
+            .collect(),
         receipt_words: receipts::ALL.to_vec(),
         error_words: words::ALL.to_vec(),
         // No role preset of its own: the lead of the lane's project holds seat, admit and the verdicts, a reviewer
@@ -89,9 +110,20 @@ pub fn declaration() -> Declaration {
     // The Grant it asks for itself: its job, the read that shows the job its rows, and the power to stand before
     // the two placing verbs of `gpu` (the narrower power: it may not call them).
     d.grant_asked = GrantAsked {
-        powers: [jobs::REVIEW_OVERDUE, powers::READ, run_before(&gpu::ORDER_PLACE), run_before(&gpu::ORDER_PLACE_OPEN)].into_iter().collect(),
+        powers: [
+            jobs::REVIEW_OVERDUE,
+            powers::READ,
+            run_before(&gpu::ORDER_PLACE),
+            run_before(&gpu::ORDER_PLACE_OPEN),
+        ]
+        .into_iter()
+        .collect(),
     };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/lane-lead/SKILL.md", LEAD_SKILL), FileDecl::of("presets/fortnight-of-96-hours.json", PRESET)];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of("skills/lane-lead/SKILL.md", LEAD_SKILL),
+        FileDecl::of("presets/fortnight-of-96-hours.json", PRESET),
+    ];
     d
 }
 
@@ -99,46 +131,116 @@ pub fn declaration() -> Declaration {
 /// own rows.
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
-    let write = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
+    let write = |name, input, output, undo| {
+        VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx)
+    };
     vec![
         VerbDecl::read(verbs::GET, form::NOTHING, form::LANE_SEEN),
         VerbDecl::read(verbs::PREVIEW, form::NOTHING, form::PERIOD_SEEN),
         VerbDecl::read(verbs::ARM_LIST, form::ARM_LIST_ARGS, form::ARMS),
         VerbDecl::read(verbs::FORECAST_SCORE, form::NOTHING, form::SCORES),
-        write(verbs::SEAT, form::SEAT_ARGS, form::SEAT_OUTCOME, Undo::ByVerb { verb: verbs::UNSEAT }),
-        write(verbs::UNSEAT, form::FAMILY_REF, form::SEAT_OUTCOME, Undo::ByVerb { verb: verbs::SEAT }),
+        write(
+            verbs::SEAT,
+            form::SEAT_ARGS,
+            form::SEAT_OUTCOME,
+            Undo::ByVerb {
+                verb: verbs::UNSEAT,
+            },
+        ),
+        write(
+            verbs::UNSEAT,
+            form::FAMILY_REF,
+            form::SEAT_OUTCOME,
+            Undo::ByVerb { verb: verbs::SEAT },
+        ),
         // A later proposal replaces the standing one.
-        write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::ByVerb { verb: verbs::PROPOSE }),
+        write(
+            verbs::PROPOSE,
+            form::PROPOSE_ARGS,
+            form::PROPOSED,
+            Undo::ByVerb {
+                verb: verbs::PROPOSE,
+            },
+        ),
         // CHOICE[lane-admit-undo]: the brief names `lane.arm.kill`; a kill scores a loss the family did not earn, so the
         // verb that takes an admit back is `lane.arm.invalid` (reason: withdrawn), which closes the arm unscored.
-        write(verbs::ADMIT, form::ADMIT_ARGS, form::ARM_OUTCOME, Undo::ByVerb { verb: verbs::INVALID }),
+        write(
+            verbs::ADMIT,
+            form::ADMIT_ARGS,
+            form::ARM_OUTCOME,
+            Undo::ByVerb {
+                verb: verbs::INVALID,
+            },
+        ),
         // One forecast, before the rung's first claim: nothing takes it back.
-        write(verbs::FORECAST, form::FORECAST_ARGS, form::ARM_OUTCOME, Undo::OneWay),
+        write(
+            verbs::FORECAST,
+            form::FORECAST_ARGS,
+            form::ARM_OUTCOME,
+            Undo::OneWay,
+        ),
         // A verdict is one write and a closed rung is not rewritten: a correction is a new arm.
-        write(verbs::KILL, form::VERDICT_ARGS, form::ARM_OUTCOME, Undo::OneWay),
-        write(verbs::HOLD, form::VERDICT_ARGS, form::ARM_OUTCOME, Undo::OneWay),
-        write(verbs::INVALID, form::INVALID_ARGS, form::ARM_OUTCOME, Undo::OneWay),
-        write(verbs::PROMOTE, form::VERDICT_ARGS, form::ARM_OUTCOME, Undo::OneWay),
-        write(verbs::REVIEW_SETTLE, form::REVIEW_ARGS, form::ARM_OUTCOME, Undo::OneWay),
+        write(
+            verbs::KILL,
+            form::VERDICT_ARGS,
+            form::ARM_OUTCOME,
+            Undo::OneWay,
+        ),
+        write(
+            verbs::HOLD,
+            form::VERDICT_ARGS,
+            form::ARM_OUTCOME,
+            Undo::OneWay,
+        ),
+        write(
+            verbs::INVALID,
+            form::INVALID_ARGS,
+            form::ARM_OUTCOME,
+            Undo::OneWay,
+        ),
+        write(
+            verbs::PROMOTE,
+            form::VERDICT_ARGS,
+            form::ARM_OUTCOME,
+            Undo::OneWay,
+        ),
+        write(
+            verbs::REVIEW_SETTLE,
+            form::REVIEW_ARGS,
+            form::ARM_OUTCOME,
+            Undo::OneWay,
+        ),
         // The armed job, also callable by hand: it writes a notice row that says a fact of the rows; a second
         // run writes the same row again, so it names no way back and is not one-way.
-        write(jobs::REVIEW_OVERDUE, form::CORE_FRAME, form::COUNT, Undo::Unstated),
+        write(
+            jobs::REVIEW_OVERDUE,
+            form::CORE_FRAME,
+            form::COUNT,
+            Undo::Unstated,
+        ),
     ]
 }
 
 /// The Setting keys: the policy of a lane, at the lane's project and nowhere else (the brief: place, the lane's
 /// project), and the vault's one list of managed offers. A lane exists where `lane.allowance` is set.
-/// None is risky: a lane's seconds are no money (the pack's brief, ruling (a)).
+/// Lane policy keys are normal; `lane.owner_open.family.seat` is the one vault-wide risky opening key.
 fn declared_keys() -> Vec<KeyDecl> {
     let at_the_lane = [PlaceKind::Project];
-    let key = |name: Name, default: Value| KeyDecl::new(name, default.clone(), default, CompareRule::NotComparable).at(&at_the_lane);
+    let key = |name: Name, default: Value| {
+        KeyDecl::new(name, default.clone(), default, CompareRule::NotComparable).at(&at_the_lane)
+    };
     let int = |name: Name, n: i64| key(name, Value::Int(n));
     vec![
         // The ruling, fail closed vault-wide: a hook at any place reads this one list, so it is set at the vault only.
         // Its strictest, which the core reads for a vault slot it cannot read or two heads at the vault, says every
         // offer is managed (`body::managed_offers`), never "none".
-        KeyDecl::new(keys::MANAGED_OFFERS, Value::List(Vec::new()), Value::List(vec![Value::Name(words::MANAGED_OFFERS_NOT_READ)]), CompareRule::NotComparable)
-            .at(&[PlaceKind::Vault]),
+        KeyDecl::new(
+            keys::MANAGED_OFFERS,
+            Value::List(Vec::new()),
+            Value::List(vec![Value::Name(words::MANAGED_OFFERS_NOT_READ)]),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault]),
         key(keys::OFFERS, Value::List(Vec::new())),
         // 0 reads as "no lane" (a key that is not set until set is need G193).
         int(keys::PERIOD, 0),
@@ -152,7 +254,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::RESERVE, 0),
         int(keys::NEW_IDEA_SLOTS, 0),
         int(keys::NEW_IDEA_PERIODS, defaults::NEW_IDEA_PERIODS),
-        key(keys::RULE, Value::List(vec![Value::Name(Name::new("payoff"))])),
+        key(
+            keys::RULE,
+            Value::List(vec![Value::Name(Name::new("payoff"))]),
+        ),
         int(keys::WINDOW_PERIODS, defaults::WINDOW_PERIODS),
         int(keys::POSTERIOR_SLOTS, defaults::POSTERIOR_SLOTS),
         int(keys::POSTERIOR_EVIDENCE, defaults::POSTERIOR_EVIDENCE),
@@ -162,6 +267,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::FORECAST_SCORE_AFTER, defaults::FORECAST_SCORE_AFTER),
         int(keys::HOLD_TTL, defaults::HOLD_TTL),
         int(keys::REVIEW_OVERDUE_AFTER, defaults::REVIEW_OVERDUE_AFTER),
+        KeyDecl::new(
+            owner_open_key(verbs::SEAT.as_str()).expect("the seat verb has an opening key"),
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .risky(),
     ]
 }
 
@@ -171,7 +283,13 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn managed_offer_hook() -> HookDecl {
     HookDecl {
         name: hooks::MANAGED_OFFER,
-        at: HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(gpu::ORDER_PLACE), VerbPattern::Exact(gpu::ORDER_PLACE_OPEN)], keys: Vec::new() }),
+        at: HookAt::Before(VerbSelector {
+            verbs: vec![
+                VerbPattern::Exact(gpu::ORDER_PLACE),
+                VerbPattern::Exact(gpu::ORDER_PLACE_OPEN),
+            ],
+            keys: Vec::new(),
+        }),
         actors: Vec::new(),
         priority: 0,
         outcomes: vec![OutcomeKind::Continue, OutcomeKind::Skip],
