@@ -564,6 +564,13 @@ impl TablesBuilder {
         self.add_inner(decl, true)
     }
 
+    fn already_shared(&self, owner: &Name, word: &Name) -> bool {
+        self.words.get(word).is_some_and(|(first, _)| {
+            crate::validate::shared_relay_error(first, word)
+                && crate::validate::shared_relay_error(owner, word)
+        })
+    }
+
     /// As `add`, for an install while the vault runs: its keys are already in the build, so they
     /// are not declared again (Setting's `check_pack_install` checked them).
     fn add_without_keys(&mut self, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
@@ -636,7 +643,13 @@ impl TablesBuilder {
             &self.words,
             "word",
             owner,
-            decl.words.receipt_words.iter().chain(&decl.words.error_words).map(|w| (w.clone(), ())).collect(),
+            decl.words
+                .receipt_words
+                .iter()
+                .chain(&decl.words.error_words)
+                .filter(|w| !self.already_shared(owner, w))
+                .map(|w| (w.clone(), ()))
+                .collect(),
             &mut ws,
         )?;
         let mut purposes = Vec::new();

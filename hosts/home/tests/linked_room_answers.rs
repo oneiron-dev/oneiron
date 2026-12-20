@@ -166,7 +166,7 @@ impl Seat {
 
 fn check_declaration() {
     use core_pack_api::forms::Walked;
-    use pack_talk::forms::{RoomPageWithSources, TurnRead, names};
+    use pack_talk::forms::{RelayTurnRead, RoomPageWithSources, names};
     use pack_talk::verbs;
     use std::any::type_name;
 
@@ -181,7 +181,11 @@ fn check_declaration() {
             names::ROOM_PAGE,
             type_name::<RoomPageWithSources>(),
         ),
-        (verbs::READ_TURN, names::TURN_READ, type_name::<TurnRead>()),
+        (
+            verbs::READ_TURN,
+            names::TURN_READ,
+            type_name::<RelayTurnRead>(),
+        ),
     ] {
         let read = declaration.verbs.iter().find(|v| v.name == verb).unwrap();
         assert_eq!(read.output, output);

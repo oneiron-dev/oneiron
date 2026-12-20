@@ -2,6 +2,7 @@
 //! place the Gate judged for its act.
 
 mod carrier;
+mod inward;
 mod job_end;
 mod kept;
 mod placed_wake;
@@ -211,6 +212,8 @@ impl CompiledBody for TalkBody {
             kept::open_asks(&call)
         } else if is(&verbs::READ_LAST_ACTIVITY) {
             Ok(kept::last_activity(&call, self.args(name, cx, input)?))
+        } else if is(&verbs::RELAY_SAY) {
+            inward::say(&call, input)
         } else if is(&verbs::WAKE_READ) {
             placed_wake::read(&call, &self.raw_args(name, cx, input)?)
         } else if is(&verbs::WAKE_TAKE) {

@@ -47,6 +47,10 @@ pub fn declaration() -> Declaration {
     d.kinds.push(watch_hit());
     d.kinds.push(wake_slot());
     d.kinds.push(relay_binding());
+    d.kinds.push(
+        KindDecl::new(kinds::RELAY_EVIDENCE, kinds::RELAY_EVIDENCE, Shape::Table)
+            .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN]),
+    );
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -191,6 +195,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
             Undo::Unstated,
             powers::RELAY_BIND,
         )),
+        shown_to_the_room(at_the_room(write(
+            verbs::RELAY_SAY,
+            form::RELAY_SAY_ARGS,
+            form::RELAY_TURN,
+            Undo::Unstated,
+            powers::RELAY_SAY,
+        ))),
         VerbDecl {
             power: powers::RELAY_READ,
             ..VerbDecl::read(

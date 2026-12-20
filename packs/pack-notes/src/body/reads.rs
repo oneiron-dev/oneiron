@@ -467,7 +467,15 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
     let status = status.unwrap_or_else(|| act.status(note.id));
     let version = at.map(|read| read.version);
     let seen = NoteSeen { pin: version.as_ref().and_then(|version| version.pin()), version: version.clone(), ..act.with_edited(note.seen(status)) };
-    read(&BriefView { note: seen, text, version, citations })
+    read(&crate::forms::RelayBriefView {
+        relay: super::relay::evidence(act, seen.note),
+        view: BriefView {
+            note: seen,
+            text,
+            version,
+            citations,
+        },
+    })
 }
 
 /// `notes.diary.read`: another's private note, read with a stated reason in one line (NOTE-I4). The Gate leaves

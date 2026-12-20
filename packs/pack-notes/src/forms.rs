@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
+    pub const RELAY_STOP_ARGS: Name = Name::new("notes.form.relay_stop_args");
+    pub const RELAY_STOPPED: Name = Name::new("notes.form.relay_stopped");
     pub const CREATE_ARGS: Name = Name::new("notes.form.create_args");
     pub const CREATED: Name = Name::new("notes.form.created");
     pub const NOTE_NAMED: Name = Name::new("notes.form.note_named");
@@ -270,6 +272,174 @@ pub struct BriefView {
     pub citations: Vec<CitationView>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelaySource {
+    pub route: String,
+    pub id: String,
+    pub at: Moment,
+}
+
+// Keep a malformed door source inside the typed call, so the Gate can give
+// relay.bad_source instead of a generic form error. Postcard stays strict.
+fn missing_source() -> RelaySource {
+    RelaySource {
+        route: String::new(),
+        id: String::new(),
+        at: Moment(0),
+    }
+}
+
+fn read_source<'de, D: serde::Deserializer<'de>>(from: D) -> Result<RelaySource, D::Error> {
+    if !from.is_human_readable() {
+        return RelaySource::deserialize(from);
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Source {
+            #[serde(flatten)]
+            source: RelaySource,
+        },
+        Invalid(serde::de::IgnoredAny),
+    }
+    Ok(match Input::deserialize(from)? {
+        Input::Source { source } => source,
+        Input::Invalid(_) => missing_source(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayStopArgs {
+    pub binding: Id,
+    pub room: Id,
+    #[serde(default = "missing_source", deserialize_with = "read_source")]
+    pub source: RelaySource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayStopped {
+    pub note: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayKind {
+    Stop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayEvidence {
+    pub kind: RelayKind,
+    pub actor: Id,
+    pub owner: Id,
+    pub binding: Id,
+    pub grant: Id,
+    pub call: Id,
+    pub source: RelaySource,
+}
+
+/// BriefView is the unchanged postcard prefix. Only the JSON note gains a field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelayBriefView {
+    pub view: BriefView,
+    pub relay: Option<RelayEvidence>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AttributedNote {
+    #[serde(flatten)]
+    note: NoteSeen,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayEvidence>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Brief<N> {
+    note: N,
+    text: String,
+    version: Option<Version>,
+    citations: Vec<CitationView>,
+}
+
+impl Serialize for RelayBriefView {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if !to.is_human_readable() {
+            return match &self.relay {
+                None => self.view.serialize(to),
+                Some(_) => (&self.view, &self.relay).serialize(to),
+            };
+        }
+        let note = AttributedNote {
+            note: self.view.note.clone(),
+            relay: self.relay.clone(),
+        };
+        use serde::ser::SerializeStruct;
+        let mut brief = to.serialize_struct("BriefView", 4)?;
+        brief.serialize_field("note", &note)?;
+        brief.serialize_field("text", &self.view.text)?;
+        brief.serialize_field("version", &self.view.version)?;
+        brief.serialize_field("citations", &self.view.citations)?;
+        brief.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RelayBriefView {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if !from.is_human_readable() {
+            #[derive(Deserialize)]
+            struct Wire {
+                view: BriefView,
+                #[serde(default, deserialize_with = "read_relay")]
+                relay: Option<RelayEvidence>,
+            }
+            let Wire { view, relay } = Wire::deserialize(from)?;
+            return Ok(Self { view, relay });
+        }
+        let Brief {
+            note,
+            text,
+            version,
+            citations,
+        } = Brief::<AttributedNote>::deserialize(from)?;
+        let AttributedNote { note, relay } = note;
+        Ok(Self {
+            view: BriefView {
+                note,
+                text,
+                version,
+                citations,
+            },
+            relay,
+        })
+    }
+}
+
+// Postcard's slice reader has no size hint for a one-field tuple only at EOF.
+fn read_relay<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<RelayEvidence>, D::Error> {
+    if from.is_human_readable() {
+        return Option::deserialize(from);
+    }
+    struct Tail;
+    impl<'de> serde::de::Visitor<'de> for Tail {
+        type Value = Option<RelayEvidence>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("note attribution")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            if seq.size_hint().is_none() {
+                return Ok(None);
+            }
+            seq.next_element()?
+                .ok_or_else(|| serde::de::Error::missing_field("relay"))
+        }
+    }
+    from.deserialize_tuple(1, Tail)
+}
+
 /// `notes.diary.read`: a private note of another, read with a stated reason in one line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiaryReadArgs {
@@ -455,7 +625,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<CiteArgs>(names::CITE_ARGS);
     w.form::<Cited>(names::CITED);
     w.form::<UnciteArgs>(names::UNCITE_ARGS);
-    w.form::<BriefView>(names::BRIEF_VIEW);
+    w.form::<RelayBriefView>(names::BRIEF_VIEW);
+    w.form::<RelayStopArgs>(names::RELAY_STOP_ARGS);
+    w.form::<RelayStopped>(names::RELAY_STOPPED);
     w.form::<DiaryReadArgs>(names::DIARY_READ_ARGS);
     w.form::<DiaryRead>(names::DIARY_READ);
     w.form::<Vec<ReadRecord>>(names::READ_RECORDS);

@@ -1,7 +1,7 @@
 //! A signed writer and the next seat, at the linked door, after both transcripts are gone.
 use core_pack_api::{FormNames, forms::Walked};
 use host_node::door::{self, OwnKey};
-use pack_talk::forms::{TurnRead, TurnSeen, names};
+use pack_talk::forms::{RelayTurnRead, TurnRead, TurnSeen, names};
 use proofs_host::{Machine, output_of};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -341,7 +341,10 @@ fn check_declaration() {
         .filter(|(name, _)| *name == read.output)
         .map(|(_, ty)| ty.clone())
         .collect();
-    assert_eq!(outputs, [Walked::Form(std::any::type_name::<TurnRead>())]);
+    assert_eq!(
+        outputs,
+        [Walked::Form(std::any::type_name::<RelayTurnRead>())]
+    );
 }
 
 #[test]

@@ -86,6 +86,7 @@ pub mod kinds {
     pub const WAKE_MARK: Name = Name::new("talk.wake.mark");
     /// The place-level fence and start accounting for guarded wakes (`placed::SlotState`), keyed by whole place.
     pub const WAKE_SLOT: Name = Name::new("talk.wake.slot");
+    pub const RELAY_EVIDENCE: Name = Name::new("talk.relay.evidence");
     /// One bound relay route for a room, keyed under the room's conversation so it goes with the
     /// conversation's erase.
     pub const RELAY_BINDING: Name = Name::new("talk.relay.binding");
@@ -158,6 +159,7 @@ pub mod verbs {
     /// Write: one attested sample of a watch rule's stored read (`forms::Sample` to
     /// `forms::Sampled`), by the rule's reader at the rule's exact place, under a power of its own.
     pub const WATCH_SAMPLE: Name = Name::new("talk.watch.sample");
+    pub const RELAY_SAY: Name = Name::new("talk.relay.say");
     /// Direct proved Owner binds one expiring role-less Delegate Grant to a room, lead and route at the
     /// room's exact place (`forms::RelayBindArgs` to `forms::RelayBound`).
     pub const RELAY_BIND: Name = Name::new("talk.relay.bind");
@@ -184,6 +186,7 @@ pub mod powers {
     /// Relay binding and mail read, each under its own power that no role preset holds.
     pub const RELAY_BIND: Name = super::verbs::RELAY_BIND;
     pub const RELAY_READ: Name = super::verbs::RELAY_READ;
+    pub const RELAY_SAY: Name = Name::new("talk.relay.say");
 }
 
 /// Its Setting keys. The wake clock, lead kit and watch rules are Risky.
@@ -289,6 +292,9 @@ pub mod words {
     pub const NOT_AN_ASK: Name = Name::new("talk.not_an_ask");
     /// A bound `talk.turn.job_end` call failed caller, report, request note, room or act verification.
     pub const INVALID_JOB_END: Name = Name::new("talk.invalid_job_end");
+    pub const RELAY_DENIED: Name = Name::new("relay.denied");
+    pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
+    pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
     pub const ALL: &[Name] = &[
         STALE_HEAD,
         ALREADY_ANSWERED,
@@ -305,6 +311,9 @@ pub mod words {
         NOT_BUILT,
         NOT_AN_ASK,
         INVALID_JOB_END,
+        RELAY_DENIED,
+        RELAY_BAD_SOURCE,
+        RELAY_SOURCE_CONFLICT,
     ];
 }
 

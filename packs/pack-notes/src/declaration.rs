@@ -57,7 +57,15 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed.words = true;
-    note.erased_with = vec![kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::AGED, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    note.erased_with = vec![
+        kinds::SEAL,
+        kinds::CITATION,
+        kinds::REVIEW,
+        kinds::AGED,
+        kinds::RELAY_EVIDENCE,
+        KIND_LINEAGE,
+        KIND_ARCHIVE_MARK,
+    ];
     // A note put for its writer alone: read by its holders (Memory names the writer at the birth), so in no shared index.
     let mut private_note = KindDecl::new(kinds::PRIVATE_NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).read_by(ReaderRule::Holders);
     private_note.erased_with = note.erased_with.clone();
@@ -67,6 +75,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         private_note,
         KindDecl::new(kinds::KIND, kinds::KIND, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         hangs_on_its_note(kinds::SEAL),
+        hangs_on_its_note(kinds::RELAY_EVIDENCE),
         hangs_on_its_note(kinds::CITATION),
         hangs_on_its_note(kinds::REVIEW),
         // Read while its note is archived, by the pack's own job: ids and moments only, no reader rule.
@@ -86,6 +95,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let artifact = |name: Name, operation: Name, asked: Name, answer: Name| VerbDecl::read(name, asked, answer).filling(leans_on::ARTIFACTS_KIND, operation);
     vec![
         work(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::ARCHIVE)),
+        work(
+            verbs::RELAY_STOP,
+            form::RELAY_STOP_ARGS,
+            form::RELAY_STOPPED,
+            Undo::Unstated,
+        ),
         // A seal is set once and is not taken off: a later change of the text is a fork.
         work(verbs::SEAL, form::NOTE_NAMED, form::NOTE_STATE, Undo::OneWay),
         work(verbs::ARCHIVE, form::NOTE_NAMED, form::NOTE_STATE, by(verbs::RESTORE)),

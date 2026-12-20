@@ -20,6 +20,24 @@ pub fn is_reserved(name: &Name) -> bool {
     name == &CORE || CORE_PREFIXES.iter().any(|p| name.is_under(p) || p.is_under(name))
 }
 
+fn relay_word(word: &Name) -> bool {
+    matches!(
+        word.as_str(),
+        "relay.denied" | "relay.bad_source" | "relay.source_conflict"
+    )
+}
+
+pub(crate) fn shared_relay_error(pack: &Name, word: &Name) -> bool {
+    matches!(pack.as_str(), "talk" | "notes") && relay_word(word)
+}
+
+fn word_allowed(decl: &Declaration, prefixes: &[Name], word: &Name) -> bool {
+    if relay_word(word) {
+        return shared_relay_error(&decl.name, word) && !decl.words.receipt_words.contains(word);
+    }
+    under_own(prefixes, word)
+}
+
 fn under_own(prefixes: &[Name], name: &Name) -> bool {
     prefixes.iter().any(|p| name.is_under(p))
 }
@@ -198,7 +216,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
     }
     // The receipt words and the error words are one sort: words a receipt or a refusal ends in.
     for w in decl.words.receipt_words.iter().chain(&decl.words.error_words) {
-        if !under_own(&prefixes, w) {
+        if !word_allowed(decl, &prefixes, w) {
             return not_own("word", w);
         }
         seen.once("word", w)?;

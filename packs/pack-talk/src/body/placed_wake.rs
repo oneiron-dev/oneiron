@@ -226,7 +226,8 @@ fn guarded_answer(
         line: eval.answer.clone(),
         binding,
         revision,
-        admitted: slot.admitted(eval.answer.clock.as_ref(), now_ms),
+        admitted: matches!(eval.control, Control::Resumed { .. })
+            && slot.admitted(eval.answer.clock.as_ref(), now_ms),
         active: slot.active_win(),
         last_complete: slot.last_complete.clone(),
         last_failure: slot.last_failure.clone(),
@@ -300,7 +301,7 @@ fn check_slot_fence_for_plain_take(call: &Call<'_>, args: &WakeArgs) -> Result<(
         return Ok(());
     }
     let eval = carrier::evaluate_wake(call, args)?;
-    if let Some(clock) = eval.answer.clock.as_ref()
+    if let Control::Resumed { clock, .. } = eval.control
         && !slot
             .state
             .allows_start(clock.gap_s, clock.per_hour, call.cx.at.0)

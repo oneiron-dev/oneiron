@@ -17,7 +17,7 @@
 
 use super::{Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
 use crate::body::{Call, done};
-use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, Turn, TurnMark, TurnRead};
+use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, Turn, TurnMark};
 use crate::kept_forms::{conversation_row_key, message_of, message_row_key, turn_of, turn_row_key};
 use crate::kinds;
 use crate::turn_plan::WrittenOn;
@@ -556,7 +556,7 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
         ReadAsk::Turn(args) => {
             let turn = points.turn(args.turn).map(|turn| points.standing(args.turn, turn, &mut texts));
             let shown = turn.map(|t| seen_by(&points, &texts, &t));
-            done(&TurnRead::of(shown), Batch::new())
+            crate::body::inward::read(call, shown)
         }
         ReadAsk::Room(args) => {
             let f = match args.order.unwrap_or_default() {

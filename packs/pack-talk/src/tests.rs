@@ -89,6 +89,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             kinds::WATCH_HIT,
             kinds::WAKE_SLOT,
             kinds::RELAY_BINDING,
+            kinds::RELAY_EVIDENCE,
         ],
         "a kind is declared with the code that writes it"
     );
@@ -122,8 +123,27 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
-    assert_eq!(shown, [verbs::TURN_POST, verbs::TURN_JOB_END, verbs::STREAM_BEGIN, verbs::STREAM_APPEND, verbs::STREAM_FINISH, verbs::STREAM_CANCEL, verbs::STREAM_END_IDLE, verbs::ROOM_LINK_ORIGIN]);
-    assert_eq!(d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller).count(), d.verbs.len() - 8);
+    assert_eq!(
+        shown,
+        [
+            verbs::TURN_POST,
+            verbs::TURN_JOB_END,
+            verbs::STREAM_BEGIN,
+            verbs::STREAM_APPEND,
+            verbs::STREAM_FINISH,
+            verbs::STREAM_CANCEL,
+            verbs::STREAM_END_IDLE,
+            verbs::ROOM_LINK_ORIGIN,
+            verbs::RELAY_SAY,
+        ]
+    );
+    assert_eq!(
+        d.verbs
+            .iter()
+            .filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller)
+            .count(),
+        d.verbs.len() - 9
+    );
     // Every write that names a room is judged at the place its frame names, the room's; the idle firing is fired
     // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.
     let at_the_room: Vec<_> = d.verbs.iter().filter(|verb| verb.place == core_pack_api::PlaceFrom::Input).map(|verb| verb.name.clone()).collect();

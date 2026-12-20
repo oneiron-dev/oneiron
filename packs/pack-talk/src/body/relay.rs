@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const RELAY_BAND_CEILING: u8 = level::SENSITIVE;
 
 /// Uniform refusal word for scope misses and unknown targets alike.
-pub(crate) const RELAY_DENIED: Name = Name::new("relay.denied");
+pub(crate) const RELAY_DENIED: Name = crate::words::RELAY_DENIED;
 const RELAY_DENIED_WHY: &str = "relay access denied";
 
 const PURPOSE_BINDING: Purpose = Purpose::new("talk.relay.binding");

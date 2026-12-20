@@ -49,6 +49,8 @@ pub mod names {
     pub const LAST_ACTIVITIES: Name = Name::new("talk.form.last_activities");
     pub const SAMPLE: Name = Name::new("talk.form.watch_sample");
     pub const SAMPLED: Name = Name::new("talk.form.watch_sampled");
+    pub const RELAY_SAY_ARGS: Name = Name::new("talk.form.relay_say_args");
+    pub const RELAY_TURN: Name = Name::new("talk.form.relay_turn");
     pub const RELAY_BIND_ARGS: Name = Name::new("talk.form.relay_bind_args");
     pub const RELAY_BOUND: Name = Name::new("talk.form.relay_bound");
     pub const RELAY_READ_ARGS: Name = Name::new("talk.form.relay_read_args");
@@ -756,7 +758,7 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
             read_on: Option<RoomAfter>,
             #[serde(default)]
             turn_headers: Vec<TurnHeader>,
-            #[serde(default, deserialize_with = "read_sources")]
+            #[serde(default, deserialize_with = "read_tail")]
             word_sources: Vec<WordSource>,
         }
         let Fields {
@@ -794,29 +796,33 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
 /// Postcard does not apply `serde(default)` at EOF. Ask for one trailing field:
 /// its slice reader gives no size hint for a tuple with fewer bytes left than
 /// fields. For one field that is exactly zero bytes. Even one byte present must
-/// decode as a complete list, never a partial attribution.
-fn read_sources<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<WordSource>, D::Error> {
+/// decode as a complete field, never a partial attribution.
+fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
     if from.is_human_readable() {
-        return Vec::deserialize(from);
+        return T::deserialize(from);
     }
-    struct Tail;
-    impl<'de> serde::de::Visitor<'de> for Tail {
-        type Value = Vec<WordSource>;
+    struct Tail<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for Tail<T> {
+        type Value = T;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a room page's word sources")
+            f.write_str("trailing attribution")
         }
         fn visit_seq<A: serde::de::SeqAccess<'de>>(
             self,
             mut seq: A,
         ) -> Result<Self::Value, A::Error> {
             if seq.size_hint().is_none() {
-                return Ok(Vec::new());
+                return Ok(T::default());
             }
             seq.next_element()?
-                .ok_or_else(|| serde::de::Error::missing_field("word_sources"))
+                .ok_or_else(|| serde::de::Error::missing_field("attribution"))
         }
     }
-    from.deserialize_tuple(1, Tail)
+    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
 /// `talk.read.thread`: the thread of the trunk turn `thread`, root first, with no forks.
@@ -1026,7 +1032,7 @@ pub struct WakeLine {
     pub rows: u64,
     /// How many takes the room's mark has counted (each take moves the point once).
     pub takes: u64,
-    /// Absent on old answers and wherever automatic wakes are not authorized.
+    /// A running clock, or only the stop revision (zero limits) for a proved pause.
     #[serde(default, deserialize_with = "read_wake_tail")]
     pub clock: Option<WakeClock>,
     /// The watch hits due for the lead (`talk.watch.rules`), each checked again at this call; a
@@ -1249,6 +1255,162 @@ pub struct Sampled {
     pub current: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelaySource {
+    pub route: String,
+    pub id: String,
+    pub at: Moment,
+}
+
+// Keep a malformed door source inside the typed call, so the Gate can give
+// relay.bad_source instead of a generic form error. Postcard stays strict.
+fn missing_source() -> RelaySource {
+    RelaySource {
+        route: String::new(),
+        id: String::new(),
+        at: Moment(0),
+    }
+}
+
+fn read_source<'de, D: serde::Deserializer<'de>>(from: D) -> Result<RelaySource, D::Error> {
+    if !from.is_human_readable() {
+        return RelaySource::deserialize(from);
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Source {
+            #[serde(flatten)]
+            source: RelaySource,
+        },
+        Invalid(serde::de::IgnoredAny),
+    }
+    Ok(match Input::deserialize(from)? {
+        Input::Source { source } => source,
+        Input::Invalid(_) => missing_source(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelaySayArgs {
+    pub binding: Id,
+    pub room: Id,
+    #[serde(default = "missing_source", deserialize_with = "read_source")]
+    pub source: RelaySource,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayTurn {
+    pub turn: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayKind {
+    Words,
+    Press,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RelayEvidence {
+    pub kind: RelayKind,
+    pub actor: Id,
+    pub owner: Id,
+    pub binding: Id,
+    pub grant: Id,
+    pub call: Id,
+    pub source: RelaySource,
+    pub ask: Option<Id>,
+    pub option: Option<String>,
+}
+
+impl Serialize for RelayEvidence {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let selection = !to.is_human_readable() || self.kind == RelayKind::Press;
+        let mut out = to.serialize_struct("RelayEvidence", if selection { 9 } else { 7 })?;
+        out.serialize_field("kind", &self.kind)?;
+        out.serialize_field("actor", &self.actor)?;
+        out.serialize_field("owner", &self.owner)?;
+        out.serialize_field("binding", &self.binding)?;
+        out.serialize_field("grant", &self.grant)?;
+        out.serialize_field("call", &self.call)?;
+        out.serialize_field("source", &self.source)?;
+        if selection {
+            out.serialize_field("ask", &self.ask)?;
+            out.serialize_field("option", &self.option)?;
+        }
+        out.end()
+    }
+}
+
+/// The exchange is projected from the visible turn, never stored a second time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayTurnRead {
+    pub turn: Option<TurnSeen>,
+    pub relay: Option<RelayEvidence>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AttributedTurn {
+    #[serde(flatten)]
+    turn: TurnSeen,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayEvidence>,
+}
+
+impl Serialize for RelayTurnRead {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let read = TurnRead::of(self.turn.clone());
+        if read.turn.is_none() || self.relay.is_none() {
+            return read.serialize(to);
+        }
+        if !to.is_human_readable() {
+            return (read, &self.relay).serialize(to);
+        }
+        use serde::ser::SerializeStruct;
+        let turn = read.turn.map(|turn| AttributedTurn {
+            turn,
+            relay: self.relay.clone(),
+        });
+        let mut out = to.serialize_struct("TurnRead", 2)?;
+        out.serialize_field("turn", &turn)?;
+        out.serialize_field("exchange", &read.exchange)?;
+        out.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RelayTurnRead {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            struct Human {
+                turn: Option<AttributedTurn>,
+            }
+            let seen = Human::deserialize(from)?.turn;
+            let (turn, relay) = match seen {
+                Some(seen) => (Some(seen.turn), seen.relay),
+                None => (None, None),
+            };
+            return Ok(Self { turn, relay });
+        }
+        #[derive(Deserialize)]
+        struct Wire {
+            read: TurnRead,
+            #[serde(deserialize_with = "read_tail")]
+            relay: Option<RelayEvidence>,
+        }
+        let Wire { read, relay } = Wire::deserialize(from)?;
+        if read.turn.is_none() && relay.is_some() {
+            return Err(serde::de::Error::missing_field("turn"));
+        }
+        Ok(Self {
+            turn: read.turn,
+            relay,
+        })
+    }
+}
+
 /// `talk.relay.bind`: binds one expiring role-less Delegate Grant to a room, lead and unique
 /// route at the room's exact place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1333,7 +1495,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ReadRepliesArgs>(names::READ_REPLIES_ARGS);
     w.form::<RepliesPage>(names::REPLIES_PAGE);
     w.form::<ReadTurnArgs>(names::READ_TURN_ARGS);
-    w.form::<TurnRead>(names::TURN_READ);
+    w.form::<RelayTurnRead>(names::TURN_READ);
+    w.form::<RelaySayArgs>(names::RELAY_SAY_ARGS);
+    w.form::<RelayTurn>(names::RELAY_TURN);
     w.form::<ReadSpanArgs>(names::READ_SPAN_ARGS);
     w.form::<SpanRead>(names::SPAN_READ);
     w.form::<ReadTurnModelsArgs>(names::READ_TURN_MODELS_ARGS);

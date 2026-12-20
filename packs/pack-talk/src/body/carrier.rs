@@ -266,7 +266,7 @@ fn due_token(wake: Option<Id>, turn: Option<Id>) -> Option<String> {
 
 pub(super) enum Control {
     Manual,
-    Paused,
+    Paused(Option<WakeClock>),
     Resumed { clock: WakeClock, resume_note: Id },
 }
 
@@ -275,23 +275,33 @@ fn control(call: &Call<'_>, rows: &mut u64) -> Control {
     let notes = tagged(call, "wake-pause", false, rows);
     let Some(note) = notes.first() else {
         return if limits.is_some() {
-            Control::Paused
+            Control::Paused(None)
         } else {
             Control::Manual
         };
     };
-    // Never search past a lookalike for a convenient older resume, even in manual mode.
-    // Only an enrolled place also needs the core's proof that the resume is the last decision,
-    // archived and removed notes counted: at a manual place, the newest wake-pause note decides.
+    // A lookalike blocks an earlier resume but never supplies a clock revision.
+    if note.place != call.cx.place || !call.core.wake_pause_current(note.id) {
+        return Control::Paused(None);
+    }
+    if note.title == "paused" {
+        // Gate proved a direct Owner pause or a committed relay stop. Both
+        // change the revision without authorizing a start or a deadline.
+        return Control::Paused(Some(WakeClock {
+            gap_s: 0,
+            per_hour: 0,
+            deadline_s: 0,
+            stop_revision: note.id.to_hex(),
+            due_token: None,
+        }));
+    }
     if note.title != "resumed"
-        || note.place != call.cx.place
         || !call
             .core
             .owners()
             .is_ok_and(|owners| owners.contains(&note.writer))
-        || limits.is_some_and(|_| !call.core.wake_pause_current(note.id))
     {
-        return Control::Paused;
+        return Control::Paused(None);
     }
     let Some([gap_s, per_hour, deadline_s]) = limits else {
         return Control::Manual;
@@ -399,7 +409,7 @@ pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval
             _ => later = Some((at, reason)),
         }
     }
-    let paused = matches!(control, Control::Paused);
+    let paused = matches!(control, Control::Paused(_));
     // A watch rule's hits due for this lead, each checked again now; none while paused.
     let watched = super::watch::due(call, args, paused);
     let due = due.or_else(|| watched.reason());
@@ -408,7 +418,8 @@ pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval
             clock.due_token = due_token(wake_due, took.last().copied());
             Some(clock.clone())
         }
-        _ => None,
+        Control::Paused(clock) => clock.clone(),
+        Control::Manual => None,
     };
     let answer = WakeLine {
         line: wake_line(paused, due.as_deref(), later),
@@ -503,9 +514,11 @@ impl WakeEval {
 /// `talk.wake.read` and `talk.wake.take`: shared controls and notes, consumed per lead.
 pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
     let mut eval = evaluate_wake(call, &args)?;
+    if matches!(eval.control, Control::Paused(_)) {
+        return Ok(done(&eval.answer, Batch::new()));
+    }
     let event = eval.apply_tool_event(call, &args);
-    let paused = matches!(eval.control, Control::Paused);
-    if !take || paused || args.expect_entry != eval.answer.entry {
+    if !take || args.expect_entry != eval.answer.entry {
         return Ok(done(&eval.answer, Batch::new()));
     }
     if let Some(reason) = eval.due.take() {

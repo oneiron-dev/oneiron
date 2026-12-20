@@ -61,6 +61,8 @@ pub const KIND_MEASUREMENT: Name = Name::new("gate.measurement");
 /// commit failed. Sealed to the next home's key; this machine cannot open it.
 pub const TABLE_SEALED_IMAGE: Name = Name::new("gate.sealed_image");
 pub const KIND_SEALED_IMAGE: Name = Name::new("gate.sealed_image");
+/// Vault-wide identity of a relay delivery, across both inward verbs.
+pub const RELAY_SOURCE: Name = Name::new("gate.relay.source");
 /// Keys of calls already made: call id -> the digest of the request and the kept answer (GA-3).
 pub const TABLE_CALL: Name = Name::new("gate.call");
 pub const KIND_CALL: Name = Name::new("gate.call");
@@ -131,6 +133,7 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("an act that waits on a held inner act is run again by the machine that keeps both"),
         KindDecl::new(KIND_MEASUREMENT, TABLE_MEASUREMENT, Shape::Table)
             .stays_on_one_machine("a measurement stays on the machine that measured"),
+        KindDecl::new(RELAY_SOURCE, RELAY_SOURCE, Shape::Table),
         KindDecl::new(KIND_CALL, TABLE_CALL, Shape::Table)
             .stays_on_one_machine("the answer kept for a repeat is this machine's (GA-3)"),
         KindDecl::new(KIND_SEALED_IMAGE, TABLE_SEALED_IMAGE, Shape::Table)

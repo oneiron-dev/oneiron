@@ -54,6 +54,7 @@ pub fn body() -> NotesBody {
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
+    pub const RELAY_EVIDENCE: Name = Name::new("notes.relay.evidence");
     /// A note: an Entity of Memory's with a text document (in `memory.entity`), found by its words.
     pub const NOTE: Name = Name::new("notes.note");
     /// A note put for its writer alone (its level in force at its birth is `writer_only`: a diary, a pad, a
@@ -81,6 +82,7 @@ pub mod kinds {
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
+    pub const RELAY_STOP: Name = Name::new("notes.relay_stop");
     pub const CREATE: Name = Name::new("notes.create");
     pub const SEAL: Name = Name::new("notes.seal");
     pub const ARCHIVE: Name = Name::new("notes.archive");
@@ -207,5 +209,23 @@ pub mod words {
     /// The hook `notes.sealed_head` cannot read a call of `documents.edit` or `documents.write_whole`: the call is
     /// not run.
     pub const EDIT_UNREADABLE: Name = Name::new("notes.edit_unreadable");
-    pub const ALL: [Name; 11] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, NO_SUCH_ENTRY, ARCHIVED, EDIT_UNREADABLE];
+    pub const RELAY_DENIED: Name = Name::new("relay.denied");
+    pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
+    pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
+    pub const ALL: [Name; 14] = [
+        KIND_UNKNOWN,
+        TOO_SHORT,
+        SEALED,
+        REASON_MISSING,
+        TOO_LONG,
+        NO_SUCH_NOTE,
+        REFUSED_BY_RULE,
+        UNREADABLE,
+        NO_SUCH_ENTRY,
+        ARCHIVED,
+        EDIT_UNREADABLE,
+        RELAY_DENIED,
+        RELAY_BAD_SOURCE,
+        RELAY_SOURCE_CONFLICT,
+    ];
 }

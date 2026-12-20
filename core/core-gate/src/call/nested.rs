@@ -96,6 +96,7 @@ impl StagedPart {
 pub(crate) struct PortFacts<'g> {
     /// The act the body runs for, as its commits name it.
     pub act: ActHeader,
+    pub clock_enrolled: bool,
     /// The port operations the verb declared (`VerbDecl::ports`).
     pub declared: Vec<PortCall>,
     /// The route the act was judged on, when its verb's declared operations leave the vault.
@@ -1422,6 +1423,23 @@ pub(crate) fn bound_row_changed() -> Refusal {
     )
 }
 
+/// One proof for Talk's visible control and the Owner view used for relay mail.
+pub(super) fn current_control(
+    view: &dyn core_rows::store::WholeView,
+    place: Place,
+    key: &RowKey,
+    enrolled: bool,
+    owners: &[core_base::fingerprint::Id],
+) -> bool {
+    let Some(row) = view.get(key) else {
+        return false;
+    };
+    row.place == place
+        && wake_pause_tag(&row) == Some(true)
+        && last_wake_pause(view, place, key, enrolled).is_some()
+        && super::inward::control(view, key, &row, owners).is_some()
+}
+
 // The public tag order omits archived rows, and its tie-break by id cannot prove a
 // decision. Require the candidate to be strictly last both by stamp and by durable
 // local commit, including entries hidden from the reader. Never export either order.
@@ -1429,6 +1447,7 @@ fn last_wake_pause(
     view: &dyn core_rows::store::WholeView,
     place: Place,
     key: &RowKey,
+    enrolled: bool,
 ) -> Option<()> {
     use core_memory::Body;
     use core_memory::index::{IndexedRow, TABLE_ORDER, facet_of_tag, order_prefix};
@@ -1450,7 +1469,10 @@ fn last_wake_pause(
     }
     found.then_some(())?;
     check_archived_pauses(view, place, &earlier)?;
-    check_removed_pauses(view, place, &earlier)
+    if enrolled {
+        check_removed_pauses(view, place, &earlier)?;
+    }
+    Some(())
 }
 
 fn check_archived_pauses(
@@ -1675,12 +1697,14 @@ impl CoreCalls for GateCalls<'_> {
         }
         let view = self.header.memory.act_view();
         let key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, note);
-        let Some(row) = view.get(&key) else {
-            return false;
-        };
-        row.place == self.place
-            && wake_pause_tag(&row) == Some(true)
-            && last_wake_pause(&view.whole(), self.place, &key).is_some()
+        view.get(&key).is_some()
+            && current_control(
+                &view.whole(),
+                self.place,
+                &key,
+                self.header.clock_enrolled,
+                &(self.header.owners)(),
+            )
     }
 
     fn called_by_a_body(&self) -> bool {

@@ -4,8 +4,14 @@
 //! row is born once in the batch of the act that writes it.
 
 use super::{Call, done, refuse};
-use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, RoomFrom, RoomOrder, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnHeader, TurnModel, TurnModels, TurnRead, TurnSeen};
 use crate::forms::{AnsweredLink, LastActivities, ReadLastActivityArgs, RoomLastActivity};
+use crate::forms::{
+    AskAgainArgs, End, HeadMoveArgs, HeadMoved, Message, MessageSeen, OpenAsk, OpenAsks, Posted,
+    QuoteStrip, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs,
+    ReadTurnModelsArgs, RepliesPage, RoomAfter, RoomFrom, RoomOrder, RoomPage, SessionCloseArgs,
+    SessionClosed, SpanRead, StreamEnded, StripState, ThreadPage, Turn, TurnHeader, TurnModel,
+    TurnModels, TurnSeen,
+};
 use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
 use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead, WrittenOn};
 use crate::{keys, kinds, receipts, verbs, words};
@@ -720,7 +726,7 @@ fn answer_read(
                 .shown
                 .get(&args.turn)
                 .map(|&i| seen(read, &read.standing.turns[i]));
-            done(&TurnRead::of(turn), Batch::new())
+            super::inward::read(call, turn)
         }
         ReadAsk::Span(args) => {
             if !shown(args.after) || !shown(args.through) {

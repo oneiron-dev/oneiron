@@ -42,6 +42,7 @@ pub mod connection;
 mod hands;
 pub(crate) mod heard;
 mod held;
+mod inward;
 pub(crate) use held::{read_stands, rows_under_hold};
 #[cfg(test)]
 mod bound_fill_tests;
@@ -1693,7 +1694,7 @@ pub(crate) fn judge_flight(
     if let Some(active) = &active_cut {
         run_cut::admit_cut_after_power(read, active, f, &judged)?;
     }
-    relay::check_in_judge_flight(read, f, &mut judged)?;
+    relay::check_in_judge_flight(gate, read, f, &mut judged)?;
     if !judged.verb.is_write() {
         return Ok(judged);
     }
@@ -2734,6 +2735,16 @@ enum Ran {
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
 /// that a pack's body can enter `call` again through its `CoreCalls`.
 fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<Ran, Refusal> {
+    run_body_with_input(gate, f, judged, times, &f.input)
+}
+
+fn run_body_with_input(
+    gate: &mut Gate,
+    f: &Flight,
+    judged: &Judged,
+    times: Times,
+    input: &[u8],
+) -> Result<Ran, Refusal> {
     let (read, steps) = read_for_body(gate, f, times);
     let active_cut = run_cut::cut_for(&read, f)?;
     f.from_outer
@@ -2941,6 +2952,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let ports = nested::PortFacts {
                 act: f.header(judged.input.place, judged.under()),
+                clock_enrolled: relay::wake_clock_enrolled(cx.place, &cx.settings),
                 declared: judged.verb.ports.clone(),
                 route: judged.audience.route.clone(),
                 shown: Box::new(|| view.shown()),
@@ -3006,7 +3018,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             )
             .with_owner_access(owner_decision);
             let owner = || judge::proved_owner(&read, &f.actor);
-            let called = || body.call(verb, &cx, &view, &f.input, &calls);
+            let called = || body.call(verb, &cx, &view, input, &calls);
             let answer = body_span(steps.as_ref(), owner, called);
             f.from_outer
                 .drawn
@@ -3434,6 +3446,7 @@ fn first_secret_pattern_of_put(
 /// GA-2 still decides authority. Compare its ordered Grants, not the receipt's `under`,
 /// which can also carry a separate Owner-access opening.
 fn grants_at_write(
+    gate: &Gate,
     read: &ReadState,
     f: &Flight,
     judged: &Judged,
@@ -3441,7 +3454,7 @@ fn grants_at_write(
     batch: &Batch,
     expected: Option<ExactGrants>,
 ) -> Result<(Allowed, Vec<Id>, Batch), Refusal> {
-    let checked = relay::judge_again_for_commit(read, f, judged, opening, batch)?;
+    let checked = relay::judge_again_for_commit(gate, read, f, judged, opening, batch)?;
     if let Some(exact) = expected {
         let held = f.resumed.as_ref().map(|(act, _)| act.under.as_slice());
         let grants = checked.0.under.iter().filter_map(|u| u.basis.grant());
@@ -3472,6 +3485,7 @@ pub fn probe_grants(
     };
     let exact = out.exact_grants.expect("the probe must opt in");
     grants_at_write(
+        gate,
         &gate.read_state(times),
         &f,
         &judged,
@@ -3658,6 +3672,7 @@ fn write(
     // every entry holds `&mut Gate` and the commit door is the one writer.
     let read = gate.read_state(times);
     let (allowed, under, owner_pins) = match grants_at_write(
+        gate,
         &read,
         f,
         judged,
@@ -4938,7 +4953,7 @@ pub(crate) fn drop_held_clearing(
 }
 
 mod relay {
-    use super::{Flight, Judged, Ran, Times, owner_access};
+    use super::{Flight, Judged, Ran, Times, inward, owner_access};
     use crate::Gate;
     use crate::judge::{self, ProvedActor};
     use crate::types::{Origin, ReadState};
@@ -4948,10 +4963,9 @@ mod relay {
     use core_decls::setting::Value;
     use core_grant::judge::{is_owner, is_owner_grant};
     use core_grant::{Allowed, Giver, GrantState, HolderPerson, RoleTable, Verdict, judge_under};
-    use core_memory::Body as _;
     use core_people::{PersonId, PersonKind, ProofKind};
     use core_rows::scope::{Moment, Place};
-    use core_rows::store::{Batch, Expected, RowKey, View, Want, WholeView};
+    use core_rows::store::{Batch, Expected, RowKey, View, Want};
     use core_scope::room::{RoomRoster, RoomState};
     use serde::{Deserialize, Serialize};
 
@@ -4959,7 +4973,6 @@ mod relay {
     const VERB_BIND: &str = "talk.relay.bind";
     const VERB_READ: &str = "talk.relay.read";
     const TABLE_BINDING: Name = Name::new("talk.relay.binding");
-    const POWER_READ: Name = Name::new("talk.relay.read");
     const KEY_WAKE_CLOCK: Name = Name::new("talk.wake.clock");
     const RELAY_POWERS: [&str; 4] = [
         "talk.relay.read",
@@ -5017,7 +5030,9 @@ mod relay {
         room_version: Id,
     }
 
-    struct ReadChecked {
+    struct SeatChecked {
+        event: Option<inward::Event>,
+        giver: Id,
         grant: GrantId,
         owner_grant: GrantId,
         allowed: Allowed,
@@ -5027,13 +5042,14 @@ mod relay {
         room_version: Id,
     }
 
-    fn denied() -> Refusal {
+    pub(super) fn denied() -> Refusal {
         Refusal::new(RELAY_DENIED, RELAY_DENIED_WHY)
     }
 
     fn is_relay_verb(judged: &Judged) -> bool {
-        judged.owner.as_str() == PACK_TALK
-            && matches!(judged.verb.name.as_str(), VERB_BIND | VERB_READ)
+        (judged.owner.as_str() == PACK_TALK
+            && matches!(judged.verb.name.as_str(), VERB_BIND | VERB_READ))
+            || inward::writes(judged)
     }
 
     fn binding_row_key(room: Id, binding: Id) -> RowKey {
@@ -5060,7 +5076,15 @@ mod relay {
         judged: &Judged,
         times: Times,
     ) -> Result<Ran, Refusal> {
-        check_before_body(read, f, judged)?;
+        if let Some(delivery) = check_before_body(gate, read, f, judged)? {
+            let ran = super::run_body_with_input(gate, f, judged, times, &delivery.input)?;
+            let Ran::Answered(mut out) = ran else {
+                return Err(denied());
+            };
+            let guard = delivery.remember(&out.output, &out.batch)?;
+            out.bound = out.bound.and(guard);
+            return Ok(Ran::Answered(out));
+        }
         let ran = super::run_body(gate, f, judged, times)?;
         if judged.owner.as_str() == PACK_TALK
             && judged.verb.name.as_str() == VERB_READ
@@ -5089,6 +5113,7 @@ mod relay {
     }
 
     pub(super) fn judge_again_for_commit(
+        gate: &Gate,
         read: &ReadState,
         f: &Flight,
         judged: &Judged,
@@ -5101,11 +5126,12 @@ mod relay {
             return Ok((allowed, under, owner_pins));
         }
         let (allowed, under, relay_pins) =
-            check_at_commit(read, f, judged, allowed, under, body_batch)?;
+            check_at_commit(gate, read, f, judged, allowed, under, body_batch)?;
         Ok((allowed, under, owner_pins.and(relay_pins)))
     }
 
     pub(super) fn check_in_judge_flight(
+        gate: &Gate,
         read: &ReadState,
         f: &Flight,
         judged: &mut Judged,
@@ -5116,24 +5142,36 @@ mod relay {
         if judged.verb.name.as_str() == VERB_BIND {
             check_bind(read, f, judged).map(|_| ())
         } else {
-            let checked = check_read(read, f, judged)?;
+            let checked = check_seat(gate, read, f, judged)?;
             judged.power.allowed = checked.allowed;
             Ok(())
         }
     }
 
-    fn check_before_body(read: &ReadState, f: &Flight, judged: &Judged) -> Result<(), Refusal> {
+    fn check_before_body(
+        gate: &Gate,
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+    ) -> Result<Option<inward::Delivery>, Refusal> {
         if !is_relay_verb(judged) {
-            return Ok(());
+            return Ok(None);
         }
         if judged.verb.name.as_str() == VERB_BIND {
-            check_bind(read, f, judged).map(|_| ())
-        } else {
-            check_read(read, f, judged).map(|_| ())
+            check_bind(read, f, judged)?;
+            return Ok(None);
         }
+        let checked = check_seat(gate, read, f, judged)?;
+        checked
+            .event
+            .map(|event| {
+                inward::Delivery::prepare(read, judged, event, checked.giver, checked.grant.0)
+            })
+            .transpose()
     }
 
     fn check_at_commit(
+        gate: &Gate,
         read: &ReadState,
         f: &Flight,
         judged: &Judged,
@@ -5151,8 +5189,8 @@ mod relay {
             );
             return Ok((allowed, under, pins));
         }
-        let checked = check_read(read, f, judged)?;
-        if !body_batch.wants.is_empty() {
+        let checked = check_seat(gate, read, f, judged)?;
+        if checked.event.is_none() && !body_batch.wants.is_empty() {
             return Err(denied());
         }
         let pins = pin_rows(
@@ -5260,7 +5298,31 @@ mod relay {
         Ok(())
     }
 
-    fn check_read(read: &ReadState, f: &Flight, judged: &Judged) -> Result<ReadChecked, Refusal> {
+    fn target(
+        gate: &Gate,
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+    ) -> Result<(Id, Id, Option<inward::Event>), Refusal> {
+        if inward::writes(judged) {
+            if f.input_by_a_pack() || !crate::tick::due::home_in_force(gate, &read.snapshot) {
+                return Err(denied());
+            }
+            let event = inward::Event::read(judged)?;
+            return Ok((event.room, event.binding, Some(event)));
+        }
+        let Ok((args, [])) = postcard::take_from_bytes::<ReadArgs>(&judged.input.args) else {
+            return Err(denied());
+        };
+        Ok((args.room, args.binding, None))
+    }
+
+    fn check_seat(
+        gate: &Gate,
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+    ) -> Result<SeatChecked, Refusal> {
         if !read.copy.joined || !matches!(f.origin, Origin::Host) {
             return Err(denied());
         }
@@ -5281,10 +5343,8 @@ mod relay {
         {
             return Err(denied());
         }
-        let Ok((args, [])) = postcard::take_from_bytes::<ReadArgs>(&judged.input.args) else {
-            return Err(denied());
-        };
-        let binding_key = binding_row_key(args.room, args.binding);
+        let (room, named, event) = target(gate, read, f, judged)?;
+        let binding_key = binding_row_key(room, named);
         let Some(row) = read.snapshot.get(&binding_key) else {
             return Err(denied());
         };
@@ -5294,8 +5354,9 @@ mod relay {
         let Ok((binding, [])) = postcard::take_from_bytes::<StoredBinding>(&row.body) else {
             return Err(denied());
         };
-        if binding.binding != args.binding
-            || binding.room != args.room
+        if binding.binding != named
+            || binding.room != room
+            || event.as_ref().is_some_and(|e| e.route() != binding.route)
             || binding.place != judged.input.place
             || binding.route.trim().is_empty()
         {
@@ -5306,7 +5367,7 @@ mod relay {
             binding.grant,
             binding.place,
             PersonId(binding.giver),
-            Some(&POWER_READ),
+            Some(&judged.verb.name),
         )?;
         if relay_pid != proved.person {
             return Err(denied());
@@ -5324,7 +5385,9 @@ mod relay {
             binding.place,
             &[relay_pid.0, binding.lead, binding.giver],
         )?;
-        Ok(ReadChecked {
+        Ok(SeatChecked {
+            event,
+            giver: binding.giver,
             grant: GrantId(binding.grant),
             owner_grant,
             allowed,
@@ -5567,7 +5630,7 @@ mod relay {
         matches!(kind.as_str(), "notes.note" | "notes.private_note")
     }
 
-    fn wake_clock_enrolled(
+    pub(super) fn wake_clock_enrolled(
         place: Place,
         settings: &std::collections::BTreeMap<Name, Value>,
     ) -> bool {
@@ -5647,102 +5710,6 @@ mod relay {
         best
     }
 
-    fn wake_pause_tag(row: &core_rows::store::Row) -> Option<bool> {
-        if !note_kind(&row.kind) {
-            return Some(false);
-        }
-        let body = row.body::<core_rows::memory::EntityBody>()?;
-        Some(
-            body.fields
-                .get("tags")
-                .is_some_and(|s| s.lines().any(|t| t == "wake-pause")),
-        )
-    }
-
-    fn is_last_wake_pause(view: &dyn WholeView, place: Place, key: &RowKey) -> bool {
-        use core_memory::index::{IndexedRow, TABLE_ORDER, facet_of_tag, order_prefix};
-        let Some(current) = view.get(key) else {
-            return false;
-        };
-        let Some(commit) = view.written_at(key) else {
-            return false;
-        };
-        let earlier = |other: &RowKey, when| {
-            when < current.stamp.when && view.written_at(other).is_some_and(|n| n < commit)
-        };
-        let mut found = false;
-        let prefix = order_prefix(&place, false, &facet_of_tag("wake-pause"));
-        for (_, entry) in view.scan(&TABLE_ORDER, &prefix) {
-            let Some(other) = entry.body::<IndexedRow>() else {
-                return false;
-            };
-            if other.row == *key {
-                found = true;
-            } else if other.place == place && !earlier(&other.row, other.written) {
-                return false;
-            }
-        }
-        found
-            && archived_pauses_earlier(view, place, &earlier)
-            && removed_pauses_earlier(view, place, &earlier)
-    }
-
-    fn archived_pauses_earlier(
-        view: &dyn View,
-        place: Place,
-        earlier: &dyn Fn(&RowKey, Moment) -> bool,
-    ) -> bool {
-        use core_memory::shapes::TABLE_ARCHIVED;
-        for (bytes, archive) in view.scan(&TABLE_ARCHIVED, &[]) {
-            if archive.place != place {
-                continue;
-            }
-            let Some(other) = core_memory::row_of_archive_key(&RowKey::new(TABLE_ARCHIVED, bytes))
-            else {
-                return false;
-            };
-            if other.table != core_rows::memory::TABLE_ENTITY {
-                continue;
-            }
-            let Some(row) = view.get(&other) else {
-                return false;
-            };
-            let Some(tagged) = wake_pause_tag(&row) else {
-                return false;
-            };
-            if tagged && !earlier(&other, row.stamp.when) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn removed_pauses_earlier(
-        view: &dyn View,
-        place: Place,
-        earlier: &dyn Fn(&RowKey, Moment) -> bool,
-    ) -> bool {
-        use core_memory::shapes::TABLE_MARK;
-        for (bytes, mark) in view.scan(&TABLE_MARK, &[]) {
-            let key = RowKey::new(TABLE_MARK, bytes);
-            if mark.place.world != place.world || earlier(&key, mark.stamp.when) {
-                continue;
-            }
-            let Some(other) = core_memory::row_of_mark_key(&key) else {
-                return false;
-            };
-            let Some(decoded) = mark.body::<core_memory::Mark>() else {
-                return false;
-            };
-            if other.table == core_rows::memory::TABLE_ENTITY
-                && decoded.kept_kind().is_none_or(note_kind)
-            {
-                return false;
-            }
-        }
-        true
-    }
-
     /// Exact owner-view mirror of Talk's `talk.wake.read` pause control so `talk.relay.read`
     /// answers `line: "paused"` on the exact same states even when the relay joined with
     /// `History::FromNow` or the pause note is `notes.private_note`.
@@ -5762,6 +5729,6 @@ mod relay {
         {
             return true;
         }
-        enrolled && !is_last_wake_pause(&read.snapshot, place, &note.key)
+        !super::nested::current_control(&read.snapshot, place, &note.key, enrolled, &[note.writer])
     }
 }
