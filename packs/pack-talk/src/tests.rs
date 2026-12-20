@@ -596,7 +596,7 @@ fn a_job_end_is_a_named_mark_on_its_turn_and_words_alone_are_none() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.15.0 f6e4f8cf28f6ff52a4f6ebaf070739afcbe777908d97cbf68a117d5db4abff80",
+        "0.16.0 67739234cfa659057a0adc4cf44d0a476ef9761806be492d0ca25c9311031444",
     );
 }
 
