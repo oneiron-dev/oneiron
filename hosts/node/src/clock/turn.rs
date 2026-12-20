@@ -787,6 +787,9 @@ fn apply_kit_env(cmd: &mut Command, t: &Turn, v: &Validated) {
     if let Some(model) = &v.kit_env.model {
         cmd.env("ONEIRON_MODEL", model);
     }
+    if let Some(path) = std::env::var_os("ONEIRON_MACHINE_ID_PATH") {
+        cmd.env("ONEIRON_MACHINE_ID_PATH", path);
+    }
 }
 
 fn read_bounded(mut reader: impl Read, limit: usize) -> io::Result<(Vec<u8>, bool)> {

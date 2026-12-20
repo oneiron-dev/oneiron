@@ -270,6 +270,7 @@ impl BoxTurn {
 
 // Preserve only stdio through exec, including when the carrier owns files
 // which it did not open with O_CLOEXEC. Keep Rust's exec error pipe until exec.
+#[cfg(target_os = "linux")]
 fn isolated_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     unsafe extern "C" {
@@ -287,6 +288,11 @@ fn isolated_command(program: &Path) -> Command {
         });
     }
     cmd
+}
+
+#[cfg(not(target_os = "linux"))]
+fn isolated_command(program: &Path) -> Command {
+    Command::new(program)
 }
 
 fn regular_text(path: &Path) -> Result<String> {

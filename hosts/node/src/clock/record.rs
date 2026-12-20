@@ -115,6 +115,7 @@ pub(crate) fn create_dir(path: &Path) -> Result<bool> {
 // truncation to zero. Both data and attribute are synced before the one rename.
 const HASH: &std::ffi::CStr = c"user.oneiron.clock";
 
+#[cfg(target_os = "linux")]
 fn save_checksum(file: &File, hash: &[u8; 32]) -> Result<()> {
     unsafe extern "C" {
         fn fsetxattr(
@@ -141,6 +142,15 @@ fn save_checksum(file: &File, hash: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn save_checksum(_file: &File, _hash: &[u8; 32]) -> Result<()> {
+    Err(Error::new(
+        ErrorKind::Unsupported,
+        "clock journal requires Linux",
+    ))
+}
+
+#[cfg(target_os = "linux")]
 fn checksum(file: &File) -> Result<[u8; 32]> {
     unsafe extern "C" {
         fn fgetxattr(fd: i32, name: *const std::ffi::c_char, value: *mut u8, n: usize) -> isize;
@@ -157,6 +167,14 @@ fn checksum(file: &File) -> Result<[u8; 32]> {
     };
     require(n == 32)?;
     Ok(hash)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn checksum(_file: &File) -> Result<[u8; 32]> {
+    Err(Error::new(
+        ErrorKind::Unsupported,
+        "clock journal requires Linux",
+    ))
 }
 
 fn private_file(path: &Path) -> Result<File> {
@@ -473,10 +491,10 @@ impl Store {
         self.check()?;
         require(self.last()["session"] == session && !outcome.is_empty())?;
         require(outcome != "complete" || turn.is_some())?;
-        let no_run = code.is_none() && signal.is_none() && elapsed_ms.is_none();
+        let no_run = code.is_none() && signal.is_none() && elapsed_ms.is_none() && turn.is_none();
         require(match outcome {
             "no-take" => self.phase == Phase::Taking && no_run,
-            "stopped-before-run" => self.phase == Phase::Won && no_run,
+            "stopped-before-run" => matches!(self.phase, Phase::Won | Phase::Started) && no_run,
             "success" | "complete" => {
                 self.phase == Phase::Started
                     && code == Some(0)

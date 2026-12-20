@@ -1137,15 +1137,21 @@ fn keep_mark(folder: &std::path::Path, session: &str, mine: &[String]) {
 /// Whether a kit's MCP server that took the start of the mark `text` as its harness's ([`KEPT_BY`]) still runs: a
 /// process of this machine that lives, or one of another machine, which cannot be looked at from here.
 fn kept_by_live(text: &str) -> bool {
-    let here = this_machine();
-    let (ours, our_boot) = here.split_once(' ').unwrap_or((here.as_str(), "-"));
-    text.lines().filter_map(|l| l.trim().strip_prefix(KEPT_BY)).filter_map(|k| k.split_once(' ')).any(|(process, machine)| {
-        let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
-        if !same_machine(m, boot, ours, our_boot) {
-            return true;
-        }
-        boot == our_boot && lives(process)
-    })
+    kept_by_live_on(text, &this_machine())
+}
+
+fn kept_by_live_on(text: &str, here: &str) -> bool {
+    let (ours, our_boot) = here.split_once(' ').unwrap_or((here, "-"));
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix(KEPT_BY))
+        .filter_map(|k| k.split_once(' '))
+        .any(|(process, machine)| {
+            let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
+            if !same_machine(m, boot, ours, our_boot) {
+                return true;
+            }
+            boot == our_boot && lives(process)
+        })
 }
 
 /// THE SERVER'S BEAT of the hook starts it took as its harness's (row m3-killed-hook-start-is-closed-at-next).
@@ -1195,9 +1201,12 @@ fn runner(process: &str) -> bool {
 /// that cannot be looked at (row m3-killed-start-is-closed-at-the-next), the mark's beat older than
 /// [`BEAT_BOUND_SECONDS`]. An older mark that names no harness falls to the beat.
 fn harness_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
+    harness_gone_on(text, beat_age, &this_machine())
+}
+
+fn harness_gone_on(text: &str, beat_age: Option<u64>, here: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let here = this_machine();
-    let (ours, our_boot) = here.split_once(' ').unwrap_or((here.as_str(), "-"));
+    let (ours, our_boot) = here.split_once(' ').unwrap_or((here, "-"));
     // a process of the machine `<machine> <boot>`: Some(why) gone, Some(None) lives, None when not looked at from here
     let look = |process: &str, machine: &str, whose: &str| -> Option<Option<String>> {
         let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
@@ -1277,18 +1286,20 @@ pub const ENDED_WITHOUT_END: &str = "an earlier session of this seat ended witho
 pub const ENDED_WITHOUT_END_MARK: &str = "ENDED WITHOUT AN END: ";
 
 /// Whether a mark's `<machine> <boot>` belongs to this machine (`ours`, `our_boot`): matching
-/// non-`-` machine ids, or matching non-`-` boot ids when either machine id is `-`.
+/// known machine ids, or matching non-`-` boot ids when either machine id is unknown (`-` or
+/// legacy boot-id fallback where `machine == boot`).
 fn same_machine(m: &str, boot: &str, ours: &str, our_boot: &str) -> bool {
-    if m != "-" && ours != "-" {
+    let known = |id: &str, b: &str| id != "-" && (b == "-" || id != b);
+    if known(m, boot) && known(ours, our_boot) {
         m == ours
     } else {
         boot != "-" && boot == our_boot
     }
 }
 
-/// A machine mark `<machine> <boot>` read from `machine_path` and `boot_path` (Linux; when the
-/// machine id file is absent, falls back to the boot id so same-boot processes stay identifiable,
-/// and `-` when neither is read).
+/// A machine mark `<machine> <boot>` read from `machine_path` and `boot_path` (Linux; `-` when
+/// a file is absent or unreadable, keeping unknown machine ids distinct from real ones while
+/// retaining the boot id).
 fn machine_from(machine_path: &str, boot_path: &str) -> String {
     let read = |path: &str| {
         std::fs::read_to_string(path)
@@ -1296,15 +1307,21 @@ fn machine_from(machine_path: &str, boot_path: &str) -> String {
             .ok()
             .filter(|t| !t.is_empty() && !t.contains(char::is_whitespace))
     };
+    let machine = read(machine_path).unwrap_or_else(|| "-".into());
     let boot = read(boot_path).unwrap_or_else(|| "-".into());
-    let machine = read(machine_path).unwrap_or_else(|| boot.clone());
     format!("{machine} {boot}")
 }
 
 /// This machine, as a mark names it: its machine id and the id of its boot (Linux; `-` for one
 /// not read).
 fn this_machine() -> String {
-    machine_from("/etc/machine-id", "/proc/sys/kernel/random/boot_id")
+    let machine_path = std::env::var("ONEIRON_MACHINE_ID_PATH")
+        .ok()
+        .filter(|p| !p.is_empty());
+    machine_from(
+        machine_path.as_deref().unwrap_or("/etc/machine-id"),
+        "/proc/sys/kernel/random/boot_id",
+    )
 }
 
 /// THE SERVER'S BEAT: the door's MCP server renews the mark of its own start's open turn (the mark's time of change),
@@ -1329,12 +1346,15 @@ fn lives(process: &str) -> bool {
 /// start can check; `None` while it may live. The mark's lines: the session, the moment, the hook start's processes
 /// (the hook start, then the server that ran it, then the server's ancestors), and the machine line last.
 fn server_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
+    server_gone_on(text, beat_age, &this_machine())
+}
+
+fn server_gone_on(text: &str, beat_age: Option<u64>, here: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let machine = lines.iter().find_map(|l| l.strip_prefix(MACHINE));
     let processes: Vec<&str> = lines.iter().skip(2).copied().filter(|l| !l.starts_with(MACHINE)).collect();
     let server = processes.get(1).copied();
-    let here = this_machine();
-    let (ours, our_boot) = here.split_once(' ').unwrap_or((here.as_str(), "-"));
+    let (ours, our_boot) = here.split_once(' ').unwrap_or((here, "-"));
     let theirs = machine.map(|m| m.split_once(' ').unwrap_or((m, "-")));
     let checkable = match theirs {
         // a mark made before this row: its start ran where its key folder is, as every start did then
@@ -5278,11 +5298,11 @@ mod tests {
 
         assert_eq!(
             machine_from(missing.to_str().unwrap(), boot.to_str().unwrap()),
-            "boot-uuid-1 boot-uuid-1"
+            "- boot-uuid-1"
         );
         assert_eq!(
             machine_from(empty.to_str().unwrap(), boot.to_str().unwrap()),
-            "boot-uuid-1 boot-uuid-1"
+            "- boot-uuid-1"
         );
         assert_eq!(
             machine_from(fixed.to_str().unwrap(), boot.to_str().unwrap()),
@@ -5299,11 +5319,17 @@ mod tests {
 
         assert!(same_machine("m1", "b1", "m1", "b1"));
         assert!(same_machine("m1", "b1", "m1", "b2"));
-        assert!(!same_machine("c1", "b1", "c2", "b1"));
+        assert!(!same_machine("m1", "b1", "m2", "b1"));
         assert!(!same_machine("m1", "b1", "m2", "b2"));
-        assert!(same_machine("-", "b1", "b1", "b1"));
+        assert!(same_machine("-", "b1", "-", "b1"));
         assert!(same_machine("-", "b1", "m1", "b1"));
+        assert!(same_machine("m1", "b1", "-", "b1"));
+        assert!(same_machine("b1", "b1", "m1", "b1"));
+        assert!(same_machine("m1", "b1", "b1", "b1"));
+        assert!(same_machine("-", "b1", "b1", "b1"));
+        assert!(same_machine("b1", "b1", "-", "b1"));
         assert!(!same_machine("-", "b1", "m1", "b2"));
+        assert!(!same_machine("b1", "b1", "m1", "b2"));
         assert!(!same_machine("-", "-", "-", "-"));
 
         let here = this_machine();
@@ -5312,20 +5338,31 @@ mod tests {
             our_boot, "-",
             "Linux /proc/sys/kernel/random/boot_id is readable"
         );
-        assert!(
-            !here.starts_with('-'),
-            "missing /etc/machine-id must fall back to boot_id: {here}"
-        );
         let me = lineage().remove(0);
         let (pid_str, _) = me.split_once('/').unwrap();
         assert_eq!(pid_str.parse::<u32>().unwrap(), self_proc_pid());
 
-        let legacy_dead =
+        let unknown_mark =
             format!("s1\n1\n{me}\n{MACHINE}- {our_boot}\n{HARNESS}999999999/1\n");
-        assert!(
-            harness_gone(&legacy_dead, Some(0)).is_some(),
-            "legacy `- <boot>` mark with dead harness on this boot is closed immediately"
+        let legacy_boot_mark =
+            format!("s1\n1\n{me}\n{MACHINE}{our_boot} {our_boot}\n{HARNESS}999999999/1\n");
+        let known_m1_mark =
+            format!("s1\n1\n{me}\n{MACHINE}machine-1 {our_boot}\n{HARNESS}999999999/1\n");
+        assert!(harness_gone(&unknown_mark, Some(0)).is_some());
+        assert!(harness_gone(&legacy_boot_mark, Some(0)).is_some());
+
+        let here_known_1 = format!("machine-1 {our_boot}");
+        let here_known_2 = format!("machine-2 {our_boot}");
+        let here_unknown = format!("- {our_boot}");
+        assert!(harness_gone_on(&unknown_mark, Some(0), &here_known_1).is_some());
+        assert!(harness_gone_on(&legacy_boot_mark, Some(0), &here_known_1).is_some());
+        assert!(harness_gone_on(&known_m1_mark, Some(0), &here_unknown).is_some());
+        assert_eq!(
+            harness_gone_on(&known_m1_mark, Some(0), &here_known_2),
+            None,
+            "distinct known machine ids on same boot must defer"
         );
+
         let far_boot =
             format!("s1\n1\n{me}\n{MACHINE}- other-boot\n{HARNESS}999999999/1\n");
         assert_eq!(
@@ -5333,8 +5370,26 @@ mod tests {
             None,
             "unknown machine with another boot defers to beat bound"
         );
-        let dead_server =
+
+        let dead_server_unknown =
             format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}- {our_boot}\n");
-        assert!(server_gone(&dead_server, Some(0)).is_some());
+        let dead_server_legacy =
+            format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}{our_boot} {our_boot}\n");
+        let dead_server_m1 =
+            format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}machine-1 {our_boot}\n");
+        assert!(server_gone(&dead_server_unknown, Some(0)).is_some());
+        assert!(server_gone_on(&dead_server_unknown, Some(0), &here_known_1).is_some());
+        assert!(server_gone_on(&dead_server_legacy, Some(0), &here_known_1).is_some());
+        assert!(server_gone_on(&dead_server_m1, Some(0), &here_unknown).is_some());
+        assert_eq!(server_gone_on(&dead_server_m1, Some(0), &here_known_2), None);
+
+        let dead_keeper_unknown = format!("{KEPT_BY}999999999/1 - {our_boot}\n");
+        let dead_keeper_legacy = format!("{KEPT_BY}999999999/1 {our_boot} {our_boot}\n");
+        let dead_keeper_m1 = format!("{KEPT_BY}999999999/1 machine-1 {our_boot}\n");
+        assert!(!kept_by_live(&dead_keeper_unknown));
+        assert!(!kept_by_live_on(&dead_keeper_unknown, &here_known_1));
+        assert!(!kept_by_live_on(&dead_keeper_legacy, &here_known_1));
+        assert!(!kept_by_live_on(&dead_keeper_m1, &here_unknown));
+        assert!(kept_by_live_on(&dead_keeper_m1, &here_known_2));
     }
 }

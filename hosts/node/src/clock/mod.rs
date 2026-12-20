@@ -389,24 +389,23 @@ impl Profile {
         })
     }
 
-    fn made(&self, key: &Path, person: &str, role: &str) -> ClockResult<Option<String>> {
+    fn made(&self, key: &Path, person: &str, role: &str) -> ClockResult<String> {
         let key = canon_profile(key)?;
         let signer = OwnKey::open(&key).map_err(|_| InvalidProfile)?;
         if key.with_added_extension("removed").exists() {
             return Err(InvalidProfile);
         }
-        let text = match fs::read_to_string(key.with_added_extension("made")) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(InvalidProfile),
-        };
+        let text =
+            fs::read_to_string(key.with_added_extension("made")).map_err(|_| InvalidProfile)?;
         let field = |name: &str| {
             text.lines()
                 .rev()
                 .filter_map(|line| line.split_once('='))
                 .find_map(|(k, v)| (k == name).then_some(v))
         };
-        let company = field("company").ok_or(InvalidProfile)?;
+        let company = field("company")
+            .filter(|c| !c.is_empty())
+            .ok_or(InvalidProfile)?;
         let expected = format!("{role}-{company}");
         valid(key.file_name() == Some(expected.as_ref()))?;
         valid(field("room") == Some(&self.room) && field("person") == Some(person))?;
@@ -423,7 +422,7 @@ impl Profile {
                 valid(canon_profile(Path::new(dir))? == canon_profile(&self.new)?)?;
             }
         }
-        Ok(Some(company.to_owned()))
+        Ok(company.to_owned())
     }
 
     fn installed(&self) -> ClockResult<()> {
@@ -432,9 +431,7 @@ impl Profile {
         valid(lead_signer.public() != carrier_signer.public())?;
         let lead = self.made(&self.lead_key, &self.lead, "lead")?;
         let carrier = self.made(&self.carrier_key, &self.carrier, "carrier")?;
-        if let (Some(a), Some(b)) = (lead, carrier) {
-            valid(a == b)?;
-        }
+        valid(lead == carrier)?;
         turn::preflight(&self.program, &self.harness, &self.resume).map_err(|_| InvalidProfile)?;
         let program = canon_profile(&self.program)?;
         let lead_key = canon_profile(&self.lead_key)?;
@@ -525,15 +522,19 @@ impl Wake {
         }
         let quiet = !self.taken
             && (self.line == "nothing due"
-                || self.line.starts_with("on a turn in the room: ")
+                || self
+                    .line
+                    .strip_prefix("on a turn in the room: ")
+                    .is_some_and(|reason| !reason.trim().is_empty())
                 || self
                     .line
                     .strip_prefix("not before ")
                     .and_then(|rest| rest.split_once(": "))
-                    .is_some_and(|(s, _)| {
+                    .is_some_and(|(s, reason)| {
                         !s.is_empty()
                             && s.bytes().all(|b| b.is_ascii_digit())
                             && s.parse::<u64>().is_ok()
+                            && !reason.trim().is_empty()
                     }));
         (quiet && c.due_token.is_none()).then_some(c)
     }
@@ -663,6 +664,7 @@ impl Profile {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn time() -> io::Result<Time> {
     unsafe extern "C" {
         fn clock_gettime(clock: i32, t: *mut [i64; 2]) -> i32;
@@ -682,6 +684,14 @@ fn time() -> io::Result<Time> {
             .trim()
             .into(),
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn time() -> io::Result<Time> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "clock requires Linux",
+    ))
 }
 
 impl Profile {
@@ -760,7 +770,7 @@ impl Profile {
             Ok(false) | Err(InvalidProfile) => return Ok(()),
             Err(e) => return Err(e),
         }
-        if stopping() || after_read.elapsed() >= SECOND {
+        if stopping() || after_read.elapsed() >= SECOND || self.installed().is_err() {
             return Ok(());
         }
         if store.admit_with(&req, time()?, sample)? == Decision::Admit {
@@ -790,7 +800,7 @@ impl Profile {
                 .map_err(Into::into)
         };
         // An fsync that outlives the read's authority cannot release a take.
-        if stopping() || before.elapsed() >= SECOND {
+        if stopping() || before.elapsed() >= SECOND || self.installed().is_err() {
             return lost(store);
         }
         match self.wake(TAKE, &req.call, expected_entry) {
@@ -890,10 +900,16 @@ impl Profile {
             // Re-exec the same command; no additional command or argument can
             // ask for a single turn. Only the watcher arranges the private gate.
             args,
-            env: vec![
-                ("HOME".into(), env::var_os("HOME").ok_or(Unavailable)?),
-                (RUNNER.into(), "3".into()),
-            ],
+            env: {
+                let mut vars = vec![
+                    ("HOME".into(), env::var_os("HOME").ok_or(Unavailable)?),
+                    (RUNNER.into(), "3".into()),
+                ];
+                if let Some(path) = env::var_os("ONEIRON_MACHINE_ID_PATH") {
+                    vars.push(("ONEIRON_MACHINE_ID_PATH".into(), path));
+                }
+                vars
+            },
             input: serde_json::to_vec(&payload).map_err(|_| Unavailable)?,
             deadline: Duration::from_secs(deadline_s),
         })
@@ -908,6 +924,19 @@ impl Profile {
         reason: &str,
         resolved: &ResolvedEntry,
     ) -> ClockResult<()> {
+        self.run_within(profile_arg, store, req, c, reason, resolved, SECOND)
+    }
+
+    fn run_within(
+        &self,
+        profile_arg: &Path,
+        store: &mut Store,
+        req: &Request,
+        c: &Control,
+        reason: &str,
+        resolved: &ResolvedEntry,
+        release_budget: Duration,
+    ) -> ClockResult<()> {
         let spec = self.spec(profile_arg, &req.session, c.deadline_s, reason, resolved)?;
         let slot = store.slot()?;
         let watch = Watch {
@@ -918,6 +947,7 @@ impl Profile {
             cancelled: AtomicBool::new(false),
         };
         let mut start = None;
+        let mut released = false;
         let mut failure = None;
         let outcome = thread::scope(|scope| {
             let (send, recv) = mpsc::channel();
@@ -932,10 +962,11 @@ impl Profile {
                         return None;
                     }
                     start = Some(at);
-                    if checked.elapsed() >= SECOND {
+                    if checked.elapsed() >= release_budget {
                         return None;
                     }
                     send.send(at).ok()?;
+                    released = true;
                 }
                 start
             };
@@ -948,7 +979,7 @@ impl Profile {
             return Err(err.into());
         }
         let store = watch.store.into_inner().unwrap();
-        if start.is_none() {
+        if !released {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
             outcome?;
             return Ok(());
@@ -1106,6 +1137,9 @@ impl Watch<'_> {
 }
 
 fn finish(store: &mut Store, session: &str, o: guard::Outcome) -> io::Result<()> {
+    if o.cause == Cause::Denied && o.status.is_none() {
+        return store.close(session, "stopped-before-run", None, None, None);
+    }
     let report = serde_json::from_slice::<turn::Outcome>(&o.report).ok();
     let clean = o.status.is_some_and(|s| s.success()) && !o.killed;
     let outcome = match o.cause {
@@ -1138,6 +1172,7 @@ const RUNNER: &str = "ONEIRON_CLOCK_GATE";
 
 // PID 2 of the guard's private namespace, with no public runner arguments. The
 // input pipe contains only the lead's Turn; the gate closes on every child exec.
+#[cfg(target_os = "linux")]
 fn runner() -> io::Result<()> {
     // The kit starts a hook before request_exec. Keep the gate and any other
     // inherited descriptors out of that first hook as well as the harness.
@@ -1157,13 +1192,23 @@ fn runner() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn runner() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "clock runner requires Linux",
+    ))
+}
+
 fn stopping() -> bool {
     STOP.load(Ordering::Acquire)
 }
+#[cfg(target_os = "linux")]
 extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Release);
 }
 
+#[cfg(target_os = "linux")]
 fn is_socket_fd(fd: i32) -> bool {
     unsafe extern "C" {
         fn getsockopt(fd: i32, level: i32, optname: i32, optval: *mut i32, optlen: *mut u32)
@@ -1178,6 +1223,7 @@ fn is_socket_fd(fd: i32) -> bool {
     unsafe { getsockopt(fd, SOL_SOCKET, SO_TYPE, &mut kind, &mut len) == 0 && kind == SOCK_STREAM }
 }
 
+#[cfg(target_os = "linux")]
 fn foreground(path: &Path) -> ClockResult<()> {
     if std::process::id() == 2
         && env::var_os(RUNNER).as_deref() == Some("3".as_ref())
@@ -1196,6 +1242,12 @@ fn foreground(path: &Path) -> ClockResult<()> {
         }
     }
     read_profile(path)?.serve(path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn foreground(_path: &Path) -> ClockResult<()> {
+    let _ = runner;
+    Err(Unavailable)
 }
 
 pub fn main(args: &[&str]) -> ExitCode {
@@ -1455,5 +1507,547 @@ mod entry_tests {
         assert_eq!(write_and_read("dup.json", &dup), Err(InvalidProfile));
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hold_defect_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    fn test_id(b: u8) -> String {
+        let mut raw = [b; 33];
+        raw[0] = 1;
+        Id::from_stored(&raw).unwrap().to_hex()
+    }
+
+    struct MockDoor {
+        stop: Arc<AtomicBool>,
+        takes: Arc<AtomicUsize>,
+        handle: Option<thread::JoinHandle<()>>,
+        sock: PathBuf,
+    }
+
+    impl MockDoor {
+        fn start(
+            sock: PathBuf,
+            carrier: String,
+            place: Place,
+            reply_line: Arc<Mutex<String>>,
+        ) -> Self {
+            let listener = UnixListener::bind(&sock).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let takes = Arc::new(AtomicUsize::new(0));
+            let stop_c = stop.clone();
+            let takes_c = takes.clone();
+            let receipt_id = test_id(0x77);
+            let machine_id = test_id(0x88);
+            let handle = thread::spawn(move || {
+                while !stop_c.load(Ordering::Acquire) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        let req: Value = serde_json::from_str(&line).unwrap();
+                        line.clear();
+                        let id = req["id"].clone();
+                        let method = req["method"].as_str().unwrap_or("");
+                        let resp = if method == "challenge" {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "challenge": {
+                                        "vault": null,
+                                        "machine": machine_id,
+                                        "nonce": vec![0u8; 32],
+                                        "at": 1
+                                    }
+                                }
+                            })
+                        } else if method == "call" {
+                            let params = &req["params"];
+                            let verb = params["verb"].as_str().unwrap_or("");
+                            let call_name = params["call"].as_str().unwrap_or("");
+                            let call_id = CallId::of(&[call_name.as_bytes()]).id().to_hex();
+                            if verb == TAKE {
+                                takes_c.fetch_add(1, Ordering::AcqRel);
+                            }
+                            let wake_line = reply_line.lock().unwrap().clone();
+                            let due_token = wake_line
+                                .strip_prefix("due now: ")
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|_| json!("tok-1"))
+                                .unwrap_or(Value::Null);
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "answer": "done",
+                                    "receipt": {
+                                        "id": receipt_id,
+                                        "actor": {"kind": "Person", "id": carrier},
+                                        "verb": verb,
+                                        "place": place,
+                                        "call": call_id
+                                    },
+                                    "output": {
+                                        "line": wake_line,
+                                        "taken": false,
+                                        "takes": 0,
+                                        "rows": 1,
+                                        "clock": {
+                                            "gap_s": 1,
+                                            "per_hour": 10,
+                                            "deadline_s": 30,
+                                            "stop_revision": "rev-1",
+                                            "due_token": due_token
+                                        }
+                                    }
+                                }
+                            })
+                        } else {
+                            json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                        };
+                        let _ = writeln!(stream, "{resp}");
+                        let _ = stream.flush();
+                    }
+                }
+            });
+            Self {
+                stop,
+                takes,
+                handle: Some(handle),
+                sock,
+            }
+        }
+    }
+
+    impl Drop for MockDoor {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = std::os::unix::net::UnixStream::connect(&self.sock);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    struct ProvisionedFixture {
+        dir: tempfile::TempDir,
+        profile_path: PathBuf,
+        profile: Profile,
+        lead_made: PathBuf,
+        carrier_made: PathBuf,
+        sentinel: PathBuf,
+        reply_line: Arc<Mutex<String>>,
+        door: MockDoor,
+    }
+
+    impl ProvisionedFixture {
+        fn new(initial_line: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+            let new_dir = d.join("new");
+            fs::create_dir(&new_dir).unwrap();
+            fs::set_permissions(&new_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+            let lead_key = d.join("lead-P");
+            let carrier_key = d.join("carrier-P");
+            let _lead_own = OwnKey::make(&lead_key).unwrap();
+            let carrier_own = OwnKey::make(&carrier_key).unwrap();
+
+            let sentinel = d.join("runner-invoked");
+            let program = d.join("program");
+            fs::write(
+                &program,
+                format!("#!/bin/sh\ntouch {}\nexit 0\n", sentinel.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            let harness = d.join("harness");
+            fs::write(&harness, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&harness, fs::Permissions::from_mode(0o700)).unwrap();
+
+            let vault = test_id(0x01);
+            let world = Id::from_stored(&{
+                let mut raw = [0x11; 33];
+                raw[0] = 1;
+                raw
+            })
+            .unwrap();
+            let place = Place::whole_world(world);
+            let room = test_id(0x02);
+            let lead = test_id(0x03);
+            let carrier = test_id(0x04);
+            let seats = d.join("seats.sock");
+
+            let reply_line = Arc::new(Mutex::new(initial_line.to_owned()));
+            let door = MockDoor::start(seats.clone(), carrier.clone(), place, reply_line.clone());
+
+            let mcp = json!({
+                "mcpServers": {
+                    "oneiron": {
+                        "command": program,
+                        "args": ["--as", lead_key, "mcp"],
+                        "env": {
+                            "ONEIRON_DOOR": seats,
+                            "ONEIRON_PLACE": json!(place).to_string(),
+                            "ONEIRON_ROOM": room,
+                            "ONEIRON_HARNESS": "claude-code",
+                            "ONEIRON_MODEL": "unknown"
+                        }
+                    }
+                }
+            });
+            fs::write(new_dir.join(".mcp.json"), mcp.to_string()).unwrap();
+
+            let lead_made = lead_key.with_added_extension("made");
+            fs::write(
+                &lead_made,
+                format!(
+                    "company=P\nroom={room}\nperson={lead}\nplace={}\nnew_seat={}\n",
+                    json!(place),
+                    new_dir.display()
+                ),
+            )
+            .unwrap();
+            let carrier_made = carrier_key.with_added_extension("made");
+            fs::write(
+                &carrier_made,
+                format!(
+                    "company=P\nroom={room}\nperson={carrier}\nplace={}\nkey={}\n",
+                    json!(place),
+                    json!(carrier_own.public())
+                ),
+            )
+            .unwrap();
+
+            let profile_json = json!({
+                "vault": vault,
+                "place": place,
+                "room": room,
+                "lead": lead,
+                "carrier": carrier,
+                "seats": seats,
+                "carrier_key": carrier_key,
+                "new": new_dir,
+                "lead_key": lead_key,
+                "program": program,
+                "harness": harness,
+                "resume": "fixed-session"
+            });
+            let profile_path = d.join("profile.json");
+            fs::write(&profile_path, profile_json.to_string()).unwrap();
+            fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o600)).unwrap();
+            let profile = read_profile(&profile_path).unwrap();
+
+            Self {
+                dir,
+                profile_path,
+                profile,
+                lead_made,
+                carrier_made,
+                sentinel,
+                reply_line,
+                door,
+            }
+        }
+    }
+
+    fn sample_control(due_token: Option<&str>) -> Control {
+        Control {
+            gap_s: 1,
+            per_hour: 10,
+            deadline_s: 30,
+            stop_revision: "rev-1".into(),
+            due_token: due_token.map(str::to_owned),
+        }
+    }
+
+    fn sample_wake(line: &str, taken: bool, due_token: Option<&str>) -> Wake {
+        Wake {
+            line: line.into(),
+            taken,
+            takes: 0,
+            _rows: 1,
+            clock: Some(sample_control(due_token)),
+            entry: None,
+        }
+    }
+
+    #[test]
+    fn missing_provisioning_records_block_installed_admission_and_take() {
+        let f = ProvisionedFixture::new("due now: check the ledger");
+        assert_eq!(f.profile.installed(), Ok(()));
+
+        let store_root = f.dir.path().join("store");
+        fs::create_dir(&store_root).unwrap();
+        fs::set_permissions(&store_root, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut store =
+            Store::open(&store_root, &f.profile.vault, &f.profile.place.world.to_hex()).unwrap();
+
+        let lead_saved = fs::read_to_string(&f.lead_made).unwrap();
+        let carrier_saved = fs::read_to_string(&f.carrier_made).unwrap();
+
+        // Removing carrier-P.made without a .removed marker must block installed(), read(),
+        // tick() admission, and wake(TAKE, ...).
+        fs::remove_file(&f.carrier_made).unwrap();
+        assert_eq!(f.profile.installed(), Err(InvalidProfile));
+        assert!(matches!(f.profile.read(false), Err(InvalidProfile)));
+        let due_wake = sample_wake("due now: check the ledger", false, Some("tok-1"));
+        f.profile
+            .tick(&f.profile_path, &mut store, due_wake)
+            .unwrap();
+        assert!(
+            store.events().is_empty(),
+            "must not admit when carrier-P.made is absent"
+        );
+        assert_eq!(f.door.takes.load(Ordering::Acquire), 0);
+
+        // Removing both records without .removed must also block installed(), admission, and take.
+        fs::remove_file(&f.lead_made).unwrap();
+        assert_eq!(f.profile.installed(), Err(InvalidProfile));
+        let due_wake = sample_wake("due now: check the ledger", false, Some("tok-1"));
+        f.profile
+            .tick(&f.profile_path, &mut store, due_wake)
+            .unwrap();
+        assert!(
+            store.events().is_empty(),
+            "must not admit when both .made records are absent"
+        );
+        assert_eq!(f.door.takes.load(Ordering::Acquire), 0);
+
+        // Restoring only carrier-P.made (lead-P.made still absent) must still refuse.
+        fs::write(&f.carrier_made, &carrier_saved).unwrap();
+        assert_eq!(f.profile.installed(), Err(InvalidProfile));
+
+        // Direct take() with missing lead-P.made must close intent as no-take without calling TAKE.
+        let due_wake = sample_wake("due now: check the ledger", false, Some("tok-1"));
+        let req = due_wake.request(&f.profile, false).unwrap();
+        let c = sample_control(Some("tok-1"));
+        assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
+        f.profile
+            .take(&f.profile_path, &mut store, &req, &c, None, Instant::now())
+            .unwrap();
+        assert_eq!(f.door.takes.load(Ordering::Acquire), 0);
+        assert_eq!(store.events().last().unwrap()["outcome"], "no-take");
+
+        // Restoring both records restores installed().
+        fs::write(&f.lead_made, &lead_saved).unwrap();
+        assert_eq!(f.profile.installed(), Ok(()));
+    }
+
+    #[test]
+    fn malformed_quiet_answers_fail_closed_and_do_not_renew_watch() {
+        for bad in [
+            "on a turn in the room:",
+            "on a turn in the room: ",
+            "on a turn in the room:   \t\n",
+            "not before 10",
+            "not before 10:",
+            "not before 10: ",
+            "not before 10:   \t\n",
+            "not before : check",
+            "not before abc: check",
+        ] {
+            let w = sample_wake(bad, false, None);
+            assert!(
+                w.live().is_none(),
+                "malformed quiet line must be rejected: {bad:?}"
+            );
+        }
+        for good in [
+            "nothing due",
+            "on a turn in the room: active turn",
+            "not before 10: check the ledger",
+        ] {
+            let w = sample_wake(good, false, None);
+            assert!(
+                w.live().is_some(),
+                "valid quiet line must be accepted: {good:?}"
+            );
+        }
+
+        let f = ProvisionedFixture::new("on a turn in the room: ");
+        let c = sample_control(None);
+        assert!(f.profile.continuing(&c).is_none());
+
+        *f.reply_line.lock().unwrap() = "not before 10:   ".into();
+        assert!(f.profile.continuing(&c).is_none());
+
+        *f.reply_line.lock().unwrap() = "on a turn in the room: valid reason".into();
+        assert!(f.profile.continuing(&c).is_some());
+
+        *f.reply_line.lock().unwrap() = "not before 10: valid reason".into();
+        assert!(f.profile.continuing(&c).is_some());
+
+        // Watch::monitor must cancel without renewing expires on a blank-reason quiet answer.
+        *f.reply_line.lock().unwrap() = "on a turn in the room: ".into();
+        let store_root = f.dir.path().join("watch-store");
+        fs::create_dir(&store_root).unwrap();
+        fs::set_permissions(&store_root, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut store =
+            Store::open(&store_root, &f.profile.vault, &f.profile.place.world.to_hex()).unwrap();
+        let initial_expiry = Instant::now() + 5 * SECOND;
+        let watch = Watch {
+            p: &f.profile,
+            c: &c,
+            store: Mutex::new(&mut store),
+            expires: Mutex::new(Some(initial_expiry)),
+            cancelled: AtomicBool::new(false),
+        };
+        let (send, recv) = mpsc::channel();
+        // Send a start instant 1s in the past so monitor polls continuing() immediately.
+        send.send(Instant::now() - SECOND).unwrap();
+        watch.monitor(recv).unwrap();
+        assert!(watch.cancelled.load(Ordering::Acquire));
+        assert_eq!(*watch.expires.lock().unwrap(), Some(initial_expiry));
+    }
+
+    #[test]
+    fn denied_release_after_persisted_start_records_stopped_before_run() {
+        let f = ProvisionedFixture::new("on a turn in the room: holding");
+        let store_root = f.dir.path().join("run-store");
+        fs::create_dir(&store_root).unwrap();
+        fs::set_permissions(&store_root, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut store =
+            Store::open(&store_root, &f.profile.vault, &f.profile.place.world.to_hex()).unwrap();
+
+        let due = sample_wake("due now: check the ledger", false, Some("tok-1"));
+        let req = due.request(&f.profile, false).unwrap();
+        let c = sample_control(Some("tok-1"));
+        let resolved = resolve_entry(None, None);
+
+        assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
+        store
+            .won(&req.session, 1, &test_id(0x99), "check the ledger")
+            .unwrap();
+
+        // release_budget = ZERO deterministically exceeds the budget after watch.start() persists
+        // the start event, denying release before any hook or runner exec.
+        f.profile
+            .run_within(
+                &f.profile_path,
+                &mut store,
+                &req,
+                &c,
+                "check the ledger",
+                &resolved,
+                Duration::ZERO,
+            )
+            .unwrap();
+        assert!(
+            !f.sentinel.exists(),
+            "denied release must never exec the runner"
+        );
+        let kinds: Vec<_> = store
+            .events()
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["intent", "won", "start", "end"]);
+        let end = store.events().last().unwrap();
+        assert_eq!(end["session"], req.session);
+        assert_eq!(end["outcome"], "stopped-before-run");
+        assert!(end["code"].is_null() && end["signal"].is_null() && end["elapsed_ms"].is_null());
+
+        // Distinguish pre-exec Denied (status == None -> stopped-before-run) from Exec Denied
+        // (status == Some(...) -> stopped) in finish().
+        let store_root_2 = f.dir.path().join("finish-store");
+        fs::create_dir(&store_root_2).unwrap();
+        fs::set_permissions(&store_root_2, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut s2 = Store::open(
+            &store_root_2,
+            &f.profile.vault,
+            &f.profile.place.world.to_hex(),
+        )
+        .unwrap();
+        let mut req_pre = due.request(&f.profile, false).unwrap();
+        req_pre.gap_s = 1;
+        let t0 = Time {
+            elapsed_ms: 10_000,
+            wall_ms: 10_000,
+            boot_id: "b1".into(),
+        };
+        assert_eq!(s2.admit(&req_pre, t0).unwrap(), Decision::Admit);
+        s2.won(&req_pre.session, 1, &test_id(0x91), "r1").unwrap();
+        s2.start_with(
+            &req_pre.session,
+            Time {
+                elapsed_ms: 10_010,
+                wall_ms: 10_010,
+                boot_id: "b1".into(),
+            },
+            &StartEntry::default(),
+        )
+        .unwrap();
+        finish(
+            &mut s2,
+            &req_pre.session,
+            guard::Outcome {
+                status: None,
+                elapsed: Duration::ZERO,
+                cause: Cause::Denied,
+                killed: false,
+                report: Vec::new(),
+            },
+        )
+        .unwrap();
+        let end_pre = s2.events().last().unwrap();
+        assert_eq!(end_pre["outcome"], "stopped-before-run");
+        assert!(end_pre["elapsed_ms"].is_null());
+
+        let mut req_exec = due.request(&f.profile, false).unwrap();
+        req_exec.prior_takes = 1;
+        req_exec.gap_s = 1;
+        assert_eq!(
+            s2.admit(
+                &req_exec,
+                Time {
+                    elapsed_ms: 20_000,
+                    wall_ms: 20_000,
+                    boot_id: "b1".into(),
+                }
+            )
+            .unwrap(),
+            Decision::Admit
+        );
+        s2.won(&req_exec.session, 2, &test_id(0x92), "r2").unwrap();
+        s2.start_with(
+            &req_exec.session,
+            Time {
+                elapsed_ms: 20_010,
+                wall_ms: 20_010,
+                boot_id: "b1".into(),
+            },
+            &StartEntry::default(),
+        )
+        .unwrap();
+        finish(
+            &mut s2,
+            &req_exec.session,
+            guard::Outcome {
+                status: Some(std::process::ExitStatus::from_raw(0)),
+                elapsed: Duration::from_millis(15),
+                cause: Cause::Denied,
+                killed: false,
+                report: Vec::new(),
+            },
+        )
+        .unwrap();
+        let end_exec = s2.events().last().unwrap();
+        assert_eq!(end_exec["outcome"], "stopped");
+        assert_eq!(end_exec["elapsed_ms"], 15);
     }
 }

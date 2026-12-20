@@ -182,7 +182,13 @@ pub fn main_with_ports(
         ["host", "init", "zsh", rest @ ..] => crate::init_zsh_path::main(program.name, rest),
         ["host", "init", "fish", rest @ ..] => crate::init_fish_path::main(program.name, rest),
         ["host", "init", rest @ ..] => crate::host_install::main(rest),
+        #[cfg(target_os = "linux")]
         ["host", "clock", rest @ ..] => crate::clock::main(rest),
+        #[cfg(not(target_os = "linux"))]
+        ["host", "clock", ..] => {
+            eprintln!("clock.unavailable");
+            ExitCode::from(1)
+        }
         ["host", "update", rest @ ..] => crate::update::main(rest),
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),

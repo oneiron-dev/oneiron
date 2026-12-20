@@ -233,15 +233,16 @@ impl House {
         cmd
     }
 
-    fn boot(&mut self) {
+    fn boot_with(&mut self, configure: impl FnOnce(&mut Command)) {
         assert!(self.clock.is_none());
-        self.clock = Some(
-            self.command()
-                .arg(self.root.path().join("profile"))
-                .spawn()
-                .unwrap(),
-        );
+        let mut cmd = self.command();
+        configure(&mut cmd);
+        self.clock = Some(cmd.arg(self.root.path().join("profile")).spawn().unwrap());
         until("clock lock", 3, || self.log.exists());
+    }
+
+    fn boot(&mut self) {
+        self.boot_with(|_| {});
     }
 
     fn stop(&mut self, signal: &str) {
@@ -935,15 +936,49 @@ fn session_turns<'a>(room: &'a Value, session: &str) -> Vec<&'a Value> {
 fn sigkill_restart_closes_stale_opening() {
     let mut h = House::new();
     let other = h.other();
+    let absent_machine_id = h.root.path().join("absent-machine-id");
+    assert!(
+        !absent_machine_id.exists(),
+        "machine-id override path must be absent"
+    );
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(!boot_id.is_empty(), "Linux boot_id must be readable");
+
     h.limits(1, 10, 60);
     h.control("resumed");
     let _first = h.plan("hold");
     h.timer(1);
-    h.boot();
+    h.boot_with(|cmd| {
+        cmd.env("ONEIRON_MACHINE_ID_PATH", &absent_machine_id);
+    });
     until("first harness", 12, || !h.trace("start").is_empty());
 
     let s1 = h.events("start")[0]["session"].as_str().unwrap().to_owned();
     let harness_pid = h.trace("start")[0]["pid"].as_str().unwrap().to_owned();
+    let s1_hex: String = s1.bytes().map(|b| format!("{b:02x}")).collect();
+    let s1_mark_path = h
+        .root
+        .path()
+        .join("lead-P")
+        .join(host_node::hook::OPEN_TURNS)
+        .join(&s1_hex);
+    let s1_mark = fs::read_to_string(&s1_mark_path)
+        .expect("real hook start must create open-turn mark for s1");
+    let expected_machine = format!("machine - {boot_id}");
+    assert!(
+        s1_mark.lines().any(|line| line.trim() == expected_machine),
+        "absent machine-id must record `{expected_machine}` in open mark: {s1_mark}"
+    );
+    for line in s1_mark.lines().filter(|l| l.trim().starts_with("kept by ")) {
+        assert!(
+            line.trim().ends_with(&format!(" - {boot_id}")),
+            "kept by line under absent machine-id must record `- {boot_id}`: {line}"
+        );
+    }
+
     let before = h.room();
     let open_before = session_turns(&before, &s1);
     assert_eq!(open_before.len(), 1);
@@ -974,6 +1009,7 @@ fn sigkill_restart_closes_stale_opening() {
         if h.clock.is_none() {
             h.clock = Some(
                 h.command()
+                    .env("ONEIRON_MACHINE_ID_PATH", &absent_machine_id)
                     .arg(h.root.path().join("profile"))
                     .spawn()
                     .unwrap(),
@@ -988,7 +1024,9 @@ fn sigkill_restart_closes_stale_opening() {
     // Immediate restart #2: next wake runs hook start, which must close s1's stale opening.
     let second = h.plan("normal");
     h.timer(1);
-    h.boot();
+    h.boot_with(|cmd| {
+        cmd.env("ONEIRON_MACHINE_ID_PATH", &absent_machine_id);
+    });
     h.closed(2, "complete");
     let s2 = h.events("start")[1]["session"].as_str().unwrap().to_owned();
     assert_ne!(s1, s2);
@@ -1017,4 +1055,56 @@ fn sigkill_restart_closes_stale_opening() {
     assert_eq!(h.events("end").len(), 2);
     assert_eq!(h.wake()["takes"], 2);
     assert_eq!(h.other(), other);
+}
+
+#[test]
+fn missing_provisioning_record_blocks_admission_and_take() {
+    let mut h = House::new();
+    h.limits(1, 10, 60);
+    h.control("paused");
+    let carrier_made = h.root.path().join("carrier-P.made");
+    let lead_made = h.root.path().join("lead-P.made");
+    let carrier_saved = fs::read_to_string(&carrier_made).unwrap();
+    let lead_saved = fs::read_to_string(&lead_made).unwrap();
+
+    // Missing carrier-P.made without a .removed marker refuses arming.
+    fs::remove_file(&carrier_made).unwrap();
+    let out = h
+        .command()
+        .arg(h.root.path().join("profile"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stderr, b"clock.invalid_profile\n");
+    assert_eq!(h.wake()["takes"], 0);
+
+    // Missing both .made records without .removed also refuses arming.
+    fs::remove_file(&lead_made).unwrap();
+    let out = h
+        .command()
+        .arg(h.root.path().join("profile"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stderr, b"clock.invalid_profile\n");
+    assert_eq!(h.wake()["takes"], 0);
+
+    // Arm cleanly with both records, then remove carrier-P.made (and later both) while running.
+    fs::write(&lead_made, &lead_saved).unwrap();
+    fs::write(&carrier_made, &carrier_saved).unwrap();
+    h.boot();
+    until("armed carrier read", 10, || {
+        h.receipts()
+            .iter()
+            .any(|r| r["verb"] == "talk.wake.read" && r["actor"]["id"] == h.profile["carrier"])
+    });
+
+    fs::remove_file(&carrier_made).unwrap();
+    h.control("resumed");
+    h.timer(1);
+    h.assert_quiet(0);
+
+    fs::remove_file(&lead_made).unwrap();
+    h.assert_quiet(0);
+    h.stop("-TERM");
 }

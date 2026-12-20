@@ -274,6 +274,7 @@ pub(crate) fn supervise(
     })
 }
 
+#[cfg(target_os = "linux")]
 mod linux {
     use super::{GRACE, POLL, Spec};
     use std::ffi::{CString, OsStr, c_char, c_long};
@@ -678,5 +679,31 @@ mod linux {
             Err(e) if e.raw_os_error() == Some(3) => Ok(()), // ESRCH: last child just exited
             result => result.map(drop),
         }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod linux {
+    use super::Spec;
+    use std::io;
+    use std::time::Instant;
+
+    pub(super) const STOP: i32 = 1;
+    pub(super) const TIME: i32 = 2;
+
+    fn unsupported() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "clock guard requires Linux")
+    }
+
+    pub(super) fn ask() -> io::Result<bool> {
+        Err(unsupported())
+    }
+
+    pub(super) fn launch(_spec: &Spec, _fds: [i32; 6], _epoch: Instant) -> io::Result<i32> {
+        Err(unsupported())
+    }
+
+    pub(super) fn wait(_pid: i32) -> io::Result<()> {
+        Err(unsupported())
     }
 }

@@ -19,6 +19,7 @@
 //! runner of guests inside this program.
 
 pub mod child;
+#[cfg(target_os = "linux")]
 pub mod clock;
 pub mod detached;
 pub mod door;
