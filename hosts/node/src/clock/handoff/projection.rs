@@ -1,0 +1,259 @@
+//! Mirror the routing form, not the packs. A plain PlaceAsks prefix is not a
+//! routing decision. Every sweep, including recovery, uses fresh proved calls.
+use super::{Binding, Fault, Id, ItemKey, Moment, Profile, Wake, source_revision};
+use crate::clock::{READ, id, stopping};
+use core_gate::types::{CallId, Receipt, ReceiptEnd};
+use host_door_client::{OwnKey, ask_calls, fresh_name, fresh_proofs_as};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::Path;
+
+const ASKS: &str = "talk.read.place_asks";
+const NOTE: &str = "notes.brief.view";
+
+#[derive(Deserialize, Serialize)]
+struct Item {
+    id: Id,
+    kind: String,
+    at: Moment,
+    asker: Id,
+    text: String,
+    messages: Vec<Id>,
+}
+#[derive(Deserialize, Serialize)]
+enum Handler {
+    Relay,
+    Ticket,
+    Person(Id),
+}
+#[derive(Deserialize, Serialize)]
+enum Decision {
+    Route {
+        room: Id,
+        lead: Id,
+        handler: Handler,
+    },
+    Wait(WaitReason),
+}
+#[derive(Deserialize, Serialize)]
+enum WaitReason {
+    NoRule,
+    InvalidRule,
+    WrongRoom,
+    NotEligible,
+    NoHandler,
+    NotPermitted,
+}
+#[derive(Deserialize, Serialize)]
+struct ItemDecision {
+    id: Id,
+    revision: Option<Id>,
+    decision: Decision,
+}
+#[derive(Deserialize, Serialize)]
+struct Routed {
+    items: Vec<Item>,
+    decisions: Vec<ItemDecision>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Candidate {
+    pub binding: Binding,
+    pub text: String,
+    at: Moment,
+}
+
+fn route(p: &Profile, item: Item, d: ItemDecision) -> Option<Candidate> {
+    let Decision::Route {
+        room,
+        lead,
+        handler,
+    } = d.decision
+    else {
+        return None;
+    };
+    if room.to_hex() != p.room || lead.to_hex() != p.lead || item.asker != lead {
+        return None;
+    }
+    // A relay ask (even with a local receiver) belongs to the relay's own read.
+    let handler = match (item.kind.as_str(), handler) {
+        ("fetch" | "queue-order" | "picture" | "publish", Handler::Person(who)) if who != lead => {
+            who
+        }
+        ("job", Handler::Ticket) => lead,
+        _ => return None,
+    };
+    if !item.messages.is_empty() || item.text.trim().is_empty() {
+        return None;
+    }
+    let source = source_revision(
+        item.id,
+        &item.kind,
+        item.at,
+        item.asker,
+        &item.text,
+        &item.messages,
+    );
+    let key = ItemKey {
+        vault: parse(&p.vault)?,
+        place: p.place,
+        room,
+        kind: item.kind,
+        item: item.id,
+    };
+    Some(Candidate {
+        binding: Binding {
+            key,
+            asker: item.asker,
+            source,
+            messages: item.messages,
+            lead,
+            carrier: parse(&p.carrier)?,
+            handler,
+            rule: d.revision?,
+        },
+        text: item.text,
+        at: item.at,
+    })
+}
+
+pub(super) fn parse(s: &str) -> Option<Id> {
+    let value = Id::from_stored(&core_base::hex::decode_vec(s)?)?;
+    (value.to_hex() == s).then_some(value)
+}
+
+pub(super) fn routed(p: &Profile, result: &Value) -> Option<Vec<Candidate>> {
+    let data: Routed = serde_json::from_value(result["output"].clone()).ok()?;
+    let raw = postcard::to_allocvec(&data).ok()?;
+    if data.items.len() != data.decisions.len()
+        || result["output_raw"] != core_base::hex::encode(&raw)
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let mut candidates = Vec::new();
+    for (item, d) in data.items.into_iter().zip(data.decisions) {
+        if item.id != d.id || !ids.insert(item.id) {
+            return None;
+        }
+        if let Some(c) = route(p, item, d) {
+            candidates.push(c);
+        }
+    }
+    Some(candidates)
+}
+
+pub(super) fn receipt(
+    p: &Profile,
+    who: &str,
+    verb: &str,
+    name: &str,
+    reply: &Value,
+) -> Option<Receipt> {
+    let result = &reply["result"];
+    if reply.get("error").is_some() || result["answer"] != "done" {
+        return None;
+    }
+    let r: Receipt = serde_json::from_value(result["receipt"].clone()).ok()?;
+    let identity = json!({"kind":"Person","id":who});
+    let actor_ok = json!(r.actor) == identity && r.for_whom == r.actor && !r.under.is_empty();
+    let call_ok =
+        r.call == CallId::of(&[name.as_bytes()]) && r.place == p.place && r.verb.as_str() == verb;
+    (actor_ok && call_ok && r.outer.is_none() && r.end == ReceiptEnd::Applied).then_some(r)
+}
+
+pub(super) fn read(p: &Profile, key: &Path, who: &str, verb: &str, args: Value) -> Option<Value> {
+    let name = fresh_name();
+    let mut answer = p.call(key, verb, args, &name).ok()?;
+    receipt(p, who, verb, &name, &answer)?;
+    Some(answer["result"].take())
+}
+
+pub(super) fn open(p: &Profile) -> Option<Value> {
+    read(p, &p.carrier_key, &p.carrier, ASKS, json!({"room":p.room}))
+}
+
+// The clock sweeps only after recovery or guard cleanup. An incomplete
+// turn in room history does not mean a lead is still running.
+pub(super) struct Cut {
+    version: Value,
+}
+
+impl Candidate {
+    pub(super) fn source(&self, p: &Profile) -> Option<Cut> {
+        let note = read(
+            p,
+            &p.lead_key,
+            &p.lead,
+            NOTE,
+            json!({"note":self.binding.key.item}),
+        )?;
+        let view = &note["output"];
+        let n = &view["note"];
+        let source_matches = n["note"] == json!(self.binding.key.item)
+            && n["written"] == json!(self.at)
+            && n["writer"] == p.lead
+            && n["editor"] == p.lead;
+        let v = &view["version"];
+        let document = view["text"] == self.text && !v.is_null() && *v == n["version"];
+        if !source_matches || !document {
+            return None;
+        }
+        Some(Cut { version: v.clone() })
+    }
+}
+
+// Prove each read with the appropriate seat. The door runs the final reads
+// together under its writer; no remote lookup or fsync between these and send.
+fn snapshot(p: &Profile, item: Id) -> Option<Vec<Value>> {
+    let c = OwnKey::open(&p.carrier_key).ok()?;
+    let l = OwnKey::open(&p.lead_key).ok()?;
+    let mut proofs = fresh_proofs_as(&p.seats, &c, 2).ok()?;
+    proofs.extend(fresh_proofs_as(&p.seats, &l, 1).ok()?);
+    let reads = [
+        (&p.carrier, ASKS, json!({"room":p.room})),
+        (
+            &p.carrier,
+            READ,
+            json!({"room":p.room,"lead":p.lead,"page":64}),
+        ),
+        (&p.lead, NOTE, json!({"note":item})),
+    ];
+    let calls = reads
+        .iter()
+        .zip(&proofs)
+        .map(|((_, verb, args), (name, proof))| {
+            json!({"place":p.place,"call":name,"as":proof,"verb":verb,"args":args}).to_string()
+        })
+        .collect::<Vec<_>>();
+    let mut replies = ask_calls(&p.seats, &calls).ok()?;
+    if replies.len() != reads.len() {
+        return None;
+    }
+    for ((reply, (who, verb, _)), (name, _)) in replies.iter().zip(reads).zip(proofs) {
+        receipt(p, who, verb, &name, reply)?;
+    }
+    Some(replies.iter_mut().map(|r| r["result"].take()).collect())
+}
+
+pub(super) fn current(p: &Profile, c: &Candidate, cut: &Cut, stop: &str) -> Result<(), Fault> {
+    p.installed().map_err(|_| Fault::Denied)?;
+    let [asks, wake, note]: [Value; 3] = snapshot(p, c.binding.key.item)
+        .and_then(|v| v.try_into().ok())
+        .ok_or(Fault::Denied)?;
+    let w: Wake = serde_json::from_value(wake["output"].clone()).map_err(|_| Fault::Unavailable)?;
+    if !id(stop) || w.live().is_none_or(|control| control.stop_revision != stop) || w.taken {
+        return Err(Fault::Paused);
+    }
+    if note["output"]["version"] != cut.version || note["output"]["text"] != c.text {
+        return Err(Fault::Mismatch);
+    }
+    if !routed(p, &asks).is_some_and(|items| items.contains(c)) {
+        return Err(Fault::Mismatch);
+    }
+    if stopping() {
+        return Err(Fault::Paused);
+    }
+    Ok(())
+}

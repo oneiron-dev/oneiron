@@ -70,7 +70,7 @@ enum Phase {
 
 #[derive(Debug)]
 pub(crate) struct Store {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     lock: File,
     journal: Journal,
     phase: Phase,
@@ -286,7 +286,7 @@ impl Store {
             .unwrap_or(&Value::Null)
     }
 
-    fn check(&mut self) -> Result<()> {
+    pub(super) fn check(&mut self) -> Result<()> {
         // Never repair missing or damaged evidence from an in-memory copy. After an I/O
         // error (including a failed directory sync), require a fresh open and recovery.
         require(self.phase != Phase::Failed)?;

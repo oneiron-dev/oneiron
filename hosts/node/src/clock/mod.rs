@@ -16,6 +16,8 @@ mod guard;
 mod record;
 mod turn;
 
+pub mod handoff;
+
 use ClockError::{Busy, InvalidProfile, Unavailable};
 use core_base::Id;
 use core_gate::types::CallId;
@@ -69,6 +71,8 @@ pub struct Profile {
     pub lead: String,
     pub carrier: String,
     pub seats: PathBuf,
+    #[serde(default)]
+    pub receivers: Vec<handoff::Receiver>,
     pub carrier_key: PathBuf,
     pub new: PathBuf,
     pub lead_key: PathBuf,
@@ -252,6 +256,7 @@ fn protected_home(path: &Path) -> ClockResult<PathBuf> {
 
 fn protected_profile(path: &Path) -> ClockResult<PathBuf> {
     valid(!path.as_os_str().is_empty())?;
+    valid(path.is_absolute())?;
     let euid = current_euid();
     let meta = fs::symlink_metadata(path).map_err(profile_io_err)?;
     valid(
@@ -319,6 +324,7 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
             .all(|s| id(s)),
     )?;
     valid(p.lead != p.carrier)?;
+    handoff::validate(&p, raw.get("receivers"))?;
     if let Some(table) = &p.table {
         place(table)?;
     }
@@ -696,6 +702,7 @@ impl Profile {
             {
                 arming = false;
                 if !stopping() {
+                    handoff::sweep(self, &store, &read)?;
                     self.tick(profile_arg, &mut store, read)?;
                 }
             }
@@ -936,14 +943,19 @@ impl Profile {
             outcome?;
             return Ok(());
         }
-        match outcome {
-            Ok(o) => finish(store, &req.session, o)?,
+        let outcome = match outcome {
+            Ok(o) => o,
             Err(e) => {
                 store.recover(None)?;
                 return Err(e.into());
             }
-        }
-        Ok(())
+        };
+        // The guard and its watcher have joined. Validate the journal before
+        // sending, then publish the session end only after the exit sweep.
+        store.check()?;
+        let swept = handoff::after_turn(self, store, c);
+        finish(store, &req.session, outcome)?;
+        swept
     }
 }
 
