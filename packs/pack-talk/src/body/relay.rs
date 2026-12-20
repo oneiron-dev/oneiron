@@ -4,13 +4,12 @@
 //! are enforced by the Gate commit guard (`core-gate`) and checked defensively here. Reads never
 //! consume or mutate rows and emit opaque, binding-scoped continuations and end-only marks.
 
-use super::{Call, done};
-use crate::forms::{
-    End, RelayBindArgs, RelayBound, RelayMailItem, RelayMailKind, RelayMailPage, RelayReadArgs,
-    Turn,
+use super::{Call, choice, done, refuse};
+use crate::forms::{End, RelayBindArgs, RelayBound, RelayItem, RelayRead, RelayReadArgs, Turn};
+use crate::kept_forms::{
+    conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key,
 };
-use crate::kept_forms::{conversation_prefix, conversation_row_key, message_of, own_id, turn_of};
-use crate::{keys, kinds, turn_plan, verbs};
+use crate::{keys, kinds, turn_plan, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
@@ -235,7 +234,7 @@ pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
     let Ok((args, [])) = postcard::take_from_bytes::<RelayReadArgs>(raw_args) else {
         return Err(denied());
     };
-    let binding = load_verified_binding(call, &args)?;
+    let binding = load_verified_binding(call, args.room, args.binding)?;
     let rows_limit = call
         .body
         .page_rows(call.cx, args.rows, &keys::READ_ROOM_PAGE_MAX)
@@ -255,7 +254,11 @@ pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
     Ok(done(&page, Batch::new()))
 }
 
-fn load_verified_binding(call: &Call<'_>, args: &RelayReadArgs) -> Result<RelayBinding, Refusal> {
+pub(super) fn load_verified_binding(
+    call: &Call<'_>,
+    room: Id,
+    binding_id: Id,
+) -> Result<RelayBinding, Refusal> {
     if call.core.called_by_a_body()
         || call.core.carry_session().is_some()
         || call.cx.for_whom != call.cx.actor
@@ -272,7 +275,7 @@ fn load_verified_binding(call: &Call<'_>, args: &RelayReadArgs) -> Result<RelayB
     {
         return Err(denied());
     }
-    let key = binding_key(args.room, args.binding);
+    let key = binding_key(room, binding_id);
     let Some(row) = call.view.get(&key) else {
         return Err(denied());
     };
@@ -282,8 +285,8 @@ fn load_verified_binding(call: &Call<'_>, args: &RelayReadArgs) -> Result<RelayB
     let Ok((binding, [])) = postcard::take_from_bytes::<RelayBinding>(&row.body) else {
         return Err(denied());
     };
-    if binding.binding != args.binding
-        || binding.room != args.room
+    if binding.binding != binding_id
+        || binding.room != room
         || binding.place != call.cx.place
         || binding.lead == relay
         || binding.giver == relay
@@ -503,13 +506,91 @@ fn eligible_turn_text(
     Some((text, is_linked_reply))
 }
 
+/// Verifies that `ask_turn` is a visible, in-band choice card from `binding.lead` to
+/// `binding.giver` in `binding.room` (matching `talk.relay.read` visibility and band rules),
+/// and has not yet been settled. Ineligible, restricted, sealed, foreign, or non-card targets
+/// return `relay.denied` without disclosing details; an already-settled eligible choice returns
+/// `relay.closed`.
+pub(super) fn eligible_choice_for_press(
+    call: &Call<'_>,
+    binding: &RelayBinding,
+    ask_turn: Id,
+) -> Result<(choice::StoredChoice, Id), Refusal> {
+    let Some(trow) = call.view.get(&turn_row_key(binding.room, ask_turn)) else {
+        return Err(denied());
+    };
+    let Some((turn, _, turn_level)) = turn_of(&trow) else {
+        return Err(denied());
+    };
+    let mut prefix = conversation_prefix(binding.room);
+    prefix.extend_from_slice(&ask_turn.to_stored());
+    let mut msgs = Vec::new();
+    for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+        let (Some(mid), Some((msg, text, msg_level))) = (own_id(&mkey), message_of(&mrow)) else {
+            continue;
+        };
+        if msg.turn != ask_turn {
+            continue;
+        }
+        msgs.push(MsgEntry {
+            order: msg.order,
+            id: mid,
+            text,
+            level: msg_level,
+            place: mrow.place,
+            has_readers: mrow.readers.is_some(),
+            answers: msg.answers,
+            end: msg.end,
+        });
+    }
+    msgs.sort_by_key(|m| (m.order, m.id));
+    let entry = TurnEntry {
+        id: ask_turn,
+        turn,
+        level: turn_level,
+        place: trow.place,
+        has_readers: trow.readers.is_some(),
+        msgs,
+    };
+    let Some((_, is_linked_reply)) = eligible_turn_text(call, binding, &entry) else {
+        return Err(denied());
+    };
+    if is_linked_reply {
+        return Err(denied());
+    }
+    let Some(choice_row) = call.view.get(&choice::choice_key(binding.room, ask_turn)) else {
+        return Err(denied());
+    };
+    if choice_row.place != binding.place || choice_row.readers.is_some() {
+        return Err(denied());
+    }
+    let Ok(stored) = choice_row.read_in_form::<choice::StoredChoice>() else {
+        return Err(denied());
+    };
+    if stored.owner != binding.giver {
+        return Err(denied());
+    }
+    if call
+        .view
+        .get(&choice::choice_winner_key(binding.room, ask_turn))
+        .is_some()
+    {
+        return Err(refuse(
+            words::RELAY_CLOSED,
+            "choice is already closed".into(),
+        ));
+    }
+    let last_msg = entry.msgs.last().ok_or_else(denied)?.id;
+    Ok((stored, last_msg))
+}
+
 fn classify_turn(
     call: &Call<'_>,
     binding: &RelayBinding,
     entry: &TurnEntry,
     answered: &BTreeSet<Id>,
     text_floor: &Watermark,
-) -> Option<RelayMailItem> {
+) -> Option<RelayItem> {
     let (text, is_linked_reply) = eligible_turn_text(call, binding, entry)?;
     if is_linked_reply {
         if !binding
@@ -519,10 +600,32 @@ fn classify_turn(
         {
             return None;
         }
-        return Some(RelayMailItem {
-            kind: RelayMailKind::Text,
+        return Some(RelayItem::Text {
             turn: entry.id,
             text,
+        });
+    }
+    if let Some(choice_row) = call.view.get(&choice::choice_key(binding.room, entry.id)) {
+        if choice_row.place != binding.place || choice_row.readers.is_some() {
+            return None;
+        }
+        let stored: choice::StoredChoice = choice_row.read_in_form().ok()?;
+        if stored.owner != binding.giver {
+            return None;
+        }
+        if call
+            .view
+            .get(&choice::choice_winner_key(binding.room, entry.id))
+            .is_some()
+            || entry.msgs.iter().any(|m| answered.contains(&m.id))
+        {
+            return None;
+        }
+        return Some(RelayItem::Choice {
+            turn: entry.id,
+            what: stored.what,
+            options: stored.options,
+            rec: stored.rec,
         });
     }
     if is_unlinked_answer_header(&text) {
@@ -531,8 +634,7 @@ fn classify_turn(
     if entry.msgs.iter().any(|m| answered.contains(&m.id)) {
         return None;
     }
-    Some(RelayMailItem {
-        kind: RelayMailKind::Ask,
+    Some(RelayItem::Ask {
         turn: entry.id,
         text,
     })
@@ -544,7 +646,7 @@ fn select_eligible_items(
     snapshot: &RoomSnapshot,
     text_floor: &Watermark,
     high_water: &Watermark,
-) -> Vec<(Moment, Id, RelayMailItem)> {
+) -> Vec<(Moment, Id, RelayItem)> {
     let mut items = Vec::new();
     for entry in &snapshot.turns {
         if !high_water.is_at_or_before(entry.turn.at, entry.id) {
@@ -560,13 +662,13 @@ fn select_eligible_items(
 
 fn build_page(
     binding: &RelayBinding,
-    eligible: Vec<(Moment, Id, RelayMailItem)>,
+    eligible: Vec<(Moment, Id, RelayItem)>,
     text_floor: &Watermark,
     high_water: &Watermark,
     cursor: Option<(Moment, Id)>,
     rows_limit: usize,
-) -> Result<RelayMailPage, Refusal> {
-    let remaining: Vec<(Moment, Id, RelayMailItem)> = match cursor {
+) -> Result<RelayRead, Refusal> {
+    let remaining: Vec<(Moment, Id, RelayItem)> = match cursor {
         Some(after) => eligible
             .into_iter()
             .filter(|(at, id, _)| (*at, *id) > after)
@@ -574,7 +676,7 @@ fn build_page(
         None => eligible,
     };
     let has_more = remaining.len() > rows_limit;
-    let slice: Vec<(Moment, Id, RelayMailItem)> = remaining.into_iter().take(rows_limit).collect();
+    let slice: Vec<(Moment, Id, RelayItem)> = remaining.into_iter().take(rows_limit).collect();
     if has_more {
         let (cursor_at, cursor_turn, _) = slice.last().ok_or_else(denied)?;
         let next = encode_token(
@@ -589,7 +691,7 @@ fn build_page(
                 cursor_turn: *cursor_turn,
             },
         )?;
-        Ok(RelayMailPage {
+        Ok(RelayRead {
             items: slice.into_iter().map(|(_, _, item)| item).collect(),
             next: Some(next),
             mark: None,
@@ -605,7 +707,7 @@ fn build_page(
                 watermark: high_water.clone(),
             },
         )?;
-        Ok(RelayMailPage {
+        Ok(RelayRead {
             items: slice.into_iter().map(|(_, _, item)| item).collect(),
             next: None,
             mark: Some(mark),

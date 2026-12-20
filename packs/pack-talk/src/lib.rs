@@ -90,6 +90,10 @@ pub mod kinds {
     /// One bound relay route for a room, keyed under the room's conversation so it goes with the
     /// conversation's erase.
     pub const RELAY_BINDING: Name = Name::new("talk.relay.binding");
+    /// One typed room choice card, attached to its ask turn.
+    pub const CHOICE: Name = Name::new("talk.choice");
+    /// The single winning settlement of a room choice card, attached to its ask turn.
+    pub const CHOICE_WINNER: Name = Name::new("talk.choice.winner");
     /// A watch rule's last sample of each subject it watches, and each hit that made the lead's
     /// wake due: one for each rule, subject and episode or civil slot. Keyed under the room's
     /// conversation, so it goes with the conversation's erase.
@@ -164,8 +168,12 @@ pub mod verbs {
     /// room's exact place (`forms::RelayBindArgs` to `forms::RelayBound`).
     pub const RELAY_BIND: Name = Name::new("talk.relay.bind");
     /// Bound relay seat reads addressed mail from its bound lead to the Grant's Owner giver without
-    /// consumption (`forms::RelayReadArgs` to `forms::RelayMailPage`), under a power of its own.
+    /// consumption (`forms::RelayReadArgs` to `forms::RelayRead`), under a power of its own.
     pub const RELAY_READ: Name = Name::new("talk.relay.read");
+    /// Lead creates one typed trunk choice card addressed to one Owner (`forms::ChoiceArgs` to `forms::Posted`).
+    pub const TURN_CHOICE: Name = Name::new("talk.turn.choice");
+    /// Bound relay seat settles one eligible room choice card (`forms::RelayPressArgs` to `forms::RelayTurn`).
+    pub const RELAY_PRESS: Name = Name::new("talk.relay.press");
 }
 
 /// The three powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
@@ -187,6 +195,7 @@ pub mod powers {
     pub const RELAY_BIND: Name = super::verbs::RELAY_BIND;
     pub const RELAY_READ: Name = super::verbs::RELAY_READ;
     pub const RELAY_SAY: Name = Name::new("talk.relay.say");
+    pub const RELAY_PRESS: Name = super::verbs::RELAY_PRESS;
 }
 
 /// Its Setting keys. The wake clock, lead kit and watch rules are Risky.
@@ -295,6 +304,8 @@ pub mod words {
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
+    pub const RELAY_BAD_OPTION: Name = Name::new("relay.bad_option");
+    pub const RELAY_CLOSED: Name = Name::new("relay.closed");
     pub const ALL: &[Name] = &[
         STALE_HEAD,
         ALREADY_ANSWERED,
@@ -314,6 +325,8 @@ pub mod words {
         RELAY_DENIED,
         RELAY_BAD_SOURCE,
         RELAY_SOURCE_CONFLICT,
+        RELAY_BAD_OPTION,
+        RELAY_CLOSED,
     ];
 }
 

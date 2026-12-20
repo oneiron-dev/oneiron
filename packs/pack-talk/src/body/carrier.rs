@@ -654,7 +654,20 @@ fn collect_unconfigured(
     let mut items = Vec::new();
     for ask in asks {
         let first = first_line_of(&ask.messages);
-        if ask.turn.mark.is_some() || is_answer_prefixed(first) || ask.answered {
+        let is_choice = call
+            .view
+            .get(&super::choice::choice_key(ask.turn.room, ask.id))
+            .is_some();
+        let choice_closed = is_choice
+            && call
+                .view
+                .get(&super::choice::choice_winner_key(ask.turn.room, ask.id))
+                .is_some();
+        if ask.turn.mark.is_some()
+            || (!is_choice && is_answer_prefixed(first))
+            || ask.answered
+            || choice_closed
+        {
             continue;
         }
         items.push(ask_to_place_ask(ask));
@@ -1174,10 +1187,20 @@ fn collect_configured(
     let mut out = Vec::new();
     for ask in room_data.asks {
         let first = first_line_of(&ask.messages);
-        if ask.turn.mark.is_some() || is_answer_prefixed(first) {
+        let is_choice = call
+            .view
+            .get(&super::choice::choice_key(ask.turn.room, ask.id))
+            .is_some();
+        if ask.turn.mark.is_some() || (!is_choice && is_answer_prefixed(first)) {
             continue;
         }
-        if ask_closed_bound(&ask, entry, call.cx.place, &owners) {
+        if ask_closed_bound(&ask, entry, call.cx.place, &owners)
+            || (is_choice
+                && call
+                    .view
+                    .get(&super::choice::choice_winner_key(ask.turn.room, ask.id))
+                    .is_some())
+        {
             continue;
         }
         let decision = decide_ask(call, args, &ask, entry, &owners, &mut cache);
@@ -1506,6 +1529,16 @@ pub(crate) fn carry(
         .get(&turn_row_key(args.room, args.ask))
         .filter(|row| row.place.is_inside(&place));
     if let Some((turn, _, _)) = asked.as_ref().and_then(turn_of) {
+        if call
+            .view
+            .get(&super::choice::choice_key(args.room, args.ask))
+            .is_some()
+        {
+            return Err(refuse(
+                words::RELAY_DENIED,
+                "a choice card cannot be settled by carry_answer".into(),
+            ));
+        }
         if turn.room == args.room
             && !turn.addressed_to.is_empty()
             && turn.answers.is_none()

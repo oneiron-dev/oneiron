@@ -1,12 +1,12 @@
 //! A carried byline separates the envelope from the literal words. Nothing in
 //! the body is an address, an answer link, or a command.
-use super::{Call, carrier, done, kept, relay::denied};
+use super::{Call, carrier, done, kept, refuse, relay, relay::denied};
 use crate::forms::{
-    End, PartArgs, PostArgs, Posted, RelayEvidence, RelayKind, RelaySayArgs, RelayTurn,
-    RelayTurnRead, TurnPlacing, TurnSeen,
+    Addressed, End, PartArgs, PostArgs, Posted, RelayEvidence, RelayKind, RelayPressArgs,
+    RelaySayArgs, RelayTurn, RelayTurnRead, TurnMark, TurnPlacing, TurnSeen,
 };
 use crate::kept_forms::turn_row_key;
-use crate::kinds;
+use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -58,6 +58,82 @@ pub(super) fn say(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         source: args.source,
         ask: None,
         option: None,
+    };
+    let key = evidence_key(args.room, turn);
+    let draft = Draft::in_form(key.clone(), kinds::RELAY_EVIDENCE, call.cx.place, &evidence)
+        .map_err(|_| denied())?;
+    answer.batch = answer.batch.expect(key, Expected::Absent).put(draft);
+    answer.output = postcard::to_allocvec(&RelayTurn { turn }).map_err(|_| denied())?;
+    Ok(answer)
+}
+
+pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
+    let (owner, grant, replay, args): (Id, Id, Option<Id>, &[u8]) =
+        postcard::from_bytes(input).map_err(|_| denied())?;
+    if let Some(turn) = replay {
+        return Ok(done(&RelayTurn { turn }, Batch::new()));
+    }
+    let args: RelayPressArgs = postcard::from_bytes(args).map_err(|_| denied())?;
+    let binding = relay::load_verified_binding(call, args.room, args.binding)?;
+    if binding.giver != owner || binding.grant != grant || binding.route != args.source.route {
+        return Err(denied());
+    }
+    let (stored, last_msg) = relay::eligible_choice_for_press(call, &binding, args.ask)?;
+    let chosen = stored
+        .options
+        .iter()
+        .find(|opt| opt.id == args.option)
+        .ok_or_else(|| refuse(words::RELAY_BAD_OPTION, "unknown choice option".into()))?;
+    let text = format!(
+        "answer to ask {} (ask, carried, not signed by the Owner): {}: {}",
+        args.ask.to_hex(),
+        chosen.id,
+        chosen.then
+    );
+    let post = PostArgs {
+        placing: TurnPlacing {
+            room: args.room,
+            thread: None,
+            head: carrier::room_head(call, args.room)?,
+            answers: Some(last_msg),
+            addressed: vec![Addressed::Person(binding.lead)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        parts: vec![PartArgs { text, quote: None }],
+        end: End::Complete,
+        level: None,
+    };
+    let kept::Ask::Post { ask, .. } = kept::Ask::post(
+        call.cx,
+        &post,
+        call.body.ceilings(call.cx)?,
+        Some(TurnMark::Carried),
+    )?
+    else {
+        return Err(denied());
+    };
+    let mut answer = kept::keep(
+        call,
+        kept::Ask::Press {
+            ask,
+            lead: binding.lead,
+            choice_turn: args.ask,
+        },
+    )?;
+    let Posted { turn, .. } = postcard::from_bytes(&answer.output).map_err(|_| denied())?;
+    let evidence = RelayEvidence {
+        kind: RelayKind::Press,
+        actor: call.cx.actor.id,
+        owner,
+        binding: args.binding,
+        grant,
+        call: call.cx.act,
+        source: args.source,
+        ask: Some(args.ask),
+        option: Some(chosen.id.clone()),
     };
     let key = evidence_key(args.room, turn);
     let draft = Draft::in_form(key.clone(), kinds::RELAY_EVIDENCE, call.cx.place, &evidence)

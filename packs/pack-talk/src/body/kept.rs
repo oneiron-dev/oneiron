@@ -43,6 +43,9 @@ pub(crate) enum Ask {
     Carry { ask: Box<PostAsk>, asker: Id },
     /// A bound job end (`talk.turn.job_end`): addressed to the sole verified `lead` without calling `roster_now`.
     Bound { ask: Box<PostAsk>, lead: Id },
+    /// A verified relay press (`talk.relay.press`): addressed to `lead` without calling `roster_now`,
+    /// guarded by the choice card's single-winner row.
+    Press { ask: Box<PostAsk>, lead: Id, choice_turn: Id },
     AskAgain(AskAgainArgs),
     HeadMove(HeadMoveArgs),
     SessionClose(SessionCloseArgs),
@@ -276,7 +279,16 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 }
                 None => read_room(call, ask.placing.room, roster)?,
             };
-            write_post(call, &read, &ask, stream, stated)
+            let origin = if stream.is_some()
+                || ask.from_stream.is_some()
+                || ask.mark.is_some()
+                || ask.asks_again.is_some()
+            {
+                ChoiceOrigin::Forbidden
+            } else {
+                ChoiceOrigin::Direct
+            };
+            write_post(call, &read, &ask, stream, stated, origin)
         }
         Ask::Carry { ask, asker } => {
             // In an indexed room a carried answer reads what it names, as a plain post does (row
@@ -286,7 +298,7 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None => read_room(call, ask.placing.room, Roster::Unread)?,
             };
             read.standing.roster = vec![RosterMember { person: asker, handles: Vec::new() }];
-            write_post(call, &read, &ask, None, None)
+            write_post(call, &read, &ask, None, None, ChoiceOrigin::Forbidden)
         }
         Ask::Bound { ask, lead } => {
             let mut read = match room_index::read_for_post(call, &ask) {
@@ -294,7 +306,19 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None => read_room(call, ask.placing.room, Roster::Unread)?,
             };
             read.standing.roster = vec![RosterMember { person: lead, handles: Vec::new() }];
-            write_post(call, &read, &ask, None, None)
+            write_post(call, &read, &ask, None, None, ChoiceOrigin::Forbidden)
+        }
+        Ask::Press {
+            ask,
+            lead,
+            choice_turn,
+        } => {
+            let mut read = match room_index::read_for_post(call, &ask) {
+                Some(read) => read,
+                None => read_room(call, ask.placing.room, Roster::Unread)?,
+            };
+            read.standing.roster = vec![RosterMember { person: lead, handles: Vec::new() }];
+            write_post(call, &read, &ask, None, None, ChoiceOrigin::Press(choice_turn))
         }
         Ask::AskAgain(args) => {
             // By the index when the turn asked about is on the trunk (row m3-talk-other-verbs-flat-in-old-vault): the
@@ -321,7 +345,7 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             };
             let cx = call.cx;
             let ask = turn_plan::ask_again(&read.standing, cx.actor.id, cx.at, cx.act, args.room, args.ask).map_err(refused)?;
-            write_post(call, &read, &ask, None, None)
+            write_post(call, &read, &ask, None, None, ChoiceOrigin::Forbidden)
         }
         Ask::HeadMove(args) => {
             // By the index when this machine's line stands whole (q117 of row m3-talk-other-verbs-flat-in-old-vault):
@@ -399,10 +423,135 @@ fn line_row(place: Place, room: Id, parent: Id, child: Id) -> Result<Draft, Refu
     Ok(Draft::new(turn_plan::line_key(room, parent), kinds::LINE, place, postcard::to_allocvec(&child).map_err(|e| form_refused("the line", e))?))
 }
 
+#[derive(Clone, Copy)]
+enum ChoiceOrigin {
+    Direct,
+    Press(Id),
+    Forbidden,
+}
+
+fn guard_choice(
+    call: &Call<'_>,
+    read: &Read,
+    ask: &PostAsk,
+    origin: ChoiceOrigin,
+    place: Place,
+) -> Result<Option<RowKey>, Refusal> {
+    let room = ask.placing.room;
+    if let Some(regen) = ask.placing.regenerates
+        && call.view.get(&super::choice::choice_key(room, regen)).is_some()
+    {
+        return Err(refuse(
+            words::RELAY_DENIED,
+            "a choice card cannot be regenerated".into(),
+        ));
+    }
+    let answered_turn = ask
+        .placing
+        .answers
+        .and_then(|mid| read.standing.quotable.get(&mid).map(|q| q.turn));
+    if let Some(once) = ask.placing.once_for
+        && call
+            .view
+            .get(&super::choice::choice_key(room, once.turn))
+            .is_some()
+        && answered_turn != Some(once.turn)
+    {
+        return Err(refuse(
+            words::RELAY_DENIED,
+            "a choice card cannot be linked without answering it".into(),
+        ));
+    }
+    match (origin, answered_turn) {
+        (ChoiceOrigin::Press(choice_turn), _) => {
+            if answered_turn != Some(choice_turn) {
+                return Err(super::relay::denied());
+            }
+            let winner_key = super::choice::choice_winner_key(room, choice_turn);
+            if call.view.get(&winner_key).is_some() {
+                return Err(refuse(
+                    words::RELAY_CLOSED,
+                    "choice is already closed".into(),
+                ));
+            }
+            Ok(Some(winner_key))
+        }
+        (ChoiceOrigin::Direct, Some(target_turn)) => {
+            let Some(choice_row) = call
+                .view
+                .get(&super::choice::choice_key(room, target_turn))
+            else {
+                return Ok(None);
+            };
+            let stored: super::choice::StoredChoice = choice_row
+                .read_in_form()
+                .map_err(|_| super::relay::denied())?;
+            let is_owner = call
+                .core
+                .owners()
+                .is_ok_and(|owners| owners.contains(&ask.writer));
+            if ask.end != End::Complete
+                || ask.placing.continues.is_some()
+                || ask.placing.regenerates.is_some()
+                || ask.asks_again.is_some()
+                || ask.mark.is_some()
+                || ask.from_stream.is_some()
+                || choice_row.place != place
+                || ask.writer != stored.owner
+                || !is_owner
+            {
+                return Err(refuse(
+                    words::RELAY_DENIED,
+                    "only the intended Owner or a valid press may settle a choice".into(),
+                ));
+            }
+            let winner_key = super::choice::choice_winner_key(room, target_turn);
+            if call.view.get(&winner_key).is_some() {
+                return Err(refuse(
+                    words::RELAY_CLOSED,
+                    "choice is already closed".into(),
+                ));
+            }
+            Ok(Some(winner_key))
+        }
+        (ChoiceOrigin::Forbidden, Some(target_turn)) => {
+            if call
+                .view
+                .get(&super::choice::choice_key(room, target_turn))
+                .is_some()
+            {
+                return Err(refuse(
+                    words::RELAY_DENIED,
+                    "a choice card can only be settled by the intended Owner or a valid press"
+                        .into(),
+                ));
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// The write of one planned post: the conversation's, the session's, the turn's and each message's rows, each born
 /// once (expected absent), stamped at the band `stamped_level` gives; and this pack's head, line and tail rows.
-fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<StreamRows>, stated: Option<u8>) -> Result<Answer, Refusal> {
+fn write_post(
+    call: &Call<'_>,
+    read: &Read,
+    ask: &PostAsk,
+    stream: Option<StreamRows>,
+    stated: Option<u8>,
+    origin: ChoiceOrigin,
+) -> Result<Answer, Refusal> {
     let cx = call.cx;
+    let room = ask.placing.room;
+    // A thread's words are written at the place the act was judged at (the thread's, for a private thread); a
+    // stream's at its row's own place. Never at a place the input names.
+    let place = stream.as_ref().map_or(cx.place, |s| s.place);
+    let choice_winner = if ask.from_stream.is_none() {
+        guard_choice(call, read, ask, origin, place)?
+    } else {
+        None
+    };
     let plan = match turn_plan::plan_hand_over(&read.standing, ask, limits(call)?) {
         Ok(HandedOver::Posted(plan)) => plan,
         // A drop says so in the answer's word; the idle firing's wait arms the deadline again.
@@ -412,13 +561,20 @@ fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<Stream
         }
         Err(refusal) => return Err(refused(refusal)),
     };
-    let room = ask.placing.room;
-    // A thread's words are written at the place the act was judged at (the thread's, for a private thread); a
-    // stream's at its row's own place. Never at a place the input names.
-    let place = stream.as_ref().map_or(cx.place, |s| s.place);
+    let choice_winner = match choice_winner {
+        Some(key) => Some(key),
+        None if ask.from_stream.is_some() => guard_choice(call, read, ask, origin, place)?,
+        None => None,
+    };
     // This pack's rows first: the once-for guard is read there. Then the band: no lower than the strictest band of
     // every row this act was served (the core's commit refuses a kept row below it).
     let mut batch = pack_rows(call, read, &plan, room, place, Batch::new())?;
+    if let Some(winner_key) = choice_winner {
+        let winner = super::choice::ChoiceWinner { turn: plan.turn };
+        let draft = Draft::in_form(winner_key.clone(), kinds::CHOICE_WINNER, place, &winner)
+            .map_err(|e| form_refused("the choice winner", e))?;
+        batch = batch.expect(winner_key, Expected::Absent).put(draft);
+    }
     let conversation_stands = call.view.get(&conversation_row_key(room)).is_some();
     let band = stamped_level(stated, call.view.strictest());
     let born = |batch: Batch, draft: Draft| batch.expect(draft.key.clone(), Expected::Absent).put(draft);
@@ -827,7 +983,13 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
         .filter_map(|(id, turn)| {
             let mut held = messages.remove(&id).unwrap_or_default();
             held.sort_by_key(|(order, id, _)| (*order, *id));
-            if held.iter().any(|(_, message, _)| answered.contains(message)) || served(&turn) {
+            if held.iter().any(|(_, message, _)| answered.contains(message))
+                || served(&turn)
+                || call
+                    .view
+                    .get(&super::choice::choice_winner_key(turn.room, id))
+                    .is_some()
+            {
                 return None;
             }
             Some(OpenAsk { turn: id, room: turn.room, thread: turn.thread, asker: turn.author, at: turn.at, messages: held.iter().map(|(_, id, _)| *id).collect(), text: held.into_iter().map(|(_, _, text)| text).collect() })

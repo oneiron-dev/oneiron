@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub(super) fn writes(judged: &Judged) -> bool {
     matches!(
         (judged.owner.as_str(), judged.verb.name.as_str()),
-        ("talk", "talk.relay.say") | ("notes", "notes.relay_stop")
+        ("talk", "talk.relay.say" | "talk.relay.press") | ("notes", "notes.relay_stop")
     )
 }
 
@@ -50,6 +50,12 @@ impl Event {
             postcard::take_from_bytes::<Self>(&judged.input.args).map_err(|_| bad_source())?;
         let end = match judged.verb.name.as_str() {
             "talk.relay.say" => {
+                postcard::take_from_bytes::<&str>(rest)
+                    .map_err(|_| bad_source())?
+                    .1
+            }
+            "talk.relay.press" => {
+                let (_, rest) = postcard::take_from_bytes::<Id>(rest).map_err(|_| bad_source())?;
                 postcard::take_from_bytes::<&str>(rest)
                     .map_err(|_| bad_source())?
                     .1

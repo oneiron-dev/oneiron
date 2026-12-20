@@ -31,9 +31,16 @@ pub(crate) fn shared_relay_error(pack: &Name, word: &Name) -> bool {
     matches!(pack.as_str(), "talk" | "notes") && relay_word(word)
 }
 
+fn talk_relay_word(word: &Name) -> bool {
+    matches!(word.as_str(), "relay.bad_option" | "relay.closed")
+}
+
 fn word_allowed(decl: &Declaration, prefixes: &[Name], word: &Name) -> bool {
     if relay_word(word) {
         return shared_relay_error(&decl.name, word) && !decl.words.receipt_words.contains(word);
+    }
+    if talk_relay_word(word) {
+        return decl.name.as_str() == "talk" && !decl.words.receipt_words.contains(word);
     }
     under_own(prefixes, word)
 }

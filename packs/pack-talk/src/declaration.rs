@@ -51,6 +51,14 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::RELAY_EVIDENCE, kinds::RELAY_EVIDENCE, Shape::Table)
             .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN]),
     );
+    d.kinds.push(
+        KindDecl::new(kinds::CHOICE, kinds::CHOICE, Shape::Table)
+            .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN]),
+    );
+    d.kinds.push(
+        KindDecl::new(kinds::CHOICE_WINNER, kinds::CHOICE_WINNER, Shape::Table)
+            .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN]),
+    );
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -201,6 +209,20 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::RELAY_TURN,
             Undo::Unstated,
             powers::RELAY_SAY,
+        ))),
+        shown_to_the_room(at_the_room(write(
+            verbs::TURN_CHOICE,
+            form::CHOICE_ARGS,
+            form::POSTED,
+            Undo::Unstated,
+            powers::POST,
+        ))),
+        shown_to_the_room(at_the_room(write(
+            verbs::RELAY_PRESS,
+            form::RELAY_PRESS_ARGS,
+            form::RELAY_TURN,
+            Undo::Unstated,
+            powers::RELAY_PRESS,
         ))),
         VerbDecl {
             power: powers::RELAY_READ,

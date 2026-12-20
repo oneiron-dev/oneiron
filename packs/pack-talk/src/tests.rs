@@ -90,6 +90,8 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             kinds::WAKE_SLOT,
             kinds::RELAY_BINDING,
             kinds::RELAY_EVIDENCE,
+            kinds::CHOICE,
+            kinds::CHOICE_WINNER,
         ],
         "a kind is declared with the code that writes it"
     );
@@ -135,6 +137,8 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             verbs::STREAM_END_IDLE,
             verbs::ROOM_LINK_ORIGIN,
             verbs::RELAY_SAY,
+            verbs::TURN_CHOICE,
+            verbs::RELAY_PRESS,
         ]
     );
     assert_eq!(
@@ -142,7 +146,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             .iter()
             .filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller)
             .count(),
-        d.verbs.len() - 9
+        d.verbs.len() - 11
     );
     // Every write that names a room is judged at the place its frame names, the room's; the idle firing is fired
     // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.

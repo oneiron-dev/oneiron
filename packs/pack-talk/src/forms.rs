@@ -55,6 +55,8 @@ pub mod names {
     pub const RELAY_BOUND: Name = Name::new("talk.form.relay_bound");
     pub const RELAY_READ_ARGS: Name = Name::new("talk.form.relay_read_args");
     pub const RELAY_MAIL_PAGE: Name = Name::new("talk.form.relay_mail_page");
+    pub const CHOICE_ARGS: Name = Name::new("talk.form.choice_args");
+    pub const RELAY_PRESS_ARGS: Name = Name::new("talk.form.relay_press_args");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -1467,6 +1469,235 @@ pub struct RelayMailPage {
     pub line: Option<String>,
 }
 
+/// One ordered option on a room choice card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceOption {
+    pub id: String,
+    pub then: String,
+}
+
+/// Optional lead recommendation naming one declared option on a room choice card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceRec {
+    pub option: String,
+    pub why: String,
+}
+
+/// `talk.turn.choice`: creates one typed trunk choice card addressed to one Owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceArgs {
+    pub room: Id,
+    pub owner: Id,
+    pub what: String,
+    pub options: Vec<ChoiceOption>,
+    #[serde(default)]
+    pub rec: Option<ChoiceRec>,
+}
+
+/// One projected item returned by `talk.relay.read`: Ask (0), Text (1), Choice (2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayItem {
+    Ask {
+        turn: Id,
+        text: String,
+    },
+    Text {
+        turn: Id,
+        text: String,
+    },
+    Choice {
+        turn: Id,
+        what: String,
+        options: Vec<ChoiceOption>,
+        rec: Option<ChoiceRec>,
+    },
+}
+
+impl Serialize for RelayItem {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            #[derive(Serialize)]
+            #[serde(tag = "kind")]
+            enum Human<'a> {
+                Ask {
+                    turn: &'a Id,
+                    text: &'a str,
+                },
+                Text {
+                    turn: &'a Id,
+                    text: &'a str,
+                },
+                Choice {
+                    turn: &'a Id,
+                    what: &'a str,
+                    options: &'a [ChoiceOption],
+                    rec: &'a Option<ChoiceRec>,
+                },
+            }
+            let item = match self {
+                Self::Ask { turn, text } => Human::Ask { turn, text },
+                Self::Text { turn, text } => Human::Text { turn, text },
+                Self::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                } => Human::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                },
+            };
+            item.serialize(to)
+        } else {
+            #[derive(Serialize)]
+            enum Wire<'a> {
+                Ask {
+                    turn: &'a Id,
+                    text: &'a str,
+                },
+                Text {
+                    turn: &'a Id,
+                    text: &'a str,
+                },
+                Choice {
+                    turn: &'a Id,
+                    what: &'a str,
+                    options: &'a [ChoiceOption],
+                    rec: &'a Option<ChoiceRec>,
+                },
+            }
+            let item = match self {
+                Self::Ask { turn, text } => Wire::Ask { turn, text },
+                Self::Text { turn, text } => Wire::Text { turn, text },
+                Self::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                } => Wire::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                },
+            };
+            item.serialize(to)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RelayItem {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(tag = "kind")]
+            enum Human {
+                Ask {
+                    turn: Id,
+                    text: String,
+                },
+                Text {
+                    turn: Id,
+                    text: String,
+                },
+                Choice {
+                    turn: Id,
+                    what: String,
+                    options: Vec<ChoiceOption>,
+                    #[serde(default)]
+                    rec: Option<ChoiceRec>,
+                },
+            }
+            Ok(match Human::deserialize(from)? {
+                Human::Ask { turn, text } => Self::Ask { turn, text },
+                Human::Text { turn, text } => Self::Text { turn, text },
+                Human::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                } => Self::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                },
+            })
+        } else {
+            #[derive(Deserialize)]
+            enum Wire {
+                Ask {
+                    turn: Id,
+                    text: String,
+                },
+                Text {
+                    turn: Id,
+                    text: String,
+                },
+                Choice {
+                    turn: Id,
+                    what: String,
+                    options: Vec<ChoiceOption>,
+                    rec: Option<ChoiceRec>,
+                },
+            }
+            Ok(match Wire::deserialize(from)? {
+                Wire::Ask { turn, text } => Self::Ask { turn, text },
+                Wire::Text { turn, text } => Self::Text { turn, text },
+                Wire::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                } => Self::Choice {
+                    turn,
+                    what,
+                    options,
+                    rec,
+                },
+            })
+        }
+    }
+}
+
+/// Extended `talk.relay.read` output: `{items, next, mark}` with optional `line` omitted in JSON when absent.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RelayRead {
+    pub items: Vec<RelayItem>,
+    pub next: Option<String>,
+    pub mark: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
+}
+
+impl Serialize for RelayRead {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let include_line = !to.is_human_readable() || self.line.is_some();
+        let mut out = to.serialize_struct("RelayRead", if include_line { 4 } else { 3 })?;
+        out.serialize_field("items", &self.items)?;
+        out.serialize_field("next", &self.next)?;
+        out.serialize_field("mark", &self.mark)?;
+        if include_line {
+            out.serialize_field("line", &self.line)?;
+        }
+        out.end()
+    }
+}
+
+/// `talk.relay.press`: settles one eligible room choice card from a bound relay seat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayPressArgs {
+    pub binding: Id,
+    pub room: Id,
+    #[serde(default = "missing_source", deserialize_with = "read_source")]
+    pub source: RelaySource,
+    pub ask: Id,
+    pub option: String,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The idle
 /// end's input is the core's frame of the armed row: its `args` are that row's key.
@@ -1516,7 +1747,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RelayBindArgs>(names::RELAY_BIND_ARGS);
     w.form::<RelayBound>(names::RELAY_BOUND);
     w.form::<RelayReadArgs>(names::RELAY_READ_ARGS);
-    w.form::<RelayMailPage>(names::RELAY_MAIL_PAGE);
+    w.form::<RelayRead>(names::RELAY_MAIL_PAGE);
+    w.form::<ChoiceArgs>(names::CHOICE_ARGS);
+    w.form::<RelayPressArgs>(names::RELAY_PRESS_ARGS);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }
@@ -1593,6 +1826,104 @@ mod walked {
         crate::forms(&mut walked);
         let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
         println!("forms walked: {count}");
+    }
+
+    #[test]
+    fn relay_read_wire_and_human_json_preserve_a_and_add_choice() {
+        use super::*;
+        use crate::tests::id;
+
+        let plain_read = RelayRead {
+            items: vec![
+                RelayItem::Ask {
+                    turn: id(1),
+                    text: "ask text".into(),
+                },
+                RelayItem::Text {
+                    turn: id(2),
+                    text: "reply text".into(),
+                },
+            ],
+            next: None,
+            mark: Some("m1".into()),
+            line: None,
+        };
+        let raw_plain = postcard::to_allocvec(&plain_read).expect("encode RelayRead");
+        let legacy: RelayMailPage =
+            postcard::from_bytes(&raw_plain).expect("legacy RelayMailPage decodes Ask/Text bytes");
+        assert_eq!(legacy.items.len(), 2);
+        assert_eq!(legacy.items[0].kind, RelayMailKind::Ask);
+        assert_eq!(legacy.items[1].kind, RelayMailKind::Text);
+        assert_eq!(legacy.mark.as_deref(), Some("m1"));
+        assert_eq!(legacy.line, None);
+
+        let plain_json = serde_json::to_value(&plain_read).expect("json plain");
+        assert!(plain_json.get("line").is_none(), "absent line omitted in JSON: {plain_json}");
+        assert_eq!(plain_json["items"][0]["kind"], "Ask");
+        assert_eq!(plain_json["items"][1]["kind"], "Text");
+        assert_eq!(
+            serde_json::from_value::<RelayRead>(plain_json).expect("json roundtrip"),
+            plain_read
+        );
+
+        let choice_no_rec = RelayItem::Choice {
+            turn: id(3),
+            what: "Pick one".into(),
+            options: vec![
+                ChoiceOption {
+                    id: "blue".into(),
+                    then: "keep".into(),
+                },
+                ChoiceOption {
+                    id: "r-2".into(),
+                    then: "ship".into(),
+                },
+            ],
+            rec: None,
+        };
+        let raw_choice = postcard::to_allocvec(&choice_no_rec).expect("encode Choice");
+        assert_eq!(raw_choice[0], 2, "Choice discriminant must be 2");
+        assert_eq!(
+            postcard::from_bytes::<RelayItem>(&raw_choice).expect("decode Choice"),
+            choice_no_rec
+        );
+
+        let choice_json = serde_json::to_value(&choice_no_rec).expect("json choice");
+        assert_eq!(choice_json["kind"], "Choice");
+        assert!(choice_json.get("text").is_none(), "no text on Choice: {choice_json}");
+        assert!(
+            choice_json.as_object().unwrap().contains_key("rec") && choice_json["rec"].is_null(),
+            "rec must be explicit null when absent: {choice_json}"
+        );
+        assert_eq!(
+            serde_json::from_value::<RelayItem>(choice_json).expect("json choice roundtrip"),
+            choice_no_rec
+        );
+
+        let paused = RelayRead {
+            items: Vec::new(),
+            next: None,
+            mark: None,
+            line: Some("paused".into()),
+        };
+        let paused_json = serde_json::to_value(&paused).expect("json paused");
+        assert_eq!(paused_json["line"], "paused");
+        assert_eq!(
+            serde_json::from_value::<RelayRead>(paused_json).expect("paused roundtrip"),
+            paused
+        );
+
+        // Malformed human source in RelayPressArgs maps to invalid sentinel instead of form error.
+        let malformed = serde_json::json!({
+            "binding": id(10).to_hex(),
+            "room": id(11).to_hex(),
+            "source": {"route": 123, "id": "e1", "at": "bad"},
+            "ask": id(12).to_hex(),
+            "option": "r-2",
+        });
+        let parsed: RelayPressArgs =
+            serde_json::from_value(malformed).expect("sentinel source parses");
+        assert!(parsed.source.route.is_empty() && parsed.source.id.is_empty());
     }
 }
 
