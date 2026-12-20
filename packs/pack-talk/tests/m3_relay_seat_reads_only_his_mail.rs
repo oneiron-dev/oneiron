@@ -25,8 +25,8 @@ use core_pack_api::{
 use core_secret::KeyHandle;
 use pack_talk::forms::{
     Addressed, AskAgain, AskAgainArgs, AskHow, CarryArgs, End, PartArgs, PlaceAsksArgs, PostArgs,
-    Posted, ReadRoomArgs, RelayBindArgs, RelayBound, RelayMailItem, RelayMailKind, RelayMailPage,
-    RelayReadArgs, TurnPlacing, WakeArgs, WakeLine,
+    Posted, ReadRoomArgs, ReadTurnArgs, RelayBindArgs, RelayBound, RelayMailItem, RelayMailKind,
+    RelayMailPage, RelayReadArgs, TurnPlacing, TurnRead, WakeArgs, WakeLine,
 };
 use pack_talk::{body, declaration, effects, keys, kinds, powers, verbs};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused, refused_with_receipt};
@@ -958,6 +958,141 @@ fn delegate_alone_or_wrong_binding_reads_nothing() {
         &canonical,
     );
 
+    // Produce real `next` continuation and `mark` tokens on both live bindings and verify a live
+    // second binding refuses the first binding's `next` token as `page` (and vice versa).
+    for ask_text in ["live binding ask one", "live binding ask two"] {
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            ask_text,
+            End::Complete,
+            None,
+        );
+    }
+    let b1_p1: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding1,
+                f.room,
+                None,
+                None,
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    let b1_next = b1_p1.next.expect("binding1 page continuation");
+    let b1_p2: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding1,
+                f.room,
+                None,
+                Some(b1_next.clone()),
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    let b1_mark = b1_p2.mark.expect("binding1 final mark");
+
+    let b2_p1: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding2,
+                f.room,
+                None,
+                None,
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    let b2_next = b2_p1.next.expect("binding2 page continuation");
+    let b2_p2: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding2,
+                f.room,
+                None,
+                Some(b2_next.clone()),
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    let b2_mark = b2_p2.mark.expect("binding2 final mark");
+
+    // Live binding2 passes binding1's `next` token as `page`, and live binding1 passes binding2's
+    // `next` token as `page` -> both must refuse with canonical `relay.denied`.
+    assert_relay_denied_shape(
+        read_relay(
+            &mut f.vault,
+            Some(f.relay.key),
+            f.place,
+            binding2,
+            f.room,
+            None,
+            Some(b1_next.clone()),
+            Some(1),
+        ),
+        &canonical,
+    );
+    assert_relay_denied_shape(
+        read_relay(
+            &mut f.vault,
+            Some(f.relay.key),
+            f.place,
+            binding2,
+            f.room,
+            Some(b1_mark),
+            None,
+            Some(1),
+        ),
+        &canonical,
+    );
+    assert_relay_denied_shape(
+        read_relay(
+            &mut f.vault,
+            Some(f.relay.key),
+            f.place,
+            binding1,
+            f.room,
+            None,
+            Some(b2_next.clone()),
+            Some(1),
+        ),
+        &canonical,
+    );
+
     // Owner calling `talk.relay.read` directly, wrong room, or wrong place is refused identically.
     assert_relay_denied_shape(
         read_relay(
@@ -1014,6 +1149,64 @@ fn delegate_alone_or_wrong_binding_reads_nothing() {
     );
     take_back_grant(&mut f.vault, say_grant);
     take_back_grant(&mut f.vault, grant2);
+
+    // After binding2's Grant is withdrawn, live binding1 still refuses binding2's old `mark` and
+    // `next`/`page` tokens while continuing to read cleanly on its own.
+    assert_relay_denied_shape(
+        read_relay(
+            &mut f.vault,
+            Some(f.relay.key),
+            f.place,
+            binding1,
+            f.room,
+            Some(b2_mark.clone()),
+            None,
+            Some(1),
+        ),
+        &canonical,
+    );
+    assert_relay_denied_shape(
+        read_relay(
+            &mut f.vault,
+            Some(f.relay.key),
+            f.place,
+            binding1,
+            f.room,
+            None,
+            Some(b2_next.clone()),
+            Some(1),
+        ),
+        &canonical,
+    );
+    assert_relay_denied_shape(
+        read_relay(
+            &mut f.vault,
+            Some(f.relay.key),
+            f.place,
+            binding1,
+            f.room,
+            Some(b2_mark),
+            Some(b2_next),
+            Some(1),
+        ),
+        &canonical,
+    );
+    let _b1_still_live: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding1,
+                f.room,
+                None,
+                None,
+                Some(10),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
 
     // Ordinary reads, post, job_end, wake, place_asks, carry_answer, note, tasks, Check-in denied.
     let denied_calls: Vec<(Name, ActInput, Place)> = vec![
@@ -1092,6 +1285,7 @@ fn delegate_alone_or_wrong_binding_reads_nothing() {
                 room: f.room,
                 lead: f.lead.person.0,
                 page: Some(16),
+                expect_entry: None,
             }),
             f.place,
         ),
@@ -1101,6 +1295,7 @@ fn delegate_alone_or_wrong_binding_reads_nothing() {
                 room: f.room,
                 lead: f.lead.person.0,
                 page: Some(16),
+                expect_entry: None,
             }),
             f.place,
         ),
@@ -2312,6 +2507,7 @@ fn relay_read_answers_paused_with_no_items() {
                     room: f.room,
                     lead: f.lead.person.0,
                     page: Some(16),
+                    expect_entry: None,
                 },
                 f.place,
             ),
@@ -2383,6 +2579,7 @@ fn relay_read_answers_paused_with_no_items() {
                     room: f.room,
                     lead: f.lead.person.0,
                     page: Some(16),
+                    expect_entry: None,
                 },
                 f.place,
             ),
@@ -2538,6 +2735,7 @@ fn relay_read_answers_paused_with_no_items() {
                     room: f2.room,
                     lead: f2.lead.person.0,
                     page: Some(16),
+                    expect_entry: None,
                 },
                 f2.place,
             ),
@@ -2546,6 +2744,40 @@ fn relay_read_answers_paused_with_no_items() {
         .0,
     );
     assert_ne!(wake_enrolled_resumed.line, "paused");
+    // `History::FromNow` joined after the pre-join `"resumed"` note cannot see it in `act_view()`,
+    // so Talk's wake-pause check fails closed as `"paused"` with no items.
+    let late_pre_join_paused: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f2.vault,
+                Some(late_relay.key),
+                f2.place,
+                late_binding,
+                f2.room,
+                None,
+                None,
+                Some(10),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert_eq!(late_pre_join_paused.line.as_deref(), Some("paused"));
+    assert!(late_pre_join_paused.items.is_empty());
+    assert!(late_pre_join_paused.next.is_none());
+    assert!(late_pre_join_paused.mark.is_none());
+
+    // Once Owner writes a visible post-join `"resumed"` `"wake-pause"` note inside `late_relay`'s
+    // view window, Talk unpauses and delivers the waiting mail.
+    let _post_join_resume = create_note(
+        &mut f2.vault,
+        None,
+        f2.place,
+        "resumed",
+        "resume enrolled after newcomer joined",
+        &["wake-pause"],
+        false,
+    );
     let late_resumed_page: RelayMailPage = decode(
         &done(
             read_relay(
@@ -2592,6 +2824,7 @@ fn relay_read_answers_paused_with_no_items() {
                     room: f2.room,
                     lead: f2.lead.person.0,
                     page: Some(16),
+                    expect_entry: None,
                 },
                 f2.place,
             ),
@@ -2860,6 +3093,30 @@ fn relay_read_fails_at_once_when_grant_taken_back() {
     // 4. Delegate TTL expiry (by vault authority time, surviving reopen).
     let ttl_binding = f.bind(fresh_grant, "route-ttl");
     assert_ne!(ttl_binding, binding);
+
+    // Live second binding (`ttl_binding`) must refuse withdrawn `binding`'s old `mark` and
+    // `next`/`page` tokens.
+    for (after, page) in [
+        (Some(saved_mark.clone()), None),
+        (None, Some(page_tok.clone())),
+        (Some(saved_mark.clone()), Some(page_tok.clone())),
+    ] {
+        assert_eq!(
+            refused(read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                ttl_binding,
+                f.room,
+                after,
+                page,
+                Some(10),
+            ))
+            .word
+            .as_str(),
+            RELAY_DENIED
+        );
+    }
     let _ttl_reply = post_turn(
         &mut f.vault,
         Some(f.lead.key),
@@ -3376,6 +3633,38 @@ fn relay_bind_refuses_invalid_scope_before_checkin_hold() {
     assert!(!unknown_refusal.why.is_empty());
     let canonical = (unknown_refusal.word.clone(), unknown_refusal.why.clone());
 
+    // Establish one live route under default Check-in mode (before any `AlwaysAsk` mode row)
+    // so both `phase == 0` (default Check-in) and `phase == 1` (`AlwaysAsk`) exercise live
+    // duplicate-route and already-bound-grant rejection before any Check-in hold.
+    let default_live_grant = give_grant(
+        &mut vault,
+        None,
+        Holder::person(relay.person),
+        None,
+        &[powers::RELAY_READ],
+        Reach::At(place),
+        GrantKind::Delegate { ends },
+    );
+    let default_second_grant = give_grant(
+        &mut vault,
+        None,
+        Holder::person(relay.person),
+        None,
+        &[powers::RELAY_READ],
+        Reach::At(place),
+        GrantKind::Delegate { ends },
+    );
+    let live_bind_ans = bind_relay(
+        &mut vault,
+        None,
+        place,
+        default_live_grant,
+        room,
+        lead.person.0,
+        "route-default-live",
+    );
+    vault.done_or_confirmed(live_bind_ans, &verbs::RELAY_BIND);
+
     let log_place = core_vault::log::log_place();
     for phase in 0..2 {
         if phase == 1 {
@@ -3566,6 +3855,42 @@ fn relay_bind_refuses_invalid_scope_before_checkin_hold() {
             ),
             &canonical,
         );
+
+        // Live duplicate route with a second grant and already-bound live grant -> immediate
+        // `relay.denied` (never `Held`) in both default Check-in mode and `AlwaysAsk` mode.
+        assert_relay_denied_shape(
+            bind_relay(
+                &mut vault,
+                None,
+                place,
+                default_second_grant,
+                room,
+                lead.person.0,
+                "route-default-live",
+            ),
+            &canonical,
+        );
+        assert_relay_denied_shape(
+            bind_relay(
+                &mut vault,
+                None,
+                place,
+                default_live_grant,
+                room,
+                lead.person.0,
+                "route-default-other",
+            ),
+            &canonical,
+        );
+        let pending_bind_asks = vault
+            .open_asks()
+            .into_iter()
+            .filter(|a| a.verb.as_ref() == Some(&verbs::RELAY_BIND))
+            .count();
+        assert_eq!(
+            pending_bind_asks, 0,
+            "duplicate live route/grant must refuse before Check-in hold in phase {phase}"
+        );
     }
 
     // Keep `talk.rows` at `AlwaysAsk` while lifting the blanket `REVERSIBLE_WORK` hold so
@@ -3667,5 +3992,1069 @@ fn relay_bind_refuses_invalid_scope_before_checkin_hold() {
             "route-other-name",
         ),
         &canonical,
+    );
+}
+#[test]
+fn relay_read_cursors_ignore_excluded_turns_and_ties() {
+    // Part A: Starting from an empty room, adding only excluded `Complete` turns across all
+    // classes (including `RESTRICTED` and two excluded turns tied at the exact same `row.at`)
+    // must leave the serialized `mark` completely unchanged.
+    let mut f_empty = Fixture::open();
+    let empty_root = post_turn(
+        &mut f_empty.vault,
+        None,
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f_empty.lead.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "root prompt for empty cursor invariance",
+        End::Complete,
+        None,
+    );
+    let empty_grant =
+        f_empty.give_relay_read(Holder::person(f_empty.relay.person), f_empty.place, 600_000);
+    let empty_binding = f_empty.bind(empty_grant, "route-empty-cursor-invariance");
+
+    let empty_before: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f_empty.vault,
+                Some(f_empty.relay.key),
+                f_empty.place,
+                empty_binding,
+                f_empty.room,
+                None,
+                None,
+                Some(10),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert!(empty_before.items.is_empty());
+    assert!(empty_before.next.is_none());
+    let empty_mark_before = empty_before.mark.expect("baseline empty mark");
+
+    let _unaddressed = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.lead.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: Vec::new(),
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "excluded broadcast",
+        End::Complete,
+        None,
+    );
+    let _foreign_audience = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.lead.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f_empty.peer.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "excluded peer-only",
+        End::Complete,
+        None,
+    );
+    let _mixed = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.lead.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![
+                Addressed::Person(f_empty.owner),
+                Addressed::Person(f_empty.peer.person.0),
+            ],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "excluded mixed",
+        End::Complete,
+        None,
+    );
+    let _other_author = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.peer.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f_empty.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "excluded other author",
+        End::Complete,
+        None,
+    );
+    let _unlinked_hdr = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.lead.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f_empty.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "answer to ask 0000: excluded header",
+        End::Complete,
+        None,
+    );
+    let _restricted = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.lead.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: Some(empty_root.turn),
+            answers: None,
+            addressed: vec![Addressed::Person(f_empty.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "excluded restricted",
+        End::Complete,
+        Some(level::RESTRICTED),
+    );
+
+    // Pin recording clock so two excluded Complete turns share the exact same `row.at`.
+    let head_for_tie = current_head(&mut f_empty.vault, f_empty.room, f_empty.place);
+    let tied_ts = f_empty.vault.now() + 500;
+    f_empty.vault.machine.at(tied_ts);
+    let tied_excl_a = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.lead.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: head_for_tie,
+            answers: None,
+            addressed: Vec::new(),
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "excluded tied one",
+        End::Complete,
+        None,
+    );
+    f_empty.vault.machine.at(tied_ts);
+    let tied_excl_b = post_turn(
+        &mut f_empty.vault,
+        Some(f_empty.peer.key),
+        f_empty.place,
+        TurnPlacing {
+            room: f_empty.room,
+            thread: None,
+            head: Some(tied_excl_a.turn),
+            answers: None,
+            addressed: vec![Addressed::Person(f_empty.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "excluded tied two",
+        End::Complete,
+        None,
+    );
+    let seen_a: TurnRead = decode(
+        &done(
+            f_empty.vault.owner_answer(
+                verbs::READ_TURN,
+                &ReadTurnArgs {
+                    room: f_empty.room,
+                    turn: tied_excl_a.turn,
+                },
+                f_empty.place,
+            ),
+            &verbs::READ_TURN,
+        )
+        .0,
+    );
+    let seen_b: TurnRead = decode(
+        &done(
+            f_empty.vault.owner_answer(
+                verbs::READ_TURN,
+                &ReadTurnArgs {
+                    room: f_empty.room,
+                    turn: tied_excl_b.turn,
+                },
+                f_empty.place,
+            ),
+            &verbs::READ_TURN,
+        )
+        .0,
+    );
+    assert_eq!(
+        seen_a.turn.expect("tied_excl_a").row.at,
+        seen_b.turn.expect("tied_excl_b").row.at,
+        "excluded turns must share the exact same recording timestamp"
+    );
+
+    let empty_after: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f_empty.vault,
+                Some(f_empty.relay.key),
+                f_empty.place,
+                empty_binding,
+                f_empty.room,
+                None,
+                None,
+                Some(10),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert!(empty_after.items.is_empty());
+    assert!(empty_after.next.is_none());
+    assert_eq!(
+        empty_after.mark.as_deref(),
+        Some(empty_mark_before.as_str()),
+        "excluded turns (including tied timestamps) must not alter empty-poll mark"
+    );
+    let empty_from_mark: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f_empty.vault,
+                Some(f_empty.relay.key),
+                f_empty.place,
+                empty_binding,
+                f_empty.room,
+                Some(empty_mark_before.clone()),
+                None,
+                Some(10),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert!(empty_from_mark.items.is_empty());
+    assert!(empty_from_mark.next.is_none());
+    assert_eq!(
+        empty_from_mark.mark.as_deref(),
+        Some(empty_mark_before.as_str())
+    );
+
+    // Part B: On a room with eligible items, adding excluded turns (including `RESTRICTED` and
+    // multiple excluded turns tied at a later timestamp) must not alter serialized `next` or `mark`.
+    let mut f = Fixture::open();
+    let owner_msg = post_turn(
+        &mut f.vault,
+        None,
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f.lead.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "root prompt for paged cursor invariance",
+        End::Complete,
+        None,
+    );
+    let grant = f.give_relay_read(Holder::person(f.relay.person), f.place, 600_000);
+    let binding = f.bind(grant, "route-paged-cursor-invariance");
+
+    let ask1 = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "eligible ask for cursor test",
+        End::Complete,
+        None,
+    );
+    let reply1 = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: Some(owner_msg.messages[0]),
+            addressed: vec![Addressed::Person(f.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "eligible reply for cursor test",
+        End::Complete,
+        None,
+    );
+    let p1_before: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding,
+                f.room,
+                None,
+                None,
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert_eq!(p1_before.items.len(), 1);
+    assert_eq!(p1_before.items[0].turn, ask1.turn);
+    let next_before = p1_before.next.expect("page 1 next before excluded turns");
+    let p2_before: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding,
+                f.room,
+                None,
+                Some(next_before.clone()),
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert_eq!(p2_before.items.len(), 1);
+    assert_eq!(p2_before.items[0].turn, reply1.turn);
+    let final_mark_before = p2_before.mark.expect("final mark before excluded turns");
+
+    // Add excluded turns AFTER eligible items, including RESTRICTED and two tied at the same `row.at`.
+    let _late_unaddressed = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: Vec::new(),
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "late excluded unaddressed",
+        End::Complete,
+        None,
+    );
+    let _late_restricted = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "late excluded restricted",
+        End::Complete,
+        Some(level::RESTRICTED),
+    );
+    let head_after = current_head(&mut f.vault, f.room, f.place);
+    let tied_ts2 = f.vault.now() + 500;
+    f.vault.machine.at(tied_ts2);
+    let tied_after_a = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: head_after,
+            answers: None,
+            addressed: vec![Addressed::Person(f.peer.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "late excluded tied one",
+        End::Complete,
+        None,
+    );
+    f.vault.machine.at(tied_ts2);
+    let tied_after_b = post_turn(
+        &mut f.vault,
+        Some(f.peer.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: Some(tied_after_a.turn),
+            answers: None,
+            addressed: vec![Addressed::Person(f.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "late excluded tied two",
+        End::Complete,
+        None,
+    );
+    let seen_after_a: TurnRead = decode(
+        &done(
+            f.vault.owner_answer(
+                verbs::READ_TURN,
+                &ReadTurnArgs {
+                    room: f.room,
+                    turn: tied_after_a.turn,
+                },
+                f.place,
+            ),
+            &verbs::READ_TURN,
+        )
+        .0,
+    );
+    let seen_after_b: TurnRead = decode(
+        &done(
+            f.vault.owner_answer(
+                verbs::READ_TURN,
+                &ReadTurnArgs {
+                    room: f.room,
+                    turn: tied_after_b.turn,
+                },
+                f.place,
+            ),
+            &verbs::READ_TURN,
+        )
+        .0,
+    );
+    assert_eq!(
+        seen_after_a.turn.expect("tied_after_a").row.at,
+        seen_after_b.turn.expect("tied_after_b").row.at,
+        "post-eligible excluded turns must share the exact same recording timestamp"
+    );
+
+    // Re-running page 1 and page 2 must yield the exact same serialized `next` and `mark` cursors.
+    let p1_after: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding,
+                f.room,
+                None,
+                None,
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert_eq!(p1_after.items, p1_before.items);
+    assert_eq!(
+        p1_after.next.as_deref(),
+        Some(next_before.as_str()),
+        "excluded turns must not alter serialized next cursor"
+    );
+    let p2_after: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding,
+                f.room,
+                None,
+                Some(next_before),
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert_eq!(p2_after.items, p2_before.items);
+    assert_eq!(
+        p2_after.mark.as_deref(),
+        Some(final_mark_before.as_str()),
+        "excluded turns must not alter serialized final mark"
+    );
+    let recheck: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding,
+                f.room,
+                Some(final_mark_before.clone()),
+                None,
+                Some(10),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert_eq!(
+        recheck.items,
+        vec![RelayMailItem {
+            kind: RelayMailKind::Ask,
+            turn: ask1.turn,
+            text: "eligible ask for cursor test".into(),
+        }]
+    );
+    assert_eq!(recheck.mark.as_deref(), Some(final_mark_before.as_str()));
+}
+
+#[test]
+fn relay_read_rows_one_paging_skips_all_excluded_classes() {
+    let mut f = Fixture::open();
+    let owner_msg = post_turn(
+        &mut f.vault,
+        None,
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f.lead.person.0)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "root prompt for rows=1 exclusion coverage",
+        End::Complete,
+        None,
+    );
+    f.vault.give(
+        Holder::person(f.lead.person),
+        None,
+        &[powers::CARRY_ANSWER, powers::JOB_END],
+        Reach::At(f.place),
+    );
+    let grant = f.give_relay_read(Holder::person(f.relay.person), f.place, 600_000);
+    let binding = f.bind(grant, "route-rows-one-all-excluded");
+
+    let post_excluded_batch = |f: &mut Fixture, tag: &str| {
+        // Mixed-audience
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![
+                    Addressed::Person(f.owner),
+                    Addressed::Person(f.peer.person.0),
+                ],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("mixed-{tag}"),
+            End::Complete,
+            None,
+        );
+        // Foreign-audience
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(f.peer.person.0)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("foreign-audience-{tag}"),
+            End::Complete,
+            None,
+        );
+        // Unaddressed
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: Vec::new(),
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("unaddressed-{tag}"),
+            End::Complete,
+            None,
+        );
+        // Foreign-room
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.other_place,
+            TurnPlacing {
+                room: f.other_room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("foreign-room-{tag}"),
+            End::Complete,
+            None,
+        );
+        // Other-author
+        post_turn(
+            &mut f.vault,
+            Some(f.peer.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("other-author-{tag}"),
+            End::Complete,
+            None,
+        );
+        // Excluded request turns: carry_answer on a request note, unlinked request/ask answer
+        // headers, job_end, ask_again, side-thread, and incomplete.
+        let req_note = create_note(
+            &mut f.vault,
+            None,
+            f.place,
+            &format!("request: check-{tag}"),
+            "run check",
+            &["request", "request-job"],
+            false,
+        );
+        let _carried = done(
+            f.vault.call(
+                Some(f.lead.key),
+                verbs::TURN_CARRY_ANSWER,
+                frame_plain(&CarryArgs {
+                    room: f.room,
+                    ask: req_note,
+                    text: format!("carried-request-{tag}"),
+                }),
+                f.place,
+            ),
+            &verbs::TURN_CARRY_ANSWER,
+        );
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("answer to request 0000: excluded-{tag}"),
+            End::Complete,
+            None,
+        );
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("answer to ask 0000: excluded-{tag}"),
+            End::Complete,
+            None,
+        );
+        let _job_end = done(
+            f.vault.call(
+                Some(f.lead.key),
+                verbs::TURN_JOB_END,
+                frame_at(
+                    &PostArgs {
+                        placing: TurnPlacing {
+                            room: f.room,
+                            thread: None,
+                            head: None,
+                            answers: None,
+                            addressed: vec![Addressed::Person(f.owner)],
+                            once_for: None,
+                            continues: None,
+                            regenerates: None,
+                            started_session: None,
+                        },
+                        parts: vec![PartArgs {
+                            text: format!("job-end-{tag}"),
+                            quote: None,
+                        }],
+                        end: End::Complete,
+                        level: None,
+                    },
+                    f.place,
+                ),
+                f.place,
+            ),
+            &verbs::TURN_JOB_END,
+        );
+        let _ask_again = done(
+            f.vault.call(
+                Some(f.lead.key),
+                verbs::TURN_ASK_AGAIN,
+                frame_at(
+                    &AskAgainArgs {
+                        room: f.room,
+                        ask: AskAgain {
+                            turn: owner_msg.turn,
+                            how: AskHow::MakeAgain,
+                        },
+                    },
+                    f.place,
+                ),
+                f.place,
+            ),
+            &verbs::TURN_ASK_AGAIN,
+        );
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: Some(owner_msg.turn),
+                head: Some(owner_msg.turn),
+                answers: None,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("side-thread-{tag}"),
+            End::Complete,
+            None,
+        );
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            &format!("incomplete-{tag}"),
+            End::Incomplete,
+            None,
+        );
+    };
+
+    // Interleave excluded classes before, between, and after the eligible turns, leaving
+    // chronological gaps so RESTRICTED turns can also sit between and after eligible turns without
+    // raising the sensitivity floor of the earlier normal turns.
+    let base_ts = f.vault.now() + 1_000;
+    f.vault.machine.at(base_ts);
+    post_excluded_batch(&mut f, "before");
+    f.vault.machine.at(base_ts + 1_000);
+    let ask1 = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![Addressed::Person(f.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "eligible ask one",
+        End::Complete,
+        None,
+    );
+    f.vault.machine.at(base_ts + 2_000);
+    post_excluded_batch(&mut f, "between-1");
+    f.vault.machine.at(base_ts + 4_000);
+    let reply1 = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: Some(owner_msg.messages[0]),
+            addressed: vec![Addressed::Person(f.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "eligible reply one",
+        End::Complete,
+        None,
+    );
+    f.vault.machine.at(base_ts + 5_000);
+    post_excluded_batch(&mut f, "between-2");
+    f.vault.machine.at(base_ts + 7_000);
+    let reply2 = post_turn(
+        &mut f.vault,
+        Some(f.lead.key),
+        f.place,
+        TurnPlacing {
+            room: f.room,
+            thread: None,
+            head: None,
+            answers: Some(owner_msg.messages[0]),
+            addressed: vec![Addressed::Person(f.owner)],
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        "eligible reply two",
+        End::Complete,
+        None,
+    );
+    f.vault.machine.at(base_ts + 8_000);
+    post_excluded_batch(&mut f, "after-last");
+
+    // Place RESTRICTED excluded turns chronologically between eligible items AND after reply2.
+    for (ts_offset, label, ans) in [
+        (3_000u64, "restricted-between-1", None),
+        (
+            6_000u64,
+            "restricted-between-2",
+            Some(owner_msg.messages[0]),
+        ),
+        (
+            9_000u64,
+            "restricted-after-last",
+            Some(owner_msg.messages[0]),
+        ),
+    ] {
+        f.vault.machine.at(base_ts + ts_offset);
+        post_turn(
+            &mut f.vault,
+            Some(f.lead.key),
+            f.place,
+            TurnPlacing {
+                room: f.room,
+                thread: None,
+                head: None,
+                answers: ans,
+                addressed: vec![Addressed::Person(f.owner)],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            label,
+            End::Complete,
+            Some(level::RESTRICTED),
+        );
+    }
+    f.vault.machine.at(base_ts + 10_000);
+
+    let mut collected = Vec::new();
+    let mut page_tok = None;
+    let mut page_count = 0usize;
+    let final_mark = loop {
+        let page: RelayMailPage = decode(
+            &done(
+                read_relay(
+                    &mut f.vault,
+                    Some(f.relay.key),
+                    f.place,
+                    binding,
+                    f.room,
+                    None,
+                    page_tok,
+                    Some(1),
+                ),
+                &verbs::RELAY_READ,
+            )
+            .0,
+        );
+        page_count += 1;
+        assert!(page.line.is_none());
+        assert_eq!(
+            page.items.len(),
+            1,
+            "excluded turns must never consume a page slot (page {page_count})"
+        );
+        collected.extend(page.items);
+        if let Some(next) = page.next {
+            assert!(page.mark.is_none(), "non-final page must not return mark");
+            assert!(
+                page_count < 3,
+                "trailing excluded turns must not create a spurious next continuation"
+            );
+            page_tok = Some(next);
+        } else {
+            break page.mark.expect("final page must return mark");
+        }
+    };
+
+    assert_eq!(page_count, 3);
+    assert_eq!(
+        collected,
+        vec![
+            RelayMailItem {
+                kind: RelayMailKind::Ask,
+                turn: ask1.turn,
+                text: "eligible ask one".into(),
+            },
+            RelayMailItem {
+                kind: RelayMailKind::Text,
+                turn: reply1.turn,
+                text: "eligible reply one".into(),
+            },
+            RelayMailItem {
+                kind: RelayMailKind::Text,
+                turn: reply2.turn,
+                text: "eligible reply two".into(),
+            },
+        ]
+    );
+
+    // Follow-up rows=1 poll from `final_mark` returns only open `ask1` with no spurious `next`.
+    let follow_up: RelayMailPage = decode(
+        &done(
+            read_relay(
+                &mut f.vault,
+                Some(f.relay.key),
+                f.place,
+                binding,
+                f.room,
+                Some(final_mark.clone()),
+                None,
+                Some(1),
+            ),
+            &verbs::RELAY_READ,
+        )
+        .0,
+    );
+    assert!(follow_up.next.is_none());
+    assert_eq!(follow_up.mark.as_deref(), Some(final_mark.as_str()));
+    assert_eq!(
+        follow_up.items,
+        vec![RelayMailItem {
+            kind: RelayMailKind::Ask,
+            turn: ask1.turn,
+            text: "eligible ask one".into(),
+        }]
     );
 }

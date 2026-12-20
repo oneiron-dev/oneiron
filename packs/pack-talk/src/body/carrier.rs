@@ -318,6 +318,12 @@ fn control(call: &Call<'_>, rows: &mut u64) -> Control {
     }
 }
 
+/// Whether wake / relay mail delivery is currently paused at the act's place.
+pub(super) fn wake_is_paused(call: &Call<'_>) -> bool {
+    let mut rows = 0u64;
+    matches!(control(call, &mut rows), Control::Paused(_))
+}
+
 fn wake_line(paused: bool, due: Option<&str>, later: Option<(Option<u64>, String)>) -> String {
     match (paused, due, later) {
         (true, _, _) => "paused".into(),

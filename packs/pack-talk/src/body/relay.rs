@@ -78,6 +78,25 @@ pub(crate) struct RelayBinding {
     pub bound_watermark: Watermark,
 }
 
+#[derive(Clone, Copy)]
+struct RelayScope {
+    place: Place,
+    room: Id,
+    lead: Id,
+    giver: Id,
+}
+
+impl RelayBinding {
+    fn scope(&self) -> RelayScope {
+        RelayScope {
+            place: self.place,
+            room: self.room,
+            lead: self.lead,
+            giver: self.giver,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct MarkPayload {
     binding: Id,
@@ -150,7 +169,13 @@ pub(crate) fn bind(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
         return Err(denied());
     };
     let giver = verify_bind_caller(call, &args)?;
-    let bound_watermark = bind_watermark(call, args.room);
+    let scope = RelayScope {
+        place: call.cx.place,
+        room: args.room,
+        lead: args.lead,
+        giver,
+    };
+    let bound_watermark = bind_watermark(call, &scope);
     let binding_id = Id::of(
         PURPOSE_BINDING,
         &[
@@ -210,19 +235,27 @@ fn verify_bind_caller(call: &Call<'_>, args: &RelayBindArgs) -> Result<Id, Refus
     Ok(giver)
 }
 
-fn bind_watermark(call: &Call<'_>, room: Id) -> Watermark {
-    let snapshot = scan_room_mail(call, room);
+fn bind_watermark(call: &Call<'_>, scope: &RelayScope) -> Watermark {
+    let snapshot = scan_room_mail(call, scope.room);
     let mut max_at = call.cx.at;
-    for entry in &snapshot.turns {
-        if effective_end(entry) == End::Complete && entry.turn.at > max_at {
-            max_at = entry.turn.at;
-        }
-    }
-    let mut at_ids: Vec<Id> = snapshot
+    let eligible_replies: Vec<(Moment, Id)> = snapshot
         .turns
         .iter()
-        .filter(|entry| effective_end(entry) == End::Complete && entry.turn.at == max_at)
-        .map(|entry| entry.id)
+        .filter(|entry| {
+            eligible_turn_text(call, scope, entry)
+                .is_some_and(|(_, is_linked_reply)| is_linked_reply)
+        })
+        .map(|entry| {
+            if entry.turn.at > max_at {
+                max_at = entry.turn.at;
+            }
+            (entry.turn.at, entry.id)
+        })
+        .collect();
+    let mut at_ids: Vec<Id> = eligible_replies
+        .into_iter()
+        .filter(|(at, _)| *at == max_at)
+        .map(|(_, id)| id)
         .collect();
     at_ids.sort();
     at_ids.dedup();
@@ -240,9 +273,20 @@ pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
         .page_rows(call.cx, args.rows, &keys::READ_ROOM_PAGE_MAX)
         .map_err(|_| denied())?;
     let (mark_tok, page_tok) = decode_tokens(&args, &binding)?;
+    if super::carrier::wake_is_paused(call) {
+        return Ok(done(
+            &RelayRead {
+                items: Vec::new(),
+                next: None,
+                mark: args.after,
+                line: Some("paused".into()),
+            },
+            Batch::new(),
+        ));
+    }
     let snapshot = scan_room_mail(call, binding.room);
-    let (text_floor, high_water, cursor) = resolve_bounds(&binding, &snapshot, mark_tok, page_tok);
-    let eligible = select_eligible_items(call, &binding, &snapshot, &text_floor, &high_water);
+    let (text_floor, high_water, cursor, eligible) =
+        resolve_page_items(call, &binding, &snapshot, mark_tok, page_tok);
     let page = build_page(
         &binding,
         eligible,
@@ -398,24 +442,34 @@ fn scan_room_mail(call: &Call<'_>, room: Id) -> RoomSnapshot {
     RoomSnapshot { turns, answered }
 }
 
-fn resolve_bounds(
+fn resolve_page_items(
+    call: &Call<'_>,
     binding: &RelayBinding,
     snapshot: &RoomSnapshot,
     mark_tok: Option<MarkPayload>,
     page_tok: Option<PagePayload>,
-) -> (Watermark, Watermark, Option<(Moment, Id)>) {
+) -> (
+    Watermark,
+    Watermark,
+    Option<(Moment, Id)>,
+    Vec<(Moment, Id, RelayItem)>,
+) {
     if let Some(p) = page_tok {
+        let eligible =
+            select_eligible_items(call, binding, snapshot, &p.text_floor, Some(&p.high_water));
         return (
             p.text_floor,
             p.high_water,
             Some((p.cursor_at, p.cursor_turn)),
+            eligible,
         );
     }
     let text_floor = mark_tok
         .map(|m| m.watermark)
         .unwrap_or_else(|| binding.bound_watermark.clone());
-    let high_water = snapshot_watermark(&snapshot.turns, &text_floor, &binding.bound_watermark);
-    (text_floor, high_water, None)
+    let eligible = select_eligible_items(call, binding, snapshot, &text_floor, None);
+    let high_water = watermark_from_eligible(&eligible, &text_floor, &binding.bound_watermark);
+    (text_floor, high_water, None, eligible)
 }
 
 fn effective_end(entry: &TurnEntry) -> End {
@@ -426,21 +480,23 @@ fn effective_end(entry: &TurnEntry) -> End {
         .unwrap_or(entry.turn.end)
 }
 
-fn snapshot_watermark(
-    turns: &[TurnEntry],
+/// Computes the canonical high-water mark strictly from eligible items, `text_floor`, and
+/// `bound_watermark` so excluded turns and tied timestamps never alter observable cursors.
+fn watermark_from_eligible(
+    eligible: &[(Moment, Id, RelayItem)],
     text_floor: &Watermark,
     bound_watermark: &Watermark,
 ) -> Watermark {
     let mut max_at = text_floor.at.max(bound_watermark.at);
-    for entry in turns {
-        if effective_end(entry) == End::Complete && entry.turn.at > max_at {
-            max_at = entry.turn.at;
+    for (at, _, _) in eligible {
+        if *at > max_at {
+            max_at = *at;
         }
     }
-    let mut at_ids: Vec<Id> = turns
+    let mut at_ids: Vec<Id> = eligible
         .iter()
-        .filter(|e| effective_end(e) == End::Complete && e.turn.at == max_at)
-        .map(|e| e.id)
+        .filter(|(at, _, _)| *at == max_at)
+        .map(|(_, id, _)| *id)
         .collect();
     if text_floor.at == max_at {
         at_ids.extend_from_slice(&text_floor.at_ids);
@@ -459,20 +515,20 @@ fn is_unlinked_answer_header(text: &str) -> bool {
     })
 }
 
-fn messages_fully_visible(call: &Call<'_>, binding: &RelayBinding, entry: &TurnEntry) -> bool {
+fn messages_fully_visible(call: &Call<'_>, scope: &RelayScope, entry: &TurnEntry) -> bool {
     if entry.msgs.is_empty() {
         return false;
     }
     let mut seen_orders = BTreeSet::new();
     let mut max_order = 0u32;
     for m in &entry.msgs {
-        if m.place != binding.place || m.has_readers || m.level > RELAY_BAND_CEILING {
+        if m.place != scope.place || m.has_readers || m.level > RELAY_BAND_CEILING {
             return false;
         }
         seen_orders.insert(m.order);
         max_order = max_order.max(m.order);
     }
-    if let Some(tail_row) = call.view.get(&turn_plan::tail_key(binding.room, entry.id)) {
+    if let Some(tail_row) = call.view.get(&turn_plan::tail_key(scope.room, entry.id)) {
         let Ok(last_order) = postcard::from_bytes::<u32>(&tail_row.body) else {
             return false;
         };
@@ -483,21 +539,21 @@ fn messages_fully_visible(call: &Call<'_>, binding: &RelayBinding, entry: &TurnE
 
 fn eligible_turn_text(
     call: &Call<'_>,
-    binding: &RelayBinding,
+    scope: &RelayScope,
     entry: &TurnEntry,
 ) -> Option<(String, bool)> {
     let t = &entry.turn;
-    if t.room != binding.room
+    if t.room != scope.room
         || t.thread.is_some()
-        || entry.place != binding.place
-        || t.author != binding.lead
-        || t.addressed_to.as_slice() != [binding.giver]
+        || entry.place != scope.place
+        || t.author != scope.lead
+        || t.addressed_to.as_slice() != [scope.giver]
         || t.asks_again.is_some()
         || t.mark.is_some()
         || entry.has_readers
         || entry.level > RELAY_BAND_CEILING
         || effective_end(entry) != End::Complete
-        || !messages_fully_visible(call, binding, entry)
+        || !messages_fully_visible(call, scope, entry)
     {
         return None;
     }
@@ -552,7 +608,7 @@ pub(super) fn eligible_choice_for_press(
         has_readers: trow.readers.is_some(),
         msgs,
     };
-    let Some((_, is_linked_reply)) = eligible_turn_text(call, binding, &entry) else {
+    let Some((_, is_linked_reply)) = eligible_turn_text(call, &binding.scope(), &entry) else {
         return Err(denied());
     };
     if is_linked_reply {
@@ -591,7 +647,7 @@ fn classify_turn(
     answered: &BTreeSet<Id>,
     text_floor: &Watermark,
 ) -> Option<RelayItem> {
-    let (text, is_linked_reply) = eligible_turn_text(call, binding, entry)?;
+    let (text, is_linked_reply) = eligible_turn_text(call, &binding.scope(), entry)?;
     if is_linked_reply {
         if !binding
             .bound_watermark
@@ -645,11 +701,13 @@ fn select_eligible_items(
     binding: &RelayBinding,
     snapshot: &RoomSnapshot,
     text_floor: &Watermark,
-    high_water: &Watermark,
+    high_water: Option<&Watermark>,
 ) -> Vec<(Moment, Id, RelayItem)> {
     let mut items = Vec::new();
     for entry in &snapshot.turns {
-        if !high_water.is_at_or_before(entry.turn.at, entry.id) {
+        if let Some(hw) = high_water
+            && !hw.is_at_or_before(entry.turn.at, entry.id)
+        {
             continue;
         }
         if let Some(item) = classify_turn(call, binding, entry, &snapshot.answered, text_floor) {
@@ -872,6 +930,59 @@ mod tests {
             prop_assert!(is_unlinked_answer_header(&header_text));
             let ordinary = format!("question: {tail}\n{prefix}{tail}");
             prop_assert!(!is_unlinked_answer_header(&ordinary));
+        }
+
+        #[test]
+        fn eligible_watermark_is_canonical_monotonic_and_covers_all_eligible_items(
+            bound_at in 0u64..50,
+            floor_at in 0u64..50,
+            bound_seeds in prop::collection::vec(0u64..16, 0..4),
+            floor_seeds in prop::collection::vec(0u64..16, 0..4),
+            eligible_pairs in prop::collection::vec((0u64..80, 100u64..200), 0..10),
+            rows_limit in 1usize..5,
+        ) {
+            let mut b_ids: Vec<Id> = bound_seeds.into_iter().map(tid).collect();
+            b_ids.sort();
+            b_ids.dedup();
+            let bound = Watermark { at: Moment(bound_at), at_ids: b_ids };
+            let mut f_ids: Vec<Id> = floor_seeds.into_iter().map(tid).collect();
+            f_ids.sort();
+            f_ids.dedup();
+            let floor = Watermark { at: Moment(floor_at), at_ids: f_ids };
+            let mut items: Vec<(Moment, Id, RelayItem)> = eligible_pairs
+                .into_iter()
+                .map(|(at, seed)| {
+                    let id = tid(seed);
+                    (Moment(at), id, RelayItem::Ask { turn: id, text: "ask".into() })
+                })
+                .collect();
+            items.sort_by_key(|(at, id, _)| (*at, *id));
+            items.dedup_by_key(|(at, id, _)| (*at, *id));
+
+            let hw = watermark_from_eligible(&items, &floor, &bound);
+            prop_assert!(hw.is_canonical());
+            for (at, id, _) in &items {
+                prop_assert!(hw.is_at_or_before(*at, *id));
+            }
+            for id in &floor.at_ids {
+                prop_assert!(hw.is_at_or_before(floor.at, *id));
+            }
+            for id in &bound.at_ids {
+                prop_assert!(hw.is_at_or_before(bound.at, *id));
+            }
+
+            // Empty eligible set never advances watermark beyond floor/bound.
+            if items.is_empty() && floor.at >= bound.at && bound.at_ids.iter().all(|id| floor.is_at_or_before(bound.at, *id)) {
+                prop_assert_eq!(&hw, &floor);
+            }
+
+            // Determinism: building a page from the same eligible slice yields exact same cursors.
+            let mut binding = sample_binding(1);
+            binding.bound_watermark = bound;
+            let p1 = build_page(&binding, items.clone(), &floor, &hw, None, rows_limit).expect("p1");
+            let p2 = build_page(&binding, items, &floor, &hw, None, rows_limit).expect("p2");
+            prop_assert_eq!(p1.next, p2.next);
+            prop_assert_eq!(p1.mark, p2.mark);
         }
     }
 }

@@ -5026,11 +5026,11 @@ mod relay {
         binding: Id,
         room: Id,
         #[serde(default)]
-        after: Option<String>,
+        _after: Option<String>,
         #[serde(default)]
-        page: Option<String>,
+        _page: Option<String>,
         #[serde(default)]
-        rows: Option<u32>,
+        _rows: Option<u32>,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -5090,14 +5090,6 @@ mod relay {
         RowKey::new(TABLE_BINDING, key)
     }
 
-    #[derive(Serialize)]
-    struct PausedMailPage {
-        items: Vec<()>,
-        next: Option<String>,
-        mark: Option<String>,
-        line: Option<String>,
-    }
-
     pub(super) fn run_body_guarded(
         gate: &mut Gate,
         read: &ReadState,
@@ -5114,31 +5106,7 @@ mod relay {
             out.bound = out.bound.and(guard);
             return Ok(Ran::Answered(out));
         }
-        let ran = super::run_body(gate, f, judged, times)?;
-        if judged.owner.as_str() == PACK_TALK
-            && judged.verb.name.as_str() == VERB_READ
-            && wake_paused(read, judged)
-        {
-            if let Ran::Answered(mut out) = ran {
-                let Ok((args, [])) = postcard::take_from_bytes::<ReadArgs>(&judged.input.args)
-                else {
-                    return Err(denied());
-                };
-                let paused = PausedMailPage {
-                    items: Vec::new(),
-                    next: None,
-                    mark: args.after,
-                    line: Some("paused".into()),
-                };
-                out.output = postcard::to_allocvec(&paused).map_err(|_| denied())?;
-                out.served.clear();
-                out.shown.clear();
-                out.sources = core_scope::reader::Sources::Proved(Vec::new());
-                out.floor = None;
-                return Ok(Ran::Answered(out));
-            }
-        }
-        Ok(ran)
+        super::run_body(gate, f, judged, times)
     }
 
     pub(super) fn judge_again_for_commit(
@@ -5655,10 +5623,6 @@ mod relay {
         Ok(())
     }
 
-    fn note_kind(kind: &Name) -> bool {
-        matches!(kind.as_str(), "notes.note" | "notes.private_note")
-    }
-
     pub(super) fn wake_clock_enrolled(
         place: Place,
         settings: &std::collections::BTreeMap<Name, Value>,
@@ -5679,85 +5643,5 @@ mod relay {
         let gap = positive("gap_s").and_then(|v| v.checked_mul(1_000));
         let deadline = positive("deadline_s").and_then(|v| v.checked_mul(1_000));
         fields.len() == 3 && gap.is_some() && positive("per_hour").is_some() && deadline.is_some()
-    }
-
-    struct WakePauseNote {
-        key: RowKey,
-        id: Id,
-        place: Place,
-        title: String,
-        written: Moment,
-        writer: Id,
-    }
-
-    fn newest_wake_pause_note(
-        snapshot: &core_store::Snapshot,
-        place: Place,
-    ) -> Option<WakePauseNote> {
-        let mut best: Option<WakePauseNote> = None;
-        for (key_bytes, row) in snapshot.scan(&core_rows::memory::TABLE_ENTITY, b"") {
-            if !note_kind(&row.kind) || !row.place.is_inside(&place) {
-                continue;
-            }
-            let Some(id) = Id::from_stored(&key_bytes) else {
-                continue;
-            };
-            let key = RowKey::new(core_rows::memory::TABLE_ENTITY, key_bytes);
-            if core_memory::presence(snapshot, &key)
-                != Some(core_memory::life::PresenceState::Shown)
-            {
-                continue;
-            }
-            let Some(body) = row.read::<core_rows::memory::EntityBody>() else {
-                continue;
-            };
-            let tagged = body
-                .fields
-                .get("tags")
-                .is_some_and(|t| t.lines().any(|tag| tag == "wake-pause"));
-            if !tagged {
-                continue;
-            }
-            let cand = WakePauseNote {
-                key,
-                id,
-                place: row.place,
-                title: body.label,
-                written: row.stamp.when,
-                writer: row.stamp.who,
-            };
-            let newer = match &best {
-                None => true,
-                Some(cur) => {
-                    cand.written > cur.written || (cand.written == cur.written && cand.id < cur.id)
-                }
-            };
-            if newer {
-                best = Some(cand);
-            }
-        }
-        best
-    }
-
-    /// Exact owner-view mirror of Talk's `talk.wake.read` pause control so `talk.relay.read`
-    /// answers `line: "paused"` on the exact same states even when the relay joined with
-    /// `History::FromNow` or the pause note is `notes.private_note`.
-    fn wake_paused(read: &ReadState, judged: &Judged) -> bool {
-        let place = judged.input.place;
-        let enrolled = wake_clock_enrolled(place, &judged.settings);
-        let Some(note) = newest_wake_pause_note(&read.snapshot, place) else {
-            return enrolled;
-        };
-        if note.title != "resumed"
-            || note.place != place
-            || !is_owner(
-                PersonId(note.writer),
-                &read.folded.grant,
-                &read.folded.people,
-            )
-        {
-            return true;
-        }
-        !super::nested::current_control(&read.snapshot, place, &note.key, enrolled, &[note.writer])
     }
 }
