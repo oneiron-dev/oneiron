@@ -619,19 +619,16 @@ fn open_sudo(
 }
 
 /// The erase entries (the ruling ERASE-WAIT: "written to the vault's activity log, where any owner sees it"): any
-/// Owner of the vault reads every entry; anyone else reads none, as a read answers a row its reader may not see (the
-/// Gate's read rule: the same bytes whatever the reader cannot see). It reads Check-in's table of entries alone.
+/// Owner of the vault (or a caller with an active `checkin.owner_open.erase_entries` opening) reads every entry;
+/// anyone else reads none before ledger access, as a read answers a row its reader may not see (the Gate's read
+/// rule: the same bytes whatever the reader cannot see). It reads Check-in's table of entries alone.
 fn erase_entries(
-    cx: &ActContext,
+    _cx: &ActContext,
     view: &dyn View,
     _input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let seen = match cx
-        .actor
-        .person_id()
-        .is_some_and(|p| actor(PersonId(p), facts).is_owner)
-    {
+    let seen = match facts.owner_access().is_open() {
         true => core_checkin::read_erase_entries(view),
         false => Vec::new(),
     };
