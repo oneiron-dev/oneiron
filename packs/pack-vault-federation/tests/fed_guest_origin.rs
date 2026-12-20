@@ -236,7 +236,7 @@ fn only_the_owner_reads_guests_and_only_in_the_requested_place() {
 fn shipped_pin_and_the_three_original_read_fields_stay_intact() {
     let pin = declaration().pin();
     assert_eq!(pin, body().pin());
-    assert_eq!(pin.version, Version::new(0, 1, 0));
+    assert_eq!(pin.version, Version::new(0, 2, 0));
     assert_eq!(
         hex::encode(&pin.hash.0),
         "a3abce2e26a1d34791ad19d3cf0cfc9cfcb87d3506b0a5a29e2dbd5c35357d32"
