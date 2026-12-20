@@ -22,14 +22,18 @@
 
 use super::{answer, args, frame_args, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
-use core_decls::grant::powers;
-use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
-use core_pack::verbs as pv;
-use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
-use core_pack::{BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, Widening};
 use core_base::register::{Name, Refusal};
+use core_decls::grant::{owner_open_key, powers};
+use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
+use core_decls::setting::{CompareRule, PlaceKind, SetBy, SlotStanding, Value, ValueType};
+use core_grant::{HolderPerson, Reach, judge::OwnerAccessIn};
+use core_pack::verbs as pv;
+use core_pack::{BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, Widening};
+use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
 use core_rows::store::{Batch, RowKey, View, Want};
+use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const LIST_CATALOGUE: Name = Name::new("pack.list_catalogue");
 pub const LIST_VERBS: Name = Name::new("pack.list_verbs");
@@ -44,18 +48,54 @@ const F_VERBS: Name = Name::new("pack.verb_listing");
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
-        CoreVerb { decl: pack_verb(&pv::INSTALL), run: install },
-        CoreVerb { decl: pack_verb(&pv::REPLACE), run: replace },
-        CoreVerb { decl: pack_verb(&pv::UPGRADE), run: upgrade },
-        CoreVerb { decl: pack_verb(&pv::ACCEPT_UPGRADE), run: accept_upgrade },
-        CoreVerb { decl: pack_verb(&pv::LIFT_HOLD), run: lift_hold },
-        CoreVerb { decl: pack_verb(&pv::SWITCH_OFF), run: switch_off },
-        CoreVerb { decl: pack_verb(&pv::SWITCH_ON), run: switch_on },
-        CoreVerb { decl: pack_verb(&pv::REMOVE), run: remove },
-        CoreVerb { decl: list_catalogue_decl(), run: list_catalogue },
-        CoreVerb { decl: list_verbs_decl(), run: list_verbs },
-        CoreVerb { decl: record_verdict_decl(), run: record_verdict },
-        CoreVerb { decl: give_grant_decl(), run: give_grant },
+        CoreVerb {
+            decl: pack_verb(&pv::INSTALL),
+            run: install,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::REPLACE),
+            run: replace,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::UPGRADE),
+            run: upgrade,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::ACCEPT_UPGRADE),
+            run: accept_upgrade,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::LIFT_HOLD),
+            run: lift_hold,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::SWITCH_OFF),
+            run: switch_off,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::SWITCH_ON),
+            run: switch_on,
+        },
+        CoreVerb {
+            decl: pack_verb(&pv::REMOVE),
+            run: remove,
+        },
+        CoreVerb {
+            decl: list_catalogue_decl(),
+            run: list_catalogue,
+        },
+        CoreVerb {
+            decl: list_verbs_decl(),
+            run: list_verbs,
+        },
+        CoreVerb {
+            decl: record_verdict_decl(),
+            run: record_verdict,
+        },
+        CoreVerb {
+            decl: give_grant_decl(),
+            run: give_grant,
+        },
     ]
 }
 
@@ -68,7 +108,9 @@ fn record_verdict_decl() -> VerbDecl {
         Name::new("pack.verdict_args"),
         Name::new("pack.catalogue_row"),
         core_checkin::classes::REVERSIBLE_WORK,
-        core_pack_api::Undo::ByVerb { verb: pv::SWITCH_OFF },
+        core_pack_api::Undo::ByVerb {
+            verb: pv::SWITCH_OFF,
+        },
         &[core_pack::EFFECT_CATALOGUE],
     )
 }
@@ -76,7 +118,10 @@ fn record_verdict_decl() -> VerbDecl {
 /// Giving a pack its Grant widens what it may do: judged like `grant.give`, under its power.
 // TRIAL[gate-ja-6]: the contract says "given at install or later" without a move for "later"; built: the commit that brings the pack into force gives what its installer may give then (`give_in_force`, card T13), and this verb gives later, by a holder of `grant.give`; the Grant is an ordinary Grant held by the pack (`judge::pack_holder`), so `grant.show` shows it and `grant.take_back` takes it back.
 fn give_grant_decl() -> VerbDecl {
-    let effects = [crate::core_body::part_b::effects::GRANTS, core_checkin::effects::WORLD_WIDENING];
+    let effects = [
+        crate::core_body::part_b::effects::GRANTS,
+        core_checkin::effects::WORLD_WIDENING,
+    ];
     VerbDecl {
         power: powers::GIVE,
         losses: vec![core_decls::setting::Loss::SecretLeaving],
@@ -85,7 +130,9 @@ fn give_grant_decl() -> VerbDecl {
             Name::new("pack.grant_args"),
             Name::new("pack.nothing"),
             core_checkin::classes::WIDEN_OTHERS_GRANT,
-            core_pack_api::Undo::ByVerb { verb: crate::core_body::part_b::grant::TAKE_BACK },
+            core_pack_api::Undo::ByVerb {
+                verb: crate::core_body::part_b::grant::TAKE_BACK,
+            },
             &effects,
         )
     }
@@ -107,19 +154,45 @@ pub struct PackGrantArgs {
     pub reach: core_grant::Reach,
 }
 
-fn record_verdict(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn record_verdict(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&RECORD_VERDICT, cx, view, input, facts)
 }
 
 /// The powers the pack's declaration in force asks, given to the pack as one ordinary Grant.
-fn give_grant(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn give_grant(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: PackGrantArgs = args(&give_grant_decl(), cx, input)?;
     let (rows, _) = core_pack::read_catalogue(view);
-    let row = rows.into_iter().find(|r| r.name() == &a.pack).ok_or_else(|| Refusal::new(core_pack::words::NOT_INSTALLED, format!("{} is not installed", a.pack)))?;
-    let pin = row.pin_in_force().ok_or_else(|| Refusal::new(core_pack::words::NOT_INSTALLED, format!("{} has no declaration in force", a.pack)))?;
+    let row = rows
+        .into_iter()
+        .find(|r| r.name() == &a.pack)
+        .ok_or_else(|| {
+            Refusal::new(
+                core_pack::words::NOT_INSTALLED,
+                format!("{} is not installed", a.pack),
+            )
+        })?;
+    let pin = row.pin_in_force().ok_or_else(|| {
+        Refusal::new(
+            core_pack::words::NOT_INSTALLED,
+            format!("{} has no declaration in force", a.pack),
+        )
+    })?;
     let decl = row.declaration(&pin.hash)?;
     if decl.grant_asked.powers.is_empty() {
-        return Err(Refusal::new(core_grant::words::MISSING_POWER, format!("{} asks for no power", a.pack)));
+        return Err(Refusal::new(
+            core_grant::words::MISSING_POWER,
+            format!("{} asks for no power", a.pack),
+        ));
     }
     let give = core_grant::fold::Give {
         holder: crate::judge::pack_holder(&a.pack),
@@ -131,7 +204,14 @@ fn give_grant(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
         widens: None,
     };
     let payload = core_grant::fold::payload(&give);
-    crate::core_body::part_b::grant::grant_act(cx, view, facts, core_grant::act_kinds::GIVE, payload, &a.reach)
+    crate::core_body::part_b::grant::grant_act(
+        cx,
+        view,
+        facts,
+        core_grant::act_kinds::GIVE,
+        payload,
+        &a.reach,
+    )
 }
 
 /// The declaration Pack gives one of its eight install verbs.
@@ -144,11 +224,18 @@ fn pack_verb(name: &Name) -> VerbDecl {
 }
 
 fn list_catalogue_decl() -> VerbDecl {
-    VerbDecl { power: powers::READ, place: PlaceFrom::Call, ..VerbDecl::read(LIST_CATALOGUE, F_NOTHING, F_CATALOGUE) }
+    VerbDecl {
+        power: powers::READ,
+        place: PlaceFrom::Call,
+        ..VerbDecl::read(LIST_CATALOGUE, F_NOTHING, F_CATALOGUE)
+    }
 }
 // TRIAL[verbs-a-23]: the brief names this read `core.verbs.list`; `core` is no notion's prefix and the checks refuse it (`pack.not_under_own_name`), so it is Pack's, the owner of the tables of declarations.
 fn list_verbs_decl() -> VerbDecl {
-    VerbDecl { power: powers::READ, ..VerbDecl::read(LIST_VERBS, F_NOTHING, F_VERBS) }
+    VerbDecl {
+        power: powers::READ,
+        ..VerbDecl::read(LIST_VERBS, F_NOTHING, F_VERBS)
+    }
 }
 
 /// The input of a verb that takes nothing but its frame.
@@ -189,7 +276,14 @@ pub struct NameThatWaits {
 
 impl CatalogueAnswer {
     fn of(row: Option<CatalogueRow>, widening: Option<Widening>) -> CatalogueAnswer {
-        CatalogueAnswer { row, widening, give_asked: Vec::new(), halted: Vec::new(), waits: Vec::new(), warnings: Vec::new() }
+        CatalogueAnswer {
+            row,
+            widening,
+            give_asked: Vec::new(),
+            halted: Vec::new(),
+            waits: Vec::new(),
+            warnings: Vec::new(),
+        }
     }
 }
 
@@ -259,6 +353,14 @@ pub struct VerbListed {
     /// and a call is refused `gate.not_available_here` until it is (row hole-verbs-listed-when-passed-on: such a verb
     /// is listed, not hidden, so a seat can tell a pack that waits from a pack that is missing).
     pub not_here: Option<NotHereListed>,
+    /// The separate Owner branch, not a Grant of the ordinary verb power.
+    pub opening: Option<OpeningListed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpeningListed {
+    pub key: Name,
+    pub opened: bool,
 }
 
 /// Why a listed verb does not run here ([`VerbListed::not_here`]).
@@ -276,13 +378,24 @@ pub struct NotHereListed {
 impl NotHereListed {
     /// A verb whose pack this program links under another declaration than the one in force: it waits on the Owner's
     /// one act that takes the linked declaration.
-    pub fn waits_for_upgrade(in_force: core_pack_api::Version, linked: core_pack_api::Version) -> NotHereListed {
-        NotHereListed { in_force: Some(in_force), linked: Some(linked), waits_on: Some(pv::ACCEPT_UPGRADE) }
+    pub fn waits_for_upgrade(
+        in_force: core_pack_api::Version,
+        linked: core_pack_api::Version,
+    ) -> NotHereListed {
+        NotHereListed {
+            in_force: Some(in_force),
+            linked: Some(linked),
+            waits_on: Some(pv::ACCEPT_UPGRADE),
+        }
     }
 
     /// A verb whose pack has no body on this machine at all.
     pub fn no_body() -> NotHereListed {
-        NotHereListed { in_force: None, linked: None, waits_on: None }
+        NotHereListed {
+            in_force: None,
+            linked: None,
+            waits_on: None,
+        }
     }
 }
 
@@ -330,14 +443,37 @@ fn declaration(name: &Name, cx: &ActContext, input: &[u8]) -> Result<Declaration
 /// The declaration `batch` brings into force for `pack`, whether the pack was in force before
 /// under another pin (an accepted upgrade), and the give the row carries for that hash. None for a
 /// candidate, a pack switched off or on again (it keeps its pin), a removal, and a move that changes nothing.
-fn comes_into_force(view: &dyn View, pack: &Name, batch: &Batch) -> Result<Option<(Declaration, bool, Option<CarriedGive>)>, Refusal> {
-    let Some(after) = row_after(batch, pack) else { return Ok(None) };
-    let before = core_pack::read_catalogue(view).0.into_iter().find(|r| r.name() == pack).filter(|r| matches!(r.state, PackState::Active | PackState::Off));
-    let Some(pin) = after.pin_in_force().filter(|_| after.state == PackState::Active) else { return Ok(None) };
-    if before.as_ref().and_then(|r| r.pin_in_force()).is_some_and(|was| was == pin) {
+fn comes_into_force(
+    view: &dyn View,
+    pack: &Name,
+    batch: &Batch,
+) -> Result<Option<(Declaration, bool, Option<CarriedGive>)>, Refusal> {
+    let Some(after) = row_after(batch, pack) else {
+        return Ok(None);
+    };
+    let before = core_pack::read_catalogue(view)
+        .0
+        .into_iter()
+        .find(|r| r.name() == pack)
+        .filter(|r| matches!(r.state, PackState::Active | PackState::Off));
+    let Some(pin) = after
+        .pin_in_force()
+        .filter(|_| after.state == PackState::Active)
+    else {
+        return Ok(None);
+    };
+    if before
+        .as_ref()
+        .and_then(|r| r.pin_in_force())
+        .is_some_and(|was| was == pin)
+    {
         return Ok(None);
     }
-    Ok(Some((after.declaration(&pin.hash)?, before.is_some(), after.gives.get(&pin.hash).cloned())))
+    Ok(Some((
+        after.declaration(&pin.hash)?,
+        before.is_some(),
+        after.gives.get(&pin.hash).cloned(),
+    )))
 }
 
 /// Card T17: the first due rows of the jobs a declaration coming into force declares (Schedule's
@@ -345,21 +481,51 @@ fn comes_into_force(view: &dyn View, pack: &Name, batch: &Batch) -> Result<Optio
 /// is an install with no code or with the hold off, a candidate's hold lifted, a passing verdict, and an accepted upgrade
 /// that declares a new job. A job armed already (a pack removed and installed again, a job the old
 /// pin had) is left as it is.
-fn first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) -> Result<Batch, Refusal> {
-    let jobs: Vec<_> = decl.jobs.iter().filter(|j| view.get(&core_schedule::DueKey::new(j.name.clone(), None).row_key()).is_none()).cloned().collect();
+fn first_due_rows(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    decl: &Declaration,
+) -> Result<Batch, Refusal> {
+    let jobs: Vec<_> = decl
+        .jobs
+        .iter()
+        .filter(|j| {
+            view.get(&core_schedule::DueKey::new(j.name.clone(), None).row_key())
+                .is_none()
+        })
+        .cloned()
+        .collect();
     // The cadence a job reads from a Setting: the value in force at the vault, or the default the
     // same declaration gives a key of its own (its row is written when the tables are built again).
     let mut in_force = core_schedule::InForce::new();
     for key in jobs.iter().flat_map(|j| j.keys()) {
         if facts.tables.keys.get(&key).is_some() {
-            in_force.insert(key.clone(), core_setting::value_in_force(view, &facts.tables.keys, &key, &core_setting::ReadAt::vault())?.value);
+            in_force.insert(
+                key.clone(),
+                core_setting::value_in_force(
+                    view,
+                    &facts.tables.keys,
+                    &key,
+                    &core_setting::ReadAt::vault(),
+                )?
+                .value,
+            );
         } else if let Some(own) = decl.keys.iter().find(|k| k.name == key) {
             in_force.insert(key, own.default.clone());
         }
     }
-    let arming = core_schedule::Arming { now: facts.times.recording, place: crate::core_body::part_b::vault_place(), this_copy: facts.copy.storage, armed_by: None };
+    let arming = core_schedule::Arming {
+        now: facts.times.recording,
+        place: crate::core_body::part_b::vault_place(),
+        this_copy: facts.copy.storage,
+        armed_by: None,
+    };
     // Only the home in force arms a pack's first due rows: with no home in force nobody is the home.
-    let home = facts.folded.machine.effective_home().is_some_and(|h| h.0 == facts.machine);
+    let home = facts
+        .folded
+        .machine
+        .effective_home()
+        .is_some_and(|h| h.0 == facts.machine);
     core_schedule::first_due_rows(&jobs, &in_force, &arming, home)
 }
 
@@ -375,17 +541,59 @@ fn first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) ->
 ///
 /// `anew`: the same commit ends every Grant the pack holds (a replace, [`grants_ended`]), so what the pack holds
 /// before it is not counted and every asked power the installer may give is given again, for the new hash.
-fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration, carried: Option<&CarriedGive>, anew: bool) -> Result<(CoreAnswer, Vec<Name>), Refusal> {
+fn give_in_force(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    decl: &Declaration,
+    carried: Option<&CarriedGive>,
+    anew: bool,
+) -> Result<(CoreAnswer, Vec<Name>), Refusal> {
     let reach = core_grant::Reach::Vault;
-    let (grant, people, table, chain) = (&facts.folded.grant, &facts.folded.people, crate::core_body::part_b::grant::role_table(cx), crate::core_body::part_b::chain_of(&reach));
-    let holds = |holder: &core_decls::grant::Holder, power: &Name| core_grant::judge(holder, power, &reach, grant, &table, people, &chain, facts.times.authority).is_yes();
+    let (grant, people, table, chain) = (
+        &facts.folded.grant,
+        &facts.folded.people,
+        crate::core_body::part_b::grant::role_table(cx),
+        crate::core_body::part_b::chain_of(&reach),
+    );
+    let holds = |holder: &core_decls::grant::Holder, power: &Name| {
+        core_grant::judge(
+            holder,
+            power,
+            &reach,
+            grant,
+            &table,
+            people,
+            &chain,
+            facts.times.authority,
+        )
+        .is_yes()
+    };
     let pack = crate::judge::pack_holder(&decl.name);
-    let (giver, asked) = carried.map_or((cx.actor, &decl.grant_asked.powers), |c| (c.installer, &c.powers));
+    let (giver, asked) = carried.map_or((cx.actor, &decl.grant_asked.powers), |c| {
+        (c.installer, &c.powers)
+    });
     let may_give = holds(&giver, &powers::GIVE) && (giver == cx.actor || !facts.folded.rooted);
-    let (given, beyond): (std::collections::BTreeSet<Name>, std::collections::BTreeSet<Name>) =
-        asked.iter().filter(|p| anew || !holds(&pack, p)).cloned().partition(|p| may_give && holds(&giver, p));
+    let (given, beyond): (
+        std::collections::BTreeSet<Name>,
+        std::collections::BTreeSet<Name>,
+    ) = asked
+        .iter()
+        .filter(|p| anew || !holds(&pack, p))
+        .cloned()
+        .partition(|p| may_give && holds(&giver, p));
     let gives = match core_grant::fold::pack_give(pack.id, &given, reach.clone()) {
-        Some(give) => crate::core_body::part_b::grant::grant_act(&ActContext { actor: giver, ..cx.clone() }, view, facts, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give), &reach)?,
+        Some(give) => crate::core_body::part_b::grant::grant_act(
+            &ActContext {
+                actor: giver,
+                ..cx.clone()
+            },
+            view,
+            facts,
+            core_grant::act_kinds::GIVE,
+            core_grant::fold::payload(&give),
+            &reach,
+        )?,
         None => CoreAnswer::default(),
     };
     Ok((gives, beyond.into_iter().collect()))
@@ -394,9 +602,24 @@ fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: 
 /// In a rooted vault, the candidate an install or a replace lands, with the give its row carries: its
 /// installer signs the give in that act's own commit, the one commit they sign (see the mark on
 /// [`give_in_force`]). With no root a candidate is given nothing.
-fn signed_at_install(verb: &Name, facts: &CoreFacts<'_>, m: &Moved) -> Result<Option<(Declaration, Option<CarriedGive>)>, Refusal> {
-    let landed = row_after(&m.batch, &m.pack).filter(|r| facts.folded.rooted && [pv::INSTALL, pv::REPLACE].contains(verb) && r.state == PackState::Candidate);
-    landed.map(|r| Ok((r.declaration(&r.choice.pin.hash)?, r.gives.get(&r.choice.pin.hash).cloned()))).transpose()
+fn signed_at_install(
+    verb: &Name,
+    facts: &CoreFacts<'_>,
+    m: &Moved,
+) -> Result<Option<(Declaration, Option<CarriedGive>)>, Refusal> {
+    let landed = row_after(&m.batch, &m.pack).filter(|r| {
+        facts.folded.rooted
+            && [pv::INSTALL, pv::REPLACE].contains(verb)
+            && r.state == PackState::Candidate
+    });
+    landed
+        .map(|r| {
+            Ok((
+                r.declaration(&r.choice.pin.hash)?,
+                r.gives.get(&r.choice.pin.hash).cloned(),
+            ))
+        })
+        .transpose()
 }
 
 /// Card T13 ("The Grant and the jobs"), the commit door's one call after it signs a core verb's drafts: the Grant
@@ -409,12 +632,24 @@ fn signed_at_install(verb: &Name, facts: &CoreFacts<'_>, m: &Moved) -> Result<Op
 // TRIAL[join-grant-of-give]: the id of the Grant a give makes is Grant's rule (the fingerprint of the act's id); until Grant names it, it is written out here as in the Gate's fold.
 pub fn signed_gives_came_with(batch: Batch, signed: &[core_vault::SignedAct]) -> Batch {
     let mut packs = batch.wants.iter().filter_map(|w| match w {
-        Want::Put(d) if d.key.table == core_pack::TABLE_CATALOGUE => core_pack::read_body(&d.body).map(|row| row.name().clone()),
+        Want::Put(d) if d.key.table == core_pack::TABLE_CATALOGUE => {
+            core_pack::read_body(&d.body).map(|row| row.name().clone())
+        }
         _ => None,
     });
-    let (Some(pack), None) = (packs.next(), packs.next()) else { return batch };
-    let gives = signed.iter().filter(|act| act.body.kind == core_grant::act_kinds::GIVE);
-    gives.fold(batch, |batch, give| core_pack::signed_give_came_with(batch, &pack, core_grant::GrantId::of(&[&give.id().0.to_stored()]).0))
+    let (Some(pack), None) = (packs.next(), packs.next()) else {
+        return batch;
+    };
+    let gives = signed
+        .iter()
+        .filter(|act| act.body.kind == core_grant::act_kinds::GIVE);
+    gives.fold(batch, |batch, give| {
+        core_pack::signed_give_came_with(
+            batch,
+            &pack,
+            core_grant::GrantId::of(&[&give.id().0.to_stored()]).0,
+        )
+    })
 }
 
 /// What a move of the catalogue comes to once the declaration it brings into force is joined.
@@ -435,14 +670,24 @@ struct Moved {
 
 /// The value in force at the vault of Pack's Setting [`HOLD_CODE_UNTIL_ITS_TESTS_PASS`]; an unreadable value reads on.
 fn hold_code(view: &dyn View, facts: &CoreFacts<'_>) -> Result<bool, Refusal> {
-    let value = core_setting::value_in_force(view, &facts.tables.keys, &HOLD_CODE_UNTIL_ITS_TESTS_PASS, &core_setting::ReadAt::vault())?.value;
+    let value = core_setting::value_in_force(
+        view,
+        &facts.tables.keys,
+        &HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+        &core_setting::ReadAt::vault(),
+    )?
+    .value;
     Ok(value != core_decls::setting::Value::Bool(false))
 }
 
 /// The warning an answer carries about `hash`, code in force on `row`: its own tests have not passed yet (the hold is
 /// off), or they ran and failed (a failed verdict switches nothing off). Nothing for a pack with no code, code that
 /// passed, or a hash not in force.
-fn code_warnings(row: &CatalogueRow, hash: core_pack_api::ContentHash, carries_code: bool) -> Vec<Name> {
+fn code_warnings(
+    row: &CatalogueRow,
+    hash: core_pack_api::ContentHash,
+    carries_code: bool,
+) -> Vec<Name> {
     use core_decls::pack::warnings::{CODE_NOT_TESTED_YET, CODE_TESTS_FAILED};
     if !carries_code || row.state != PackState::Active || row.choice.pin.hash != hash {
         return Vec::new();
@@ -457,12 +702,28 @@ fn code_warnings(row: &CatalogueRow, hash: core_pack_api::ContentHash, carries_c
 /// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
 /// waited for one of its verbs: the powers each such hook's pack asks for are read from the catalogue here.
 /// The answer: the names of the declaration that wait for a pack that is not installed (Pack's own answer).
-fn check_install(view: &dyn View, facts: &CoreFacts<'_>, decl: &core_pack_api::Declaration) -> Result<Vec<NameThatWaits>, Refusal> {
-    let waits = core_pack::check_install(facts.tables, decl)?.into_iter().map(|used| NameThatWaits { table: used.table, name: used.name, by: used.by }).collect();
+fn check_install(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    decl: &core_pack_api::Declaration,
+) -> Result<Vec<NameThatWaits>, Refusal> {
+    let waits = core_pack::check_install(facts.tables, decl)?
+        .into_iter()
+        .map(|used| NameThatWaits {
+            table: used.table,
+            name: used.name,
+            by: used.by,
+        })
+        .collect();
     let asked_by = |pack: &Name| {
-        let row = core_pack::read_row(view, pack).ok().flatten().map(|(_, row)| row);
+        let row = core_pack::read_row(view, pack)
+            .ok()
+            .flatten()
+            .map(|(_, row)| row);
         let in_force = row.and_then(|row| row.declaration(&row.pin_in_force()?.hash).ok());
-        in_force.map(|declaration| declaration.grant_asked.powers).unwrap_or_default()
+        in_force
+            .map(|declaration| declaration.grant_asked.powers)
+            .unwrap_or_default()
     };
     core_pack::hooks_that_waited_ask_the_power(facts.tables, decl, &asked_by)?;
     Ok(waits)
@@ -472,37 +733,75 @@ fn check_install(view: &dyn View, facts: &CoreFacts<'_>, decl: &core_pack_api::D
 /// same commit: the first due rows of its jobs, and at the first time the give of its own Grant. An
 /// install and an upgrade carry the give of their hash on the row, by the act's proved actor, and whether no pack's body
 /// made the call (only an act by the person's own hand names the agents the declaration brings).
-fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
+fn moved(
+    verb: &Name,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<Moved, Refusal> {
     let (mut waits, mut warnings) = (Vec::new(), Vec::new());
     let mut installs = None;
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
-        let (row, batch) = core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
+        let (row, batch) =
+            core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
         warnings = code_warnings(&row, decl.content_hash(), decl.body.carries_code());
-        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
+        (
+            decl.name.clone(),
+            Some(row),
+            None,
+            core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()),
+        )
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
-        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
+        (
+            decl.name.clone(),
+            Some(row),
+            None,
+            core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()),
+        )
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
-        (decl.name.clone(), None, Some(widening), core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
+        (
+            decl.name.clone(),
+            None,
+            Some(widening),
+            core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()),
+        )
     } else if *verb == RECORD_VERDICT {
         let a: VerdictArgs = args(&record_verdict_decl(), cx, input)?;
-        let batch = core_pack::record_verdict(view, &a.pack, Verdict { hash: a.hash, passed: a.passed }, cx.place)?;
+        let batch = core_pack::record_verdict(
+            view,
+            &a.pack,
+            Verdict {
+                hash: a.hash,
+                passed: a.passed,
+            },
+            cx.place,
+        )?;
         // Only a verdict on code is recorded (a pack with no code owes no test run): a failed one in force is told.
-        warnings = row_after(&batch, &a.pack).map(|row| code_warnings(&row, a.hash, true)).unwrap_or_default();
+        warnings = row_after(&batch, &a.pack)
+            .map(|row| code_warnings(&row, a.hash, true))
+            .unwrap_or_default();
         (a.pack, None, None, batch)
     } else {
         let pack: Name = args(&pack_verb(verb), cx, input)?;
-        let step = if *verb == pv::LIFT_HOLD { core_pack::lift_hold } else if *verb == pv::SWITCH_OFF { core_pack::switch_off } else { core_pack::switch_on };
+        let step = if *verb == pv::LIFT_HOLD {
+            core_pack::lift_hold
+        } else if *verb == pv::SWITCH_OFF {
+            core_pack::switch_off
+        } else {
+            core_pack::switch_on
+        };
         let batch = step(view, &pack, cx.place)?;
         if *verb == pv::LIFT_HOLD && batch.is_empty() {
             warnings.push(core_decls::pack::warnings::NOTHING_WAS_HELD);
@@ -510,7 +809,17 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         (pack, None, None, batch)
     };
     let row = row_after(&batch, &pack).or(row);
-    let mut out = Moved { pack, row, widening, batch, acts: Vec::new(), give_asked: Vec::new(), gives: false, waits, warnings };
+    let mut out = Moved {
+        pack,
+        row,
+        widening,
+        batch,
+        acts: Vec::new(),
+        give_asked: Vec::new(),
+        gives: false,
+        waits,
+        warnings,
+    };
     let in_force = comes_into_force(view, &out.pack, &out.batch)?;
     if let Some((decl, ..)) = &in_force {
         // Need G50: a held candidate comes into force by a verdict or a lifted hold, checked against the tables in force
@@ -525,7 +834,14 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         None => signed_at_install(verb, facts, &out)?,
     };
     if let Some((decl, carried)) = given_now {
-        let (given, beyond) = give_in_force(cx, view, facts, &decl, carried.as_ref(), *verb == pv::REPLACE)?;
+        let (given, beyond) = give_in_force(
+            cx,
+            view,
+            facts,
+            &decl,
+            carried.as_ref(),
+            *verb == pv::REPLACE,
+        )?;
         out.gives = !(given.batch.is_empty() && given.acts.is_empty());
         // Card T13: with no root the give is rows of this same commit, and Grant makes its Grant from this act's
         // id, so it is recorded here against the hash it came with; a signed give is recorded by the commit door
@@ -533,7 +849,12 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         let given_by_rows = !given.batch.is_empty();
         out.batch = out.batch.and(given.batch);
         if given_by_rows {
-            out.batch = core_pack::grant_came_with(out.batch, &out.pack, decl.content_hash(), core_grant::GrantId::of(&[&cx.act.to_stored()]).0);
+            out.batch = core_pack::grant_came_with(
+                out.batch,
+                &out.pack,
+                decl.content_hash(),
+                core_grant::GrantId::of(&[&cx.act.to_stored()]).0,
+            );
         }
         out.acts = given.acts;
         out.give_asked = beyond;
@@ -545,9 +866,15 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
 /// PK-7 (F17): in a rooted vault an install, a replace, an upgrade and an accepted upgrade are each signed by their
 /// installer as Pack's install act, naming the pin of the declaration they bring, first among the move's acts. Every
 /// machine folds it, so a catalogue row that arrives there is proved by it, not by the machine that sent the row.
-fn install_act(facts: &CoreFacts<'_>, pin: Option<core_pack_api::Pin>) -> Option<crate::types::ActDraft> {
+fn install_act(
+    facts: &CoreFacts<'_>,
+    pin: Option<core_pack_api::Pin>,
+) -> Option<crate::types::ActDraft> {
     let pin = pin.filter(|_| facts.folded.rooted)?;
-    Some(crate::types::ActDraft { kind: core_pack::ACT_INSTALL, payload: postcard::to_allocvec(&core_pack::InstallAct { pin }).expect("plain data encodes") })
+    Some(crate::types::ActDraft {
+        kind: core_pack::ACT_INSTALL,
+        payload: postcard::to_allocvec(&core_pack::InstallAct { pin }).expect("plain data encodes"),
+    })
 }
 
 /// The commit that accepts an upgrade (Pack's `accept_upgrade`: its test passed and, where it widens,
@@ -556,8 +883,15 @@ fn install_act(facts: &CoreFacts<'_>, pin: Option<core_pack_api::Pin>) -> Option
 /// wants more went by its ask. Its caller is the verb `pack.accept_upgrade` ([`accept_upgrade`]); the Gate builds
 /// its tables again after this commit, before any other act, so every dispatch, receipt word, kind and key after it
 /// reads the new declaration (need CODEH-N4). A refusal writes nothing: the old pin stays whole in force.
-pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask_settled: bool, place: core_rows::scope::Place) -> Result<Batch, Refusal> {
-    let batch = core_pack::accept_upgrade_given(view, pack, ask_settled, hold_code(view, facts)?, place)?;
+pub fn upgrade_accepted(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    pack: &Name,
+    ask_settled: bool,
+    place: core_rows::scope::Place,
+) -> Result<Batch, Refusal> {
+    let batch =
+        core_pack::accept_upgrade_given(view, pack, ask_settled, hold_code(view, facts)?, place)?;
     match comes_into_force(view, pack, &batch)? {
         Some((decl, ..)) => {
             check_install(view, facts, &decl)?;
@@ -567,18 +901,42 @@ pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask
     }
 }
 
-fn catalogue_move(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn catalogue_move(
+    verb: &Name,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let m = moved(verb, cx, view, input, facts)?;
-    let seen = CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, warnings: m.warnings, ..CatalogueAnswer::of(m.row, m.widening) };
-    Ok(CoreAnswer { acts: m.acts, ..answer(&seen, m.batch) })
+    let seen = CatalogueAnswer {
+        give_asked: m.give_asked,
+        waits: m.waits,
+        warnings: m.warnings,
+        ..CatalogueAnswer::of(m.row, m.widening)
+    };
+    Ok(CoreAnswer {
+        acts: m.acts,
+        ..answer(&seen, m.batch)
+    })
 }
 
 /// What THIS move of the catalogue reaches beyond its verb's declared effects: the give of the
 /// pack's own Grant, when the move brings the pack into force and gives one. It is the effect
 /// `pack.give_grant` declares (Grant's rows, a widening of what another may do), so the Gate's
 /// judgement judges it as a give. The Gate asks it through [`crate::core_body::reaches`].
-pub(crate) fn reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
-    let gives = if *verb == pv::ACCEPT_UPGRADE { accepted(cx, view, input, facts)?.gives } else { moved(verb, cx, view, input, facts)?.gives };
+pub(crate) fn reaches(
+    verb: &Name,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<std::collections::BTreeSet<Name>, Refusal> {
+    let gives = if *verb == pv::ACCEPT_UPGRADE {
+        accepted(cx, view, input, facts)?.gives
+    } else {
+        moved(verb, cx, view, input, facts)?.gives
+    };
     Ok(match gives {
         true => give_grant_decl().effects.into_iter().collect(),
         false => Default::default(),
@@ -587,23 +945,55 @@ pub(crate) fn reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8
 
 /// The verbs whose move can give the pack its own Grant: the ones that can bring a pack into force, and a replace,
 /// whose candidate's give is signed in the replace's own commit in a rooted vault.
-pub(crate) const BRING_INTO_FORCE: [Name; 5] = [pv::INSTALL, pv::REPLACE, pv::LIFT_HOLD, RECORD_VERDICT, pv::ACCEPT_UPGRADE];
+pub(crate) const BRING_INTO_FORCE: [Name; 5] = [
+    pv::INSTALL,
+    pv::REPLACE,
+    pv::LIFT_HOLD,
+    RECORD_VERDICT,
+    pv::ACCEPT_UPGRADE,
+];
 
-fn install(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn install(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::INSTALL, cx, view, input, facts)
 }
 
-fn replace(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn replace(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let m = moved(&pv::REPLACE, cx, view, input, facts)?;
-    let out = answer(&CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, ..CatalogueAnswer::of(m.row, m.widening) }, m.batch);
+    let out = answer(
+        &CatalogueAnswer {
+            give_asked: m.give_asked,
+            waits: m.waits,
+            ..CatalogueAnswer::of(m.row, m.widening)
+        },
+        m.batch,
+    );
     // Another hash does not use the give of the hash it replaces: a Grant the candidate holds ends here, and the
     // replacement's own give (card T13: signed in this commit in a rooted vault) comes after those ends.
-    let mut out = if out.batch.is_empty() { out } else { grants_ended(cx, view, facts, &m.pack, out)? };
+    let mut out = if out.batch.is_empty() {
+        out
+    } else {
+        grants_ended(cx, view, facts, &m.pack, out)?
+    };
     out.acts.extend(m.acts);
     Ok(out)
 }
 
-fn upgrade(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn upgrade(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::UPGRADE, cx, view, input, facts)
 }
 
@@ -613,63 +1003,157 @@ fn upgrade(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 /// declaration, the Grant that came with the old pin counts under the new hash, and the Owner gives the pack what the
 /// new declaration asks beyond what it holds (recorded against the new hash). The test run of new code stays owed
 /// and its verdict is recorded on the active row, as after `pack.lift_hold`. A refusal writes nothing.
-fn accept_upgrade(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn accept_upgrade(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let m = accepted(cx, view, input, facts)?;
-    let seen = CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, ..CatalogueAnswer::of(m.row, m.widening) };
-    Ok(CoreAnswer { acts: m.acts, ..answer(&seen, m.batch) })
+    let seen = CatalogueAnswer {
+        give_asked: m.give_asked,
+        waits: m.waits,
+        ..CatalogueAnswer::of(m.row, m.widening)
+    };
+    Ok(CoreAnswer {
+        acts: m.acts,
+        ..answer(&seen, m.batch)
+    })
 }
 
 /// The move of [`accept_upgrade`], for its body and for what it reaches.
-fn accepted(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
+fn accepted(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<Moved, Refusal> {
     let decl = declaration(&pv::ACCEPT_UPGRADE, cx, input)?;
-    let owners_own = core_grant::HolderPerson::as_person(&cx.actor).is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people));
+    let owners_own = core_grant::HolderPerson::as_person(&cx.actor)
+        .is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people));
     if !owners_own || facts.called_by.is_some() {
-        return Err(Refusal::new(core_pack::words::UPGRADE_WAITS, format!("the changed declaration of the pack {} waits for the Owner: only the Owner's own pack.accept_upgrade takes it", decl.name)));
+        return Err(Refusal::new(
+            core_pack::words::UPGRADE_WAITS,
+            format!(
+                "the changed declaration of the pack {} waits for the Owner: only the Owner's own pack.accept_upgrade takes it",
+                decl.name
+            ),
+        ));
     }
     let waits = check_install(view, facts, &decl)?;
     let (widening, batch) = core_pack::accept_declared(view, &decl, cx.place)?;
     let mut batch = batch.and(first_due_rows(view, facts, &decl)?);
-    let carried = CarriedGive { installer: cx.actor, powers: decl.grant_asked.powers.clone(), by_own_hand: true };
+    let carried = CarriedGive {
+        installer: cx.actor,
+        powers: decl.grant_asked.powers.clone(),
+        by_own_hand: true,
+    };
     let (given, beyond) = give_in_force(cx, view, facts, &decl, Some(&carried), false)?;
     let gives = !(given.batch.is_empty() && given.acts.is_empty());
     let given_by_rows = !given.batch.is_empty();
     batch = batch.and(given.batch);
     if given_by_rows {
-        batch = core_pack::grant_came_with(batch, &decl.name, decl.content_hash(), core_grant::GrantId::of(&[&cx.act.to_stored()]).0);
+        batch = core_pack::grant_came_with(
+            batch,
+            &decl.name,
+            decl.content_hash(),
+            core_grant::GrantId::of(&[&cx.act.to_stored()]).0,
+        );
     }
     let row = row_after(&batch, &decl.name);
-    let acts = install_act(facts, Some(decl.pin())).into_iter().chain(given.acts).collect();
-    Ok(Moved { pack: decl.name.clone(), row, widening: Some(widening), batch, acts, give_asked: beyond, gives, waits, warnings: Vec::new() })
+    let acts = install_act(facts, Some(decl.pin()))
+        .into_iter()
+        .chain(given.acts)
+        .collect();
+    Ok(Moved {
+        pack: decl.name.clone(),
+        row,
+        widening: Some(widening),
+        batch,
+        acts,
+        give_asked: beyond,
+        gives,
+        waits,
+        warnings: Vec::new(),
+    })
 }
 
-fn lift_hold(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn lift_hold(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::LIFT_HOLD, cx, view, input, facts)
 }
-fn switch_off(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn switch_off(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::SWITCH_OFF, cx, view, input, facts)
 }
-fn switch_on(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn switch_on(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::SWITCH_ON, cx, view, input, facts)
 }
 
 /// `pack.remove` (PK7): Pack's one removal, which says the ports it halts, and in the same commit
 /// the end of every Grant the pack holds: a Grant taken back ends a reserved job, a running job and
 /// an open socket, so nothing of a removed pack, or of a candidate that is dropped, runs on.
-fn remove(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn remove(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let pack: Name = args(&pack_verb(&pv::REMOVE), cx, input)?;
-    let (found, row) = core_pack::read_row(view, &pack)?.ok_or_else(|| Refusal::new(core_pack::words::NOT_INSTALLED, format!("{pack} is not installed")))?;
+    let (found, row) = core_pack::read_row(view, &pack)?.ok_or_else(|| {
+        Refusal::new(
+            core_pack::words::NOT_INSTALLED,
+            format!("{pack} is not installed"),
+        )
+    })?;
     // The kinds the row still holds rows of, read in the act's view: Pack keeps a removed row for them.
     let live = core_pack::catalogue::live_held(view, &row)?;
     let core_pack::Removal { batch, halted } = core_pack::removal(&found, row, &live, cx.place)?;
-    let out = answer(&CatalogueAnswer { halted, ..CatalogueAnswer::of(row_after(&batch, &pack), None) }, batch);
+    let out = answer(
+        &CatalogueAnswer {
+            halted,
+            ..CatalogueAnswer::of(row_after(&batch, &pack), None)
+        },
+        batch,
+    );
     grants_ended(cx, view, facts, &pack, out)
 }
 
 /// `out`, with the end of every Grant `pack` holds in the same commit, by the one who makes the move.
-fn grants_ended(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, mut out: CoreAnswer) -> Result<CoreAnswer, Refusal> {
-    for grant in facts.folded.grant.standing_of(&crate::judge::pack_holder(pack)) {
+fn grants_ended(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    pack: &Name,
+    mut out: CoreAnswer,
+) -> Result<CoreAnswer, Refusal> {
+    for grant in facts
+        .folded
+        .grant
+        .standing_of(&crate::judge::pack_holder(pack))
+    {
         let end = core_grant::fold::payload(&core_grant::fold::TakeBack { grant: grant.id });
-        let ended = crate::core_body::part_b::grant::grant_act(cx, view, facts, core_grant::act_kinds::TAKE_BACK, end, &grant.reach)?;
+        let ended = crate::core_body::part_b::grant::grant_act(
+            cx,
+            view,
+            facts,
+            core_grant::act_kinds::TAKE_BACK,
+            end,
+            &grant.reach,
+        )?;
         out.batch = out.batch.and(ended.batch);
         out.acts.extend(ended.acts);
     }
@@ -679,7 +1163,11 @@ fn grants_ended(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, pack: &
 /// The catalogue as an agent is told it on this machine: each pack says what it is here, by the
 /// table of verbs (the core, always active, and every installed pack), else by Pack's own rule over
 /// the bodies this machine has (PK-4).
-pub fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[BodyHere]) -> CatalogueListing {
+pub fn listing_here(
+    view: &dyn View,
+    verbs: &crate::verbs::VerbTable,
+    bodies: &[BodyHere],
+) -> CatalogueListing {
     let mut out = listing(view, Some(bodies));
     for entry in &mut out.packs {
         if let Some(here) = verbs.here_of(&entry.name) {
@@ -689,16 +1177,149 @@ pub fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[
     out
 }
 
+/// A public verb and its own vault-level risky control must both be in force.
+pub fn opening_control(tables: &core_pack::Tables, verb: &VerbDecl) -> Option<Name> {
+    if verb.callers == core_pack_api::Callers::CoreOnly || verb.fills.is_some() {
+        return None;
+    }
+    let key = owner_open_key(verb.name.as_str())?;
+    let decl = tables.keys.get(&key)?;
+    (tables.keys.owner_of(&key) == tables.verbs.owner_of(&verb.name)
+        && decl.value_type == ValueType::Bool
+        && decl.default == Value::Bool(false)
+        && decl.strictest == Value::Bool(false)
+        && decl.rule == CompareRule::FalseIsStricter
+        && decl.set_by == SetBy::Risky
+        && decl.places == [PlaceKind::Vault])
+    .then_some(key)
+}
+
+/// One caller and place for the entire list. Only Grant's ordinary live selector
+/// judges named candidates; a one-act approval is never a catalogue opening.
+pub struct Openings<'a> {
+    view: &'a dyn View,
+    facts: &'a CoreFacts<'a>,
+    owner: bool,
+    named: BTreeSet<Name>,
+}
+
+impl<'a> Openings<'a> {
+    pub fn at(
+        view: &'a dyn View,
+        facts: &'a CoreFacts<'a>,
+        cx: &ActContext,
+        chain: &ParentChain,
+        direct: bool,
+    ) -> Self {
+        let mut out = Self {
+            view,
+            facts,
+            owner: false,
+            named: BTreeSet::new(),
+        };
+        let Some(person) = cx
+            .actor
+            .as_person()
+            .filter(|_| direct && cx.actor == cx.for_whom)
+        else {
+            return out;
+        };
+        let folded = facts.folded;
+        out.owner = core_grant::is_owner(person, &folded.grant, &folded.people);
+        if out.owner {
+            return out;
+        }
+        let after = pause_after(view, facts, chain);
+        for grant in folded.grant.standing_of(&cx.actor) {
+            for (key, verb) in core_grant::fold::opening_names(grant) {
+                let input = OwnerAccessIn {
+                    caller: Some(person),
+                    direct_eligible: false,
+                    verb: &verb,
+                    at: &Reach::At(cx.place),
+                    grants: &folded.grant,
+                    people: &folded.people,
+                    chain,
+                    authority_now: facts.times.authority,
+                    recording_now: facts.times.recording,
+                    pause_after: &after,
+                    setting_open: false,
+                };
+                if input.named_candidate(grant.id, |id| core_grant::access::last_use_of(view, id)) {
+                    out.named.insert(key);
+                }
+            }
+        }
+        out
+    }
+
+    fn listed(&self, verb: &VerbDecl) -> Option<OpeningListed> {
+        let key = opening_control(self.facts.tables, verb)?;
+        let opened = self.owner || self.named.contains(&key) || self.setting_open(&key);
+        Some(OpeningListed { key, opened })
+    }
+
+    // As at the bound check, a rooted vault needs the signed fold as well as the row.
+    fn setting_open(&self, key: &Name) -> bool {
+        use core_setting::{ReadAt, SettingPlace, SlotId, SlotRead};
+        let keys = &self.facts.tables.keys;
+        let folded = self.facts.folded;
+        let Ok(value) = core_setting::value_in_force(self.view, keys, key, &ReadAt::vault()) else {
+            return false;
+        };
+        if value.value != Value::Bool(true)
+            || value.source != core_setting::Source::Row(SettingPlace::Vault)
+            || value.standing != SlotStanding::Settled
+        {
+            return false;
+        }
+        if !folded.rooted {
+            return core_setting::mark_in_force(self.view, keys, key).ok() == Some(SetBy::Risky);
+        }
+        let slot = SlotId {
+            key: key.clone(),
+            place: SettingPlace::Vault,
+        };
+        folded.setting.mark(key) != Some(SetBy::Normal)
+            && matches!(
+                folded.setting.read(&slot, keys, &SlotRead::NoRow),
+                Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
+            )
+    }
+}
+
+fn pause_after(view: &dyn View, facts: &CoreFacts<'_>, chain: &ParentChain) -> Value {
+    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    let table = &facts.tables.keys;
+    if table.get(&key).is_none() {
+        return Value::Absent;
+    }
+    let at = core_setting::ReadAt {
+        chain: chain.clone(),
+        ..core_setting::ReadAt::vault()
+    };
+    core_setting::value_in_force(view, table, &key, &at)
+        .map(|v| v.value)
+        .unwrap_or(Value::Int(0))
+}
+
 /// Every verb in force on this machine: the table of verbs. A verb whose body is not here (DESIGN.md 4.3 item 12:
 /// such a verb would be passed on, which is not built, so it is reported as not available here) is listed with
 /// `not_here`, what `not_here` says of its pack (row hole-verbs-listed-when-passed-on); every other with none.
 /// `granted` says of each verb whether the caller's Grant gives its power where the list is asked.
-pub fn verbs_here(verbs: &crate::verbs::VerbTable, granted: impl Fn(&VerbDecl) -> bool, not_here: impl Fn(&Name) -> NotHereListed) -> Vec<VerbListed> {
+pub fn verbs_here(
+    verbs: &crate::verbs::VerbTable,
+    granted: impl Fn(&VerbDecl) -> bool,
+    not_here: impl Fn(&Name) -> NotHereListed,
+    openings: &Openings<'_>,
+) -> Vec<VerbListed> {
     verbs
         .iter()
         .map(|row| VerbListed {
-            not_here: matches!(row.body, crate::verbs::VerbBody::NotHere).then(|| not_here(&row.owner)),
+            not_here: matches!(row.body, crate::verbs::VerbBody::NotHere)
+                .then(|| not_here(&row.owner)),
             granted: granted(&row.entry.decl),
+            opening: openings.listed(&row.entry.decl),
             name: row.entry.decl.name.clone(),
             owner: row.owner.clone(),
             input: row.entry.decl.input.clone(),
@@ -712,13 +1333,25 @@ pub fn verbs_here(verbs: &crate::verbs::VerbTable, granted: impl Fn(&VerbDecl) -
 }
 
 // TRIAL[verbs-a-18]: `CoreFacts` carries neither the bodies this machine has nor the table of verbs, so the body cannot say whether a pack's verbs run here; through `call` the Gate's step answers instead (`listing_here`, `verbs_here`); this body answers only on a bench with no Gate.
-fn list_catalogue(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn list_catalogue(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    _facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&list_catalogue_decl(), cx, input)?;
     Ok(read_answer(&listing(view, None)))
 }
 
-fn list_verbs(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn list_verbs(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&list_verbs_decl(), cx, input)?;
+    let chain = crate::core_body::chain_at(view, &cx.place)?;
+    let openings = Openings::at(view, facts, cx, &chain, facts.called_by.is_none());
     let verbs: Vec<VerbListed> = facts
         .tables
         .verbs
@@ -734,6 +1367,7 @@ fn list_verbs(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts
             effects: d.what.decl.effects.clone(),
             holds_on_silence: d.what.holds_on_silence,
             not_here: None,
+            opening: openings.listed(&d.what.decl),
         })
         .collect();
     Ok(read_answer(&verbs))
@@ -750,7 +1384,11 @@ mod tests {
     fn notes(version: Version) -> Declaration {
         let mut d = Declaration::new(Name::new("notes"), version);
         d.body = BodyForm::None;
-        d.kinds = vec![KindDecl::new(Name::new("notes.note"), Name::new("notes.note"), Shape::Table)];
+        d.kinds = vec![KindDecl::new(
+            Name::new("notes.note"),
+            Name::new("notes.note"),
+            Shape::Table,
+        )];
         d
     }
 
@@ -758,14 +1396,23 @@ mod tests {
     fn asking(name: &'static str, kind: &'static str, body: BodyForm) -> Declaration {
         let mut d = notes(Version::new(1, 0, 0));
         (d.name, d.body) = (Name::new(name), body);
-        d.kinds = vec![KindDecl::new(Name::new(kind), Name::new(kind), Shape::Table)];
+        d.kinds = vec![KindDecl::new(
+            Name::new(kind),
+            Name::new(kind),
+            Shape::Table,
+        )];
         d.grant_asked.powers.insert(Name::new("memory.read"));
         d
     }
 
     fn state_of(b: &mut Bench, who: core_decls::grant::Holder, pack: &str) -> Option<PackState> {
-        let listing: CatalogueListing = output(&b.call(&LIST_CATALOGUE, who, world(), &Nothing).unwrap());
-        listing.packs.into_iter().find(|p| p.name.as_str() == pack).map(|p| p.state)
+        let listing: CatalogueListing =
+            output(&b.call(&LIST_CATALOGUE, who, world(), &Nothing).unwrap());
+        listing
+            .packs
+            .into_iter()
+            .find(|p| p.name.as_str() == pack)
+            .map(|p| p.state)
     }
 
     #[test]
@@ -773,9 +1420,18 @@ mod tests {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         let v1 = notes(Version::new(1, 0, 0));
-        let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, ana, world(), v1.encode()).unwrap());
-        assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active), "a pack with no code lands active");
-        assert_eq!(b.store.markers(&core_pack::WORK_REBUILD_VERB_TABLE).len(), 1, "the table of verbs is built again");
+        let installed: CatalogueAnswer =
+            output(&b.call_raw(&pv::INSTALL, ana, world(), v1.encode()).unwrap());
+        assert_eq!(
+            installed.row.map(|r| r.state),
+            Some(PackState::Active),
+            "a pack with no code lands active"
+        );
+        assert_eq!(
+            b.store.markers(&core_pack::WORK_REBUILD_VERB_TABLE).len(),
+            1,
+            "the table of verbs is built again"
+        );
         assert_eq!(state_of(&mut b, ana, "notes"), Some(PackState::Active));
 
         let name = Name::new("notes");
@@ -783,15 +1439,25 @@ mod tests {
         assert_eq!(state_of(&mut b, ana, "notes"), Some(PackState::Off));
         b.call(&pv::SWITCH_ON, ana, world(), &name).unwrap();
         let removed: CatalogueAnswer = output(&b.call(&pv::REMOVE, ana, world(), &name).unwrap());
-        let row = removed.row.expect("an active pack's row stays when it is removed");
+        let row = removed
+            .row
+            .expect("an active pack's row stays when it is removed");
         assert_eq!(row.state, PackState::Removed);
-        assert!(row.declaration(&v1.content_hash()).is_ok(), "its declaration stays to explain its rows (PK-1)");
+        assert!(
+            row.declaration(&v1.content_hash()).is_ok(),
+            "its declaration stays to explain its rows (PK-1)"
+        );
     }
 
     /// The Owner turns Pack's hold of code on, through `setting.set` like any Setting of the vault.
     fn hold_on(b: &mut Bench, owner: core_decls::grant::Holder) {
-        let on = core_decls::setting::SlotValue { key: HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
-        b.call(&super::super::setting::SET, owner, world(), &on).expect("the Owner turns the hold on");
+        let on = core_decls::setting::SlotValue {
+            key: HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+            place: core_setting::SettingPlace::Vault,
+            value: core_decls::setting::Value::Bool(true),
+        };
+        b.call(&super::super::setting::SET, owner, world(), &on)
+            .expect("the Owner turns the hold on");
     }
 
     /// The hold is off by default: code an install brings comes into force at once, its answer warns that its own
@@ -803,18 +1469,52 @@ mod tests {
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        assert!(!b.reaches_raw(&pv::INSTALL, owner, world(), tasks.encode()).is_empty(), "the pack is given its Grant at once");
-        let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
+        assert!(
+            !b.reaches_raw(&pv::INSTALL, owner, world(), tasks.encode())
+                .is_empty(),
+            "the pack is given its Grant at once"
+        );
+        let installed: CatalogueAnswer = output(
+            &b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+                .unwrap(),
+        );
         assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active));
-        assert_eq!(installed.warnings, vec![core_decls::pack::warnings::CODE_NOT_TESTED_YET]);
-        assert_eq!(b.store.markers(&core_pack::WORK_TEST_RUN).len(), 1, "its test run is still owed");
+        assert_eq!(
+            installed.warnings,
+            vec![core_decls::pack::warnings::CODE_NOT_TESTED_YET]
+        );
+        assert_eq!(
+            b.store.markers(&core_pack::WORK_TEST_RUN).len(),
+            1,
+            "its test run is still owed"
+        );
         let core = core_decls::grant::Holder::machine(b.machine);
-        let failed = VerdictArgs { pack: tasks.name.clone(), hash: tasks.content_hash(), passed: false };
-        let recorded: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, core, world(), &failed).unwrap());
-        assert_eq!(recorded.row.map(|r| (r.state, r.verdict.map(|v| v.passed))), Some((PackState::Active, Some(false))), "recorded; nothing switched off");
+        let failed = VerdictArgs {
+            pack: tasks.name.clone(),
+            hash: tasks.content_hash(),
+            passed: false,
+        };
+        let recorded: CatalogueAnswer =
+            output(&b.call(&RECORD_VERDICT, core, world(), &failed).unwrap());
+        assert_eq!(
+            recorded.row.map(|r| (r.state, r.verdict.map(|v| v.passed))),
+            Some((PackState::Active, Some(false))),
+            "recorded; nothing switched off"
+        );
         assert_eq!(state_of(&mut b, owner, "tasks"), Some(PackState::Active));
-        let plain: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), notes(Version::new(1, 0, 0)).encode()).unwrap());
-        assert!(plain.warnings.is_empty(), "a pack with no code has nothing to warn of");
+        let plain: CatalogueAnswer = output(
+            &b.call_raw(
+                &pv::INSTALL,
+                owner,
+                world(),
+                notes(Version::new(1, 0, 0)).encode(),
+            )
+            .unwrap(),
+        );
+        assert!(
+            plain.warnings.is_empty(),
+            "a pack with no code has nothing to warn of"
+        );
     }
 
     /// The hold on, by the Owner's Setting: code waits as a candidate, with no warning, until a holder lifts the hold.
@@ -825,10 +1525,20 @@ mod tests {
         b.owner(owner);
         hold_on(&mut b, owner);
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
-        assert_eq!((installed.row.map(|r| r.state), installed.warnings), (Some(PackState::Candidate), vec![]));
-        let lifted: CatalogueAnswer = output(&b.call(&pv::LIFT_HOLD, owner, world(), &tasks.name).unwrap());
-        assert_eq!((lifted.row.map(|r| r.state), lifted.warnings), (Some(PackState::Active), vec![]));
+        let installed: CatalogueAnswer = output(
+            &b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+                .unwrap(),
+        );
+        assert_eq!(
+            (installed.row.map(|r| r.state), installed.warnings),
+            (Some(PackState::Candidate), vec![])
+        );
+        let lifted: CatalogueAnswer =
+            output(&b.call(&pv::LIFT_HOLD, owner, world(), &tasks.name).unwrap());
+        assert_eq!(
+            (lifted.row.map(|r| r.state), lifted.warnings),
+            (Some(PackState::Active), vec![])
+        );
     }
 
     /// `pack.lift_hold` on a pack nothing holds is not refused: it writes nothing and answers that nothing was held,
@@ -838,11 +1548,22 @@ mod tests {
         let mut b = Bench::new();
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);
-        for pack in [asking("tasks", "tasks.task", BodyForm::Compiled), notes(Version::new(1, 0, 0))] {
-            b.call_raw(&pv::INSTALL, owner, world(), pack.encode()).unwrap();
+        for pack in [
+            asking("tasks", "tasks.task", BodyForm::Compiled),
+            notes(Version::new(1, 0, 0)),
+        ] {
+            b.call_raw(&pv::INSTALL, owner, world(), pack.encode())
+                .unwrap();
             let lifted = b.call(&pv::LIFT_HOLD, owner, world(), &pack.name).unwrap();
-            assert!(lifted.batch.is_empty(), "nothing is written for {}", pack.name);
-            assert_eq!(output::<CatalogueAnswer>(&lifted).warnings, vec![core_decls::pack::warnings::NOTHING_WAS_HELD]);
+            assert!(
+                lifted.batch.is_empty(),
+                "nothing is written for {}",
+                pack.name
+            );
+            assert_eq!(
+                output::<CatalogueAnswer>(&lifted).warnings,
+                vec![core_decls::pack::warnings::NOTHING_WAS_HELD]
+            );
         }
     }
 
@@ -854,15 +1575,41 @@ mod tests {
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+            .unwrap();
         let core = core_decls::grant::Holder::machine(b.machine);
-        let failed = VerdictArgs { pack: tasks.name.clone(), hash: tasks.content_hash(), passed: false };
-        let recorded: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, core, world(), &failed).unwrap());
-        assert_eq!(recorded.warnings, vec![core_decls::pack::warnings::CODE_TESTS_FAILED]);
-        let replayed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
-        assert_eq!((replayed.row.map(|r| r.state), replayed.warnings), (Some(PackState::Active), vec![core_decls::pack::warnings::CODE_TESTS_FAILED]));
-        let passed = VerdictArgs { passed: true, ..failed };
-        assert!(output::<CatalogueAnswer>(&b.call(&RECORD_VERDICT, core, world(), &passed).unwrap()).warnings.is_empty(), "a passing verdict warns of nothing");
+        let failed = VerdictArgs {
+            pack: tasks.name.clone(),
+            hash: tasks.content_hash(),
+            passed: false,
+        };
+        let recorded: CatalogueAnswer =
+            output(&b.call(&RECORD_VERDICT, core, world(), &failed).unwrap());
+        assert_eq!(
+            recorded.warnings,
+            vec![core_decls::pack::warnings::CODE_TESTS_FAILED]
+        );
+        let replayed: CatalogueAnswer = output(
+            &b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+                .unwrap(),
+        );
+        assert_eq!(
+            (replayed.row.map(|r| r.state), replayed.warnings),
+            (
+                Some(PackState::Active),
+                vec![core_decls::pack::warnings::CODE_TESTS_FAILED]
+            )
+        );
+        let passed = VerdictArgs {
+            passed: true,
+            ..failed
+        };
+        assert!(
+            output::<CatalogueAnswer>(&b.call(&RECORD_VERDICT, core, world(), &passed).unwrap())
+                .warnings
+                .is_empty(),
+            "a passing verdict warns of nothing"
+        );
     }
 
     /// The hold is the Owner's (risky): a person who is not the Owner and holds no Grant naming the key is refused
@@ -873,8 +1620,17 @@ mod tests {
         let owner = b.person("owner", PersonKind::Human);
         let member = b.person("member", PersonKind::Human);
         b.owner(owner);
-        let on = core_decls::setting::SlotValue { key: HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
-        assert_eq!(b.call(&super::super::setting::SET, member, world(), &on).unwrap_err().word, core_setting::words::RISKY_NEEDS_OWNER);
+        let on = core_decls::setting::SlotValue {
+            key: HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+            place: core_setting::SettingPlace::Vault,
+            value: core_decls::setting::Value::Bool(true),
+        };
+        assert_eq!(
+            b.call(&super::super::setting::SET, member, world(), &on)
+                .unwrap_err()
+                .word,
+            core_setting::words::RISKY_NEEDS_OWNER
+        );
         hold_on(&mut b, owner);
     }
 
@@ -884,11 +1640,29 @@ mod tests {
         let mut b = Bench::new();
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);
-        let slot = core_setting::value_row_key(&HOLD_CODE_UNTIL_ITS_TESTS_PASS, &core_setting::SettingPlace::Vault);
-        b.apply(owner.id, Batch::new().put(core_rows::store::Draft::new(slot, core_setting::KIND_VALUE, world(), vec![0xff, 0x00, 0xfe]))).unwrap();
+        let slot = core_setting::value_row_key(
+            &HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+            &core_setting::SettingPlace::Vault,
+        );
+        b.apply(
+            owner.id,
+            Batch::new().put(core_rows::store::Draft::new(
+                slot,
+                core_setting::KIND_VALUE,
+                world(),
+                vec![0xff, 0x00, 0xfe],
+            )),
+        )
+        .unwrap();
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
-        assert_eq!((installed.row.map(|r| r.state), installed.warnings), (Some(PackState::Candidate), vec![]));
+        let installed: CatalogueAnswer = output(
+            &b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+                .unwrap(),
+        );
+        assert_eq!(
+            (installed.row.map(|r| r.state), installed.warnings),
+            (Some(PackState::Candidate), vec![])
+        );
     }
 
     /// A nested install (a pack's body calling `pack.install`, `called_by` set) reads the Owner's value of the hold, as
@@ -901,20 +1675,35 @@ mod tests {
         hold_on(&mut b, owner);
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
         let caller = Name::new("scouts");
-        let facts = crate::types::CoreFacts { called_by: Some(&caller), ..b.facts() };
+        let facts = crate::types::CoreFacts {
+            called_by: Some(&caller),
+            ..b.facts()
+        };
         let decl = pack_verb(&pv::INSTALL);
-        let frame = core_pack_api::ActInput { place: (decl.place == core_pack_api::PlaceFrom::Input).then_some(world()), args: tasks.encode(), ..Default::default() };
+        let frame = core_pack_api::ActInput {
+            place: (decl.place == core_pack_api::PlaceFrom::Input).then_some(world()),
+            args: tasks.encode(),
+            ..Default::default()
+        };
         let cx = ActContext {
             actor: owner,
             for_whom: owner,
             place: world(),
-            settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())].into_iter().collect(),
+            settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
+                .into_iter()
+                .collect(),
             at: core_rows::scope::Moment(100),
             act: super::super::testing::id("nested install"),
             scope: b.scope_the_gate_hands(&owner, &world()),
         };
-        let answer: CatalogueAnswer = output(&install(&cx, &b.store.snapshot(), &frame.encode(), &facts).expect("the nested install goes"));
-        assert_eq!((answer.row.map(|r| r.state), answer.warnings), (Some(PackState::Candidate), vec![]));
+        let answer: CatalogueAnswer = output(
+            &install(&cx, &b.store.snapshot(), &frame.encode(), &facts)
+                .expect("the nested install goes"),
+        );
+        assert_eq!(
+            (answer.row.map(|r| r.state), answer.warnings),
+            (Some(PackState::Candidate), vec![])
+        );
     }
 
     /// Card T13 and the second reader's finding on the install's give: the pack's own Grant is given
@@ -922,7 +1711,8 @@ mod tests {
     /// `grant.give`; the give is an effect of its own that the Gate can ask for; what is beyond is
     /// answered for one ask; a candidate is given nothing, so a dropped one keeps nothing.
     #[test]
-    fn the_commit_that_brings_a_pack_into_force_gives_what_the_mover_may_give_and_answers_the_rest() {
+    fn the_commit_that_brings_a_pack_into_force_gives_what_the_mover_may_give_and_answers_the_rest()
+    {
         let mut b = Bench::new();
         let owner = b.person("owner", PersonKind::Human);
         let member = b.person("member", PersonKind::Human);
@@ -931,24 +1721,53 @@ mod tests {
         let give: Vec<Name> = give_grant_decl().effects;
         // Someone who may not give: the pack is in force, nothing is given, the asked power is answered.
         let first = asking("notes", "notes.note", BodyForm::None);
-        assert!(b.reaches_raw(&pv::INSTALL, member, world(), first.encode()).is_empty());
-        let by_member = b.call_raw(&pv::INSTALL, member, world(), first.encode()).unwrap();
-        assert_eq!(output::<CatalogueAnswer>(&by_member).give_asked, vec![Name::new("memory.read")]);
+        assert!(
+            b.reaches_raw(&pv::INSTALL, member, world(), first.encode())
+                .is_empty()
+        );
+        let by_member = b
+            .call_raw(&pv::INSTALL, member, world(), first.encode())
+            .unwrap();
+        assert_eq!(
+            output::<CatalogueAnswer>(&by_member).give_asked,
+            vec![Name::new("memory.read")]
+        );
         // A candidate (a pack with code): nothing is given at its install, whoever installs it.
         let coded = asking("tasks", "tasks.task", BodyForm::Compiled);
-        assert!(b.reaches_raw(&pv::INSTALL, owner, world(), coded.encode()).is_empty(), "a candidate is given nothing");
-        let candidate: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), coded.encode()).unwrap());
+        assert!(
+            b.reaches_raw(&pv::INSTALL, owner, world(), coded.encode())
+                .is_empty(),
+            "a candidate is given nothing"
+        );
+        let candidate: CatalogueAnswer = output(
+            &b.call_raw(&pv::INSTALL, owner, world(), coded.encode())
+                .unwrap(),
+        );
         assert_eq!(candidate.row.map(|r| r.state), Some(PackState::Candidate));
         // The Owner's move that brings it into force gives: the effect of a give, and in a rooted vault one signed give.
-        let verdict = VerdictArgs { pack: Name::new("tasks"), hash: coded.content_hash(), passed: true };
+        let verdict = VerdictArgs {
+            pack: Name::new("tasks"),
+            hash: coded.content_hash(),
+            passed: true,
+        };
         let mut reached = b.reaches(&RECORD_VERDICT, owner, world(), &verdict);
         reached.sort();
         let mut wanted = give.clone();
         wanted.sort();
-        assert_eq!(reached, wanted, "the give is an effect of its own, judged as a give");
+        assert_eq!(
+            reached, wanted,
+            "the give is an effect of its own, judged as a give"
+        );
         b.folded.rooted = true;
         let passed = b.call(&RECORD_VERDICT, owner, world(), &verdict).unwrap();
-        assert_eq!(passed.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_grant::act_kinds::GIVE]);
+        assert_eq!(
+            passed
+                .acts
+                .iter()
+                .map(|d| d.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![core_grant::act_kinds::GIVE]
+        );
         assert!(output::<CatalogueAnswer>(&passed).give_asked.is_empty());
     }
 
@@ -964,45 +1783,115 @@ mod tests {
         hold_on(&mut b, owner); // the test is about code held until its verdict
         let core = core_decls::grant::Holder::machine(b.machine);
         let read = vec![Name::new("memory.read")];
-        let verdict = |d: &Declaration, passed| VerdictArgs { pack: d.name.clone(), hash: d.content_hash(), passed };
-        let row_of = |b: &Bench, d: &Declaration| core_pack::read_row(&b.view(), &d.name).unwrap().expect("its row").1;
+        let verdict = |d: &Declaration, passed| VerdictArgs {
+            pack: d.name.clone(),
+            hash: d.content_hash(),
+            passed,
+        };
+        let row_of = |b: &Bench, d: &Declaration| {
+            core_pack::read_row(&b.view(), &d.name)
+                .unwrap()
+                .expect("its row")
+                .1
+        };
         // The core records its own test run's verdict: the pack is given what its installer, the Owner, may give.
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
-        assert_eq!(row_of(&b, &tasks).gives[&tasks.content_hash()].installer, owner);
-        assert!(!b.reaches(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).is_empty(), "the core's record gives by the installer");
-        let recorded = b.call(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).unwrap();
-        assert!(recorded.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key.table.is_under(&Name::new("grant")))), "Grant's rows are in the verdict's commit");
-        assert!(output::<CatalogueAnswer>(&recorded).give_asked.is_empty(), "the Owner may give all of it");
+        b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+            .unwrap();
+        assert_eq!(
+            row_of(&b, &tasks).gives[&tasks.content_hash()].installer,
+            owner
+        );
+        assert!(
+            !b.reaches(&RECORD_VERDICT, core, world(), &verdict(&tasks, true))
+                .is_empty(),
+            "the core's record gives by the installer"
+        );
+        let recorded = b
+            .call(&RECORD_VERDICT, core, world(), &verdict(&tasks, true))
+            .unwrap();
+        assert!(
+            recorded
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key.table.is_under(&Name::new("grant")))),
+            "Grant's rows are in the verdict's commit"
+        );
+        assert!(
+            output::<CatalogueAnswer>(&recorded).give_asked.is_empty(),
+            "the Owner may give all of it"
+        );
         // With no root the same commit records the Grant it made against the hash that came into force.
         let came_with = row_of(&b, &tasks).came_with;
-        assert_eq!(came_with.values().collect::<Vec<_>>(), vec![&tasks.content_hash()], "one Grant, against the hash in force");
+        assert_eq!(
+            came_with.values().collect::<Vec<_>>(),
+            vec![&tasks.content_hash()],
+            "one Grant, against the hash in force"
+        );
         let made = came_with.keys().all(|id| recorded.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == RowKey::by_id(core_grant::rows::TABLE_GRANT, *id))));
         assert!(made, "and it is the Grant whose row this commit writes");
         // A refused candidate keeps nothing: no give, and the give its install carried is gone.
         let mail = asking("mail", "mail.message", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), mail.encode()).unwrap();
-        assert!(b.reaches(&RECORD_VERDICT, core, world(), &verdict(&mail, false)).is_empty());
-        b.call(&RECORD_VERDICT, core, world(), &verdict(&mail, false)).unwrap();
-        assert_eq!((row_of(&b, &mail).state, row_of(&b, &mail).gives.len()), (PackState::RefusedCandidate, 0));
+        b.call_raw(&pv::INSTALL, owner, world(), mail.encode())
+            .unwrap();
+        assert!(
+            b.reaches(&RECORD_VERDICT, core, world(), &verdict(&mail, false))
+                .is_empty()
+        );
+        b.call(&RECORD_VERDICT, core, world(), &verdict(&mail, false))
+            .unwrap();
+        assert_eq!(
+            (row_of(&b, &mail).state, row_of(&b, &mail).gives.len()),
+            (PackState::RefusedCandidate, 0)
+        );
         // Another hash does not use the first hash's give, and the one who makes the move does not widen it:
         // a member who may not give replaces the Owner's candidate, and the Owner's own verdict gives nothing.
         let lists = asking("lists", "lists.list", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), lists.encode()).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), lists.encode())
+            .unwrap();
         let mut other = lists.clone();
         other.version = Version::new(1, 0, 1);
-        b.call_raw(&pv::REPLACE, member, world(), other.encode()).unwrap();
-        assert_eq!(row_of(&b, &other).gives.iter().map(|(h, g)| (*h, g.installer)).collect::<Vec<_>>(), vec![(other.content_hash(), member)]);
-        assert!(b.reaches(&RECORD_VERDICT, owner, world(), &verdict(&other, true)).is_empty());
-        let by_owner: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, owner, world(), &verdict(&other, true)).unwrap());
-        assert_eq!(by_owner.give_asked, read, "what the installer may not give is one ask");
+        b.call_raw(&pv::REPLACE, member, world(), other.encode())
+            .unwrap();
+        assert_eq!(
+            row_of(&b, &other)
+                .gives
+                .iter()
+                .map(|(h, g)| (*h, g.installer))
+                .collect::<Vec<_>>(),
+            vec![(other.content_hash(), member)]
+        );
+        assert!(
+            b.reaches(&RECORD_VERDICT, owner, world(), &verdict(&other, true))
+                .is_empty()
+        );
+        let by_owner: CatalogueAnswer = output(
+            &b.call(&RECORD_VERDICT, owner, world(), &verdict(&other, true))
+                .unwrap(),
+        );
+        assert_eq!(
+            by_owner.give_asked, read,
+            "what the installer may not give is one ask"
+        );
         // An installer who lost the power to give between the install and the verdict gives nothing.
         let feeds = asking("feeds", "feeds.feed", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), feeds.encode()).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), feeds.encode())
+            .unwrap();
         b.owner(member);
-        assert!(b.reaches(&RECORD_VERDICT, core, world(), &verdict(&feeds, true)).is_empty());
-        let after: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, core, world(), &verdict(&feeds, true)).unwrap());
-        assert_eq!((after.row.map(|r| r.state), after.give_asked), (Some(PackState::Active), read), "in force, and all of it asked");
+        assert!(
+            b.reaches(&RECORD_VERDICT, core, world(), &verdict(&feeds, true))
+                .is_empty()
+        );
+        let after: CatalogueAnswer = output(
+            &b.call(&RECORD_VERDICT, core, world(), &verdict(&feeds, true))
+                .unwrap(),
+        );
+        assert_eq!(
+            (after.row.map(|r| r.state), after.give_asked),
+            (Some(PackState::Active), read),
+            "in force, and all of it asked"
+        );
     }
 
     /// A rooted vault: a give is a signed act, and the installer signs the install's commit alone. The
@@ -1015,16 +1904,47 @@ mod tests {
         hold_on(&mut b, owner); // the test is about code held until its verdict
         b.folded.rooted = true;
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        let installed = b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
+        let installed = b
+            .call_raw(&pv::INSTALL, owner, world(), tasks.encode())
+            .unwrap();
         // F17 (PK-7): the install act, naming the pin it installs, comes first; then the give.
-        assert_eq!(installed.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_pack::ACT_INSTALL, core_grant::act_kinds::GIVE]);
-        let named: core_pack::InstallAct = postcard::from_bytes(&installed.acts[0].payload).expect("the install act reads");
-        assert_eq!(named.pin, tasks.pin(), "the install act names the pin it installs");
+        assert_eq!(
+            installed
+                .acts
+                .iter()
+                .map(|d| d.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![core_pack::ACT_INSTALL, core_grant::act_kinds::GIVE]
+        );
+        let named: core_pack::InstallAct =
+            postcard::from_bytes(&installed.acts[0].payload).expect("the install act reads");
+        assert_eq!(
+            named.pin,
+            tasks.pin(),
+            "the install act names the pin it installs"
+        );
         // The bench folds no signed act, so the pack still lacks the power: the core's commit asks, and signs nothing.
         let core = core_decls::grant::Holder::machine(b.machine);
-        let passed = b.call(&RECORD_VERDICT, core, world(), &VerdictArgs { pack: tasks.name.clone(), hash: tasks.content_hash(), passed: true }).unwrap();
-        assert!(passed.acts.is_empty(), "the core signs nothing for the installer");
-        assert_eq!(output::<CatalogueAnswer>(&passed).give_asked, vec![Name::new("memory.read")]);
+        let passed = b
+            .call(
+                &RECORD_VERDICT,
+                core,
+                world(),
+                &VerdictArgs {
+                    pack: tasks.name.clone(),
+                    hash: tasks.content_hash(),
+                    passed: true,
+                },
+            )
+            .unwrap();
+        assert!(
+            passed.acts.is_empty(),
+            "the core signs nothing for the installer"
+        );
+        assert_eq!(
+            output::<CatalogueAnswer>(&passed).give_asked,
+            vec![Name::new("memory.read")]
+        );
     }
 
     /// PK7: a removal goes through Pack's one `removal`: the answer names the ports it halts, and
@@ -1036,11 +1956,21 @@ mod tests {
         b.owner(owner);
         let mut d = notes(Version::new(1, 0, 0));
         d.grant_asked.powers.insert(Name::new("memory.read"));
-        d.ports_offered = vec![core_pack_api::PortDecl::new(Name::new("notes.slot"), Name::new("notes.ask"), Name::new("notes.free"))];
+        d.ports_offered = vec![core_pack_api::PortDecl::new(
+            Name::new("notes.slot"),
+            Name::new("notes.ask"),
+            Name::new("notes.free"),
+        )];
         let filled = vec![Name::new("notes.slot")];
         // With no root the give is rows of Grant's; the bench's folded part is brought up to them by hand.
-        b.call_raw(&pv::INSTALL, owner, world(), d.encode()).unwrap();
-        let give = core_grant::fold::pack_give(crate::judge::pack_holder(&d.name).id, &d.grant_asked.powers, core_grant::Reach::Vault).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), d.encode())
+            .unwrap();
+        let give = core_grant::fold::pack_give(
+            crate::judge::pack_holder(&d.name).id,
+            &d.grant_asked.powers,
+            core_grant::Reach::Vault,
+        )
+        .unwrap();
         let (part, _) = core_grant::rows::apply_on_one_machine(
             &b.view(),
             &b.folded.grant,
@@ -1059,7 +1989,15 @@ mod tests {
         b.folded.rooted = true;
         let removed = b.call(&pv::REMOVE, owner, world(), &d.name).unwrap();
         assert_eq!(output::<CatalogueAnswer>(&removed).halted, filled);
-        assert_eq!(removed.acts.iter().map(|a| a.kind.clone()).collect::<Vec<_>>(), vec![core_grant::act_kinds::TAKE_BACK], "the pack's Grant ends in the removal's commit");
+        assert_eq!(
+            removed
+                .acts
+                .iter()
+                .map(|a| a.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![core_grant::act_kinds::TAKE_BACK],
+            "the pack's Grant ends in the removal's commit"
+        );
     }
 
     /// Card T17: an accepted upgrade that declares a new job arms it in the commit that puts the new pin in force.
@@ -1068,34 +2006,78 @@ mod tests {
         let mut b = Bench::new();
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);
-        b.call_raw(&pv::INSTALL, owner, world(), notes(Version::new(1, 0, 0)).encode()).unwrap();
+        b.call_raw(
+            &pv::INSTALL,
+            owner,
+            world(),
+            notes(Version::new(1, 0, 0)).encode(),
+        )
+        .unwrap();
         let mut v2 = notes(Version::new(2, 0, 0));
         v2.body = BodyForm::Compiled;
-        let job = core_decls::schedule::JobDecl::new(Name::new("notes.tidy"), core_decls::schedule::When::Every { period_ms: 60_000 });
+        let job = core_decls::schedule::JobDecl::new(
+            Name::new("notes.tidy"),
+            core_decls::schedule::When::Every { period_ms: 60_000 },
+        );
         v2.jobs.push(job.clone());
-        b.call_raw(&pv::UPGRADE, owner, world(), v2.encode()).unwrap();
+        b.call_raw(&pv::UPGRADE, owner, world(), v2.encode())
+            .unwrap();
         let due = core_schedule::DueKey::new(job.name.clone(), None).row_key();
-        assert!(b.view().get(&due).is_none(), "an upgrade that waits arms nothing");
-        b.call(&RECORD_VERDICT, owner, world(), &VerdictArgs { pack: Name::new("notes"), hash: v2.content_hash(), passed: true }).unwrap();
+        assert!(
+            b.view().get(&due).is_none(),
+            "an upgrade that waits arms nothing"
+        );
+        b.call(
+            &RECORD_VERDICT,
+            owner,
+            world(),
+            &VerdictArgs {
+                pack: Name::new("notes"),
+                hash: v2.content_hash(),
+                passed: true,
+            },
+        )
+        .unwrap();
         assert!(b.view().get(&due).is_none(), "a tested upgrade still waits");
-        let accepted = upgrade_accepted(&b.view(), &b.facts(), &Name::new("notes"), true, world()).expect("the upgrade is accepted");
-        assert_eq!(row_after(&accepted, &Name::new("notes")).and_then(|r| r.pin_in_force()), Some(v2.pin()));
-        assert!(accepted.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == due)), "the new job's first due row is in the commit that accepts the upgrade");
+        let accepted = upgrade_accepted(&b.view(), &b.facts(), &Name::new("notes"), true, world())
+            .expect("the upgrade is accepted");
+        assert_eq!(
+            row_after(&accepted, &Name::new("notes")).and_then(|r| r.pin_in_force()),
+            Some(v2.pin())
+        );
+        assert!(
+            accepted
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key == due)),
+            "the new job's first due row is in the commit that accepts the upgrade"
+        );
     }
 
     #[test]
     fn an_upgrade_answers_with_what_it_wants_more() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
-        b.call_raw(&pv::INSTALL, ana, world(), notes(Version::new(1, 0, 0)).encode()).unwrap();
+        b.call_raw(
+            &pv::INSTALL,
+            ana,
+            world(),
+            notes(Version::new(1, 0, 0)).encode(),
+        )
+        .unwrap();
         let mut v2 = notes(Version::new(2, 0, 0));
         // Card T15: a power asked for resolves in the table of powers; the core's power to read does.
         v2.grant_asked.powers.insert(Name::new("memory.read"));
-        let upgraded: CatalogueAnswer = output(&b.call_raw(&pv::UPGRADE, ana, world(), v2.encode()).unwrap());
+        let upgraded: CatalogueAnswer =
+            output(&b.call_raw(&pv::UPGRADE, ana, world(), v2.encode()).unwrap());
         let widening = upgraded.widening.expect("an upgrade says what it widens");
         assert!(widening.powers.contains(&Name::new("memory.read")));
         let row = upgraded.row.expect("the row after the upgrade");
-        assert_eq!(row.upgrade.map(|u| u.pin), Some(v2.pin()), "the new version waits beside the pin (PK-6)");
+        assert_eq!(
+            row.upgrade.map(|u| u.pin),
+            Some(v2.pin()),
+            "the new version waits beside the pin (PK-6)"
+        );
     }
 
     #[test]
@@ -1105,8 +2087,18 @@ mod tests {
         let mut bad = notes(Version::new(1, 0, 0));
         bad.name = Name::new("memory");
         bad.kinds.clear();
-        assert_eq!(b.call_raw(&pv::INSTALL, ana, world(), bad.encode()).unwrap_err().word, core_pack::words::RESERVED_NAME);
-        assert_eq!(b.call_raw(&pv::INSTALL, ana, world(), vec![1, 2, 3]).unwrap_err().word, core_pack::words::DECLARATION_UNREADABLE);
+        assert_eq!(
+            b.call_raw(&pv::INSTALL, ana, world(), bad.encode())
+                .unwrap_err()
+                .word,
+            core_pack::words::RESERVED_NAME
+        );
+        assert_eq!(
+            b.call_raw(&pv::INSTALL, ana, world(), vec![1, 2, 3])
+                .unwrap_err()
+                .word,
+            core_pack::words::DECLARATION_UNREADABLE
+        );
     }
 
     #[test]
@@ -1115,14 +2107,31 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         let mut coded = notes(Version::new(1, 0, 0));
         coded.body = BodyForm::Compiled;
-        b.call_raw(&pv::INSTALL, ana, world(), coded.encode()).unwrap();
-        b.call(&pv::LIFT_HOLD, ana, world(), &Name::new("notes")).unwrap();
+        b.call_raw(&pv::INSTALL, ana, world(), coded.encode())
+            .unwrap();
+        b.call(&pv::LIFT_HOLD, ana, world(), &Name::new("notes"))
+            .unwrap();
         let told = listing(&b.view(), Some(&[]));
-        assert_eq!(told.packs[0].here, Some(BodyHereAnswer::PassedOn), "no body here matches its pin");
-        let body = BodyHere { name: coded.name.clone(), version: coded.version, hash: coded.content_hash() };
-        assert_eq!(listing(&b.view(), Some(&[body])).packs[0].here, Some(BodyHereAnswer::Active));
-        let asked: CatalogueListing = output(&b.call(&LIST_CATALOGUE, ana, world(), &Nothing).unwrap());
-        assert_eq!(asked.packs[0].here, None, "the verb's body is not told the bodies this machine has");
+        assert_eq!(
+            told.packs[0].here,
+            Some(BodyHereAnswer::PassedOn),
+            "no body here matches its pin"
+        );
+        let body = BodyHere {
+            name: coded.name.clone(),
+            version: coded.version,
+            hash: coded.content_hash(),
+        };
+        assert_eq!(
+            listing(&b.view(), Some(&[body])).packs[0].here,
+            Some(BodyHereAnswer::Active)
+        );
+        let asked: CatalogueListing =
+            output(&b.call(&LIST_CATALOGUE, ana, world(), &Nothing).unwrap());
+        assert_eq!(
+            asked.packs[0].here, None,
+            "the verb's body is not told the bodies this machine has"
+        );
     }
 
     #[test]
@@ -1131,7 +2140,10 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         let verbs: Vec<VerbListed> = output(&b.call(&LIST_VERBS, ana, world(), &Nothing).unwrap());
         assert_eq!(verbs.len(), b.tables.verbs.len());
-        let install = verbs.iter().find(|v| v.name == pv::INSTALL).expect("the install verb is listed");
+        let install = verbs
+            .iter()
+            .find(|v| v.name == pv::INSTALL)
+            .expect("the install verb is listed");
         assert_eq!(install.owner, core_pack::CORE);
         assert!(install.writes);
     }
