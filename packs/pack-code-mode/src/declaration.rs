@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, checker, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::roles::MEMBER;
+use core_pack_api::decls::grant::{owner_open_key, roles::MEMBER};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
@@ -121,6 +121,16 @@ fn setup_detail() -> KeyDecl {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(default), CompareRule::NotComparable);
+    let owner_open = |verb: Name| {
+        KeyDecl::new(
+            owner_open_key(verb.as_str()).expect("codemode verb has an opening key"),
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky()
+    };
     vec![
         // Ruling (a): RISKY (outside text steering an agent); on is the strictest.
         KeyDecl::new(keys::OUTSIDE_CODE_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter)
@@ -131,5 +141,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::RUN_DEADLINE_MS, defaults::RUN_DEADLINE_MS),
         int(keys::RESULT_INLINE_BYTES, defaults::RESULT_INLINE_BYTES),
         int(keys::RESULT_SEARCH_CONTEXT_BYTES, defaults::RESULT_SEARCH_CONTEXT_BYTES),
+        owner_open(verbs::STATUS),
+        owner_open(verbs::EXECUTE),
+        owner_open(verbs::RESUME),
     ]
 }

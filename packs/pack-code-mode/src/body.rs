@@ -112,15 +112,13 @@ impl Ran {
 }
 
 impl RunState {
-    // As for vault.receipts, only a direct Owner can see the call identifying the act.
+    // As for vault.receipts, only a direct call with Owner access sees the held act id.
     // Project the stored end for each reader, not just for the starter at execution.
-    fn visible_to(self, cx: &ActContext, core: &dyn CoreCalls) -> Self {
+    fn visible_to(self, core: &dyn CoreCalls) -> Self {
         match self {
-            Self::EndedOnHeld { held } => {
-                let allowed = !core.called_by_a_body()
-                    && cx.actor_is_owner(&core.owners().unwrap_or_default());
-                Self::EndedOnHeld { held: held.filter(|_| allowed) }
-            }
+            Self::EndedOnHeld { held } => Self::EndedOnHeld {
+                held: held.filter(|_| !core.called_by_a_body() && core.owner_access().is_open()),
+            },
             state => state,
         }
     }
@@ -320,7 +318,7 @@ impl CodeModeBody {
         };
         let total = journal.len() as u64 + calls.len() as u64;
         let batch = self.end_rows(view, core, cx, stored, &calls, &end, batch)?;
-        let state = state.visible_to(cx, core);
+        let state = state.visible_to(core);
         let diagnostics = attempt.diagnostics(cx, core, stored, declarations_dts);
         Ok(run_answer(stored.run, state, total, output, diagnostics, batch))
     }
@@ -442,7 +440,7 @@ impl CodeModeBody {
     fn status(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
         let stored = shown_run(cx, view, core, args.run)?;
         let mut status = status_of(cx, view, &stored, end_of(cx, view, args.run)?)?;
-        status.state = status.state.visible_to(cx, core);
+        status.state = status.state.visible_to(core);
         Ok(Answer { output: forms::encode(&status), ..Answer::default() })
     }
 

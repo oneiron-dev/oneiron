@@ -24,9 +24,24 @@ fn the_pin_is_stable_and_every_error_word_is_under_the_packs_name() {
 #[test]
 fn the_outside_code_review_key_is_the_one_risky_key() {
     let d = declaration();
-    let risky: Vec<_> = d.keys.iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name.clone()).collect();
+    let verb_openings: std::collections::BTreeSet<_> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    // Ruling (a) checks the pack's own keys, excluding per-verb opening keys.
+    let own_keys: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|key| !verb_openings.contains(&key.name))
+        .collect();
+    let risky: Vec<_> = own_keys
+        .iter()
+        .filter(|key| key.set_by == SetBy::Risky)
+        .map(|key| key.name.clone())
+        .collect();
     assert_eq!(risky, vec![keys::OUTSIDE_CODE_REVIEW]);
-    assert_eq!(d.keys.len(), 6);
+    assert_eq!(own_keys.len(), 6);
 }
 
 /// R6: the saved program has no settled home and is not declared; the pack asks for no Grant of its own (CMODE-2).
