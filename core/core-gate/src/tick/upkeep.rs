@@ -33,6 +33,7 @@ pub(super) fn idle_past_retention(gate: &Gate, reader: &[u8], now: Moment) -> bo
 /// prunes nothing: a longer retention loses no reader's place; a threshold that cannot be read
 /// compacts nothing (a compaction loses no row, so waiting costs only room).
 pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
+    super::markers::latch_stale_vector_markers(gate);
     match feed_retention_ms(gate) {
         Ok(ms) => {
             if let Err(r) = crate::commit::prune_feed(gate, pass.times.recording, ms) {

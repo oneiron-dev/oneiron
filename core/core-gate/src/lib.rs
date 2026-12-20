@@ -233,6 +233,9 @@ pub struct Gate {
     /// Atomic launch-cut draft staged by `call::to_the_end` right before `held::hold_act` and
     /// consumed by `commit::land_with_outcomes` in the same held commit. Memory of this call only.
     pub(crate) pending_hold_cut: Option<(types::CallId, core_rows::store::Draft)>,
+    /// Bound home index embedder, `NoAnswer` deferral and pre-prune stale-witness state: memory of
+    /// this open Gate only, dropped when the Gate drops.
+    pub(crate) index_embedder: IndexEmbedderState,
 }
 
 /// The most turn rows [`Gate::turns_came_in`] keeps in memory.
@@ -299,6 +302,7 @@ impl Gate {
             came_in_from,
             steps_now: None,
             pending_hold_cut: None,
+            index_embedder: IndexEmbedderState::default(),
         }
     }
 
@@ -417,4 +421,46 @@ pub struct ChangedPack {
     pub linked: core_pack_api::Version,
     /// What the linked declaration asks beyond the one in force.
     pub asks: core_pack::Widening,
+}
+
+/// One bound home index embedder owned directly by [`Gate`] (no global static map), so dropping
+/// the Gate releases the registry, [`host::model_channel::ModelPath`] and runtime transport.
+pub(crate) struct BoundIndexEmbedder {
+    pub(crate) embedder: std::sync::Weak<dyn core_memory::index::Embedder + Send + Sync>,
+    pub(crate) registry: Arc<host::model_channel::Registry>,
+    pub(crate) path: host::model_channel::ModelPath,
+    pub(crate) generation: u64,
+}
+
+/// Exact state under which a `WORK_VECTOR` marker received `VectorFill::NoAnswer`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeferredVectorWork {
+    pub(crate) binding_gen: u64,
+    pub(crate) session_gen: core_base::fingerprint::Id,
+    pub(crate) space: core_base::fingerprint::Id,
+    pub(crate) marker_token: core_base::fingerprint::Id,
+    pub(crate) text_version: core_base::fingerprint::Id,
+    pub(crate) source_version: core_base::fingerprint::Id,
+}
+
+/// Exact `(marker_token, text_version, source_version)` tuple observed stale in the store feed
+/// before feed pruning, kept for the life of this open [`Gate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StaleVectorWitness {
+    pub(crate) marker_token: core_base::fingerprint::Id,
+    pub(crate) text_version: core_base::fingerprint::Id,
+    pub(crate) source_version: core_base::fingerprint::Id,
+}
+
+/// Gate-owned binding, `NoAnswer` deferral and pre-prune stale-witness state for `WORK_VECTOR`.
+#[derive(Default)]
+pub(crate) struct IndexEmbedderState {
+    pub(crate) binding: Option<BoundIndexEmbedder>,
+    pub(crate) next_binding_gen: u64,
+    pub(crate) deferred_no_answer: std::collections::BTreeMap<Vec<u8>, DeferredVectorWork>,
+    pub(crate) stale_witnesses: std::collections::BTreeMap<Vec<u8>, StaleVectorWitness>,
+    pub(crate) indexed_revisions: std::collections::BTreeMap<
+        core_rows::store::RowKey,
+        (core_base::fingerprint::Id, core_base::fingerprint::Id),
+    >,
 }

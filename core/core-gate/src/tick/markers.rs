@@ -16,7 +16,7 @@ use core_checkin::{AskId, AskRow, AskState, Reply};
 use core_base::fingerprint::Id;
 mod model_index;
 
-pub(super) use model_index::has_runnable_vector_work;
+pub(super) use model_index::{has_runnable_vector_work, latch_stale_vector_markers};
 
 use core_memory::index::Embedder;
 use core_base::register::{Name, Refusal};
@@ -680,17 +680,19 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// `memory.index.vector`: with no embedder port the markers stay (the port's empty state: no
 /// vectors; the word index and the graph walk answer meanwhile).
 fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
-    let Some(embedder) = model_index::bound_home_embedder(gate) else {
+    let Some(ready) = model_index::bound_home_embedder(gate) else {
         return;
     };
-    for marker in gate.store.markers(&core_memory::index::WORK_VECTOR) {
-        if !model_index::marker_is_runnable(gate, &marker, pass.times) {
+    let markers = gate.store.markers(&core_memory::index::WORK_VECTOR);
+    model_index::prune_marker_state(gate, &markers);
+    for marker in markers {
+        if !model_index::marker_is_runnable(gate, &marker, &ready, pass.times) {
             continue;
         }
         if !pass.take() {
             return;
         }
-        match vector_one(gate, &marker, embedder.as_ref(), pass.times) {
+        match vector_one(gate, &marker, ready.embedder.as_ref(), pass.times) {
             Ok(Some(done)) => {
                 pass.landed(done);
                 pass.drained(1);
@@ -744,12 +746,56 @@ fn index_family(gate: &mut Gate, pass: &mut Pass<'_>, work: Name) {
 /// One marker of index entries owed. A key that names no row can never be drained: its marker is
 /// cleared alone and the report says so.
 pub(crate) fn index_one(gate: &mut Gate, marker: &Marker, times: Times) -> Result<crate::types::CommitDone, Refusal> {
-    let commit = CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());
-    let commit = match core_memory::index::decode_row_key(&marker.key) {
-        Some(row) => commit.batch(core_memory::index_arrived(&gate.store.snapshot(), &row, &gate.tables.kinds)),
-        None => commit,
-    };
-    land(gate, commit, times)
+    use core_rows::store::{Expectation, View as _};
+    let snap = gate.store.snapshot();
+    let decoded = core_memory::index::decode_row_key(&marker.key);
+    let indexed_key = decoded.as_ref().and_then(|row| {
+        if row.table == core_memory::shapes::TABLE_DOCUMENT {
+            core_memory::keys::entity_of_document_key(row).map(core_memory::entity_key)
+        } else {
+            Some(row.clone())
+        }
+    });
+    let source_version = indexed_key
+        .as_ref()
+        .and_then(|key| snap.get(key).map(|row| row.version()));
+    let mut commit = CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());
+    if let Some(ref row) = decoded {
+        let mut batch = core_memory::index_arrived(&snap, row, &gate.tables.kinds);
+        if let Some(row_ver) = snap.get(row).map(|r| r.version())
+            && !batch.expects.iter().any(|e| e.key == *row)
+        {
+            batch.expects.push(Expectation {
+                key: row.clone(),
+                is: Expected::Version(row_ver),
+            });
+        }
+        if let (Some(target), Some(ver)) = (&indexed_key, source_version)
+            && !batch.expects.iter().any(|e| e.key == *target)
+        {
+            batch.expects.push(Expectation {
+                key: target.clone(),
+                is: Expected::Version(ver),
+            });
+        }
+        commit = commit.batch(batch);
+    }
+    let done = land(gate, commit, times)?;
+    if let Some(target) = indexed_key {
+        let after = gate.store.snapshot();
+        let tkey = core_memory::index::text_key(&core_memory::index::encode_row_key(&target));
+        match (after.get(&tkey), source_version) {
+            (Some(text_row), Some(ver)) => {
+                gate.index_embedder
+                    .indexed_revisions
+                    .insert(target, (text_row.version(), ver));
+            }
+            _ => {
+                gate.index_embedder.indexed_revisions.remove(&target);
+            }
+        }
+    }
+    Ok(done)
 }
 
 // ---------------------------------------------------------------------------------------------
