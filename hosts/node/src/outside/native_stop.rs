@@ -45,8 +45,12 @@ const SIGCONT: i32 = 18;
 const SIGSTOP: i32 = 19;
 const SIGTERM_MASK: u64 = 1u64 << (SIGTERM - 1);
 const POLLIN: i16 = 1;
+const EPERM: i32 = 1;
+const ESRCH: i32 = 3;
 const EINTR: i32 = 4;
+const P_PIDFD: u32 = 3;
 const WNOHANG: i32 = 1;
+const WEXITED: i32 = 4;
 const CLOSE_RANGE_CLOEXEC: c_long = 4;
 const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
 const SYS_PIDFD_OPEN: c_long = 434;
@@ -64,6 +68,24 @@ static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 // falling back to `$1`, its descendants and its group.
 const NATIVE_WATCH: &str = r#"t_spawn=$(date +%s%3N 2>/dev/null || echo 0)
 now=0
+proc_start() {
+  ps_pid="$1"
+  ps_st=""
+  ps_pgrp=""
+  read -r ps_line < "/proc/$ps_pid/stat" 2>/dev/null || return 1
+  ps_rest="${ps_line##*) }"
+  set -- $ps_rest
+  [ "$#" -ge 20 ] || return 1
+  ps_pgrp="$3"
+  shift 19
+  ps_st="$1"
+  [ -n "$ps_st" ]
+}
+root_st=""
+if proc_start "$1"
+then
+  root_st="$ps_st"
+fi
 read line
 t0=$(date +%s%3N 2>/dev/null || echo 0)
 me=$(stat -L -c %d:%i /proc/self/ns/pid 2>/dev/null)
@@ -75,6 +97,8 @@ termed=" "
 termed_at=" "
 seen_at=" "
 host_termed=0
+host_tracked=" "
+host_termed_ents=" "
 i=0
 elapsed_ms() {
   if [ "$t0" -gt 0 ]
@@ -408,31 +432,195 @@ step_guest_term() {
     fi
   done
 }
-kill_host_tree() {
-  sig="$1"
-  q="$2"
-  all=""
-  while [ -n "$q" ]
+root_live() {
+  rl_pid="$1"
+  is_live "$rl_pid" || return 1
+  if [ -n "$root_st" ]
+  then
+    proc_start "$rl_pid" || return 1
+    [ "$ps_st" = "$root_st" ] || return 1
+  fi
+  return 0
+}
+pgid_live() {
+  pl_pg="$1"
+  if kill -0 -- "-$pl_pg" 2>/dev/null
+  then
+    return 0
+  fi
+  pl_err=$(kill -0 -- "-$pl_pg" 2>&1)
+  case "$pl_err" in
+    *"Operation not permitted"*|*"not permitted"*) return 0 ;;
+  esac
+  return 1
+}
+pgid_has_non_zombie() {
+  pnz_target="$1"
+  for pnz_f in /proc/[0-9]*/stat
   do
-    next=""
-    for p in $q
+    [ -r "$pnz_f" ] || continue
+    read -r pnz_line < "$pnz_f" 2>/dev/null || continue
+    pnz_rest="${pnz_line##*) }"
+    set -- $pnz_rest
+    [ "${3:-}" = "$pnz_target" ] || continue
+    [ "${1:-}" != "Z" ] && [ "${1:-}" != "X" ] && return 0
+  done
+  return 1
+}
+scan_host_tree() {
+  sh_root="$1"
+  sh_q=""
+  sh_kept=" "
+  if root_live "$sh_root"
+  then
+    sh_q="$sh_root"
+  fi
+  for sh_ent in $host_tracked
+  do
+    sh_p="${sh_ent%%:*}"
+    sh_s="${sh_ent#*:}"
+    if is_live "$sh_p" && proc_start "$sh_p" && [ "$ps_st" = "$sh_s" ] && [ "$(stat -L -c %d:%i "/proc/$sh_p/ns/pid" 2>/dev/null)" = "$me" ]
+    then
+      case "$sh_kept" in
+        *" $sh_ent "*) ;;
+        *) sh_kept="$sh_kept$sh_ent " ;;
+      esac
+      sh_q="$sh_q $sh_p"
+    fi
+  done
+  if pgid_live "$sh_root"
+  then
+    for sh_f in /proc/[0-9]*/stat
     do
-      all="$p $all"
-      for c in "/proc/$p"/task/*/children
+      [ -r "$sh_f" ] || continue
+      read -r sh_line < "$sh_f" 2>/dev/null || continue
+      sh_rest="${sh_line##*) }"
+      set -- $sh_rest
+      [ "${3:-}" = "$sh_root" ] || continue
+      [ "${1:-}" != "Z" ] && [ "${1:-}" != "X" ] || continue
+      sh_p="${sh_f#/proc/}"
+      sh_p="${sh_p%/stat}"
+      [ "$#" -ge 20 ] || continue
+      shift 19
+      sh_s="$1"
+      [ "$(stat -L -c %d:%i "/proc/$sh_p/ns/pid" 2>/dev/null)" = "$me" ] || continue
+      if [ "$sh_p" != "$sh_root" ]
+      then
+        sh_ent="$sh_p:$sh_s"
+        case "$sh_kept" in
+          *" $sh_ent "*) ;;
+          *) sh_kept="$sh_kept$sh_ent " ;;
+        esac
+      fi
+      sh_q="$sh_q $sh_p"
+    done
+  fi
+  sh_seen=" "
+  while [ -n "$sh_q" ]
+  do
+    sh_next=""
+    for sh_p in $sh_q
+    do
+      case "$sh_seen" in
+        *" $sh_p "*) continue ;;
+      esac
+      sh_seen="$sh_seen$sh_p "
+      for sh_c in "/proc/$sh_p"/task/*/children
       do
-        [ -r "$c" ] || continue
-        kids=""
-        read -r kids < "$c" 2>/dev/null || true
-        [ -n "$kids" ] && next="$next $kids"
+        [ -r "$sh_c" ] || continue
+        sh_kids=""
+        read -r sh_kids < "$sh_c" 2>/dev/null || true
+        for sh_k in $sh_kids
+        do
+          case "$sh_seen" in
+            *" $sh_k "*) continue ;;
+          esac
+          [ "$(stat -L -c %d:%i "/proc/$sh_k/ns/pid" 2>/dev/null)" = "$me" ] || continue
+          if is_live "$sh_k" && proc_start "$sh_k"
+          then
+            sh_ent="$sh_k:$ps_st"
+            case "$sh_kept" in
+              *" $sh_ent "*) ;;
+              *) sh_kept="$sh_kept$sh_ent " ;;
+            esac
+            sh_next="$sh_next $sh_k"
+          fi
+        done
       done
     done
-    q="$next"
+    sh_q="$sh_next"
   done
-  for p in $all
+  host_tracked="$sh_kept"
+}
+host_tracked_live() {
+  for ht_ent in $host_tracked
   do
-    kill "-$sig" "$p" 2>/dev/null || true
+    ht_p="${ht_ent%%:*}"
+    ht_s="${ht_ent#*:}"
+    if is_live "$ht_p" && proc_start "$ht_p" && [ "$ps_st" = "$ht_s" ] && [ "$(stat -L -c %d:%i "/proc/$ht_p/ns/pid" 2>/dev/null)" = "$me" ]
+    then
+      return 0
+    fi
   done
-  kill "-$sig" -- "-$2" 2>/dev/null || true
+  return 1
+}
+term_new_host_tree() {
+  tn_root="$1"
+  scan_host_tree "$tn_root"
+  for tn_ent in $host_tracked
+  do
+    case "$host_termed_ents" in
+      *" $tn_ent "*) continue ;;
+    esac
+    tn_p="${tn_ent%%:*}"
+    tn_s="${tn_ent#*:}"
+    if proc_start "$tn_p" && [ "$ps_st" = "$tn_s" ] && [ "$(stat -L -c %d:%i "/proc/$tn_p/ns/pid" 2>/dev/null)" = "$me" ]
+    then
+      host_termed_ents="$host_termed_ents$tn_ent "
+      kill -TERM "$tn_p" 2>/dev/null || true
+    fi
+  done
+}
+kill_host_tree() {
+  sig="$1"
+  kh_root="$2"
+  scan_host_tree "$kh_root"
+  if [ "$sig" = "TERM" ]
+  then
+    kill -TERM -- "-$kh_root" 2>/dev/null || true
+    if root_live "$kh_root" && proc_start "$kh_root" && [ "$ps_pgrp" != "$kh_root" ]
+    then
+      kill -TERM "$kh_root" 2>/dev/null || true
+    fi
+    for kh_ent in $host_tracked
+    do
+      case "$host_termed_ents" in
+        *" $kh_ent "*) continue ;;
+      esac
+      kh_p="${kh_ent%%:*}"
+      kh_s="${kh_ent#*:}"
+      if proc_start "$kh_p" && [ "$ps_st" = "$kh_s" ] && [ "$(stat -L -c %d:%i "/proc/$kh_p/ns/pid" 2>/dev/null)" = "$me" ]
+      then
+        host_termed_ents="$host_termed_ents$kh_ent "
+        [ "$ps_pgrp" != "$kh_root" ] && kill -TERM "$kh_p" 2>/dev/null || true
+      fi
+    done
+  else
+    for kh_ent in $host_tracked
+    do
+      kh_p="${kh_ent%%:*}"
+      kh_s="${kh_ent#*:}"
+      if proc_start "$kh_p" && [ "$ps_st" = "$kh_s" ] && [ "$(stat -L -c %d:%i "/proc/$kh_p/ns/pid" 2>/dev/null)" = "$me" ]
+      then
+        kill "-$sig" "$kh_p" 2>/dev/null || true
+      fi
+    done
+    if root_live "$kh_root"
+    then
+      kill "-$sig" "$kh_root" 2>/dev/null || true
+    fi
+    kill "-$sig" -- "-$kh_root" 2>/dev/null || true
+  fi
 }
 find_init "$1"
 if [ -n "$init" ] && [ -n "$ns" ]
@@ -444,7 +632,7 @@ then
   kill_host_tree TERM "$1"
   host_termed=1
 fi
-while is_live "$1" || ns_alive
+while root_live "$1" || ns_alive || pgid_live "$1" || host_tracked_live
 do
   elapsed_ms
   [ "$el" -ge 2000 ] && break
@@ -462,6 +650,8 @@ do
   then
     kill_host_tree TERM "$1"
     host_termed=1
+  else
+    term_new_host_tree "$1"
   fi
 done
 find_init "$1"
@@ -469,26 +659,35 @@ if [ -n "$init" ] && [ -n "$ns" ]
 then
   cur=$(stat -L -c %d:%i "/proc/$init/ns/pid" 2>/dev/null)
   [ "$cur" = "$ns" ] && kill -KILL "$init" 2>/dev/null
-fi
-j=0
-while [ "$j" -lt 8 ]
-do
-  if ! is_live "$1" && ! ns_alive
-  then
-    break
-  fi
-  if [ -n "$init" ] && [ -n "$ns" ]
-  then
+  j=0
+  while [ "$j" -lt 8 ]
+  do
+    if ! root_live "$1" && ! ns_alive
+    then
+      break
+    fi
     cur=$(stat -L -c %d:%i "/proc/$init/ns/pid" 2>/dev/null)
     [ "$cur" = "$ns" ] && kill -KILL "$init" 2>/dev/null
-  fi
-  sleep 0.05
-  j=$((j + 1))
-done
-if is_live "$1"
-then
+    sleep 0.05
+    j=$((j + 1))
+  done
+fi
+k=0
+z_ticks=0
+while root_live "$1" || pgid_live "$1" || host_tracked_live
+do
   kill_host_tree KILL "$1"
-fi"#;
+  if ! root_live "$1" && ! host_tracked_live && ! pgid_has_non_zombie "$1"
+  then
+    z_ticks=$((z_ticks + 1))
+    [ "$z_ticks" -ge 10 ] && break
+  else
+    z_ticks=0
+  fi
+  k=$((k + 1))
+  [ "$k" -ge 200 ] && break
+  sleep 0.05
+done"#;
 
 type ReadFn = Arc<dyn Fn() -> Option<Instant> + Send + Sync>;
 
@@ -1189,6 +1388,7 @@ struct GraceState {
     initial_pids: Option<BTreeSet<u32>>,
     first_seen: BTreeMap<u32, Instant>,
     termed: BTreeMap<u32, Instant>,
+    host_termed_tokens: BTreeSet<u64>,
     host_termed: bool,
 }
 
@@ -1201,6 +1401,7 @@ impl GraceState {
             initial_pids: None,
             first_seen: BTreeMap::new(),
             termed: BTreeMap::new(),
+            host_termed_tokens: BTreeSet::new(),
             host_termed: false,
         }
     }
@@ -1212,12 +1413,31 @@ impl GraceState {
     }
 }
 
+struct TrackedHost {
+    token: u64,
+    fd: OwnedFd,
+}
+
+impl TrackedHost {
+    fn new(fd: OwnedFd) -> Self {
+        Self {
+            token: RUN_SEQ.fetch_add(1, Ordering::Relaxed),
+            fd,
+        }
+    }
+}
+
+fn host_stop_complete(root_reaped: bool, tracked_empty: bool, pgid_is_alive: bool) -> bool {
+    root_reaped && tracked_empty && !pgid_is_alive
+}
+
 struct RunningChild {
     child: Option<Child>,
+    root_pgid: u32,
     pidfd: Option<OwnedFd>,
     watcher: Option<Child>,
     host_ns: Option<NsId>,
-    tracked_host: BTreeMap<u32, OwnedFd>,
+    tracked_host: BTreeMap<u32, TrackedHost>,
     seen_ns: BTreeMap<NsId, File>,
 }
 
@@ -1232,6 +1452,7 @@ impl RunningChild {
         };
         Some(Self {
             child: Some(child),
+            root_pgid: pid,
             pidfd,
             watcher: Some(watcher),
             host_ns: ns_of_pid(std::process::id()),
@@ -1248,19 +1469,38 @@ impl RunningChild {
     }
 
     fn scan_tree(&mut self) {
-        if let Some(root) = self.child.as_ref().map(Child::id) {
-            track_host_descendants(root, self.host_ns, &mut self.tracked_host);
+        self.scan_tree_inner(self.child.is_none());
+    }
+
+    fn scan_tree_including_pgid(&mut self) {
+        self.scan_tree_inner(true);
+    }
+
+    fn scan_tree_inner(&mut self, include_pgid: bool) {
+        prune_tracked_host(&mut self.tracked_host);
+        let root_pid = self.child.as_ref().map(Child::id);
+        if let Some(root) = root_pid {
+            track_host_descendants_from(root, self.host_ns, &mut self.tracked_host);
             collect_child_namespaces(root, self.host_ns, &mut self.seen_ns);
+        }
+        if include_pgid && self.seen_ns.is_empty() {
+            track_host_pgid_members(
+                self.root_pgid,
+                root_pid,
+                self.host_ns,
+                &mut self.tracked_host,
+            );
         }
         let tracked: Vec<u32> = self
             .tracked_host
             .iter()
-            .filter_map(|(&pid, pfd)| (!pidfd_exited(pfd)).then_some(pid))
+            .filter_map(|(&pid, entry)| (!pidfd_exited(&entry.fd)).then_some(pid))
             .collect();
         for pid in tracked {
-            track_host_descendants(pid, self.host_ns, &mut self.tracked_host);
+            track_host_descendants_from(pid, self.host_ns, &mut self.tracked_host);
             collect_child_namespaces(pid, self.host_ns, &mut self.seen_ns);
         }
+        prune_tracked_host(&mut self.tracked_host);
     }
 
     fn wait_or_cancel(
@@ -1310,12 +1550,17 @@ impl RunningChild {
     }
 
     fn terminate_and_drain(&mut self, kill_at: Instant, watch: &mut Watch<'_>, poll_read: bool) {
-        let Some(pid) = self.child.as_ref().map(Child::id) else {
+        let pid = self.root_pgid;
+        if self.child.is_none()
+            && self.seen_ns.is_empty()
+            && self.host_descendants_empty()
+            && !pgid_alive(pid)
+        {
             self.drain_all();
             self.stop_watcher();
             return;
-        };
-        self.scan_tree();
+        }
+        self.scan_tree_including_pgid();
         let mut grace = GraceState::new(Instant::now(), kill_at);
         self.step_grace(pid, &mut grace);
         if !self.wait_grace(pid, &mut grace, watch, poll_read) {
@@ -1333,11 +1578,19 @@ impl RunningChild {
         }
         if !grace.host_termed {
             signal_group(pid, SIGTERM);
-            signal_tracked_host(&self.tracked_host, &mut grace.termed, SIGTERM);
+            signal_tracked_host(&self.tracked_host, &mut grace.host_termed_tokens, SIGTERM);
             grace.host_termed = true;
         } else {
-            signal_tracked_host(&self.tracked_host, &mut grace.termed, SIGTERM);
+            signal_tracked_host(&self.tracked_host, &mut grace.host_termed_tokens, SIGTERM);
         }
+    }
+
+    fn is_drained_during_grace(&mut self, pid: u32) -> bool {
+        let root_reaped = self.try_reap();
+        if !root_reaped {
+            return false;
+        }
+        host_stop_complete(true, self.host_descendants_empty(), pgid_alive(pid))
     }
 
     fn wait_grace(
@@ -1352,8 +1605,8 @@ impl RunningChild {
             if Instant::now() >= grace.kill_at {
                 break;
             }
-            self.scan_tree();
-            if self.try_reap() && self.host_descendants_empty() {
+            self.scan_tree_including_pgid();
+            if self.is_drained_during_grace(pid) {
                 return true;
             }
             self.step_grace(pid, grace);
@@ -1361,32 +1614,42 @@ impl RunningChild {
             if left.is_zero() {
                 break;
             }
-            wait_pidfd(&self.pidfd, left.min(KILL_POLL));
+            if self.child.is_some() {
+                wait_pidfd(&self.pidfd, left.min(KILL_POLL));
+            } else {
+                thread::sleep(left.min(KILL_POLL));
+            }
         }
-        self.scan_tree();
-        self.try_reap() && self.host_descendants_empty()
+        self.scan_tree_including_pgid();
+        self.is_drained_during_grace(pid)
     }
 
     fn host_descendants_empty(&self) -> bool {
-        self.tracked_host.values().all(pidfd_exited)
+        self.tracked_host
+            .values()
+            .all(|entry| pidfd_exited(&entry.fd))
     }
 
     fn force_kill(&mut self, pid: u32) {
-        self.scan_tree();
+        self.scan_tree_including_pgid();
         // Kill guest PID 1 first (SIGKILL overrides SIGSTOP immediately) so Linux atomically ends
         // the entire namespace and `wait_on` / `sandbox-run` reap cleanly without orphaned zombies.
         kill_all_in_namespaces(&self.seen_ns);
         let reap_until = Instant::now() + REAP_GRACE;
         while !self.seen_ns.is_empty() && Instant::now() < reap_until {
-            self.scan_tree();
-            if self.try_reap() {
+            self.scan_tree_including_pgid();
+            if self.is_drained_during_grace(pid) {
                 return;
             }
             kill_all_in_namespaces(&self.seen_ns);
             let left = reap_until.saturating_duration_since(Instant::now());
-            wait_pidfd(&self.pidfd, left.min(Duration::from_millis(5)));
+            if self.child.is_some() {
+                wait_pidfd(&self.pidfd, left.min(Duration::from_millis(5)));
+            } else {
+                thread::sleep(left.min(Duration::from_millis(5)));
+            }
         }
-        self.scan_tree();
+        self.scan_tree_including_pgid();
         kill_all_in_namespaces(&self.seen_ns);
         kill_tracked_children(&self.tracked_host);
         signal_group(pid, SIGKILL);
@@ -1395,10 +1658,40 @@ impl RunningChild {
         }
     }
 
+    fn drain_pgid(&mut self) {
+        let mut zombie_only_since: Option<Instant> = None;
+        while pgid_alive(self.root_pgid) {
+            if let Some(child) = self.child.as_mut()
+                && matches!(child.try_wait(), Ok(Some(_)))
+            {
+                self.child = None;
+            }
+            self.scan_tree_including_pgid();
+            kill_tracked_children(&self.tracked_host);
+            signal_group(self.root_pgid, SIGKILL);
+            drain_tracked_children(&mut self.tracked_host);
+            reap_pgid_zombies(self.root_pgid, self.host_ns);
+            if !pgid_alive(self.root_pgid) {
+                return;
+            }
+            if !pgid_has_non_zombie(self.root_pgid) {
+                let since = *zombie_only_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= ZOMBIE_DRAIN_CAP {
+                    return;
+                }
+            } else {
+                zombie_only_since = None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn drain_all(&mut self) {
-        self.scan_tree();
+        self.scan_tree_including_pgid();
         drain_namespaces(&self.seen_ns);
-        drain_tracked_children(&self.tracked_host);
+        drain_tracked_children(&mut self.tracked_host);
+        self.drain_pgid();
+        drain_tracked_children(&mut self.tracked_host);
         drain_namespaces(&self.seen_ns);
     }
 
@@ -1416,8 +1709,8 @@ impl RunningChild {
 
 impl Drop for RunningChild {
     fn drop(&mut self) {
-        if let Some(pid) = self.child.as_ref().map(Child::id) {
-            self.force_kill(pid);
+        if self.child.is_some() || !self.host_descendants_empty() || pgid_alive(self.root_pgid) {
+            self.force_kill(self.root_pgid);
         }
         self.drain_all();
         self.stop_watcher();
@@ -1556,7 +1849,42 @@ fn direct_children(pid: u32) -> Vec<u32> {
     kids
 }
 
-fn track_host_descendants(root: u32, host_ns: Option<NsId>, tracked: &mut BTreeMap<u32, OwnedFd>) {
+struct ProcStatBasic {
+    zombie: bool,
+    ppid: u32,
+    pgrp: u32,
+}
+
+fn proc_stat_basic(pid: u32) -> Option<ProcStatBasic> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?;
+    let ppid = fields.next()?.parse::<u32>().ok()?;
+    let pgrp = fields.next()?.parse::<u32>().ok()?;
+    Some(ProcStatBasic {
+        zombie: state.starts_with('Z') || state.starts_with('X'),
+        ppid,
+        pgrp,
+    })
+}
+
+fn prune_tracked_host(tracked: &mut BTreeMap<u32, TrackedHost>) {
+    tracked.retain(|_, entry| {
+        if pidfd_exited(&entry.fd) {
+            reap_pidfd(&entry.fd);
+            false
+        } else {
+            true
+        }
+    });
+}
+
+fn track_host_descendants_from(
+    root: u32,
+    host_ns: Option<NsId>,
+    tracked: &mut BTreeMap<u32, TrackedHost>,
+) {
     let mut visited = BTreeSet::new();
     let mut queue = direct_children(root);
     while let Some(pid) = queue.pop() {
@@ -1567,14 +1895,141 @@ fn track_host_descendants(root: u32, host_ns: Option<NsId>, tracked: &mut BTreeM
         if !same_ns {
             continue;
         }
-        if !tracked.contains_key(&pid)
+        let needs_open = match tracked.get(&pid) {
+            Some(existing) if !pidfd_exited(&existing.fd) => false,
+            Some(existing) => {
+                reap_pidfd(&existing.fd);
+                tracked.remove(&pid);
+                true
+            }
+            None => true,
+        };
+        if needs_open
             && let Some(pfd) = open_pidfd(pid)
             && is_descendant_of(pid, root)
             && !pidfd_exited(&pfd)
         {
-            tracked.insert(pid, pfd);
+            tracked.insert(pid, TrackedHost::new(pfd));
         }
         queue.extend(direct_children(pid));
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn track_host_descendants(
+    root: u32,
+    host_ns: Option<NsId>,
+    tracked: &mut BTreeMap<u32, TrackedHost>,
+) {
+    prune_tracked_host(tracked);
+    track_host_descendants_from(root, host_ns, tracked);
+}
+
+fn track_host_pgid_members(
+    pgid: u32,
+    exclude_root: Option<u32>,
+    host_ns: Option<NsId>,
+    tracked: &mut BTreeMap<u32, TrackedHost>,
+) {
+    if !pgid_alive(pgid) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if exclude_root == Some(pid) {
+            continue;
+        }
+        let Some(st) = proc_stat_basic(pid) else {
+            continue;
+        };
+        if st.pgrp != pgid || st.zombie {
+            continue;
+        }
+        let same_ns = host_ns.is_none() || ns_of_pid(pid) == host_ns;
+        if !same_ns {
+            continue;
+        }
+        let needs_open = match tracked.get(&pid) {
+            Some(existing) if !pidfd_exited(&existing.fd) => false,
+            Some(existing) => {
+                reap_pidfd(&existing.fd);
+                tracked.remove(&pid);
+                true
+            }
+            None => true,
+        };
+        if needs_open
+            && let Some(pfd) = open_pidfd(pid)
+            && proc_stat_basic(pid).is_some_and(|cur| cur.pgrp == pgid && !cur.zombie)
+            && (host_ns.is_none() || ns_of_pid(pid) == host_ns)
+            && !pidfd_exited(&pfd)
+        {
+            tracked.insert(pid, TrackedHost::new(pfd));
+        }
+    }
+}
+
+fn pgid_has_non_zombie(pgid: u32) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if proc_stat_basic(pid).is_some_and(|st| st.pgrp == pgid && !st.zombie) {
+            return true;
+        }
+    }
+    false
+}
+
+fn reap_pgid_zombies(pgid: u32, host_ns: Option<NsId>) {
+    if !pgid_alive(pgid) {
+        return;
+    }
+    let me = std::process::id();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Some(st) = proc_stat_basic(pid) else {
+            continue;
+        };
+        if st.pgrp != pgid || !st.zombie || st.ppid != me {
+            continue;
+        }
+        if host_ns.is_some() && ns_of_pid(pid) != host_ns {
+            continue;
+        }
+        let Some(pfd) = open_pidfd(pid) else {
+            continue;
+        };
+        if proc_stat_basic(pid).is_some_and(|cur| cur.pgrp == pgid && cur.zombie && cur.ppid == me)
+            && (host_ns.is_none() || ns_of_pid(pid) == host_ns)
+        {
+            reap_pidfd(&pfd);
+        }
     }
 }
 
@@ -1823,15 +2278,11 @@ fn step_guest_term(namespaces: &BTreeMap<NsId, File>, grace: &mut GraceState) ->
     true
 }
 
-fn signal_tracked_host(
-    tracked: &BTreeMap<u32, OwnedFd>,
-    termed: &mut BTreeMap<u32, Instant>,
-    sig: i32,
-) {
-    for (&pid, pfd) in tracked {
-        if !termed.contains_key(&pid) && !pidfd_exited(pfd) {
-            pidfd_signal(pfd, sig);
-            termed.insert(pid, Instant::now());
+fn signal_tracked_host(tracked: &BTreeMap<u32, TrackedHost>, termed: &mut BTreeSet<u64>, sig: i32) {
+    for entry in tracked.values() {
+        if !termed.contains(&entry.token) && !pidfd_exited(&entry.fd) {
+            pidfd_signal(&entry.fd, sig);
+            termed.insert(entry.token);
         }
     }
 }
@@ -1847,29 +2298,28 @@ fn kill_all_in_namespaces(namespaces: &BTreeMap<NsId, File>) {
     }
 }
 
-fn kill_tracked_children(tracked: &BTreeMap<u32, OwnedFd>) {
-    for pfd in tracked.values() {
-        if !pidfd_exited(pfd) {
-            pidfd_signal(pfd, SIGKILL);
+fn kill_tracked_children(tracked: &BTreeMap<u32, TrackedHost>) {
+    for entry in tracked.values() {
+        if !pidfd_exited(&entry.fd) {
+            pidfd_signal(&entry.fd, SIGKILL);
         }
     }
 }
 
-fn drain_tracked_children(tracked: &BTreeMap<u32, OwnedFd>) {
-    let me = std::process::id();
-    for (&pid, pfd) in tracked {
+fn drain_tracked_children(tracked: &mut BTreeMap<u32, TrackedHost>) {
+    kill_tracked_children(tracked);
+    for entry in tracked.values() {
         loop {
-            if proc_status(pid).is_some_and(|st| st.zombie && st.ppid == me) {
-                reap_specific(pid);
+            reap_pidfd(&entry.fd);
+            if pidfd_exited(&entry.fd) {
+                reap_pidfd(&entry.fd);
                 break;
             }
-            if pidfd_exited(pfd) {
-                break;
-            }
-            pidfd_signal(pfd, SIGKILL);
-            wait_pidfd_ref(pfd, Duration::from_millis(10));
+            pidfd_signal(&entry.fd, SIGKILL);
+            wait_pidfd_ref(&entry.fd, Duration::from_millis(10));
         }
     }
+    prune_tracked_host(tracked);
 }
 
 fn drain_namespaces(namespaces: &BTreeMap<NsId, File>) {
@@ -1925,11 +2375,21 @@ struct PollFd {
     revents: i16,
 }
 
+#[repr(C, align(8))]
+struct SigInfo {
+    si_signo: i32,
+    si_errno: i32,
+    si_code: i32,
+    _pad: i32,
+    _rest: [u64; 14],
+}
+
 unsafe extern "C" {
     fn syscall(number: c_long, ...) -> c_long;
     fn kill(pid: i32, sig: i32) -> i32;
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: i32) -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn waitid(idtype: u32, id: u32, infop: *mut SigInfo, options: i32) -> i32;
 }
 
 fn reap_specific(pid: u32) {
@@ -1939,9 +2399,52 @@ fn reap_specific(pid: u32) {
     let mut status = 0i32;
     #[allow(unsafe_code)]
     // SAFETY: `status` is a valid stack pointer; called only for a verified zombie reparented
-    // to this process from this run's pinned namespace or tracked host descendants.
+    // to this process from this run's pinned namespace.
     unsafe {
         waitpid(pid, &raw mut status, WNOHANG);
+    }
+}
+
+fn reap_pidfd(fd: &OwnedFd) -> bool {
+    let Ok(raw) = u32::try_from(fd.as_raw_fd()) else {
+        return false;
+    };
+    loop {
+        let mut info = SigInfo {
+            si_signo: 0,
+            si_errno: 0,
+            si_code: 0,
+            _pad: 0,
+            _rest: [0; 14],
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: `fd` is an open pidfd owned by the caller, and `info` is a valid zero-initialized
+        // 128-byte `siginfo_t`; `P_PIDFD` binds reaping strictly to that exact process instance.
+        let rc = unsafe { waitid(P_PIDFD, raw, &raw mut info, WEXITED | WNOHANG) };
+        if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(EINTR) {
+            continue;
+        }
+        return rc == 0 && info.si_signo != 0;
+    }
+}
+
+fn pgid_alive(pgid: u32) -> bool {
+    let Ok(group) = i32::try_from(pgid) else {
+        return false;
+    };
+    if group <= 0 {
+        return false;
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: `kill(-group, 0)` only probes process-group existence without delivering a signal.
+    let rc = unsafe { kill(-group, 0) };
+    if rc == 0 {
+        return true;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(EPERM) => true,
+        Some(ESRCH) => false,
+        _ => false,
     }
 }
 
@@ -2057,6 +2560,20 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn host_stop_complete_requires_root_tracked_and_pgid_empty(
+            root_reaped in any::<bool>(),
+            tracked_empty in any::<bool>(),
+            pgid_is_alive in any::<bool>(),
+        ) {
+            let complete = host_stop_complete(root_reaped, tracked_empty, pgid_is_alive);
+            if pgid_is_alive || !root_reaped || !tracked_empty {
+                prop_assert!(!complete);
+            } else {
+                prop_assert!(complete);
+            }
+        }
+
         #[test]
         fn deadline_tightening_is_monotonic_and_respects_within_ms(
             deadline_ms in 0u64..10_000,
@@ -2224,5 +2741,148 @@ mod tests {
             &termed,
             Duration::from_millis(500),
         ));
+    }
+
+    #[test]
+    fn tracked_host_pruning_and_reused_pid_replacement() {
+        use std::io::{BufRead, BufReader};
+
+        let mut root = Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & echo $!; wait; read dummy"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn root shell");
+        let stdout = root.stdout.take().expect("root stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("read child pid");
+        let live_child_pid: u32 = line.trim().parse().expect("parse child pid");
+
+        let wait_limit = Instant::now() + Duration::from_secs(2);
+        while !direct_children(root.id()).contains(&live_child_pid) {
+            assert!(Instant::now() < wait_limit, "child did not appear");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // Create a real exited pidfd to simulate a stale entry whose numeric PID was reused.
+        let mut short = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn short child");
+        let stale_fd = open_pidfd(short.id()).expect("open stale pidfd");
+        let _ = short.wait();
+        assert!(pidfd_exited(&stale_fd), "short child pidfd must be exited");
+
+        let stale = TrackedHost::new(stale_fd);
+        let stale_token = stale.token;
+        let mut tracked = BTreeMap::new();
+        tracked.insert(live_child_pid, stale);
+        let mut termed_tokens = BTreeSet::from([stale_token]);
+
+        let host_ns = ns_of_pid(std::process::id());
+        track_host_descendants(root.id(), host_ns, &mut tracked);
+
+        let replaced = tracked
+            .get(&live_child_pid)
+            .expect("reused PID must be replaced with a fresh live pidfd");
+        assert_ne!(replaced.token, stale_token);
+        assert!(!pidfd_exited(&replaced.fd));
+
+        // Signalling must fire on the replacement even though the stale token was already termed.
+        signal_tracked_host(&tracked, &mut termed_tokens, SIGTERM);
+        let term_limit = Instant::now() + Duration::from_secs(2);
+        while !pidfd_exited(&tracked[&live_child_pid].fd) {
+            assert!(
+                Instant::now() < term_limit,
+                "replacement child did not exit on SIGTERM"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // Next scan prunes the exited entry so tracked_host drops back to empty.
+        track_host_descendants(root.id(), host_ns, &mut tracked);
+        assert!(
+            tracked.is_empty(),
+            "exited tracked_host pidfd was not pruned"
+        );
+
+        let _ = root.kill();
+        let _ = root.wait();
+    }
+
+    #[test]
+    fn drain_tracked_children_reaps_only_pidfd_bound_instance() {
+        // Stale exited pidfd A placed under unrelated zombie child B's PID must NEVER reap B.
+        let mut child_a = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child A");
+        let pidfd_a = open_pidfd(child_a.id()).expect("open pidfd A");
+        let _ = child_a.wait();
+        assert!(pidfd_exited(&pidfd_a));
+
+        let mut unrelated_b = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn unrelated child B");
+        let b_pid = unrelated_b.id();
+        let me = std::process::id();
+        let wait_limit = Instant::now() + Duration::from_secs(2);
+        while !proc_status(b_pid).is_some_and(|st| st.zombie && st.ppid == me) {
+            assert!(Instant::now() < wait_limit, "child B did not become zombie");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let mut tracked = BTreeMap::new();
+        tracked.insert(b_pid, TrackedHost::new(pidfd_a));
+        drain_tracked_children(&mut tracked);
+        assert!(
+            tracked.is_empty(),
+            "stale pidfd must be pruned during drain"
+        );
+
+        // Unrelated child B must still be unreaped so its own owner reaps it cleanly.
+        let b_status = unrelated_b
+            .try_wait()
+            .expect("unrelated child B must not have been reaped by stale pidfd")
+            .expect("unrelated child B must still be waiting as zombie");
+        assert!(b_status.success());
+
+        // Positive case: a genuine pidfd-bound zombie child IS reaped by `drain_tracked_children`.
+        let mut owned_c = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn owned child C");
+        let c_pid = owned_c.id();
+        let pidfd_c = open_pidfd(c_pid).expect("open pidfd C");
+        let wait_limit = Instant::now() + Duration::from_secs(2);
+        while !proc_status(c_pid).is_some_and(|st| st.zombie && st.ppid == me) {
+            assert!(Instant::now() < wait_limit, "child C did not become zombie");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let mut tracked_c = BTreeMap::new();
+        tracked_c.insert(c_pid, TrackedHost::new(pidfd_c));
+        drain_tracked_children(&mut tracked_c);
+        assert!(tracked_c.is_empty());
+        assert!(
+            owned_c.try_wait().is_err(),
+            "pidfd-bound zombie child C should already be reaped by waitid(P_PIDFD)"
+        );
     }
 }

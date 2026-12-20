@@ -199,6 +199,48 @@ fn assert_tree_empty_independently(dir: &Path) {
     }
 }
 
+fn proc_stat_pgrp(pid: u32) -> Option<(bool, u32)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?;
+    let _ppid = fields.next()?;
+    let pgrp = fields.next()?.parse::<u32>().ok()?;
+    Some((state.starts_with('Z') || state.starts_with('X'), pgrp))
+}
+
+fn pgid_counts(pgid: u32) -> (usize, usize) {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return (0, 0);
+    };
+    let mut live = 0;
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if let Some((zombie, pgrp)) = proc_stat_pgrp(pid)
+            && pgrp == pgid
+        {
+            total += 1;
+            if !zombie {
+                live += 1;
+            }
+        }
+    }
+    (live, total)
+}
+
+fn open_fd_count() -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("read /proc/self/fd")
+        .count()
+}
+
 fn denied_wire_mismatches(dir: &Path, marker: &Path, later: Instant) {
     let action = id("admit");
     let base = wire_req(dir, "admit", "touch ran", false, true, false);
@@ -1020,23 +1062,282 @@ fn exercise_real_git_tree_and_admitted_act() {
     );
 }
 
+const OWNERS_PGID_STUBBORN_CMD: &str = r#"/bin/sh -c '
+  trap "" TERM
+  echo $$ > child_pid
+  touch child_ready
+  while true
+  do
+    printf + >> beats
+    sleep 0.025
+  done
+' >/dev/null 2>&1 </dev/null &
+echo $$ > root_pid
+touch ready
+while true
+do
+  sleep 0.5
+done
+"#;
+
+const OWNERS_TRAP_PGID_CMD: &str = r#"echo $$ > root_pid
+trap '
+  trap "" TERM
+  /bin/sh -c "
+    echo \$\$ > child_pid
+    touch child_ready
+    while true
+    do
+      printf + >> beats
+      sleep 0.025
+    done
+  " >/dev/null 2>&1 </dev/null &
+  touch parent_term
+  exit 0
+' TERM
+touch ready
+while true
+do
+  sleep 0.05
+done
+"#;
+
+fn read_pid_file(path: &Path) -> Option<u32> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+}
+
+fn exercise_owners_controller_loss_pgid_survivor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut ctrl = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "native_stop", "--nocapture"])
+        .env("FIXTURE_CONTROLLER", dir)
+        .env("FIXTURE_CONTROLLER_MODE", "owners_pgid_stubborn")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until(
+        Instant::now() + 10 * SECOND,
+        "owners_pgid_stubborn ready",
+        || {
+            dir.join("ready").exists()
+                && dir.join("child_ready").exists()
+                && dir.join("beats").exists()
+                && read_pid_file(&dir.join("root_pid")).is_some()
+                && read_pid_file(&dir.join("child_pid")).is_some()
+        },
+    );
+    let root_pid = read_pid_file(&dir.join("root_pid")).unwrap();
+    let child_pid = read_pid_file(&dir.join("child_pid")).unwrap();
+    assert_ne!(child_pid, root_pid, "child must be distinct from root sh");
+    assert_eq!(
+        proc_stat_pgrp(child_pid),
+        Some((false, root_pid)),
+        "stubborn child must share root process group"
+    );
+
+    let lost = Instant::now();
+    ctrl.kill().unwrap();
+    let _ = ctrl.wait();
+
+    wait_until(
+        Instant::now() + 4 * SECOND,
+        "owners_pgid_stubborn empty",
+        || pgid_counts(root_pid) == (0, 0) && proc_stat_pgrp(child_pid).is_none(),
+    );
+    let empty_elapsed = lost.elapsed();
+    assert!(
+        empty_elapsed < 4 * SECOND,
+        "owners controller loss took {empty_elapsed:?}"
+    );
+    assert!(
+        empty_elapsed >= Duration::from_millis(1800),
+        "owners controller loss skipped 2 s TERM grace: {empty_elapsed:?}"
+    );
+    assert_tree_empty_independently(dir);
+}
+
+fn exercise_owners_trap_spawned_pgid_survivor(trigger: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tag = format!("owners_trap_{trigger}");
+    let req = wire_req(dir, &tag, OWNERS_TRAP_PGID_CMD, true, false, false);
+    let bytes = encode(&req);
+    let far = Instant::now() + 30 * SECOND;
+    let alive = Arc::new(AtomicBool::new(true));
+    let cutoff = Arc::new(std::sync::Mutex::new(far));
+    let alive_c = alive.clone();
+    let cutoff_c = cutoff.clone();
+
+    let port = ProcessPort::default().with_native_stop(id(&tag), &bytes, far, move || {
+        if !alive_c.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(*cutoff_c.lock().unwrap())
+    });
+    let clone_port = port.clone();
+    let bytes_c = bytes.clone();
+    let tag_c = tag.clone();
+    let handle = thread::spawn(move || port.send(id(&tag_c), &bytes_c));
+
+    wait_until(
+        Instant::now() + 10 * SECOND,
+        &format!("owners_trap/{trigger} ready"),
+        || dir.join("ready").exists() && read_pid_file(&dir.join("root_pid")).is_some(),
+    );
+    let root_pid = read_pid_file(&dir.join("root_pid")).unwrap();
+
+    let set_at = Instant::now();
+    let t_trigger = match trigger {
+        "revoked" => {
+            alive.store(false, Ordering::Release);
+            set_at
+        }
+        "short_lease" => {
+            let target = set_at + Duration::from_millis(1200);
+            *cutoff.lock().unwrap() = target;
+            target
+        }
+        other => panic!("unknown owners trigger {other}"),
+    };
+
+    wait_until(
+        Instant::now() + 5 * SECOND,
+        &format!("owners_trap/{trigger} child_ready"),
+        || {
+            dir.join("parent_term").exists()
+                && dir.join("child_ready").exists()
+                && dir.join("beats").exists()
+                && read_pid_file(&dir.join("child_pid")).is_some()
+        },
+    );
+    let child_pid = read_pid_file(&dir.join("child_pid")).unwrap();
+    assert_ne!(child_pid, root_pid);
+
+    if trigger == "revoked" {
+        // Root sh has already exited via `exit 0`; the slot must remain held while the PGID
+        // member is still alive during grace.
+        let concurrent = clone_port.send(id(&tag), &bytes);
+        assert!(
+            matches!(concurrent, SendOutcome::Failed { .. }),
+            "slot released while PGID survivor still active: {concurrent:?}"
+        );
+    }
+
+    let outcome = handle.join().unwrap();
+    let done_at = Instant::now();
+    assert_not_success(&outcome);
+
+    // Zero PGID members must remain before `send()` returns and releases the slot.
+    assert_eq!(
+        pgid_counts(root_pid),
+        (0, 0),
+        "owners_trap/{trigger}: PGID {root_pid} still had members when send() returned"
+    );
+    assert!(
+        proc_stat_pgrp(child_pid).is_none(),
+        "owners_trap/{trigger}: trap child {child_pid} still alive when send() returned"
+    );
+
+    if trigger == "revoked" {
+        let done_elapsed = done_at.saturating_duration_since(t_trigger);
+        assert!(
+            done_elapsed >= Duration::from_millis(1800),
+            "owners_trap/{trigger}: returned early before 2 s grace: {done_elapsed:?}"
+        );
+        assert!(
+            done_elapsed < 4 * SECOND,
+            "owners_trap/{trigger}: took too long: {done_elapsed:?}"
+        );
+    } else {
+        assert!(
+            done_at + Duration::from_millis(50) >= t_trigger,
+            "owners_trap/{trigger}: returned early before deadline"
+        );
+        let past_deadline = done_at.saturating_duration_since(t_trigger);
+        assert!(
+            past_deadline < Duration::from_millis(500),
+            "owners_trap/{trigger}: outlived deadline by {past_deadline:?}"
+        );
+    }
+    assert_tree_empty_independently(dir);
+}
+
+fn exercise_owners_short_lived_children_fd_bounded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cmd =
+        "i=0\nwhile [ \"$i\" -lt 90 ]\ndo\n  sleep 0.03\n  i=$((i + 1))\ndone\necho done_90\n";
+    let req = wire_req(dir, "owners_fd", cmd, true, false, false);
+    let bytes = encode(&req);
+    let far = Instant::now() + 30 * SECOND;
+    let port =
+        ProcessPort::default().with_native_stop(id("owners_fd"), &bytes, far, move || Some(far));
+
+    let baseline_fds = open_fd_count();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_c = done.clone();
+    let bytes_c = bytes.clone();
+    let handle = thread::spawn(move || {
+        let out = port.send(id("owners_fd"), &bytes_c);
+        done_c.store(true, Ordering::Release);
+        out
+    });
+
+    let mut peak_fds = baseline_fds;
+    while !done.load(Ordering::Acquire) {
+        peak_fds = peak_fds.max(open_fd_count());
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let res = body(handle.join().unwrap());
+    assert_eq!(res["exit"], json!(0));
+    assert_eq!(res["out"], json!(["done_90"]));
+
+    let after_fds = open_fd_count();
+    assert!(
+        peak_fds <= baseline_fds + 24,
+        "open FD count grew excessively during 90 short-lived children: baseline={baseline_fds}, peak={peak_fds}"
+    );
+    assert!(
+        after_fds <= baseline_fds + 4,
+        "open FD count leaked after run: baseline={baseline_fds}, after={after_fds}"
+    );
+}
+
 fn run_controller_fixture(dir: &Path, mode: &str) {
-    let cmd = match mode {
-        "sh_esc" => SH_ESC_CMD.to_string(),
-        "sh_h1" => SH_H1_CMD.to_string(),
-        "py_h2" => "touch started
+    let (owners, fenced, cmd) = match mode {
+        "owners_pgid_stubborn" => (true, false, OWNERS_PGID_STUBBORN_CMD.to_string()),
+        "sh_esc" => (false, true, SH_ESC_CMD.to_string()),
+        "sh_h1" => (false, true, SH_H1_CMD.to_string()),
+        "py_h2" => (
+            false,
+            true,
+            "touch started
 /usr/bin/python3 -I -S fixture.py stubborn_redir
 echo late > late_write
 "
-        .to_string(),
-        "py_coop_redir" => "touch started
+            .to_string(),
+        ),
+        "py_coop_redir" => (
+            false,
+            true,
+            "touch started
 /usr/bin/python3 -I -S fixture.py coop_redir >/dev/null 2>&1
 echo late > late_write
 "
-        .to_string(),
-        _ => format!("exec /usr/bin/python3 -I -S fixture.py {mode}"),
+            .to_string(),
+        ),
+        _ => (
+            false,
+            true,
+            format!("exec /usr/bin/python3 -I -S fixture.py {mode}"),
+        ),
     };
-    let req = wire_req(dir, "ctrl", &cmd, false, true, false);
+    let req = wire_req(dir, "ctrl", &cmd, owners, fenced, false);
     let bytes = encode(&req);
     let far = Instant::now() + 30 * SECOND;
     let port = ProcessPort::default().with_native_stop(id("ctrl"), &bytes, far, move || Some(far));
@@ -1125,6 +1426,10 @@ fn native_stop() {
     exercise_controller_loss("sh_h1");
     exercise_controller_loss("py_h2");
     exercise_controller_loss("py_coop_redir");
+    exercise_owners_controller_loss_pgid_survivor();
+    exercise_owners_trap_spawned_pgid_survivor("revoked");
+    exercise_owners_trap_spawned_pgid_survivor("short_lease");
+    exercise_owners_short_lived_children_fd_bounded();
 
     // Verify both neighbours stayed intact throughout every stop and finish cleanly.
     fs::write(plain_dir.join("finish"), b"1").unwrap();
