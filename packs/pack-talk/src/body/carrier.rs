@@ -208,6 +208,28 @@ fn at_of(title: &str) -> Option<u64> {
     title.rsplit(' ').next().and_then(|last| last.parse().ok())
 }
 
+fn is_valid_entry_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Extract the due timer's `wake-entry:` selector: `None` when absent, `Some(name)` when one valid
+/// tag is present, `Some("")` when malformed or repeated.
+fn wake_entry_from_tags(tags: &[String]) -> Option<String> {
+    let mut found: Option<&str> = None;
+    for tag in tags {
+        let Some(name) = tag.strip_prefix("wake-entry:") else {
+            continue;
+        };
+        if found.is_some() || !is_valid_entry_name(name) {
+            return Some(String::new());
+        }
+        found = Some(name);
+    }
+    found.map(str::to_owned)
+}
+
 /// Admission is all or nothing. Only the exact world can use the Vault setting;
 /// durations must also fit the recording clock's milliseconds.
 fn limits(call: &Call<'_>) -> Option<[u64; 3]> {
@@ -364,12 +386,14 @@ pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval
 
     let mut later = None;
     let mut wake_due = None;
+    let mut wake_entry = None;
     if let Some(w) = newest_wake.filter(|w| !taken(w.id)) {
         let at = at_of(&w.title);
         let reason = one_line(&text_of(call, w.id), 160);
         match at {
             Some(at) if at <= call.cx.at.0 / 1_000 => {
                 wake_due = Some(w.id);
+                wake_entry = wake_entry_from_tags(&w.tags);
                 due.get_or_insert_with(|| format!("the wake the lead set: {reason}"));
             }
             _ => later = Some((at, reason)),
@@ -393,6 +417,7 @@ pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval
         takes: mark.takes,
         clock,
         watch_ids: watched.ids(),
+        entry: (!paused).then_some(wake_entry).flatten(),
     };
     Ok(WakeEval {
         control,
@@ -480,7 +505,7 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
     let mut eval = evaluate_wake(call, &args)?;
     let event = eval.apply_tool_event(call, &args);
     let paused = matches!(eval.control, Control::Paused);
-    if !take || paused {
+    if !take || paused || args.expect_entry != eval.answer.entry {
         return Ok(done(&eval.answer, Batch::new()));
     }
     if let Some(reason) = eval.due.take() {

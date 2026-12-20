@@ -58,6 +58,15 @@ pub(crate) struct Turn {
     pub(crate) table: Option<String>,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TurnLaunch {
+    #[serde(default)]
+    pub(crate) model: Option<String>,
+    #[serde(default)]
+    pub(crate) opening_lines: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Outcome {
     pub(crate) code: Option<i32>,
@@ -140,11 +149,24 @@ struct Captured {
     stderr: Vec<u8>,
 }
 
+#[allow(dead_code)]
 pub(crate) fn run_turn(t: &Turn, allow_exec: &mut dyn FnMut() -> bool) -> Outcome {
+    run_turn_with(t, &TurnLaunch::default(), allow_exec)
+}
+
+#[allow(dead_code)]
+pub(crate) fn run_turn_with(
+    t: &Turn,
+    launch: &TurnLaunch,
+    allow_exec: &mut dyn FnMut() -> bool,
+) -> Outcome {
     let valid = match validate(t) {
         Ok(v) => v,
         Err(cat) => return Outcome::failed(cat),
     };
+    if let Err(cat) = validate_launch(launch) {
+        return Outcome::failed(cat);
+    }
     let snapshot = match snapshot_room(t, &valid) {
         Ok(s) => s,
         Err(cat) => return Outcome::failed(cat),
@@ -156,7 +178,7 @@ pub(crate) fn run_turn(t: &Turn, allow_exec: &mut dyn FnMut() -> bool) -> Outcom
     if !allow_exec() {
         return Outcome::failed("exec_denied");
     }
-    let ran = match run_harness(t, &valid, &opening) {
+    let ran = match run_harness_with(t, &valid, &opening, launch) {
         Ok(r) => r,
         Err(cat) => {
             let _ = record_unread(t, &valid, &opening, exec_failure_why(cat));
@@ -164,6 +186,24 @@ pub(crate) fn run_turn(t: &Turn, allow_exec: &mut dyn FnMut() -> bool) -> Outcom
         }
     };
     finish_turn(t, &valid, &snapshot, &opening, ran)
+}
+
+fn validate_launch(launch: &TurnLaunch) -> Result<(), &'static str> {
+    if let Some(model) = launch.model.as_deref()
+        && (model.is_empty()
+            || model.starts_with('-')
+            || model.chars().any(|c| c.is_control() || c.is_whitespace()))
+    {
+        return Err("invalid_model");
+    }
+    if launch
+        .opening_lines
+        .iter()
+        .any(|line| line.contains('\0') || line.contains('\n') || line.contains('\r'))
+    {
+        return Err("invalid_opening");
+    }
+    Ok(())
 }
 
 fn validate(t: &Turn) -> Result<Validated, &'static str> {
@@ -843,16 +883,34 @@ fn open_turn(t: &Turn, v: &Validated, snapshot: &RoomSnapshot) -> Result<Opening
 }
 
 fn prompt_stdin(recall: &str, task: &str) -> Vec<u8> {
-    if recall.trim().is_empty() {
-        task.as_bytes().to_vec()
-    } else {
-        format!("{}\n\n{task}", recall.trim_end_matches('\n')).into_bytes()
+    prompt_stdin_with(recall, &[], task)
+}
+
+fn prompt_stdin_with(recall: &str, opening_lines: &[String], task: &str) -> Vec<u8> {
+    let recall = recall.trim_end_matches('\n');
+    let has_recall = !recall.trim().is_empty();
+    let has_opening = !opening_lines.is_empty();
+    match (has_recall, has_opening) {
+        (false, false) => task.as_bytes().to_vec(),
+        (true, false) => format!("{recall}\n\n{task}").into_bytes(),
+        (false, true) => format!("{}\n\n{task}", opening_lines.join("\n")).into_bytes(),
+        (true, true) => format!("{recall}\n\n{}\n\n{task}", opening_lines.join("\n")).into_bytes(),
     }
 }
 
-fn run_harness(t: &Turn, v: &Validated, opening: &Opening) -> Result<HarnessRun, &'static str> {
-    let input = prompt_stdin(&opening.recall, &t.task);
-    exec_harness(t, v, &["-p", "--resume", &t.resume], &input)
+fn run_harness_with(
+    t: &Turn,
+    v: &Validated,
+    opening: &Opening,
+    launch: &TurnLaunch,
+) -> Result<HarnessRun, &'static str> {
+    let input = prompt_stdin_with(&opening.recall, &launch.opening_lines, &t.task);
+    let mut args = vec!["-p", "--resume", &t.resume];
+    if let Some(model) = launch.model.as_deref() {
+        args.push("--model");
+        args.push(model);
+    }
+    exec_harness(t, v, &args, &input)
 }
 
 /// The harness run once in NEW with `args`, the clean environment and the kit's variables, `input` on its standard

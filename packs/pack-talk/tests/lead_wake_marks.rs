@@ -219,6 +219,7 @@ impl Room {
             room: self.room,
             lead,
             page,
+            expect_entry: None,
         };
         self.vault
             .call_signed(&self.taker.key, verb, &args, self.place)
@@ -260,6 +261,7 @@ fn line(text: &str, taken: bool, rows: u64, takes: u64) -> WakeLine {
         takes,
         clock: None,
         watch_ids: Vec::new(),
+        entry: None,
     }
 }
 

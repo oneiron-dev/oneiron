@@ -22,7 +22,7 @@ use core_gate::types::CallId;
 use core_rows::scope::Place;
 use guard::{Cause, Stage};
 use host_door_client::{OwnKey, ask, call_as, fresh_name};
-use record::{Decision, Request, Store, Time};
+use record::{Decision, Request, StartEntry, Store, Time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::env;
@@ -46,6 +46,20 @@ static STOP: AtomicBool = AtomicBool::new(false);
 type ClockResult<T> = std::result::Result<T, ClockError>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelEntry {
+    pub name: String,
+    pub when: String,
+    pub args: [String; 2],
+}
+
+fn deserialize_entries<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<ModelEntry>>, D::Error> {
+    Vec::<ModelEntry>::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -62,6 +76,12 @@ pub struct Profile {
     pub harness: PathBuf,
     pub resume: String,
     pub table: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_entries"
+    )]
+    pub entries: Option<Vec<ModelEntry>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,11 +269,49 @@ fn protected_profile(path: &Path) -> ClockResult<PathBuf> {
     Ok(parent_canon.join(name))
 }
 
+fn is_valid_entry_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn is_valid_when(when: &str) -> bool {
+    !when.trim().is_empty()
+        && !when
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+fn is_valid_model_id(model: &str) -> bool {
+    !model.is_empty()
+        && !model.starts_with('-')
+        && !model.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn validate_entries(entries: &[ModelEntry]) -> ClockResult<()> {
+    valid(!entries.is_empty())?;
+    let mut names = std::collections::BTreeSet::new();
+    for entry in entries {
+        valid(is_valid_entry_name(&entry.name))?;
+        valid(names.insert(entry.name.as_str()))?;
+        valid(is_valid_when(&entry.when))?;
+        valid(entry.args[0] == "--model")?;
+        valid(is_valid_model_id(&entry.args[1]))?;
+    }
+    Ok(())
+}
+
+fn validate_raw_entries(raw: &Value) -> ClockResult<()> {
+    valid(raw.get("entries").is_none_or(Value::is_array))
+}
+
 pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
     let profile_path = protected_profile(path)?;
     let bytes = fs::read(&profile_path).map_err(profile_io_err)?;
     let raw = json_bytes(&bytes)?;
+    validate_raw_entries(&raw)?;
     let p: Profile = serde_json::from_value(raw.clone()).map_err(|_| InvalidProfile)?;
+    p.entries.as_deref().map_or(Ok(()), validate_entries)?;
     valid(raw["place"] == json!(p.place) && p.place == Place::whole_world(p.place.world))?;
     valid(
         [&p.vault, &p.room, &p.lead, &p.carrier]
@@ -432,6 +490,8 @@ struct Wake {
     #[serde(rename = "rows")]
     _rows: u64,
     clock: Option<Control>,
+    #[serde(default)]
+    entry: Option<String>,
 }
 
 impl Wake {
@@ -511,8 +571,16 @@ enum Reply {
 }
 
 impl Profile {
-    fn wake(&self, verb: &str, name: &str) -> ClockResult<Reply> {
-        let args = json!({"room":self.room,"lead":self.lead,"page":64});
+    fn wake_args(&self, expect_entry: Option<&str>) -> Value {
+        let mut args = json!({"room":self.room,"lead":self.lead,"page":64});
+        if let Some(entry) = expect_entry {
+            args["expect_entry"] = json!(entry);
+        }
+        args
+    }
+
+    fn wake(&self, verb: &str, name: &str, expect_entry: Option<&str>) -> ClockResult<Reply> {
+        let args = self.wake_args(expect_entry);
         let reply = self.call(&self.carrier_key, verb, args, name)?;
         let result = &reply["result"];
         if reply.get("error").is_some() && reply.get("result").is_some() {
@@ -541,7 +609,7 @@ impl Profile {
         if prove && !self.prove_lead()? {
             return Ok(None);
         }
-        match self.wake(READ, &fresh_name())? {
+        match self.wake(READ, &fresh_name(), None)? {
             Reply::Done(w, _) if !w.taken => Ok(Some(w)),
             _ => Ok(None),
         }
@@ -660,7 +728,11 @@ impl Profile {
         else {
             return Ok(());
         };
-        if original.due_token != c.due_token || read.takes != fresh.takes || stopping() {
+        if original.due_token != c.due_token
+            || read.takes != fresh.takes
+            || read.entry != fresh.entry
+            || stopping()
+        {
             return Ok(());
         }
         let Some(req) = fresh.request(self, false) else {
@@ -681,7 +753,14 @@ impl Profile {
             return Ok(());
         }
         if store.admit_with(&req, time()?, sample)? == Decision::Admit {
-            self.take(profile_arg, store, &req, c, after_read)?;
+            self.take(
+                profile_arg,
+                store,
+                &req,
+                c,
+                fresh.entry.as_deref(),
+                after_read,
+            )?;
         }
         Ok(())
     }
@@ -692,6 +771,7 @@ impl Profile {
         store: &mut Store,
         req: &Request,
         c: &Control,
+        expected_entry: Option<&str>,
         before: Instant,
     ) -> ClockResult<()> {
         let lost = |s: &mut Store| {
@@ -702,10 +782,14 @@ impl Profile {
         if stopping() || before.elapsed() >= SECOND {
             return lost(store);
         }
-        match self.wake(TAKE, &req.call) {
+        match self.wake(TAKE, &req.call, expected_entry) {
             Ok(Reply::Refused) => lost(store),
             Ok(Reply::Done(w, _)) if !w.taken && w.takes >= req.prior_takes => lost(store),
-            Ok(Reply::Done(w, receipt)) if w.taken && w.takes == req.prior_takes + 1 => {
+            Ok(Reply::Done(w, receipt))
+                if w.taken
+                    && w.takes == req.prior_takes + 1
+                    && w.entry.as_deref() == expected_entry =>
+            {
                 self.winner(profile_arg, store, req, c, w, receipt)
             }
             _ => store.recover(None).map(drop).map_err(Into::into),
@@ -725,13 +809,14 @@ impl Profile {
             .line
             .strip_prefix("taken: ")
             .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
         else {
             store.recover(None)?;
             return Ok(());
         };
         // A room answer can supersede a timer between read and take. The take
         // alone says which reason actually won; the original stop still vetoes it.
-        store.won(&req.session, w.takes, &receipt, reason)?;
+        store.won(&req.session, w.takes, &receipt, &reason)?;
         if stopping()
             || w.live()
                 .is_none_or(|now| now.stop_revision != c.stop_revision)
@@ -739,7 +824,8 @@ impl Profile {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
             return Ok(());
         }
-        self.run(profile_arg, store, req, c, reason)
+        let resolved = resolve_entry(self.entries.as_deref(), w.entry);
+        self.run(profile_arg, store, req, c, &reason, &resolved)
     }
 
     fn spec(
@@ -748,20 +834,27 @@ impl Profile {
         session: &str,
         deadline_s: u64,
         reason: &str,
+        resolved: &ResolvedEntry,
     ) -> ClockResult<guard::Spec> {
-        let turn = turn::Turn {
-            program: self.program.clone(),
-            harness: self.harness.clone(),
-            new: self.new.clone(),
-            seats: self.seats.clone(),
-            lead_key: self.lead_key.clone(),
-            place: json!(self.place).to_string(),
-            room: self.room.clone(),
-            lead: self.lead.clone(),
-            resume: self.resume.clone(),
-            session: session.into(),
-            task: reason.into(),
-            table: self.table.clone(),
+        let payload = RunnerInput {
+            turn: turn::Turn {
+                program: self.program.clone(),
+                harness: self.harness.clone(),
+                new: self.new.clone(),
+                seats: self.seats.clone(),
+                lead_key: self.lead_key.clone(),
+                place: json!(self.place).to_string(),
+                room: self.room.clone(),
+                lead: self.lead.clone(),
+                resume: self.resume.clone(),
+                session: session.into(),
+                task: reason.into(),
+                table: self.table.clone(),
+            },
+            launch: turn::TurnLaunch {
+                model: resolved.start.model.clone(),
+                opening_lines: resolved.opening_lines.clone(),
+            },
         };
         let mut args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
         let program = if args.len() == 3 && args[0] == "host" && args[1] == "clock" {
@@ -784,7 +877,7 @@ impl Profile {
                 ("HOME".into(), env::var_os("HOME").ok_or(Unavailable)?),
                 (RUNNER.into(), "3".into()),
             ],
-            input: serde_json::to_vec(&turn).map_err(|_| Unavailable)?,
+            input: serde_json::to_vec(&payload).map_err(|_| Unavailable)?,
             deadline: Duration::from_secs(deadline_s),
         })
     }
@@ -796,8 +889,9 @@ impl Profile {
         req: &Request,
         c: &Control,
         reason: &str,
+        resolved: &ResolvedEntry,
     ) -> ClockResult<()> {
-        let spec = self.spec(profile_arg, &req.session, c.deadline_s, reason)?;
+        let spec = self.spec(profile_arg, &req.session, c.deadline_s, reason, resolved)?;
         let slot = store.slot()?;
         let watch = Watch {
             p: self,
@@ -816,7 +910,7 @@ impl Profile {
                 self.continuing(c)?;
                 if stage == Stage::Release {
                     let at = Instant::now();
-                    if let Err(e) = watch.start(&req.session, at) {
+                    if let Err(e) = watch.start(&req.session, &resolved.start, at) {
                         failure = Some(e);
                         return None;
                     }
@@ -863,9 +957,89 @@ struct Watch<'a> {
     cancelled: AtomicBool,
 }
 
+struct ResolvedEntry {
+    start: StartEntry,
+    opening_lines: Vec<String>,
+}
+
+fn default_notice(requested: &str, resolved: Option<&str>) -> String {
+    let req_text = if requested.is_empty() {
+        "<invalid>".to_owned()
+    } else {
+        format!("\"{requested}\"")
+    };
+    let res_text = match resolved {
+        Some(name) => format!("\"{name}\""),
+        None => "the usual command (no entries)".to_owned(),
+    };
+    format!("Wake entry {req_text} is not on your list; running {res_text}.")
+}
+
+fn pick_from_list<'a>(
+    list: &'a [ModelEntry],
+    requested: Option<&str>,
+) -> (&'a ModelEntry, Option<&'static str>) {
+    match requested {
+        None => (&list[0], None),
+        Some("") => (&list[0], Some("invalid-entry")),
+        Some(name) => list
+            .iter()
+            .find(|item| item.name == name)
+            .map_or((&list[0], Some("entry-not-listed")), |found| (found, None)),
+    }
+}
+
+fn legacy_default_reason(requested: Option<&str>) -> Option<&'static str> {
+    match requested {
+        None => None,
+        Some("") => Some("invalid-entry"),
+        Some(_) => Some("entry-not-listed"),
+    }
+}
+
+fn resolve_entry(entries: Option<&[ModelEntry]>, requested: Option<String>) -> ResolvedEntry {
+    let mut opening_lines = Vec::new();
+    let (entry, model, default_reason) = match entries {
+        Some(list) => {
+            opening_lines.extend(
+                list.iter()
+                    .map(|item| format!("Wake entry {}: {}", item.name, item.when)),
+            );
+            let (chosen, reason) = pick_from_list(list, requested.as_deref());
+            (
+                Some(chosen.name.clone()),
+                Some(chosen.args[1].clone()),
+                reason,
+            )
+        }
+        None => (None, None, legacy_default_reason(requested.as_deref())),
+    };
+    if let (Some(_), Some(req)) = (default_reason, requested.as_deref()) {
+        opening_lines.push(default_notice(req, entry.as_deref()));
+    }
+    ResolvedEntry {
+        start: StartEntry {
+            requested,
+            entry,
+            model,
+            default_reason: default_reason.map(str::to_owned),
+        },
+        opening_lines,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RunnerInput {
+    turn: turn::Turn,
+    launch: turn::TurnLaunch,
+}
+
 impl Watch<'_> {
-    fn start(&self, session: &str, at: Instant) -> io::Result<()> {
-        self.store.lock().unwrap().start(session, time()?)?;
+    fn start(&self, session: &str, choice: &StartEntry, at: Instant) -> io::Result<()> {
+        self.store
+            .lock()
+            .unwrap()
+            .start_with(session, time()?, choice)?;
         *self.expires.lock().unwrap() = Some(at + 2 * SECOND);
         Ok(())
     }
@@ -953,8 +1127,10 @@ fn runner() -> io::Result<()> {
     if unsafe { close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let turn: turn::Turn = serde_json::from_reader(io::stdin())?;
-    let outcome = turn::run_turn(&turn, &mut || guard::request_exec().unwrap_or(false));
+    let input: RunnerInput = serde_json::from_reader(io::stdin())?;
+    let outcome = turn::run_turn_with(&input.turn, &input.launch, &mut || {
+        guard::request_exec().unwrap_or(false)
+    });
     serde_json::to_writer(io::stdout(), &outcome)?;
     Ok(())
 }
@@ -1012,4 +1188,250 @@ pub fn main(args: &[&str]) -> ExitCode {
     };
     eprintln!("{word}");
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    fn entry(name: &str, when: &str, model: &str) -> ModelEntry {
+        ModelEntry {
+            name: name.into(),
+            when: when.into(),
+            args: ["--model".into(), model.into()],
+        }
+    }
+
+    #[test]
+    fn resolve_entry_covers_all_list_and_legacy_cases() {
+        let list = vec![
+            entry("run", "execute", "fixture-slate"),
+            entry("plan", "decide", "fixture-amber"),
+        ];
+
+        // 1. List, unnamed -> first entry, no notice, no default_reason.
+        let r = resolve_entry(Some(&list), None);
+        assert_eq!(r.start.requested, None);
+        assert_eq!(r.start.entry.as_deref(), Some("run"));
+        assert_eq!(r.start.model.as_deref(), Some("fixture-slate"));
+        assert_eq!(r.start.default_reason, None);
+        assert_eq!(
+            r.opening_lines,
+            vec!["Wake entry run: execute", "Wake entry plan: decide"]
+        );
+
+        // 2. List, listed -> matched entry, no notice.
+        let r = resolve_entry(Some(&list), Some("plan".into()));
+        assert_eq!(r.start.requested.as_deref(), Some("plan"));
+        assert_eq!(r.start.entry.as_deref(), Some("plan"));
+        assert_eq!(r.start.model.as_deref(), Some("fixture-amber"));
+        assert_eq!(r.start.default_reason, None);
+        assert_eq!(
+            r.opening_lines,
+            vec!["Wake entry run: execute", "Wake entry plan: decide"]
+        );
+
+        // 3. List, case-sensitive miss -> first entry, entry-not-listed, notice.
+        for miss in ["plam", "Plan", "RUN"] {
+            let r = resolve_entry(Some(&list), Some(miss.into()));
+            assert_eq!(r.start.requested.as_deref(), Some(miss));
+            assert_eq!(r.start.entry.as_deref(), Some("run"));
+            assert_eq!(r.start.model.as_deref(), Some("fixture-slate"));
+            assert_eq!(r.start.default_reason.as_deref(), Some("entry-not-listed"));
+            assert_eq!(
+                r.opening_lines,
+                vec![
+                    "Wake entry run: execute".to_owned(),
+                    "Wake entry plan: decide".to_owned(),
+                    format!("Wake entry \"{miss}\" is not on your list; running \"run\"."),
+                ]
+            );
+        }
+
+        // 4. List, empty invalid marker -> first entry, invalid-entry, <invalid> notice.
+        let r = resolve_entry(Some(&list), Some(String::new()));
+        assert_eq!(r.start.requested.as_deref(), Some(""));
+        assert_eq!(r.start.entry.as_deref(), Some("run"));
+        assert_eq!(r.start.model.as_deref(), Some("fixture-slate"));
+        assert_eq!(r.start.default_reason.as_deref(), Some("invalid-entry"));
+        assert_eq!(
+            r.opening_lines,
+            vec![
+                "Wake entry run: execute",
+                "Wake entry plan: decide",
+                "Wake entry <invalid> is not on your list; running \"run\".",
+            ]
+        );
+
+        // 5. Legacy (no list), unnamed -> null entry/model/reason, no opening lines.
+        let r = resolve_entry(None, None);
+        assert_eq!(r.start.requested, None);
+        assert_eq!(r.start.entry, None);
+        assert_eq!(r.start.model, None);
+        assert_eq!(r.start.default_reason, None);
+        assert!(r.opening_lines.is_empty());
+
+        // 6. Legacy, named -> null entry/model, entry-not-listed, legacy notice, no menu lines.
+        let r = resolve_entry(None, Some("plam".into()));
+        assert_eq!(r.start.requested.as_deref(), Some("plam"));
+        assert_eq!(r.start.entry, None);
+        assert_eq!(r.start.model, None);
+        assert_eq!(r.start.default_reason.as_deref(), Some("entry-not-listed"));
+        assert_eq!(
+            r.opening_lines,
+            vec![
+                "Wake entry \"plam\" is not on your list; running the usual command (no entries)."
+            ]
+        );
+
+        // 7. Legacy, invalid marker -> null entry/model, invalid-entry, legacy <invalid> notice.
+        let r = resolve_entry(None, Some(String::new()));
+        assert_eq!(r.start.requested.as_deref(), Some(""));
+        assert_eq!(r.start.entry, None);
+        assert_eq!(r.start.model, None);
+        assert_eq!(r.start.default_reason.as_deref(), Some("invalid-entry"));
+        assert_eq!(
+            r.opening_lines,
+            vec![
+                "Wake entry <invalid> is not on your list; running the usual command (no entries)."
+            ]
+        );
+    }
+
+    #[test]
+    fn read_profile_validates_entries_strictly() {
+        let dir = PathBuf::from(format!(
+            "/tmp/clock-entry-test-{}",
+            host_door_client::fresh_name()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        for sub in ["new", "lead_key", "carrier_key"] {
+            let p = dir.join(sub);
+            fs::create_dir_all(&p).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        for bin in ["program", "harness"] {
+            let p = dir.join(bin);
+            fs::write(&p, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let sock = dir.join("seats.sock");
+        let _listener = UnixListener::bind(&sock).unwrap();
+
+        let hex = |b: u8| {
+            let mut raw = [b; 33];
+            raw[0] = 1;
+            Id::from_stored(&raw).unwrap().to_hex()
+        };
+        let world = hex(0x11);
+        let base = json!({
+            "vault": hex(0x01),
+            "place": {"world": world, "facet": "Whole", "relationship": "Whole", "project": "Whole"},
+            "room": hex(0x02),
+            "lead": hex(0x03),
+            "carrier": hex(0x04),
+            "seats": sock,
+            "carrier_key": dir.join("carrier_key"),
+            "new": dir.join("new"),
+            "lead_key": dir.join("lead_key"),
+            "program": dir.join("program"),
+            "harness": dir.join("harness"),
+            "resume": "fixed-resume-id",
+        });
+
+        let write_and_read = |name: &str, body: &str| {
+            let p = dir.join(name);
+            fs::write(&p, body).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+            read_profile(&p)
+        };
+
+        // Absent entries -> legacy None.
+        let legacy = write_and_read("legacy.json", &base.to_string()).unwrap();
+        assert_eq!(legacy.entries, None);
+        // Serializing a legacy profile omits entries and reads back cleanly.
+        let rt =
+            write_and_read("legacy_rt.json", &serde_json::to_string(&legacy).unwrap()).unwrap();
+        assert_eq!(rt.entries, None);
+
+        // Valid entries list (including case-distinct names and allowed punctuation).
+        let mut ok = base.clone();
+        ok["entries"] = json!([
+            {"name": "run", "when": "execute", "args": ["--model", "fixture-slate"]},
+            {"name": "Plan_2.0-fast", "when": "decide carefully", "args": ["--model", "fixture-amber"]},
+        ]);
+        let parsed = write_and_read("ok.json", &ok.to_string()).unwrap();
+        assert_eq!(parsed.entries.as_ref().unwrap().len(), 2);
+
+        // Explicit null entries -> InvalidProfile.
+        let mut null_entries = base.clone();
+        null_entries["entries"] = Value::Null;
+        assert_eq!(
+            write_and_read("null.json", &null_entries.to_string()),
+            Err(InvalidProfile)
+        );
+
+        // Empty list -> InvalidProfile.
+        let mut empty = base.clone();
+        empty["entries"] = json!([]);
+        assert_eq!(
+            write_and_read("empty.json", &empty.to_string()),
+            Err(InvalidProfile)
+        );
+
+        let bad_cases = [
+            // Extra key in entry
+            json!([{"name": "run", "when": "go", "args": ["--model", "m"], "extra": 1}]),
+            // Duplicate names
+            json!([
+                {"name": "run", "when": "go", "args": ["--model", "m1"]},
+                {"name": "run", "when": "alt", "args": ["--model", "m2"]},
+            ]),
+            // Bad entry names
+            json!([{"name": "", "when": "go", "args": ["--model", "m"]}]),
+            json!([{"name": "-run", "when": "go", "args": ["--model", "m"]}]),
+            json!([{"name": ".run", "when": "go", "args": ["--model", "m"]}]),
+            json!([{"name": "_run", "when": "go", "args": ["--model", "m"]}]),
+            json!([{"name": "run fast", "when": "go", "args": ["--model", "m"]}]),
+            json!([{"name": "run:1", "when": "go", "args": ["--model", "m"]}]),
+            // Bad when lines
+            json!([{"name": "run", "when": "", "args": ["--model", "m"]}]),
+            json!([{"name": "run", "when": "   ", "args": ["--model", "m"]}]),
+            json!([{"name": "run", "when": "line1\nline2", "args": ["--model", "m"]}]),
+            json!([{"name": "run", "when": "line1\rline2", "args": ["--model", "m"]}]),
+            json!([{"name": "run", "when": "bad\tline", "args": ["--model", "m"]}]),
+            // Bad args shape / flag / model id
+            json!([{"name": "run", "when": "go", "args": ["--model"]}]),
+            json!([{"name": "run", "when": "go", "args": ["--model", "m", "--extra"]}]),
+            json!([{"name": "run", "when": "go", "args": ["-m", "m"]}]),
+            json!([{"name": "run", "when": "go", "args": ["--model", ""]}]),
+            json!([{"name": "run", "when": "go", "args": ["--model", "   "]}]),
+            json!([{"name": "run", "when": "go", "args": ["--model", "-bad"]}]),
+            json!([{"name": "run", "when": "go", "args": ["--model", "--danger"]}]),
+            json!([{"name": "run", "when": "go", "args": ["--model", "a b"]}]),
+            json!([{"name": "run", "when": "go", "args": ["--model", "a\nb"]}]),
+        ];
+        for (i, entries) in bad_cases.into_iter().enumerate() {
+            let mut bad = base.clone();
+            bad["entries"] = entries;
+            assert_eq!(
+                write_and_read(&format!("bad_{i}.json"), &bad.to_string()),
+                Err(InvalidProfile),
+                "bad case {i} should fail"
+            );
+        }
+
+        // Duplicate JSON key inside entry object -> InvalidProfile.
+        let mut dup = base.to_string();
+        dup.pop();
+        dup.push_str(
+            r#","entries":[{"name":"run","name":"plan","when":"go","args":["--model","m"]}]}"#,
+        );
+        assert_eq!(write_and_read("dup.json", &dup), Err(InvalidProfile));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

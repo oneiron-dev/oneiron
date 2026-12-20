@@ -786,6 +786,7 @@ fn run_projects_open_items_once_oldest_first(indexed: bool) {
         room: fx.room_a.room,
         lead: fx.lead_a.person.0,
         page: None,
+        expect_entry: None,
     };
     let (wake_bytes, _) = done(
         fx.vault.call_as(

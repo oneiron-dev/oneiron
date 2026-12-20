@@ -523,6 +523,7 @@ impl Lane {
             room: self.room,
             lead,
             page: None,
+            expect_entry: None,
         };
         self.vault
             .call_signed(&self.carrier.key, verb.clone(), &args, self.place)
@@ -543,6 +544,7 @@ impl Lane {
             room: self.room,
             lead,
             page: None,
+            expect_entry: None,
         };
         let read = verbs::WAKE_READ;
         let answer = self

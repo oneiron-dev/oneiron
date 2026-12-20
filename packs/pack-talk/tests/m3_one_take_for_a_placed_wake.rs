@@ -511,6 +511,7 @@ impl PlacedFixture {
             room: self.room,
             lead: self.lead.person.0,
             page,
+            expect_entry: None,
         }
     }
 
@@ -1537,6 +1538,7 @@ fn unguarded_take_rejected_invalid_binding_holds_and_legacy_unbound_still_works(
         room: legacy_room,
         lead: legacy_lead.person.0,
         page: Some(64),
+        expect_entry: None,
     };
     // Guarded read on unbound world is refused.
     let guarded_legacy = ActInput {

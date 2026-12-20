@@ -1005,13 +1005,15 @@ pub struct OpenAsks {
 }
 
 /// `talk.wake.read` and `talk.wake.take`: what is due at the frame's ONE place for the lead of `room`. `page`: the
-/// turns one page of the room's read takes (`None`: 64).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// turns one page of the room's read takes (`None`: 64). `expect_entry`: raw expected model-entry selector on take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeArgs {
     pub room: Id,
     pub lead: Id,
     #[serde(default)]
     pub page: Option<u32>,
+    #[serde(default, deserialize_with = "read_wake_tail")]
+    pub expect_entry: Option<String>,
 }
 
 /// What a wake read says, in ONE line: "paused", "due now: <reason>", "not before <unix seconds>: <reason>", "on a
@@ -1025,12 +1027,45 @@ pub struct WakeLine {
     /// How many takes the room's mark has counted (each take moves the point once).
     pub takes: u64,
     /// Absent on old answers and wherever automatic wakes are not authorized.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_wake_tail")]
     pub clock: Option<WakeClock>,
     /// The watch hits due for the lead (`talk.watch.rules`), each checked again at this call; a
     /// take that took spent them. Empty when no rule is set, on old answers and while paused.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_wake_tail")]
     pub watch_ids: Vec<Id>,
+    /// Model-entry selector of the due timer (`""` when malformed/duplicate), `None` otherwise.
+    #[serde(default, deserialize_with = "read_wake_tail")]
+    pub entry: Option<String>,
+}
+
+/// Postcard does not apply `serde(default)` at EOF. Probe for one trailing field:
+/// zero remaining bytes yield the default, while any byte present must decode whole.
+fn read_wake_tail<'de, T, D>(from: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    if from.is_human_readable() {
+        return T::deserialize(from);
+    }
+    struct Tail<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Default + Deserialize<'de>> serde::de::Visitor<'de> for Tail<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional trailing wake field")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            if seq.size_hint().is_none() {
+                return Ok(T::default());
+            }
+            seq.next_element()?
+                .ok_or_else(|| serde::de::Error::custom("missing trailing wake field"))
+        }
+    }
+    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
 /// The limits and Owner decision seen by this read or winning take. The due token

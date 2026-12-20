@@ -3,9 +3,11 @@
 # m3-wake-and-pause-held-in-the-vault; q74 (2) and (3)): the vault HOLDS what is due, the carrier (the loop) stays outside it
 # and nothing here starts or stops a lead. Everything is notes at the company's place and the turns of its room, through
 # the door of ONEIRON_DOOR with the program of ONEIRON_PROGRAM (else M1_PROGRAM), the key the door or ONEIRON_AS gives:
-#   set <place> <unix seconds> <reason>   the lead (its own key): its next wake, not before that time; the newest set counts
+#   set <place> <unix seconds> <reason> [--entry NAME]
+#                                          the lead (its own key): its next wake, not before that time; the newest set counts
 #                                          (a note of kind observation tagged wake). "-" for the time: a wake on the next turn in the
-#                                          room, with no time of its own (the move-in carries a LOOP-STATE.json with no until so)
+#                                          room, with no time of its own (the move-in carries a LOOP-STATE.json with no until so);
+#                                          --entry needs a time and names a profile entry, never part of the reason
 #   pause <place> | resume <place>         the Owner: the lead is paused, or not (a note tagged wake-pause; the newest counts)
 #   end <place> <room> <text>              whoever ran the job (the carrier's key, tools/m3/carrier.sh make; or the Owner's):
 #                                          the job's end, by its NAME: talk.turn.job_end writes a turn of the room on its
@@ -18,7 +20,9 @@
 #                                          words say "job end" is an answer), else "an answer in the room". It reads from the
 #                                          point the room's mark holds (the newest take): what came after, not the whole room
 #                                          (ONEIRON_WAKE_ROWS=1: "rows read: N" on the standard error)
-#   take <place> <room> <lead>             the carrier (its own key, tools/m3/carrier.sh make; or the Owner's): when due (and not paused), "taken: <reason>" once (the
+#   take <place> <room> <lead> [--entry NAME]
+#                                          name the entry to take a named wake; the carrier (its own key, tools/m3/carrier.sh make;
+#                                          or the Owner's): when due (and not paused), "taken: <reason>" once (the
 #                                          room's mark, a row of talk.wake.mark, holds what it took); else the read's line and exit 1
 #   poll <place> <room> <lead>             the carrier's poll (row m3-wake-read-flat-in-old-vault): the read, then, when it read
 #                                          more than a page of rows (a room with no mark, or one far past its mark) and nothing
@@ -30,11 +34,18 @@
 set -uo pipefail
 [ $# -ge 2 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec python3 -I - "$@" <<'PY'
-import json, os, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 verb, place, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
 program = os.environ.get("ONEIRON_PROGRAM") or os.environ.get("M1_PROGRAM")
-if not program or verb not in ("set", "pause", "resume", "end", "read", "take", "poll") or (verb == "set" and len(rest) != 2) or (verb in ("end", "read", "take", "poll") and len(rest) != 2):
+def usage():
     print("usage: company_wake.sh set|pause|resume|end|read|take|poll <place> ...", file=sys.stderr); sys.exit(2)
+entry = None
+if verb in ("set", "take") and len(rest) == 4:
+    if rest[2] != "--entry" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", rest[3]):
+        usage()
+    rest, entry = rest[:2], rest[3]
+if not program or verb not in ("set", "pause", "resume", "end", "read", "take", "poll") or (verb in ("set", "end", "read", "take", "poll") and len(rest) != 2):
+    usage()
 def call(name, args):
     p = subprocess.run([program, "call", name, "--place", place, json.dumps(args)], capture_output=True, text=True, timeout=60)
     try:
@@ -47,12 +58,19 @@ def call(name, args):
         print(f"company wake: {name} {'held' if out.get('answer') == 'held' else 'refused'}: {json.dumps(why)[:300] if why else said[-300:]}", file=sys.stderr); sys.exit(1)
     return out["output"]
 def note(tag, title, text, kind="observation"):
-    return call("notes.create", {"kind": kind, "title": title, "text": text, "tags": [tag], "about": [],
+    tags = [tag] if entry is None else [tag, "wake-entry:" + entry]
+    return call("notes.create", {"kind": kind, "title": title, "text": text, "tags": tags, "about": [],
         "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None})["note"]
 PAGE = int(os.environ.get("ONEIRON_WAKE_PAGE") or 64)   # the rows one page of a read takes
 if verb == "set":
     at, why = rest
-    if at != "-": int(at)
+    if entry is not None:
+        if at == "-": usage()
+        try:
+            if not 0 <= int(at) < 2**64: usage()
+        except ValueError:
+            usage()
+    elif at != "-": int(at)
     print("wake set:", note("wake", f"wake not before {int(at)}" if at != "-" else "wake on a turn in the room", "the next wake's reason: " + why)); sys.exit(0)
 if verb in ("pause", "resume"):
     print(f"{verb}d:", note("wake-pause", "paused" if verb == "pause" else "resumed", f"the Owner {verb}d the lead")); sys.exit(0)
@@ -66,7 +84,10 @@ room, lead = rest
 # THE CARRIER'S OWN VERBS (row m3-carrier-reads-are-verbs-of-their-own): the read and the take are talk.wake.read and
 # talk.wake.take, read inside the vault from the point the room's mark holds (the take's own record, no note), so a
 # carrier's Grant holds them and no read of a room's page or a note's text. The line is the one printed before.
-got = call("talk.wake.read" if verb in ("read", "poll") else "talk.wake.take", {"room": room, "lead": lead, "page": PAGE})
+args = {"room": room, "lead": lead, "page": PAGE}
+if entry is not None:
+    args["expect_entry"] = entry
+got = call("talk.wake.read" if verb in ("read", "poll") else "talk.wake.take", args)
 if verb == "poll":
     rows = got.get("rows", 0)
     if rows > PAGE and not got["line"].startswith("due now"):

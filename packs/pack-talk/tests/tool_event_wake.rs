@@ -826,6 +826,7 @@ impl Fixture {
             room: self.room,
             lead,
             page,
+            expect_entry: None,
         };
         self.vault.call_signed(&caller.key, verb, &args, self.place)
     }

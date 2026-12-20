@@ -33,6 +33,14 @@ pub(crate) struct Time {
     pub(crate) boot_id: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StartEntry {
+    pub(crate) requested: Option<String>,
+    pub(crate) entry: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) default_reason: Option<String>,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Decision {
@@ -404,8 +412,23 @@ impl Store {
     }
 
     pub(crate) fn start(&mut self, session: &str, now: Time) -> Result<()> {
+        self.start_with(session, now, &StartEntry::default())
+    }
+
+    pub(crate) fn start_with(
+        &mut self,
+        session: &str,
+        now: Time,
+        choice: &StartEntry,
+    ) -> Result<()> {
         self.check()?;
         require(self.phase == Phase::Won && self.last()["session"] == session)?;
+        require(
+            choice
+                .default_reason
+                .as_deref()
+                .is_none_or(|r| matches!(r, "entry-not-listed" | "invalid-entry")),
+        )?;
         let intent = &self.events()[self.events().len() - 2];
         require(intent["boot_id"] == now.boot_id)?;
         require(now.elapsed_ms >= intent["elapsed_ms"].as_u64().ok_or_else(invalid)?)?;
@@ -414,6 +437,10 @@ impl Store {
         start["boot_id"] = json!(now.boot_id);
         start["elapsed_ms"] = json!(now.elapsed_ms);
         start["wall_ms"] = json!(now.wall_ms);
+        start["requested"] = json!(choice.requested);
+        start["entry"] = json!(choice.entry);
+        start["model"] = json!(choice.model);
+        start["default_reason"] = json!(choice.default_reason);
         self.append(start, Phase::Started)
     }
 

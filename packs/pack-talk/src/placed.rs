@@ -334,6 +334,8 @@ struct HumanWakeInputRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     page: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    expect_entry: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<SeatJsonRef<'a>>,
 }
 
@@ -343,6 +345,8 @@ struct HumanWakeInputOwned {
     lead: Id,
     #[serde(default)]
     page: Option<u32>,
+    #[serde(default)]
+    expect_entry: Option<String>,
     #[serde(default)]
     seat: Option<SeatJsonOwned>,
 }
@@ -372,6 +376,7 @@ impl Serialize for WakeInput {
             room: args.room,
             lead: args.lead,
             page: args.page,
+            expect_entry: args.expect_entry.as_deref(),
             seat,
         }
         .serialize(s)
@@ -455,6 +460,7 @@ impl<'de> Deserialize<'de> for WakeInput {
                 room: h.room,
                 lead: h.lead,
                 page: h.page,
+                expect_entry: h.expect_entry,
             };
             return Ok(match h.seat {
                 None => WakeInput::Plain(args),
@@ -536,6 +542,8 @@ struct HumanWakeOutputOwned {
     #[serde(default)]
     watch_ids: Vec<Id>,
     #[serde(default)]
+    entry: Option<String>,
+    #[serde(default)]
     binding: Option<Binding>,
     #[serde(default)]
     revision: Option<Id>,
@@ -584,6 +592,7 @@ impl<'de> Deserialize<'de> for WakeOutput {
                 takes: h.takes,
                 clock: h.clock,
                 watch_ids: h.watch_ids,
+                entry: h.entry,
             };
             return match (h.binding, h.revision, h.admitted) {
                 (None, None, None)
@@ -661,6 +670,7 @@ mod tests {
             room: tid(1),
             lead: tid(2),
             page,
+            expect_entry: None,
         }
     }
 
@@ -687,7 +697,7 @@ mod tests {
         assert_eq!(encode_take_args(&args, &action), expected_take);
         assert_eq!(
             postcard::to_allocvec(&WakeInput::SeatTake {
-                args,
+                args: args.clone(),
                 action: action.clone()
             })
             .unwrap(),
@@ -696,13 +706,16 @@ mod tests {
         assert_eq!(
             decode_take_args(&expected_take).unwrap(),
             WakeInput::SeatTake {
-                args,
+                args: args.clone(),
                 action: action.clone()
             }
         );
         assert_eq!(
             postcard::from_bytes::<WakeInput>(&expected_take).unwrap(),
-            WakeInput::SeatTake { args, action }
+            WakeInput::SeatTake {
+                args: args.clone(),
+                action
+            }
         );
 
         let mut expected_read = postcard::to_allocvec(&args).unwrap();
@@ -710,11 +723,11 @@ mod tests {
         assert_eq!(encode_read_args(&args), expected_read);
         assert_eq!(
             decode_read_args(&expected_read).unwrap(),
-            WakeInput::SeatRead(args)
+            WakeInput::SeatRead(args.clone())
         );
         assert_eq!(
             postcard::from_bytes::<WakeInput>(&expected_read).unwrap(),
-            WakeInput::SeatRead(args)
+            WakeInput::SeatRead(args.clone())
         );
 
         // Cross-verb misuse and trailing/malformed/future tails are refused.
@@ -751,6 +764,7 @@ mod tests {
                 due_token: Some(tid(10).to_hex()),
             }),
             watch_ids: vec![],
+            entry: None,
         };
         let plain_bytes = postcard::to_allocvec(&WakeOutput::Plain(plain.clone())).unwrap();
         assert_eq!(plain_bytes, postcard::to_allocvec(&plain).unwrap());
