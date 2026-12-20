@@ -1,21 +1,29 @@
 //! Install one release without ever replacing the user's command. Only the updater replaces it.
 
+mod shells;
+
 use anyhow::{Context, Result, ensure};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Options<'a> {
+    to: &'a str,
+    from: Option<&'a str>,
+    shells: bool,
+    no_shell_changes: bool,
+}
+
 pub(crate) fn main(args: &[&str]) -> ExitCode {
-    let (to, from) = match args {
-        ["--to", to, "--from", from] | ["--from", from, "--to", to] => (*to, Some(*from)),
-        ["--to", to] => (*to, None),
-        _ => return usage(),
-    };
-    if to.starts_with('-') || from.is_some_and(|name| name.starts_with('-')) {
+    let Ok(options) = parse_options(args) else {
         return usage();
+    };
+    if options.shells {
+        return shells::run(options.to, options.from, options.no_shell_changes);
     }
-    match install(Path::new(to), from) {
+    match install(Path::new(options.to), options.from) {
         Ok(path) => {
             println!("{}", path.display());
             ExitCode::SUCCESS
@@ -28,8 +36,63 @@ pub(crate) fn main(args: &[&str]) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("expected: host init --to <dest-dir> [--from <release-file>]");
+    eprintln!(
+        "expected: host init [--shells] --to <dest-dir> [--from <release-file>] [--no-shell-changes]"
+    );
     ExitCode::from(2)
+}
+
+fn take_value<'a>(
+    args: &[&'a str],
+    index: &mut usize,
+    slot: &mut Option<&'a str>,
+) -> Result<(), ()> {
+    if slot.is_some() {
+        return Err(());
+    }
+    let value = *args.get(*index + 1).ok_or(())?;
+    if value.starts_with('-') {
+        return Err(());
+    }
+    *slot = Some(value);
+    *index += 2;
+    Ok(())
+}
+
+fn take_flag(index: &mut usize, slot: &mut bool) -> Result<(), ()> {
+    if *slot {
+        return Err(());
+    }
+    *slot = true;
+    *index += 1;
+    Ok(())
+}
+
+fn parse_options<'a>(args: &[&'a str]) -> Result<Options<'a>, ()> {
+    let mut to = None;
+    let mut from = None;
+    let mut shells = false;
+    let mut no_shell_changes = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "--to" => take_value(args, &mut index, &mut to)?,
+            "--from" => take_value(args, &mut index, &mut from)?,
+            "--shells" => take_flag(&mut index, &mut shells)?,
+            "--no-shell-changes" => take_flag(&mut index, &mut no_shell_changes)?,
+            _ => return Err(()),
+        }
+    }
+    let to = to.ok_or(())?;
+    if no_shell_changes && !shells {
+        return Err(());
+    }
+    Ok(Options {
+        to,
+        from,
+        shells,
+        no_shell_changes,
+    })
 }
 
 fn install(to: &Path, from: Option<&str>) -> Result<PathBuf> {
@@ -129,4 +192,51 @@ fn stage(mut release: File, mut file: File) -> io::Result<()> {
         file.set_permissions(fs::Permissions::from_mode(0o755))?;
     }
     file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_options_handles_raw_and_shells_orders() {
+        assert_eq!(
+            parse_options(&["--to", "/tmp/engine"]),
+            Ok(Options {
+                to: "/tmp/engine",
+                from: None,
+                shells: false,
+                no_shell_changes: false,
+            })
+        );
+        assert_eq!(
+            parse_options(&["--from", "/tmp/bin", "--to", "/tmp/engine"]),
+            Ok(Options {
+                to: "/tmp/engine",
+                from: Some("/tmp/bin"),
+                shells: false,
+                no_shell_changes: false,
+            })
+        );
+        assert_eq!(
+            parse_options(&[
+                "--no-shell-changes",
+                "--from",
+                "/tmp/bin",
+                "--to",
+                "/tmp/engine",
+                "--shells",
+            ]),
+            Ok(Options {
+                to: "/tmp/engine",
+                from: Some("/tmp/bin"),
+                shells: true,
+                no_shell_changes: true,
+            })
+        );
+        assert!(parse_options(&["--to", "/tmp/engine", "--no-shell-changes"]).is_err());
+        assert!(parse_options(&["--shells"]).is_err());
+        assert!(parse_options(&["--shells", "--shells", "--to", "/tmp/engine"]).is_err());
+        assert!(parse_options(&["--shells", "--to", "--no-shell-changes"]).is_err());
+    }
 }
