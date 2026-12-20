@@ -14,6 +14,7 @@ use core_rows::store::View;
 const HOME_IDENTITY: Name = Name::new("gate.internal.home_identity");
 const METER_SETTLEMENT: Name = Name::new("gate.internal.meter_settlement");
 const NAMED_CALL: Name = Name::new("gate.internal.named_call");
+const DETACHED_FACTS: Name = Name::new("gate.internal.detached_facts");
 
 fn bad(why: &str) -> InnerCall {
     InnerCall::Refused(Refusal::new(crate::words::INPUT_UNREADABLE, why))
@@ -43,6 +44,8 @@ pub(super) fn try_read(nested: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Opt
         Some(meter_settlement(nested, input))
     } else if *verb == NAMED_CALL {
         Some(named_call(nested, input))
+    } else if *verb == DETACHED_FACTS {
+        Some(detached_facts(nested, input))
     } else {
         None
     }
@@ -150,4 +153,100 @@ fn named_call(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
         }
     }
     encode::<NamedCallAnswer>(&(3u8, Some(receipt.id.0), rows))
+}
+
+type DetachedFactsAnswer = (
+    bool,
+    Option<core_decls::setting::Value>,
+    Option<Id>,
+    Vec<String>,
+    Vec<(Place, Id, Vec<u8>)>,
+    Vec<(Place, Vec<u8>)>,
+    Vec<(Place, Vec<u8>)>,
+    Vec<(Place, Vec<u8>)>,
+    Vec<Vec<u8>>,
+);
+
+fn detached_facts(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
+    let (lead, grant_id, place) = match decode_args::<(Id, Id, Place)>(input) {
+        Ok(args) => args,
+        Err(err) => return err,
+    };
+    if nested.pack.as_str() != "gpu" || place != nested.place {
+        return denied("detached facts query is scoped to pack gpu at its call place");
+    }
+    let Ok(gate) = nested.gate.try_borrow() else {
+        return InnerCall::Refused(Refusal::new(
+            crate::call::words::NESTED_TOO_DEEP,
+            "the Gate is already lent to a call of this body",
+        ));
+    };
+    let read = gate.read_state(nested.times);
+    let now = nested.times.authority;
+    let grant_stands = crate::grant_authorizes_job(&read, lead, grant_id, place, now);
+    let (roles_value, rule_revision) = match crate::effective_setting_value(
+        &read,
+        &Name::new("model.roles"),
+        place,
+        Some(lead),
+    ) {
+        Some((val, rev)) => (Some(val), rev),
+        None => (None, None),
+    };
+    let agent_models = crate::effective_setting_value(
+        &read,
+        &Name::new("model.agent.models"),
+        place,
+        Some(lead),
+    )
+    .and_then(|(v, _)| v.as_list().map(|items| {
+        items
+            .iter()
+            .filter_map(|item| item.as_text().map(str::to_string))
+            .collect::<Vec<_>>()
+    }))
+    .unwrap_or_default();
+
+    let view = &read.snapshot;
+    let offer_rows: Vec<(Place, Id, Vec<u8>)> = view
+        .scan(&Name::new("model.offer"), &[])
+        .into_iter()
+        .filter(|(_, row)| place.is_inside(&row.place))
+        .map(|(_, row)| (row.place, row.version(), row.body))
+        .collect();
+    let provider_rows: Vec<(Place, Vec<u8>)> = view
+        .scan(&Name::new("model.provider"), &[])
+        .into_iter()
+        .filter(|(_, row)| place.is_inside(&row.place))
+        .map(|(_, row)| (row.place, row.body))
+        .collect();
+    let model_rows: Vec<(Place, Vec<u8>)> = view
+        .scan(&Name::new("model.model"), &[])
+        .into_iter()
+        .filter(|(_, row)| place.is_inside(&row.place))
+        .map(|(_, row)| (row.place, row.body))
+        .collect();
+    let cooldown_rows: Vec<(Place, Vec<u8>)> = view
+        .scan(&Name::new("model.cooldown"), &[])
+        .into_iter()
+        .filter(|(_, row)| row.place.is_inside(&place) || place.is_inside(&row.place))
+        .map(|(_, row)| (row.place, row.body))
+        .collect();
+    let here_rows: Vec<Vec<u8>> = view
+        .scan(&Name::new("model.here"), &[])
+        .into_iter()
+        .map(|(_, row)| row.body)
+        .collect();
+
+    encode::<DetachedFactsAnswer>(&(
+        grant_stands,
+        roles_value,
+        rule_revision,
+        agent_models,
+        offer_rows,
+        provider_rows,
+        model_rows,
+        cooldown_rows,
+        here_rows,
+    ))
 }

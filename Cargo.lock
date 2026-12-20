@@ -2419,6 +2419,7 @@ dependencies = [
  "host-job-unit",
  "pack-budget-presets",
  "pack-gpu-jobs",
+ "pack-model-routing",
  "postcard",
  "proofs-harness",
  "proofs-host",

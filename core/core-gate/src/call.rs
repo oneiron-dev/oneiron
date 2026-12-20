@@ -374,6 +374,42 @@ impl Gate {
         })
     }
 
+    /// The proof this machine's own key (the key its MachineId is made from) gives for `call` at
+    /// `times` under People's caller-proof purpose: used by the local host issuer to call direct
+    /// machine-scoped verbs such as `gpu.result.observe` and `gpu.result.finish`.
+    pub fn present_machine_key(
+        &self,
+        call: CallId,
+        times: Times,
+    ) -> Option<core_people::Presented> {
+        let me = core_machine::MachineId(self.machine);
+        let named = self
+            .folded
+            .machine
+            .record(&me)
+            .map(|r| core_secret::KeyHandle(r.key.id()));
+        let stored = crate::open::read_machine_key(&self.store.snapshot())
+            .map(|p| core_secret::KeyHandle(p.id()));
+        let key = named
+            .into_iter()
+            .chain(stored)
+            .chain(self.signing_key)
+            .find(|k| {
+                self.keystore
+                    .public(k)
+                    .is_some_and(|public| core_machine::MachineId::of_key(&public) == me)
+            })?;
+        let public = self.keystore.public(&key)?;
+        let message = self.challenge_for(call, times).message();
+        let signature =
+            self.keystore
+                .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message)?;
+        Some(core_people::Presented::Key {
+            key: public,
+            signature,
+        })
+    }
+
     /// Our host's vouch that `person` signed in to the account `subject` at this machine, for a challenge of this
     /// Gate (card T23, join line D16): the signature of the key that roots a hosted vault over People's message
     /// that names the account. `subject` is the host's own opaque id for the signed-in account, the value an

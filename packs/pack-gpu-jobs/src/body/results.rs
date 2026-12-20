@@ -226,12 +226,17 @@ fn verify_attempt_matches_evidence(
     attempt: &AttemptRow,
 ) -> Result<(), Refusal> {
     let invalid = |why: &str| refuse(words::RESULT_INVALID, why);
+    let start_ok = if ev.charge.is_some() {
+        ev.start >= attempt.started_at && attempt.cutoff_at.is_none_or(|c| ev.start <= c)
+    } else {
+        ev.start == attempt.started_at
+    };
     if ev.key != placement.key
         || ev.machine != placement.machine
         || ev.devices != placement.devices
         || ev.key != attempt.key
         || ev.machine != attempt.machine
-        || ev.start != attempt.started_at
+        || !start_ok
     {
         return Err(invalid(
             "end evidence does not match persisted placement or attempt",
@@ -563,12 +568,18 @@ fn verify_all_costs(
         let Some(att_end) = &att.end else {
             return Err(invalid("attempt has no authoritative end"));
         };
+        let start_ok = if cost.observed.charge.is_some() {
+            cost.observed.start >= att.started_at
+                && att.cutoff_at.is_none_or(|c| cost.observed.start <= c)
+        } else {
+            cost.observed.start == att.started_at
+        };
         if an != cn
             || att.phase != AttemptPhase::Ended
             || cost.observed.key != pl.key
             || cost.observed.machine != pl.machine
             || cost.observed.devices != pl.devices
-            || cost.observed.start != att.started_at
+            || !start_ok
             || cost.observed.end != *att_end
         {
             return Err(invalid(
@@ -579,12 +590,14 @@ fn verify_all_costs(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_verdict_for_terminal(
     call: &Call,
     state: &OrderState,
     end: &End,
     verdict: &str,
     bound: &Binding,
+    last_cost: &Cost,
     stored_map: &BTreeMap<String, (RowKey, OutputStored)>,
     order: Id,
 ) -> Result<(), Refusal> {
@@ -603,6 +616,33 @@ fn verify_verdict_for_terminal(
             let line = text.strip_suffix('\n').unwrap_or(text);
             if !valid_verdict_shape(line) || line != verdict {
                 return Err(invalid("verdict does not match returned verdict output"));
+            }
+            if super::detached::is_plan_v1(&bound.ticket.rule) {
+                let Some((prod_key, prod_stored)) = stored_map.get(&bound.ticket.deliverable) else {
+                    return Err(invalid("missing deliverable output for detached worker"));
+                };
+                let Some((comp_key, comp_stored)) = stored_map.get(super::detached::COMPLETE_FILE)
+                else {
+                    return Err(invalid("missing COMPLETE marker for detached worker"));
+                };
+                if prod_stored.bytes > super::detached::PRODUCT_MAX_BYTES as u64
+                    || comp_stored.bytes > super::detached::COMPLETE_MAX_BYTES as u64
+                {
+                    return Err(invalid("detached worker output exceeds size bound"));
+                }
+                let prod_bytes = read_output_bytes(call, prod_key, prod_stored)?;
+                let comp_bytes = read_output_bytes(call, comp_key, comp_stored)?;
+                let Some(reported_model) = super::detached::verify_worker_output_bytes(
+                    &bound.ticket,
+                    &prod_bytes,
+                    &bytes,
+                    &comp_bytes,
+                ) else {
+                    return Err(invalid("detached worker output manifest or marker failed validation"));
+                };
+                if last_cost.observed.worker_model.as_deref() != Some(reported_model.as_str()) {
+                    return Err(invalid("worker_model must match independently confirmed COMPLETE marker"));
+                }
             }
             Ok(())
         }
@@ -865,6 +905,7 @@ fn verify_terminal_attempt(
         end,
         &req.verdict,
         bound,
+        last_cost,
         &stored_map,
         req.order,
     )
@@ -872,7 +913,6 @@ fn verify_terminal_attempt(
 
 fn read(call: &Call) -> Result<Answer, Refusal> {
     let OrderRef { order } = orders::exact(&call.input.args)?;
-    let seen = orders::order_seen(call, order)?;
     let (_, bound) = load_bound(call, order, words::RESULT_DENIED)?;
     let caller = orders::person(call).map_err(|_| {
         refuse(
@@ -886,6 +926,7 @@ fn read(call: &Call) -> Result<Answer, Refusal> {
             "only the bound lead may read this order result",
         ));
     }
+    let seen = orders::order_seen(call, order)?;
     let costs: Vec<Cost> = call
         .numbered_rows::<Cost>(&kinds::COST, order)
         .into_iter()

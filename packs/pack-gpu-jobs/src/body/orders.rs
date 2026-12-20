@@ -507,6 +507,9 @@ fn specified(ticket: &JobTicket) -> bool {
 /// one whole element of the pin's `args`, every input is its name directly followed by its hash
 /// in lower-case hex, and `verdict_file` is one of the pin's outputs. `spec` is the scope's own.
 fn pin_agrees(call: &Call, ticket: &JobTicket, pin: &WorkloadPin) -> bool {
+    if super::detached::is_plan_v1(&ticket.rule) {
+        return super::detached::pin_agrees_plan_v1(call, ticket, pin);
+    }
     let args = &pin.args;
     let named = [&ticket.entry, &ticket.model, &ticket.revision, &ticket.rule];
     let input_pinned = |(name, hash): &(String, [u8; 32])| {
@@ -660,6 +663,11 @@ fn reserve(call: &Call, key: RowKey, ticket: JobTicket) -> Result<Answer, Refusa
     if let Some(wait) = confirm_task(call, &ticket.assignment)? {
         return Ok(wait);
     }
+    if super::detached::is_plan_v1(&ticket.rule)
+        && let Some(wait) = super::detached::verify_authorize_plan_v1(call, &ticket)?
+    {
+        return Ok(wait);
+    }
     let (_, batch) = prepare_bound(call, &ticket)?;
     let authority = Binding {
         ticket,
@@ -706,6 +714,9 @@ fn place_bound(call: &Call) -> Result<Answer, Refusal> {
     }
     if let Some(wait) = confirm_task(call, &authority.ticket.assignment)? {
         return Ok(wait);
+    }
+    if super::detached::is_plan_v1(&authority.ticket.rule) {
+        super::detached::verify_place_bound_plan_v1(call, &authority.ticket)?;
     }
     let (row, batch) = prepare_bound(call, &authority.ticket)?;
     authority.placed = true;

@@ -40,6 +40,7 @@ host-door-client = { workspace = true }
 host-job-unit = { path = "../job-unit" }
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
+pack-model-routing = { path = "../../packs/pack-model-routing" }
 postcard = { workspace = true }
 ring = "0.17"
 rmpv = { workspace = true }

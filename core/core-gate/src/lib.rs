@@ -414,6 +414,139 @@ impl Gate {
             .people
             .recovery_root_of(&self.folded.people.first_person()?)
     }
+
+    /// True when `person` currently holds Owner authority in this vault.
+    pub fn is_owner_person(&self, person: core_base::fingerprint::Id) -> bool {
+        self.folded.owners().iter().any(|o| o.0 == person)
+    }
+
+    /// Read-only store snapshot for host-side caller-proved queries.
+    pub fn store_snapshot(&self) -> core_store::Snapshot {
+        self.store.snapshot()
+    }
+
+    /// Deciding revision of one Setting slot on this Gate.
+    pub fn setting_slot_revision(
+        &self,
+        key: &core_base::register::Name,
+        place: core_decls::setting::SettingPlace,
+    ) -> Option<core_base::fingerprint::Id> {
+        use core_rows::store::View;
+        if self.folded.rooted {
+            let heads = self.folded.setting.heads(&core_setting::SlotId {
+                key: key.clone(),
+                place,
+            });
+            (heads.len() == 1).then(|| heads[0])
+        } else {
+            self.store
+                .snapshot()
+                .get(&core_setting::value_row_key(key, &place))
+                .map(|r| r.version())
+        }
+    }
+
+    /// True when the named call is currently held for `(place, actor)`.
+    pub fn call_is_held_for(
+        &self,
+        call_name: &str,
+        place: core_rows::scope::Place,
+        actor: core_decls::grant::Holder,
+    ) -> bool {
+        let snapshot = self.store.snapshot();
+        let call_id = types::CallId::of(&[call_name.as_bytes()]);
+        commit::find_call(&snapshot, &call_id).is_some_and(|kept| {
+            kept.end == types::ReceiptEnd::Held
+                && commit::read_receipt(&snapshot, &kept.receipt)
+                    .is_some_and(|r| r.place == place && r.actor == actor)
+        })
+    }
+}
+
+/// The deciding revision of one Setting slot in `read`: the single signed act id in a rooted
+/// vault, or the stored `setting.value` row version in an unrooted vault.
+pub fn setting_rule_revision(
+    read: &types::ReadState,
+    key: &core_base::register::Name,
+    place: core_decls::setting::SettingPlace,
+) -> Option<core_base::fingerprint::Id> {
+    use core_rows::store::View;
+    if read.folded.rooted {
+        let heads = read.folded.setting.heads(&core_setting::SlotId {
+            key: key.clone(),
+            place,
+        });
+        (heads.len() == 1).then(|| heads[0])
+    } else {
+        read.snapshot
+            .get(&core_setting::value_row_key(key, &place))
+            .map(|r| r.version())
+    }
+}
+
+/// Effective settled Setting value for `(key, place, person)` along `place`'s parent chain,
+/// together with its deciding revision when decided by a stored row.
+pub fn effective_setting_value(
+    read: &types::ReadState,
+    key: &core_base::register::Name,
+    place: core_rows::scope::Place,
+    person: Option<core_base::fingerprint::Id>,
+) -> Option<(core_decls::setting::Value, Option<core_base::fingerprint::Id>)> {
+    let chain = match place.project {
+        core_rows::scope::Axis::One(project) => {
+            core_project::parent_chain(&read.snapshot, core_project::ProjectId(project))
+                .unwrap_or_default()
+        }
+        core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
+    };
+    let at = core_setting::ReadAt {
+        chain,
+        person,
+        machine: Some(read.machine),
+        item: None,
+        row: None,
+    };
+    let in_force =
+        core_setting::value_in_force(&read.snapshot, &read.tables.keys, key, &at).ok()?;
+    if in_force.standing != core_decls::setting::SlotStanding::Settled {
+        return None;
+    }
+    let rev = match in_force.source {
+        core_decls::setting::Source::Row(sp) => setting_rule_revision(read, key, sp),
+        _ => None,
+    };
+    Some((in_force.value, rev))
+}
+
+/// True when `grant_id` currently stands as an ordinary place-scoped Grant for `lead` holding
+/// `gpu.order.authorize` at `place` at `now`.
+pub fn grant_authorizes_job(
+    read: &types::ReadState,
+    lead: core_base::fingerprint::Id,
+    grant_id: core_base::fingerprint::Id,
+    place: core_rows::scope::Place,
+    now: core_rows::scope::Moment,
+) -> bool {
+    let power = core_base::register::Name::new("gpu.order.authorize");
+    let covers = |reach: core_grant::Reach| match reach {
+        core_grant::Reach::Vault => true,
+        core_grant::Reach::At(at) => place.is_inside(&at),
+    };
+    read.folded
+        .grant
+        .grant(&core_grant::GrantId(grant_id))
+        .is_some_and(|(g, state)| {
+            state == core_grant::GrantState::Standing
+                && g.holder == core_decls::grant::Holder::person(lead)
+                && g.powers.contains(&power)
+                && g.kind.is_ordinary()
+                && matches!(g.reach, core_grant::Reach::At(at) if place.is_inside(&at))
+                && g.kind.ends().is_none_or(|end| end > now)
+                && !g
+                    .narrowings
+                    .iter()
+                    .any(|n| covers(n.at) && n.removes.contains(&power))
+        })
 }
 
 /// The purpose of the boot number.

@@ -172,6 +172,8 @@ pub fn main_with_ports(
         ["pair", "answer"] => pair_answer(),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
+        ["--as", folder, "job", "authorize", rest @ ..] => job_authorize(Some(folder), rest),
+        ["job", "authorize", rest @ ..] => job_authorize(None, rest),
         ["--kit", file, "call", verb, rest @ ..] => call_by(Some(By::Kit(file)), verb, rest),
         ["--as", folder, "prove", names @ ..] if !names.is_empty() => prove(folder, names),
         ["hook", event, rest @ ..] => crate::hook::main(None, event, rest),
@@ -874,3 +876,390 @@ fn printed(answer: &Value) -> ExitCode {
     }
 }
 
+
+fn emit_detached_error(err: crate::detached::Error) -> ExitCode {
+    println!("{}", serde_json::to_string(&err).expect("plain error"));
+    ExitCode::from(1)
+}
+
+fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
+    use crate::detached::{
+        Dispatch, Error as DetachedError, difficulty_str, dispatch_matches_ticket, prepare,
+        validate_dispatch_shape,
+    };
+    use core_pack_api::decls::setting::Value as SettingValue;
+    use core_rows::scope::{Moment, Place};
+    use pack_gpu_jobs::forms::JobTicket;
+    use pack_model_routing::forms::{OffersAsked, OffersShownOnRoutes};
+    use pack_model_routing::job_offer::{
+        AccountTime, Catalogue, LiveFacts, OfferFacts, PlanRefusal,
+    };
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    let mut place_text: Option<&str> = None;
+    let mut args_stdin = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match (rest[i], rest.get(i + 1)) {
+            ("--args-stdin", _) if !args_stdin => {
+                args_stdin = true;
+                i += 1;
+            }
+            ("--place", Some(val)) if place_text.is_none() => {
+                place_text = Some(*val);
+                i += 2;
+            }
+            _ => {
+                return bad(
+                    "usage: --as <folder> job authorize --place <place-json> --args-stdin",
+                );
+            }
+        }
+    }
+    if !args_stdin {
+        return bad("job authorize requires --args-stdin");
+    }
+    let Some(place_text) = place_text else {
+        return bad("job authorize requires --place <place-json>");
+    };
+
+    let place: Place = {
+        let mut de = serde_json::Deserializer::from_str(place_text);
+        match Place::deserialize(&mut de).and_then(|v| de.end().map(|()| v)) {
+            Ok(p) => p,
+            Err(e) => return bad(&format!("the place is no valid Place JSON: {e}")),
+        }
+    };
+
+    let mut stdin_text = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut stdin_text) {
+        return bad(&format!("the standard input does not read: {e}"));
+    }
+    let dispatch: Dispatch = {
+        let mut de = serde_json::Deserializer::from_str(&stdin_text);
+        match Dispatch::deserialize(&mut de).and_then(|v| de.end().map(|()| v)) {
+            Ok(d) => d,
+            Err(e) => return bad(&format!("stdin is not one valid Dispatch JSON: {e}")),
+        }
+    };
+
+    let folder = as_folder.map(str::to_string).or_else(|| {
+        std::env::var(crate::hook::AS_VAR)
+            .ok()
+            .filter(|f| !f.trim().is_empty())
+    });
+    let key = match folder {
+        Some(f) => match OwnKey::open(std::path::Path::new(&f)) {
+            Ok(k) => Some(k),
+            Err(e) => return bad(&format!("key folder could not be opened: {e}")),
+        },
+        None => None,
+    };
+
+    let Some(door_path) = door::found_door() else {
+        return no_door();
+    };
+
+    // Exact call place must equal dispatch.target.place; still fail with exit 2 if door is down.
+    if place != dispatch.target.place {
+        if let Err(e) = door::ask_raw(&door_path, "status", "{}") {
+            eprintln!("host.door: {e}");
+            return ExitCode::from(2);
+        }
+        return emit_detached_error(DetachedError::Denied);
+    }
+
+    let shape = validate_dispatch_shape(&dispatch);
+    let existing_only = shape.is_err();
+    let proof_count = if existing_only { 1 } else { 3 };
+    let calls_json: Vec<Value> = match &key {
+        Some(k) => match door::fresh_proofs_as(&door_path, k, proof_count) {
+            Ok(proofs) => proofs
+                .into_iter()
+                .map(|(call, as_)| json!({"call": call, "as": as_}))
+                .collect(),
+            Err(e) => {
+                eprintln!("host.door: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        None => Vec::new(),
+    };
+
+    let query_args = match &shape {
+        Ok((max_ms, _, _)) => json!({
+            "ticket": dispatch.ticket,
+            "lead": dispatch.target.lead,
+            "role": dispatch.role,
+            "difficulty": difficulty_str(&dispatch.difficulty),
+            "need": dispatch.need,
+            "max_ms": max_ms,
+            "existing_only": false,
+        }),
+        Err(_) => json!({
+            "ticket": dispatch.ticket,
+            "lead": dispatch.target.lead,
+            "role": null,
+            "difficulty": null,
+            "need": null,
+            "max_ms": null,
+            "existing_only": true,
+        }),
+    };
+    let req_params = json!({
+        "place": place,
+        "args": query_args,
+        "calls": calls_json,
+    });
+    let facts_reply = match door::ask_raw(&door_path, "detached_facts", &req_params.to_string()) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("host.door: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if facts_reply.get("error").is_some() {
+        let word = facts_reply
+            .pointer("/error/data/word")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if word.starts_with("host.door_not_the_owners_side")
+            || word.starts_with("grant.")
+            || word.starts_with("scope.")
+            || word.starts_with("people.")
+        {
+            return emit_detached_error(DetachedError::Denied);
+        }
+        return emit_detached_error(DetachedError::NoAnswer);
+    }
+    let Some(res) = facts_reply.get("result") else {
+        return emit_detached_error(DetachedError::NoAnswer);
+    };
+    match res.get("status").and_then(Value::as_str) {
+        Some("existing") => {
+            let Ok(stored_ticket) =
+                serde_json::from_value::<JobTicket>(res.get("ticket").cloned().unwrap_or(Value::Null))
+            else {
+                return emit_detached_error(DetachedError::NoAnswer);
+            };
+            if !dispatch_matches_ticket(&dispatch, &stored_ticket) {
+                return emit_detached_error(DetachedError::Conflict);
+            }
+            submit_job_authorize(&door_path, key.as_ref(), place, &stored_ticket)
+        }
+        Some("none") => match shape {
+            Err(err) => emit_detached_error(err),
+            Ok(_) => emit_detached_error(DetachedError::NoAnswer),
+        },
+        Some("held") | Some("no_answer") => emit_detached_error(DetachedError::NoAnswer),
+        Some("denied") => emit_detached_error(DetachedError::Denied),
+        Some("facts") => {
+            let decode_hex = |field: &str| -> Option<Vec<u8>> {
+                res.get(field)
+                    .and_then(Value::as_str)
+                    .and_then(core_base::hex::decode_vec)
+            };
+            let decode_id = |field: &str| -> Option<Id> {
+                let bytes = decode_hex(field)?;
+                Id::from_stored(&bytes)
+            };
+            let (Some(at_ms), Some(person), Some(rule_revision), Some(roles_bytes), Some(shown_bytes), Some(offers_bytes)) = (
+                res.get("at").and_then(Value::as_u64),
+                decode_id("person"),
+                decode_id("rule_revision"),
+                decode_hex("roles_raw"),
+                decode_hex("shown_raw"),
+                decode_hex("offers_raw"),
+            ) else {
+                return emit_detached_error(DetachedError::NoAnswer);
+            };
+            let Ok((roles, [])) = postcard::take_from_bytes::<SettingValue>(&roles_bytes) else {
+                return emit_detached_error(DetachedError::NoAnswer);
+            };
+            let Ok((shown, [])) = postcard::take_from_bytes::<OffersShownOnRoutes>(&shown_bytes)
+            else {
+                return emit_detached_error(DetachedError::NoAnswer);
+            };
+            type OfferWire = (
+                String,
+                String,
+                Id,
+                bool,
+                Vec<String>,
+                u64,
+                u32,
+                String,
+                Option<String>,
+                Option<(u64, u32, u32)>,
+                u64,
+            );
+            let Ok((offers_wire, [])) = postcard::take_from_bytes::<Vec<OfferWire>>(&offers_bytes)
+            else {
+                return emit_detached_error(DetachedError::NoAnswer);
+            };
+            let offers: BTreeMap<String, OfferFacts> = offers_wire
+                .into_iter()
+                .map(
+                    |(
+                        k,
+                        account,
+                        revision,
+                        gate_open,
+                        allowed_needs,
+                        quota_left,
+                        model_room,
+                        family,
+                        reviewer,
+                        sub,
+                        cost_micro_usd,
+                    )| {
+                        (
+                            k,
+                            OfferFacts {
+                                account,
+                                revision,
+                                gate_open,
+                                allowed_needs,
+                                quota_left,
+                                model_room,
+                                family,
+                                reviewer,
+                                subscription: sub.map(|(seconds_left, in_use, concurrent_cap)| {
+                                    AccountTime {
+                                        seconds_left,
+                                        in_use,
+                                        concurrent_cap,
+                                    }
+                                }),
+                                cost_micro_usd,
+                            },
+                        )
+                    },
+                )
+                .collect();
+
+            struct DoorCatalogue {
+                facts: LiveFacts,
+                shown: OffersShownOnRoutes,
+            }
+            impl Catalogue for DoorCatalogue {
+                fn facts(&self) -> Result<LiveFacts, PlanRefusal> {
+                    Ok(self.facts.clone())
+                }
+                fn offers(&self, asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
+                    match &asked.bind {
+                        pack_model_routing::forms::Bind::Role(r) if *r == self.shown.offers.role => {
+                            Ok(self.shown.clone())
+                        }
+                        _ => Err(PlanRefusal::NoAnswer),
+                    }
+                }
+            }
+
+            let live = DoorCatalogue {
+                facts: LiveFacts {
+                    at: Moment(at_ms),
+                    person,
+                    roles,
+                    rule_revision,
+                    total_room: 16,
+                    reviewers: BTreeMap::new(),
+                    offers,
+                },
+                shown,
+            };
+            let ticket = match prepare(&dispatch, &live) {
+                Ok(t) => t,
+                Err(err) => return emit_detached_error(err),
+            };
+            submit_job_authorize(&door_path, key.as_ref(), place, &ticket)
+        }
+        _ => emit_detached_error(DetachedError::NoAnswer),
+    }
+}
+
+fn submit_job_authorize(
+    door_path: &std::path::Path,
+    key: Option<&OwnKey>,
+    place: core_rows::scope::Place,
+    ticket: &pack_gpu_jobs::forms::JobTicket,
+) -> ExitCode {
+    use crate::detached::Error as DetachedError;
+
+    let call_name = format!("job-authorize/{}", ticket.ticket.to_hex());
+    let Ok(ticket_bytes) = postcard::to_allocvec(ticket) else {
+        return emit_detached_error(DetachedError::Invalid);
+    };
+    let request = json!({
+        "verb": pack_gpu_jobs::verbs::ORDER_AUTHORIZE.as_str(),
+        "place": place,
+        "args_raw": core_base::hex::encode(&ticket_bytes),
+        "call": call_name,
+    })
+    .to_string();
+
+    let answer = match key {
+        Some(k) => door::call_as(door_path, k, &request).map(|(ans, _)| ans),
+        None => door::ask_raw(door_path, "call", &request),
+    };
+    let reply = match answer {
+        Ok(v) => v,
+        Err(e) => {
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::PermissionDenied
+            ) {
+                eprintln!("host.door: {e}");
+                return ExitCode::from(2);
+            }
+            return emit_detached_error(DetachedError::NoAnswer);
+        }
+    };
+    if let Some(result) = reply.get("result") {
+        match result.get("answer").and_then(Value::as_str) {
+            Some("done") => {
+                let confirmed = result
+                    .get("output_raw")
+                    .and_then(Value::as_str)
+                    .and_then(core_base::hex::decode_vec)
+                    .is_some_and(|bytes| {
+                        matches!(postcard::take_from_bytes::<Id>(&bytes), Ok((id, [])) if id == ticket.ticket)
+                    });
+                if confirmed {
+                    println!(
+                        "{}",
+                        serde_json::to_string(ticket).expect("JobTicket serializes to JSON")
+                    );
+                    ExitCode::SUCCESS
+                } else {
+                    emit_detached_error(DetachedError::Denied)
+                }
+            }
+            Some("held") => emit_detached_error(DetachedError::NoAnswer),
+            _ => emit_detached_error(DetachedError::NoAnswer),
+        }
+    } else if let Some(error) = reply.get("error") {
+        match error.pointer("/data/word").and_then(Value::as_str) {
+            Some("gpu.key_of_another_order" | "gate.call_id_reused") => {
+                emit_detached_error(DetachedError::Conflict)
+            }
+            Some("model.no_offer") => emit_detached_error(DetachedError::NoAnswer),
+            Some(w)
+                if w == "gpu.invalid_binding"
+                    || w.starts_with("grant.")
+                    || w.starts_with("scope.")
+                    || w.starts_with("people.")
+                    || w.starts_with("gate.")
+                    || w.starts_with("host.door_not_the_owners_side") =>
+            {
+                emit_detached_error(DetachedError::Denied)
+            }
+            _ => emit_detached_error(DetachedError::NoAnswer),
+        }
+    } else {
+        emit_detached_error(DetachedError::NoAnswer)
+    }
+}

@@ -439,6 +439,7 @@ impl Host {
             "rows_read" => Ok(json!({"rows_read": DOOR_ROWS_READ.load(Ordering::Relaxed)})),
             "challenge" => self.door_challenge(&params),
             "arrived" => self.door_arrived(&params, side),
+            "detached_facts" => self.door_detached_facts(&params, side),
             "linked" => Ok(self.door_linked()),
             "call" => self.door_call_stepped(params, side, steps),
             "calls" => self.door_calls(&params, side),
@@ -593,6 +594,362 @@ impl Host {
             ..Params::default()
         };
         self.door_call(one, side).ok()
+    }
+
+    fn run_detached_call(
+        &mut self,
+        place: &Value,
+        side: Side,
+        proof: Option<&Told>,
+        verb: &str,
+        args_bytes: &[u8],
+    ) -> Result<CallAnswer, (i64, String, Option<Value>)> {
+        let params = Params {
+            verb: Some(verb.to_string()),
+            args_raw: Some(core_base::hex::encode(args_bytes)),
+            place: Some(place.clone()),
+            call: proof.and_then(|p| p.call.clone()),
+            as_: proof.and_then(|p| p.as_.clone()),
+            ..Params::default()
+        };
+        let (call, verb, input, place, presented) = self.call_parts(params, side)?;
+        match presented {
+            Some(presented) => Ok(self.call(CallReq {
+                call,
+                verb,
+                input,
+                presented,
+                for_whom: None,
+                place,
+            })),
+            None => self
+                .call_with_this_machines_key(call, verb, input, place)
+                .ok_or_else(|| (-32001, "this machine keeps no key it signs with".into(), None)),
+        }
+    }
+
+    fn release_challenges(&mut self, told: &[Told]) {
+        for one in told {
+            if let Some(name) = &one.call {
+                self.asked.remove(&CallId::of(&[name.as_bytes()]));
+            }
+        }
+    }
+
+    /// Caller-proved facts for `oneiron --as FOLDER job authorize`: checks an existing accepted
+    /// binding through `gpu.order.for_ticket` before reading `model.roles` and `model.offers`
+    /// through the real Gate under the same caller proof and place.
+    fn door_detached_facts(
+        &mut self,
+        params: &Params,
+        side: Side,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        use core_pack_api::decls::grant::Holder;
+        use core_pack_api::decls::setting::{SlotStanding, Source, ValueInForce};
+        use core_rows::store::{RowKey, View};
+        use pack_gpu_jobs::forms::JobTicket;
+        use pack_model_routing::forms::{Bind, CallKind, OffersAsked, OffersShownOnRoutes};
+        use pack_model_routing::{keys as model_keys, verbs as model_verbs};
+
+        #[derive(serde::Deserialize)]
+        struct Query {
+            ticket: Id,
+            lead: Id,
+            role: Option<String>,
+            difficulty: Option<String>,
+            need: Option<String>,
+            max_ms: Option<u64>,
+            existing_only: bool,
+        }
+        #[derive(serde::Deserialize, serde::Serialize)]
+        struct StoredBinding {
+            ticket: JobTicket,
+            authorised_by: Id,
+            placed: bool,
+        }
+
+        let place_val = params
+            .place
+            .clone()
+            .ok_or_else(|| (-32602, "`place` of detached_facts is required".to_string(), None))?;
+        let place: Place = serde_json::from_value(place_val.clone())
+            .map_err(|_| (-32602, "`place` of detached_facts is invalid".to_string(), None))?;
+        let raw_args = params
+            .args
+            .as_deref()
+            .ok_or_else(|| (-32602, "`args` of detached_facts is required".to_string(), None))?;
+        let query: Query = serde_json::from_str(raw_args.get())
+            .map_err(|_| (-32602, "`args` of detached_facts is invalid".to_string(), None))?;
+        let mut told = Vec::new();
+        for one in params.calls.iter().flatten() {
+            let one: Told = serde_json::from_str(one.get())
+                .map_err(|_| (-32602, "`calls` of detached_facts is invalid".to_string(), None))?;
+            told.push(one);
+        }
+
+        let is_auth_word = |w: &str| {
+            w.starts_with("grant.")
+                || w.starts_with("scope.")
+                || w.starts_with("people.")
+                || w.starts_with("host.door_not_the_owners_side")
+                || matches!(
+                    w,
+                    "gate.not_signed" | "gate.direct_only" | "gate.wrong_place" | "gate.no_proof"
+                )
+        };
+
+        let result: Value = (|| {
+            // Step 1: Check existing accepted binding via `gpu.order.for_ticket` before planning anew.
+            let ticket_args = postcard::to_allocvec(&query.ticket).unwrap_or_default();
+            match self.run_detached_call(
+                &place_val,
+                side,
+                told.first(),
+                pack_gpu_jobs::verbs::ORDER_FOR_TICKET.as_str(),
+                &ticket_args,
+            ) {
+                Ok(CallAnswer::Done { receipt, .. }) => {
+                    let caller = receipt.for_whom.person_id();
+                    if caller != Some(query.lead)
+                        || receipt.actor != Holder::person(query.lead)
+                        || self.gate.is_owner_person(query.lead)
+                    {
+                        return json!({"status": "denied"});
+                    }
+                    let snapshot = self.gate.store_snapshot();
+                    let tkey = RowKey::new(
+                        pack_gpu_jobs::kinds::TICKET,
+                        postcard::to_allocvec(&(place, query.ticket)).unwrap_or_default(),
+                    );
+                    let stored_ticket = snapshot
+                        .get(&tkey)
+                        .and_then(|r| r.read_in_form::<Id>().ok())
+                        .and_then(|order_id| {
+                            let mut bkey_bytes = order_id.to_stored().to_vec();
+                            bkey_bytes.push(b'/');
+                            let bkey = RowKey::new(
+                                pack_gpu_jobs::kinds::BINDING,
+                                bkey_bytes,
+                            );
+                            snapshot
+                                .get(&bkey)
+                                .and_then(|r| r.read_in_form::<StoredBinding>().ok())
+                        })
+                        .filter(|b| {
+                            b.ticket.target.place == place
+                                && b.ticket.target.lead == query.lead
+                                && b.ticket.ticket == query.ticket
+                        })
+                        .map(|b| b.ticket);
+                    return match stored_ticket {
+                        Some(ticket) => json!({"status": "existing", "ticket": ticket}),
+                        None => json!({"status": "no_answer"}),
+                    };
+                }
+                Ok(CallAnswer::Held { .. }) => return json!({"status": "held"}),
+                Ok(CallAnswer::Refused { refusal, receipt }) => {
+                    if let Some(r) = &receipt
+                        && (r.for_whom.person_id() != Some(query.lead)
+                            || r.actor != Holder::person(query.lead)
+                            || self.gate.is_owner_person(query.lead))
+                    {
+                        return json!({"status": "denied"});
+                    }
+                    let w = refusal.word.as_str();
+                    if w != pack_gpu_jobs::words::INVALID_BINDING.as_str() {
+                        if is_auth_word(w) {
+                            return json!({"status": "denied", "word": w});
+                        }
+                        return json!({"status": "no_answer", "word": w});
+                    }
+                }
+                Err((_, _, data)) => {
+                    let w = data
+                        .as_ref()
+                        .and_then(|d| d.get("word"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if is_auth_word(w) || side == Side::Seats {
+                        return json!({"status": "denied", "word": w});
+                    }
+                    return json!({"status": "no_answer", "word": w});
+                }
+            }
+
+            if query.existing_only {
+                return json!({"status": "none"});
+            }
+
+            // Step 2: Caller-bound `setting.read("model.roles")` through the Gate.
+            let roles_key_bytes = postcard::to_allocvec(&model_keys::ROLES).unwrap_or_default();
+            let (at, person, vif) = match self.run_detached_call(
+                &place_val,
+                side,
+                told.get(1),
+                "setting.read",
+                &roles_key_bytes,
+            ) {
+                Ok(CallAnswer::Done { output, receipt }) => {
+                    let Some(person) = receipt.for_whom.person_id() else {
+                        return json!({"status": "denied"});
+                    };
+                    if person != query.lead
+                        || receipt.actor != Holder::person(person)
+                        || self.gate.is_owner_person(person)
+                    {
+                        return json!({"status": "denied"});
+                    }
+                    let Ok((vif, [])) = postcard::take_from_bytes::<ValueInForce>(&output) else {
+                        return json!({"status": "no_answer"});
+                    };
+                    (receipt.at, person, vif)
+                }
+                Ok(CallAnswer::Held { .. }) => return json!({"status": "held"}),
+                Ok(CallAnswer::Refused { refusal, .. }) => {
+                    let w = refusal.word.as_str();
+                    if is_auth_word(w) {
+                        return json!({"status": "denied", "word": w});
+                    }
+                    return json!({"status": "no_answer", "word": w});
+                }
+                Err((_, _, data)) => {
+                    let w = data
+                        .as_ref()
+                        .and_then(|d| d.get("word"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if is_auth_word(w) || side == Side::Seats {
+                        return json!({"status": "denied", "word": w});
+                    }
+                    return json!({"status": "no_answer", "word": w});
+                }
+            };
+
+            // Check if this caller's `job-authorize/<ticket hex>` is currently held.
+            let auth_call = format!("job-authorize/{}", query.ticket.to_hex());
+            if self
+                .gate
+                .call_is_held_for(&auth_call, place, Holder::person(person))
+            {
+                return json!({"status": "held"});
+            }
+
+            if vif.key != model_keys::ROLES || vif.standing != SlotStanding::Settled {
+                return json!({"status": "no_answer"});
+            }
+            let Source::Row(setting_place) = vif.source else {
+                return json!({"status": "no_answer"});
+            };
+            let Some(rule_revision) =
+                self.gate
+                    .setting_slot_revision(&model_keys::ROLES, setting_place)
+            else {
+                return json!({"status": "no_answer"});
+            };
+
+            // Step 3: Caller-bound `model.offers` through the Gate.
+            let (Some(role), Some(diff), Some(need), Some(max_ms)) = (
+                query.role.as_deref(),
+                query.difficulty.as_deref(),
+                query.need.as_deref(),
+                query.max_ms,
+            ) else {
+                return json!({"status": "no_answer"});
+            };
+            let role_key = format!("{role}.{diff}");
+            let asked = OffersAsked {
+                bind: Bind::Role(role_key),
+                kind: CallKind::Generate,
+            };
+            let asked_bytes = postcard::to_allocvec(&asked).unwrap_or_default();
+            let shown_bytes = match self.run_detached_call(
+                &place_val,
+                side,
+                told.get(2),
+                model_verbs::OFFERS.as_str(),
+                &asked_bytes,
+            ) {
+                Ok(CallAnswer::Done { output, .. }) => {
+                    if postcard::take_from_bytes::<OffersShownOnRoutes>(&output)
+                        .ok()
+                        .is_none_or(|(_, rest)| !rest.is_empty())
+                    {
+                        return json!({"status": "no_answer"});
+                    }
+                    output
+                }
+                Ok(CallAnswer::Held { .. }) => return json!({"status": "held"}),
+                Ok(CallAnswer::Refused { refusal, .. }) => {
+                    let w = refusal.word.as_str();
+                    if is_auth_word(w) {
+                        return json!({"status": "denied", "word": w});
+                    }
+                    return json!({"status": "no_answer", "word": w});
+                }
+                Err((_, _, data)) => {
+                    let w = data
+                        .as_ref()
+                        .and_then(|d| d.get("word"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if is_auth_word(w) || side == Side::Seats {
+                        return json!({"status": "denied", "word": w});
+                    }
+                    return json!({"status": "no_answer", "word": w});
+                }
+            };
+
+            let snapshot = self.gate.store_snapshot();
+            let offers =
+                crate::detached::live_offer_facts_from_view(&snapshot, place, need, max_ms);
+            type OfferWire = (
+                String,
+                String,
+                Id,
+                bool,
+                Vec<String>,
+                u64,
+                u32,
+                String,
+                Option<String>,
+                Option<(u64, u32, u32)>,
+                u64,
+            );
+            let offers_wire: Vec<OfferWire> = offers
+                .into_iter()
+                .map(|(k, f)| {
+                    (
+                        k,
+                        f.account,
+                        f.revision,
+                        f.gate_open,
+                        f.allowed_needs,
+                        f.quota_left,
+                        f.model_room,
+                        f.family,
+                        f.reviewer,
+                        f.subscription
+                            .map(|s| (s.seconds_left, s.in_use, s.concurrent_cap)),
+                        f.cost_micro_usd,
+                    )
+                })
+                .collect();
+            let roles_raw = core_base::hex::encode(&postcard::to_allocvec(&vif.value).unwrap_or_default());
+            let shown_raw = core_base::hex::encode(&shown_bytes);
+            let offers_raw = core_base::hex::encode(&postcard::to_allocvec(&offers_wire).unwrap_or_default());
+            json!({
+                "status": "facts",
+                "at": at.0,
+                "person": person.to_hex(),
+                "roles_raw": roles_raw,
+                "rule_revision": rule_revision.to_hex(),
+                "shown_raw": shown_raw,
+                "offers_raw": offers_raw,
+            })
+        })();
+
+        self.release_challenges(&told);
+        Ok(result)
     }
 
     fn door_linked(&self) -> Value {

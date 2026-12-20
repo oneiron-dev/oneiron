@@ -788,7 +788,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 );
             }
         }
-        let after = lookup_result(call, &mut batch, id, n, &attempt, &state);
+        let mut after = lookup_result(call, &mut batch, id, n, &attempt, &state);
         if (cancelled || at_its_maximum) && matches!(state, ScopeState::Running { .. }) {
             // A stop the scope refuses leaves this attempt as it is; the pass goes on to the next placement. A stop
             // is safe to repeat: it is asked at every pass while the scope says running, and counted once.
@@ -813,6 +813,18 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             continue;
         }
         if let ScopeState::Ended { outputs, .. } = &state {
+            let bound_ticket = super::orders::order_binding(call, id).map(|b| b.ticket);
+            let check_detached = bound_ticket
+                .as_ref()
+                .is_some_and(|t| super::detached::is_plan_v1(&t.rule))
+                && !cancelled
+                && after
+                    .end
+                    .as_ref()
+                    .is_some_and(|e| e.cause == words::EXITED && e.exit == Some(0));
+            let batch_before_outputs = batch.clone();
+            let mut fetched_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            let mut any_output_refused = false;
             let declared = call
                 .row::<OrderRow>(&order_key)
                 .and_then(|order| {
@@ -827,7 +839,37 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             {
                 let row_key = output_key(id, n, &output.name);
                 // An output an earlier pass wrote is settled: it is home, or its bytes were proved wrong.
-                if call.row::<OutputStored>(&row_key).is_some() {
+                if let Some(existing) = call.row::<OutputStored>(&row_key) {
+                    if existing.refused.is_some() {
+                        any_output_refused = true;
+                    } else if check_detached
+                        && existing.bytes <= super::detached::PRODUCT_MAX_BYTES as u64
+                    {
+                        let existing_bytes = if existing.stretches.is_empty() {
+                            call.core.read_blob(
+                                call.view,
+                                &row_key,
+                                &existing.hash,
+                                core_pack_api::rows::store::ByteRange {
+                                    from: 0,
+                                    len: existing.bytes,
+                                },
+                            )
+                        } else {
+                            super::orders::read_across(
+                                call,
+                                &row_key,
+                                &existing.stretches,
+                                0,
+                                existing.bytes,
+                            )
+                        };
+                        if let Ok(bytes) = existing_bytes {
+                            fetched_bytes.insert(output.name.clone(), bytes);
+                        } else {
+                            any_output_refused = true;
+                        }
+                    }
                     continue;
                 }
                 // Only bytes of another length or hash than the scope stated are refused for good. A fetch that did
@@ -843,16 +885,25 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     OUTPUT_STRETCH_BYTES,
                     is_bound,
                 )? {
-                    Fetched::Home(parts) => {
+                    Fetched::Home(parts, small_bytes) => {
                         // The row uses every part once (two parts of the same bytes are one staged file).
                         for hash in parts.iter().collect::<BTreeSet<_>>() {
                             batch = batch.use_blob(row_key.clone(), *hash);
                         }
+                        if let Some(bytes) = small_bytes {
+                            fetched_bytes.insert(output.name.clone(), bytes);
+                        }
                         stretches = if parts.len() > 1 { parts } else { Vec::new() };
                         None
                     }
-                    Fetched::Mismatch => Some(words::OUTPUT_MISMATCH),
-                    Fetched::Gone => Some(words::OUTPUT_GONE),
+                    Fetched::Mismatch => {
+                        any_output_refused = true;
+                        Some(words::OUTPUT_MISMATCH)
+                    }
+                    Fetched::Gone => {
+                        any_output_refused = true;
+                        Some(words::OUTPUT_GONE)
+                    }
                     Fetched::Owed => {
                         owed = true;
                         continue;
@@ -892,6 +943,25 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     );
                 }
                 continue;
+            }
+            if check_detached
+                && let Some(ticket) = &bound_ticket
+            {
+                let verified = !any_output_refused
+                    && fetched_bytes
+                        .get(&ticket.deliverable)
+                        .zip(fetched_bytes.get(super::detached::VERDICT_FILE))
+                        .zip(fetched_bytes.get(super::detached::COMPLETE_FILE))
+                        .is_some_and(|((prod, verd), comp)| {
+                            super::detached::verify_worker_output_bytes(ticket, prod, verd, comp)
+                                .is_some()
+                        });
+                if !verified {
+                    batch = batch_before_outputs;
+                    if let Some(end) = after.end.as_mut() {
+                        end.cause = words::OUTPUT_MISMATCH;
+                    }
+                }
             }
             report.ended.push((id, n));
         }
@@ -941,7 +1011,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 /// What one fetch of an output gave.
 enum Fetched {
     /// The bytes are staged, in one part or more: their length and their hash are what the scope stated.
-    Home(Vec<BlobHash>),
+    /// Carries the raw bytes inline when the output fits within the detached product bound.
+    Home(Vec<BlobHash>, Option<Vec<u8>>),
     /// The scope answered bytes of another length or hash: proved wrong, and final.
     Mismatch,
     /// The scope refused the fetch with `gpu.output_gone`: its payload is gone for good, and final.
@@ -972,6 +1043,8 @@ fn brought_home(
         Vec::new(),
         0u64,
     );
+    let mut small_bytes = (output.bytes <= super::detached::PRODUCT_MAX_BYTES as u64)
+        .then(|| Vec::with_capacity(output.bytes as usize));
     // An output of no bytes is one stretch of none.
     loop {
         let len = (output.bytes - from).min(stretch_bytes);
@@ -995,6 +1068,9 @@ fn brought_home(
             return Ok(Fetched::Mismatch);
         }
         whole.update(&bytes);
+        if let Some(buf) = small_bytes.as_mut() {
+            buf.extend_from_slice(&bytes);
+        }
         parts.push(call.core.stage_blob(&bytes)?);
         from += len;
         if from >= output.bytes {
@@ -1002,7 +1078,7 @@ fn brought_home(
         }
     }
     Ok(if BlobHash(whole.finish()) == output.hash {
-        Fetched::Home(parts)
+        Fetched::Home(parts, small_bytes)
     } else {
         Fetched::Mismatch
     })

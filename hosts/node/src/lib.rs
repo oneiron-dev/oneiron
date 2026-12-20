@@ -20,6 +20,7 @@
 
 pub mod child;
 pub mod clock;
+pub mod detached;
 pub mod door;
 pub mod fenced_code;
 pub mod fenced_js;

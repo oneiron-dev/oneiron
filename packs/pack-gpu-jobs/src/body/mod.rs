@@ -2,6 +2,7 @@
 //! output bytes and a batch, and the Gate applies the batch whole or refuses it. Every row is read cut to the
 //! place of the call: a row out of reach answers as a row that is not there.
 
+mod detached;
 mod orders;
 mod place_exit;
 mod placing;

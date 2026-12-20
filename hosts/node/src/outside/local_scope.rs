@@ -39,10 +39,14 @@ use host_job_unit::{
 };
 use pack_budget_presets::{kinds as budget_kinds, limits_snapshot, policy};
 use pack_gpu_jobs::forms::{
-    End as GpuEnd, JobTicket, NETWORK_NONE, PlacementRow, RunningHere, ScopeFacts, ScopeKey,
-    ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState,
+    AttemptPhase, AttemptRef, AttemptRow, ChargeRef, End as GpuEnd, EndEvidence, Finish,
+    JobTicket, NETWORK_NONE, OrderState, OrderStateRow, OutputStored, PlacementRow,
+    RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk,
+    ScopeSignal, ScopeState,
 };
-use pack_gpu_jobs::{keys as gpu_keys, kinds as gpu_kinds, scope_bounds, words as gpu_words};
+use pack_gpu_jobs::{
+    keys as gpu_keys, kinds as gpu_kinds, scope_bounds, verbs as gpu_verbs, words as gpu_words,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -296,6 +300,16 @@ impl ObservedEnd {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DetachedExpectation {
+    ticket: Id,
+    product: crate::detached::Product,
+    deliverable: String,
+    entry: String,
+    entry_pin: ContentHash,
+    inputs: Vec<(String, ContentHash)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct AttemptMeta {
     order: Id,
     attempt: u16,
@@ -304,6 +318,8 @@ struct AttemptMeta {
     observed_end: Option<ObservedEnd>,
     settlement_receipt: Option<Id>,
     forgotten: bool,
+    detached: Option<DetachedExpectation>,
+    verified_outcome: Option<(String, String)>,
 }
 
 /// Durable binary postcard state stored under `LocalScope.state/receipts.bin`.
@@ -396,6 +412,10 @@ struct VaultFacts {
     cancelled_orders: BTreeSet<Id>,
     /// Keyed by `attempt_key` -> `(order_id, attempt_n, ticket_deadline)`
     placements: BTreeMap<Id, (Id, u16, Option<Moment>)>,
+    /// Frozen `plan-v1:` tickets for local placements, keyed by `attempt_key`.
+    detached_tickets: BTreeMap<Id, JobTicket>,
+    /// Attempt keys whose `plan-v1:` selection still validates live.
+    detached_valid: BTreeSet<Id>,
     /// Intent keys proved to have failed before send (`before_send: true`).
     before_send_failed: BTreeSet<IntentKey>,
 }
@@ -644,6 +664,199 @@ impl LocalScopePort {
                 let _ = rt.durable.save(&self.scope.state);
             }
         }
+
+        self.reconcile_detached_results(gate, now);
+    }
+
+    /// Observes measured home cost and publishes the terminal `ResultRecord` for settled
+    /// `plan-v1:` detached worker attempts as `Holder::machine(self.scope.machine)`.
+    fn reconcile_detached_results(&self, gate: &mut Gate, now: core_gate::types::Times) {
+        let detached_metas: Vec<(Id, AttemptMeta)> = {
+            let guard = self.lock_runtime();
+            let Some(rt) = guard.as_ref() else {
+                return;
+            };
+            rt.durable
+                .attempts
+                .iter()
+                .filter(|(_, m)| m.detached.is_some() && m.observed_end.is_some())
+                .map(|(k, m)| (*k, m.clone()))
+                .collect()
+        };
+
+        for (key, meta) in detached_metas {
+            let Some(obs_end) = &meta.observed_end else {
+                continue;
+            };
+            let Ok(Some(reading)) = gate.read_metered(key, now) else {
+                continue;
+            };
+            if reading.stage != MeterStage::Settled {
+                continue;
+            }
+            let Some(settlement_receipt) = reading.receipts.last().map(|r| r.id.0) else {
+                continue;
+            };
+
+            let snapshot = gate.store_snapshot();
+            let order = meta.order;
+            let n = meta.attempt;
+            let attempt_key_row = gpu_part(gpu_kinds::ATTEMPT, order, &n.to_be_bytes());
+            let Some(attempt_row) = snapshot
+                .get(&attempt_key_row)
+                .and_then(|r| r.read_in_form::<AttemptRow>().ok())
+            else {
+                continue;
+            };
+            let Some(attempt_end) = attempt_row.end.clone() else {
+                continue;
+            };
+            if attempt_row.phase != AttemptPhase::Ended {
+                continue;
+            }
+            let Some(placement_row) = snapshot
+                .get(&gpu_part(gpu_kinds::PLACEMENT, order, &n.to_be_bytes()))
+                .and_then(|r| r.read_in_form::<PlacementRow>().ok())
+            else {
+                continue;
+            };
+            let Some(binding) = snapshot
+                .get(&gpu_part(gpu_kinds::BINDING, order, &[]))
+                .and_then(|r| r.read_in_form::<StoredBinding>().ok())
+            else {
+                continue;
+            };
+
+            // Step A: `gpu.result.observe` if Cost row does not yet exist.
+            let cost_key = gpu_part(gpu_kinds::COST, order, &n.to_be_bytes());
+            if snapshot.get(&cost_key).is_none() {
+                let mut out_prefix = gpu_part(gpu_kinds::OUTPUT, order, &n.to_be_bytes()).key;
+                out_prefix.push(b'/');
+                let outputs: Vec<ScopeOutput> = snapshot
+                    .scan(&gpu_kinds::OUTPUT, &out_prefix)
+                    .into_iter()
+                    .filter_map(|(raw_k, row)| {
+                        let name =
+                            String::from_utf8(raw_k.strip_prefix(out_prefix.as_slice())?.to_vec())
+                                .ok()?;
+                        let stored = row.read_in_form::<OutputStored>().ok()?;
+                        if stored.refused.is_some() {
+                            return None;
+                        }
+                        Some(ScopeOutput {
+                            name,
+                            hash: stored.hash,
+                            bytes: stored.bytes,
+                        })
+                    })
+                    .collect();
+                let worker_model = if attempt_end.cause == gpu_words::EXITED
+                    && attempt_end.exit == Some(0)
+                {
+                    meta.verified_outcome.as_ref().map(|(_, m)| m.clone())
+                } else {
+                    None
+                };
+                let charge = ChargeRef {
+                    line: reading.admission.lease.line.0,
+                    generation: reading.admission.lease.generation,
+                    hold: reading.admission.lease.hold.0,
+                    take: reading.admission.lease.take,
+                    effect: reading.admission.lease.effect,
+                    receipt: settlement_receipt,
+                    unit: core_line::read_line(&snapshot, &reading.admission.lease.line).map(|l| l.unit.name.as_str().to_string()).unwrap_or_else(|| self.scope.unit.as_str().to_string()),
+                };
+                let ev = EndEvidence {
+                    attempt: AttemptRef { order, n },
+                    key,
+                    machine: self.scope.machine,
+                    devices: placement_row.devices,
+                    start: obs_end.start,
+                    empty: obs_end.empty,
+                    end: attempt_end.clone(),
+                    evidence: obs_end.release,
+                    evaluated_model: binding.ticket.model.clone(),
+                    worker_model,
+                    outputs,
+                    charge: Some(charge),
+                };
+                let call_id = CallId::of(&[
+                    b"local_scope.result.observe",
+                    order.as_bytes(),
+                    &n.to_be_bytes(),
+                ]);
+                if let Some(presented) = gate.present_machine_key(call_id, now) {
+                    let input = ActInput {
+                        args: encode(&ev),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let _ = gate.call(
+                        core_gate::types::CallReq {
+                            call: call_id,
+                            verb: gpu_verbs::RESULT_OBSERVE,
+                            input,
+                            presented,
+                            for_whom: None,
+                            place: self.scope.place,
+                        },
+                        now,
+                    );
+                }
+            }
+
+            // Step B: `gpu.result.finish` once Cost exists and OrderState is terminal.
+            let snapshot = gate.store_snapshot();
+            if snapshot.get(&cost_key).is_none()
+                || snapshot
+                    .get(&gpu_part(gpu_kinds::RESULT, order, &[]))
+                    .is_some()
+            {
+                continue;
+            }
+            let Some(state_row) = snapshot
+                .get(&gpu_part(gpu_kinds::ORDER_STATE, order, &[]))
+                .and_then(|r| r.read_in_form::<OrderStateRow>().ok())
+            else {
+                continue;
+            };
+            let verdict = match &state_row.state {
+                OrderState::Done => {
+                    let Some((v, _)) = &meta.verified_outcome else {
+                        continue;
+                    };
+                    v.clone()
+                }
+                OrderState::GivenUp { .. } | OrderState::Cancelled => {
+                    attempt_end.cause.as_str().to_string()
+                }
+                OrderState::Open { .. } | OrderState::Placed { .. } => continue,
+            };
+            let finish_req = Finish {
+                order,
+                last: Some(n),
+                verdict,
+            };
+            let call_id = CallId::of(&[b"local_scope.result.finish", order.as_bytes()]);
+            if let Some(presented) = gate.present_machine_key(call_id, now) {
+                let input = ActInput {
+                    args: encode(&finish_req),
+                    ..ActInput::default()
+                }
+                .encode();
+                let _ = gate.call(
+                    core_gate::types::CallReq {
+                        call: call_id,
+                        verb: gpu_verbs::RESULT_FINISH,
+                        input,
+                        presented,
+                        for_whom: None,
+                        place: self.scope.place,
+                    },
+                    now,
+                );
+            }
+        }
     }
 
     fn handle_describe(&self, payload: &[u8]) -> SendOutcome {
@@ -744,6 +957,7 @@ impl LocalScopePort {
             let state = observe_scope_state(
                 rt,
                 self.backend.as_ref(),
+                &self.scope.mirror,
                 &self.scope.scratch,
                 ask.key,
                 Some(&existing),
@@ -781,6 +995,33 @@ impl LocalScopePort {
                 why: "local scope authority or order state no longer permits start".into(),
             };
         }
+        let detached_exp = if let Some(ticket) = rt.facts.detached_tickets.get(&ask.key) {
+            if !rt.facts.detached_valid.contains(&ask.key) {
+                return SendOutcome::Failed {
+                    why: "detached worker selection no longer stands at launch".into(),
+                };
+            }
+            let Some(product) = crate::detached::product_from_filename(&ticket.deliverable) else {
+                return SendOutcome::Failed {
+                    why: "detached worker deliverable invalid".into(),
+                };
+            };
+            if !detached_launch_matches_ticket(&ask, &validated.spec, ticket) {
+                return SendOutcome::Failed {
+                    why: "detached worker launch does not match frozen ticket manifest".into(),
+                };
+            }
+            Some(DetachedExpectation {
+                ticket: ticket.ticket,
+                product,
+                deliverable: ticket.deliverable.clone(),
+                entry: validated.spec.entry.clone(),
+                entry_pin: validated.spec.pin,
+                inputs: validated.spec.inputs.clone(),
+            })
+        } else {
+            None
+        };
 
         let scratch_dir = self.scope.scratch.join(ask.key.to_hex());
         if let Err(e) = ensure_protected_dir(&scratch_dir) {
@@ -866,6 +1107,8 @@ impl LocalScopePort {
                         observed_end: None,
                         settlement_receipt: None,
                         forgotten: false,
+                        detached: detached_exp.clone(),
+                        verified_outcome: None,
                     },
                 );
                 let state = ScopeState::Running {
@@ -888,6 +1131,8 @@ impl LocalScopePort {
                     observed_end: None,
                     settlement_receipt: None,
                     forgotten: false,
+                    detached: detached_exp,
+                    verified_outcome: None,
                 });
                 let _ = rt.durable.save(&self.scope.state);
                 SendOutcome::Unknown
@@ -910,7 +1155,7 @@ impl LocalScopePort {
                 why: "local scope is not bound".into(),
             };
         };
-        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.scratch, key, None);
+        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None);
         let _ = rt.durable.save(&self.scope.state);
         SendOutcome::Sent {
             answer: far_answer(200, encode(&state)),
@@ -943,6 +1188,7 @@ impl LocalScopePort {
             Ok(Some(record)) if record.state == JournalState::Closed => observe_scope_state(
                 rt,
                 self.backend.as_ref(),
+                &self.scope.mirror,
                 &self.scope.scratch,
                 key,
                 Some(&record),
@@ -981,7 +1227,7 @@ impl LocalScopePort {
                 why: "local scope is not bound".into(),
             };
         };
-        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.scratch, key, None);
+        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None);
         let ans = far_answer(200, encode(&state));
         rt.durable
             .receipts
@@ -1016,7 +1262,7 @@ impl LocalScopePort {
                 let _ = fs::remove_dir_all(&scratch);
                 ScopeState::NotKnown
             } else {
-                observe_scope_state(rt, self.backend.as_ref(), &self.scope.scratch, key, None)
+                observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None)
             }
         } else {
             ScopeState::NotKnown
@@ -1134,6 +1380,7 @@ impl OutsidePort for LocalScopePort {
                 let state = observe_scope_state(
                     rt,
                     self.backend.as_ref(),
+                    &self.scope.mirror,
                     &self.scope.scratch,
                     key,
                     Some(&record),
@@ -1240,7 +1487,7 @@ impl OutsidePort for LocalScopePort {
         }
 
         // Find the matching committed placement and binding in the live snapshot.
-        let (order_id, attempt_n, ticket_deadline) = find_bound_placement(
+        let (order_id, attempt_n, bound_ticket) = find_bound_placement(
             view,
             self.scope.machine,
             self.scope.place,
@@ -1259,8 +1506,17 @@ impl OutsidePort for LocalScopePort {
             &self.scope,
             &ask,
             now,
-            Some(&(order_id, attempt_n, Some(ticket_deadline))),
+            Some(&(order_id, attempt_n, Some(bound_ticket.deadline))),
         )?;
+        if bound_ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX)
+            && (!detached_launch_matches_ticket(&ask, &validated.spec, &bound_ticket)
+                || !crate::detached::validate_live_selection(read, &bound_ticket, now))
+        {
+            return Err(Refusal::new(
+                gpu_words::INVALID_BINDING,
+                "detached worker selection or manifest no longer stands",
+            ));
+        }
 
         // Check `LocalScope.line` stands in the vault as a ComputeSeconds line on this machine.
         let line = core_line::read_line(view, &LineId(self.scope.line))
@@ -1533,7 +1789,7 @@ fn find_bound_placement(
     place: Place,
     room: Id,
     attempt_key: Id,
-) -> Result<(Id, u16, Moment), Refusal> {
+) -> Result<(Id, u16, JobTicket), Refusal> {
     let invalid = |why: &str| Refusal::new(gpu_words::INVALID_BINDING, why);
     for (raw_key, row) in view.scan(&gpu_kinds::PLACEMENT, &[]) {
         if row.place != place {
@@ -1567,7 +1823,7 @@ fn find_bound_placement(
         {
             return Err(invalid("binding place, room or placed state mismatch"));
         }
-        return Ok((order_id, n, binding.ticket.deadline));
+        return Ok((order_id, n, binding.ticket));
     }
     Err(invalid("no bound placement found for attempt key"))
 }
@@ -1701,9 +1957,106 @@ fn poll_unit_end(
     }
 }
 
+fn detached_launch_matches_ticket(ask: &ScopeLaunch, spec: &UnitSpec, ticket: &JobTicket) -> bool {
+    let expected_outputs = [
+        ticket.deliverable.as_str(),
+        crate::detached::VERDICT_FILE,
+        crate::detached::COMPLETE_FILE,
+    ];
+    if ask.outputs.len() != expected_outputs.len()
+        || ask
+            .outputs
+            .iter()
+            .zip(expected_outputs.iter())
+            .any(|(got, want)| got != want)
+        || !ask.request.tools.is_empty()
+        || spec.entry != ticket.entry
+        || spec.inputs.len() != ticket.inputs.len()
+    {
+        return false;
+    }
+    for ((spec_name, spec_hash), (ticket_name, ticket_hash)) in
+        spec.inputs.iter().zip(ticket.inputs.iter())
+    {
+        if spec_name != ticket_name || spec_hash.0 != *ticket_hash {
+            return false;
+        }
+    }
+    true
+}
+
+fn scan_detached_outputs(
+    mirror_root: &Path,
+    scratch_root: &Path,
+    key: Id,
+    exp: &DetachedExpectation,
+) -> Option<(Vec<ScopeOutput>, String, String)> {
+    // Verify pinned mirror entry and inputs are still intact (not stale).
+    if read_regular_hash(mirror_root, Path::new(&exp.entry)) != Some(exp.entry_pin) {
+        return None;
+    }
+    for (input_name, hash) in &exp.inputs {
+        if read_regular_hash(mirror_root, Path::new(input_name)) != Some(*hash) {
+            return None;
+        }
+    }
+    let base = scratch_root.join(key.to_hex());
+    let base_meta = fs::symlink_metadata(&base).ok()?;
+    if base_meta.file_type().is_symlink() || !base_meta.is_dir() {
+        return None;
+    }
+
+    let prod_bytes = read_regular_bytes(&base, Path::new(&exp.deliverable))?;
+    if prod_bytes.len() > crate::detached::PRODUCT_MAX_BYTES
+        || std::str::from_utf8(&prod_bytes).is_err()
+    {
+        return None;
+    }
+    let prod_digest = core_base::fingerprint::file_hash(&prod_bytes);
+
+    let verdict_bytes = read_regular_bytes(&base, Path::new(crate::detached::VERDICT_FILE))?;
+    let verdict_text = std::str::from_utf8(&verdict_bytes).ok()?;
+    let verdict_line = crate::detached::validate_verdict_line(verdict_text)?.to_string();
+    let verdict_digest = core_base::fingerprint::file_hash(&verdict_bytes);
+
+    let comp_bytes = read_regular_bytes(&base, Path::new(crate::detached::COMPLETE_FILE))?;
+    let completion = crate::detached::parse_completion_strict(&comp_bytes)?;
+    if completion.ticket != exp.ticket
+        || completion.product != exp.product
+        || completion.digest != prod_digest
+        || completion.reported_model.trim().is_empty()
+    {
+        return None;
+    }
+    let comp_digest = core_base::fingerprint::file_hash(&comp_bytes);
+
+    Some((
+        vec![
+            ScopeOutput {
+                name: exp.deliverable.clone(),
+                hash: BlobHash(prod_digest),
+                bytes: prod_bytes.len() as u64,
+            },
+            ScopeOutput {
+                name: crate::detached::VERDICT_FILE.to_string(),
+                hash: BlobHash(verdict_digest),
+                bytes: verdict_bytes.len() as u64,
+            },
+            ScopeOutput {
+                name: crate::detached::COMPLETE_FILE.to_string(),
+                hash: BlobHash(comp_digest),
+                bytes: comp_bytes.len() as u64,
+            },
+        ],
+        verdict_line,
+        completion.reported_model,
+    ))
+}
+
 fn observe_scope_state(
     rt: &mut Runtime,
     backend: &dyn Backend,
+    mirror_root: &Path,
     scratch_root: &Path,
     key: Id,
     fallback_record: Option<&Record>,
@@ -1729,14 +2082,42 @@ fn observe_scope_state(
             .and_then(|m| m.observed_end.clone()),
     };
     if let Some(end) = observed_end {
-        let declared = rt
+        let (declared, detached) = rt
             .durable
             .attempts
             .get(&key)
-            .map(|m| m.outputs.clone())
+            .map(|m| (m.outputs.clone(), m.detached.clone()))
             .unwrap_or_default();
         if let Some(meta) = rt.durable.attempts.get_mut(&key) {
             meta.observed_end = Some(end.clone());
+        }
+        if let Some(exp) = detached {
+            if end.cause == StoredCause::Exited && end.exit == Some(0) {
+                return match scan_detached_outputs(mirror_root, scratch_root, key, &exp) {
+                    Some((outputs, verdict_line, reported_model)) => {
+                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
+                            meta.verified_outcome = Some((verdict_line, reported_model));
+                        }
+                        ScopeState::Ended {
+                            end: end.to_gpu_end(),
+                            outputs,
+                        }
+                    }
+                    None => ScopeState::Ended {
+                        end: GpuEnd {
+                            cause: gpu_words::OUTPUT_MISMATCH,
+                            occupied_ms: end.empty.0.saturating_sub(end.start.0),
+                            exit: end.exit,
+                            checkpoint: None,
+                        },
+                        outputs: Vec::new(),
+                    },
+                };
+            }
+            return ScopeState::Ended {
+                end: end.to_gpu_end(),
+                outputs: Vec::new(),
+            };
         }
         let outputs = collect_existing_outputs(scratch_root, key, &declared);
         return ScopeState::Ended {
@@ -1951,6 +2332,8 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
     }
 
     let mut placements = BTreeMap::new();
+    let mut detached_tickets = BTreeMap::new();
+    let mut detached_valid = BTreeSet::new();
     for (raw_key, row) in view.scan(&gpu_kinds::PLACEMENT, &[]) {
         if row.place != scope.place {
             continue;
@@ -1968,15 +2351,23 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         if placement.machine != machine {
             continue;
         }
-        let deadline = view
+        let binding = view
             .get(&gpu_part(gpu_kinds::BINDING, order_id, &[]))
             .and_then(|r| r.read_in_form::<StoredBinding>().ok())
             .filter(|b| {
                 b.placed
                     && b.ticket.target.place == scope.place
                     && b.ticket.target.room == scope.room
-            })
-            .map(|b| b.ticket.deadline);
+            });
+        let deadline = binding.as_ref().map(|b| b.ticket.deadline);
+        if let Some(b) = binding
+            && b.ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX)
+        {
+            if crate::detached::validate_live_selection(read, &b.ticket, read.times.authority) {
+                detached_valid.insert(placement.key);
+            }
+            detached_tickets.insert(placement.key, b.ticket);
+        }
         placements.insert(placement.key, (order_id, n, deadline));
     }
 
@@ -2005,6 +2396,8 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         line_generation,
         cancelled_orders,
         placements,
+        detached_tickets,
+        detached_valid,
         before_send_failed,
     }
 }
