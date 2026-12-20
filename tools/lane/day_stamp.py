@@ -53,6 +53,12 @@ _INCLUDE_PATH = re.compile(r'"([^"\\]*)"|r(#{0,255})"(.*?)"\2', re.S)
 _OWN = re.compile(r"packs/(pack-[a-z0-9-]+)/.+")
 # The workspace's own build files: a change to one can change every pack.
 _BUILD = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
+# The stock scaffold of a declaring pack at its birth: one starter VERSION.
+_STARTER = ("0", "1", "0")
+_PENDING = re.compile(r'^const PIN(?:_LINE)?: &str = "pending:(pack-[a-z0-9-]+)";', re.M)
+_CALLER_FILE = re.compile(r".+/tests/[^/]+\.rs")
+_DECL_ONE = re.compile(r"\bpub\s+fn\s+declaration\s*\(\s*\)\s*->\s*Declaration\b")
+_DECL_MANY = re.compile(r"\bpub\s+fn\s+declarations\s*\(\s*\)\s*->\s*Vec\s*<\s*Declaration\s*>")
 
 
 def _require(condition, reason):
@@ -92,27 +98,78 @@ class _Scratch:
         # The text of a blob, or "" for the zero id of a side without the file.
         return self.git("cat-file", "blob", oid) if oid.strip("0") else ""
 
+    def tree_paths(self, tree, prefix=""):
+        args = ["ls-tree", "-r", "--name-only", "-z", tree]
+        if prefix:
+            args += ["--", prefix]
+        return [path for path in self.git(*args).split("\0") if path]
+
+    def show(self, tree, path):
+        return self.git("show", f"{tree}:{path}")
+
     def contribution(self, commit):
         # Check protected inputs against the hand-in's *own* parent, even if an
         # edit would disappear when merged with the newer base.
         tip, parent = self.git("rev-list", "-1", "--parents", commit).split()
         _require(tip == commit, "not a commit")
         raw = self.git("diff-tree", "--no-renames", "-r", "-z", parent, tip).split("\0")[:-1]
+        entries = []
         for entry, path in zip(raw[::2], raw[1::2]):
-            _require(not _LANDING.search(path), f"protected path: {path}")
             old_mode, new_mode, before, after, _ = entry.removeprefix(":").split()
+            entries.append((path, old_mode, new_mode, before, after))
+        # A birth is a pack folder absent from the hand-in's own parent. Its
+        # tip files are judged whole here; _merge also judges it against the
+        # actual base and every earlier prefix.
+        births = {}
+        added_packs = {match[1] for path, old_mode, *_ in entries if old_mode == "000000"
+                       for match in [_OWN.fullmatch(path)] if match}
+        for name in sorted(added_packs):
+            if self.tree_paths(parent, f"packs/{name}"):
+                continue
+            files = {path: (self.show(tip, path) if path == f"packs/{name}/Cargo.toml"
+                             or (path.startswith(f"packs/{name}/src/") and path.endswith(".rs")) else "")
+                     for path in self.tree_paths(tip, f"packs/{name}")}
+            births[name] = _classify_birth(name, files)
+        pending = []
+        for path, old_mode, new_mode, before, after in entries:
+            _require(not _LANDING.search(path), f"protected path: {path}")
             _require({old_mode, new_mode} <= {"000000", "100644", "100755"},
                      f"not a regular file: {path}")
             _require(old_mode == new_mode or "000000" in (old_mode, new_mode),
                      f"mode change: {path}")
             if path.endswith((".rs", "Cargo.toml")):
-                _keeps_pins(path, self.blob(before), self.blob(after))
+                before_text, after_text = self.blob(before), self.blob(after)
+                match = _OWN.fullmatch(path)
+                if match and match[1] in births and old_mode == "000000":
+                    _birth_keeps_pins(path, match[1], after_text)
+                else:
+                    _keeps_pins(path, before_text, after_text)
+                if path.endswith(".rs"):
+                    pending.extend(_pending_in(path, before_text, after_text, old_mode == "000000"))
         patch = self.patch(parent, tip)
         protected = r"\bconst\s+VERSION\s*:\s*Version\b|declaration_pin::|^[-+]mod tests;$|" + _PIN
+        current = ""
         for line in patch.splitlines():
-            if line.startswith(("+", "-")):
-                _require(not re.search(protected, line), "hand-edited version or pin")
-        return patch, raw[1::2]
+            if line.startswith("+++ b/"):
+                current = line[6:]
+                continue
+            if line.startswith("--- "):
+                continue
+            if not line.startswith(("+", "-")):
+                continue
+            if line.startswith("+"):
+                match = _OWN.fullmatch(current)
+                if match and match[1] in births:
+                    # Only the checked starter slot and the normal test link
+                    # of a birth may carry these words. The whole tip files
+                    # were judged above; every other such line in the birth
+                    # still falls through to the refusal below.
+                    if births[match[1]] and line == "+pub const VERSION: Version = Version::new(0, 1, 0);":
+                        continue
+                    if line == "+mod tests;" and current == f"packs/{match[1]}/src/lib.rs":
+                        continue
+            _require(not re.search(protected, line), "hand-edited version or pin")
+        return patch, raw[1::2], births, pending
 
 
 def _keeps_pins(path, before, after):
@@ -187,6 +244,128 @@ def _pin_checks(text, code, names):
             yield item
 
 
+def _code_mask(text):
+    # Comments become spaces and literals become @, at the same offsets, so a
+    # slot found in the mask is a slot in the code at that place in the text.
+    out, pos = [], 0
+    while token := _TOKEN.search(text, pos):
+        out.append(text[pos:token.start()])
+        end = token.end()
+        if token[0] == "/*":
+            end = _balanced_end(text, end, _COMMENT, "/*")
+        chunk = text[token.start():end]
+        fill = " " if chunk.startswith("/") else "@"
+        out.append("".join("\n" if char == "\n" else fill for char in chunk))
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _manifest_name(text):
+    match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', text)
+    return match[1] if match else ""
+
+
+def _check_manifest(name, text, declaring=True):
+    _require(_manifest_name(text) == name, f"mismatched Cargo.toml: {name}")
+    if declaring:
+        _require(re.search(r"(?m)^version\.workspace\s*=\s*true\s*$", text), f"partial birth: {name}")
+        _require(re.search(r"(?m)^edition\.workspace\s*=\s*true\s*$", text), f"partial birth: {name}")
+        _require("core-pack-api" in text, f"partial birth: {name}")
+
+
+def _birth_keeps_pins(path, name, after):
+    _require("\0" not in after, f"not a text edit: {path}")
+    items = _guarded(after, path.endswith("Cargo.toml"))
+    allowed = Counter({_code("#[cfg(test)]\nmod tests;"): 1})
+    if path == f"packs/{name}/src/lib.rs":
+        _require(items in (Counter(), allowed), f"pin check: {path}")
+    else:
+        _require(not items, f"pin check: {path}")
+
+
+def _active_pending(text):
+    mask = _code_mask(text)
+    return [match for match in _PENDING.finditer(text) if mask[match.start():match.start() + 5] == "const"]
+
+
+def _pending_in(path, before, after, is_new):
+    was = [(match[0], match[1]) for match in _active_pending(before)]
+    now = [(match[0], match[1]) for match in _active_pending(after)]
+    _require(len(now) <= 1, f"ambiguous pin: {path}")
+    if was == now:
+        return []
+    _require(is_new and not was and len(now) == 1, f"pin check: {path}")
+    _require(_CALLER_FILE.fullmatch(path), f"pin check: {path}")
+    return [(path, now[0][1])]
+
+
+def _birth_info(name, files):
+    prefix = f"packs/{name}/"
+    src = {path: text for path, text in files.items()
+           if path.startswith(prefix + "src/") and path.endswith(".rs")}
+    masks = {path: _code_mask(text) for path, text in src.items()}
+    slots, one, many, pin_words = [], 0, 0, False
+    defined = []
+    for path, mask in masks.items():
+        slots.extend((path, version) for version in _VERSION.findall(mask))
+        one += len(_DECL_ONE.findall(mask))
+        many += len(_DECL_MANY.findall(mask))
+        defined.extend((path, match) for match in _DECL_ONE.finditer(mask))
+        defined.extend((path, match) for match in _DECL_MANY.finditer(mask))
+        pin_words = pin_words or bool(re.search(r"\bdeclaration_pin\b", mask)) or "declaration_pin.rs" in src[path]
+    if not (slots or one or many or pin_words):
+        if prefix + "Cargo.toml" in files or src:
+            _require(prefix + "Cargo.toml" in files and prefix + "src/lib.rs" in files,
+                     f"partial birth: {name}")
+            _check_manifest(name, files[prefix + "Cargo.toml"], declaring=False)
+        return False
+    _require(prefix + "Cargo.toml" in files and prefix + "src/lib.rs" in files,
+             f"partial birth: {name}")
+    _check_manifest(name, files[prefix + "Cargo.toml"])
+    _require(len(slots) == 1, f"ambiguous VERSION: {name}")
+    [(slot_path, version)] = slots
+    _require(version == _STARTER, f"invalid initial VERSION: {name}")
+    slot_mask = masks[slot_path]
+    [slot] = _VERSION.finditer(slot_mask)
+    lines = slot_mask[:slot.start()].rstrip().splitlines()
+    _require(not lines or not lines[-1].strip().startswith("#["), f"disabled VERSION: {name}")
+    _require((one, many) in ((1, 0), (0, 1)), f"missing declaration: {name}")
+    _require(not pin_words, f"supplied pin: {name}")
+    [(defined_path, definition)] = defined
+    defined_mask = masks[defined_path]
+    lines = defined_mask[:definition.start()].rstrip().splitlines()
+    _require(not lines or "#[cfg" not in lines[-1], f"disabled declaration: {name}")
+    kind = "declaration" if one else "declarations"
+    at_root = defined_path == prefix + "src/lib.rs" and (
+        defined_mask[:definition.start()].count("{") == defined_mask[:definition.start()].count("}"))
+    if not at_root:
+        exported = False
+        for statement in re.findall(r"\bpub\s+use\s+([^;]+);", masks[prefix + "src/lib.rs"]):
+            exported = exported or bool(
+                re.search(rf"(?:::|\{{|,)\s*{kind}\s*(?:,|\}}|$|\bas\b)", statement)
+                or re.search(r"::\*\s*$", statement.strip()))
+        _require(exported, f"missing declaration: {name}")
+    lib, lib_mask = prefix + "src/lib.rs", masks[prefix + "src/lib.rs"]
+    for inner in _INNER_CFG.finditer(lib_mask):
+        _require("any()" not in inner[0], f"disabled pack: {name}")
+    guards = [files[lib][guard.start():guard.end()] for guard in _GUARD.finditer(lib_mask)]
+    _require(all("declaration_pin" not in guard for guard in guards), f"supplied pin: {name}")
+    _require(len(guards) <= 1, f"ambiguous test module: {name}")
+    if guards:
+        _require(_code(guards[0]) == _code("#[cfg(test)]\nmod tests;"),
+                 f"disabled test module: {name}")
+    tests = prefix + "src/tests.rs"
+    if tests in masks:
+        for inner in _INNER_CFG.finditer(masks[tests]):
+            _require("any()" not in inner[0], f"disabled tests: {name}")
+    return True
+
+
+def _classify_birth(name, files):
+    return _birth_info(name, files)
+
+
 class _Pack:
     """Locate generated slots in the actual base, before applying any hand-in."""
 
@@ -235,6 +414,90 @@ class _Pack:
                 _require(path not in callers, f"ambiguous pin: {path}")
                 scratch.stage(file, _replace(text, slot.span(1), line))
                 callers[path] = line
+
+
+class _BornPack:
+    """Locate a declaring pack on the prefix that creates it, not on the base."""
+
+    def __init__(self, scratch, name):
+        self.name = name
+        folder = scratch.root / "packs" / name
+        files = {}
+        for path in folder.rglob("*"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(scratch.root).as_posix()
+            relevant = relative == f"packs/{name}/Cargo.toml" or (
+                relative.startswith(f"packs/{name}/src/") and relative.endswith(".rs"))
+            files[relative] = path.read_text() if relevant else ""
+        _require(_birth_info(name, files), f"missing declaration: {name}")
+        src = folder / "src"
+        self.lib = src / "lib.rs"
+        self.tests = src / "tests.rs"
+        masks = {path: _code_mask(path.read_text()) for path in src.rglob("*.rs")}
+        one = sum(len(_DECL_ONE.findall(mask)) for mask in masks.values())
+        self.expression = "[crate::declaration()]" if one else "crate::declarations()"
+        self.slots = [(path, version) for path, mask in masks.items()
+                      for version in _VERSION.findall(mask)]
+        [(self._slot, version)] = self.slots
+        self.version = tuple(map(int, version))
+        # No pin has been written yet. The probe checks a pin only on the
+        # base stage, which a born pack never joins; this line is never held.
+        self.pin = f"{'.'.join(version)} {'0' * 64}"
+
+    def bump(self, scratch, delta):
+        major, minor, patch = self.version
+        if delta == "adds":
+            patch += 1
+        else:
+            minor, patch = minor + 1, 0
+        text = scratch.indexed(self._slot)
+        version = f"{major}, {minor}, {patch}"
+        new, count = _VERSION.subn(f"pub const VERSION: Version = Version::new({version});", text)
+        _require(count == 1, f"missing VERSION: {self.name}")
+        scratch.stage(self._slot, new)
+        return f"{major}.{minor}.{patch}"
+
+    def generate(self, scratch, line):
+        try:
+            text = scratch.indexed(self.tests)
+        except subprocess.CalledProcessError:
+            text = ""
+        mask = _code_mask(text)
+        _require(not re.search(r"\bdeclaration_pin\b", mask), f"supplied pin: {self.name}")
+        _require("declaration_pin.rs" not in text, f"supplied pin: {self.name}")
+        for inner in _INNER_CFG.finditer(mask):
+            _require("any()" not in inner[0], f"disabled tests: {self.name}")
+        if text and not text.endswith("\n"):
+            text += "\n"
+        if text:
+            text += "\n"
+        text += (
+            "/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).\n"
+            "/// A changed declaration fails here: raise VERSION, then pin again.\n"
+            "#[test]\n"
+            "fn declaration_pin() {\n"
+            f"    declaration_pin::holds(&{self.expression}, \"{line}\");\n"
+            "}\n"
+            "\n"
+            '#[path = "../../declaration_pin.rs"]\n'
+            "mod declaration_pin;\n"
+        )
+        scratch.stage(self.tests, text)
+        lib_text = scratch.indexed(self.lib)
+        lib_mask = _code_mask(lib_text)
+        guards = [lib_text[guard.start():guard.end()] for guard in _GUARD.finditer(lib_mask)]
+        _require(all("declaration_pin" not in guard for guard in guards), f"supplied pin: {self.name}")
+        _require(len(guards) <= 1, f"ambiguous test module: {self.name}")
+        if guards:
+            _require(_code(guards[0]) == _code("#[cfg(test)]\nmod tests;"),
+                     f"disabled test module: {self.name}")
+            return
+        if lib_text and not lib_text.endswith("\n"):
+            lib_text += "\n"
+        if lib_text:
+            lib_text += "\n"
+        scratch.stage(self.lib, lib_text + "#[cfg(test)]\nmod tests;\n")
 
 
 def _replace(text, span, value):
@@ -325,7 +588,7 @@ fn main() {
 
 def _install_probe(root, packs):
     folder = root / "proofs/lane-stamp-probe"
-    (folder / "src").mkdir(parents=True)
+    (folder / "src").mkdir(parents=True, exist_ok=True)
     manifest = '''[package]
 name = "lane-stamp-probe"
 version.workspace = true
@@ -340,13 +603,15 @@ serde_json.workspace = true
         manifest += f'{name} = {{ path = "../../packs/{name}" }}\n'
         expr = pack.expression.replace("crate::", name.replace("-", "_") + "::")
         source += f'    emit("{name}", &{expr}, "{pack.pin}");\n'
-    (folder / "Cargo.toml").write_text(manifest)
-    (folder / "src/main.rs").write_text(source + "}\n")
+    for path, text in [(folder / "Cargo.toml", manifest), (folder / "src/main.rs", source + "}\n")]:
+        if not path.exists() or path.read_text() != text:
+            path.write_text(text)
 
 
 def _measure(root, packs, stage):
     if not packs:
         return {}
+    _install_probe(root, packs)
     output = subprocess.check_output(
         ["cargo", "run", "--quiet", "--offline", "--config", "profile.dev.opt-level=0",
          "-p", "lane-stamp-probe", "--", stage], cwd=root, text=True)
@@ -385,27 +650,62 @@ def _delta(before, after):
     return "adds"
 
 
-def _stamp(scratch, packs, original, merged):
+def _stamp(scratch, packs, born, pending, original, merged):
+    all_packs = {**packs, **born}
     versions = {}
-    for name, pack in packs.items():
+    for name, pack in all_packs.items():
         delta = _delta(original[name], merged[name])
         if delta != "none":
             versions[name] = pack.bump(scratch, delta)
-    if not versions:
+    if not versions and not born:
+        _require(not pending, "pending pin without a birth")
         return {}
 
     # Rebuild with the new VERSION rather than assuming it only appears in
     # the version field. Refuse a stamp that itself changes the public shape.
-    stamped = _measure(scratch.root, packs, "stamp")
+    stamped = _measure(scratch.root, all_packs, "stamp")
     callers = {}
     for name, (pin, declarations) in stamped.items():
         old_pin, old = merged[name]
         _require(pin.split()[0] == versions.get(name, old_pin.split()[0]), "VERSION did not take")
         for d, previous in zip(declarations, old, strict=True):
             _require(dict(d, version=previous["version"]) == previous, "version-dependent shape")
-        if name in versions:
+        if name in born:
+            born[name].generate(scratch, pin)
+        elif name in versions:
             packs[name].repin(scratch, pin, callers)
+    _finish_pending(scratch, born, pending, stamped, callers)
     return callers
+
+
+def _finish_pending(scratch, born, pending, stamped, callers):
+    # The reservations in the final index are exactly the ones the hand-ins
+    # were allowed to make: none smuggled in, none taken away by a later one.
+    recorded = {}
+    for path, target in pending:
+        _require(target in born, f"pending pin for no birth: {path}")
+        _require(path not in recorded, f"ambiguous pin: {path}")
+        recorded[path] = target
+    grep = subprocess.run(["git", "grep", "--cached", "-lzF", "pending:pack-", "--", "*.rs"],
+                          cwd=scratch.root, env=scratch.env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE)
+    _require(grep.returncode in (0, 1), "pending pin scan failed")
+    for relative in [path for path in grep.stdout.decode().split("\0") if path]:
+        text = scratch.indexed(scratch.root / relative)
+        for match in _active_pending(text):
+            _require(recorded.get(relative) == match[1], f"unrecorded pending pin: {relative}")
+    for path, target in sorted(recorded.items()):
+        pin = stamped[target][0]
+        file = scratch.root / path
+        text = scratch.indexed(file)
+        [slot] = _active_pending(text)
+        _require(slot[1] == target, f"pending pin: {path}")
+        _require(path not in callers, f"ambiguous pin: {path}")
+        # Replace just the reserved value, inside its quotes.
+        start = text.index('"', slot.start()) + 1
+        end = text.index('"', start)
+        scratch.stage(file, _replace(text, (start, end), pin))
+        callers[path] = pin
 
 
 def _merge(scratch, base, handins, intents):
@@ -418,49 +718,90 @@ def _merge(scratch, base, handins, intents):
     scratch.checkout(tree)
     steps = []
     paths = set()
+    born = set()
+    pending = []
     for tip, intent in zip(handins, intents):
         _require(isinstance(intent, dict), "expected intent map")
         for name, claim in intent.items():
-            _require(re.fullmatch("pack-[a-z0-9-]+", name) and
-                     (scratch.root / "packs" / name / "Cargo.toml").is_file(), "unknown pack")
+            _require(re.fullmatch("pack-[a-z0-9-]+", name), "unknown pack")
             _require(claim in ("none", "adds", "changes"), "invalid intent")
-        patch, changed = scratch.contribution(tip)
+        patch, changed, births, reserved = scratch.contribution(tip)
+        for name, declaring in births.items():
+            _require(not scratch.tree_paths(tree, f"packs/{name}"),
+                     f"colliding birth: {name}")
+            _require(name not in born, f"colliding birth: {name}")
+            if declaring:
+                _require(intent.get(name) == "adds", f"missing intent: {name} (adds)")
+                born.add(name)
+        for name in intent:
+            _require(name in births or scratch.tree_paths(tree, f"packs/{name}/Cargo.toml"),
+                     "unknown pack")
         paths.update(changed)
+        pending.extend(reserved)
         # Use the parent blobs in the full-index patch for a three-way merge.
         # No branch, HEAD or cherry-pick state is needed in the caller.
         if patch:
             scratch.git("apply", "--index", "--3way", data=patch.encode())
             tree = scratch.git("write-tree").strip()
-        steps.append((tree, intent))
-    return tree, steps, paths
-
+        steps.append((tree, intent, births))
+    return tree, steps, paths, pending
 
 def _prepare(scratch, base, handins, intents):
-    tree, steps, paths = _merge(scratch, base, handins, intents)
+    tree, steps, paths, pending = _merge(scratch, base, handins, intents)
     # Look for includes on both sides, then locate the pin slots in the base.
+    # A pack born on the way is located on its creating prefix instead; it
+    # has no slot in the base to find, and a broken base pack is never
+    # skipped over to reach it.
     names = _affected(scratch.root, paths)
     scratch.checkout(base)
     names.update(_affected(scratch.root, paths))
-    packs = {name: _Pack(scratch, name) for name in sorted(names)}
-    if packs:
-        _install_probe(scratch.root, packs)
-    original = current = _measure(scratch.root, packs, "base")
+    born_names = {name for _, _, births in steps for name, declaring in births.items() if declaring}
+    existing = {}
+    for name in sorted(names):
+        if scratch.tree_paths(base, f"packs/{name}/Cargo.toml"):
+            existing[name] = _Pack(scratch, name)
+        else:
+            _require(name in born_names, f"unregistered birth: {name}")
+    _require(not (born_names & existing.keys()), "colliding birth")
+    original = current = _measure(scratch.root, existing, "base")
+    born = {}
     # Judge every prefix. A later hand-in cannot authorize or hide a delta
-    # introduced by an earlier one. But bump only once, from base to final.
-    for prefix, intent in steps:
+    # introduced by an earlier one. But bump only once, from each pack's
+    # first measurement (the base, or its birth) to the final prefix.
+    for prefix, intent, births in steps:
         scratch.checkout(prefix)
-        previous, current = current, _measure(scratch.root, packs, "merge")
-        for name in packs.keys() | intent.keys():
-            delta = _delta(previous[name], current[name]) if name in packs else "none"
+        creating = set()
+        for name, declaring in births.items():
+            if not declaring:
+                continue
+            _require(name not in born, f"colliding birth: {name}")
+            born[name] = _BornPack(scratch, name)
+            creating.add(name)
+        active = {**existing, **born}
+        previous, current = current, _measure(scratch.root, active, "merge")
+        for name in creating:
+            _require(current[name][0].split()[0] == ".".join(_STARTER),
+                     f"invalid initial VERSION: {name}")
+            original[name] = current[name]
+        for name in active.keys() | intent.keys():
+            if name in creating:
+                delta = "adds"
+            elif name in active and name in previous:
+                delta = _delta(previous[name], current[name])
+            elif name in active:
+                delta = "adds"
+            else:
+                delta = "none"
             _require(intent.get(name, "none") == delta, f"inconsistent intent: {name} ({delta})")
 
-    callers = _stamp(scratch, packs, original, current)
+    if not steps:
+        current = original
+    callers = _stamp(scratch, existing, born, pending, original, current)
     stamped = scratch.git("write-tree").strip()
     diff = scratch.patch(tree, stamped)
     inputs = json.dumps([base, handins, intents, stamped], sort_keys=True).encode()
     return {"tree": stamped, "generated_diff": diff, "caller_pins": callers,
             "check_input_digest": hashlib.sha256(inputs).hexdigest()}
-
 
 def _one_at_a_time():
     # Cargo names a scratch's crates by their paths inside the workspace, so two
