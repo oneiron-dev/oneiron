@@ -83,7 +83,7 @@ impl Gate {
         if at_once.iter().any(|w| !view.markers(w).is_empty()) {
             return true;
         }
-        if self.ports.embedder.is_some() && !view.markers(&core_memory::index::WORK_VECTOR).is_empty() {
+        if super::markers::has_runnable_vector_work(self, &view) {
             return true;
         }
         let settled = view.markers(&core_checkin::WORK_SETTLED).into_iter().any(|m| {

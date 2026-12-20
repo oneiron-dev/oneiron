@@ -14,7 +14,11 @@ use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
 use core_checkin::{AskId, AskRow, AskState, Reply};
 use core_base::fingerprint::Id;
-use core_memory::index::{Embedder, VectorFill};
+mod model_index;
+
+pub(super) use model_index::has_runnable_vector_work;
+
+use core_memory::index::Embedder;
 use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, Marker, RowKey};
 
@@ -676,8 +680,13 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// `memory.index.vector`: with no embedder port the markers stay (the port's empty state: no
 /// vectors; the word index and the graph walk answer meanwhile).
 fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
-    let Some(embedder) = gate.ports.embedder.clone() else { return };
+    let Some(embedder) = model_index::bound_home_embedder(gate) else {
+        return;
+    };
     for marker in gate.store.markers(&core_memory::index::WORK_VECTOR) {
+        if !model_index::marker_is_runnable(gate, &marker, pass.times) {
+            continue;
+        }
         if !pass.take() {
             return;
         }
@@ -700,13 +709,7 @@ pub(crate) fn vector_one(
     embedder: &dyn Embedder,
     times: Times,
 ) -> Result<Option<crate::types::CommitDone>, Refusal> {
-    let commit = CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());
-    let commit = match core_memory::index::vector_fill(&gate.store.snapshot(), &marker.key, embedder) {
-        VectorFill::Filled(batch) => commit.batch(batch),
-        VectorFill::NothingOwed => commit,
-        VectorFill::NoAnswer => return Ok(None),
-    };
-    land(gate, commit, times).map(Some)
+    model_index::vector_one_bound(gate, marker, embedder, times)
 }
 
 fn index_entries(gate: &mut Gate, pass: &mut Pass<'_>) {

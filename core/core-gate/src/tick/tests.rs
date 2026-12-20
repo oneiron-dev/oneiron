@@ -263,6 +263,85 @@ impl Embedder for Fixed {
     }
 }
 
+struct FixedBody(core_pack_api::Pin);
+
+impl core_pack_api::CompiledBody for FixedBody {
+    fn pin(&self) -> core_pack_api::Pin {
+        self.0.clone()
+    }
+
+    fn call(
+        &self,
+        _name: &Name,
+        _cx: &core_pack_api::ActContext,
+        _view: &dyn View,
+        _input: &[u8],
+        _core: &dyn core_pack_api::CoreCalls,
+    ) -> Result<core_pack_api::Answer, Refusal> {
+        Err(Refusal::new(Name::new("standin.unused"), "unused"))
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &core_pack_api::ActContext,
+        _view: &dyn View,
+        _point: &core_pack_api::HookPoint,
+    ) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+struct FixedPort;
+
+impl crate::host::model_channel::ModelPort for FixedPort {
+    fn accept(&self, _generation: Id, bytes: &[u8]) -> Option<Vec<u8>> {
+        Some(bytes.to_vec())
+    }
+}
+
+fn bind_fixed_embedder(g: &mut Gate, at: u64) -> Arc<dyn Embedder + Send + Sync> {
+    if g.folded.vault.vault().is_none() {
+        g.root(Start::OwnersKey, times(at)).expect("root test vault");
+    }
+    let vault = g.folded.vault.vault().expect("rooted vault").0;
+    let embedder: Arc<dyn Embedder + Send + Sync> = Arc::new(Fixed);
+    g.ports.embedder = Some(embedder.clone());
+    let pack = Name::new("standin.tick_fixed_embedder");
+    let pin = core_pack_api::Pin {
+        name: pack.clone(),
+        version: core_pack_api::Version::new(1, 0, 0),
+        hash: core_pack_api::ContentHash::of(b"tick-fixed-embedder"),
+    };
+    let body: Arc<dyn core_pack_api::CompiledBody + Send + Sync> =
+        Arc::new(FixedBody(pin.clone()));
+    let transport = crate::host::model_channel::Transport::Runtime(Arc::new(FixedPort));
+    let session_transport = transport.clone();
+    let generation = id("fixed-embedder-gen");
+    let link = crate::host::model_channel::Link {
+        path: crate::host::model_channel::ModelPath {
+            call: core_pack_api::PortCall::new(crate::tables::ports::EMBEDDER, WORK_VECTOR)
+                .filled_by(pack),
+            entry: Name::new("standin.embed"),
+            pin,
+            body,
+            transport,
+            outside: Vec::new(),
+        },
+        expected: crate::host::model_channel::ChannelKind::InProcess,
+        attest: Some(Arc::new(move || {
+            Some(crate::host::model_channel::Session {
+                vault,
+                generation,
+                kind: crate::host::model_channel::ChannelKind::InProcess,
+                transport: session_transport.clone(),
+            })
+        })),
+    };
+    assert!(g.bind_index_embedder(embedder.clone(), link));
+    embedder
+}
+
 /// A record of the vectored kind, written by Memory's own move: its batch owes `memory.index.vector`.
 fn memo(g: &mut Gate, at: u64) -> RowKey {
     let kind = g.tables.kinds.get(&KIND_MEMO).expect("declared").clone();
@@ -289,7 +368,7 @@ fn a_vector_marker_with_an_embedder_is_filled_and_cleared_in_one_commit() {
     let mut g = gate();
     let row = memo(&mut g, 1);
     assert_eq!(g.store.markers(&WORK_VECTOR).len(), 1, "the record's commit owes its vector");
-    g.ports.embedder = Some(Arc::new(Fixed));
+    let _embedder = bind_fixed_embedder(&mut g, 1);
     let report = tick(&mut g, 2);
     quiet(&report);
     assert!(g.store.markers(&WORK_VECTOR).is_empty(), "the marker was cleared");
@@ -331,10 +410,12 @@ fn st_3_a_marker_rewritten_between_the_read_and_the_commit_is_not_cleared_by_the
     quiet(&report);
     assert!(g.store.markers(&WORK_INDEX_OWED).is_empty());
     // And a vector marker the same way.
+    let embedder = bind_fixed_embedder(&mut g, 5);
     let row = memo(&mut g, 5);
     let taken = g.store.markers(&WORK_VECTOR).remove(0);
     write(&mut g, Batch::new().owe(WORK_VECTOR, encode_row_key(&row)), 6);
-    let refused = vector_one(&mut g, &taken, &Fixed, times(7)).expect_err("the old token clears nothing");
+    let refused = vector_one(&mut g, &taken, embedder.as_ref(), times(7))
+        .expect_err("the old token clears nothing");
     assert_eq!(refused.word, core_rows::store::words::MARKER_NOT_YOURS);
     assert_eq!(g.store.markers(&WORK_VECTOR).len(), 1);
 }
