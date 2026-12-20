@@ -43,6 +43,7 @@ const EXPECTED_LINKED: &[&str] = &[
     "library",
     "budget",
     "gpu",
+    "linux-scope",
 ];
 
 fn make() -> Machine {
