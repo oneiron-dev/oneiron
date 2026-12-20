@@ -613,6 +613,33 @@ fn export_step(
     times: Times,
     with_values: bool,
 ) -> Result<BodyOut, Refusal> {
+    if with_values {
+        let at = crate::judge::parent_chain_of(read, &cx.place)
+            .ok()
+            .map(|chain| core_setting::ReadAt {
+                chain,
+                person: cx.for_whom.person_id(),
+                machine: Some(read.machine),
+                item: None,
+                row: None,
+            });
+        let guards = core_secret::settings::LeavingGuards::in_force(&|key| {
+            Some(
+                core_setting::value_in_force(&read.snapshot, &read.tables.keys, key, at.as_ref()?)
+                    .ok()?
+                    .value,
+            )
+        });
+        if !guards.archive_carries_values {
+            return Err(Refusal::new(
+                core_secret::words::ARCHIVE_VALUES_OFF,
+                format!(
+                    "the archive carries handles only; the Setting {} would let it through",
+                    core_secret::settings::KEY_ARCHIVE_CARRIES_VALUES
+                ),
+            ));
+        }
+    }
     let key = gate.signing_key.ok_or_else(|| {
         Refusal::new(
             crate::words::NO_KEY_HERE,
