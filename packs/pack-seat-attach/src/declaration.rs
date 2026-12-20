@@ -1,12 +1,16 @@
-//! The declaration of the seat: data only. Two kinds (the attachment, the log of `alive` calls), six verbs, three entries of the port `dispatch.seat`, three keys.
+//! The declaration of the seat: data only. Two kinds (the attachment, the log of `alive` calls), six verbs, three entries of the port `dispatch.seat`, three normal keys and five risky opening keys.
 
 use crate::forms::names as form;
 use crate::{ATTACHMENT_ROWS, PACK, keys, kinds, outside, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version,
+    Words,
+};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -36,28 +40,86 @@ pub fn declaration() -> Declaration {
             .stays_on_one_machine("an attachment is the connection of a harness on this machine"),
         // The Gate's row of each answered `alive` (who, for whom, when, the agent and try asked); every hand-over and
         // detach of that agent copies the newest into the attachment and deletes all of that agent's rows.
-        KindDecl::new(kinds::ALIVE_LOG, kinds::ALIVE_LOG, Shape::Table).stays_on_one_machine("an alive is a call of a harness on this machine"),
+        KindDecl::new(kinds::ALIVE_LOG, kinds::ALIVE_LOG, Shape::Table)
+            .stays_on_one_machine("an alive is a call of a harness on this machine"),
     ];
     // Every write reaches one effect, unguarded: the pack's own attachment rows (the Gate asks a write to name one).
-    d.effects = vec![EffectDecl { name: ATTACHMENT_ROWS, guarded: false }];
-    let mut attach = VerbDecl::write(verbs::ATTACH, form::ATTACH_ARGS, form::ATTACHED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::DETACH }, &[ATTACHMENT_ROWS]);
+    d.effects = vec![EffectDecl {
+        name: ATTACHMENT_ROWS,
+        guarded: false,
+    }];
+    let mut attach = VerbDecl::write(
+        verbs::ATTACH,
+        form::ATTACH_ARGS,
+        form::ATTACHED,
+        REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: verbs::DETACH,
+        },
+        &[ATTACHMENT_ROWS],
+    );
     // A program then acts under the agent's whole Grant: a secret leaving (design 3.9, the class of naming a machine).
     attach.losses = vec![Loss::SecretLeaving];
     d.verbs = vec![
         attach,
-        VerbDecl::write(verbs::DETACH, form::AGENT_ARGS, form::DETACHED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ATTACH }, &[ATTACHMENT_ROWS]),
+        VerbDecl::write(
+            verbs::DETACH,
+            form::AGENT_ARGS,
+            form::DETACHED,
+            REVERSIBLE_WORK,
+            Undo::ByVerb {
+                verb: verbs::ATTACH,
+            },
+            &[ATTACHMENT_ROWS],
+        ),
         VerbDecl::read(verbs::TAKE, form::TAKE_ARGS, form::WAKES_TAKEN),
         VerbDecl::read(verbs::ALIVE, form::ALIVE_ARGS, form::ALIVE).logged_in(kinds::ALIVE_LOG),
-        VerbDecl::write(verbs::ACK, form::ACK_ARGS, form::ACKED, REVERSIBLE_WORK, Undo::OneWay, &[ATTACHMENT_ROWS]),
-        VerbDecl::write(verbs::RESULT, form::RESULT_ARGS, form::RESULT_TAKEN, REVERSIBLE_WORK, Undo::OneWay, &[ATTACHMENT_ROWS]),
-        VerbDecl::read(verbs::SEAT_DESCRIBE, form::SEAT_NOTHING, form::SEAT_DESCRIBED).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_DESCRIBE),
+        VerbDecl::write(
+            verbs::ACK,
+            form::ACK_ARGS,
+            form::ACKED,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[ATTACHMENT_ROWS],
+        ),
+        VerbDecl::write(
+            verbs::RESULT,
+            form::RESULT_ARGS,
+            form::RESULT_TAKEN,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[ATTACHMENT_ROWS],
+        ),
+        VerbDecl::read(
+            verbs::SEAT_DESCRIBE,
+            form::SEAT_NOTHING,
+            form::SEAT_DESCRIBED,
+        )
+        .filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_DESCRIBE),
         run_entry(),
         // A note between two tries, declared as the port's names say (a WRITE of reversible work); the harness takes
         // wakes, not notes, so nothing is written.
-        VerbDecl::write(verbs::SEAT_NOTE, form::SEAT_NOTE, form::SEAT_NOTED, REVERSIBLE_WORK, Undo::Unstated, &[ATTACHMENT_ROWS]).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
+        VerbDecl::write(
+            verbs::SEAT_NOTE,
+            form::SEAT_NOTE,
+            form::SEAT_NOTED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[ATTACHMENT_ROWS],
+        )
+        .filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
     d.ports_filled = vec![outside::DISPATCH_SEAT];
-    d.keys = vec![int(keys::WAKES_PAGE, WAKES_PAGE), int(keys::LEASE_MS, LEASE_MS), int(keys::ENDED_KEPT, ENDED_KEPT)];
+    d.keys = vec![
+        int(keys::WAKES_PAGE, WAKES_PAGE),
+        int(keys::LEASE_MS, LEASE_MS),
+        int(keys::ENDED_KEPT, ENDED_KEPT),
+        owner_open(verbs::TAKE),
+        owner_open(verbs::ALIVE),
+        owner_open(verbs::ACK),
+        owner_open(verbs::RESULT),
+        owner_open(verbs::DETACH),
+    ];
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: vec![words::ATTACHED, words::DETACHED, words::TAKEN, words::ENDED],
@@ -74,9 +136,25 @@ pub fn declaration() -> Declaration {
         // Detach, take, alive, ack and result: an agent's Grant and a member's, and the body binds each call to the
         // agent itself or its attacher while an Owner (detach also to any Owner). Attach: the Owner (every power); "the
         // holder of an agent, for it" names no role a preset can give (see NOTES.md).
-        role_presets: [DELEGATE, MEMBER].into_iter().map(|role| RolePreset { role, powers: vec![verbs::DETACH, verbs::TAKE, verbs::ALIVE, verbs::ACK, verbs::RESULT] }).collect(),
+        role_presets: [DELEGATE, MEMBER]
+            .into_iter()
+            .map(|role| RolePreset {
+                role,
+                powers: vec![
+                    verbs::DETACH,
+                    verbs::TAKE,
+                    verbs::ALIVE,
+                    verbs::ACK,
+                    verbs::RESULT,
+                ],
+            })
+            .collect(),
     };
-    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE].into_iter().collect() };
+    d.grant_asked = GrantAsked {
+        powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE]
+            .into_iter()
+            .collect(),
+    };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -84,11 +162,36 @@ pub fn declaration() -> Declaration {
 /// The entry of `dispatch.seat.run`: a write of reversible work done once per try (the port's own rule). Its answer
 /// carries the harness's streams, so the Gate keeps none of it.
 fn run_entry() -> VerbDecl {
-    let mut entry = VerbDecl::write(verbs::SEAT_RUN, form::SEAT_RUN, form::SEAT_ENDED, REVERSIBLE_WORK, Undo::Unstated, &[ATTACHMENT_ROWS]).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN);
+    let mut entry = VerbDecl::write(
+        verbs::SEAT_RUN,
+        form::SEAT_RUN,
+        form::SEAT_ENDED,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[ATTACHMENT_ROWS],
+    )
+    .filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN);
     entry.answer_not_kept = true;
     entry
 }
 
 fn int(name: core_pack_api::base::register::Name, value: i64) -> KeyDecl {
-    KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable)
+    KeyDecl::new(
+        name,
+        Value::Int(value),
+        Value::Int(value),
+        CompareRule::NotComparable,
+    )
+}
+
+fn owner_open(verb: core_pack_api::base::register::Name) -> KeyDecl {
+    let key = owner_open_key(verb.as_str()).expect("a seatattach verb has an Owner opening key");
+    KeyDecl::new(
+        key,
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
 }
