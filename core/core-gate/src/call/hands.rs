@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod handover;
+mod opening;
 mod settle_handover;
 
 /// What the Gate must hand the verb's step.
@@ -319,9 +320,14 @@ fn open_ask(
     judged: &Judged,
     open: core_checkin::OpenAsk,
     owner: bool,
+    direct: bool,
 ) -> Option<part_b::checkin::OpenAskSeen> {
     if open.handover {
         return handover::seen(read, judged, open);
+    }
+    let (row, _) = core_checkin::read_ask(&read.snapshot, open.id).ok()?;
+    if core_checkin::ask::opening::is_opening(&row) {
+        return opening::seen(read, judged, &row, open, direct);
     }
     let id = crate::types::HeldId(open.held_act);
     let mut ask = part_b::checkin::OpenAskSeen::from(open);
@@ -1256,6 +1262,17 @@ pub(super) fn run(
             // What does not change from verb to verb (the chain, the role table in force, the pause) is read once.
             let judge = crate::judge::powers_at(read, &judged.actor, &f.place);
             let granted = |verb: &core_pack_api::VerbDecl| judge.gives(verb);
+            let direct_owner =
+                opening::direct(f, judged) && crate::judge::proved_owner(read, &judged.actor);
+            let self_person = opening::self_person(f, judged);
+            let openings = pack_verbs::Openings::at(
+                &read.snapshot,
+                &facts,
+                &cx,
+                &judged.power.chain,
+                direct_owner,
+                self_person,
+            );
             // A verb whose body is not here is listed with why (row hole-verbs-listed-when-passed-on): a pack this program
             // links under another declaration than the one in force waits on the Owner's pack.accept_upgrade.
             // Only a missing body needs the catalogue comparison.
@@ -1265,7 +1282,12 @@ pub(super) fn run(
                 None => pack_verbs::NotHereListed::no_body(),
             };
             Ok(plain(
-                part_b::output(&pack_verbs::verbs_here(&gate.verbs, granted, not_here)),
+                part_b::output(&pack_verbs::verbs_here(
+                    &read.verbs,
+                    granted,
+                    not_here,
+                    &openings,
+                )),
                 Batch::new(),
                 &view,
             ))
@@ -1295,9 +1317,10 @@ pub(super) fn run(
         Step::OpenAsks => {
             let me = part_b::person_of(&cx)?;
             let owner = read.folded.owners().contains(&me);
+            let direct = opening::direct(f, judged);
             let seen: Vec<_> = core_checkin::open_asks(&view, me)
                 .into_iter()
-                .filter_map(|open| open_ask(read, judged, open, owner))
+                .filter_map(|open| open_ask(read, judged, open, owner, direct))
                 .collect();
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }
