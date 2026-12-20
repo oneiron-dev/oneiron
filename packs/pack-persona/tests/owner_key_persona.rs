@@ -30,12 +30,13 @@ use pack_experiment_loop::forms as xp;
 use pack_model_routing::forms as mr;
 use pack_persona::forms::{
     AnswerCheckArgs, AnswerChecked, Card, CardArgs, CardExportArgs, CardGetArgs, CardPreview,
-    CaseArgs, CaseRef, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeWritten, Exchanges,
-    ExchangesArgs, ExchangesWritten, ExpressionChange, ExpressionValue, ExpressionWritten, Kit,
-    KitCompileArgs, LeavesTo, OfPerson, ProbeArgs, ProbeWritten, Probes, Quote, Register,
-    RulingArgs, RulingWritten, Rulings, SeatAdmitArgs, SeatProposeArgs, SeatProposed, SeatThing,
-    SeatWritten, Seats, Signal, StandingBlock, StandingClaimArgs, StandingCompileArgs,
-    StandingWritten, TurnListArgs, TurnSeen, Turns, Unadmitted, VerdictRef, axes,
+    CardRow, CardWritten, CaseArgs, CaseRef, CaseWritten, Cases, ClaimState, ExchangeArgs,
+    ExchangeWritten, Exchanges, ExchangesArgs, ExchangesWritten, ExpressionChange, ExpressionValue,
+    ExpressionWritten, Kit, KitCompileArgs, LeavesTo, OfPerson, ProbeArgs, ProbeWritten, Probes,
+    Quote, Register, RulingArgs, RulingWritten, Rulings, SeatAdmitArgs, SeatProposeArgs,
+    SeatProposed, SeatThing, SeatWritten, Seats, Signal, StandingBlock, StandingClaimArgs,
+    StandingCompileArgs, StandingWritten, TurnListArgs, TurnSeen, Turns, Unadmitted, VerdictRef,
+    axes,
 };
 use pack_persona::{PACK, PersonaBody, body, declaration, expression, keys, kinds, verbs, words};
 use pack_source_import::forms::{
@@ -1067,10 +1068,22 @@ fn verify_snapshot_verbs() {
     );
     let _kestrel_ord = give_grant(&mut vault, kestrel, None, &ordinary_powers, Reach::Vault);
 
-    // Seed PRIVATE + RESTRICTED + SEALED claims for Owner and Maren.
-    for who in [None, Some(maren)] {
-        let subject = who.map_or(owner_id, |p| p.person.into());
-        let _: (ExpressionWritten, Receipt) = run_ok(
+    struct SeededClaims {
+        private: RowKey,
+        restricted: RowKey,
+        sealed: RowKey,
+    }
+
+    let assert_claim_keys = |rows: &[CardRow], expected: &[&RowKey], msg: &str| {
+        let actual: BTreeSet<RowKey> = rows.iter().map(|r| r.claim.clone()).collect();
+        let wanted: BTreeSet<RowKey> = expected.iter().map(|k| (*k).clone()).collect();
+        assert_eq!(rows.len(), expected.len(), "{msg}: unexpected row count");
+        assert_eq!(actual, wanted, "{msg}");
+    };
+
+    // Seed PRIVATE + RESTRICTED + SEALED claims for Owner and Maren and retain all three keys.
+    let mut seed_claims = |who: Option<LetIn>, subject: Id| -> SeededClaims {
+        let (private, _): (ExpressionWritten, Receipt) = run_ok(
             &mut vault,
             who,
             verbs::EXPRESSION_SET,
@@ -1081,7 +1094,7 @@ fn verify_snapshot_verbs() {
                 sources: Vec::new(),
             },
         );
-        let _: (ExpressionWritten, Receipt) = run_ok(
+        let (restricted, _): (ExpressionWritten, Receipt) = run_ok(
             &mut vault,
             who,
             seeded_persona::SEED_EXPR,
@@ -1091,7 +1104,7 @@ fn verify_snapshot_verbs() {
                 band: level::RESTRICTED,
             },
         );
-        let _: (ExpressionWritten, Receipt) = run_ok(
+        let (sealed, _): (ExpressionWritten, Receipt) = run_ok(
             &mut vault,
             who,
             seeded_persona::SEED_EXPR,
@@ -1101,7 +1114,22 @@ fn verify_snapshot_verbs() {
                 band: level::SEALED,
             },
         );
-    }
+        let distinct: BTreeSet<RowKey> = [
+            private.claim.clone(),
+            restricted.claim.clone(),
+            sealed.claim.clone(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(distinct.len(), 3, "seeded claims must have distinct keys");
+        SeededClaims {
+            private: private.claim,
+            restricted: restricted.claim,
+            sealed: sealed.claim,
+        }
+    };
+    let owner_claims = seed_claims(None, owner_id);
+    let maren_claims = seed_claims(Some(maren), maren_id);
 
     let owner_card = CardArgs {
         subject: owner_id,
@@ -1116,10 +1144,34 @@ fn verify_snapshot_verbs() {
         strike: Vec::new(),
     };
 
-    // Boundary: with SNAPSHOT_RESTRICTED = false (higher bands off), even Owner AND an opened non-Owner stay clamped to 1 row (PRIVATE).
+    // Boundary: with both opt-ins off (SNAPSHOT_RESTRICTED = false, SNAPSHOT_TOP_BAND = false),
+    // Owner and an opened non-Owner stay clamped to ONLY {PRIVATE} for both preview and export.
     let (own_off, _): (CardPreview, Receipt) =
         run_ok(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &owner_card);
-    assert_eq!(own_off.rows.len(), 1);
+    assert_claim_keys(
+        &own_off.rows,
+        &[&owner_claims.private],
+        "owner preview with both opt-ins off permits only PRIVATE",
+    );
+    let (own_off_card, _) = run_export_ok(
+        &mut vault,
+        None,
+        &CardExportArgs {
+            card: owner_card.clone(),
+            stamp: own_off.stamp,
+        },
+    );
+    let (own_off_got, _): (Card, Receipt) = run_ok(
+        &mut vault,
+        None,
+        verbs::SNAPSHOT_GET,
+        &CardGetArgs { card: own_off_card },
+    );
+    assert_claim_keys(
+        &own_off_got.rows,
+        &[&owner_claims.private],
+        "owner exported card with both opt-ins off permits only PRIVATE",
+    );
 
     let prev_key = owner_open_key(verbs::SNAPSHOT_PREVIEW.as_str()).unwrap();
     let prev_power = setting_key_power(&prev_key).unwrap();
@@ -1133,10 +1185,10 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(
-        maren_off.rows.len(),
-        1,
-        "higher bands off keeps card clamped"
+    assert_claim_keys(
+        &maren_off.rows,
+        &[&maren_claims.private],
+        "higher bands off keeps card clamped to only PRIVATE",
     );
     assert_receipt_basis(
         &mut receipt_log,
@@ -1148,14 +1200,61 @@ fn verify_snapshot_verbs() {
     );
     take_back(&mut vault, prev_grant_off);
 
+    let exp_grant_off = give_grant(&mut vault, maren, None, &[exp_power.clone()], Reach::Vault);
+    let (maren_off_card, r_exp_off) = run_export_ok(
+        &mut vault,
+        Some(maren),
+        &CardExportArgs {
+            card: maren_card.clone(),
+            stamp: maren_off.stamp,
+        },
+    );
+    assert_receipt_basis(
+        &mut receipt_log,
+        &r_exp_off,
+        Holder::person(maren.person),
+        &verbs::SNAPSHOT_EXPORT,
+        None,
+        Some(exp_grant_off.0),
+    );
+    let (maren_off_got, _): (Card, Receipt) = run_ok(
+        &mut vault,
+        Some(maren),
+        verbs::SNAPSHOT_GET,
+        &CardGetArgs {
+            card: maren_off_card,
+        },
+    );
+    assert_claim_keys(
+        &maren_off_got.rows,
+        &[&maren_claims.private],
+        "maren exported card with both opt-ins off permits only PRIVATE",
+    );
+    take_back(&mut vault, exp_grant_off);
+
+    // Boundary: SNAPSHOT_TOP_BAND = true alone without SNAPSHOT_RESTRICTED still permits ONLY {PRIVATE}.
+    owner_sets(&mut vault, keys::SNAPSHOT_TOP_BAND, Value::Bool(true));
+    let (own_top_only, _): (CardPreview, Receipt) =
+        run_ok(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &owner_card);
+    assert_claim_keys(
+        &own_top_only.rows,
+        &[&owner_claims.private],
+        "top band without restricted still permits only PRIVATE",
+    );
+    owner_sets(&mut vault, keys::SNAPSHOT_TOP_BAND, Value::Bool(false));
+
     // Enable SNAPSHOT_RESTRICTED = true (keep SNAPSHOT_TOP_BAND = false so SEALED stays clamped!).
     owner_sets(&mut vault, keys::SNAPSHOT_RESTRICTED, Value::Bool(true));
 
     // ---- 1. persona.snapshot.preview ----
-    // (1) Owner direct -> 2 rows (PRIVATE + RESTRICTED; SEALED still clamped), no named Grant slot.
+    // (1) Owner direct -> {PRIVATE, RESTRICTED} (SEALED still clamped), no named Grant slot.
     let (own_prev, r_own_prev): (CardPreview, Receipt) =
         run_ok(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &owner_card);
-    assert_eq!(own_prev.rows.len(), 2);
+    assert_claim_keys(
+        &own_prev.rows,
+        &[&owner_claims.private, &owner_claims.restricted],
+        "owner preview with RESTRICTED enabled permits only PRIVATE and RESTRICTED",
+    );
     assert_eq!(r_own_prev.under, [root]);
     assert_receipt_basis(
         &mut receipt_log,
@@ -1166,14 +1265,18 @@ fn verify_snapshot_verbs() {
         None,
     );
 
-    // (2) Maren with ordinary power, no opening -> clamped to 1 row.
+    // (2) Maren with ordinary power, no opening -> clamped to {PRIVATE}.
     let (closed_prev, r_closed_prev): (CardPreview, Receipt) = run_ok(
         &mut vault,
         Some(maren),
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(closed_prev.rows.len(), 1);
+    assert_claim_keys(
+        &closed_prev.rows,
+        &[&maren_claims.private],
+        "closed preview permits only PRIVATE",
+    );
     assert_eq!(r_closed_prev.under, [maren_ord.0]);
 
     // (4) Distinct non-Owner (Tovin) tries to grant setting.key.persona.owner_open.snapshot.preview -> stays clamped!
@@ -1200,10 +1303,10 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(
-        still_closed.rows.len(),
-        1,
-        "non-Owner grant must not open snapshot.preview"
+    assert_claim_keys(
+        &still_closed.rows,
+        &[&maren_claims.private],
+        "non-Owner grant must not open snapshot.preview beyond PRIVATE",
     );
 
     // (7a) Sibling key (snapshot.export) does NOT open snapshot.preview!
@@ -1214,14 +1317,14 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(
-        sib_prev.rows.len(),
-        1,
-        "snapshot.export grant must not open snapshot.preview"
+    assert_claim_keys(
+        &sib_prev.rows,
+        &[&maren_claims.private],
+        "snapshot.export grant must not open snapshot.preview beyond PRIVATE",
     );
     take_back(&mut vault, sib_exp);
 
-    // (3) Direct Owner Grant naming setting.key.persona.owner_open.snapshot.preview -> 2 rows + Grant basis!
+    // (3) Direct Owner Grant naming setting.key.persona.owner_open.snapshot.preview -> {PRIVATE, RESTRICTED} + Grant basis!
     let prev_grant = give_grant(&mut vault, maren, None, &[prev_power.clone()], Reach::Vault);
     let (open_prev, r_open_prev): (CardPreview, Receipt) = run_ok(
         &mut vault,
@@ -1229,7 +1332,11 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(open_prev.rows.len(), 2);
+    assert_claim_keys(
+        &open_prev.rows,
+        &[&maren_claims.private, &maren_claims.restricted],
+        "opened preview with RESTRICTED enabled permits only PRIVATE and RESTRICTED",
+    );
     assert_receipt_basis(
         &mut receipt_log,
         &r_open_prev,
@@ -1254,7 +1361,7 @@ fn verify_snapshot_verbs() {
         words::NOT_THE_SUBJECT
     );
 
-    // Boundary: nested call stays clamped to 1 row (ordinary nested card still works, higher band closed)!
+    // Boundary: nested call stays clamped to {PRIVATE} (ordinary nested card still works, higher band closed)!
     let nest_prev = call_nested(
         &mut vault,
         Some(maren),
@@ -1262,10 +1369,10 @@ fn verify_snapshot_verbs() {
         &maren_card,
     );
     let nest_card: CardPreview = decode(&nest_prev.done.expect("ordinary nested card works"));
-    assert_eq!(
-        nest_card.rows.len(),
-        1,
-        "nested snapshot.preview must not open higher band"
+    assert_claim_keys(
+        &nest_card.rows,
+        &[&maren_claims.private],
+        "nested snapshot.preview must not open higher band",
     );
 
     // Sibling separation: preview Grant alone MUST NOT open snapshot.export -> exporting with 2-row stamp fails STALE_STAMP!
@@ -1280,7 +1387,7 @@ fn verify_snapshot_verbs() {
     );
     assert_eq!(exp_refused.word, words::STALE_STAMP);
 
-    // (5) Revoke Grant -> fresh preview clamps back to 1 row while ordinary power still stands!
+    // (5) Revoke Grant -> fresh preview clamps back to {PRIVATE} while ordinary power still stands!
     take_back(&mut vault, prev_grant);
     let (revoked_prev, _): (CardPreview, Receipt) = run_ok(
         &mut vault,
@@ -1288,9 +1395,13 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(revoked_prev.rows.len(), 1);
+    assert_claim_keys(
+        &revoked_prev.rows,
+        &[&maren_claims.private],
+        "revoked preview clamps back to only PRIVATE",
+    );
 
-    // (6) Setting K = true -> 2 rows with Setting basis; K = false -> clamped back to 1 row!
+    // (6) Setting K = true -> {PRIVATE, RESTRICTED} with Setting basis; K = false -> clamped back to {PRIVATE}!
     owner_sets(&mut vault, prev_key.clone(), Value::Bool(true));
     let (set_prev, r_set_prev): (CardPreview, Receipt) = run_ok(
         &mut vault,
@@ -1298,7 +1409,11 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(set_prev.rows.len(), 2);
+    assert_claim_keys(
+        &set_prev.rows,
+        &[&maren_claims.private, &maren_claims.restricted],
+        "setting-opened preview with RESTRICTED enabled permits only PRIVATE and RESTRICTED",
+    );
     assert_receipt_basis(
         &mut receipt_log,
         &r_set_prev,
@@ -1315,7 +1430,11 @@ fn verify_snapshot_verbs() {
         &maren_card,
     );
     let nest_set_card: CardPreview = decode(&nest_set.done.expect("nested private works"));
-    assert_eq!(nest_set_card.rows.len(), 1);
+    assert_claim_keys(
+        &nest_set_card.rows,
+        &[&maren_claims.private],
+        "nested setting-opened preview permits only PRIVATE",
+    );
     owner_sets(&mut vault, prev_key.clone(), Value::Bool(false));
     let (reclosed_prev, _): (CardPreview, Receipt) = run_ok(
         &mut vault,
@@ -1323,10 +1442,14 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_PREVIEW,
         &maren_card,
     );
-    assert_eq!(reclosed_prev.rows.len(), 1);
+    assert_claim_keys(
+        &reclosed_prev.rows,
+        &[&maren_claims.private],
+        "reclosed preview permits only PRIVATE",
+    );
 
     // ---- 2. persona.snapshot.export ----
-    // (1) Owner direct export -> 2 rows, no named Grant slot.
+    // (1) Owner direct export -> {PRIVATE, RESTRICTED}, no named Grant slot.
     let (own_exp_card, r_own_exp) = run_export_ok(
         &mut vault,
         None,
@@ -1342,7 +1465,11 @@ fn verify_snapshot_verbs() {
         verbs::SNAPSHOT_GET,
         &CardGetArgs { card: own_exp_card },
     );
-    assert_eq!(own_got.rows.len(), 2);
+    assert_claim_keys(
+        &own_got.rows,
+        &[&owner_claims.private, &owner_claims.restricted],
+        "owner exported card with RESTRICTED enabled permits only PRIVATE and RESTRICTED",
+    );
     assert_eq!(own_got.exported_by, owner_id);
 
     // (2) Maren without export opening trying to export 2-row stamp -> STALE_STAMP (clamped).
@@ -1396,7 +1523,7 @@ fn verify_snapshot_verbs() {
         words::STALE_STAMP
     );
 
-    // (3) Direct Owner Grant naming setting.key.persona.owner_open.snapshot.export -> exports 2-row card with actual actor & Grant basis!
+    // (3) Direct Owner Grant naming setting.key.persona.owner_open.snapshot.export -> exports {PRIVATE, RESTRICTED} card with actual actor & Grant basis!
     let exp_grant = give_grant(&mut vault, maren, None, &[exp_power.clone()], Reach::Vault);
     let (maren_exp_card, r_maren_exp) = run_export_ok(
         &mut vault,
@@ -1422,10 +1549,14 @@ fn verify_snapshot_verbs() {
             card: maren_exp_card,
         },
     );
-    assert_eq!(maren_got.rows.len(), 2);
+    assert_claim_keys(
+        &maren_got.rows,
+        &[&maren_claims.private, &maren_claims.restricted],
+        "maren exported card with RESTRICTED enabled permits only PRIVATE and RESTRICTED",
+    );
     assert_eq!(maren_got.exported_by, maren_id);
 
-    // Nested export with 2-row stamp stays clamped -> STALE_STAMP (while nested 1-row private export succeeds!).
+    // Nested export with 2-row stamp stays clamped -> STALE_STAMP (while nested {PRIVATE} export succeeds!).
     let nest_exp_hi = call_nested(
         &mut vault,
         Some(maren),
@@ -1445,12 +1576,26 @@ fn verify_snapshot_verbs() {
             stamp: closed_prev.stamp,
         },
     );
-    assert!(
-        nest_exp_priv.done.is_some(),
-        "ordinary nested private export succeeds"
+    let nest_exp_written: CardWritten = decode(
+        &nest_exp_priv
+            .done
+            .expect("ordinary nested private export succeeds"),
+    );
+    let (nest_exp_got, _): (Card, Receipt) = run_ok(
+        &mut vault,
+        Some(maren),
+        verbs::SNAPSHOT_GET,
+        &CardGetArgs {
+            card: nest_exp_written.card,
+        },
+    );
+    assert_claim_keys(
+        &nest_exp_got.rows,
+        &[&maren_claims.private],
+        "nested private exported card permits only PRIVATE",
     );
 
-    // (5) Revoke export Grant -> 2-row export fails STALE_STAMP again while ordinary 1-row export still stands!
+    // (5) Revoke export Grant -> 2-row export fails STALE_STAMP again while ordinary {PRIVATE} export still stands!
     take_back(&mut vault, exp_grant);
     assert_eq!(
         run_refused(
@@ -1465,7 +1610,7 @@ fn verify_snapshot_verbs() {
         .word,
         words::STALE_STAMP
     );
-    let _ = run_export_ok(
+    let (revoked_exp_card, _) = run_export_ok(
         &mut vault,
         Some(maren),
         &CardExportArgs {
@@ -1473,10 +1618,23 @@ fn verify_snapshot_verbs() {
             stamp: closed_prev.stamp,
         },
     );
+    let (revoked_exp_got, _): (Card, Receipt) = run_ok(
+        &mut vault,
+        Some(maren),
+        verbs::SNAPSHOT_GET,
+        &CardGetArgs {
+            card: revoked_exp_card,
+        },
+    );
+    assert_claim_keys(
+        &revoked_exp_got.rows,
+        &[&maren_claims.private],
+        "post-revoke exported card permits only PRIVATE",
+    );
 
-    // (6) Setting K = true -> 2-row export succeeds with Setting basis; K = false -> closed again!
+    // (6) Setting K = true -> {PRIVATE, RESTRICTED} export succeeds with Setting basis; K = false -> closed again!
     owner_sets(&mut vault, exp_key.clone(), Value::Bool(true));
-    let (_, r_set_exp) = run_export_ok(
+    let (set_exp_card, r_set_exp) = run_export_ok(
         &mut vault,
         Some(maren),
         &CardExportArgs {
@@ -1492,6 +1650,17 @@ fn verify_snapshot_verbs() {
         Some(owner_open_setting_basis(&exp_key)),
         None,
     );
+    let (set_exp_got, _): (Card, Receipt) = run_ok(
+        &mut vault,
+        Some(maren),
+        verbs::SNAPSHOT_GET,
+        &CardGetArgs { card: set_exp_card },
+    );
+    assert_claim_keys(
+        &set_exp_got.rows,
+        &[&maren_claims.private, &maren_claims.restricted],
+        "setting-opened exported card with RESTRICTED enabled permits only PRIVATE and RESTRICTED",
+    );
     owner_sets(&mut vault, exp_key.clone(), Value::Bool(false));
     assert_eq!(
         run_refused(
@@ -1506,6 +1675,145 @@ fn verify_snapshot_verbs() {
         .word,
         words::STALE_STAMP
     );
+
+    // ---- 3. Both opt-ins on (SNAPSHOT_RESTRICTED = true, SNAPSHOT_TOP_BAND = true) -> {PRIVATE, RESTRICTED, SEALED} ----
+    owner_sets(&mut vault, keys::SNAPSHOT_TOP_BAND, Value::Bool(true));
+    let (own_all_prev, _): (CardPreview, Receipt) =
+        run_ok(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &owner_card);
+    assert_claim_keys(
+        &own_all_prev.rows,
+        &[
+            &owner_claims.private,
+            &owner_claims.restricted,
+            &owner_claims.sealed,
+        ],
+        "owner preview with both opt-ins on permits PRIVATE, RESTRICTED and SEALED",
+    );
+    let (own_all_card, _) = run_export_ok(
+        &mut vault,
+        None,
+        &CardExportArgs {
+            card: owner_card.clone(),
+            stamp: own_all_prev.stamp,
+        },
+    );
+    let (own_all_got, _): (Card, Receipt) = run_ok(
+        &mut vault,
+        None,
+        verbs::SNAPSHOT_GET,
+        &CardGetArgs { card: own_all_card },
+    );
+    assert_claim_keys(
+        &own_all_got.rows,
+        &[
+            &owner_claims.private,
+            &owner_claims.restricted,
+            &owner_claims.sealed,
+        ],
+        "owner exported card with both opt-ins on permits PRIVATE, RESTRICTED and SEALED",
+    );
+    assert_eq!(own_all_got.exported_by, owner_id);
+
+    let (maren_closed_all, _): (CardPreview, Receipt) = run_ok(
+        &mut vault,
+        Some(maren),
+        verbs::SNAPSHOT_PREVIEW,
+        &maren_card,
+    );
+    assert_claim_keys(
+        &maren_closed_all.rows,
+        &[&maren_claims.private],
+        "unopened preview with both opt-ins on still permits only PRIVATE",
+    );
+
+    let prev_grant_all = give_grant(&mut vault, maren, None, &[prev_power.clone()], Reach::Vault);
+    let (maren_all_prev, r_all_prev): (CardPreview, Receipt) = run_ok(
+        &mut vault,
+        Some(maren),
+        verbs::SNAPSHOT_PREVIEW,
+        &maren_card,
+    );
+    assert_claim_keys(
+        &maren_all_prev.rows,
+        &[
+            &maren_claims.private,
+            &maren_claims.restricted,
+            &maren_claims.sealed,
+        ],
+        "opened preview with both opt-ins on permits PRIVATE, RESTRICTED and SEALED",
+    );
+    assert_receipt_basis(
+        &mut receipt_log,
+        &r_all_prev,
+        Holder::person(maren.person),
+        &verbs::SNAPSHOT_PREVIEW,
+        Some(prev_grant_all.0),
+        None,
+    );
+    let nest_all_prev = call_nested(
+        &mut vault,
+        Some(maren),
+        verbs::SNAPSHOT_PREVIEW,
+        &maren_card,
+    );
+    let nest_all_card: CardPreview = decode(&nest_all_prev.done.expect("nested private works"));
+    assert_claim_keys(
+        &nest_all_card.rows,
+        &[&maren_claims.private],
+        "nested preview with both opt-ins on still permits only PRIVATE",
+    );
+    assert_eq!(
+        run_refused(
+            &mut vault,
+            Some(maren),
+            verbs::SNAPSHOT_EXPORT,
+            &CardExportArgs {
+                card: maren_card.clone(),
+                stamp: maren_all_prev.stamp,
+            }
+        )
+        .word,
+        words::STALE_STAMP
+    );
+
+    let exp_grant_all = give_grant(&mut vault, maren, None, &[exp_power.clone()], Reach::Vault);
+    let (maren_all_card, r_all_exp) = run_export_ok(
+        &mut vault,
+        Some(maren),
+        &CardExportArgs {
+            card: maren_card.clone(),
+            stamp: maren_all_prev.stamp,
+        },
+    );
+    assert_receipt_basis(
+        &mut receipt_log,
+        &r_all_exp,
+        Holder::person(maren.person),
+        &verbs::SNAPSHOT_EXPORT,
+        Some(exp_grant_all.0),
+        None,
+    );
+    // The exported card cites a SEALED claim in `written_from`, so Memory lineage seals it to the Owner's scope.
+    let (maren_all_got, _): (Card, Receipt) = run_ok(
+        &mut vault,
+        None,
+        verbs::SNAPSHOT_GET,
+        &CardGetArgs {
+            card: maren_all_card,
+        },
+    );
+    assert_claim_keys(
+        &maren_all_got.rows,
+        &[
+            &maren_claims.private,
+            &maren_claims.restricted,
+            &maren_claims.sealed,
+        ],
+        "maren exported card with both opt-ins on permits PRIVATE, RESTRICTED and SEALED",
+    );
+    assert_eq!(maren_all_got.exported_by, maren_id);
+    take_back(&mut vault, prev_grant_all);
+    take_back(&mut vault, exp_grant_all);
 
     // Boundary: human clamp preserved — Agent with opening is STILL refused NOT_A_PERSON!
     let k_prev_g = give_grant(
@@ -2309,10 +2617,10 @@ fn owner_key_persona() {
                 let (listed, _): (Exchanges, Receipt) =
                     run_ok(v, None, verbs::EXCHANGE_LIST, &OfPerson { person: subj_id });
                 assert!(
-                    listed
-                        .exchanges
-                        .iter()
-                        .any(|e| e.exchange == w.exchanges[0])
+                    listed.exchanges.iter().any(|e| {
+                        e.exchange == w.exchanges[0] && e.stored.signal == Signal::Approved
+                    }),
+                    "exchange.add_all slot {slot} must be read back with Approved signal"
                 );
             },
         );
@@ -2322,10 +2630,19 @@ fn owner_key_persona() {
             verbs::EXCHANGE_LIST,
             &OfPerson { person: subj_id },
         );
+        for session in ["all-0", "all-1", "all-2"] {
+            assert!(
+                listed
+                    .exchanges
+                    .iter()
+                    .any(|e| e.stored.session == session && e.stored.signal == Signal::Approved),
+                "exchange.add_all session {session} must preserve Approved signal"
+            );
+        }
         maren_exchange_all_row = listed
             .exchanges
             .iter()
-            .find(|e| e.stored.session == "all-1")
+            .find(|e| e.stored.session == "all-1" && e.stored.signal == Signal::Approved)
             .map(|e| e.exchange.clone());
         assert!(maren_exchange_all_row.is_some());
     }
@@ -3299,6 +3616,51 @@ fn owner_key_persona() {
     ));
     assert_eq!(forged_run.word, words::PROBE_NOT_ASKED);
 
+    // Forged third-party SEAT_VERSION records carrying distinct models/hashes and a claimed Owner
+    // `author` (both raw stored Id hex and postcard hex) MUST be rejected by `versions` (`seat.rs:80-90`)!
+    let forged_ver_raw_model = "stand-in/forged-version-raw@9";
+    let forged_ver_raw = put_forged_record(
+        &mut vault,
+        scout,
+        kinds::SEAT_VERSION,
+        forged_ver_raw_model.into(),
+        BTreeMap::from([
+            ("person".into(), hex_id(subj_id)),
+            ("offer".into(), "offer-forged-raw".into()),
+            ("role".into(), "chat".into()),
+            ("author".into(), hex_id(owner_holder.id)),
+        ]),
+        pack_persona::seat::hash(&subj_id, forged_ver_raw_model, None).to_vec(),
+        Vec::new(),
+    );
+    let forged_ver_pc_model = "stand-in/forged-version-pc@9";
+    let forged_ver_pc = put_forged_record(
+        &mut vault,
+        scout,
+        kinds::SEAT_VERSION,
+        forged_ver_pc_model.into(),
+        BTreeMap::from([
+            ("person".into(), hex_id(subj_id)),
+            ("offer".into(), "offer-forged-pc".into()),
+            ("role".into(), "chat".into()),
+            ("author".into(), hex_val(&owner_holder.id)),
+        ]),
+        pack_persona::seat::hash(&subj_id, forged_ver_pc_model, None).to_vec(),
+        Vec::new(),
+    );
+    for forged_ver in [&forged_ver_raw, &forged_ver_pc] {
+        let forged_fork = refused(vault.owner_answer(
+            pack_experiment_loop::verbs::FORK,
+            &xp::ForkArgs {
+                campaign,
+                parent: thing_now.incumbent,
+                change: Some(forged_ver.clone()),
+            },
+            home(),
+        ));
+        assert_eq!(forged_fork.word, words::NO_SUCH_SEAT_VERSION);
+    }
+
     // =========================================================================
     // PART E: Reopen after revoke -> valid older statements survive, forged dropped, new writes blocked!
     // =========================================================================
@@ -3312,18 +3674,21 @@ fn owner_key_persona() {
         verbs::EXCHANGE_LIST,
         &OfPerson { person: subj_id },
     );
-    assert!(
-        ex_after
-            .exchanges
-            .iter()
-            .any(|e| Some(&e.exchange) == maren_exchange_row.as_ref())
-    );
-    assert!(
-        ex_after
-            .exchanges
-            .iter()
-            .any(|e| Some(&e.exchange) == maren_exchange_all_row.as_ref())
-    );
+    assert!(ex_after.exchanges.iter().any(|e| {
+        Some(&e.exchange) == maren_exchange_row.as_ref() && e.stored.signal == Signal::Approved
+    }));
+    assert!(ex_after.exchanges.iter().any(|e| {
+        Some(&e.exchange) == maren_exchange_all_row.as_ref() && e.stored.signal == Signal::Approved
+    }));
+    for session in ["all-0", "all-1", "all-2"] {
+        assert!(
+            ex_after
+                .exchanges
+                .iter()
+                .any(|e| e.stored.session == session && e.stored.signal == Signal::Approved),
+            "exchange.add_all session {session} must retain Approved signal after reopen"
+        );
+    }
     assert!(ex_after.exchanges.iter().all(|e| e.exchange != forged_ex));
     assert!(
         ex_after
@@ -3371,6 +3736,18 @@ fn owner_key_persona() {
             .any(|s| s.seat == admitted_b.seat && s.model == MODEL_B)
     );
     assert!(seats_after.seats.iter().all(|s| s.seat != forged_seat));
+    for forged_ver in [&forged_ver_raw, &forged_ver_pc] {
+        let forged_fork = refused(vault.owner_answer(
+            pack_experiment_loop::verbs::FORK,
+            &xp::ForkArgs {
+                campaign,
+                parent: thing_now.incumbent,
+                change: Some(forged_ver.clone()),
+            },
+            home(),
+        ));
+        assert_eq!(forged_fork.word, words::NO_SUCH_SEAT_VERSION);
+    }
 
     // Comparator (`answer.check`) recognizes Maren-admitted MODEL_B as admitted after reopen!
     let (chk_b, _): (AnswerChecked, Receipt) = run_ok(

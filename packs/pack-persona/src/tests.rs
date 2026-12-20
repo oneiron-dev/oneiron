@@ -359,15 +359,15 @@ mod the_card {
 mod the_owner_decided_the_call {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::base::register::{Name, Refusal};
-    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::decls::grant::OwnerAccess;
     use core_pack_api::rows::memory::MemoryCalls;
-    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
     use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
-    use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
 
     /// A core whose Owners are the one person, and whose call came from the Gate's door or from another body.
     struct Owners {
         owner: Id,
+        access: OwnerAccess,
         nested: bool,
     }
 
@@ -396,16 +396,38 @@ mod the_owner_decided_the_call {
         fn called_by_a_body(&self) -> bool {
             self.nested
         }
+        fn owner_access(&self) -> OwnerAccess {
+            self.access
+        }
     }
 
     #[test]
     fn an_owners_act_that_another_body_nests_is_not_the_owners_decision() {
         let id = |n: u8| Id::of(Purpose::new("persona.test.owner"), &[&[n]]);
-        let owner = Holder::person(id(1));
-        let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id(2)), settings: Default::default(), at: Moment(1), act: id(3), scope: ScopeValue::nothing(owner.id, Moment(1)) };
-        assert!(crate::body::of_a_live_owner(&cx, &Owners { owner: owner.id, nested: false }), "the Owner's own call through the Gate's door");
-        assert!(!crate::body::of_a_live_owner(&cx, &Owners { owner: owner.id, nested: true }), "another pack's body inside the Owner's act");
-        assert!(!crate::body::of_a_live_owner(&cx, &Owners { owner: id(9), nested: false }), "a person who is no Owner");
+        assert!(
+            crate::body::direct_owner_access(&Owners {
+                owner: id(1),
+                access: OwnerAccess::Direct,
+                nested: false,
+            }),
+            "the Owner's own call through the Gate's door"
+        );
+        assert!(
+            !crate::body::direct_owner_access(&Owners {
+                owner: id(1),
+                access: OwnerAccess::Direct,
+                nested: true,
+            }),
+            "another pack's body inside the Owner's act"
+        );
+        assert!(
+            !crate::body::direct_owner_access(&Owners {
+                owner: id(9),
+                access: OwnerAccess::Closed,
+                nested: false,
+            }),
+            "a person who is no Owner"
+        );
     }
 }
 

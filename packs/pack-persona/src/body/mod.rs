@@ -66,13 +66,6 @@ pub(crate) fn direct_owner_access(core: &dyn CoreCalls) -> bool {
     !core.called_by_a_body() && core.owner_access().is_open()
 }
 
-/// True when an Owner who is in decided this call: the act's person is one of them and no other body called the verb
-/// (the core's own reading, `CoreCalls::called_by_a_body`). Kept for the unit test of directness with a minimal core.
-#[cfg(test)]
-pub(crate) fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
-    core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body()
-}
-
 /// A read's answer.
 pub(super) fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(output).expect("plain data encodes"), ..Answer::default() })
