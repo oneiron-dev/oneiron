@@ -756,46 +756,42 @@ pub(crate) fn index_one(gate: &mut Gate, marker: &Marker, times: Times) -> Resul
             Some(row.clone())
         }
     });
-    let source_version = indexed_key
-        .as_ref()
-        .and_then(|key| snap.get(key).map(|row| row.version()));
+    let push_expect = |batch: &mut Batch, key: RowKey| {
+        if !batch.expects.iter().any(|e| e.key == key) {
+            let is = match snap.get(&key) {
+                Some(r) => Expected::Version(r.version()),
+                None => Expected::Absent,
+            };
+            batch.expects.push(Expectation { key, is });
+        }
+    };
     let mut commit = CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());
     if let Some(ref row) = decoded {
         let mut batch = core_memory::index_arrived(&snap, row, &gate.tables.kinds);
-        if let Some(row_ver) = snap.get(row).map(|r| r.version())
-            && !batch.expects.iter().any(|e| e.key == *row)
-        {
-            batch.expects.push(Expectation {
-                key: row.clone(),
-                is: Expected::Version(row_ver),
-            });
+        if snap.get(row).is_some() {
+            push_expect(&mut batch, row.clone());
         }
-        if let (Some(target), Some(ver)) = (&indexed_key, source_version)
-            && !batch.expects.iter().any(|e| e.key == *target)
+        if let Some(ref target) = indexed_key
+            && snap.get(target).is_some()
         {
-            batch.expects.push(Expectation {
-                key: target.clone(),
-                is: Expected::Version(ver),
-            });
+            push_expect(&mut batch, target.clone());
+            push_expect(&mut batch, core_memory::keys::lineage_key(target));
+            push_expect(&mut batch, core_memory::keys::mark_key_of(target));
+            push_expect(&mut batch, core_memory::keys::archive_key_of(target));
+            if target.table == core_memory::TABLE_ENTITY
+                && let Some(id) = Id::from_stored(&target.key).map(core_memory::EntityId)
+            {
+                for (doc_key, _) in crate::commit::entity_all_document_rows(&snap, id) {
+                    push_expect(&mut batch, doc_key.clone());
+                    push_expect(&mut batch, core_memory::keys::lineage_key(&doc_key));
+                    push_expect(&mut batch, core_memory::keys::mark_key_of(&doc_key));
+                    push_expect(&mut batch, core_memory::keys::archive_key_of(&doc_key));
+                }
+            }
         }
         commit = commit.batch(batch);
     }
-    let done = land(gate, commit, times)?;
-    if let Some(target) = indexed_key {
-        let after = gate.store.snapshot();
-        let tkey = core_memory::index::text_key(&core_memory::index::encode_row_key(&target));
-        match (after.get(&tkey), source_version) {
-            (Some(text_row), Some(ver)) => {
-                gate.index_embedder
-                    .indexed_revisions
-                    .insert(target, (text_row.version(), ver));
-            }
-            _ => {
-                gate.index_embedder.indexed_revisions.remove(&target);
-            }
-        }
-    }
-    Ok(done)
+    land(gate, commit, times)
 }
 
 // ---------------------------------------------------------------------------------------------

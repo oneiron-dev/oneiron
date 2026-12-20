@@ -637,8 +637,20 @@ fn land_with_outcomes(
         ..stamp
     };
     let stamped = Change::from_batch(batch, &stamp);
+    let stamped_start = ops.len();
     ops.extend(stamped.ops);
     let mut expects = stamped.expects;
+    let text_witness_ops = commit_text_witness_ops(
+        &before,
+        &gate.tables.kinds,
+        gate.machine,
+        &plan.header.verb,
+        plan.end,
+        with_receipt,
+        &stamp,
+        &ops,
+        stamped_start,
+    );
 
     // d. The receipt: the keys the change puts or deletes and the acts appended, never a row's content. It is
     // stored as a head and lines (card T21): the head at the act's place, each line at its row's place.
@@ -697,6 +709,7 @@ fn land_with_outcomes(
         ops.extend(signed.into_iter().map(|(key, row)| Op::Put { key, row }));
     }
 
+    ops.extend(text_witness_ops);
     let change = Change { expects, ops };
     // The step profile: the write path carries the handle of the host's call this commit is for.
     let steps = gate.steps_of(&plan.header.call);
@@ -905,4 +918,452 @@ fn erased_work(
         return Ok(Batch::new());
     }
     core_run::pack_work_erased(before, here, &erased)
+}
+
+const TEXT_WITNESS_PREFIX: &[u8] = b"index.text_witness:";
+
+/// Gate-local key holding the durable [`crate::TextRevisionWitness`] for one `TABLE_TEXT` row.
+pub(crate) fn text_witness_key(encoded_row_key: &[u8]) -> RowKey {
+    let mut key = Vec::with_capacity(TEXT_WITNESS_PREFIX.len() + encoded_row_key.len());
+    key.extend_from_slice(TEXT_WITNESS_PREFIX);
+    key.extend_from_slice(encoded_row_key);
+    RowKey::new(crate::kinds::TABLE_LOCAL, key)
+}
+
+/// Reads the durable [`crate::TextRevisionWitness`] stored under `TABLE_LOCAL`, when present and
+/// well-formed.
+pub(crate) fn read_text_revision_witness(
+    view: &dyn View,
+    encoded_row_key: &[u8],
+) -> Option<crate::TextRevisionWitness> {
+    view.get(&text_witness_key(encoded_row_key))?.read()
+}
+
+pub(crate) fn is_deferred_index_verb(verb: &Name) -> bool {
+    *verb == core_memory::index::WORK_INDEX_OWED
+        || *verb == core_replica::WORK_INDEX_ARRIVAL
+        || *verb == core_replica::copies::WORK_INDEX_OWED
+}
+
+pub(crate) fn is_entity_doc_change(key: &RowKey, entity: core_memory::EntityId) -> bool {
+    core_memory::keys::entity_of_document_key(key) == Some(entity)
+        || core_memory::keys::row_of_mark_key(key)
+            .and_then(|r| core_memory::keys::entity_of_document_key(&r))
+            == Some(entity)
+}
+
+pub(crate) fn entity_all_document_rows(
+    view: &dyn View,
+    id: core_memory::EntityId,
+) -> Vec<(RowKey, core_rows::store::Row)> {
+    view.scan(&core_memory::shapes::TABLE_DOCUMENT, &id.0.to_stored())
+        .into_iter()
+        .map(|(k, row)| (RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k), row))
+        .collect()
+}
+
+pub(crate) fn entity_document_rows(
+    view: &dyn View,
+    id: core_memory::EntityId,
+) -> Vec<(RowKey, core_rows::store::Row)> {
+    use core_memory::stored::Body as _;
+    entity_all_document_rows(view, id)
+        .into_iter()
+        .filter(|(key, row)| {
+            core_memory::keys::document_key_parts(key)
+                .is_some_and(|_| row.body::<core_memory::shapes::DocumentEdit>().is_some())
+                || core_memory::text_ops::op_of_key(key).is_some()
+                || core_memory::layout_ops::layout_op_of_key(key).is_some()
+        })
+        .collect()
+}
+
+pub(crate) fn entity_docs_not_newer(
+    view: &dyn View,
+    id: core_memory::EntityId,
+    text_when: core_rows::scope::Moment,
+) -> bool {
+    entity_all_document_rows(view, id)
+        .into_iter()
+        .all(|(_, doc_row)| doc_row.stamp.when <= text_when)
+}
+
+/// Captures the exact cryptographic revision tuple of `text_row`, `source_row`, its side rows, and
+/// (for `TABLE_ENTITY`) every document row and its side rows in `view`.
+pub(crate) fn snapshot_revision_witness(
+    view: &dyn View,
+    row: &RowKey,
+    text_row: &core_rows::store::Row,
+    source_row: &core_rows::store::Row,
+) -> Option<crate::TextRevisionWitness> {
+    use core_memory::keys::{archive_key_of, lineage_key, mark_key_of};
+    let entity_docs = if row.table == core_memory::TABLE_ENTITY {
+        let id = Id::from_stored(&row.key).map(core_memory::EntityId)?;
+        let mut docs: Vec<crate::DocRevisionWitness> = entity_all_document_rows(view, id)
+            .into_iter()
+            .map(|(doc_key, doc_row)| crate::DocRevisionWitness {
+                row_version: doc_row.version(),
+                lineage_version: view.get(&lineage_key(&doc_key)).map(|r| r.version()),
+                mark_version: view.get(&mark_key_of(&doc_key)).map(|r| r.version()),
+                archive_version: view.get(&archive_key_of(&doc_key)).map(|r| r.version()),
+                key: doc_key.key,
+            })
+            .collect();
+        docs.sort_by(|a, b| a.key.cmp(&b.key));
+        docs
+    } else {
+        Vec::new()
+    };
+    Some(crate::TextRevisionWitness {
+        text_version: text_row.version(),
+        source_version: source_row.version(),
+        lineage_version: view.get(&lineage_key(row)).map(|r| r.version()),
+        mark_version: view.get(&mark_key_of(row)).map(|r| r.version()),
+        archive_version: view.get(&archive_key_of(row)).map(|r| r.version()),
+        entity_docs,
+    })
+}
+
+pub(crate) fn live_source_row_in_view(
+    view: &dyn View,
+    kinds: &Register<KindDecl>,
+    row: &RowKey,
+    text_row: &core_rows::store::Row,
+    text_entry: &core_memory::index::TextEntry,
+) -> Option<core_rows::store::Row> {
+    if text_entry.of.row != *row
+        || text_entry.fingerprint != core_memory::index::text_fingerprint(&text_entry.text)
+        || row.table.is_under(&core_memory::index::INDEX_PREFIX)
+        || core_memory::keys::row_of_side_key(row).is_some()
+    {
+        return None;
+    }
+    let source_row = view.get(row)?;
+    if core_memory::presence(view, row) != Some(core_memory::PresenceState::Shown) {
+        return None;
+    }
+    let kind = kinds.get(&source_row.kind)?;
+    if !core_memory::enters_shared_index(kind) || !kind.indexed.vector {
+        return None;
+    }
+    let same_meta = text_entry.of.place == source_row.place
+        && text_row.place == source_row.place
+        && text_entry.of.written == source_row.stamp.when
+        && text_row.stamp.when >= source_row.stamp.when;
+    same_meta.then_some(source_row)
+}
+
+pub(crate) fn matches_live_content(
+    view: &dyn View,
+    row: &RowKey,
+    source_row: &core_rows::store::Row,
+    text_row: &core_rows::store::Row,
+    text_entry: &core_memory::index::TextEntry,
+) -> bool {
+    use core_memory::stored::Body as _;
+    if row.table == core_memory::shapes::TABLE_RECORD {
+        let Some(body) = source_row.body::<core_memory::shapes::RecordBody>() else {
+            return false;
+        };
+        body.text == text_entry.text
+            && body.level == text_entry.of.level
+            && lineage_marks_of_view(view, row).is_some_and(|m| m == text_entry.of.sources)
+    } else if row.table == core_memory::shapes::TABLE_CLAIM {
+        let Some(body) = source_row.body::<core_memory::shapes::ClaimBody>() else {
+            return false;
+        };
+        body.approval == core_memory::ApprovalState::Approved
+            && body.value == text_entry.text
+            && body.level == text_entry.of.level
+            && lineage_marks_of_view(view, row).is_some_and(|m| m == text_entry.of.sources)
+    } else if row.table == core_memory::TABLE_ENTITY {
+        matches_live_entity_in_view(view, row, source_row, text_entry)
+    } else {
+        text_row.stamp == source_row.stamp
+            && lineage_marks_of_view(view, row).is_some_and(|m| m == text_entry.of.sources)
+    }
+}
+
+fn matches_live_entity_in_view(
+    view: &dyn View,
+    row: &RowKey,
+    source_row: &core_rows::store::Row,
+    text_entry: &core_memory::index::TextEntry,
+) -> bool {
+    use core_memory::stored::Body as _;
+    let Some(body) = source_row.body::<core_memory::EntityBody>() else {
+        return false;
+    };
+    let Some(id) = Id::from_stored(&row.key).map(core_memory::EntityId) else {
+        return false;
+    };
+    if body.level != text_entry.of.level {
+        return false;
+    }
+    if entity_live_text_in_view(view, id, &body) != text_entry.text {
+        return false;
+    }
+    entity_live_sources_in_view(view, row, id, body.level)
+        .is_some_and(|m| m == text_entry.of.sources)
+}
+
+fn entity_live_text_in_view(
+    view: &dyn View,
+    id: core_memory::EntityId,
+    body: &core_memory::EntityBody,
+) -> String {
+    let mut parts = vec![body.label.clone()];
+    parts.extend(body.fields.values().cloned());
+    let doc = core_memory::moves::document_text(view, id);
+    if !doc.is_empty() {
+        parts.push(doc);
+    }
+    parts.join(" ")
+}
+
+fn entity_live_sources_in_view(
+    view: &dyn View,
+    row: &RowKey,
+    id: core_memory::EntityId,
+    level: u8,
+) -> Option<Vec<core_memory::SourceMark>> {
+    let mut marks: std::collections::BTreeSet<core_memory::SourceMark> =
+        lineage_marks_of_view(view, row)?.into_iter().collect();
+    for (doc_key, doc_row) in entity_document_rows(view, id) {
+        marks.insert(core_memory::SourceMark::Seen {
+            place: doc_row.place,
+            written: doc_row.stamp.when,
+            level,
+        });
+        marks.extend(lineage_marks_of_view(view, &doc_key)?);
+    }
+    Some(marks.into_iter().collect())
+}
+
+fn lineage_marks_of_view(view: &dyn View, row: &RowKey) -> Option<Vec<core_memory::SourceMark>> {
+    match core_memory::lineage_held(view, row) {
+        core_memory::Held::Ground => Some(Vec::new()),
+        core_memory::Held::Lineage(lin) if lin.sealed.is_none() => Some(lin.marks()),
+        core_memory::Held::Lineage(_) | core_memory::Held::Unreadable => None,
+    }
+}
+
+struct CommitOverlay<'a> {
+    before: &'a dyn View,
+    staged: std::collections::BTreeMap<RowKey, Option<core_rows::store::Row>>,
+}
+
+impl View for CommitOverlay<'_> {
+    fn get(&self, key: &RowKey) -> Option<core_rows::store::Row> {
+        match self.staged.get(key) {
+            Some(row) => row.clone(),
+            None => self.before.get(key),
+        }
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        let mut out: std::collections::BTreeMap<Vec<u8>, core_rows::store::Row> =
+            self.before.scan(table, prefix).into_iter().collect();
+        for (key, row) in &self.staged {
+            if key.table == *table && key.key.starts_with(prefix) {
+                match row {
+                    Some(r) => {
+                        out.insert(key.key.clone(), r.clone());
+                    }
+                    None => {
+                        out.remove(&key.key);
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    fn seq(&self) -> u64 {
+        self.before.seq() + 1
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_proves_text_witness(
+    after: &dyn View,
+    machine: Id,
+    verb: &Name,
+    end: ReceiptEnd,
+    row: &RowKey,
+    source_row: &core_rows::store::Row,
+    text_row: &core_rows::store::Row,
+    actually_changed: &std::collections::BTreeSet<RowKey>,
+    last_put_from_stamped: &std::collections::BTreeSet<RowKey>,
+) -> bool {
+    let entity_id = if row.table == core_memory::TABLE_ENTITY {
+        let Some(id) = Id::from_stored(&row.key).map(core_memory::EntityId) else {
+            return false;
+        };
+        if !entity_docs_not_newer(after, id, text_row.stamp.when) {
+            return false;
+        }
+        Some(id)
+    } else {
+        None
+    };
+
+    if text_row.stamp == source_row.stamp {
+        return last_put_from_stamped.contains(row);
+    }
+
+    if let Some(id) = entity_id
+        && !actually_changed.contains(row)
+        && actually_changed.iter().any(|k| is_entity_doc_change(k, id))
+    {
+        return source_row.stamp.when <= text_row.stamp.when;
+    }
+
+    let arrived_in_text_commit = actually_changed.contains(row)
+        || entity_id.is_some_and(|id| actually_changed.iter().any(|k| is_entity_doc_change(k, id)))
+        || actually_changed
+            .iter()
+            .any(|k| core_memory::keys::row_of_side_key(k).as_ref() == Some(row));
+    if arrived_in_text_commit {
+        return end == ReceiptEnd::Received || source_row.stamp.machine != machine;
+    }
+
+    if is_deferred_index_verb(verb) && !actually_changed.contains(row) {
+        return source_row.stamp.when <= text_row.stamp.when;
+    }
+
+    false
+}
+
+/// Builds Gate-local (`TABLE_LOCAL`) durable exact-revision witness puts/deletes to apply
+/// atomically with `ops` whenever `TABLE_TEXT` is written/deleted or `WORK_VECTOR` is cleared on
+/// an absent `TABLE_TEXT` entry.
+#[allow(clippy::too_many_arguments)]
+fn commit_text_witness_ops(
+    before: &dyn View,
+    kinds: &Register<KindDecl>,
+    machine: Id,
+    verb: &Name,
+    end: ReceiptEnd,
+    with_receipt: bool,
+    stamp: &Stamp,
+    ops: &[Op],
+    stamped_start: usize,
+) -> Vec<Op> {
+    use core_memory::index::{
+        TABLE_TEXT, TextEntry, WORK_VECTOR, decode_row_key, encode_row_key, text_key,
+    };
+    use core_memory::stored::Body as _;
+
+    let relevant = ops.iter().any(|op| match op {
+        Op::Put { key, .. } | Op::Delete { key } => key.table == TABLE_TEXT,
+        Op::Clear { work, .. } => *work == WORK_VECTOR,
+        _ => false,
+    });
+    if !relevant {
+        return Vec::new();
+    }
+
+    let mut staged: std::collections::BTreeMap<RowKey, Option<core_rows::store::Row>> =
+        std::collections::BTreeMap::new();
+    let mut last_put_from_stamped: std::collections::BTreeSet<RowKey> =
+        std::collections::BTreeSet::new();
+    let mut touched_text: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
+    let mut cleared_vector: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
+
+    for (idx, op) in ops.iter().enumerate() {
+        match op {
+            Op::Put { key, row } => {
+                if key.table == TABLE_TEXT {
+                    touched_text.insert(key.key.clone());
+                }
+                staged.insert(key.clone(), Some(row.clone()));
+                if idx >= stamped_start {
+                    last_put_from_stamped.insert(key.clone());
+                } else {
+                    last_put_from_stamped.remove(key);
+                }
+            }
+            Op::Delete { key } => {
+                if key.table == TABLE_TEXT {
+                    touched_text.insert(key.key.clone());
+                }
+                staged.insert(key.clone(), None);
+                last_put_from_stamped.remove(key);
+            }
+            Op::Clear { work, key, .. } if *work == WORK_VECTOR => {
+                cleared_vector.insert(key.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let actually_changed: std::collections::BTreeSet<RowKey> = staged
+        .iter()
+        .filter(|(k, v)| v.is_some() || before.get(k).is_some())
+        .map(|(k, _)| k.clone())
+        .collect();
+    let after = CommitOverlay { before, staged };
+    let mut out = Vec::new();
+
+    for encoded in &touched_text {
+        let wkey = text_witness_key(encoded);
+        let tkey = text_key(encoded);
+        let witness = after.get(&tkey).and_then(|text_row| {
+            if !with_receipt {
+                return None;
+            }
+            let row = decode_row_key(encoded).filter(|r| encode_row_key(r) == *encoded)?;
+            let text_entry = text_row.body::<TextEntry>()?;
+            let source_row = live_source_row_in_view(&after, kinds, &row, &text_row, &text_entry)?;
+            if !matches_live_content(&after, &row, &source_row, &text_row, &text_entry) {
+                return None;
+            }
+            if !commit_proves_text_witness(
+                &after,
+                machine,
+                verb,
+                end,
+                &row,
+                &source_row,
+                &text_row,
+                &actually_changed,
+                &last_put_from_stamped,
+            ) {
+                return None;
+            }
+            snapshot_revision_witness(&after, &row, &text_row, &source_row)
+        });
+        match witness {
+            Some(w) => {
+                let body = postcard::to_allocvec(&w).expect("text revision witness encodes");
+                out.push(Op::Put {
+                    key: wkey,
+                    row: core_rows::store::Row::new(
+                        crate::kinds::KIND_LOCAL,
+                        crate::open::vault_place(),
+                        *stamp,
+                        body,
+                    ),
+                });
+            }
+            None => {
+                if before.get(&wkey).is_some() {
+                    out.push(Op::Delete { key: wkey });
+                }
+            }
+        }
+    }
+
+    for encoded in &cleared_vector {
+        if touched_text.contains(encoded) {
+            continue;
+        }
+        let wkey = text_witness_key(encoded);
+        if after.get(&text_key(encoded)).is_none() && before.get(&wkey).is_some() {
+            out.push(Op::Delete { key: wkey });
+        }
+    }
+
+    out
 }

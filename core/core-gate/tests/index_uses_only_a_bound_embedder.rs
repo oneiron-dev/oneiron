@@ -20,26 +20,38 @@ use core_gate::core_body::part_b::machine::{
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::host::Ports;
 use core_gate::host::model_channel::{ChannelKind, Link, ModelPath, ModelPort, Session, Transport};
-use core_gate::open::{OpenArgs, Start, StoreAt};
+use core_gate::open::{FORMAT_STAMP, OpenArgs, OpenRequest, Start, StoreAt};
 use core_gate::tables::ports;
 use core_gate::tick::TickBudget;
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Times};
 use core_grant::Reach;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
 use core_machine::{MachineClass, MachineId};
-use core_memory::index::{Embedder, IndexDoc, Upkeep, WORK_VECTOR, encode_row_key, unnamed_space};
-use core_memory::shapes::{KIND_RECORD, RecordBody, TABLE_RECORD};
-use core_memory::stored::{Body, draft};
+use core_memory::index::{
+    Embedder, IndexDoc, TABLE_TEXT, TextEntry, Upkeep, WORK_INDEX_OWED, WORK_VECTOR,
+    encode_row_key, text_fingerprint, text_key, unnamed_space,
+};
+use core_memory::keys::document_key_parts;
+use core_memory::moves::{DocumentChange, edit_document};
+use core_memory::shapes::{
+    DocumentEdit, KIND_RECORD, RecordBody, TABLE_DOCUMENT, TABLE_RECORD, entity_key,
+};
+use core_memory::stored::{Body, bytes, draft};
 use core_memory::{
-    Held, NewRecord, Source, WriteContext, Writer, WriterClass, lineage_held, record_key,
+    EntityBody, EntityId, Held, NewRecord, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass,
+    entity_id, lineage_held, put_entity, record_key,
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration,
     EffectDecl, HookOutcome, HookPoint, Pin, PortCall, Undo, VerbDecl, Version,
 };
+use core_replica::{CarriedRow, MergeRule, Unit, encode};
 use core_rows::scope::{Moment, Place, level};
-use core_rows::store::{Batch, Indexed, KindDecl, RowKey, Shape, View, Want};
-use core_secret::Keystore;
+use core_rows::store::{
+    Batch, Change, DocumentForm, Indexed, KindDecl, Op, Row, RowKey, Shape, Stamp, View, Want,
+};
+use core_secret::{FILE_KEY_NAME_FILE, FileKeyName, Keystore};
+use core_store::Store;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1637,6 +1649,1000 @@ fn check_no_answer_and_gate_drop_release() {
     );
 }
 
+const PACK_DURABLE_PROBE: Name = Name::new("standin.durable_witness_probe");
+const KIND_DURABLE_RECORD: Name = Name::new("standin.durable_witness_probe.record");
+const KIND_DURABLE_ENTITY: Name = Name::new("standin.durable_witness_probe.entity");
+const KIND_DURABLE_CUSTOM: Name = Name::new("standin.durable_witness_probe.custom");
+const TABLE_DURABLE_CUSTOM: Name = Name::new("standin.durable_witness_probe.custom");
+const VERB_DURABLE_PUT_REC: Name = Name::new("standin.durable_witness_probe.put_rec");
+const VERB_DURABLE_OVERWRITE_REC: Name = Name::new("standin.durable_witness_probe.overwrite_rec");
+const VERB_DURABLE_REOWE_ONLY: Name = Name::new("standin.durable_witness_probe.reowe_only");
+const VERB_DURABLE_PUT_ENTITY: Name = Name::new("standin.durable_witness_probe.put_entity");
+const VERB_DURABLE_EDIT_DOC: Name = Name::new("standin.durable_witness_probe.edit_doc");
+const FORM_DURABLE: Name = Name::new("standin.durable_witness_probe.form");
+const EFFECT_DURABLE: Name = Name::new("standin.durable_witness_probe.write");
+
+#[derive(Serialize, Deserialize)]
+struct DurableEntityArgs {
+    tag: String,
+    label: String,
+    field_key: String,
+    field_val: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DurableEditDocArgs {
+    entity: EntityId,
+    insert: String,
+}
+
+fn durable_record_kind() -> KindDecl {
+    let mut kind = KindDecl::new(KIND_DURABLE_RECORD, TABLE_RECORD, Shape::Record)
+        .stays_on_one_machine("durable witness probe record");
+    kind.indexed = Indexed {
+        words: true,
+        vector: true,
+        graph: false,
+    };
+    kind
+}
+
+fn durable_entity_kind() -> KindDecl {
+    let mut kind = KindDecl::new(
+        KIND_DURABLE_ENTITY,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    )
+    .stays_on_one_machine("durable witness probe entity");
+    kind.indexed = Indexed {
+        words: true,
+        vector: true,
+        graph: false,
+    };
+    kind
+}
+
+fn durable_custom_kind() -> KindDecl {
+    let mut kind = KindDecl::new(KIND_DURABLE_CUSTOM, TABLE_DURABLE_CUSTOM, Shape::Table)
+        .stays_on_one_machine("durable witness probe custom table");
+    kind.indexed = Indexed {
+        words: false,
+        vector: true,
+        graph: false,
+    };
+    kind
+}
+
+fn durable_probe_declaration() -> Declaration {
+    let mut decl = Declaration::new(PACK_DURABLE_PROBE, Version::new(1, 0, 0));
+    decl.body = BodyForm::Compiled;
+    decl.kinds = vec![
+        durable_record_kind(),
+        durable_entity_kind(),
+        durable_custom_kind(),
+    ];
+    decl.effects = vec![EffectDecl {
+        name: EFFECT_DURABLE,
+        guarded: false,
+    }];
+    let class = core_checkin::classes::REVERSIBLE_WORK;
+    decl.verbs = vec![
+        VerbDecl::write(
+            VERB_DURABLE_PUT_REC,
+            FORM_DURABLE,
+            FORM_DURABLE,
+            class.clone(),
+            Undo::OneWay,
+            &[EFFECT_DURABLE],
+        ),
+        VerbDecl::write(
+            VERB_DURABLE_OVERWRITE_REC,
+            FORM_DURABLE,
+            FORM_DURABLE,
+            class.clone(),
+            Undo::OneWay,
+            &[EFFECT_DURABLE],
+        ),
+        VerbDecl::write(
+            VERB_DURABLE_REOWE_ONLY,
+            FORM_DURABLE,
+            FORM_DURABLE,
+            class.clone(),
+            Undo::OneWay,
+            &[EFFECT_DURABLE],
+        ),
+        VerbDecl::write(
+            VERB_DURABLE_PUT_ENTITY,
+            FORM_DURABLE,
+            FORM_DURABLE,
+            class.clone(),
+            Undo::OneWay,
+            &[EFFECT_DURABLE],
+        ),
+        VerbDecl::write(
+            VERB_DURABLE_EDIT_DOC,
+            FORM_DURABLE,
+            FORM_DURABLE,
+            class,
+            Undo::OneWay,
+            &[EFFECT_DURABLE],
+        ),
+    ];
+    decl
+}
+
+struct DurableProbeBody;
+
+impl CompiledBody for DurableProbeBody {
+    fn pin(&self) -> Pin {
+        durable_probe_declaration().pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let frame: ActInput = postcard::from_bytes(input)
+            .map_err(|_| Refusal::new(UNUSED_WORD, "bad durable probe frame"))?;
+        let wcx = WriteContext {
+            writer: Writer {
+                id: cx.actor.id,
+                class: WriterClass::Human,
+            },
+            at: cx.at,
+        };
+        if *name == VERB_DURABLE_PUT_REC {
+            let args: ProbeWriteArgs = postcard::from_bytes(&frame.args)
+                .map_err(|_| Refusal::new(UNUSED_WORD, "bad durable rec args"))?;
+            let (rid, batch) = core.memory().put_record(
+                view,
+                &durable_record_kind(),
+                &wcx,
+                NewRecord {
+                    place: cx.place,
+                    text: args.text,
+                    fields: BTreeMap::new(),
+                    source: Source::UserStated,
+                    level: args.level,
+                    written_from: Vec::new(),
+                    origin: args.tag.into_bytes(),
+                },
+            )?;
+            return Ok(Answer {
+                output: postcard::to_allocvec(&record_key(rid)).expect("encode key"),
+                batch,
+                ..Answer::default()
+            });
+        }
+        if *name == VERB_DURABLE_OVERWRITE_REC {
+            let args: ProbeOverwriteArgs = postcard::from_bytes(&frame.args)
+                .map_err(|_| Refusal::new(UNUSED_WORD, "bad durable overwrite args"))?;
+            let row = view
+                .get(&args.key)
+                .ok_or_else(|| Refusal::new(UNUSED_WORD, "missing durable rec row"))?;
+            let mut body = row
+                .body::<RecordBody>()
+                .ok_or_else(|| Refusal::new(UNUSED_WORD, "bad durable rec body"))?;
+            if let Some(new_text) = args.new_text {
+                body.text = new_text;
+            }
+            if let Some((k, v)) = args.new_field {
+                body.fields.insert(k, v);
+            }
+            if args.observed {
+                body.source = Source::Observed;
+            }
+            let batch = Batch::new().put(draft(args.key, KIND_DURABLE_RECORD, row.place, &body));
+            return Ok(Answer {
+                output: postcard::to_allocvec(&()).expect("encode unit"),
+                batch,
+                ..Answer::default()
+            });
+        }
+        if *name == VERB_DURABLE_REOWE_ONLY {
+            let key: RowKey = postcard::from_bytes(&frame.args)
+                .map_err(|_| Refusal::new(UNUSED_WORD, "bad reowe key"))?;
+            let row = view
+                .get(&key)
+                .ok_or_else(|| Refusal::new(UNUSED_WORD, "missing row to reowe"))?;
+            let body = row
+                .body::<RecordBody>()
+                .ok_or_else(|| Refusal::new(UNUSED_WORD, "bad reowe body"))?;
+            let batch = Batch::new()
+                .put(draft(key.clone(), KIND_DURABLE_RECORD, row.place, &body))
+                .owe(WORK_VECTOR, encode_row_key(&key));
+            return Ok(Answer {
+                output: postcard::to_allocvec(&()).expect("encode unit"),
+                batch,
+                ..Answer::default()
+            });
+        }
+        let retain_written_expects = |batch: &mut Batch| {
+            let wants_snapshot = batch.wants.clone();
+            batch.expects.retain(|e| {
+                wants_snapshot.iter().any(|w| match w {
+                    Want::Put(d) => d.key == e.key,
+                    Want::Delete(k) => *k == e.key,
+                    Want::Owe { .. } => false,
+                })
+            });
+        };
+        if *name == VERB_DURABLE_PUT_ENTITY {
+            let args: DurableEntityArgs = postcard::from_bytes(&frame.args)
+                .map_err(|_| Refusal::new(UNUSED_WORD, "bad durable entity args"))?;
+            let eid = entity_id(&KIND_DURABLE_ENTITY, args.tag.as_bytes());
+            let mut body = EntityBody::new(KIND_DURABLE_ENTITY, args.label)
+                .with(&args.field_key, args.field_val);
+            body.level = level::PRIVATE;
+            let mut batch = put_entity(
+                view,
+                &durable_entity_kind(),
+                &wcx,
+                eid,
+                cx.place,
+                &body,
+                &[],
+            )?;
+            retain_written_expects(&mut batch);
+            return Ok(Answer {
+                output: postcard::to_allocvec(&eid).expect("encode entity id"),
+                batch,
+                ..Answer::default()
+            });
+        }
+        if *name == VERB_DURABLE_EDIT_DOC {
+            let args: DurableEditDocArgs = postcard::from_bytes(&frame.args)
+                .map_err(|_| Refusal::new(UNUSED_WORD, "bad durable edit doc args"))?;
+            let mut batch = edit_document(
+                view,
+                &durable_entity_kind(),
+                &wcx,
+                args.entity,
+                DocumentChange {
+                    offset: 0,
+                    remove: 0,
+                    insert: args.insert,
+                    source: Source::UserStated,
+                    written_from: Vec::new(),
+                },
+            )?;
+            retain_written_expects(&mut batch);
+            return Ok(Answer {
+                output: postcard::to_allocvec(&()).expect("encode unit"),
+                batch,
+                ..Answer::default()
+            });
+        }
+        Err(Refusal::new(UNUSED_WORD, "unknown durable probe verb"))
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn open_folder_with_durable_probe(
+    folder: &std::path::Path,
+    keys: &std::path::Path,
+    embedder: Option<Arc<dyn Embedder + Send + Sync>>,
+) -> Gate {
+    let decl = durable_probe_declaration();
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(DurableProbeBody);
+    let ks = Keystore::open(keys).expect("open keystore");
+    let mut gate = OpenArgs::new(StoreAt::Folder(folder.to_path_buf()), ks, times(10))
+        .compiled(vec![decl.clone()])
+        .bodies(vec![body])
+        .ports(Ports {
+            embedder,
+            ..Ports::default()
+        })
+        .start(Start::OwnersKey)
+        .first_person("Local Owner")
+        .open()
+        .expect("durable probe vault opens");
+    let _ = gate.tick(times(11), TickBudget::default());
+
+    let call = CallId::of(&[b"install-durable-probe"]);
+    let presented = gate
+        .present_signing_key(call, times(12))
+        .expect("owner signing key");
+    let input = ActInput {
+        args: decl.encode(),
+        ..ActInput::default()
+    }
+    .encode();
+    match gate.call(
+        CallReq {
+            call,
+            verb: Name::new("pack.install"),
+            input,
+            presented,
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        },
+        times(12),
+    ) {
+        CallAnswer::Done { .. } => {}
+        other => panic!("durable pack.install failed: {other:?}"),
+    }
+    let _ = gate.tick(times(13), TickBudget::default());
+    gate
+}
+
+fn reopen_folder_with_durable_probe(
+    folder: &std::path::Path,
+    keys: &std::path::Path,
+    embedder: Option<Arc<dyn Embedder + Send + Sync>>,
+    at: u64,
+) -> Gate {
+    let decl = durable_probe_declaration();
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(DurableProbeBody);
+    let ks = Keystore::open(keys).expect("reopen keystore");
+    let args = OpenArgs::new(StoreAt::Folder(folder.to_path_buf()), ks, times(at))
+        .compiled(vec![decl])
+        .bodies(vec![body])
+        .ports(Ports {
+            embedder: embedder.clone(),
+            ..Ports::default()
+        });
+    let mut gate = Gate::open_existing(OpenRequest::from(args)).expect("reopen durable vault");
+    if let Some(emb) = embedder {
+        let vault = gate
+            .open_report()
+            .expect("open report")
+            .vault
+            .expect("vault")
+            .0;
+        let session = Arc::new(Mutex::new(Some(ChannelKind::InProcess)));
+        let link = home_link(
+            vault,
+            ChannelKind::InProcess,
+            ports::EMBEDDER,
+            WORK_VECTOR,
+            Vec::new(),
+            session,
+        );
+        assert!(gate.bind_index_embedder(emb, link));
+    }
+    gate
+}
+
+fn apply_raw_store(
+    folder: &std::path::Path,
+    keys: &std::path::Path,
+    f: impl FnOnce(&core_store::Snapshot) -> Change,
+) {
+    let text = std::fs::read_to_string(folder.join(FILE_KEY_NAME_FILE)).expect("file key name");
+    let name = FileKeyName::from_text(&text).expect("parse file key name");
+    let ks = Keystore::open(keys).expect("open keystore");
+    let key = ks.file_key_named(&name).expect("file key");
+    let (store, mut writer) = Store::open(folder, key, FORMAT_STAMP).expect("open raw store");
+    let snap = store.snapshot();
+    let change = f(&snap);
+    writer.apply(change).expect("raw store apply");
+}
+
+fn check_durable_witness_across_prune_reopen_and_reowe() {
+    // Part A: All 4 paths + non-record/claim/entity mismatch fail closed after prune_feed + reopen,
+    // AND re-owing WORK_VECTOR (new marker.token) keeps stale entries Blocked on same Gate & reopen.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().join("vault-stale");
+    let keys = dir.path().join("keys-stale");
+
+    let mut gate = open_folder_with_durable_probe(&folder, &keys, None);
+    let owner = gate.first_person().expect("owner");
+    let machine = gate.machine();
+    let peer = pair_peer(&mut gate, MachineClass::Yours, 20);
+
+    // Path 4: write record at Moment(100), rebuild via WORK_INDEX_OWED (index_one) at Moment(100),
+    // then rewrite source row at the SAME Moment(100) with a non-text change.
+    let p4_key = put_private_record(
+        &mut gate,
+        "int-p4",
+        "int path four text",
+        level::PRIVATE,
+        100,
+    );
+    drop(gate);
+    apply_raw_store(&folder, &keys, |snap| {
+        let mut rm = Upkeep::new(snap);
+        rm.remove(&p4_key);
+        let batch = rm.finish().owe(WORK_INDEX_OWED, encode_row_key(&p4_key));
+        Change::from_batch(
+            batch,
+            &Stamp {
+                who: owner.0,
+                when: Moment(100),
+                basis: test_id("int-p4-rm"),
+                machine,
+            },
+        )
+    });
+    let mut gate = reopen_folder_with_durable_probe(&folder, &keys, None, 100);
+    let r = gate.tick(times(100), TickBudget::default());
+    assert!(r.refused.is_empty());
+    assert!(
+        gate.store_snapshot()
+            .markers(&WORK_VECTOR)
+            .iter()
+            .any(|m| m.key == encode_row_key(&p4_key)),
+        "index_one rebuilt TABLE_TEXT and owed WORK_VECTOR"
+    );
+
+    // Path 2a & 2b: entity edit_document at Moment(115), then same-Moment entity & doc rewrites.
+    let e2a: EntityId = call_verb(
+        &mut gate,
+        "int-p2a-put",
+        VERB_DURABLE_PUT_ENTITY,
+        &DurableEntityArgs {
+            tag: "int-e2a".to_string(),
+            label: "int entity two a".to_string(),
+            field_key: "k1".to_string(),
+            field_val: "steady".to_string(),
+        },
+        private_world(),
+        None,
+        110,
+    );
+    let (): () = call_verb(
+        &mut gate,
+        "int-p2a-edit",
+        VERB_DURABLE_EDIT_DOC,
+        &DurableEditDocArgs {
+            entity: e2a,
+            insert: "doc two a".to_string(),
+        },
+        private_world(),
+        None,
+        115,
+    );
+    let e2b: EntityId = call_verb(
+        &mut gate,
+        "int-p2b-put",
+        VERB_DURABLE_PUT_ENTITY,
+        &DurableEntityArgs {
+            tag: "int-e2b".to_string(),
+            label: "int entity two b".to_string(),
+            field_key: "k1".to_string(),
+            field_val: "steady".to_string(),
+        },
+        private_world(),
+        None,
+        110,
+    );
+    let (): () = call_verb(
+        &mut gate,
+        "int-p2b-edit",
+        VERB_DURABLE_EDIT_DOC,
+        &DurableEditDocArgs {
+            entity: e2b,
+            insert: "doc two b".to_string(),
+        },
+        private_world(),
+        None,
+        115,
+    );
+
+    // Path 1: put_entity at Moment(115) while document exists, then same-Moment doc rewrite.
+    let e1: EntityId = call_verb(
+        &mut gate,
+        "int-p1-put-init",
+        VERB_DURABLE_PUT_ENTITY,
+        &DurableEntityArgs {
+            tag: "int-e1".to_string(),
+            label: "int entity one".to_string(),
+            field_key: "k1".to_string(),
+            field_val: "steady".to_string(),
+        },
+        private_world(),
+        None,
+        110,
+    );
+    let (): () = call_verb(
+        &mut gate,
+        "int-p1-edit",
+        VERB_DURABLE_EDIT_DOC,
+        &DurableEditDocArgs {
+            entity: e1,
+            insert: "doc one".to_string(),
+        },
+        private_world(),
+        None,
+        115,
+    );
+    let _: EntityId = call_verb(
+        &mut gate,
+        "int-p1-put-again",
+        VERB_DURABLE_PUT_ENTITY,
+        &DurableEntityArgs {
+            tag: "int-e1".to_string(),
+            label: "int entity one updated".to_string(),
+            field_key: "k1".to_string(),
+            field_val: "steady".to_string(),
+        },
+        private_world(),
+        None,
+        115,
+    );
+
+    // Path 3: Gate::receive peer record v1 at Moment(120), then overwrite with peer v2 same Moment.
+    let p3_key = record_key(core_rows::memory::RecordId(test_id("int-p3-peer")));
+    let p3_body_v1 = RecordBody {
+        writer: Writer {
+            id: owner.0,
+            class: WriterClass::Human,
+        },
+        text: "int peer steady words".to_string(),
+        fields: BTreeMap::new(),
+        source: Source::UserStated,
+        level: level::PRIVATE,
+    };
+    let p3_row_v1 = Row::new(
+        KIND_RECORD,
+        private_world(),
+        Stamp {
+            who: owner.0,
+            when: Moment(120),
+            basis: test_id("int-p3-basis-v1"),
+            machine: peer.0,
+        },
+        bytes(&p3_body_v1),
+    );
+    let recv = gate.receive(
+        peer,
+        vec![encode(&Unit::Row(CarriedRow::new(
+            p3_key.clone(),
+            p3_row_v1,
+            MergeRule::LaterStamp,
+            Vec::new(),
+        )))],
+        times(120),
+    );
+    assert!(recv.refused.is_empty());
+    assert_eq!(recv.taken, 1);
+
+    // Same-Gate re-owe target via durable probe record (overwritten without touching TABLE_TEXT).
+    let reowe_key: RowKey = call_verb(
+        &mut gate,
+        "int-reowe-put",
+        VERB_DURABLE_PUT_REC,
+        &ProbeWriteArgs {
+            tag: "int-reowe-rec".to_string(),
+            text: "int reowe steady words".to_string(),
+            level: level::PRIVATE,
+        },
+        private_world(),
+        None,
+        125,
+    );
+    let (): () = call_verb(
+        &mut gate,
+        "int-reowe-overwrite",
+        VERB_DURABLE_OVERWRITE_REC,
+        &ProbeOverwriteArgs {
+            key: reowe_key.clone(),
+            new_text: None,
+            new_field: Some(("rev".to_string(), "2".to_string())),
+            observed: true,
+        },
+        private_world(),
+        None,
+        125,
+    );
+    drop(gate);
+
+    // Apply all same-Moment non-text rewrites + unverified custom non-record/claim/entity entry.
+    let custom_key = RowKey::new(TABLE_DURABLE_CUSTOM, b"int-custom-1".to_vec());
+    apply_raw_store(&folder, &keys, |snap| {
+        let mut ops = Vec::new();
+        // Path 4 same-Moment non-text rewrite.
+        let p4_old = snap.get(&p4_key).expect("p4 row");
+        let mut p4_body = p4_old.body::<RecordBody>().expect("p4 body");
+        p4_body.source = Source::Observed;
+        p4_body.fields.insert("rev".to_string(), "2".to_string());
+        ops.push(Op::Put {
+            key: p4_key.clone(),
+            row: Row::new(
+                p4_old.kind,
+                p4_old.place,
+                Stamp {
+                    basis: test_id("int-p4-ow-basis"),
+                    ..p4_old.stamp
+                },
+                bytes(&p4_body),
+            ),
+        });
+        // Path 2a same-Moment entity_row non-text rewrite.
+        let e2a_key = entity_key(e2a);
+        let e2a_old = snap.get(&e2a_key).expect("e2a row");
+        let mut e2a_body =
+            EntityBody::new(KIND_DURABLE_ENTITY, "int entity two a").with("k2", "steady");
+        e2a_body.level = level::PRIVATE;
+        ops.push(Op::Put {
+            key: e2a_key,
+            row: Row::new(
+                e2a_old.kind,
+                e2a_old.place,
+                Stamp {
+                    basis: test_id("int-p2a-ow-basis"),
+                    ..e2a_old.stamp
+                },
+                bytes(&e2a_body),
+            ),
+        });
+        // Path 2b same-Moment doc_row non-text rewrite.
+        let (doc2b_k, doc2b_old) = snap
+            .scan(&TABLE_DOCUMENT, &e2b.0.to_stored())
+            .into_iter()
+            .map(|(k, r)| (RowKey::new(TABLE_DOCUMENT, k), r))
+            .find(|(k, _)| document_key_parts(k).is_some())
+            .expect("e2b doc");
+        let mut doc2b = doc2b_old.body::<DocumentEdit>().expect("doc2b edit");
+        doc2b.source = Source::Observed;
+        ops.push(Op::Put {
+            key: doc2b_k,
+            row: Row::new(
+                doc2b_old.kind,
+                doc2b_old.place,
+                Stamp {
+                    basis: test_id("int-p2b-ow-basis"),
+                    ..doc2b_old.stamp
+                },
+                bytes(&doc2b),
+            ),
+        });
+        // Path 1 same-Moment doc_row non-text rewrite.
+        let (doc1_k, doc1_old) = snap
+            .scan(&TABLE_DOCUMENT, &e1.0.to_stored())
+            .into_iter()
+            .map(|(k, r)| (RowKey::new(TABLE_DOCUMENT, k), r))
+            .find(|(k, _)| document_key_parts(k).is_some())
+            .expect("e1 doc");
+        let mut doc1 = doc1_old.body::<DocumentEdit>().expect("doc1 edit");
+        doc1.source = Source::Observed;
+        ops.push(Op::Put {
+            key: doc1_k,
+            row: Row::new(
+                doc1_old.kind,
+                doc1_old.place,
+                Stamp {
+                    basis: test_id("int-p1-ow-basis"),
+                    ..doc1_old.stamp
+                },
+                bytes(&doc1),
+            ),
+        });
+        // Path 3 peer v1 -> peer v2 same-Moment overwrite.
+        let p3_old = snap.get(&p3_key).expect("p3 row");
+        let mut p3_body_v2 = p3_old.body::<RecordBody>().expect("p3 body");
+        p3_body_v2.source = Source::Observed;
+        p3_body_v2
+            .fields
+            .insert("peer_rev".to_string(), "2".to_string());
+        ops.push(Op::Put {
+            key: p3_key.clone(),
+            row: Row::new(
+                p3_old.kind,
+                p3_old.place,
+                Stamp {
+                    basis: test_id("int-p3-basis-v2"),
+                    ..p3_old.stamp
+                },
+                bytes(&p3_body_v2),
+            ),
+        });
+        // Non-record/claim/entity custom table with unverified TABLE_TEXT + WORK_VECTOR.
+        let custom_stamp = Stamp {
+            who: owner.0,
+            when: Moment(126),
+            basis: test_id("int-custom-basis"),
+            machine,
+        };
+        let custom_enc = encode_row_key(&custom_key);
+        let custom_text = "custom unverified text".to_string();
+        let custom_entry = TextEntry {
+            of: core_memory::index::IndexedRow {
+                row: custom_key.clone(),
+                place: private_world(),
+                written: Moment(126),
+                level: level::PRIVATE,
+                sources: Vec::new(),
+            },
+            fingerprint: text_fingerprint(&custom_text),
+            text: custom_text,
+        };
+        ops.push(Op::Put {
+            key: custom_key.clone(),
+            row: Row::new(
+                KIND_DURABLE_CUSTOM,
+                private_world(),
+                custom_stamp,
+                bytes(&"custom-body".to_string()),
+            ),
+        });
+        ops.push(Op::Put {
+            key: text_key(&custom_enc),
+            row: Row::new(
+                TABLE_TEXT,
+                private_world(),
+                custom_stamp,
+                bytes(&custom_entry),
+            ),
+        });
+        ops.push(Op::Owe {
+            work: WORK_VECTOR,
+            key: custom_enc,
+        });
+        Change {
+            expects: Vec::new(),
+            ops,
+        }
+    });
+
+    // Reopen unbound, run tick to execute store_upkeep (prune_feed), drop Gate completely.
+    let mut gate = reopen_folder_with_durable_probe(&folder, &keys, None, 130);
+    let seq_before_prune = gate.seq();
+    let prune = gate.tick(times(130), TickBudget::default());
+    assert!(prune.refused.is_empty());
+    assert!(
+        gate.feed_pruned_through() >= seq_before_prune,
+        "prune_feed must trim feed before reopen check"
+    );
+    drop(gate);
+
+    // Reopen with bound home embedder: ALL 7 stale/unverified entries must fail closed.
+    let embedder = RecordingEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+    let mut reopened =
+        reopen_folder_with_durable_probe(&folder, &keys, Some(embedder.clone()), 140);
+    assert_eq!(reopened.store_snapshot().markers(&WORK_VECTOR).len(), 7);
+    assert!(
+        !reopened.owes_work(),
+        "stale entries must not advertise runnable work after prune_feed + reopen"
+    );
+    let blocked = reopened.tick(times(141), TickBudget::default());
+    assert!(blocked.refused.is_empty());
+    assert!(!blocked.more);
+    assert_eq!(blocked.drained, 0);
+    assert!(embedder.seen().is_empty());
+    assert_eq!(reopened.store_snapshot().markers(&WORK_VECTOR).len(), 7);
+
+    // Re-owe WORK_VECTOR on the SAME open Gate (assigns new marker.token without rewriting text):
+    // must remain Blocked!
+    let old_token = reopened
+        .store_snapshot()
+        .markers(&WORK_VECTOR)
+        .into_iter()
+        .find(|m| m.key == encode_row_key(&reowe_key))
+        .expect("reowe marker")
+        .token;
+    let (): () = call_verb(
+        &mut reopened,
+        "int-reowe-same-gate",
+        VERB_DURABLE_REOWE_ONLY,
+        &reowe_key,
+        private_world(),
+        None,
+        142,
+    );
+    let new_token = reopened
+        .store_snapshot()
+        .markers(&WORK_VECTOR)
+        .into_iter()
+        .find(|m| m.key == encode_row_key(&reowe_key))
+        .expect("reowe marker after re-owe")
+        .token;
+    assert_ne!(
+        new_token, old_token,
+        "re-owing WORK_VECTOR assigns a new token"
+    );
+    assert!(
+        !reopened.owes_work(),
+        "new marker.token on same open Gate must keep stale entry Blocked"
+    );
+    let blocked_reowe = reopened.tick(times(143), TickBudget::default());
+    assert!(blocked_reowe.refused.is_empty());
+    assert_eq!(blocked_reowe.drained, 0);
+    assert!(embedder.seen().is_empty());
+    assert_eq!(reopened.store_snapshot().markers(&WORK_VECTOR).len(), 7);
+    drop(reopened);
+
+    // Re-owe WORK_VECTOR via raw Store::open (new token) + reopen: must STILL remain Blocked.
+    apply_raw_store(&folder, &keys, |_snap| {
+        Change::from_batch(
+            Batch::new().owe(WORK_VECTOR, encode_row_key(&p4_key)),
+            &Stamp {
+                who: owner.0,
+                when: Moment(144),
+                basis: test_id("int-raw-reowe-p4"),
+                machine,
+            },
+        )
+    });
+    let mut reopened2 =
+        reopen_folder_with_durable_probe(&folder, &keys, Some(embedder.clone()), 145);
+    assert!(!reopened2.owes_work());
+    let blocked2 = reopened2.tick(times(146), TickBudget::default());
+    assert!(blocked2.refused.is_empty());
+    assert_eq!(blocked2.drained, 0);
+    assert!(embedder.seen().is_empty());
+    assert_eq!(reopened2.store_snapshot().markers(&WORK_VECTOR).len(), 7);
+
+    // Part B: Legitimate Path 1, 2, 3, and 4 writes ALL drain cleanly after prune_feed + reopen.
+    let dir_ok = tempfile::tempdir().expect("tempdir ok");
+    let folder_ok = dir_ok.path().join("vault-ok");
+    let keys_ok = dir_ok.path().join("keys-ok");
+    let mut gate_ok = open_folder_with_durable_probe(&folder_ok, &keys_ok, None);
+    let owner_ok = gate_ok.first_person().expect("owner ok");
+    let machine_ok = gate_ok.machine();
+    let peer_ok = pair_peer(&mut gate_ok, MachineClass::Yours, 20);
+
+    // Path 1: direct write.
+    let _legit1 = put_private_record(
+        &mut gate_ok,
+        "legit-p1",
+        "int legit one",
+        level::PRIVATE,
+        100,
+    );
+
+    // Path 2: entity + edit_document.
+    let legit_e: EntityId = call_verb(
+        &mut gate_ok,
+        "legit-p2-put",
+        VERB_DURABLE_PUT_ENTITY,
+        &DurableEntityArgs {
+            tag: "legit-e2".to_string(),
+            label: "int legit two".to_string(),
+            field_key: "k".to_string(),
+            field_val: "val".to_string(),
+        },
+        private_world(),
+        None,
+        101,
+    );
+    let (): () = call_verb(
+        &mut gate_ok,
+        "legit-p2-edit",
+        VERB_DURABLE_EDIT_DOC,
+        &DurableEditDocArgs {
+            entity: legit_e,
+            insert: "doc".to_string(),
+        },
+        private_world(),
+        None,
+        102,
+    );
+
+    // Path 3: Gate::receive peer record.
+    let legit3_key = record_key(core_rows::memory::RecordId(test_id("int-legit-p3")));
+    let legit3_row = Row::new(
+        KIND_RECORD,
+        private_world(),
+        Stamp {
+            who: owner_ok.0,
+            when: Moment(103),
+            basis: test_id("int-legit-p3-basis"),
+            machine: peer_ok.0,
+        },
+        bytes(&RecordBody {
+            writer: Writer {
+                id: owner_ok.0,
+                class: WriterClass::Human,
+            },
+            text: "int legit three".to_string(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+        }),
+    );
+    let recv_ok = gate_ok.receive(
+        peer_ok,
+        vec![encode(&Unit::Row(CarriedRow::new(
+            legit3_key,
+            legit3_row,
+            MergeRule::LaterStamp,
+            Vec::new(),
+        )))],
+        times(103),
+    );
+    assert!(recv_ok.refused.is_empty());
+    assert_eq!(recv_ok.taken, 1);
+
+    // Path 4: deferred index_one rebuild via WORK_INDEX_OWED.
+    let legit4_key = put_private_record(
+        &mut gate_ok,
+        "legit-p4",
+        "int legit four",
+        level::PRIVATE,
+        104,
+    );
+    drop(gate_ok);
+    apply_raw_store(&folder_ok, &keys_ok, |snap| {
+        let mut rm = Upkeep::new(snap);
+        rm.remove(&legit4_key);
+        let batch = rm
+            .finish()
+            .owe(WORK_INDEX_OWED, encode_row_key(&legit4_key));
+        Change::from_batch(
+            batch,
+            &Stamp {
+                who: owner_ok.0,
+                when: Moment(105),
+                basis: test_id("int-legit-p4-rm"),
+                machine: machine_ok,
+            },
+        )
+    });
+    let mut gate_ok = reopen_folder_with_durable_probe(&folder_ok, &keys_ok, None, 106);
+    let r_idx = gate_ok.tick(times(106), TickBudget::default());
+    assert!(r_idx.refused.is_empty());
+    assert_eq!(gate_ok.store_snapshot().markers(&WORK_VECTOR).len(), 4);
+
+    // Prune feed past retention and reopen with bound home embedder.
+    let past_retention = 8 * 24 * 60 * 60 * 1000;
+    let seq_ok = gate_ok.seq();
+    let prune_ok = gate_ok.tick(times(110 + past_retention), TickBudget::default());
+    assert!(prune_ok.refused.is_empty());
+    assert!(gate_ok.feed_pruned_through() >= seq_ok);
+    drop(gate_ok);
+
+    let embedder_ok = RecordingEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+    let mut reopened_ok = reopen_folder_with_durable_probe(
+        &folder_ok,
+        &keys_ok,
+        Some(embedder_ok.clone()),
+        120 + past_retention,
+    );
+    assert!(
+        reopened_ok.owes_work(),
+        "legitimate Path 1/2/3/4 entries must owe work after prune_feed + reopen"
+    );
+    let drained_ok = reopened_ok.tick(times(121 + past_retention), TickBudget::default());
+    assert!(drained_ok.refused.is_empty());
+    assert_eq!(drained_ok.drained, 4);
+    assert!(
+        reopened_ok
+            .store_snapshot()
+            .markers(&WORK_VECTOR)
+            .is_empty()
+    );
+    assert!(!reopened_ok.owes_work());
+    let mut seen_ok = embedder_ok.seen();
+    seen_ok.sort();
+    assert_eq!(
+        seen_ok,
+        vec![
+            "int legit four".to_string(),
+            "int legit one".to_string(),
+            "int legit three".to_string(),
+            "int legit two val doc".to_string(),
+        ]
+    );
+    let hits = search_vector(
+        &mut reopened_ok,
+        "int-legit-vec",
+        vec![1.0, 0.0],
+        122 + past_retention,
+    );
+    assert_eq!(
+        hits.len(),
+        4,
+        "all 4 legitimate vectors must be searchable after prune_feed + reopen"
+    );
+}
+
 #[test]
 fn index_uses_only_a_bound_embedder() {
     check_valid_home_and_erasure_and_space_identity();
@@ -1644,4 +2650,5 @@ fn index_uses_only_a_bound_embedder() {
     check_stale_and_superseded_revisions();
     check_absent_unbound_and_remote_adapters();
     check_no_answer_and_gate_drop_release();
+    check_durable_witness_across_prune_reopen_and_reowe();
 }

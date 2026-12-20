@@ -587,13 +587,34 @@ pub(crate) struct DeferredVectorWork {
     pub(crate) source_version: core_base::fingerprint::Id,
 }
 
-/// Exact `(marker_token, text_version, source_version)` tuple observed stale in the store feed
-/// before feed pruning, kept for the life of this open [`Gate`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StaleVectorWitness {
-    pub(crate) marker_token: core_base::fingerprint::Id,
+/// Exact document-row revision tuple bound into an entity's durable [`TextRevisionWitness`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DocRevisionWitness {
+    pub(crate) key: Vec<u8>,
+    pub(crate) row_version: core_base::fingerprint::Id,
+    pub(crate) lineage_version: Option<core_base::fingerprint::Id>,
+    pub(crate) mark_version: Option<core_base::fingerprint::Id>,
+    pub(crate) archive_version: Option<core_base::fingerprint::Id>,
+}
+
+/// Durable exact-revision witness binding one `TABLE_TEXT` version to the exact source row
+/// (and, for `TABLE_ENTITY`, every document row) versions that produced it.
+/// Structurally excludes ephemeral `marker.token` so staleness never depends on marker re-owing.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TextRevisionWitness {
     pub(crate) text_version: core_base::fingerprint::Id,
     pub(crate) source_version: core_base::fingerprint::Id,
+    pub(crate) lineage_version: Option<core_base::fingerprint::Id>,
+    pub(crate) mark_version: Option<core_base::fingerprint::Id>,
+    pub(crate) archive_version: Option<core_base::fingerprint::Id>,
+    pub(crate) entity_docs: Vec<DocRevisionWitness>,
+}
+
+/// Exact source/text revision state observed stale in the store feed before feed pruning, kept for
+/// the life of this open [`Gate`] without gating on ephemeral `marker.token`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StaleVectorWitness {
+    pub(crate) revision: TextRevisionWitness,
 }
 
 /// Gate-owned binding, `NoAnswer` deferral and pre-prune stale-witness state for `WORK_VECTOR`.
@@ -603,8 +624,4 @@ pub(crate) struct IndexEmbedderState {
     pub(crate) next_binding_gen: u64,
     pub(crate) deferred_no_answer: std::collections::BTreeMap<Vec<u8>, DeferredVectorWork>,
     pub(crate) stale_witnesses: std::collections::BTreeMap<Vec<u8>, StaleVectorWitness>,
-    pub(crate) indexed_revisions: std::collections::BTreeMap<
-        core_rows::store::RowKey,
-        (core_base::fingerprint::Id, core_base::fingerprint::Id),
-    >,
 }

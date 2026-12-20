@@ -7,6 +7,11 @@
 //! lineage (`NarrowedView::word_sources`) on the same stable snapshot.
 
 use super::{CoreCommit, land};
+use crate::commit::{
+    entity_all_document_rows, entity_docs_not_newer, is_deferred_index_verb, is_entity_doc_change,
+    live_source_row_in_view, matches_live_content, read_text_revision_witness,
+    snapshot_revision_witness, text_witness_key,
+};
 use crate::host::model_channel::{
     ChannelKind, Facts, Link, ModelChannel, ModelPath, Registry, Transport,
 };
@@ -14,24 +19,17 @@ use crate::types::{CommitDone, ReadState, ReceiptEnd, ReceiptId, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
 use crate::{BoundIndexEmbedder, DeferredVectorWork, Gate, StaleVectorWitness};
 use core_base::fingerprint::Id;
-use core_base::register::{Name, Refusal};
+use core_base::register::Refusal;
 use core_gate_read::model_routes::{self, Destination};
 use core_machine::MachineId;
 use core_memory::index::{
-    Embedder, INDEX_PREFIX, TextEntry, VectorFill, WORK_VECTOR, decode_row_key, encode_row_key,
-    text_fingerprint, text_key, vector_fill,
+    Embedder, TextEntry, VectorFill, WORK_VECTOR, decode_row_key, encode_row_key, text_key,
+    vector_fill,
 };
-use core_memory::keys::{
-    document_key_parts, entity_of_document_key, mark_key_of, row_of_mark_key, row_of_side_key,
-};
-use core_memory::shapes::{
-    ClaimBody, DocumentEdit, RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_RECORD,
-};
+use core_memory::keys::{archive_key_of, entity_of_document_key, mark_key_of, row_of_side_key};
+use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::stored::Body;
-use core_memory::{
-    ApprovalState, EntityBody, EntityId, Held, PresenceState, SourceMark, TABLE_ENTITY,
-    enters_shared_index, lineage_held, lineage_key, presence,
-};
+use core_memory::{EntityId, TABLE_ENTITY, lineage_key};
 use core_people::PersonId;
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Expectation, Expected, Marker, Row, RowKey, View};
@@ -104,7 +102,12 @@ impl FeedRecency {
     fn moved_past_text(&self, snap: &Snapshot, row: &RowKey, text_row_key: &RowKey) -> bool {
         let text_seq = self.last_seq(text_row_key);
         let newer = |dep_seq: u64| text_seq.is_none_or(|t_seq| dep_seq > t_seq);
-        for dep_key in [row.clone(), lineage_key(row), mark_key_of(row)] {
+        for dep_key in [
+            row.clone(),
+            lineage_key(row),
+            mark_key_of(row),
+            archive_key_of(row),
+        ] {
             if self.last_seq(&dep_key).is_some_and(newer) {
                 return true;
             }
@@ -120,8 +123,12 @@ impl FeedRecency {
             {
                 return true;
             }
-            for (doc_key, _) in entity_document_rows(snap, id) {
-                for dep_key in [lineage_key(&doc_key), mark_key_of(&doc_key)] {
+            for (doc_key, _) in entity_all_document_rows(snap, id) {
+                for dep_key in [
+                    lineage_key(&doc_key),
+                    mark_key_of(&doc_key),
+                    archive_key_of(&doc_key),
+                ] {
                     if self.last_seq(&dep_key).is_some_and(newer) {
                         return true;
                     }
@@ -227,15 +234,12 @@ pub(crate) fn latch_stale_vector_markers(gate: &mut Gate) {
         let Some(source_row) = snap.get(&row) else {
             continue;
         };
-        if feed.moved_past_text(&snap, &row, &text_row_key) {
-            gate.index_embedder.stale_witnesses.insert(
-                marker.key.clone(),
-                StaleVectorWitness {
-                    marker_token: marker.token,
-                    text_version: text_row.version(),
-                    source_version: source_row.version(),
-                },
-            );
+        if feed.moved_past_text(&snap, &row, &text_row_key)
+            && let Some(revision) = snapshot_revision_witness(&snap, &row, &text_row, &source_row)
+        {
+            gate.index_embedder
+                .stale_witnesses
+                .insert(marker.key.clone(), StaleVectorWitness { revision });
         }
     }
 }
@@ -500,7 +504,9 @@ fn resolve_live_source(
     let Some(text_entry) = text_row.body::<TextEntry>() else {
         return IndexSourceState::NothingOwed;
     };
-    let Some(source_row) = live_source_row(gate, snap, &row, &text_row, &text_entry) else {
+    let Some(source_row) =
+        live_source_row_in_view(snap, &gate.tables.kinds, &row, &text_row, &text_entry)
+    else {
         return IndexSourceState::Blocked;
     };
     if !witness_source_revision(
@@ -515,7 +521,7 @@ fn resolve_live_source(
     ) {
         return IndexSourceState::Blocked;
     }
-    if !matches_live_content(snap, &row, &source_row, &text_entry) {
+    if !matches_live_content(snap, &row, &source_row, &text_row, &text_entry) {
         return IndexSourceState::Blocked;
     }
     let source_version = source_row.version();
@@ -530,35 +536,6 @@ fn resolve_live_source(
     })
 }
 
-fn live_source_row(
-    gate: &Gate,
-    snap: &Snapshot,
-    row: &RowKey,
-    text_row: &Row,
-    text_entry: &TextEntry,
-) -> Option<Row> {
-    if text_entry.of.row != *row
-        || text_entry.fingerprint != text_fingerprint(&text_entry.text)
-        || row.table.is_under(&INDEX_PREFIX)
-        || row_of_side_key(row).is_some()
-    {
-        return None;
-    }
-    let source_row = snap.get(row)?;
-    if presence(snap, row) != Some(PresenceState::Shown) {
-        return None;
-    }
-    let kind = gate.tables.kinds.get(&source_row.kind)?;
-    if !enters_shared_index(kind) || !kind.indexed.vector {
-        return None;
-    }
-    let same_meta = text_entry.of.place == source_row.place
-        && text_row.place == source_row.place
-        && text_entry.of.written == source_row.stamp.when
-        && text_row.stamp.when >= source_row.stamp.when;
-    same_meta.then_some(source_row)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn witness_source_revision(
     gate: &Gate,
@@ -570,48 +547,24 @@ fn witness_source_revision(
     text_row: &Row,
     feed: &FeedRecency,
 ) -> bool {
-    let text_version = text_row.version();
-    let source_version = source_row.version();
+    let Some(current) = snapshot_revision_witness(snap, row, text_row, source_row) else {
+        return false;
+    };
     if gate
         .index_embedder
         .stale_witnesses
         .get(&marker.key)
-        .is_some_and(|s| {
-            s.marker_token == marker.token
-                && s.text_version == text_version
-                && s.source_version == source_version
-        })
-    {
-        return false;
-    }
-    if let Some(&(recorded_text_ver, recorded_source_ver)) =
-        gate.index_embedder.indexed_revisions.get(row)
-        && recorded_text_ver == text_version
-        && recorded_source_ver != source_version
+        .is_some_and(|s| s.revision == current)
     {
         return false;
     }
     if feed.moved_past_text(snap, row, text_row_key) {
         return false;
     }
+    if read_text_revision_witness(snap, &marker.key).as_ref() != Some(&current) {
+        return false;
+    }
     provenance_binds_exact_revision(gate, snap, row, text_row_key, source_row, text_row, feed)
-}
-
-fn is_deferred_index_verb(verb: &Name) -> bool {
-    *verb == core_memory::index::WORK_INDEX_OWED
-        || *verb == core_replica::WORK_INDEX_ARRIVAL
-        || *verb == core_replica::copies::WORK_INDEX_OWED
-}
-
-fn is_entity_doc_change(key: &RowKey, entity: EntityId) -> bool {
-    entity_of_document_key(key) == Some(entity)
-        || row_of_mark_key(key).and_then(|r| entity_of_document_key(&r)) == Some(entity)
-}
-
-fn entity_docs_not_newer(snap: &Snapshot, id: EntityId, text_when: Moment) -> bool {
-    entity_document_rows(snap, id)
-        .into_iter()
-        .all(|(_, doc_row)| doc_row.stamp.when <= text_when)
 }
 
 fn provenance_binds_exact_revision(
@@ -673,7 +626,11 @@ fn provenance_binds_exact_revision(
                 .changed
                 .iter()
                 .any(|k| is_entity_doc_change(k, id))
-        });
+        })
+        || text_receipt
+            .changed
+            .iter()
+            .any(|k| row_of_side_key(k).as_ref() == Some(row));
     if arrived_in_text_commit {
         let local_overwrite_after =
             crate::commit::read_receipt(snap, &ReceiptId(source_row.stamp.basis)).is_some_and(
@@ -708,103 +665,6 @@ fn provenance_binds_exact_revision(
     }
 
     false
-}
-
-fn matches_live_content(
-    snap: &Snapshot,
-    row: &RowKey,
-    source_row: &Row,
-    text_entry: &TextEntry,
-) -> bool {
-    if row.table == TABLE_RECORD {
-        let Some(body) = source_row.body::<RecordBody>() else {
-            return false;
-        };
-        body.text == text_entry.text
-            && body.level == text_entry.of.level
-            && lineage_marks_of(snap, row).is_some_and(|m| m == text_entry.of.sources)
-    } else if row.table == TABLE_CLAIM {
-        let Some(body) = source_row.body::<ClaimBody>() else {
-            return false;
-        };
-        body.approval == ApprovalState::Approved
-            && body.value == text_entry.text
-            && body.level == text_entry.of.level
-            && lineage_marks_of(snap, row).is_some_and(|m| m == text_entry.of.sources)
-    } else if row.table == TABLE_ENTITY {
-        matches_live_entity(snap, row, source_row, text_entry)
-    } else {
-        lineage_marks_of(snap, row).is_some_and(|m| m == text_entry.of.sources)
-    }
-}
-
-fn matches_live_entity(
-    snap: &Snapshot,
-    row: &RowKey,
-    source_row: &Row,
-    text_entry: &TextEntry,
-) -> bool {
-    let Some(body) = source_row.body::<EntityBody>() else {
-        return false;
-    };
-    let Some(id) = Id::from_stored(&row.key).map(EntityId) else {
-        return false;
-    };
-    if body.level != text_entry.of.level {
-        return false;
-    }
-    if entity_live_text(snap, id, &body) != text_entry.text {
-        return false;
-    }
-    entity_live_sources(snap, row, id, body.level).is_some_and(|m| m == text_entry.of.sources)
-}
-
-fn entity_live_text(snap: &Snapshot, id: EntityId, body: &EntityBody) -> String {
-    let mut parts = vec![body.label.clone()];
-    parts.extend(body.fields.values().cloned());
-    let doc = core_memory::moves::document_text(snap, id);
-    if !doc.is_empty() {
-        parts.push(doc);
-    }
-    parts.join(" ")
-}
-
-fn entity_document_rows(snap: &Snapshot, id: EntityId) -> Vec<(RowKey, Row)> {
-    snap.scan(&TABLE_DOCUMENT, &id.0.to_stored())
-        .into_iter()
-        .map(|(k, row)| (RowKey::new(TABLE_DOCUMENT, k), row))
-        .filter(|(key, row)| {
-            document_key_parts(key).is_some_and(|_| row.body::<DocumentEdit>().is_some())
-                || core_memory::text_ops::op_of_key(key).is_some()
-                || core_memory::layout_ops::layout_op_of_key(key).is_some()
-        })
-        .collect()
-}
-
-fn entity_live_sources(
-    snap: &Snapshot,
-    row: &RowKey,
-    id: EntityId,
-    level: u8,
-) -> Option<Vec<SourceMark>> {
-    let mut marks: BTreeSet<SourceMark> = lineage_marks_of(snap, row)?.into_iter().collect();
-    for (doc_key, doc_row) in entity_document_rows(snap, id) {
-        marks.insert(SourceMark::Seen {
-            place: doc_row.place,
-            written: doc_row.stamp.when,
-            level,
-        });
-        marks.extend(lineage_marks_of(snap, &doc_key)?);
-    }
-    Some(marks.into_iter().collect())
-}
-
-fn lineage_marks_of(snap: &Snapshot, row: &RowKey) -> Option<Vec<SourceMark>> {
-    match lineage_held(snap, row) {
-        Held::Ground => Some(Vec::new()),
-        Held::Lineage(lin) if lin.sealed.is_none() => Some(lin.marks()),
-        Held::Lineage(_) | Held::Unreadable => None,
-    }
 }
 
 fn home_route_admits_word_sources(
@@ -882,17 +742,20 @@ fn source_expectations(
         },
         expect_row(snap, lineage_key(row)),
         expect_row(snap, mark_key_of(row)),
+        expect_row(snap, archive_key_of(row)),
+        expect_row(snap, text_witness_key(&encode_row_key(row))),
     ];
     if row.table == TABLE_ENTITY
         && let Some(id) = Id::from_stored(&row.key).map(EntityId)
     {
-        for (doc_key, doc_row) in entity_document_rows(snap, id) {
+        for (doc_key, doc_row) in entity_all_document_rows(snap, id) {
             expects.push(Expectation {
                 key: doc_key.clone(),
                 is: Expected::Version(doc_row.version()),
             });
             expects.push(expect_row(snap, lineage_key(&doc_key)));
             expects.push(expect_row(snap, mark_key_of(&doc_key)));
+            expects.push(expect_row(snap, archive_key_of(&doc_key)));
         }
     }
     expects
@@ -919,11 +782,14 @@ mod tests {
         Query, VectorEntry, WORK_INDEX_OWED, node_key, search_narrowed, unnamed_space, vector_key,
     };
     use core_memory::moves::{DocumentChange, edit_document};
-    use core_memory::shapes::{KIND_LINEAGE, KIND_RECORD};
+    use core_memory::shapes::{
+        ClaimBody, DocumentEdit, KIND_LINEAGE, KIND_RECORD, RecordBody, TABLE_CLAIM,
+    };
     use core_memory::stored::{bytes, draft};
     use core_memory::{
-        Lineage, NewClaim, NewRecord, SealCause, Source, Stake, WriteContext, Writer, WriterClass,
-        claim_key, entity_id, entity_key, put_entity, put_record, record_key, state_claim,
+        EntityBody, Lineage, NewClaim, NewRecord, SealCause, Source, Stake, WriteContext, Writer,
+        WriterClass, claim_key, entity_id, entity_key, put_entity, put_record, record_key,
+        state_claim,
     };
     use core_pack_api::{
         ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration,
@@ -1969,5 +1835,807 @@ mod tests {
             0,
             "dropping Gate must release shared Embedder + ModelPort Arc completely"
         );
+    }
+
+    const TABLE_VEC_CUSTOM: Name = Name::new("standin.model_index_kinds.custom");
+    const KIND_VEC_CUSTOM: Name = Name::new("standin.model_index_kinds.custom");
+
+    fn custom_kinds_pack() -> (Declaration, Arc<dyn CompiledBody + Send + Sync>) {
+        let mut decl = Declaration::new(PACK_KINDS, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        let mut claim = KindDecl::new(KIND_VEC_CLAIM, TABLE_CLAIM, Shape::Claim);
+        claim.indexed = Indexed {
+            words: true,
+            vector: true,
+            graph: false,
+        };
+        let mut entity = KindDecl::new(
+            KIND_VEC_ENTITY,
+            TABLE_ENTITY,
+            Shape::Entity {
+                document: Some(DocumentForm::Text),
+            },
+        );
+        entity.indexed = Indexed {
+            words: true,
+            vector: true,
+            graph: false,
+        };
+        let mut custom = KindDecl::new(KIND_VEC_CUSTOM, TABLE_VEC_CUSTOM, Shape::Table);
+        custom.indexed = Indexed {
+            words: false,
+            vector: true,
+            graph: false,
+        };
+        decl.kinds = vec![claim, entity, custom];
+        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(StubBody(decl.pin()));
+        (decl, body)
+    }
+
+    fn open_folder_gate_with_kinds(
+        folder: &std::path::Path,
+        keys: &std::path::Path,
+        embedder: Option<Arc<dyn Embedder + Send + Sync>>,
+    ) -> Gate {
+        let (decl, body) = custom_kinds_pack();
+        let ks = Keystore::open(keys).expect("open keystore");
+        let mut gate = OpenArgs::new(StoreAt::Folder(folder.to_path_buf()), ks, at(10))
+            .compiled(vec![decl.clone()])
+            .bodies(vec![body])
+            .ports(Ports {
+                embedder,
+                ..Ports::default()
+            })
+            .start(Start::OwnersKey)
+            .first_person("Local Owner")
+            .open()
+            .expect("open folder gate");
+        let _ = gate.tick(at(11), TickBudget::default());
+
+        let call = CallId::of(&[b"install-custom-kinds"]);
+        let presented = gate.present_signing_key(call, at(12)).expect("owner key");
+        let input = ActInput {
+            args: decl.encode(),
+            ..ActInput::default()
+        }
+        .encode();
+        let ans = gate.call(
+            CallReq {
+                call,
+                verb: Name::new("pack.install"),
+                input,
+                presented,
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            at(12),
+        );
+        assert!(matches!(ans, CallAnswer::Done { .. }));
+        let _ = gate.tick(at(13), TickBudget::default());
+        gate
+    }
+
+    fn reopen_folder_gate_with_kinds(
+        folder: &std::path::Path,
+        keys: &std::path::Path,
+        embedder: Arc<dyn Embedder + Send + Sync>,
+        ms: u64,
+    ) -> Gate {
+        let (decl, body) = custom_kinds_pack();
+        let ks = Keystore::open(keys).expect("reopen keystore");
+        let args = OpenArgs::new(StoreAt::Folder(folder.to_path_buf()), ks, at(ms))
+            .compiled(vec![decl])
+            .bodies(vec![body])
+            .ports(Ports {
+                embedder: Some(embedder.clone()),
+                ..Ports::default()
+            });
+        let mut gate = Gate::open_existing(OpenRequest::from(args)).expect("reopen folder gate");
+        let vault = gate.folded.vault.vault().expect("vault").0;
+        let session_gen = Arc::new(Mutex::new(test_id(&format!("reopen-gen-{ms}"))));
+        assert!(gate.bind_index_embedder(embedder, make_home_link(vault, session_gen)));
+        gate
+    }
+
+    fn pair_yours_peer(primary: &mut Gate, ms: u64) -> MachineId {
+        let owner = primary.first_person().expect("owner");
+        let mut peer = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(ms))
+            .start(Start::Joining)
+            .open()
+            .expect("joining peer");
+        let call = CallId::of(&[b"unit-show-link", &ms.to_le_bytes()]);
+        let presented = primary.present_signing_key(call, at(ms)).expect("key");
+        let args = crate::core_body::part_b::machine::ShowLinkArgs {
+            reach: core_grant::Reach::Vault,
+            answer: Some(core_machine::pairing::LinkAnswer {
+                owner,
+                class: core_machine::MachineClass::Yours,
+            }),
+            temporary: None,
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(&args).expect("encode show_link"),
+            ..ActInput::default()
+        }
+        .encode();
+        let offer: core_machine::pairing::ChallengeBoundPin = match primary.call(
+            CallReq {
+                call,
+                verb: crate::core_body::part_b::machine::SHOW_LINK,
+                input,
+                presented,
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("decode offer"),
+            other => panic!("show_link failed: {other:?}"),
+        };
+        let answer = peer
+            .answer_pairing(&offer, at(ms + 1))
+            .expect("peer answers pairing");
+        let redeem_call = CallId::of(&[b"unit-redeem", &ms.to_le_bytes()]);
+        let redeem_pres = primary
+            .present_signing_key(redeem_call, at(ms + 2))
+            .expect("key");
+        let redeem_input = ActInput {
+            args: postcard::to_allocvec(&answer).expect("encode answer"),
+            ..ActInput::default()
+        }
+        .encode();
+        assert!(matches!(
+            primary.call(
+                CallReq {
+                    call: redeem_call,
+                    verb: crate::core_body::part_b::machine::REDEEM,
+                    input: redeem_input,
+                    presented: redeem_pres,
+                    for_whom: None,
+                    place: core_vault::log::log_place(),
+                },
+                at(ms + 2),
+            ),
+            CallAnswer::Done { .. }
+        ));
+        MachineId(peer.machine())
+    }
+
+    fn overwrite_row_same_moment(
+        gate: &mut Gate,
+        tag: &[u8],
+        key: &RowKey,
+        body_bytes: Vec<u8>,
+        keep_exact_stamp: bool,
+        ms: u64,
+    ) {
+        let owner = gate.first_person().expect("owner");
+        let before = gate.store.snapshot().get(key).expect("row before");
+        let new_stamp = if keep_exact_stamp {
+            before.stamp
+        } else {
+            Stamp {
+                basis: test_id(&format!(
+                    "unit-same-moment-{}",
+                    String::from_utf8_lossy(tag)
+                )),
+                ..before.stamp
+            }
+        };
+        let rewritten = Row::new(before.kind.clone(), before.place, new_stamp, body_bytes);
+        assert_eq!(rewritten.stamp.when, before.stamp.when);
+        assert_ne!(rewritten.version(), before.version());
+        let mut commit = CoreCommit::new(gate, Name::new("gate.test_model_index"), tag);
+        commit.actor = Holder {
+            kind: HolderKind::Person,
+            id: owner.0,
+        };
+        commit.place = world();
+        commit.arrived.push(Op::Put {
+            key: key.clone(),
+            row: rewritten,
+        });
+        land(gate, commit, at(ms)).expect("same-moment overwrite lands");
+    }
+
+    #[test]
+    fn durable_witness_blocks_all_four_paths_and_custom_table_across_prune_and_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("vault");
+        let keys = dir.path().join("keys");
+        // Keep embedder absent while setting up pending stale entries so WORK_VECTOR stays pending.
+        let mut gate = open_folder_gate_with_kinds(&folder, &keys, None);
+        let owner = gate.first_person().expect("owner");
+        let peer = pair_yours_peer(&mut gate, 15);
+        let ent_kind = gate
+            .tables
+            .kinds
+            .get(&KIND_VEC_ENTITY)
+            .expect("entity kind")
+            .clone();
+
+        // Path 4 (deferred index_one via WORK_INDEX_OWED) + same-Moment non-text rewrite.
+        let p4_key = write_record(
+            &mut gate,
+            "p4-stale",
+            "path four steady text",
+            level::PRIVATE,
+            20,
+        );
+        let rm_snap = gate.store.snapshot();
+        let mut rm = core_memory::index::Upkeep::new(&rm_snap);
+        rm.remove(&p4_key);
+        let rm_batch = rm.finish().owe(WORK_INDEX_OWED, encode_row_key(&p4_key));
+        land_batch(&mut gate, b"p4-reowe-index", rm_batch, 20);
+        let r = gate.tick(at(20), TickBudget::default());
+        assert!(r.refused.is_empty());
+        assert!(
+            gate.store
+                .markers(&WORK_VECTOR)
+                .iter()
+                .any(|m| m.key == encode_row_key(&p4_key)),
+            "index_one rebuilt TABLE_TEXT and owed WORK_VECTOR"
+        );
+        let mut p4_body = gate
+            .store
+            .snapshot()
+            .get(&p4_key)
+            .and_then(|r| r.body::<RecordBody>())
+            .expect("p4 record body");
+        p4_body.source = Source::Observed;
+        p4_body.fields.insert("rev".to_string(), "2".to_string());
+        overwrite_row_same_moment(
+            &mut gate,
+            b"p4-overwrite",
+            &p4_key,
+            bytes(&p4_body),
+            false,
+            20,
+        );
+
+        // Path 2 (entity edit_document) + same-Moment entity_row rewrite AND doc_row rewrite.
+        let cx24 = WriteContext {
+            writer: Writer {
+                id: owner.0,
+                class: WriterClass::Human,
+            },
+            at: Moment(24),
+        };
+        let cx25 = WriteContext {
+            writer: Writer {
+                id: owner.0,
+                class: WriterClass::Human,
+            },
+            at: Moment(25),
+        };
+        // 2a: entity_row non-text rewrite at Moment(25).
+        let e2a = entity_id(&KIND_VEC_ENTITY, b"p2-entity-rewrite");
+        let e2a_key = entity_key(e2a);
+        let mut e2a_body = EntityBody::new(KIND_VEC_ENTITY, "path two entity").with("a", "val");
+        e2a_body.level = level::PRIVATE;
+        let b = put_entity(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx24,
+            e2a,
+            world(),
+            &e2a_body,
+            &[],
+        )
+        .expect("put e2a");
+        land_batch(&mut gate, b"put-e2a", b, 24);
+        let b = edit_document(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx25,
+            e2a,
+            DocumentChange {
+                offset: 0,
+                remove: 0,
+                insert: "doc words a".to_string(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit e2a");
+        land_batch(&mut gate, b"edit-e2a", b, 25);
+        let mut e2a_body2 = EntityBody::new(KIND_VEC_ENTITY, "path two entity").with("b", "val");
+        e2a_body2.level = level::PRIVATE;
+        overwrite_row_same_moment(
+            &mut gate,
+            b"p2a-ent-ow",
+            &e2a_key,
+            bytes(&e2a_body2),
+            false,
+            25,
+        );
+
+        // 2b: doc_row non-text rewrite at Moment(25).
+        let e2b = entity_id(&KIND_VEC_ENTITY, b"p2-doc-rewrite");
+        let e2b_key = entity_key(e2b);
+        let mut e2b_body = EntityBody::new(KIND_VEC_ENTITY, "path two doc");
+        e2b_body.level = level::PRIVATE;
+        let b = put_entity(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx24,
+            e2b,
+            world(),
+            &e2b_body,
+            &[],
+        )
+        .expect("put e2b");
+        land_batch(&mut gate, b"put-e2b", b, 24);
+        let b = edit_document(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx25,
+            e2b,
+            DocumentChange {
+                offset: 0,
+                remove: 0,
+                insert: "doc words b".to_string(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit e2b");
+        land_batch(&mut gate, b"edit-e2b", b, 25);
+        let (doc2b_key, doc2b_row) = entity_all_document_rows(&gate.store.snapshot(), e2b)
+            .into_iter()
+            .next()
+            .expect("e2b doc row");
+        let mut doc2b = doc2b_row.body::<DocumentEdit>().expect("doc edit");
+        doc2b.source = Source::Observed;
+        overwrite_row_same_moment(
+            &mut gate,
+            b"p2b-doc-ow",
+            &doc2b_key,
+            bytes(&doc2b),
+            false,
+            25,
+        );
+
+        // Path 1 (put_entity) + same-Moment doc_row non-text rewrite.
+        let e1 = entity_id(&KIND_VEC_ENTITY, b"p1-put-entity-doc-ow");
+        let e1_key = entity_key(e1);
+        let mut e1_body = EntityBody::new(KIND_VEC_ENTITY, "path one entity");
+        e1_body.level = level::PRIVATE;
+        let b = put_entity(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx24,
+            e1,
+            world(),
+            &e1_body,
+            &[],
+        )
+        .expect("put e1");
+        land_batch(&mut gate, b"put-e1-init", b, 24);
+        let b = edit_document(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx25,
+            e1,
+            DocumentChange {
+                offset: 0,
+                remove: 0,
+                insert: "doc words c".to_string(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit e1");
+        land_batch(&mut gate, b"edit-e1", b, 25);
+        // Re-write entity via Path 1 at Moment(25) so TABLE_TEXT carries Path 1 stamp.
+        let mut e1_body2 = EntityBody::new(KIND_VEC_ENTITY, "path one entity updated");
+        e1_body2.level = level::PRIVATE;
+        let b = put_entity(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx25,
+            e1,
+            world(),
+            &e1_body2,
+            &[],
+        )
+        .expect("put e1 again");
+        land_batch(&mut gate, b"put-e1-path1", b, 25);
+        let (doc1_key, doc1_row) = entity_all_document_rows(&gate.store.snapshot(), e1)
+            .into_iter()
+            .next()
+            .expect("e1 doc row");
+        let mut doc1 = doc1_row.body::<DocumentEdit>().expect("e1 doc edit");
+        doc1.source = Source::Observed;
+        overwrite_row_same_moment(&mut gate, b"p1-doc-ow", &doc1_key, bytes(&doc1), false, 25);
+
+        // Path 3 (Gate::receive / ReceiptEnd::Received): peer v1 -> peer v2 same-Moment overwrite.
+        let p3_rid = core_rows::memory::RecordId(test_id("p3-peer-rec"));
+        let p3_key = record_key(p3_rid);
+        let p3_body_v1 = RecordBody {
+            writer: Writer {
+                id: owner.0,
+                class: WriterClass::Human,
+            },
+            text: "peer steady words".to_string(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+        };
+        let p3_row_v1 = Row::new(
+            KIND_RECORD,
+            world(),
+            Stamp {
+                who: owner.0,
+                when: Moment(26),
+                basis: test_id("peer-basis-v1"),
+                machine: peer.0,
+            },
+            bytes(&p3_body_v1),
+        );
+        let unit_v1 =
+            core_replica::encode(&core_replica::Unit::Row(core_replica::CarriedRow::new(
+                p3_key.clone(),
+                p3_row_v1.clone(),
+                core_replica::MergeRule::LaterStamp,
+                Vec::new(),
+            )));
+        let recv = gate.receive(peer, vec![unit_v1], at(26));
+        assert!(recv.refused.is_empty());
+        assert_eq!(recv.taken, 1);
+        let mut p3_body_v2 = p3_body_v1;
+        p3_body_v2.source = Source::Observed;
+        p3_body_v2
+            .fields
+            .insert("peer_rev".to_string(), "2".to_string());
+        overwrite_row_same_moment(
+            &mut gate,
+            b"p3-peer-ow-v2",
+            &p3_key,
+            bytes(&p3_body_v2),
+            false,
+            26,
+        );
+
+        // Non-record/claim/entity table (`else` branch):
+        // (a) Path 1 write followed by forged same-stamp rewrite, and
+        // (b) Path 4 / unverified mismatched-stamp TABLE_TEXT.
+        let custom_key = RowKey::new(TABLE_VEC_CUSTOM, b"custom-row-1".to_vec());
+        let custom_encoded = encode_row_key(&custom_key);
+        let custom_snap = gate.store.snapshot();
+        let mut custom_ix = core_memory::index::Upkeep::new(&custom_snap);
+        let mut custom_doc = core_memory::index::IndexDoc::new(
+            custom_key.clone(),
+            world(),
+            Moment(27),
+            level::PRIVATE,
+        );
+        custom_doc.text = Some("custom table text".to_string());
+        custom_ix.index(
+            &custom_doc,
+            &Indexed {
+                words: false,
+                vector: true,
+                graph: false,
+            },
+        );
+        let custom_batch = Batch::new()
+            .put(draft(
+                custom_key.clone(),
+                KIND_VEC_CUSTOM,
+                world(),
+                &"custom-payload-v1".to_string(),
+            ))
+            .and(custom_ix.finish());
+        land_batch(&mut gate, b"custom-path1", custom_batch, 27);
+        overwrite_row_same_moment(
+            &mut gate,
+            b"custom-forged-same-stamp",
+            &custom_key,
+            bytes(&"custom-payload-v2".to_string()),
+            true,
+            27,
+        );
+
+        let custom2_key = RowKey::new(TABLE_VEC_CUSTOM, b"custom-row-2".to_vec());
+        land_batch(
+            &mut gate,
+            b"custom2-source",
+            Batch::new().put(draft(
+                custom2_key.clone(),
+                KIND_VEC_CUSTOM,
+                world(),
+                &"custom2-v1".to_string(),
+            )),
+            27,
+        );
+        let custom2_snap = gate.store.snapshot();
+        let mut custom2_ix = core_memory::index::Upkeep::new(&custom2_snap);
+        let mut custom2_doc = core_memory::index::IndexDoc::new(
+            custom2_key.clone(),
+            world(),
+            Moment(27),
+            level::PRIVATE,
+        );
+        custom2_doc.text = Some("forged mismatched custom text".to_string());
+        custom2_ix.index(
+            &custom2_doc,
+            &Indexed {
+                words: false,
+                vector: true,
+                graph: false,
+            },
+        );
+        let mut c2_commit = CoreCommit::new(&gate, WORK_INDEX_OWED, &encode_row_key(&custom2_key))
+            .batch(custom2_ix.finish());
+        c2_commit.actor = Holder {
+            kind: HolderKind::Person,
+            id: owner.0,
+        };
+        c2_commit.place = world();
+        land(&mut gate, c2_commit, at(28)).expect("custom2 path4 commit");
+
+        let expected_keys = [
+            encode_row_key(&p4_key),
+            encode_row_key(&e2a_key),
+            encode_row_key(&e2b_key),
+            encode_row_key(&e1_key),
+            encode_row_key(&p3_key),
+            custom_encoded,
+            encode_row_key(&custom2_key),
+        ];
+        assert_eq!(gate.store.markers(&WORK_VECTOR).len(), expected_keys.len());
+
+        // Run store_upkeep / prune_feed and drop Gate completely (no RAM witnesses remain).
+        let seq_before_prune = gate.seq();
+        let prune_tick = gate.tick(at(30), TickBudget::default());
+        assert!(prune_tick.refused.is_empty());
+        assert!(
+            gate.feed_pruned_through() >= seq_before_prune,
+            "prune_feed must have trimmed feed through all writes"
+        );
+        drop(gate);
+
+        // Reopen with bound home embedder: ALL 7 stale entries must FAIL CLOSED (Blocked).
+        let embedder = SpyEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+        let mut reopened = reopen_folder_gate_with_kinds(&folder, &keys, embedder.clone(), 40);
+        assert!(
+            !reopened.owes_work(),
+            "all stale entries across Paths 1/2/3/4 and custom table must fail closed after prune + reopen"
+        );
+        let blocked = reopened.tick(at(41), TickBudget::default());
+        assert!(blocked.refused.is_empty());
+        assert!(!blocked.more);
+        assert_eq!(blocked.drained, 0);
+        assert!(
+            embedder.calls().is_empty(),
+            "zero embed calls on stale entries"
+        );
+        assert_eq!(
+            reopened.store.markers(&WORK_VECTOR).len(),
+            expected_keys.len(),
+            "all stale WORK_VECTOR markers must remain pending"
+        );
+    }
+
+    #[test]
+    fn legitimate_paths_one_through_four_drain_after_prune_and_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("vault");
+        let keys = dir.path().join("keys");
+        let mut gate = open_folder_gate_with_kinds(&folder, &keys, None);
+        let owner = gate.first_person().expect("owner");
+        let peer = pair_yours_peer(&mut gate, 15);
+        let ent_kind = gate
+            .tables
+            .kinds
+            .get(&KIND_VEC_ENTITY)
+            .expect("entity kind")
+            .clone();
+
+        // Path 1: direct write.
+        let _p1 = write_record(&mut gate, "legit-p1", "legit path one", level::PRIVATE, 20);
+
+        // Path 2: entity + edit_document.
+        let e2 = entity_id(&KIND_VEC_ENTITY, b"legit-p2-entity");
+        let cx21 = WriteContext {
+            writer: Writer {
+                id: owner.0,
+                class: WriterClass::Human,
+            },
+            at: Moment(21),
+        };
+        let cx22 = WriteContext {
+            writer: Writer {
+                id: owner.0,
+                class: WriterClass::Human,
+            },
+            at: Moment(22),
+        };
+        let mut e2_body = EntityBody::new(KIND_VEC_ENTITY, "legit entity");
+        e2_body.level = level::PRIVATE;
+        let b = put_entity(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx21,
+            e2,
+            world(),
+            &e2_body,
+            &[],
+        )
+        .expect("put e2");
+        land_batch(&mut gate, b"legit-put-e2", b, 21);
+        let b = edit_document(
+            &gate.store.snapshot(),
+            &ent_kind,
+            &cx22,
+            e2,
+            DocumentChange {
+                offset: 0,
+                remove: 0,
+                insert: "legit doc text".to_string(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit e2");
+        land_batch(&mut gate, b"legit-edit-e2", b, 22);
+
+        // Path 3: Gate::receive peer record.
+        let p3_key = record_key(core_rows::memory::RecordId(test_id("legit-p3-rec")));
+        let p3_body = RecordBody {
+            writer: Writer {
+                id: owner.0,
+                class: WriterClass::Human,
+            },
+            text: "legit path three peer".to_string(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+        };
+        let p3_row = Row::new(
+            KIND_RECORD,
+            world(),
+            Stamp {
+                who: owner.0,
+                when: Moment(23),
+                basis: test_id("legit-peer-basis"),
+                machine: peer.0,
+            },
+            bytes(&p3_body),
+        );
+        let unit = core_replica::encode(&core_replica::Unit::Row(core_replica::CarriedRow::new(
+            p3_key.clone(),
+            p3_row,
+            core_replica::MergeRule::LaterStamp,
+            Vec::new(),
+        )));
+        let recv = gate.receive(peer, vec![unit], at(23));
+        assert!(recv.refused.is_empty());
+        assert_eq!(recv.taken, 1);
+
+        // Path 4: deferred index_one rebuild via WORK_INDEX_OWED.
+        let p4_key = write_record(&mut gate, "legit-p4", "legit path four", level::PRIVATE, 24);
+        let rm_snap = gate.store.snapshot();
+        let mut rm = core_memory::index::Upkeep::new(&rm_snap);
+        rm.remove(&p4_key);
+        let rm_batch = rm.finish().owe(WORK_INDEX_OWED, encode_row_key(&p4_key));
+        land_batch(&mut gate, b"legit-p4-reowe", rm_batch, 25);
+        let r = gate.tick(at(26), TickBudget::default());
+        assert!(r.refused.is_empty());
+        assert_eq!(gate.store.markers(&WORK_VECTOR).len(), 4);
+
+        // Prune feed past retention and reopen Gate.
+        let past_retention = 8 * 24 * 60 * 60 * 1000;
+        let seq_before_prune = gate.seq();
+        let prune = gate.tick(at(30 + past_retention), TickBudget::default());
+        assert!(prune.refused.is_empty());
+        assert!(gate.feed_pruned_through() >= seq_before_prune);
+        drop(gate);
+
+        let embedder = SpyEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+        let mut reopened =
+            reopen_folder_gate_with_kinds(&folder, &keys, embedder.clone(), 40 + past_retention);
+        assert!(
+            reopened.owes_work(),
+            "legitimate Paths 1/2/3/4 must remain runnable after prune_feed + reopen"
+        );
+        let drained = reopened.tick(at(41 + past_retention), TickBudget::default());
+        assert!(drained.refused.is_empty());
+        assert_eq!(drained.drained, 4);
+        assert!(reopened.store.markers(&WORK_VECTOR).is_empty());
+        assert!(!reopened.owes_work());
+        let mut seen = embedder.calls();
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                "legit entity legit doc text".to_string(),
+                "legit path four".to_string(),
+                "legit path one".to_string(),
+                "legit path three peer".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn reowing_work_vector_after_prune_keeps_stale_entry_blocked_same_gate_and_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("vault");
+        let keys = dir.path().join("keys");
+        let embedder = SpyEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+        let mut gate = open_folder_gate_with_kinds(&folder, &keys, Some(embedder.clone()));
+        let vault = gate.folded.vault.vault().expect("vault").0;
+        let session_gen = Arc::new(Mutex::new(test_id("reowe-stale-gen")));
+        assert!(gate.bind_index_embedder(embedder.clone(), make_home_link(vault, session_gen)));
+
+        let key = write_record(
+            &mut gate,
+            "reowe-stale",
+            "steady stale text",
+            level::PRIVATE,
+            20,
+        );
+        let encoded = encode_row_key(&key);
+        let mut body = gate
+            .store
+            .snapshot()
+            .get(&key)
+            .and_then(|r| r.body::<RecordBody>())
+            .expect("record body");
+        body.source = Source::Observed;
+        overwrite_row_same_moment(&mut gate, b"reowe-stale-ow", &key, bytes(&body), true, 20);
+
+        let token1 = gate.store.markers(&WORK_VECTOR)[0].token;
+        assert!(!gate.owes_work());
+        let seq_before_prune = gate.seq();
+        let r1 = gate.tick(at(25), TickBudget::default());
+        assert!(r1.refused.is_empty());
+        assert_eq!(r1.drained, 0);
+        assert!(embedder.calls().is_empty());
+        assert!(gate.feed_pruned_through() >= seq_before_prune);
+
+        // Re-owe WORK_VECTOR on the SAME open Gate: assigns a brand-new marker.token!
+        land_batch(
+            &mut gate,
+            b"reowe-new-token-1",
+            Batch::new().owe(WORK_VECTOR, encoded.clone()),
+            26,
+        );
+        let token2 = gate.store.markers(&WORK_VECTOR)[0].token;
+        assert_ne!(
+            token2, token1,
+            "re-owing WORK_VECTOR must assign a new token"
+        );
+        assert!(
+            !gate.owes_work(),
+            "new marker.token must NOT bypass stale latch on the same open Gate"
+        );
+        let r2 = gate.tick(at(27), TickBudget::default());
+        assert!(r2.refused.is_empty());
+        assert_eq!(r2.drained, 0);
+        assert!(embedder.calls().is_empty());
+        assert_eq!(gate.store.markers(&WORK_VECTOR).len(), 1);
+        drop(gate);
+
+        // Reopen Gate and re-owe WORK_VECTOR again: must STILL remain Blocked.
+        let mut reopened = reopen_folder_gate_with_kinds(&folder, &keys, embedder.clone(), 40);
+        land_batch(
+            &mut reopened,
+            b"reowe-new-token-2",
+            Batch::new().owe(WORK_VECTOR, encoded),
+            41,
+        );
+        let token3 = reopened.store.markers(&WORK_VECTOR)[0].token;
+        assert_ne!(token3, token2);
+        assert!(
+            !reopened.owes_work(),
+            "new marker.token must NOT bypass durable witness after reopen"
+        );
+        let r3 = reopened.tick(at(42), TickBudget::default());
+        assert!(r3.refused.is_empty());
+        assert_eq!(r3.drained, 0);
+        assert!(embedder.calls().is_empty());
+        assert_eq!(reopened.store.markers(&WORK_VECTOR).len(), 1);
     }
 }
