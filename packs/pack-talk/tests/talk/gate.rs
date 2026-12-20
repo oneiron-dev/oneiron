@@ -395,7 +395,7 @@ fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_
     }));
     let own = |name: &str| name.starts_with("talk.");
     assert!(d.verbs.iter().all(|verb| own(verb.name.as_str()) && verb.effects.iter().all(|effect| own(effect.as_str()))) && d.kinds.iter().all(|kind| own(kind.name.as_str()) && own(kind.table.as_str())), "every verb, effect, kind and table is the pack's own: none is a Grant's, a key's or a roster's");
-    assert_eq!(d.grant_asked.powers.iter().filter(|power| !own(power.as_str())).map(|power| power.as_str()).collect::<Vec<_>>(), ["memory.read"], "it asks for its own entries and the core's read");
+    assert_eq!(d.grant_asked.powers.iter().filter(|power| !own(power.as_str())).map(|power| power.as_str()).collect::<Vec<_>>(), ["gpu.result.delivery", "memory.read"], "it asks for its own entries, bound delivery read, and the core's read");
 
     let mut vault = vault();
     let before = vault.stored_rows();

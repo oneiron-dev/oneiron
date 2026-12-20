@@ -275,6 +275,8 @@ pub mod words {
     /// grant, a role, a permission, a consent or a Setting, or an ask at another place): nothing was written. A
     /// carried answer carries words on an ask, never standing (q84).
     pub const NOT_AN_ASK: Name = Name::new("talk.not_an_ask");
+    /// A bound `talk.turn.job_end` call failed caller, report, request note, room or act verification.
+    pub const INVALID_JOB_END: Name = Name::new("talk.invalid_job_end");
     pub const ALL: &[Name] = &[
         STALE_HEAD,
         ALREADY_ANSWERED,
@@ -290,6 +292,7 @@ pub mod words {
         NO_SUCH_ENTRY,
         NOT_BUILT,
         NOT_AN_ASK,
+        INVALID_JOB_END,
     ];
 }
 

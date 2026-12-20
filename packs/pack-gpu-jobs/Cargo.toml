@@ -19,7 +19,11 @@ postcard = { workspace = true }
 # rooted vault through the base host (`tests/`), with a small pack in the tests' folder that fills the ports.
 [dev-dependencies]
 pack-notes = { path = "../pack-notes" }
+pack-talk = { path = "../pack-talk" }
 pack-tasks = { path = "../pack-tasks" }
+core-machine = { workspace = true }
+core-people = { workspace = true }
+core-secret = { workspace = true }
 # A door says the Owner's no to an ask: the reply's own forms.
 core-checkin = { workspace = true }
 core-gate = { workspace = true }

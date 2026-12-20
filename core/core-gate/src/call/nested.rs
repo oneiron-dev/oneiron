@@ -43,6 +43,7 @@ use core_scope::audience::Shown;
 use core_scope::route::Route;
 use std::cell::{Cell, RefCell};
 
+mod home_reads;
 mod model_reads;
 pub(crate) mod runner;
 
@@ -1731,6 +1732,9 @@ impl CoreCalls for GateCalls<'_> {
         }
         if let Err(refusal) = self.no_carried_answer_held() {
             return InnerCall::Refused(refusal);
+        }
+        if let Some(answer) = home_reads::try_read(self, verb, input) {
+            return answer;
         }
         match self.placed(verb, input) {
             Ok((input, at)) => {

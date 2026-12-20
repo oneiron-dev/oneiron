@@ -65,6 +65,13 @@ pub mod names {
     pub const RENT_STATE: Name = Name::new("gpu.form.rent_state");
     pub const SLOT_ASK: Name = Name::new("gpu.form.slot_ask");
     pub const SLOT_ANSWER: Name = Name::new("gpu.form.slot_answer");
+    pub const END_EVIDENCE: Name = Name::new("gpu.form.end_evidence");
+    pub const COST: Name = Name::new("gpu.form.cost");
+    pub const FINISH: Name = Name::new("gpu.form.finish");
+    pub const RESULT_RECORD: Name = Name::new("gpu.form.result_record");
+    pub const RESULT_SEEN: Name = Name::new("gpu.form.result_seen");
+    pub const REPORT_FOUND: Name = Name::new("gpu.form.report_found");
+    pub const DELIVERY: Name = Name::new("gpu.form.delivery");
 }
 
 // ---- The typed request ----
@@ -1225,6 +1232,85 @@ fn read_key<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<CallerKe
     }
 }
 
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChargeRef {
+    pub line: Id,
+    pub generation: u64,
+    pub hold: Id,
+    pub take: u32,
+    pub effect: Id,
+    pub receipt: Id,
+    pub unit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndEvidence {
+    pub attempt: AttemptRef,
+    pub key: Id,
+    pub machine: Id,
+    pub devices: Vec<String>,
+    pub start: Moment,
+    pub empty: Moment,
+    pub end: End,
+    pub evidence: Id,
+    pub evaluated_model: String,
+    pub worker_model: Option<String>,
+    pub outputs: Vec<ScopeOutput>,
+    pub charge: Option<ChargeRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cost {
+    pub observed: EndEvidence,
+    pub seconds: u64,
+    pub cash: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finish {
+    pub order: Id,
+    pub last: Option<u16>,
+    pub verdict: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultRecord {
+    pub handle: Id,
+    pub order: Id,
+    pub target: ReturnPath,
+    pub state: OrderState,
+    pub verdict: String,
+    pub costs: Vec<Cost>,
+    pub outputs: Vec<(u16, String, OutputRow)>,
+    pub report: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Delivery {
+    Due,
+    Unknown,
+    Applied { receipt: Id, turn: Id },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub id: Id,
+    pub order: Id,
+    pub call: String,
+    pub args: Vec<u8>,
+    pub status: Delivery,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultSeen {
+    pub order: OrderSeen,
+    pub costs: Vec<Cost>,
+    pub result: Option<ResultRecord>,
+    pub report: Option<Report>,
+    pub unread: bool,
+}
+
 /// The input and output forms of the verbs and the three ports, once per declared name.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<()>(names::NOTHING);
@@ -1279,4 +1365,11 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RentState>(names::RENT_STATE);
     w.form::<SlotAsk>(names::SLOT_ASK);
     w.form::<SlotAnswer>(names::SLOT_ANSWER);
+    w.form::<EndEvidence>(names::END_EVIDENCE);
+    w.form::<Cost>(names::COST);
+    w.form::<Finish>(names::FINISH);
+    w.form::<ResultRecord>(names::RESULT_RECORD);
+    w.form::<ResultSeen>(names::RESULT_SEEN);
+    w.form::<Option<Report>>(names::REPORT_FOUND);
+    w.form::<Delivery>(names::DELIVERY);
 }

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod names {
     use core_pack_api::base::register::Name;
     pub const POST_ARGS: Name = Name::new("talk.form.post_args");
+    pub const JOB_END_ARGS: Name = Name::new("talk.form.job_end_args");
     pub const POSTED: Name = Name::new("talk.form.posted");
     pub const ASK_AGAIN_ARGS: Name = Name::new("talk.form.ask_again_args");
     pub const STREAM_BEGIN_ARGS: Name = Name::new("talk.form.stream_begin_args");
@@ -142,6 +143,99 @@ pub struct PostArgs {
     /// default, PRIVATE). It is a floor the author sets, never a ceiling: the turn is stamped no lower than the
     /// strictest band of what the act was served (`kept_forms::stamped_level`).
     pub level: Option<u8>,
+}
+
+
+/// Extended input for a bound `talk.turn.job_end`: plain `PostArgs` followed by the four bound ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundJobEnd {
+    pub post: PostArgs,
+    pub order: Id,
+    pub request: Id,
+    pub result: Id,
+    pub report: Id,
+}
+
+/// Wire walker form for `talk.turn.job_end`, accepting plain `PostArgs` or `BoundJobEnd` with no
+/// extra discriminant bytes on the postcard wire.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JobEndInput {
+    Plain(PostArgs),
+    Bound(BoundJobEnd),
+}
+
+impl Serialize for JobEndInput {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            JobEndInput::Plain(post) => post.serialize(to),
+            JobEndInput::Bound(bound) => bound.serialize(to),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for JobEndInput {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum Text {
+                Bound(BoundJobEnd),
+                Plain(PostArgs),
+            }
+            return Ok(match Text::deserialize(from)? {
+                Text::Bound(bound) => JobEndInput::Bound(bound),
+                Text::Plain(post) => JobEndInput::Plain(post),
+            });
+        }
+        struct JobEndBytes;
+        impl<'de> serde::de::Visitor<'de> for JobEndBytes {
+            type Value = JobEndInput;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("PostArgs optionally followed by four bound Ids")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<JobEndInput, A::Error> {
+                let post: PostArgs = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let Some(first) = seq.next_element::<u8>().ok().flatten() else {
+                    return Ok(JobEndInput::Plain(post));
+                };
+                let mut tail = Vec::with_capacity(136);
+                tail.push(first);
+                for i in 1..136 {
+                    let byte = seq
+                        .next_element::<u8>()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(i + 1, &self))?;
+                    tail.push(byte);
+                }
+                if seq.next_element::<u8>().ok().flatten().is_some() {
+                    return Err(serde::de::Error::custom(
+                        "trailing bytes after bound job_end tail",
+                    ));
+                }
+                let ((order, request, result, report), rest) =
+                    postcard::take_from_bytes::<(Id, Id, Id, Id)>(&tail).map_err(|e| {
+                        serde::de::Error::custom(format!("invalid bound job_end tail: {e}"))
+                    })?;
+                if !rest.is_empty() {
+                    return Err(serde::de::Error::custom(
+                        "trailing bytes after bound job_end tail",
+                    ));
+                }
+                Ok(JobEndInput::Bound(BoundJobEnd {
+                    post,
+                    order,
+                    request,
+                    result,
+                    report,
+                }))
+            }
+        }
+        from.deserialize_tuple(138, JobEndBytes)
+    }
 }
 
 /// What a write that makes or goes on with a turn answers: ids and states, never words.
@@ -1122,6 +1216,7 @@ pub struct Sampled {
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     use crate::board_section::{SectionAnswer, SectionRequest};
     w.form::<PostArgs>(names::POST_ARGS);
+    w.form::<JobEndInput>(names::JOB_END_ARGS);
     w.form::<Posted>(names::POSTED);
     w.form::<AskAgainArgs>(names::ASK_AGAIN_ARGS);
     w.form::<StreamBeginArgs>(names::STREAM_BEGIN_ARGS);
@@ -1167,6 +1262,68 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
 mod walked {
     /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
     /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn job_end_input_walks_plain_and_bound_forms() {
+        use super::*;
+        use crate::tests::id;
+
+        let post = PostArgs {
+            placing: TurnPlacing {
+                room: id(1),
+                thread: None,
+                head: None,
+                answers: None,
+                addressed: vec![Addressed::Person(id(2))],
+                once_for: None,
+                continues: None,
+                regenerates: None,
+                started_session: None,
+            },
+            parts: vec![PartArgs {
+                text: "done".into(),
+                quote: None,
+            }],
+            end: End::Complete,
+            level: None,
+        };
+        let plain_bytes = postcard::to_allocvec(&post).expect("encode plain");
+        assert_eq!(
+            postcard::from_bytes::<JobEndInput>(&plain_bytes).expect("decode plain"),
+            JobEndInput::Plain(post.clone())
+        );
+        let plain_json = serde_json::to_string(&post).expect("plain json");
+        assert_eq!(
+            serde_json::from_str::<JobEndInput>(&plain_json).expect("decode plain json"),
+            JobEndInput::Plain(post.clone())
+        );
+
+        let bound = BoundJobEnd {
+            post: post.clone(),
+            order: id(10),
+            request: id(11),
+            result: id(12),
+            report: id(13),
+        };
+        let bound_bytes = postcard::to_allocvec(&bound).expect("encode bound");
+        assert_eq!(
+            postcard::from_bytes::<JobEndInput>(&bound_bytes).expect("decode bound"),
+            JobEndInput::Bound(bound.clone())
+        );
+        let bound_json = serde_json::to_string(&bound).expect("bound json");
+        assert_eq!(
+            serde_json::from_str::<JobEndInput>(&bound_json).expect("decode bound json"),
+            JobEndInput::Bound(bound)
+        );
+
+        let mut partial = plain_bytes.clone();
+        partial.push(0);
+        assert!(postcard::from_bytes::<JobEndInput>(&partial).is_err());
+
+        let mut extra = bound_bytes.clone();
+        extra.push(0);
+        assert!(postcard::from_bytes::<JobEndInput>(&extra).is_err());
+    }
+
     #[test]
     fn every_form_the_declaration_names_is_walked_once() {
         let mut walked = core_pack_api::FormNames::default();

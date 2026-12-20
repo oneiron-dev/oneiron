@@ -35,6 +35,8 @@ pub(crate) enum Ask {
     /// act's view showed in this room. The room's roster is NOT read by the core's `scope.read_roster`: that read is
     /// under `memory.read`, which a carrier's Grant never holds; the one person addressed is the ask's own writer.
     Carry { ask: Box<PostAsk>, asker: Id },
+    /// A bound job end (`talk.turn.job_end`): addressed to the sole verified `lead` without calling `roster_now`.
+    Bound { ask: Box<PostAsk>, lead: Id },
     AskAgain(AskAgainArgs),
     HeadMove(HeadMoveArgs),
     SessionClose(SessionCloseArgs),
@@ -278,6 +280,14 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None => read_room(call, ask.placing.room, Roster::Unread)?,
             };
             read.standing.roster = vec![RosterMember { person: asker, handles: Vec::new() }];
+            write_post(call, &read, &ask, None, None)
+        }
+        Ask::Bound { ask, lead } => {
+            let mut read = match room_index::read_for_post(call, &ask) {
+                Some(read) => read,
+                None => read_room(call, ask.placing.room, Roster::Unread)?,
+            };
+            read.standing.roster = vec![RosterMember { person: lead, handles: Vec::new() }];
             write_post(call, &read, &ask, None, None)
         }
         Ask::AskAgain(args) => {

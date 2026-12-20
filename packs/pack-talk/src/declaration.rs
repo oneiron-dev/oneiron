@@ -54,7 +54,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(verbs::STREAM_END_IDLE, When::PerArming).at_its_subject().under_power(verbs::STREAM_END_IDLE)];
     // Need G50 (landed): this pack is the ONE keeper of the core's four kinds of a conversation.
     d.ports_filled = vec![board_section::PORT, core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER];
-    d.grant_asked.powers = [verbs::STREAM_END_IDLE, verbs::BOARD_SECTION, core_pack_api::decls::grant::powers::READ].into_iter().collect();
+    d.grant_asked.powers = [verbs::STREAM_END_IDLE, verbs::BOARD_SECTION, core_pack_api::decls::grant::powers::READ, Name::new("gpu.result.delivery")].into_iter().collect();
     d.words.receipt_words = receipts::ALL.to_vec();
     d.words.error_words = words::ALL.to_vec();
     // Every role that can be in a room posts and reads; WHERE each may is the room's roster, which is Scope's.
@@ -124,7 +124,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A job's end: a post whose turn is marked `JobEnd`, written from outside by whoever ran the job, under its
         // own power (no role preset holds it: a Grant names it, or the Owner writes it). It records an end, no more.
         // NEED[TALK-N2]: as `talk.turn.post`.
-        shown_to_the_room(at_the_room(write(verbs::TURN_JOB_END, form::POST_ARGS, form::POSTED, Undo::Unstated, powers::JOB_END))),
+        shown_to_the_room(at_the_room(write(verbs::TURN_JOB_END, form::JOB_END_ARGS, form::POSTED, Undo::Unstated, powers::JOB_END))),
         // The Owner's answer CARRIED on one ask (q84, ARCH-0097): the words alone, a turn of the carrier's own marked
         // `Carried`, under a power of its own that no role preset holds. It names no grant, role, permission, consent
         // or Setting: its form holds an ask's id and words, and the ask must be a turn or request at the frame's place.

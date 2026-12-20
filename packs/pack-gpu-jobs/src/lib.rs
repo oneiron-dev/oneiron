@@ -87,15 +87,26 @@ pub mod kinds {
     pub const DRAIN_ACK: Name = Name::new("gpu.drain_ack");
     /// Last confirmed provider term, beside the box it describes.
     pub const LANE_TERM: Name = Name::new("gpu.lane_term");
+    /// One observed attempt cost on the home issuer, keyed by order and attempt number.
+    pub const COST: Name = Name::new("gpu.cost");
+    /// One immutable terminal result published for a bound order.
+    pub const RESULT: Name = Name::new("gpu.result");
+    /// One owed delivery report bound to the terminal result.
+    pub const REPORT: Name = Name::new("gpu.report");
+    /// Whether the published result is unread by its lead.
+    pub const RESULT_UNREAD: Name = Name::new("gpu.result_unread");
     pub const ALL: &[Name] = &[
         WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, STEER, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX,
-        DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN, TICKET, BINDING, DRAIN_ACK, LANE_TERM,
+        DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN, TICKET, BINDING, DRAIN_ACK, LANE_TERM, COST, RESULT,
+        REPORT, RESULT_UNREAD,
     ];
     /// The rows that go with a box's erase.
     pub const OF_A_BOX: &[Name] = &[BOX_DOWN, LANE_TERM];
     /// The rows that go with an order's erase.
-    pub const OF_AN_ORDER: &[Name] =
-        &[OPEN, CANCEL, ORDER_STATE, STEER, PLACEMENT, ATTEMPT, OUTPUT, BINDING];
+    pub const OF_AN_ORDER: &[Name] = &[
+        OPEN, CANCEL, ORDER_STATE, STEER, PLACEMENT, ATTEMPT, OUTPUT, BINDING, COST, RESULT,
+        REPORT, RESULT_UNREAD,
+    ];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -137,6 +148,11 @@ pub mod verbs {
     /// The Owner lets an unknown box go: one request to its provider. Final.
     pub const UNKNOWN_BOX_LET_GO: Name = Name::new("gpu.unknown_box.let_go");
     pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");
+    pub const RESULT_OBSERVE: Name = Name::new("gpu.result.observe");
+    pub const RESULT_FINISH: Name = Name::new("gpu.result.finish");
+    pub const RESULT_READ: Name = Name::new("gpu.result.read");
+    pub const RESULT_DELIVERY: Name = Name::new("gpu.result.delivery");
+    pub const RESULT_RECONCILE: Name = Name::new("gpu.result.reconcile");
 }
 
 /// Its two jobs, each also a verb of the same name: the placing loop (the home machine) and the serving loop.
@@ -283,7 +299,13 @@ pub mod purposes {
     pub const ORDER_BY_KEY: Purpose = Purpose::new("gpu.order_by_key");
     /// An unknown box's id: from its provider, its account and the provider's name of it.
     pub const UNKNOWN_BOX: Purpose = Purpose::new("gpu.unknown_box");
-    pub const ALL: &[Purpose] = &[ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY, UNKNOWN_BOX];
+    /// A published terminal result handle, from vault and order.
+    pub const RESULT: Purpose = Purpose::new("gpu.result");
+    /// A published delivery report id, from vault and order.
+    pub const REPORT: Purpose = Purpose::new("gpu.report");
+    pub const ALL: &[Purpose] = &[
+        ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY, UNKNOWN_BOX, RESULT, REPORT,
+    ];
 }
 
 /// The ONE list of words: what a refusal ends in, why an order waits (a blocker's word) and how an attempt ended
@@ -399,6 +421,11 @@ pub mod words {
     pub const PORT_ANSWER_UNREADABLE: Name = Name::new("gpu.port_answer_unreadable");
     /// A call of a port names the row its request was made from, and this act is not shown that row: nothing is sent.
     pub const PORT_ROW_NOT_SHOWN: Name = Name::new("gpu.port_row_not_shown");
+    pub const RESULT_CONFLICT: Name = Name::new("gpu.result_conflict");
+    pub const RESULT_PENDING: Name = Name::new("gpu.result_pending");
+    pub const RESULT_INVALID: Name = Name::new("gpu.result_invalid");
+    pub const RESULT_DENIED: Name = Name::new("gpu.result_denied");
+    pub const CANCELLED: Name = Name::new("gpu.cancelled");
 
     pub const ALL: &[Name] = &[
         NOT_ISSUER, LANE_CLOSED,
@@ -414,6 +441,7 @@ pub mod words {
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
         INVALID_BINDING,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE, PORT_ROW_NOT_SHOWN,
+        RESULT_CONFLICT, RESULT_PENDING, RESULT_INVALID, RESULT_DENIED, CANCELLED,
     ];
 }
 

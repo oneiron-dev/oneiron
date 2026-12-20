@@ -572,3 +572,90 @@ impl Meter {
             .ok_or_else(invalid_end)
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SettledMeasure {
+    pub evidence: Id,
+    pub start: Moment,
+    pub empty: Moment,
+    pub charged: u64,
+    pub receipt: Id,
+    pub cash: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MeterSettlement {
+    pub line: Id,
+    pub generation: u64,
+    pub hold: Id,
+    pub take: u32,
+    pub effect: Id,
+    pub unit: String,
+    pub compute_seconds: bool,
+    pub quantum_ms: u64,
+    pub units: u64,
+    pub settled: Option<SettledMeasure>,
+}
+
+pub(crate) fn read_settlement(
+    gate: &Gate,
+    effect: Id,
+    place: Place,
+) -> Result<Option<MeterSettlement>, Refusal> {
+    gate.serves()?;
+    let view = gate.store.snapshot();
+    let Some((meter, _)) = find(&view, effect)? else {
+        return Ok(None);
+    };
+    if meter.quote.request.issuer != MachineId(gate.machine) {
+        return Ok(None);
+    }
+    let Some(line) = core_line::read_line(&view, &meter.admission.lease.line) else {
+        return Ok(None);
+    };
+    if !place.is_inside(&line.place) && line.place != core_vault::log::log_place() {
+        return Ok(None);
+    }
+    let lease = &meter.admission.lease;
+    let settled = match &meter.closed {
+        Some((
+            End::Measured {
+                evidence,
+                start,
+                empty,
+            },
+            hold,
+        )) if hold.stage == HoldStage::Spent => {
+            let receipt_id = meter.receipts.last().ok_or_else(unavailable)?;
+            let receipt = stored(&view, receipt_id)?;
+            if receipt.end == ReceiptEnd::OutcomeRecorded
+                && receipt.machine == gate.machine
+                && receipt.changed.contains(&core_line::hold_key(&lease.hold))
+            {
+                Some(SettledMeasure {
+                    evidence: *evidence,
+                    start: *start,
+                    empty: *empty,
+                    charged: hold.charged,
+                    receipt: receipt.id.0,
+                    cash: meter.cash,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    Ok(Some(MeterSettlement {
+        line: lease.line.0,
+        generation: lease.generation,
+        hold: lease.hold.0,
+        take: lease.take,
+        effect: lease.effect,
+        unit: meter.quote.request.hold.unit.name.as_str().to_string(),
+        compute_seconds: meter.quote.request.hold.unit.class == UnitClass::ComputeSeconds,
+        quantum_ms: meter.quote.quantum_ms,
+        units: meter.quote.units,
+        settled,
+    }))
+}

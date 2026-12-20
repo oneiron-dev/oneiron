@@ -60,11 +60,11 @@ fn keyed_order(place: &Place, person: Id, key: &[u8]) -> Id {
     )
 }
 
-fn workload(call: &Call, id: Id) -> Result<WorkloadRow, Refusal> {
+pub(super) fn workload(call: &Call, id: Id) -> Result<WorkloadRow, Refusal> {
     call.row(&RowKey::by_id(kinds::WORKLOAD, id)).ok_or_else(|| refuse(words::NO_SUCH_WORKLOAD, "no workload is pinned under this digest here"))
 }
 
-fn order(call: &Call, id: Id) -> Result<OrderRow, Refusal> {
+pub(super) fn order(call: &Call, id: Id) -> Result<OrderRow, Refusal> {
     call.row(&RowKey::by_id(kinds::ORDER, id)).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))
 }
 
@@ -215,10 +215,10 @@ fn place_new(call: &Call, id: Id, row: OrderRow, batch: Batch) -> Result<Answer,
 // ---- Lead-authorised orders ----
 
 #[derive(Serialize, Deserialize)]
-struct Binding {
-    ticket: JobTicket,
-    authorised_by: Id,
-    placed: bool,
+pub(super) struct Binding {
+    pub(super) ticket: JobTicket,
+    pub(super) authorised_by: Id,
+    pub(super) placed: bool,
 }
 
 fn invalid() -> Refusal {
@@ -235,14 +235,14 @@ fn conflict() -> Refusal {
     )
 }
 
-fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+pub(super) fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     match postcard::take_from_bytes(bytes) {
         Ok((value, [])) => Ok(value),
         _ => Err(invalid()),
     }
 }
 
-fn person(call: &Call) -> Result<Id, Refusal> {
+pub(super) fn person(call: &Call) -> Result<Id, Refusal> {
     if call.cx.actor != call.cx.for_whom {
         return Err(invalid());
     }
@@ -253,11 +253,11 @@ fn ticket_key(call: &Call, ticket: Id) -> RowKey {
     RowKey::new(kinds::TICKET, encode(&(call.cx.place, ticket)))
 }
 
-fn binding_key(order: Id) -> RowKey {
+pub(super) fn binding_key(order: Id) -> RowKey {
     part(kinds::BINDING, order, &[])
 }
 
-fn ticket_order(ticket: &JobTicket) -> Id {
+pub(super) fn ticket_order(ticket: &JobTicket) -> Id {
     let path = &ticket.target;
     keyed_order(&path.place, path.lead, &path.request.to_stored())
 }
@@ -782,7 +782,7 @@ fn visible_state(call: &Call, id: Id) -> Option<OrderStateRow> {
     })
 }
 
-fn order_seen(call: &Call, id: Id) -> Result<OrderSeen, Refusal> {
+pub(super) fn order_seen(call: &Call, id: Id) -> Result<OrderSeen, Refusal> {
     let row = order(call, id)?;
     let state = visible_state(call, id)
         .ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
@@ -816,7 +816,7 @@ pub(super) fn machine_list(call: &Call) -> Result<Answer, Refusal> {
 }
 
 /// The outputs of an order that have a row, cut to the place of the call: the attempt's number, the name, the row.
-fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)> {
+pub(super) fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)> {
     let prefix = part(kinds::OUTPUT, order, &[]).key;
     let rows = call.rows::<OutputStored>(&kinds::OUTPUT, &prefix).into_iter().map(|(key, row)| (key, row.seen()));
     rows.filter_map(|(key, row)| {
@@ -845,7 +845,7 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
 /// A stretch of an output that came home in several staged parts, each but the last of the serving loop's stretch
 /// length. A stretch that ends past the output's end reaches the last part past ITS end, and the core refuses it
 /// with its own word, as for an output in one part.
-fn read_across(call: &Call, key: &RowKey, parts: &[BlobHash], from: u64, len: u64) -> Result<Vec<u8>, Refusal> {
+pub(super) fn read_across(call: &Call, key: &RowKey, parts: &[BlobHash], from: u64, len: u64) -> Result<Vec<u8>, Refusal> {
     let (size, end) = (super::serving::OUTPUT_STRETCH_BYTES, from.saturating_add(len));
     let (mut at, mut bytes) = (from, Vec::new());
     loop {

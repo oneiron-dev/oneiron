@@ -6,6 +6,7 @@ mod orders;
 mod place_exit;
 mod placing;
 mod renting;
+mod results;
 mod serving;
 mod steer;
 #[cfg(test)]
@@ -211,7 +212,7 @@ impl Call<'_> {
         self.numbered_rows(&kinds::ATTEMPT, order)
     }
 
-    fn numbered_rows<T: Serialize + DeserializeOwned>(&self, table: &Name, order: Id) -> Vec<(u16, T)> {
+    pub fn numbered_rows<T: Serialize + DeserializeOwned>(&self, table: &Name, order: Id) -> Vec<(u16, T)> {
         let prefix = part(table.clone(), order, &[]).key;
         let numbered = self.rows::<T>(table, &prefix).into_iter();
         numbered.filter_map(|(key, row)| Some((u16::from_be_bytes(parted(&key)?.1.try_into().ok()?), row))).collect()
@@ -276,6 +277,7 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
             n if n.is_under(&kinds::ORDER) => order_verb(&call, name),
+            n if n.is_under(&kinds::RESULT) => results::verb(&call, name),
             n if n == &fleet::REPORT => fleet::report(&call),
             n if n == &fleet::OBSERVE => fleet::observe(&call),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),

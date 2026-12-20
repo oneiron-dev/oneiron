@@ -53,7 +53,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = effects::ALL.iter().cloned().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
-    d.direct_only = vec![verbs::ORDER_AUTHORIZE, verbs::MACHINE_ADMISSION];
+    d.direct_only = vec![verbs::ORDER_AUTHORIZE, verbs::MACHINE_ADMISSION, verbs::RESULT_OBSERVE, verbs::RESULT_FINISH];
     // These shared tables let the outer act expect the versions returned by tasks.get.
     // The owner grants the pack tasks.get, tasks.brief and memory.read at the intake
     // place. A standalone installation needs no Tasks pack or extra powers.
@@ -238,6 +238,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         let_go_unknown,
         // One write clears a machine's drain and records the moment: a refused call clears neither half.
         write(verbs::MACHINE_CLEAR_DRAIN, form::MACHINE_REF, form::MACHINE_REF, Undo::OneWay, &rows),
+        write(verbs::RESULT_OBSERVE, form::END_EVIDENCE, form::COST, Undo::Unstated, &rows),
+        write(verbs::RESULT_FINISH, form::FINISH, form::RESULT_RECORD, Undo::Unstated, &rows),
+        VerbDecl::read(verbs::RESULT_READ, form::ORDER_REF, form::RESULT_SEEN),
+        VerbDecl::read(verbs::RESULT_DELIVERY, form::ORDER_REF, form::REPORT_FOUND),
+        write(verbs::RESULT_RECONCILE, form::ORDER_REF, form::DELIVERY, Undo::Unstated, &rows),
         place_loop,
         serve_loop,
     ]

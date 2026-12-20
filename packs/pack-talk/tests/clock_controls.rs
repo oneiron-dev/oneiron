@@ -224,7 +224,16 @@ fn upgraded() -> Vault {
     let added_kinds = [kinds::WATCH_HIT, kinds::WAKE_SLOT];
     old.keys.retain(|k| !added_since_0_8.contains(&k.name));
     old.verbs.retain(|verb| verb.name != verbs::WATCH_SAMPLE);
+    if let Some(job_end) = old.verbs.iter_mut().find(|verb| verb.name == verbs::TURN_JOB_END) {
+        job_end.input = pack_talk::forms::names::POST_ARGS;
+    }
     old.kinds.retain(|kind| !added_kinds.contains(&kind.name));
+    old.grant_asked
+        .powers
+        .remove(&core_pack_api::base::register::Name::new("gpu.result.delivery"));
+    old.words
+        .error_words
+        .retain(|word| word != &pack_talk::words::INVALID_JOB_END);
     old.version = Version::new(0, 8, 0);
     let mut v = standing(
         &old,
