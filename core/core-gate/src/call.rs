@@ -692,6 +692,8 @@ pub(crate) struct FromOuter {
     /// The seed of this act's own random bytes, once its body ran and used it ([`Flight::random_seed`]): a refusal
     /// after the body keeps it with the call id ([`seed_kept`]).
     pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
+    /// On a failed Grant comparison the refusal receipt must not name the actual Grants.
+    grant_mismatch: std::cell::Cell<bool>,
     /// Need G34: set once this act's body began ([`run_body`]). The forward that started the act reads it when the act
     /// ends: a refusal from then on is the target's, and the step is handed the Gate's word in its place.
     pub(crate) body_began: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2635,9 +2637,40 @@ pub(crate) fn hold_before(
     }
 }
 
+opened! {
+/// A local batch's precondition, obtained only by matching the act's entry header.
+pub struct ExactGrants(Vec<Id>);
+}
+
+impl ExactGrants {
+    fn changed() -> Refusal {
+        Refusal::new(crate::words::POWER_ENDED, "the act's Grants do not match")
+    }
+
+    pub fn at_entry(expected: &[Id], under: &[Id]) -> Result<Self, Refusal> {
+        if expected != under {
+            return Err(Self::changed());
+        }
+        Ok(Self(expected.to_vec()))
+    }
+
+    pub fn at_write(
+        &self,
+        held: Option<&[Id]>,
+        under: impl IntoIterator<Item = Id>,
+    ) -> Result<(), Refusal> {
+        if held.is_some_and(|ids| ids != self.0) || !self.0.iter().copied().eq(under) {
+            return Err(Self::changed());
+        }
+        Ok(())
+    }
+}
+
 /// What a body answered, with what the Gate made of it.
 pub(crate) struct BodyOut {
     output: Vec<u8>,
+    /// None only when no exact basis was requested. Some can bind an empty basis.
+    exact_grants: Option<ExactGrants>,
     batch: Batch,
     /// The core verb's drafts, signed in order, each chained to the one before.
     acts: Vec<SignedAct>,
@@ -2837,6 +2870,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 .and(last_uses_at_give(&read, &acts, times));
             Ok(Ran::Answered(BodyOut {
                 output: answer.output,
+                exact_grants: None,
                 batch,
                 acts,
                 outside: Vec::new(),
@@ -2977,10 +3011,14 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             f.from_outer
                 .drawn
                 .set(calls.used_the_seed().then_some(random));
-            calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
+            let exact_grants = calls.take_exact_grants();
+            f.from_outer.grant_mismatch.set(exact_grants.is_err());
+            let answered = matches!(&answer, Ok(answered) if answered.waits_on.is_none());
+            calls.end_guests(answered && exact_grants.is_ok());
             let carried_answer = calls.read_a_carried_answer();
             let owner_used = calls.owner_access_used();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
+            let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.
             let answer = match answer {
@@ -3065,6 +3103,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 .collect();
             Ok(Ran::Answered(BodyOut {
                 output: answer.output,
+                exact_grants,
                 batch: answer.batch,
                 acts: Vec::new(),
                 outside,
@@ -3392,6 +3431,78 @@ fn first_secret_pattern_of_put(
     rows.chain(blobs).chain(work).chain(left).chain(kept).next()
 }
 
+/// GA-2 still decides authority. Compare its ordered Grants, not the receipt's `under`,
+/// which can also carry a separate Owner-access opening.
+fn grants_at_write(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    opening: Option<core_decls::grant::OwnerAccess>,
+    batch: &Batch,
+    expected: Option<ExactGrants>,
+) -> Result<(Allowed, Vec<Id>, Batch), Refusal> {
+    let checked = relay::judge_again_for_commit(read, f, judged, opening, batch)?;
+    if let Some(exact) = expected {
+        let held = f.resumed.as_ref().map(|(act, _)| act.under.as_slice());
+        let grants = checked.0.under.iter().filter_map(|u| u.basis.grant());
+        exact
+            .at_write(held, grants.map(|g| g.0))
+            .inspect_err(|_| f.from_outer.grant_mismatch.set(true))?;
+    }
+    Ok(checked)
+}
+
+/// Only core verbs currently have a grantless basis. Let a probe check such a
+/// judgement through GateCalls, but never commit a pack's answer on core authority.
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub fn probe_grants(
+    gate: &mut Gate,
+    req: CallReq,
+    times: Times,
+    probe: std::sync::Arc<dyn core_pack_api::CompiledBody + Send + Sync>,
+) -> Result<Vec<Id>, Refusal> {
+    let mut f = admit(gate, req, Origin::Host, FirstProof::default(), times).unwrap();
+    let read = gate.read_state(times);
+    let judged = judge_flight(gate, &read, &f, true)?;
+    f.row.body = VerbBody::Pack(probe);
+    let ran = run_body(gate, &f, &judged, times)?;
+    let Ran::Answered(out) = ran else {
+        panic!("the probe must answer locally");
+    };
+    let exact = out.exact_grants.expect("the probe must opt in");
+    grants_at_write(
+        &gate.read_state(times),
+        &f,
+        &judged,
+        out.owner_access,
+        &out.batch,
+        Some(exact),
+    )
+    .map(|(_, under, _)| under)
+}
+
+/// Split an admitted local call at the same boundary as the Gate's GA-2 tests.
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub fn call_across_change(
+    gate: &mut Gate,
+    req: CallReq,
+    times: Times,
+    before_body: impl FnOnce(&mut Judged),
+    before_write: impl FnOnce(&mut Gate),
+) -> CallAnswer {
+    let f = admit(gate, req, Origin::Host, FirstProof::default(), times).unwrap();
+    let mut judged = judge_flight(gate, &gate.read_state(times), &f, true).unwrap();
+    assert!(matches!(judged.wait, Waits::Go(_)));
+    before_body(&mut judged);
+    let Ran::Answered(out) = run_body(gate, &f, &judged, times).unwrap() else {
+        panic!("expected a local batch");
+    };
+    before_write(gate);
+    write(gate, &f, &judged, out, Vec::new(), times)
+}
+
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
 fn write(
     gate: &mut Gate,
@@ -3535,11 +3646,17 @@ fn write(
     // GA-2: a NEW read state, judged again; nothing can land between it and the commit, because
     // every entry holds `&mut Gate` and the commit door is the one writer.
     let read = gate.read_state(times);
-    let (allowed, under, owner_pins) =
-        match relay::judge_again_for_commit(&read, f, judged, out.owner_access, &out.batch) {
-            Ok(checked) => checked,
-            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
-        };
+    let (allowed, under, owner_pins) = match grants_at_write(
+        &read,
+        f,
+        judged,
+        out.owner_access,
+        &out.batch,
+        out.exact_grants,
+    ) {
+        Ok(checked) => checked,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+    };
     let active_pre = match run_cut::check_pre_commit_cut(
         &read,
         f,
@@ -4104,7 +4221,10 @@ fn refuse_with(
         return unstored(r);
     }
     let place = judged.map_or(f.place, |j| j.input.place);
-    let under = judged.map(Judged::under).unwrap_or_default();
+    let under = judged
+        .filter(|_| !f.from_outer.grant_mismatch.get())
+        .map(Judged::under)
+        .unwrap_or_default();
     let allowed_pattern = if f.notes.is_empty() {
         None
     } else {

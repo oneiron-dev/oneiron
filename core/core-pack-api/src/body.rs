@@ -493,6 +493,18 @@ pub struct HeldAct(pub Id);
 /// way travel with the call (A16); the Gate judges it like any call and applies its batch as an act
 /// of its own. There is no third way: no write, no permission check, no ask.
 pub trait CoreCalls {
+    /// Require this act's local batch to stand on exactly these Grant ids, in order, at
+    /// entry, at any earlier hold and at the write. An empty slice requires no Grant ids.
+    /// This is an extra precondition, not a power check or leave to write. It does not
+    /// cover separate acts this body calls.
+    fn expect_grants(&self, expected: &[Id]) -> Result<(), Refusal> {
+        let _ = expected;
+        Err(Refusal::new(
+            Name::new("gate.power_ended"),
+            "this core cannot bind a batch to its Grants",
+        ))
+    }
+
     /// Calls a declared verb (of another pack, or of the core) through the Gate.
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall;
     /// Runs one act of the caller's program under the holders the Gate judged for this act,

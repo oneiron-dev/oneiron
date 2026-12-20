@@ -205,6 +205,7 @@ fn lookup(
     };
     let out = BodyOut {
         output,
+        exact_grants: None,
         batch: Batch::new(),
         acts: Vec::new(),
         outside: Vec::new(),

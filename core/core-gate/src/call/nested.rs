@@ -31,6 +31,7 @@ use crate::Gate;
 use crate::effect::{Carried, OutsideRequest};
 use crate::judge::FirstProof;
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_gate_read::carry;
@@ -192,6 +193,8 @@ pub(crate) struct GateCalls<'g> {
     /// The catalogue rows the port calls of this body were admitted on, each at the version read.
     bound: RefCell<std::collections::BTreeMap<RowKey, core_base::fingerprint::Id>>,
     header: PortFacts<'g>,
+    /// None means the body did not opt in. A matched empty header is still a precondition.
+    exact_grants: Cell<Option<Result<super::ExactGrants, Refusal>>>,
     /// The number of the next read outside of this body.
     reads: Cell<u16>,
     /// The refusal the act is stopped with, whatever its body does with it: the first call of a port operation the
@@ -282,6 +285,7 @@ impl<'g> GateCalls<'g> {
             pack,
             bound: RefCell::new(Default::default()),
             header,
+            exact_grants: Cell::new(None),
             reads: Cell::new(0),
             stopped: RefCell::new(None),
             read_inside: RefCell::new(Vec::new()),
@@ -395,6 +399,10 @@ impl<'g> GateCalls<'g> {
 
     pub(crate) fn used_the_seed(&self) -> bool {
         self.random.1.get() > 0 || self.next.get() > 0 || !self.fill_slots.borrow().is_empty()
+    }
+
+    pub(super) fn take_exact_grants(&self) -> Result<Option<super::ExactGrants>, Refusal> {
+        self.exact_grants.take().transpose()
     }
 
     pub(crate) fn finish(
@@ -1512,6 +1520,20 @@ fn wake_pause_tag(row: &core_rows::store::Row) -> Option<bool> {
 }
 
 impl CoreCalls for GateCalls<'_> {
+    fn expect_grants(&self, expected: &[Id]) -> Result<(), Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let checked = super::ExactGrants::at_entry(expected, &self.header.act.under);
+        if let Err(refusal) = &checked {
+            // Stop the act even if the pack ignores the error or tries again.
+            self.stopped.replace(Some(refusal.clone()));
+        }
+        let result = checked.as_ref().map(|_| ()).map_err(Clone::clone);
+        self.exact_grants.set(Some(checked));
+        result
+    }
+
     // CHOICE[T14]: a pack's body reaches Memory's rules through the contract; the Gate hands it Memory's own moves over the act's own view.
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &self.header.memory

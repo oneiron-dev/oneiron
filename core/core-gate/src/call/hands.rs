@@ -816,6 +816,7 @@ fn commit_offer_left(
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
     BodyOut {
         output,
+        exact_grants: None,
         batch,
         acts: Vec::new(),
         outside: Vec::new(),
