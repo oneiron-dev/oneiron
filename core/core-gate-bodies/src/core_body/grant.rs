@@ -341,16 +341,27 @@ fn signer_person(people: &core_people::PeoplePart, act: &core_vault::ActBody) ->
     act.actor.is_none_or(|actor| actor == person.0).then_some(person)
 }
 
-/// `grant.resume`: the Owner's one act that resumes a paused Grant of an app or agent (S19): the Grant's last use is
-/// now, so it is counted unused from here. It ends, widens and gives nothing; anyone but an Owner is refused.
+/// `grant.resume`: resumes another holder's paused Grant of an app or agent (S19): the Grant's last use is now,
+/// so it is counted unused from here. It ends, widens, revives, and gives nothing; anyone without an active
+/// Owner opening (`grant.owner_open.resume`) is refused, and no caller may resume its own Grant.
 fn resume(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let grant: core_grant::GrantId = args(&RESUME, input)?;
-    if !core_grant::is_owner(person_of(cx)?, &facts.folded.grant, &facts.folded.people) {
+    let _ = person_of(cx)?;
+    if !facts.owner_access().is_open() {
         return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a paused Grant is resumed by an Owner"));
     }
-    facts.folded.grant.grant(&grant).ok_or_else(|| Refusal::new(core_grant::words::UNKNOWN_GRANT, "no such Grant in this vault"))?;
+    let (target, _) = facts.folded.grant.grant(&grant).ok_or_else(|| Refusal::new(core_grant::words::UNKNOWN_GRANT, "no such Grant in this vault"))?;
+    reject_self_resume(cx, facts, target.holder)?;
     let batch = Batch::new().put(core_grant::access::last_use_row(grant, cx.at, &super::vault_place()));
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+fn reject_self_resume(cx: &ActContext, facts: &CoreFacts<'_>, holder: Holder) -> Result<(), Refusal> {
+    let caller_holders = [Some(cx.actor), Some(cx.for_whom), facts.called_by.map(core_decls::grant::pack_holder)];
+    if caller_holders.contains(&Some(holder)) {
+        return Err(Refusal::new(core_grant::words::OWN_WIDENING, "a caller cannot resume its own Grant"));
+    }
+    Ok(())
 }
 
 fn make_pass(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
