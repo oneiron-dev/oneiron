@@ -298,7 +298,8 @@ fn set_name(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     needs_root(&SET_NAME, facts)?;
-    if !facts.folded.owners().contains(&super::person_of(cx)?) {
+    let _ = super::person_of(cx)?;
+    if !facts.owner_access().is_open() {
         return Err(Refusal::new(words::OWNERS_ONLY, "only an Owner may name a machine"));
     }
     let NameArgs { machine, name } = args(&SET_NAME, input)?;

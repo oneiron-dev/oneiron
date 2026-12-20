@@ -276,6 +276,10 @@ pub struct Handed<'a> {
     /// `people` for it. `false`: nothing handed, and an Owner-only act of a key record counts for
     /// nothing.
     pub signer_acts_as_owner: bool,
+    /// Gate/Grant's: for `machine.name_set` alone, whether the act's signer holds a verified
+    /// Owner-access opening (`machine.owner_open.set_name`) at the act's parents. Ignored by
+    /// every other Machine kind; defaults to `false` in [`Handed::new`].
+    pub name_set_opened: bool,
 }
 
 /// People's answer to "whom does this signer prove, at these parents" (card T23, PE-12), as the
@@ -296,7 +300,7 @@ pub enum SignerProves {
 impl<'a> Handed<'a> {
     /// The strictest values beside the parts: no power, the signer's copy not joined.
     pub fn new(rooting: Rooting, people: &'a PeoplePart, grants: &'a GrantPart, ancestry: &'a Ancestry) -> Handed<'a> {
-        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false, home_pick_allowed: false, order: None, live_capsules: None, signer_acts_as_owner: false }
+        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false, home_pick_allowed: false, order: None, live_capsules: None, signer_acts_as_owner: false, name_set_opened: false }
     }
 }
 

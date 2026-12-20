@@ -39,8 +39,10 @@ pub mod acts {
     use crate::rows::acts as profile;
     pub use profile::*;
     use crate::{DisplayName, MachineId, MachinePart, words};
+    use core_base::fingerprint::Id;
     use core_base::register::{Name, Refusal};
     use core_rows::act::{ActParts, FoldRule};
+    use core_secret::PublicKey;
     use core_vault::SignedAct;
     use serde::{Deserialize, Serialize};
 
@@ -74,11 +76,48 @@ pub mod acts {
     ];
     const _: () = assert!(ACT_KINDS.len() == profile::ACT_KINDS.len() + 1);
 
-    fn set_name(part: &mut MachinePart, bytes: &[u8], h: &Handed<'_>) -> Result<(), Refusal> {
+    /// True when the signer may sign `machine.name_set`: either as an Owner
+    /// (`Handed::signer_acts_as_owner`), or with a live bound own key of an in-vault person when
+    /// the fold verified a separate `machine.owner_open.set_name` opening
+    /// (`Handed::name_set_opened`), with no separate frame actor and never a machine or
+    /// recovery-root key.
+    fn signs_name_set(
+        part: &MachinePart,
+        signer: &PublicKey,
+        actor: Option<Id>,
+        h: &Handed<'_>,
+    ) -> bool {
+        if h.signer_acts_as_owner {
+            return true;
+        }
+        if !h.name_set_opened
+            || actor.is_some()
+            || part.machine_of_key(signer).is_some()
+            || h.people.recovery_root_holder(signer).is_some()
+        {
+            return false;
+        }
+        let Some(bound) = h.people.person_of_key(signer) else {
+            return false;
+        };
+        match h.signer_proves {
+            SignerProves::Person(p) => p == bound,
+            SignerProves::NotAsked => true,
+            SignerProves::Nobody => false,
+        }
+    }
+
+    fn set_name(
+        part: &mut MachinePart,
+        signer: &PublicKey,
+        actor: Option<Id>,
+        bytes: &[u8],
+        h: &Handed<'_>,
+    ) -> Result<(), Refusal> {
         if h.rooting == core_people::Rooting::None {
             return refuse(words::NO_ROOT, "a signed machine name needs a root");
         }
-        if !h.signer_acts_as_owner {
+        if !signs_name_set(part, signer, actor, h) {
             return refuse(words::NOT_AN_OWNER, "only an Owner may name a machine");
         }
         let set: NameSet = postcard::from_bytes(bytes).map_err(|_| {
@@ -97,7 +136,13 @@ pub mod acts {
         handed: &Handed<'_>,
     ) -> Result<(), Refusal> {
         if act.body.kind == KIND_NAME_SET {
-            return set_name(part, &act.body.payload, handed);
+            return set_name(
+                part,
+                &act.body.signer,
+                act.body.actor,
+                &act.body.payload,
+                handed,
+            );
         }
         profile::fold_act(part, act, handed)
     }
@@ -122,10 +167,10 @@ pub mod acts {
             if act.kind != KIND_NAME_SET {
                 return profile::MachineFold.fold_act(part, act, handed);
             }
-            if handed.signer_key.is_none_or(|key| key.id() != act.signer) {
+            let Some(signer) = handed.signer_key.filter(|key| key.id() == act.signer) else {
                 return refuse(words::SIGNER_NOT_ALLOWED, "the signer's key does not match");
-            }
-            set_name(part, &act.payload, handed)
+            };
+            set_name(part, &signer, None, &act.payload, handed)
         }
 
         fn ends(&self, kind: &Name) -> Option<Name> {

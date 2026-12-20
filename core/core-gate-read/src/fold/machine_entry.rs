@@ -1,9 +1,9 @@
 //! Mechanical extraction of `fold_machine` from `fold.rs`, preserving historical replay and
 //! verified signer / parent authority semantics.
 
-use super::{owner_grade_at, signer_holds, signer_person, signer_proves};
+use super::{owner_grade_at, signer_holds, signer_owner_access, signer_person, signer_proves};
 use crate::folded::{FoldContext, Folded};
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
 use core_vault::{ActId, SignedAct};
 use std::collections::BTreeMap;
@@ -60,6 +60,7 @@ pub(super) fn fold_machine(
         let s: &Folded = proved_at.unwrap_or(f);
         signer_proves(s, act).is_some_and(|proves| owner_grade_at(s, act, &proves))
     };
+    h.name_set_opened = name_set_opened(proved_at.unwrap_or(f), cx, act);
     // The retirement's guard holds HERE, on every machine alike (the second reading of the switch's join, MED 1):
     // the inventory's answer is a value of the log. A capsule's naming of key records and its release are signed
     // acts of Machine's, and the answer handed is what THIS act saw: named among its ancestors, not yet released.
@@ -89,4 +90,13 @@ pub(super) fn fold_machine(
         ));
     }
     Ok(())
+}
+
+const VERB_SET_NAME: Name = Name::new("machine.set_name");
+
+/// Verified Owner-access opening for `machine.name_set` alone, evaluated at the act's own parents
+/// and stamp (never for any other Machine kind).
+fn name_set_opened(s: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> bool {
+    act.body.kind == core_machine::acts::KIND_NAME_SET
+        && signer_owner_access(s, cx, act, &VERB_SET_NAME).is_open()
 }
