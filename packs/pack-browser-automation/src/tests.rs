@@ -134,7 +134,10 @@ fn every_word_a_refusal_in_the_bodies_names_is_among_the_declared_error_words() 
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 d5dad8f55b6152438e13627bc1bd876240f607557374e1fb2f63e522c197fe21");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 efc48cd7c9234b245c09cee1a49a40273412e0dece122983a7c2a6ef4c30d895",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
