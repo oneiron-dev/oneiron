@@ -103,8 +103,15 @@ impl ClaimWrite<'_> {
     /// A PERSON'S BOOK IS THEIRS: an exchange, a ruling and a live case of `person` are written by that person, as the
     /// Gate proved the writer, or by an Owner who decided the call. No other holder of the verb's power writes into
     /// another's book.
-    pub(super) fn own_book(&self, person: &Id, owner: bool, what: &str) -> Result<(), Refusal> {
-        if owner || &self.write_context().writer.id == person { Ok(()) } else { Err(Refusal::new(words::NOT_THE_SUBJECT, format!("{what} is written by the person it is of, or by an Owner"))) }
+    pub(super) fn own_book(&self, person: &Id, what: &str) -> Result<(), Refusal> {
+        if &self.write_context().writer.id == person || super::direct_owner_access(self.core) {
+            Ok(())
+        } else {
+            Err(Refusal::new(
+                words::NOT_THE_SUBJECT,
+                format!("{what} is written by the person it is of, or by an Owner"),
+            ))
+        }
     }
 
     /// The records of `kind` about `person` that the view gives at the place of the act, each with its row's version.
@@ -118,10 +125,15 @@ impl ClaimWrite<'_> {
     /// by `own`, and the keys of the others (`cut`). The core's `memory.put_record` writes a pack's record kind with
     /// no door of the pack's (need PACK-RECORD-KIND-GUARD), so every read of a book judges the row's proved writer
     /// (`RecordBody.writer`, which the Gate holds to the stamp) as the verb would have: no such row is ever served.
-    pub(super) fn own_records<T>(&self, kind: &Name, person: &Id, own: impl Fn(&RecordBody) -> Option<T>) -> (Vec<(RowKey, Id, T)>, Vec<RowKey>) {
+    pub(super) fn own_records<T>(
+        &self,
+        kind: &Name,
+        person: &Id,
+        own: impl Fn(&RowKey, Id, &RecordBody) -> Option<T>,
+    ) -> (Vec<(RowKey, Id, T)>, Vec<RowKey>) {
         let (mut kept, mut cut) = (Vec::new(), Vec::new());
         for (key, version, body) in self.records(kind, person) {
-            match own(&body) {
+            match own(&key, version, &body) {
                 Some(read) => kept.push((key, version, read)),
                 None => cut.push(key),
             }
@@ -129,23 +141,34 @@ impl ClaimWrite<'_> {
         (kept, cut)
     }
 
-    pub(super) fn is_an_owner(&self, id: &Id) -> bool {
-        self.core.owners().is_ok_and(|owners| owners.contains(id))
+    /// True when the shown row version was made by an Owner-opened act (`Direct`, `Named`, or
+    /// `SettingOpen`), authenticated from the making receipt by the Gate rather than a caller field.
+    pub(super) fn made_by_owner_access(&self, key: &RowKey, version: Id) -> bool {
+        self.core
+            .version_made_by_owner_access(self.view, key, version)
     }
 
-    /// The exchanges of `person` as `persona.exchange.add` writes them: by the person or an Owner, a signal only by
-    /// an Owner with the next message named. The rest is in the second list.
+    /// The exchanges of `person` as `persona.exchange.add` writes them: by the person or an
+    /// Owner-opened act, a signal only by an Owner-opened act with the next message named.
     pub(super) fn exchanges(&self, person: &Id) -> (Vec<(RowKey, Id, ExchangeArgs)>, Vec<RowKey>) {
-        self.own_records(&kinds::EXCHANGE, person, |body| {
+        self.own_records(&kinds::EXCHANGE, person, |key, version, body| {
             let stored = exchange_of(*person, &body.fields)?;
-            let (by, owner) = (body.writer.id, self.is_an_owner(&body.writer.id));
-            ((by == *person || owner) && (stored.signal == Signal::Unmarked || (owner && stored.next.is_some()))).then_some(stored)
+            let by_self = body.writer.id == *person;
+            let by_owner = (!by_self || stored.signal != Signal::Unmarked)
+                && self.made_by_owner_access(key, version);
+            ((by_self || by_owner)
+                && (stored.signal == Signal::Unmarked || (by_owner && stored.next.is_some())))
+            .then_some(stored)
         })
     }
 
-    /// The rulings of `person` as `persona.ruling.add` writes them: by an Owner. The rest is in the second list.
+    /// The rulings of `person` as `persona.ruling.add` writes them: by an Owner-opened act.
     pub(super) fn rulings(&self, person: &Id) -> (Vec<(RowKey, Id, RulingArgs)>, Vec<RowKey>) {
-        self.own_records(&kinds::RULING, person, |body| self.is_an_owner(&body.writer.id).then(|| ruling_of(*person, body)).flatten())
+        self.own_records(&kinds::RULING, person, |key, version, body| {
+            self.made_by_owner_access(key, version)
+                .then(|| ruling_of(*person, body))
+                .flatten()
+        })
     }
 
     /// Puts one record, written from the documents its turns sit in: the erase of such a document reaches it. A
@@ -176,22 +199,31 @@ impl ClaimWrite<'_> {
     /// signal other than `Unmarked` says what the owner's next message meant: an Owner's own word, and only with
     /// that message named. The asked and said turns of a person are ONE record, written once: the same add again
     /// answers it, and an add that differs in `next` or in the signal is refused and changes nothing.
-    pub fn exchange_add(&self, kind: &KindDecl, args: ExchangeArgs, owner: bool) -> Result<Answer, Refusal> {
-        let (exchange, batch) = self.exchange_one(kind, &args, owner, &mut Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: BTreeMap::new() })?;
+    pub fn exchange_add(&self, kind: &KindDecl, args: ExchangeArgs) -> Result<Answer, Refusal> {
+        let mut adding = Adding {
+            shelf: self.shelf(),
+            standing: BTreeMap::new(),
+            added: BTreeMap::new(),
+        };
+        let (exchange, batch) = self.exchange_one(kind, &args, &mut adding)?;
         done(&ExchangeWritten { exchange }, batch)
     }
 
     /// `persona.exchange.add_all`: the exchanges of a session in ONE act. Each passes every door of
     /// `persona.exchange.add`; the documents they name are read once for the call, so a session of any length is
     /// added with one read of its document where one add for each exchange reads it once for each.
-    pub fn exchange_add_all(&self, kind: &KindDecl, args: ExchangesArgs, owner: bool) -> Result<Answer, Refusal> {
+    pub fn exchange_add_all(
+        &self,
+        kind: &KindDecl,
+        args: ExchangesArgs,
+    ) -> Result<Answer, Refusal> {
         if args.exchanges.len() > EXCHANGES_MAX {
             return Err(Refusal::new(words::VALUE_REFUSED, format!("one call adds at most {EXCHANGES_MAX} exchanges (the ceiling EXCHANGES_MAX)")));
         }
         let mut adding = Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: BTreeMap::new() };
         let (mut exchanges, mut batch) = (Vec::with_capacity(args.exchanges.len()), Batch::default());
         for one in &args.exchanges {
-            let (exchange, put) = self.exchange_one(kind, one, owner, &mut adding)?;
+            let (exchange, put) = self.exchange_one(kind, one, &mut adding)?;
             exchanges.push(exchange);
             batch = batch.and(put);
         }
@@ -199,9 +231,16 @@ impl ClaimWrite<'_> {
     }
 
     /// One exchange of a call: every door, then the record. `adding` holds what the adds of one call share.
-    fn exchange_one(&self, kind: &KindDecl, args: &ExchangeArgs, owner: bool, adding: &mut Adding) -> Result<(RowKey, Batch), Refusal> {
-        self.own_book(&args.person, owner, "an exchange")?;
-        if args.signal != Signal::Unmarked && !(owner && args.next.is_some()) {
+    fn exchange_one(
+        &self,
+        kind: &KindDecl,
+        args: &ExchangeArgs,
+        adding: &mut Adding,
+    ) -> Result<(RowKey, Batch), Refusal> {
+        self.own_book(&args.person, "an exchange")?;
+        if args.signal != Signal::Unmarked
+            && !(args.next.is_some() && super::direct_owner_access(self.core))
+        {
             return Err(Refusal::new(words::SIGNAL_IS_THE_OWNERS, "a signal says what the owner's next message meant: an Owner states it, with that message named in `next`; anyone else adds the exchange unmarked"));
         }
         let turns: Vec<&TurnRef> = [Some(&args.asked), Some(&args.said), args.next.as_ref()].into_iter().flatten().collect();
@@ -257,11 +296,11 @@ impl ClaimWrite<'_> {
     /// words), into the book of the person they were said to, by an Owner alone, behind the quote door.
     /// The same three again answer the row that stands and write nothing. No verb changes a ruling: a later one
     /// names the one it stands in for, and the older row is not touched.
-    pub fn ruling_add(&self, kind: &KindDecl, args: RulingArgs, owner: bool) -> Result<Answer, Refusal> {
-        self.own_book(&args.person, owner, "a ruling")?;
+    pub fn ruling_add(&self, kind: &KindDecl, args: RulingArgs) -> Result<Answer, Refusal> {
+        self.own_book(&args.person, "a ruling")?;
         // The quote door proves that words sit in a turn, not who said them: a ruling is an Owner's to add, so the
         // person never writes its own words into what it was told.
-        if !owner {
+        if !super::direct_owner_access(self.core) {
             return Err(Refusal::new(words::RULING_IS_THE_OWNERS, "a ruling is what an Owner said: an Owner adds it, quoting his turn"));
         }
         if args.words.trim().is_empty() {
@@ -271,7 +310,9 @@ impl ClaimWrite<'_> {
         // The ruling to stand in for is read by its key: an add reads no other ruling.
         let stands_here = |old: &RowKey| {
             let row = self.memory.read_row(self.view, old).filter(|row| row.kind == kinds::RULING && row.place.is_inside(&self.cx.place));
-            row.and_then(|row| row.read::<RecordBody>()).is_some_and(|body| body.fields.get(PERSON) == Some(&subject_field(&args.person)))
+            row.filter(|row| self.made_by_owner_access(old, row.version()))
+                .and_then(|row| row.read::<RecordBody>())
+                .is_some_and(|body| body.fields.get(PERSON) == Some(&subject_field(&args.person)))
         };
         if args.replaces.as_ref().is_some_and(|old| !stands_here(old)) {
             return Err(Refusal::new(words::NO_SUCH_ROW, "the ruling to stand in for is no ruling of this person shown here"));
@@ -308,7 +349,7 @@ impl ClaimWrite<'_> {
 
     /// `persona.case.propose`: each quote passes the quote door, then the case is stated as ONE claim of Memory's
     /// about the person, written from the documents quoted. `owner`: an Owner decided this call.
-    pub fn case_propose(&self, kind: &KindDecl, args: CaseArgs, owner: bool) -> Result<Answer, Refusal> {
+    pub fn case_propose(&self, kind: &KindDecl, args: CaseArgs) -> Result<Answer, Refusal> {
         if let Some(why) = case::refused(&args) {
             return Err(Refusal::new(words::VALUE_REFUSED, why));
         }
@@ -317,9 +358,23 @@ impl ClaimWrite<'_> {
         // Who states it is judged before any turn is read: a refusal tells nothing of a document.
         let stance = match cx.writer.class {
             // Memory approves a person's word at birth: where an Owner alone makes a case live, only he states one.
-            WriterClass::Human if by_owner && !owner => return Err(owners_alone()),
+            WriterClass::Human if by_owner && !super::direct_owner_access(self.core) => {
+                return Err(owners_alone());
+            }
             // Under `person` a person's word is live at birth in their OWN casebook; into another's, an Owner's alone.
-            WriterClass::Human if !owner && cx.writer.id != args.person => return Err(Refusal::new(words::NOT_THE_SUBJECT, format!("under {} = `{ACCEPT_BY_PERSON}` a person states a case about themself; a case of another person is an Owner's to state", keys::CASE_ACCEPT_BY))),
+            WriterClass::Human
+                if !by_owner
+                    && cx.writer.id != args.person
+                    && !super::direct_owner_access(self.core) =>
+            {
+                return Err(Refusal::new(
+                    words::NOT_THE_SUBJECT,
+                    format!(
+                        "under {} = `{ACCEPT_BY_PERSON}` a person states a case about themself; a case of another person is an Owner's to state",
+                        keys::CASE_ACCEPT_BY
+                    ),
+                ));
+            }
             WriterClass::Human => Stance { source: Source::UserStated, stake: Stake::Critical },
             // CHOICE[who-promotes-a-case]: under `person`, nothing critical hangs on a case the person states about
             // itself and Memory approves it at birth; every other case of an agent waits for an accept.
@@ -343,26 +398,56 @@ impl ClaimWrite<'_> {
     /// `persona.case.accept`: a case that waits becomes live. Who may: an Owner, under both values; under `person`
     /// also the person the case is about, for their own casebook. An agent's accept under `person` (the person
     /// itself, a companion) is not built: Memory takes an accept from a human alone, and the refusal names that need.
-    pub fn case_accept(&self, kind: &KindDecl, args: CaseRef, owner: bool) -> Result<Answer, Refusal> {
-        if self.accept_by_owner() && !owner {
+    fn accept_case_subject_check(
+        &self,
+        kind: &KindDecl,
+        key: &RowKey,
+        opened: bool,
+    ) -> Result<(), Refusal> {
+        let none = || {
+            Refusal::new(
+                words::NO_SUCH_ROW,
+                "no claim of this kind with that key is shown to the caller here",
+            )
+        };
+        let read = self.claims().one(&kind.name, key).ok_or_else(none)?;
+        if !opened && read.subject != self.cx.actor.id && !super::direct_owner_access(self.core) {
+            return Err(Refusal::new(
+                words::NOT_THE_SUBJECT,
+                "a proposed value is accepted by the person it is about",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn case_accept(&self, kind: &KindDecl, args: CaseRef) -> Result<Answer, Refusal> {
+        let by_owner = self.accept_by_owner();
+        if by_owner && !super::direct_owner_access(self.core) {
             return Err(owners_alone());
         }
         if self.write_context().writer.class != WriterClass::Human {
-            return Err(Refusal::new(words::AGENT_ACCEPT_NOT_BUILT, format!("under {} = `{ACCEPT_BY_PERSON}` an agent's accept of a case is not built: Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT)", keys::CASE_ACCEPT_BY)));
+            return Err(Refusal::new(
+                words::AGENT_ACCEPT_NOT_BUILT,
+                format!(
+                    "under {} = `{ACCEPT_BY_PERSON}` an agent's accept of a case is not built: Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT)",
+                    keys::CASE_ACCEPT_BY
+                ),
+            ));
         }
-        let (claim, batch) = self.accept(kind, &args.claim, !owner)?;
+        self.accept_case_subject_check(kind, &args.claim, by_owner)?;
+        let (claim, batch) = self.accept(kind, &args.claim, false)?;
         written(&CaseWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)
     }
 
     /// `persona.case.strike`: a case is withdrawn; Memory closes it and keeps it as history. Who may: an Owner, any
     /// case; the one who proposed a case, while it waits; a person, a case of their own casebook. No other holder of
     /// the power takes a case out of another's casebook.
-    pub fn case_strike(&self, kind: &KindDecl, args: CaseRef, owner: bool) -> Result<Answer, Refusal> {
+    pub fn case_strike(&self, kind: &KindDecl, args: CaseRef) -> Result<Answer, Refusal> {
         let case = self.claims().one(&kind.name, &args.claim).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no case with that key is shown to the caller here"))?;
         let cx = self.write_context();
         let own_proposal = case.claim.writer.id == cx.writer.id && case.claim.approval == ApprovalState::Proposed;
         let own_casebook = cx.writer.class == WriterClass::Human && case.subject == cx.writer.id;
-        if !(owner || own_proposal || own_casebook) {
+        if !(own_proposal || own_casebook || super::direct_owner_access(self.core)) {
             return Err(Refusal::new(words::NOT_THE_SUBJECT, "a case is struck by an Owner, by the one who proposed it while it waits, or by the person whose casebook it is in"));
         }
         let batch = self.memory.withdraw_claim(self.view, &cx, &args.claim)?;
@@ -373,7 +458,7 @@ impl ClaimWrite<'_> {
     /// reader's view; and the ones that wait, for an Owner, for the person they are about, and for the one who
     /// proposed each when that one may read the book at all (a reader the Owner names): a case is served to no other
     /// reader before its accept. A struck case is not listed.
-    pub fn case_list(&self, person: Id, owner: bool) -> Result<Answer, Refusal> {
+    pub fn case_list(&self, person: Id) -> Result<Answer, Refusal> {
         let filter = Filter { kinds: vec![kinds::CASE], inside: Some(self.cx.place), ..Filter::default() };
         let claims = self.claims();
         let now = self.cx.at;
@@ -386,7 +471,11 @@ impl ClaimWrite<'_> {
         let shelf = self.shelf();
         let seen = |key: RowKey, claim: ClaimBody| {
             let state = state(&claim).filter(|_| claims.subject_of(&claim.subject) == Some(person))?;
-            if state == ClaimState::Proposed && !(owner || claim.writer.id == reader || person == reader) {
+            if state == ClaimState::Proposed
+                && !(claim.writer.id == reader
+                    || person == reader
+                    || super::direct_owner_access(self.core))
+            {
                 return None;
             }
             let (text, quotes_gone) = case::rendered(&claim.value, &mut |quote| turn::at_span(&shelf.turn(&quote.said_in)?, quote.start, quote.len).map(str::to_owned));

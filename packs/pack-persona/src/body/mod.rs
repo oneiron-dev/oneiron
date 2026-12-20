@@ -55,15 +55,20 @@ impl PersonaBody {
 fn may_read_the_book_of(cx: &ActContext, core: &dyn CoreCalls, person: &Id) -> Result<(), Refusal> {
     let reader = cx.actor.id;
     let named = || cx.settings.get(&keys::BOOKS_READERS).and_then(Value::as_text).is_some_and(|ids| ids.split(' ').any(|id| id == claims::subject_field(&reader)));
-    if &reader == person || core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) || named() {
+    if &reader == person || named() || core.owner_access().is_open() {
         return Ok(());
     }
     Err(Refusal::new(words::NOT_THE_SUBJECT, format!("a person's exchanges, cases, rulings and kit are read by the person, an Owner, or a reader the Owner names in {}", keys::BOOKS_READERS)))
 }
 
+/// True when the Gate's call-bound Owner access is open on a direct call (never a nested call).
+pub(crate) fn direct_owner_access(core: &dyn CoreCalls) -> bool {
+    !core.called_by_a_body() && core.owner_access().is_open()
+}
+
 /// True when an Owner who is in decided this call: the act's person is one of them and no other body called the verb
-/// (the core's own reading, `CoreCalls::called_by_a_body`). A card is of its caller (G116), so this is the card's
-/// person. A core that tells of no Owner (a stand-in) reads "no".
+/// (the core's own reading, `CoreCalls::called_by_a_body`). Kept for the unit test of directness with a minimal core.
+#[cfg(test)]
 pub(crate) fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
     core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body()
 }
@@ -175,7 +180,7 @@ impl CompiledBody for PersonaBody {
         let write = ClaimWrite { cx, view, memory: core.memory(), subject_kind: self.kind(&kinds::SUBJECT), core };
         let claims = Claims { cx, view, memory: core.memory() };
         if name == &verbs::STANDING_PROPOSE || name == &verbs::STANDING_SET {
-            write.standing(name, self.kind(&kinds::STANDING), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.standing(name, self.kind(&kinds::STANDING), self.args(name, cx, input)?)
         } else if name == &verbs::EXPRESSION_SET || name == &verbs::EXPRESSION_PROPOSE {
             write.expression(name, self.kind(&kinds::EXPRESSION), self.args(name, cx, input)?)
         } else if name == &verbs::STANDING_ACCEPT {
@@ -193,33 +198,38 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::STANDING_COMPILE {
             self.standing_block(&claims, self.args(name, cx, input)?)
         } else if name == &verbs::SNAPSHOT_PREVIEW {
-            claims.card_preview(self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            claims.card_preview(core, self.args(name, cx, input)?)
         } else if name == &verbs::SNAPSHOT_EXPORT {
-            claims.card_export(self.kind(&kinds::SNAPSHOT), write.write_context(), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            claims.card_export(
+                core,
+                self.kind(&kinds::SNAPSHOT),
+                write.write_context(),
+                self.args(name, cx, input)?,
+            )
         } else if name == &verbs::SNAPSHOT_GET {
             claims.card_get(self.args(name, cx, input)?)
         } else if name == &verbs::TURN_LIST {
             write.turn_list(self.args(name, cx, input)?)
         } else if name == &verbs::EXCHANGE_ADD {
-            write.exchange_add(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.exchange_add(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?)
         } else if name == &verbs::EXCHANGE_ADD_ALL {
-            write.exchange_add_all(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.exchange_add_all(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?)
         } else if name == &verbs::EXCHANGE_LIST {
             let person = self.args::<OfPerson>(name, cx, input)?.person;
             may_read_the_book_of(cx, core, &person)?;
             write.exchange_list(person)
         } else if name == &verbs::CASE_PROPOSE {
-            write.case_propose(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.case_propose(self.kind(&kinds::CASE), self.args(name, cx, input)?)
         } else if name == &verbs::CASE_ACCEPT {
-            write.case_accept(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.case_accept(self.kind(&kinds::CASE), self.args(name, cx, input)?)
         } else if name == &verbs::CASE_STRIKE {
-            write.case_strike(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.case_strike(self.kind(&kinds::CASE), self.args(name, cx, input)?)
         } else if name == &verbs::CASE_LIST {
             let person = self.args::<OfPerson>(name, cx, input)?.person;
             may_read_the_book_of(cx, core, &person)?;
-            write.case_list(person, of_a_live_owner(cx, core))
+            write.case_list(person)
         } else if name == &verbs::RULING_ADD {
-            write.ruling_add(self.kind(&kinds::RULING), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.ruling_add(self.kind(&kinds::RULING), self.args(name, cx, input)?)
         } else if name == &verbs::RULING_LIST {
             let person = self.args::<OfPerson>(name, cx, input)?.person;
             may_read_the_book_of(cx, core, &person)?;
@@ -231,19 +241,19 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::BOARD_SECTION {
             self.board_section(&claims, self.args(name, cx, input)?)
         } else if name == &verbs::SEAT_PROPOSE {
-            write.seat_propose(self.kind(&kinds::SEAT_VERSION), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.seat_propose(self.kind(&kinds::SEAT_VERSION), self.args(name, cx, input)?)
         } else if name == &verbs::SEAT_ADMIT {
-            write.seat_admit(self.kind(&kinds::SEAT), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.seat_admit(self.kind(&kinds::SEAT), self.args(name, cx, input)?)
         } else if name == &verbs::SEAT_LIST || name == &verbs::SEAT_THING || name == &verbs::UNADMITTED_LIST {
             let person = self.args::<OfPerson>(name, cx, input)?.person;
             may_read_the_book_of(cx, core, &person)?;
             if name == &verbs::SEAT_LIST { write.seat_list(person) } else if name == &verbs::SEAT_THING { write.seat_thing(person) } else { write.unadmitted_list(person) }
         } else if name == &verbs::PROBE_ADD {
-            write.probe_add(self.kind(&kinds::PROBE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.probe_add(self.kind(&kinds::PROBE), self.args(name, cx, input)?)
         } else if name == &verbs::PROBE_LIST {
-            write.probe_list(self.args::<OfPerson>(name, cx, input)?.person, of_a_live_owner(cx, core))
+            write.probe_list(self.args::<OfPerson>(name, cx, input)?.person)
         } else if name == &verbs::ANSWER_CHECK {
-            write.answer_check(self.kind(&kinds::UNADMITTED), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.answer_check(self.kind(&kinds::UNADMITTED), self.args(name, cx, input)?)
         } else if name == &verbs::SEAT_MAKE {
             write.seat_make(self.args(name, cx, input)?)
         } else if name == &verbs::SEAT_COMPARE {

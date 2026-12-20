@@ -19,7 +19,18 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 #[test]
 fn both_keys_before_a_secret_leaving_are_risky_and_off_and_no_other_is() {
     let d = declaration();
-    let risky: Vec<&Name> = d.keys.iter().filter(|k| !k.set_by.is_normal()).map(|k| &k.name).collect();
+    let owner_open: std::collections::BTreeSet<Name> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    // Exclude verb-opening keys to check the pack's own keys.
+    let risky: Vec<&Name> = d
+        .keys
+        .iter()
+        .filter(|k| !k.set_by.is_normal() && !owner_open.contains(&k.name))
+        .map(|k| &k.name)
+        .collect();
     // And who reads a person's book besides the person and an Owner: off is nobody. And the one way past the
     // verdict a model change rests on: off is "every admit needs its verdict".
     assert_eq!(risky, [&keys::SNAPSHOT_RESTRICTED, &keys::SNAPSHOT_TOP_BAND, &keys::BOOKS_READERS, &keys::SEAT_ADMIT_WITHOUT_VERDICT]);

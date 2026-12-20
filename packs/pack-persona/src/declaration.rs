@@ -4,6 +4,7 @@ use crate::forms::names as form;
 use crate::{EFFECT_PERSONA_ROWS, PACK, board_port, experiment, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
@@ -121,12 +122,38 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
+/// The 21 verbs of this pack that carry an Owner-only branch, each with its own risky
+/// `owner_open` key.
+const OWNER_OPEN_VERBS: [Name; 21] = [
+    verbs::EXCHANGE_LIST,
+    verbs::CASE_LIST,
+    verbs::RULING_LIST,
+    verbs::KIT_COMPILE,
+    verbs::SEAT_LIST,
+    verbs::SEAT_THING,
+    verbs::UNADMITTED_LIST,
+    verbs::PROBE_LIST,
+    verbs::SNAPSHOT_PREVIEW,
+    verbs::EXCHANGE_ADD,
+    verbs::EXCHANGE_ADD_ALL,
+    verbs::CASE_PROPOSE,
+    verbs::CASE_ACCEPT,
+    verbs::CASE_STRIKE,
+    verbs::RULING_ADD,
+    verbs::SEAT_PROPOSE,
+    verbs::SEAT_ADMIT,
+    verbs::PROBE_ADD,
+    verbs::ANSWER_CHECK,
+    verbs::STANDING_SET,
+    verbs::SNAPSHOT_EXPORT,
+];
+
 /// The Setting keys. Every number the old code held as a constant is a key whose default is today's value.
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
     let vault_and_person = [PlaceKind::Vault, PlaceKind::Person];
-    vec![
+    let mut keys = vec![
         // One agent in one world is a pair of places the core does not offer yet (G80): the keys sit at the vault
         // and at the project (a world's project).
         KeyDecl::new(keys::STANDING_NAME, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
@@ -151,7 +178,11 @@ fn declared_keys() -> Vec<KeyDecl> {
         off(keys::SEAT_ADMIT_WITHOUT_VERDICT).risky(),
         // The owner's card UNADMITTED-MODEL-ANSWERS: its recommended A is this default; his answer changes the value.
         KeyDecl::new(keys::UNADMITTED_ANSWER, Value::Text(UNADMITTED_TELL.into()), Value::Text(UNADMITTED_TELL.into()), CompareRule::NotComparable),
-    ]
+    ];
+    keys.extend(OWNER_OPEN_VERBS.into_iter().map(|verb| {
+        off(owner_open_key(verb.as_str()).expect("verb has an owner_open key")).risky()
+    }));
+    keys
 }
 
 /// Who holds what: an agent (a delegate's Grant) proposes about itself, observes and reads; a member keeps their own

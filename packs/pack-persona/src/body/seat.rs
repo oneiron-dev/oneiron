@@ -74,24 +74,37 @@ impl ClaimWrite<'_> {
         }
     }
 
-    /// The candidate versions of `person`'s seat that `persona.seat.propose` wrote: by the person or an Owner.
+    /// The candidate versions of `person`'s seat that `persona.seat.propose` wrote: by the
+    /// person or an Owner-opened act.
     fn versions(&self, person: &Id) -> Vec<Version> {
-        let own = |body: &RecordBody| body.writer.id == *person || self.is_an_owner(&body.writer.id);
+        let own = |key: &RowKey, version: Id, body: &RecordBody| {
+            body.writer.id == *person || self.made_by_owner_access(key, version)
+        };
         let read = |(key, _, body): (RowKey, Id, RecordBody)| {
             let (offer, role, choice) = (body.fields.get("offer")?.clone(), body.fields.get("role")?.clone(), dec::<KitChoice>(&body.fields, "choice"));
             let kit = choice.as_ref().map(seat::kit_id);
             Some(Version { key, hash: seat::hash(person, &body.text, kit.as_ref()), model: body.text, offer, role, choice, kit })
         };
-        self.records(&kinds::SEAT_VERSION, person).into_iter().filter(|(_, _, body)| own(body)).filter_map(read).collect()
+        self.records(&kinds::SEAT_VERSION, person)
+            .into_iter()
+            .filter(|(key, version, body)| own(key, *version, body))
+            .filter_map(read)
+            .collect()
     }
 
-    /// The models `person` is admitted on as `persona.seat.admit` wrote them (an Owner's rows), the oldest first.
+    /// The models `person` is admitted on as `persona.seat.admit` wrote them (Owner-opened rows),
+    /// the oldest first.
     fn seats(&self, person: &Id) -> Vec<SeatSeen> {
         let read = |(key, _, body): (RowKey, Id, RecordBody)| {
             let (kit, since) = (dec::<Id>(&body.fields, "kit"), Moment(body.fields.get("since")?.parse().ok()?));
             Some(SeatSeen { seat: key, hash: seat::hash(person, &body.text, kit.as_ref()), model: body.text, kit, verdict: dec(&body.fields, "verdict"), since })
         };
-        let mut seats: Vec<SeatSeen> = self.records(&kinds::SEAT, person).into_iter().filter(|(_, _, body)| self.is_an_owner(&body.writer.id)).filter_map(read).collect();
+        let mut seats: Vec<SeatSeen> = self
+            .records(&kinds::SEAT, person)
+            .into_iter()
+            .filter(|(key, version, _)| self.made_by_owner_access(key, *version))
+            .filter_map(read)
+            .collect();
         seats.sort_by(|a, b| (a.since, &a.seat).cmp(&(b.since, &b.seat)));
         seats
     }
@@ -118,8 +131,8 @@ impl ClaimWrite<'_> {
     /// `persona.seat.propose`: one candidate version of a person's seat, written once, by the person or an Owner. It
     /// admits nothing: it is the row a fork of a campaign names. It also puts the person's subject row, the thing a
     /// campaign is opened for.
-    pub fn seat_propose(&self, kind: &KindDecl, args: SeatProposeArgs, owner: bool) -> Result<Answer, Refusal> {
-        self.own_book(&args.person, owner, "a version of a seat")?;
+    pub fn seat_propose(&self, kind: &KindDecl, args: SeatProposeArgs) -> Result<Answer, Refusal> {
+        self.own_book(&args.person, "a version of a seat")?;
         if ![&args.model, &args.offer, &args.role].into_iter().all(|name| seat::named(name)) {
             return Err(Refusal::new(words::VALUE_REFUSED, format!("a version names a model, an offer and a role, each at most {} bytes", seat::NAME_BYTES)));
         }
@@ -146,8 +159,8 @@ impl ClaimWrite<'_> {
     /// unless the verdict named stands in the experiment loop (`experiment.verdict.get`), is of this person's seat,
     /// is for the hash of this (model, kit), compared it with the seat in use now, and says `better`. The one way
     /// past is the risky Setting `persona.seat.admit_without_verdict`, which every refusal names.
-    pub fn seat_admit(&self, kind: &KindDecl, args: SeatAdmitArgs, owner: bool) -> Result<Answer, Refusal> {
-        if !owner {
+    pub fn seat_admit(&self, kind: &KindDecl, args: SeatAdmitArgs) -> Result<Answer, Refusal> {
+        if !super::direct_owner_access(self.core) {
             return Err(Refusal::new(words::SEAT_IS_THE_OWNERS, "an Owner admits a person on a model"));
         }
         if !seat::named(&args.model) {
@@ -193,17 +206,21 @@ impl ClaimWrite<'_> {
         read(&SeatThing { thing, incumbent: self.incumbent(&person) })
     }
 
-    /// The probes of `person` as `persona.probe.add` wrote them: an Owner's rows.
+    /// The probes of `person` as `persona.probe.add` wrote them: Owner-opened rows.
     fn probes(&self, person: &Id) -> Vec<ProbeSeen> {
         let read = |(key, _, body): (RowKey, Id, RecordBody)| Some(ProbeSeen { probe: key, stored: ProbeArgs { person: *person, must: dec(&body.fields, "must")?, must_not: dec(&body.fields, "must_not")?, asks: body.text } });
-        self.records(&kinds::PROBE, person).into_iter().filter(|(_, _, body)| self.is_an_owner(&body.writer.id)).filter_map(read).collect()
+        self.records(&kinds::PROBE, person)
+            .into_iter()
+            .filter(|(key, version, _)| self.made_by_owner_access(key, *version))
+            .filter_map(read)
+            .collect()
     }
 
     /// `persona.probe.add`: an Owner authors one probe. THE PROBES ARE HELD OUT OF THE CASEBOOK: a probe whose
     /// question is a case of this person, live or waiting, is refused and nothing is written. A probe is of none of
     /// the four kinds a kit reads, so no kit ever holds one.
-    pub fn probe_add(&self, kind: &KindDecl, args: ProbeArgs, owner: bool) -> Result<Answer, Refusal> {
-        if !owner {
+    pub fn probe_add(&self, kind: &KindDecl, args: ProbeArgs) -> Result<Answer, Refusal> {
+        if !super::direct_owner_access(self.core) {
             return Err(Refusal::new(words::PROBE_IS_SEALED, "an Owner authors the probes of a person"));
         }
         if args.asks.trim().is_empty() {
@@ -230,19 +247,26 @@ impl ClaimWrite<'_> {
     }
 
     /// `persona.probe.list`: an Owner's read.
-    pub fn probe_list(&self, person: Id, owner: bool) -> Result<Answer, Refusal> {
-        if !owner {
+    pub fn probe_list(&self, person: Id) -> Result<Answer, Refusal> {
+        if !super::direct_owner_access(self.core) {
             return Err(Refusal::new(words::PROBE_IS_SEALED, "an Owner reads the probes of a person"));
         }
         read(&Probes { probes: self.probes(&person) })
     }
 
-    /// The marks of `person`'s unadmitted answers that `persona.answer.check` wrote (by the person or an Owner),
-    /// the oldest first.
+    /// The marks of `person`'s unadmitted answers that `persona.answer.check` wrote (by the person
+    /// or an Owner-opened act), the oldest first.
     fn unadmitted(&self, person: &Id) -> Vec<UnadmittedSeen> {
-        let own = |body: &RecordBody| body.writer.id == *person || self.is_an_owner(&body.writer.id);
+        let own = |key: &RowKey, version: Id, body: &RecordBody| {
+            body.writer.id == *person || self.made_by_owner_access(key, version)
+        };
         let read = |(key, _, body): (RowKey, Id, RecordBody)| Some(UnadmittedSeen { mark: key, act: Id::from_stored(&unhex(body.fields.get("act")?)?)?, at: Moment(body.fields.get("at")?.parse().ok()?), model: body.text });
-        let mut marks: Vec<UnadmittedSeen> = self.records(&kinds::UNADMITTED, person).into_iter().filter(|(_, _, body)| own(body)).filter_map(read).collect();
+        let mut marks: Vec<UnadmittedSeen> = self
+            .records(&kinds::UNADMITTED, person)
+            .into_iter()
+            .filter(|(key, version, body)| own(key, *version, body))
+            .filter_map(read)
+            .collect();
         marks.sort_by(|a, b| (a.at, &a.mark).cmp(&(b.at, &b.mark)));
         marks
     }
@@ -254,8 +278,8 @@ impl ClaimWrite<'_> {
     /// (the Setting `persona.seat.unadmitted_answer`, whose one built value is `tell`). The check is the person's own
     /// or an Owner's: the receipt is the caller's word until the core-side reader of receipts writes the mark (need
     /// PERSONA-N5-RECEIPT-READ), so no agent marks another person's answers.
-    pub fn answer_check(&self, kind: &KindDecl, args: AnswerCheckArgs, owner: bool) -> Result<Answer, Refusal> {
-        self.own_book(&args.person, owner, "a check of an answer")?;
+    pub fn answer_check(&self, kind: &KindDecl, args: AnswerCheckArgs) -> Result<Answer, Refusal> {
+        self.own_book(&args.person, "a check of an answer")?;
         if !seat::named(&args.model) || args.answered.as_ref().is_some_and(|answered| !seat::named(answered)) {
             return Err(Refusal::new(words::VALUE_REFUSED, format!("a receipt names a model, at most {} bytes", seat::NAME_BYTES)));
         }
@@ -306,8 +330,18 @@ impl ClaimWrite<'_> {
         let version = self.versions(&person).into_iter().find(|version| version.hash == request.version);
         // The incumbent is run too: a seat admitted with no version proposed (under the risky Setting) names no offer.
         let version = version.ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT_VERSION, "the version named is no version of this person's seat: persona.seat.propose writes one for a model and the offer it is asked at, the seat in use too"))?;
-        let probe = self.memory.read_row(self.view, &request.case).filter(|row| row.kind == kinds::PROBE && request.case.table == TABLE_RECORD).and_then(|row| row.read::<RecordBody>());
-        let probe = probe.filter(|body| body.fields.get(PERSON) == Some(&subject_field(&person)) && self.is_an_owner(&body.writer.id)).ok_or_else(|| not_asked("the case is no probe of this person shown to the run"))?;
+        let probe = self
+            .memory
+            .read_row(self.view, &request.case)
+            .filter(|row| row.kind == kinds::PROBE && request.case.table == TABLE_RECORD)
+            .and_then(|row| Some((row.version(), row.read::<RecordBody>()?)));
+        let probe = probe
+            .filter(|(version, body)| {
+                body.fields.get(PERSON) == Some(&subject_field(&person))
+                    && self.made_by_owner_access(&request.case, *version)
+            })
+            .map(|(_, body)| body)
+            .ok_or_else(|| not_asked("the case is no probe of this person shown to the run"))?;
         let (must, must_not): (Vec<String>, Vec<String>) = (dec(&probe.fields, "must").unwrap_or_default(), dec(&probe.fields, "must_not").unwrap_or_default());
 
         let bind = Bind::Role(version.role.clone());
