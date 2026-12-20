@@ -19,7 +19,19 @@ pub mod runpod;
 #[cfg(test)]
 mod tests;
 
-use core_pack_api::Declaration;
+use core_pack_api::{Declaration, Version};
+
+/// The version shared by all three providers.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// All provider declarations in pin order.
+pub fn declarations() -> Vec<Declaration> {
+    vec![
+        gce::declaration(),
+        runpod::declaration(),
+        rent_port::nebius::declaration(),
+    ]
+}
 
 /// The declaration of the GCE pack.
 pub fn declaration() -> Declaration {

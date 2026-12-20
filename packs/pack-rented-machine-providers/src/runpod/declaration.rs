@@ -9,10 +9,10 @@ use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{Carrier, CompareRule, KeyDecl, Loss, Value, WorkBound};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked};
-use core_pack_api::{PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
+use core_pack_api::{PortDecl, PortOperation, Reach, Undo, VerbDecl, Words};
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub use crate::VERSION;
 
 /// The text for models that says what the pack is for, what its policy holds and why.
 pub const PACK_TEXT: &[u8] = include_bytes!("PACK.md");

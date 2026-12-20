@@ -10,14 +10,14 @@ use core_pack_api::decls::setting::{Carrier, CompareRule, KeyDecl, Loss, Value, 
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo,
-    VerbDecl, Version,
+    VerbDecl,
 };
 
 const UPDATE: Name = Name::new("rented.nebius.update_book");
 const RENT: Name = Name::new("rented.nebius.rent");
 
 pub(super) fn declaration() -> Declaration {
-    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+    let mut d = Declaration::new(PACK, crate::VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(BOOK, BOOK, Shape::Table)];
     d.effects = [UPDATE, RENT]
