@@ -464,7 +464,10 @@ mod scoring {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 0f1c6f3068f15cb828f02464e10791e2bcf2aaebf55cb4daa524b06385189f20");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 03d4a83dbec9d8fce48d0cf7bea9a3b7888daef49e58b7a2ab69bb4e2f96bccb",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
