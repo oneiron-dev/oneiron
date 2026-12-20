@@ -4,13 +4,16 @@ use crate::forms::names as form;
 use crate::{PACK, calendar, effects, jobs, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
+use core_pack_api::decls::grant::{owner_open_key, powers};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl,
+    Version, Words,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -42,7 +45,9 @@ pub fn range_of(key: &Name) -> std::ops::RangeInclusive<u64> {
     match key {
         k if k == &keys::OUTCOME_RE_ASK_LOCAL_HOUR => 0..=23,
         k if k == &keys::BRIEF_MAX_WORDS => 1..=u64::from(u32::MAX),
-        k if k == &keys::OUTCOME_CATCH_UP_SECS || k == &keys::OUTCOME_RESTED_KEEP_SECS => 1..=WINDOW_MOST,
+        k if k == &keys::OUTCOME_CATCH_UP_SECS || k == &keys::OUTCOME_RESTED_KEEP_SECS => {
+            1..=WINDOW_MOST
+        }
         _ => 0..=u64::MAX,
     }
 }
@@ -63,19 +68,42 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
+    d.effects = vec![EffectDecl {
+        name: effects::ROWS,
+        guarded: false,
+    }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = declared_jobs();
     // Every kind of `calendar` whose change can make or unmake a meeting: a new time arms the jobs again, an
     // attendee or a time kind changes the test, a cancel before the start writes `cancelled_pre_start` (G2: only
     // changes after the install are told).
-    d.hears = vec![calendar::EVENT, calendar::ATTENDEE, calendar::TIME_KIND, calendar::STATUS];
-    d.words = Words { purposes: Vec::new(), receipt_words: receipts::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    d.hears = vec![
+        calendar::EVENT,
+        calendar::ATTENDEE,
+        calendar::TIME_KIND,
+        calendar::STATUS,
+    ];
+    d.words = Words {
+        purposes: Vec::new(),
+        receipt_words: receipts::ALL.to_vec(),
+        error_words: words::ALL.to_vec(),
+        role_presets: role_presets(),
+    };
     // The Grant it asks for itself: its two jobs and its hearing, the read that shows them the rows, Memory's write
     // of a claim and a record, and `calendar.read`. Nothing that sends.
     d.grant_asked = GrantAsked {
-        powers: [jobs::BRIEF_DELIVER, jobs::OUTCOME_ASK, jobs::HEARD, powers::READ, powers::WORK, calendar::READ, calendar::OCCURRENCES].into_iter().collect(),
+        powers: [
+            jobs::BRIEF_DELIVER,
+            jobs::OUTCOME_ASK,
+            jobs::HEARD,
+            powers::READ,
+            powers::WORK,
+            calendar::READ,
+            calendar::OCCURRENCES,
+        ]
+        .into_iter()
+        .collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -87,12 +115,20 @@ fn declared_kinds() -> Vec<KindDecl> {
     // CHOICE[MEET-2]: the outcome is `meetings.outcome`, not a claim of `calendar`.
     let claim = |name: Name| {
         let mut claim = KindDecl::new(name, TABLE_CLAIM, Shape::Claim);
-        claim.indexed = Indexed { words: false, vector: false, graph: true };
+        claim.indexed = Indexed {
+            words: false,
+            vector: false,
+            graph: true,
+        };
         claim
     };
     let derived = |name: Name, with: &[Name]| {
         let mut record = KindDecl::new(name, TABLE_RECORD, Shape::Record);
-        record.erased_with = with.iter().cloned().chain([KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
+        record.erased_with = with
+            .iter()
+            .cloned()
+            .chain([KIND_LINEAGE, KIND_ARCHIVE_MARK])
+            .collect();
         record
     };
     vec![
@@ -107,48 +143,131 @@ fn declared_kinds() -> Vec<KindDecl> {
 /// The verbs. Every write but the approve is reversible work at the call's place and reaches only the pack's rows.
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [effects::ROWS];
-    let write = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
+    let write = |name, input, output, undo| {
+        VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx)
+    };
     vec![
         VerbDecl::read(verbs::IS_MEETING, form::EVENT_REF, form::MEETING_SEEN),
         VerbDecl::read(verbs::BRIEF_RENDER, form::EVENT_REF, form::BRIEF_SEEN),
         VerbDecl::read(verbs::OUTCOME_READ, form::EVENT_REF, form::OUTCOME_SEEN),
         // A machine's outcome has no true inverse: its evidence cannot be stated again (one claim per cited row) and
         // no input withdraws it, so its undo is unstated; the owner's answer is undone by a newer answer.
-        write(verbs::OUTCOME_RECORD, form::OUTCOME_EVIDENCE, form::OUTCOME_STATED, Undo::Unstated),
-        write(verbs::OUTCOME_ANSWER, form::OUTCOME_ANSWER, form::OUTCOME_STATED, Undo::ByVerb { verb: verbs::OUTCOME_ANSWER }),
-        write(verbs::OPT_IN_SET, form::OPT_IN, form::OPT_IN_STATED, Undo::ByVerb { verb: verbs::OPT_IN_SET }),
+        write(
+            verbs::OUTCOME_RECORD,
+            form::OUTCOME_EVIDENCE,
+            form::OUTCOME_STATED,
+            Undo::Unstated,
+        ),
+        write(
+            verbs::OUTCOME_ANSWER,
+            form::OUTCOME_ANSWER,
+            form::OUTCOME_STATED,
+            Undo::ByVerb {
+                verb: verbs::OUTCOME_ANSWER,
+            },
+        ),
+        write(
+            verbs::OPT_IN_SET,
+            form::OPT_IN,
+            form::OPT_IN_STATED,
+            Undo::ByVerb {
+                verb: verbs::OPT_IN_SET,
+            },
+        ),
         write(verbs::WATCH, form::EVENT_REF, form::WATCHED, Undo::Unstated),
         // The two armed jobs. An armed job's verb may not be core-only (its firing is refused, `gate.no_such_verb`:
         // MEET-N3); the body refuses any call but the pack's own firing first, `meetings.job_only`, before a lookup.
-        write(jobs::BRIEF_DELIVER, form::CORE_FRAME, form::BRIEF_DELIVERED, Undo::Unstated),
-        write(jobs::OUTCOME_ASK, form::CORE_FRAME, form::ASK_DONE, Undo::Unstated),
+        write(
+            jobs::BRIEF_DELIVER,
+            form::CORE_FRAME,
+            form::BRIEF_DELIVERED,
+            Undo::Unstated,
+        ),
+        write(
+            jobs::OUTCOME_ASK,
+            form::CORE_FRAME,
+            form::ASK_DONE,
+            Undo::Unstated,
+        ),
         // The entry that hears: only the core calls it.
-        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
+        VerbDecl {
+            callers: Callers::CoreOnly,
+            ..VerbDecl::write(
+                jobs::HEARD,
+                form::CORE_FRAME,
+                form::COUNT,
+                STANDING_GRANT_WORK,
+                Undo::Unstated,
+                &fx,
+            )
+        },
     ]
 }
 
-/// The Setting keys, each with today's number. None guards one of the four losses: all are NORMAL (ruling (a)).
-/// The jobs read them, so they sit at the vault alone.
+/// The normal Setting keys (each with today's number, at the vault alone because the jobs read them)
+/// and the two independent risky Owner-opening keys for `meetings.outcome.answer` and `meetings.opt_in.set`.
 fn declared_keys() -> Vec<KeyDecl> {
-    let int = |name, n: i64| KeyDecl::new(name, Value::Int(n), Value::Int(n), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
+    let owner_open = |verb: Name| {
+        let key = owner_open_key(verb.as_str()).expect("a meetings verb has an Owner opening key");
+        KeyDecl::new(
+            key,
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky()
+    };
+    let int = |name, n: i64| {
+        KeyDecl::new(
+            name,
+            Value::Int(n),
+            Value::Int(n),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+    };
     vec![
         int(keys::BRIEF_LEAD_SECS, defaults::BRIEF_LEAD_SECS),
         int(keys::BRIEF_MAX_WORDS, defaults::BRIEF_MAX_WORDS),
-        KeyDecl::new(keys::BRIEF_EXTERNAL_ONLY, Value::Bool(defaults::BRIEF_EXTERNAL_ONLY), Value::Bool(true), CompareRule::NotComparable)
-            .at(&[PlaceKind::Vault]),
+        KeyDecl::new(
+            keys::BRIEF_EXTERNAL_ONLY,
+            Value::Bool(defaults::BRIEF_EXTERNAL_ONLY),
+            Value::Bool(true),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault]),
         // CHOICE[MEET-3]: the grace is a Setting, not a row of a manifest.
         int(keys::OUTCOME_GRACE_SECS, defaults::OUTCOME_GRACE_SECS),
         int(keys::OUTCOME_CATCH_UP_SECS, defaults::OUTCOME_CATCH_UP_SECS),
-        int(keys::OUTCOME_RE_ASK_LOCAL_HOUR, defaults::OUTCOME_RE_ASK_LOCAL_HOUR),
-        int(keys::OUTCOME_RESTED_KEEP_SECS, defaults::OUTCOME_RESTED_KEEP_SECS),
+        int(
+            keys::OUTCOME_RE_ASK_LOCAL_HOUR,
+            defaults::OUTCOME_RE_ASK_LOCAL_HOUR,
+        ),
+        int(
+            keys::OUTCOME_RESTED_KEEP_SECS,
+            defaults::OUTCOME_RESTED_KEEP_SECS,
+        ),
+        owner_open(verbs::OUTCOME_ANSWER),
+        owner_open(verbs::OPT_IN_SET),
     ]
 }
 
 /// The jobs: two armed for one watched meeting each, at the row's place, on the home machine; and the entry that
 /// hears. CHOICE[G81]: the arming the guide gives replaces the host's pass each minute.
 fn declared_jobs() -> Vec<JobDecl> {
-    let armed = |name: Name| JobDecl::new(name.clone(), When::PerArming).at_its_subject().under_power(name).on_the_home_machine().may_be_taken_again();
-    vec![armed(jobs::BRIEF_DELIVER), armed(jobs::OUTCOME_ASK), JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD)]
+    let armed = |name: Name| {
+        JobDecl::new(name.clone(), When::PerArming)
+            .at_its_subject()
+            .under_power(name)
+            .on_the_home_machine()
+            .may_be_taken_again()
+    };
+    vec![
+        armed(jobs::BRIEF_DELIVER),
+        armed(jobs::OUTCOME_ASK),
+        JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD),
+    ]
 }
 
 /// The Owner holds every power. An admin and an agent's Grant (`delegate`): the reads and the watch. A machine's
@@ -156,6 +275,17 @@ fn declared_jobs() -> Vec<JobDecl> {
 /// grants `meetings.outcome.record`. The owner's answer and the opt-in are the Owner's alone (the body refuses anyone
 /// else: a Grant of them lets a call reach the body, never an answer stand). The follow-up's approve is not built.
 fn role_presets() -> Vec<RolePreset> {
-    let all = [verbs::IS_MEETING, verbs::BRIEF_RENDER, verbs::OUTCOME_READ, verbs::WATCH];
-    [ADMIN, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
+    let all = [
+        verbs::IS_MEETING,
+        verbs::BRIEF_RENDER,
+        verbs::OUTCOME_READ,
+        verbs::WATCH,
+    ];
+    [ADMIN, DELEGATE]
+        .into_iter()
+        .map(|role| RolePreset {
+            role,
+            powers: all.iter().cloned().collect(),
+        })
+        .collect()
 }
