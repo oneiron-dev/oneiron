@@ -1,0 +1,1015 @@
+//! One foreground controller per vault and whole world. The operator quiesces the
+//! old loop, reviews the first due reason and fixes HOME before arming. To hand
+//! back: pause, wait for cleanup and end, stop this process, then disarm.
+//!
+//! `events.jsonl` is the store's ordered stream. Its `user.oneiron.clock`
+//! attribute seals the whole stream on the same inode. Every line carries
+//! vault/world/room/lead/carrier. A refusal names the candidate token and reason,
+//! rule, observed, bound and optional eligible boot ms (gap in ms, other rules in
+//! counts). Attempts share session and named call. Intent samples the token,
+//! reason, prior takes, stop revision and three limits. Won adds receipt, takes
+//! and the actual task; uncertain records prior and observed takes, not a win.
+//! Start dates authorization (boot id, elapsed and wall ms), not successful exec.
+//! End gives outcome, nullable code, signal, duration in ms and verified turn id.
+
+mod guard;
+mod record;
+mod turn;
+
+use ClockError::{Busy, InvalidProfile, Unavailable};
+use core_base::Id;
+use core_gate::types::CallId;
+use core_rows::scope::Place;
+use guard::{Cause, Stage};
+use host_door_client::{OwnKey, ask, call_as, fresh_name};
+use record::{Decision, Request, Store, Time};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::env;
+use std::fs;
+use std::io;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+const IDLE: Duration = Duration::from_secs(4);
+const SECOND: Duration = Duration::from_secs(1);
+const READ: &str = "talk.wake.read";
+const TAKE: &str = "talk.wake.take";
+static STOP: AtomicBool = AtomicBool::new(false);
+
+type ClockResult<T> = std::result::Result<T, ClockError>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub vault: String,
+    pub place: Place,
+    pub room: String,
+    pub lead: String,
+    pub carrier: String,
+    pub seats: PathBuf,
+    pub carrier_key: PathBuf,
+    pub new: PathBuf,
+    pub lead_key: PathBuf,
+    pub program: PathBuf,
+    pub harness: PathBuf,
+    pub resume: String,
+    pub table: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClockError {
+    InvalidProfile,
+    Busy,
+    Unavailable,
+}
+
+impl From<io::Error> for ClockError {
+    fn from(_: io::Error) -> Self {
+        Unavailable
+    }
+}
+
+fn valid(ok: bool) -> ClockResult<()> {
+    ok.then_some(()).ok_or(InvalidProfile)
+}
+
+fn check_refusal_actor(reply: &Value, person: &str) -> ClockResult<()> {
+    if let Some(actor) = reply.pointer("/error/data/receipt/actor")
+        && !actor.is_null()
+    {
+        valid(*actor == json!({"kind":"Person","id":person}))?;
+    }
+    Ok(())
+}
+
+fn id(s: &str) -> bool {
+    core_base::hex::decode_vec_any_case(s)
+        .and_then(|b| Id::from_stored(&b))
+        .is_some_and(|i| i.to_hex() == s)
+}
+
+struct NoDupJson(Value);
+
+impl<'de> Deserialize<'de> for NoDupJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        struct JsonVisitor;
+        impl<'de> Visitor<'de> for JsonVisitor {
+            type Value = NoDupJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON without duplicate keys")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<NoDupJson, E> {
+                Ok(NoDupJson(Value::Bool(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<NoDupJson, E> {
+                Ok(NoDupJson(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<NoDupJson, E> {
+                Ok(NoDupJson(v.into()))
+            }
+            fn visit_f64<E: Error>(self, v: f64) -> Result<NoDupJson, E> {
+                serde_json::Number::from_f64(v)
+                    .map(|n| NoDupJson(Value::Number(n)))
+                    .ok_or_else(|| E::custom("non-finite number"))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<NoDupJson, E> {
+                Ok(NoDupJson(Value::String(v.to_owned())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<NoDupJson, E> {
+                Ok(NoDupJson(Value::String(v)))
+            }
+            fn visit_unit<E>(self) -> Result<NoDupJson, E> {
+                Ok(NoDupJson(Value::Null))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<NoDupJson, A::Error> {
+                let mut out = Vec::new();
+                while let Some(elem) = seq.next_element::<NoDupJson>()? {
+                    out.push(elem.0);
+                }
+                Ok(NoDupJson(Value::Array(out)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<NoDupJson, A::Error> {
+                let mut out = serde_json::Map::new();
+                while let Some((k, v)) = map.next_entry::<String, NoDupJson>()? {
+                    if out.insert(k, v.0).is_some() {
+                        return Err(A::Error::custom("duplicate key"));
+                    }
+                }
+                Ok(NoDupJson(Value::Object(out)))
+            }
+        }
+        deserializer.deserialize_any(JsonVisitor)
+    }
+}
+
+fn json_bytes(bytes: &[u8]) -> ClockResult<Value> {
+    serde_json::from_slice::<NoDupJson>(bytes)
+        .map(|v| v.0)
+        .map_err(|_| InvalidProfile)
+}
+
+fn json(text: &str) -> ClockResult<Value> {
+    json_bytes(text.as_bytes())
+}
+
+fn place(text: &str) -> ClockResult<Place> {
+    valid(!text.is_empty() && text.trim() == text)?;
+    let raw = json(text)?;
+    let p: Place = serde_json::from_value(raw.clone()).map_err(|_| InvalidProfile)?;
+    valid(raw == json!(p))?;
+    Ok(p)
+}
+
+fn current_euid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: POSIX geteuid has no preconditions or side effects.
+    unsafe { geteuid() }
+}
+
+fn profile_io_err(e: io::Error) -> ClockError {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
+    ) {
+        InvalidProfile
+    } else {
+        Unavailable
+    }
+}
+
+fn canon_profile(path: &Path) -> ClockResult<PathBuf> {
+    path.canonicalize().map_err(|_| InvalidProfile)
+}
+
+fn is_safe_ancestor(dir: &Path) -> io::Result<bool> {
+    let meta = fs::metadata(dir)?;
+    if !meta.is_dir() {
+        return Ok(false);
+    }
+    // Reject world-writable non-sticky ancestors (e.g. 0777), while allowing
+    // non-world-writable host/userns ancestors (including overflowuid 65534 and
+    // group-owned temp/workspace roots) and sticky temp directories (e.g. /tmp).
+    let mode = meta.mode();
+    Ok(mode & 0o002 == 0 || mode & 0o1000 != 0)
+}
+
+fn check_ancestors(start: &Path, err: ClockError) -> ClockResult<()> {
+    for anc in start.ancestors().skip(1) {
+        if !is_safe_ancestor(anc).map_err(|_| err.clone())? {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn protected_home(path: &Path) -> ClockResult<PathBuf> {
+    if path.as_os_str().is_empty()
+        || !path.is_absolute()
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(Unavailable);
+    }
+    let euid = current_euid();
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.uid() != euid || meta.mode() & 0o022 != 0 {
+        return Err(Unavailable);
+    }
+    let canon = path.canonicalize()?;
+    check_ancestors(&canon, Unavailable)?;
+    Ok(canon)
+}
+
+fn protected_profile(path: &Path) -> ClockResult<PathBuf> {
+    valid(!path.as_os_str().is_empty())?;
+    let euid = current_euid();
+    let meta = fs::symlink_metadata(path).map_err(profile_io_err)?;
+    valid(
+        meta.is_file() && meta.len() <= 64 * 1024 && meta.uid() == euid && meta.mode() & 0o022 == 0,
+    )?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let pmeta = fs::symlink_metadata(parent).map_err(profile_io_err)?;
+    valid(pmeta.is_dir() && pmeta.uid() == euid && pmeta.mode() & 0o022 == 0)?;
+    let parent_canon = parent.canonicalize().map_err(profile_io_err)?;
+    check_ancestors(&parent_canon, InvalidProfile)?;
+    let name = path.file_name().ok_or(InvalidProfile)?;
+    Ok(parent_canon.join(name))
+}
+
+pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
+    let profile_path = protected_profile(path)?;
+    let bytes = fs::read(&profile_path).map_err(profile_io_err)?;
+    let raw = json_bytes(&bytes)?;
+    let p: Profile = serde_json::from_value(raw.clone()).map_err(|_| InvalidProfile)?;
+    valid(raw["place"] == json!(p.place) && p.place == Place::whole_world(p.place.world))?;
+    valid(
+        [&p.vault, &p.room, &p.lead, &p.carrier]
+            .into_iter()
+            .all(|s| id(s)),
+    )?;
+    valid(p.lead != p.carrier)?;
+    if let Some(table) = &p.table {
+        place(table)?;
+    }
+    p.paths(&profile_path)?;
+    Ok(p)
+}
+
+fn disjoint(a: &Path, b: &Path) -> bool {
+    !a.starts_with(b) && !b.starts_with(a)
+}
+
+impl Profile {
+    fn paths(&self, profile_path: &Path) -> ClockResult<()> {
+        for dir in [&self.new, &self.carrier_key, &self.lead_key] {
+            valid(dir.is_absolute() && dir.is_dir())?;
+        }
+        let new = canon_profile(&self.new)?;
+        let carrier_key = canon_profile(&self.carrier_key)?;
+        let lead_key = canon_profile(&self.lead_key)?;
+        valid(!profile_path.starts_with(&new))?;
+        valid(disjoint(&carrier_key, &lead_key))?;
+        valid(disjoint(&carrier_key, &new) && disjoint(&lead_key, &new))?;
+        valid(
+            self.seats.is_absolute()
+                && fs::metadata(&self.seats).is_ok_and(|m| m.file_type().is_socket()),
+        )?;
+        turn::preflight(&self.program, &self.harness, &self.resume).map_err(|_| InvalidProfile)
+    }
+
+    fn store(&self) -> ClockResult<Store> {
+        let home = PathBuf::from(env::var_os("HOME").ok_or(Unavailable)?);
+        let home = protected_home(&home)?;
+        let base = home.join(".oneiron");
+        let root = base.join("clock");
+        let state = root.join(&self.vault).join(self.place.world.to_hex());
+        for dir in [&self.new, &self.lead_key, &self.carrier_key] {
+            let canon = dir.canonicalize()?;
+            if !disjoint(&state, &canon) {
+                return Err(Unavailable);
+            }
+        }
+        self.installed()?;
+        if !base.try_exists()? {
+            record::create_dir(&base)?;
+        }
+        let meta = base.symlink_metadata()?;
+        if !meta.is_dir() || meta.uid() != current_euid() || meta.mode() & 0o022 != 0 {
+            return Err(Unavailable);
+        }
+        record::create_dir(&root)?;
+        record::create_dir(&root.join(&self.vault))?;
+        Store::open_clock(&root, &self.vault, &self.place.world.to_hex(), &self.room).map_err(|e| {
+            if e.kind() == io::ErrorKind::WouldBlock {
+                Busy
+            } else {
+                Unavailable
+            }
+        })
+    }
+
+    fn made(&self, key: &Path, person: &str, role: &str) -> ClockResult<Option<String>> {
+        let key = canon_profile(key)?;
+        let signer = OwnKey::open(&key).map_err(|_| InvalidProfile)?;
+        if key.with_added_extension("removed").exists() {
+            return Err(InvalidProfile);
+        }
+        let text = match fs::read_to_string(key.with_added_extension("made")) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(InvalidProfile),
+        };
+        let field = |name: &str| {
+            text.lines()
+                .rev()
+                .filter_map(|line| line.split_once('='))
+                .find_map(|(k, v)| (k == name).then_some(v))
+        };
+        let company = field("company").ok_or(InvalidProfile)?;
+        let expected = format!("{role}-{company}");
+        valid(key.file_name() == Some(expected.as_ref()))?;
+        valid(field("room") == Some(&self.room) && field("person") == Some(person))?;
+        valid(place(field("place").ok_or(InvalidProfile)?)? == self.place)?;
+        if role == "carrier" {
+            valid(json(field("key").ok_or(InvalidProfile)?)? == json!(signer.public()))?;
+        } else {
+            match (field("table"), self.table.as_deref()) {
+                (None, None) => {}
+                (Some(a), Some(b)) => valid(place(a)? == place(b)?)?,
+                _ => return Err(InvalidProfile),
+            }
+            if let Some(dir) = field("new_seat") {
+                valid(canon_profile(Path::new(dir))? == canon_profile(&self.new)?)?;
+            }
+        }
+        Ok(Some(company.to_owned()))
+    }
+
+    fn installed(&self) -> ClockResult<()> {
+        let lead_signer = OwnKey::open(&self.lead_key).map_err(|_| InvalidProfile)?;
+        let carrier_signer = OwnKey::open(&self.carrier_key).map_err(|_| InvalidProfile)?;
+        valid(lead_signer.public() != carrier_signer.public())?;
+        let lead = self.made(&self.lead_key, &self.lead, "lead")?;
+        let carrier = self.made(&self.carrier_key, &self.carrier, "carrier")?;
+        if let (Some(a), Some(b)) = (lead, carrier) {
+            valid(a == b)?;
+        }
+        turn::preflight(&self.program, &self.harness, &self.resume).map_err(|_| InvalidProfile)?;
+        let program = canon_profile(&self.program)?;
+        let lead_key = canon_profile(&self.lead_key)?;
+        let seats = canon_profile(&self.seats)?;
+        let mcp_path = self.new.join(".mcp.json");
+        turn::installed(
+            &mcp_path,
+            &program,
+            &lead_key,
+            &seats,
+            self.place,
+            &self.room,
+            self.table.as_deref(),
+        )
+        .map_err(|_| InvalidProfile)
+    }
+
+    fn prove_lead(&self) -> ClockResult<bool> {
+        let probe = ask(&self.seats, "call", &json!({}))?;
+        valid(probe["error"]["data"]["word"] == "host.door_not_the_owners_side")?;
+        let status = ask(&self.seats, "status", &json!({}))?;
+        valid(status["result"]["vault"] == self.vault)?;
+        let name = fresh_name();
+        let args = json!({"room":self.room,"after":null,"rows":1});
+        let reply = self.call(&self.lead_key, "talk.read.room", args, &name)?;
+        if reply["result"]["answer"] != "done" {
+            check_refusal_actor(&reply, &self.lead)?;
+            return Ok(false);
+        }
+        let r = &reply["result"]["receipt"];
+        let call = CallId::of(&[name.as_bytes()]);
+        valid(
+            r["actor"] == json!({"kind":"Person","id":self.lead})
+                && r["verb"] == "talk.read.room"
+                && r["place"] == json!(self.place)
+                && r["call"] == call.id().to_hex(),
+        )?;
+        Ok(true)
+    }
+
+    fn call(&self, key: &Path, verb: &str, args: Value, name: &str) -> ClockResult<Value> {
+        let params = json!({"place":self.place,"verb":verb,"args":args,"call":name});
+        let key = OwnKey::open(key).map_err(|_| InvalidProfile)?;
+        let (reply, _) = call_as(&self.seats, &key, &params.to_string())?;
+        Ok(reply)
+    }
+}
+
+#[derive(Deserialize)]
+struct Control {
+    gap_s: u64,
+    per_hour: u64,
+    deadline_s: u64,
+    stop_revision: String,
+    due_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Wake {
+    line: String,
+    taken: bool,
+    takes: u64,
+    #[serde(rename = "rows")]
+    _rows: u64,
+    clock: Option<Control>,
+}
+
+impl Wake {
+    fn live(&self) -> Option<&Control> {
+        let c = self.clock.as_ref()?;
+        if c.gap_s == 0 || c.per_hour == 0 || c.deadline_s == 0 || c.stop_revision.trim().is_empty()
+        {
+            return None;
+        }
+        c.gap_s.checked_mul(1000)?;
+        c.deadline_s.checked_mul(1000)?;
+        if !self.taken && self.due().is_some() {
+            return (!c.due_token.as_ref()?.trim().is_empty()).then_some(c);
+        }
+        if self.taken && self.taken_reason().is_some() {
+            return c
+                .due_token
+                .as_deref()
+                .is_none_or(|t| !t.trim().is_empty())
+                .then_some(c);
+        }
+        let quiet = !self.taken
+            && (self.line == "nothing due"
+                || self.line.starts_with("on a turn in the room: ")
+                || self
+                    .line
+                    .strip_prefix("not before ")
+                    .and_then(|rest| rest.split_once(": "))
+                    .is_some_and(|(s, _)| {
+                        !s.is_empty()
+                            && s.bytes().all(|b| b.is_ascii_digit())
+                            && s.parse::<u64>().is_ok()
+                    }));
+        (quiet && c.due_token.is_none()).then_some(c)
+    }
+
+    fn due(&self) -> Option<&str> {
+        self.line
+            .strip_prefix("due now: ")
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    fn taken_reason(&self) -> Option<&str> {
+        self.line
+            .strip_prefix("taken: ")
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    fn request(&self, p: &Profile, busy: bool) -> Option<Request> {
+        let c = self.live()?;
+        let reason = self.due()?.to_owned();
+        let session = fresh_name();
+        let call = format!(
+            "clock-take/{}/{}/{session}",
+            p.vault,
+            p.place.world.to_hex()
+        );
+        Some(Request {
+            session,
+            call,
+            lead: p.lead.clone(),
+            carrier: p.carrier.clone(),
+            due_token: c.due_token.clone()?,
+            reason,
+            prior_takes: self.takes,
+            gap_s: c.gap_s,
+            per_hour: c.per_hour,
+            busy,
+        })
+    }
+}
+
+enum Reply {
+    Done(Wake, String),
+    Refused,
+    Uncertain,
+}
+
+impl Profile {
+    fn wake(&self, verb: &str, name: &str) -> ClockResult<Reply> {
+        let args = json!({"room":self.room,"lead":self.lead,"page":64});
+        let reply = self.call(&self.carrier_key, verb, args, name)?;
+        let result = &reply["result"];
+        if reply.get("error").is_some() && reply.get("result").is_some() {
+            return Ok(Reply::Uncertain);
+        }
+        if reply["error"]["data"]["word"].is_string() {
+            check_refusal_actor(&reply, &self.carrier)?;
+            return Ok(Reply::Refused);
+        }
+        if result["answer"] != "done" {
+            return Ok(Reply::Uncertain);
+        }
+        let r = &result["receipt"];
+        valid(r["actor"] == json!({"kind":"Person","id":self.carrier}))?;
+        let call = CallId::of(&[name.as_bytes()]);
+        if r["call"] != call.id().to_hex() || r["verb"] != verb || r["place"] != json!(self.place) {
+            return Ok(Reply::Uncertain);
+        }
+        let receipt = r["id"].as_str().filter(|s| id(s)).ok_or(Unavailable)?;
+        let wake = serde_json::from_value(result["output"].clone()).map_err(|_| Unavailable)?;
+        Ok(Reply::Done(wake, receipt.to_owned()))
+    }
+
+    fn read(&self, prove: bool) -> ClockResult<Option<Wake>> {
+        self.installed()?;
+        if prove && !self.prove_lead()? {
+            return Ok(None);
+        }
+        match self.wake(READ, &fresh_name())? {
+            Reply::Done(w, _) if !w.taken => Ok(Some(w)),
+            _ => Ok(None),
+        }
+    }
+
+    // A slow challenge, filesystem or answer must never hold the watcher's stop path.
+    // Late read replies have no consumer and cannot subsequently grant permission.
+    fn fresh_within(&self, prove: bool, timeout: Duration) -> ClockResult<Option<Wake>> {
+        let p = self.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new().spawn(move || {
+            let _ = tx.send(p.read(prove));
+        })?;
+        match rx.recv_timeout(timeout) {
+            Ok(Err(InvalidProfile)) => Err(InvalidProfile),
+            Ok(Ok(w)) => Ok(w),
+            _ => Ok(None),
+        }
+    }
+
+    fn fresh(&self, prove: bool) -> ClockResult<Option<Wake>> {
+        self.fresh_within(prove, SECOND)
+    }
+
+    fn prove_lead_within(&self, timeout: Duration) -> ClockResult<bool> {
+        let p = self.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new().spawn(move || {
+            let _ = tx.send(p.prove_lead());
+        })?;
+        match rx.recv_timeout(timeout) {
+            Ok(Err(InvalidProfile)) => Err(InvalidProfile),
+            Ok(Ok(ok)) => Ok(ok),
+            _ => Ok(false),
+        }
+    }
+
+    fn continuing(&self, c: &Control) -> Option<Wake> {
+        let w = self.fresh(false).ok()??;
+        (w.live()?.stop_revision == c.stop_revision && !stopping()).then_some(w)
+    }
+}
+
+fn time() -> io::Result<Time> {
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, t: *mut [i64; 2]) -> i32;
+    }
+    let mut boot = [0; 2];
+    // SAFETY: Linux x86_64/aarch64 timespec is two longs; CLOCK_MONOTONIC is 1.
+    if unsafe { clock_gettime(1, &mut boot) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let wall = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(Time {
+        elapsed_ms: (boot[0] * 1000 + boot[1] / 1_000_000) as u64,
+        wall_ms: wall.as_millis() as u64,
+        boot_id: fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+            .trim()
+            .into(),
+    })
+}
+
+impl Profile {
+    fn serve(&self, profile_arg: &Path) -> ClockResult<()> {
+        let mut store = self.store()?;
+        store.recover(None)?;
+        let mut arming = true;
+        while !stopping() {
+            let tick = Instant::now();
+            // Reject mismatches at arming. After that, loss of the provisioned
+            // seat is a stop, not a successful exit or a reason to switch seats.
+            if arming {
+                self.installed()?;
+            }
+            let budget = if arming { 3 * SECOND } else { SECOND };
+            let read = match self.fresh_within(arming, budget) {
+                Err(InvalidProfile) if !arming => None,
+                result => result?,
+            };
+            if let Some(read) = read
+                && store.recover(Some(read.takes))?
+            {
+                arming = false;
+                if !stopping() {
+                    self.tick(profile_arg, &mut store, read)?;
+                }
+            }
+            // A long turn never accumulates a debt of missed ticks.
+            while !stopping() && tick.elapsed() < IDLE {
+                thread::sleep(
+                    IDLE.saturating_sub(tick.elapsed())
+                        .min(Duration::from_millis(50)),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn tick(&self, profile_arg: &Path, store: &mut Store, read: Wake) -> ClockResult<()> {
+        let Some(original) = read.live().filter(|_| read.due().is_some()) else {
+            return Ok(());
+        };
+        // Sample limits from C's fresh read before take; prove L only when
+        // admission would proceed (never polling L while refused by gap or cap).
+        let fresh = match self.fresh_within(false, 2 * SECOND) {
+            Ok(Some(w)) => w,
+            Ok(None) | Err(InvalidProfile) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let after_read = Instant::now();
+        let Some(c) = fresh
+            .live()
+            .filter(|c| c.stop_revision == original.stop_revision)
+        else {
+            return Ok(());
+        };
+        if original.due_token != c.due_token || read.takes != fresh.takes || stopping() {
+            return Ok(());
+        }
+        let Some(req) = fresh.request(self, false) else {
+            return Ok(());
+        };
+        let now = time()?;
+        let sample = Some((c.stop_revision.as_str(), c.deadline_s));
+        if !store.would_admit(&req, &now)? {
+            store.admit_with(&req, now, sample)?;
+            return Ok(());
+        }
+        match self.prove_lead_within(SECOND) {
+            Ok(true) => {}
+            Ok(false) | Err(InvalidProfile) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        if stopping() || after_read.elapsed() >= SECOND {
+            return Ok(());
+        }
+        if store.admit_with(&req, time()?, sample)? == Decision::Admit {
+            self.take(profile_arg, store, &req, c, after_read)?;
+        }
+        Ok(())
+    }
+
+    fn take(
+        &self,
+        profile_arg: &Path,
+        store: &mut Store,
+        req: &Request,
+        c: &Control,
+        before: Instant,
+    ) -> ClockResult<()> {
+        let lost = |s: &mut Store| {
+            s.close(&req.session, "no-take", None, None, None)
+                .map_err(Into::into)
+        };
+        // An fsync that outlives the read's authority cannot release a take.
+        if stopping() || before.elapsed() >= SECOND {
+            return lost(store);
+        }
+        match self.wake(TAKE, &req.call) {
+            Ok(Reply::Refused) => lost(store),
+            Ok(Reply::Done(w, _)) if !w.taken && w.takes >= req.prior_takes => lost(store),
+            Ok(Reply::Done(w, receipt)) if w.taken && w.takes == req.prior_takes + 1 => {
+                self.winner(profile_arg, store, req, c, w, receipt)
+            }
+            _ => store.recover(None).map(drop).map_err(Into::into),
+        }
+    }
+
+    fn winner(
+        &self,
+        profile_arg: &Path,
+        store: &mut Store,
+        req: &Request,
+        c: &Control,
+        w: Wake,
+        receipt: String,
+    ) -> ClockResult<()> {
+        let Some(reason) = w
+            .line
+            .strip_prefix("taken: ")
+            .filter(|s| !s.trim().is_empty())
+        else {
+            store.recover(None)?;
+            return Ok(());
+        };
+        // A room answer can supersede a timer between read and take. The take
+        // alone says which reason actually won; the original stop still vetoes it.
+        store.won(&req.session, w.takes, &receipt, reason)?;
+        if stopping()
+            || w.live()
+                .is_none_or(|now| now.stop_revision != c.stop_revision)
+        {
+            store.close(&req.session, "stopped-before-run", None, None, None)?;
+            return Ok(());
+        }
+        self.run(profile_arg, store, req, c, reason)
+    }
+
+    fn spec(
+        &self,
+        profile_arg: &Path,
+        session: &str,
+        deadline_s: u64,
+        reason: &str,
+    ) -> ClockResult<guard::Spec> {
+        let turn = turn::Turn {
+            program: self.program.clone(),
+            harness: self.harness.clone(),
+            new: self.new.clone(),
+            seats: self.seats.clone(),
+            lead_key: self.lead_key.clone(),
+            place: json!(self.place).to_string(),
+            room: self.room.clone(),
+            lead: self.lead.clone(),
+            resume: self.resume.clone(),
+            session: session.into(),
+            task: reason.into(),
+            table: self.table.clone(),
+        };
+        let mut args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
+        let program = if args.len() == 3 && args[0] == "host" && args[1] == "clock" {
+            env::current_exe()?
+        } else {
+            args = vec![
+                "host".into(),
+                "clock".into(),
+                profile_arg.as_os_str().to_os_string(),
+            ];
+            self.program.clone()
+        };
+        Ok(guard::Spec {
+            program,
+            cwd: self.new.clone(),
+            // Re-exec the same command; no additional command or argument can
+            // ask for a single turn. Only the watcher arranges the private gate.
+            args,
+            env: vec![
+                ("HOME".into(), env::var_os("HOME").ok_or(Unavailable)?),
+                (RUNNER.into(), "3".into()),
+            ],
+            input: serde_json::to_vec(&turn).map_err(|_| Unavailable)?,
+            deadline: Duration::from_secs(deadline_s),
+        })
+    }
+
+    fn run(
+        &self,
+        profile_arg: &Path,
+        store: &mut Store,
+        req: &Request,
+        c: &Control,
+        reason: &str,
+    ) -> ClockResult<()> {
+        let spec = self.spec(profile_arg, &req.session, c.deadline_s, reason)?;
+        let slot = store.slot()?;
+        let watch = Watch {
+            p: self,
+            c,
+            store: Mutex::new(store),
+            expires: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+        };
+        let mut start = None;
+        let mut failure = None;
+        let outcome = thread::scope(|scope| {
+            let (send, recv) = mpsc::channel();
+            let worker = scope.spawn(|| watch.monitor(recv));
+            let mut permit = |stage| {
+                let checked = Instant::now();
+                self.continuing(c)?;
+                if stage == Stage::Release {
+                    let at = Instant::now();
+                    if let Err(e) = watch.start(&req.session, at) {
+                        failure = Some(e);
+                        return None;
+                    }
+                    start = Some(at);
+                    if checked.elapsed() >= SECOND {
+                        return None;
+                    }
+                    send.send(at).ok()?;
+                }
+                start
+            };
+            let result = guard::supervise(spec, slot, &mut permit, &|| watch.stop());
+            drop(send);
+            worker.join().unwrap()?;
+            result
+        });
+        if let Some(err) = failure {
+            return Err(err.into());
+        }
+        let store = watch.store.into_inner().unwrap();
+        if start.is_none() {
+            store.close(&req.session, "stopped-before-run", None, None, None)?;
+            outcome?;
+            return Ok(());
+        }
+        match outcome {
+            Ok(o) => finish(store, &req.session, o)?,
+            Err(e) => {
+                store.recover(None)?;
+                return Err(e.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+// The guard samples only a latch and a short-held expiry, never waiting on the
+// door, a hook, or the journal. Only the release gate may write a start.
+struct Watch<'a> {
+    p: &'a Profile,
+    c: &'a Control,
+    store: Mutex<&'a mut Store>,
+    expires: Mutex<Option<Instant>>,
+    cancelled: AtomicBool,
+}
+
+impl Watch<'_> {
+    fn start(&self, session: &str, at: Instant) -> io::Result<()> {
+        self.store.lock().unwrap().start(session, time()?)?;
+        *self.expires.lock().unwrap() = Some(at + 2 * SECOND);
+        Ok(())
+    }
+
+    fn stop(&self) -> bool {
+        stopping()
+            || self.cancelled.load(Ordering::Acquire)
+            || self
+                .expires
+                .lock()
+                .unwrap()
+                .is_some_and(|end| Instant::now() >= end)
+    }
+
+    fn monitor(&self, recv: mpsc::Receiver<Instant>) -> io::Result<()> {
+        let Ok(start) = recv.recv() else {
+            return Ok(());
+        };
+        let mut next = start + SECOND;
+        while recv.recv_timeout(next.saturating_duration_since(Instant::now()))
+            == Err(mpsc::RecvTimeoutError::Timeout)
+        {
+            if self.stop() {
+                break;
+            }
+            let Some(w) = self.p.continuing(self.c) else {
+                break;
+            };
+            next += SECOND;
+            *self.expires.lock().unwrap() = Some(next + SECOND);
+            if let Some(req) = w.request(self.p, true) {
+                let result = time().and_then(|now| self.store.lock().unwrap().admit(&req, now));
+                if let Err(e) = result {
+                    self.cancelled.store(true, Ordering::Release);
+                    return Err(e);
+                }
+            }
+        }
+        self.cancelled.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+fn finish(store: &mut Store, session: &str, o: guard::Outcome) -> io::Result<()> {
+    let report = serde_json::from_slice::<turn::Outcome>(&o.report).ok();
+    let clean = o.status.is_some_and(|s| s.success()) && !o.killed;
+    let outcome = match o.cause {
+        Cause::Stopped | Cause::Denied => "stopped",
+        Cause::Deadline => "deadline",
+        Cause::Exited if clean && report.as_ref().is_some_and(turn::Outcome::succeeded) => {
+            "complete"
+        }
+        Cause::Exited => "failed",
+    };
+    let (code, signal, turn) = match report {
+        Some(t) => (t.code, t.signal, t.kept_turn),
+        None => (
+            o.status.and_then(|s| s.code()),
+            o.status.and_then(|s| s.signal()),
+            None,
+        ),
+    };
+    store.finish(
+        session,
+        outcome,
+        code,
+        signal,
+        Some(o.elapsed.as_millis() as u64),
+        turn.as_deref(),
+    )
+}
+
+const RUNNER: &str = "ONEIRON_CLOCK_GATE";
+
+// PID 2 of the guard's private namespace, with no public runner arguments. The
+// input pipe contains only the lead's Turn; the gate closes on every child exec.
+fn runner() -> io::Result<()> {
+    // The kit starts a hook before request_exec. Keep the gate and any other
+    // inherited descriptors out of that first hook as well as the harness.
+    unsafe extern "C" {
+        fn close_range(low: u32, high: u32, flags: i32) -> i32;
+    }
+    const CLOSE_RANGE_CLOEXEC: i32 = 4;
+    // SAFETY: scalar arguments, only setting close-on-exec in the private runner.
+    if unsafe { close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let turn: turn::Turn = serde_json::from_reader(io::stdin())?;
+    let outcome = turn::run_turn(&turn, &mut || guard::request_exec().unwrap_or(false));
+    serde_json::to_writer(io::stdout(), &outcome)?;
+    Ok(())
+}
+
+fn stopping() -> bool {
+    STOP.load(Ordering::Acquire)
+}
+extern "C" fn stop(_: i32) {
+    STOP.store(true, Ordering::Release);
+}
+
+fn is_socket_fd(fd: i32) -> bool {
+    unsafe extern "C" {
+        fn getsockopt(fd: i32, level: i32, optname: i32, optval: *mut i32, optlen: *mut u32)
+        -> i32;
+    }
+    const SOL_SOCKET: i32 = 1;
+    const SO_TYPE: i32 = 3;
+    const SOCK_STREAM: i32 = 1;
+    let mut kind = 0i32;
+    let mut len = std::mem::size_of::<i32>() as u32;
+    // SAFETY: valid pointers for querying the descriptor type of fd.
+    unsafe { getsockopt(fd, SOL_SOCKET, SO_TYPE, &mut kind, &mut len) == 0 && kind == SOCK_STREAM }
+}
+
+fn foreground(path: &Path) -> ClockResult<()> {
+    if std::process::id() == 2
+        && env::var_os(RUNNER).as_deref() == Some("3".as_ref())
+        && is_socket_fd(3)
+    {
+        return Ok(runner()?);
+    }
+    STOP.store(false, Ordering::Release);
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    for sig in [2, 15] {
+        // SAFETY: SIGINT and SIGTERM, static C handler with only a lock-free store.
+        if unsafe { signal(sig, stop as *const () as usize) } == usize::MAX {
+            return Err(Unavailable);
+        }
+    }
+    read_profile(path)?.serve(path)
+}
+
+pub fn main(args: &[&str]) -> ExitCode {
+    let (code, word) = match args {
+        [path] if !path.starts_with('-') => match foreground(Path::new(path)) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(InvalidProfile) => (2, "clock.invalid_profile"),
+            Err(Busy) => (1, "clock.busy"),
+            Err(Unavailable) => (1, "clock.unavailable"),
+        },
+        _ => (2, "usage: oneiron host clock PROFILE"),
+    };
+    eprintln!("{word}");
+    ExitCode::from(code)
+}

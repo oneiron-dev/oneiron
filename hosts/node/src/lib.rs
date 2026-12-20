@@ -19,6 +19,7 @@
 //! runner of guests inside this program.
 
 pub mod child;
+pub mod clock;
 pub mod door;
 pub mod fenced_code;
 pub mod fenced_js;

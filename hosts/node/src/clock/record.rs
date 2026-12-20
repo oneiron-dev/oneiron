@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{self, DirBuilder, File};
 use std::io::{Error, ErrorKind, Result, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize)]
@@ -65,6 +66,7 @@ pub(crate) struct Store {
     lock: File,
     journal: Journal,
     phase: Phase,
+    room: Option<String>,
 }
 
 fn invalid() -> Error {
@@ -78,7 +80,111 @@ fn require(ok: bool) -> Result<()> {
     ok.then_some(()).ok_or_else(invalid)
 }
 
+fn current_euid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: POSIX geteuid has no preconditions or side effects.
+    unsafe { geteuid() }
+}
+
+pub(crate) fn create_dir(path: &Path) -> Result<bool> {
+    let fresh = match DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(e),
+    };
+    let meta = fs::symlink_metadata(path)?;
+    require(meta.is_dir() && meta.uid() == current_euid() && meta.mode() & 0o077 == 0)?;
+    if fresh {
+        File::open(path.parent().ok_or_else(invalid)?)?.sync_all()?;
+    }
+    Ok(fresh)
+}
+
+// The JSONL representation keeps the original whole-journal checksum on the
+// same inode. This also detects losing an exact suffix of complete lines, or
+// truncation to zero. Both data and attribute are synced before the one rename.
+const HASH: &std::ffi::CStr = c"user.oneiron.clock";
+
+fn save_checksum(file: &File, hash: &[u8; 32]) -> Result<()> {
+    unsafe extern "C" {
+        fn fsetxattr(
+            fd: i32,
+            name: *const std::ffi::c_char,
+            value: *const u8,
+            n: usize,
+            flags: i32,
+        ) -> i32;
+    }
+    // SAFETY: live descriptor, terminated attribute name and 32 readable bytes.
+    let rc = unsafe {
+        fsetxattr(
+            file.as_raw_fd(),
+            HASH.as_ptr(),
+            hash.as_ptr(),
+            hash.len(),
+            0,
+        )
+    };
+    if rc < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn checksum(file: &File) -> Result<[u8; 32]> {
+    unsafe extern "C" {
+        fn fgetxattr(fd: i32, name: *const std::ffi::c_char, value: *mut u8, n: usize) -> isize;
+    }
+    let mut hash = [0; 32];
+    // SAFETY: live descriptor and name, with room for the indicated bytes.
+    let n = unsafe {
+        fgetxattr(
+            file.as_raw_fd(),
+            HASH.as_ptr(),
+            hash.as_mut_ptr(),
+            hash.len(),
+        )
+    };
+    require(n == 32)?;
+    Ok(hash)
+}
+
+fn private_file(path: &Path) -> Result<File> {
+    let meta = fs::symlink_metadata(path)?;
+    require(
+        meta.is_file()
+            && meta.uid() == current_euid()
+            && meta.mode() & 0o077 == 0
+            && meta.nlink() == 1,
+    )?;
+    File::open(path)
+}
+
+impl Journal {
+    fn lines(dir: &Path, vault: &str, world: &str) -> Result<Self> {
+        use std::io::{BufRead, BufReader};
+        let file = private_file(&dir.join("events.jsonl"))?;
+        let checksum = checksum(&file)?;
+        let mut events = Vec::new();
+        for line in BufReader::new(file).lines() {
+            let event: Value = serde_json::from_str(&line?)?;
+            require(event["vault"] == vault && event["world"] == world)?;
+            events.push(event);
+        }
+        require(checksum == file_hash(&serde_json::to_vec(&events)?))?;
+        Ok(Self {
+            vault: vault.into(),
+            world: world.into(),
+            events,
+            checksum,
+        })
+    }
+}
+
 impl Store {
+    #[allow(dead_code)]
     pub(crate) fn open(root: &Path, vault: &str, world: &str) -> Result<Self> {
         require(!vault.is_empty() && !world.is_empty())?;
         let key = Id::of(
@@ -86,23 +192,30 @@ impl Store {
             &[vault.as_bytes(), world.as_bytes()],
         );
         let dir = root.join(key.to_hex());
+        Self::open_at(dir, vault, world, None)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn open_clock(root: &Path, vault: &str, world: &str, room: &str) -> Result<Self> {
+        let dir = root.join(vault).join(world);
+        Self::open_at(dir, vault, world, Some(room.into()))
+    }
+
+    fn open_at(dir: PathBuf, vault: &str, world: &str, room: Option<String>) -> Result<Self> {
         // The directory is both the stable lock inode and the establishment marker. Only
         // its creator may initialize; losing the published file never resets a budget.
-        let fresh = match DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => true,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
-            Err(e) => return Err(e),
-        };
+        let fresh = create_dir(&dir)?;
         let lock = File::open(&dir)?;
         lock.try_lock()?;
         let journal = if fresh {
-            File::open(root)?.sync_all()?;
             Journal {
                 vault: vault.into(),
                 world: world.into(),
                 events: Vec::new(),
                 checksum: [0; 32],
             }
+        } else if room.is_some() {
+            Journal::lines(&dir, vault, world)?
         } else {
             let saved: Journal = serde_json::from_slice(&fs::read(dir.join("events.json"))?)?;
             require(saved.vault == vault && saved.world == world)?;
@@ -114,6 +227,7 @@ impl Store {
             lock,
             journal,
             phase: Phase::Ready,
+            room,
         };
         if fresh {
             store.publish()?;
@@ -127,6 +241,26 @@ impl Store {
         Ok(store)
     }
 
+    fn path(&self) -> PathBuf {
+        self.dir.join(if self.room.is_some() {
+            "events.jsonl"
+        } else {
+            "events.json"
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        if self.room.is_none() {
+            return Ok(serde_json::to_vec(&self.journal)?);
+        }
+        let mut bytes = Vec::new();
+        for event in self.events() {
+            serde_json::to_writer(&mut bytes, event)?;
+            bytes.push(b'\n');
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn slot(&self) -> Result<File> {
         self.lock.try_clone()
     }
@@ -136,7 +270,12 @@ impl Store {
     }
 
     fn last(&self) -> &Value {
-        self.events().last().unwrap_or(&Value::Null)
+        // Busy observations interleave with a live start and never advance it.
+        self.events()
+            .iter()
+            .rev()
+            .find(|event| event["kind"] != "refused")
+            .unwrap_or(&Value::Null)
     }
 
     fn check(&mut self) -> Result<()> {
@@ -144,7 +283,11 @@ impl Store {
         // error (including a failed directory sync), require a fresh open and recovery.
         require(self.phase != Phase::Failed)?;
         let phase = std::mem::replace(&mut self.phase, Phase::Failed);
-        require(fs::read(self.dir.join("events.json"))? == serde_json::to_vec(&self.journal)?)?;
+        if self.room.is_some() {
+            let file = private_file(&self.path())?;
+            require(checksum(&file)? == self.journal.checksum)?;
+        }
+        require(fs::read(self.path())? == self.encode()?)?;
         self.phase = phase;
         Ok(())
     }
@@ -152,20 +295,43 @@ impl Store {
     fn publish(&mut self) -> Result<()> {
         self.journal.checksum = file_hash(&serde_json::to_vec(self.events())?);
         let next = self.dir.join("events.next");
+        if next.symlink_metadata().is_ok() {
+            fs::remove_file(&next)?;
+        }
         let mut file = File::options()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&next)?;
-        file.write_all(&serde_json::to_vec(&self.journal)?)?;
+        file.write_all(&self.encode()?)?;
+        if self.room.is_some() {
+            save_checksum(&file, &self.journal.checksum)?;
+        }
         file.sync_all()?;
-        fs::rename(next, self.dir.join("events.json"))?;
+        fs::rename(next, self.path())?;
         self.lock.sync_all()
     }
 
-    fn append(&mut self, event: Value, phase: Phase) -> Result<()> {
+    fn stamp(&mut self, event: &mut Value) -> Result<()> {
+        if let Some(room) = &self.room {
+            event["vault"] = json!(self.journal.vault);
+            event["world"] = json!(self.journal.world);
+            event["room"] = json!(room);
+            if event["kind"] == "refused" {
+                event.as_object_mut().unwrap().remove("call");
+                event.as_object_mut().unwrap().remove("session");
+            } else if event["kind"] != "intent" {
+                for key in ["call", "lead", "carrier", "room"] {
+                    event[key] = self.last()[key].clone();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, mut event: Value, phase: Phase) -> Result<()> {
         self.phase = Phase::Failed;
+        self.stamp(&mut event)?;
         self.journal.events.push(event);
         if let Err(e) = self.publish() {
             self.journal.events.pop();
@@ -175,17 +341,33 @@ impl Store {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn would_admit(&self, req: &Request, now: &Time) -> Result<bool> {
+        Ok(self.block(req, now)?.is_none())
+    }
+
     pub(crate) fn admit(&mut self, req: &Request, now: Time) -> Result<Decision> {
+        self.admit_with(req, now, None)
+    }
+
+    pub(crate) fn admit_with(
+        &mut self,
+        req: &Request,
+        now: Time,
+        control: Option<(&str, u64)>,
+    ) -> Result<Decision> {
         self.check()?;
-        require(self.phase == Phase::Ready && !now.boot_id.is_empty())?;
+        require(self.phase == Phase::Ready || (req.busy && self.phase == Phase::Started))?;
+        require(!now.boot_id.is_empty())?;
         let mut event = serde_json::to_value(req)?;
         event["boot_id"] = json!(now.boot_id);
         event["elapsed_ms"] = json!(now.elapsed_ms);
         event["wall_ms"] = json!(now.wall_ms);
         if let Some(block) = self.block(req, &now)? {
             block.describe(&mut event);
-            if !same_block(self.last(), &event) {
-                self.append(event, Phase::Ready)?;
+            if !same_block(self.events().last().unwrap_or(&Value::Null), &event) {
+                let phase = std::mem::replace(&mut self.phase, Phase::Failed);
+                self.append(event, phase)?;
             }
             return Ok(block.rule);
         }
@@ -194,6 +376,10 @@ impl Store {
             e["kind"] == "intent" && (e["session"] == req.session || e["call"] == req.call)
         });
         require(!replay)?;
+        if let Some((revision, deadline)) = control {
+            event["stop_revision"] = json!(revision);
+            event["deadline_s"] = json!(deadline);
+        }
         event["kind"] = json!("intent");
         self.append(event, Phase::Taking)?;
         Ok(Decision::Admit)
@@ -241,13 +427,26 @@ impl Store {
         signal: Option<i32>,
         elapsed_ms: Option<u64>,
     ) -> Result<()> {
+        self.finish(session, outcome, code, signal, elapsed_ms, None)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        session: &str,
+        outcome: &str,
+        code: Option<i32>,
+        signal: Option<i32>,
+        elapsed_ms: Option<u64>,
+        turn: Option<&str>,
+    ) -> Result<()> {
         self.check()?;
         require(self.last()["session"] == session && !outcome.is_empty())?;
+        require(outcome != "complete" || turn.is_some())?;
         let no_run = code.is_none() && signal.is_none() && elapsed_ms.is_none();
         require(match outcome {
             "no-take" => self.phase == Phase::Taking && no_run,
             "stopped-before-run" => self.phase == Phase::Won && no_run,
-            "success" => {
+            "success" | "complete" => {
                 self.phase == Phase::Started
                     && code == Some(0)
                     && signal.is_none()
@@ -256,7 +455,7 @@ impl Store {
             _ => self.phase == Phase::Started && !(code.is_some() && signal.is_some()),
         })?;
         let end = json!({"kind":"end", "session":session, "outcome":outcome,
-            "code":code, "signal":signal, "elapsed_ms":elapsed_ms});
+            "code":code, "signal":signal, "elapsed_ms":elapsed_ms, "turn":turn});
         self.append(end, Phase::Ready)
     }
 
@@ -274,7 +473,7 @@ impl Store {
             _ => return Err(invalid()),
         };
         let end = json!({"kind":"end", "session":session, "outcome":outcome,
-            "code":null, "signal":null, "elapsed_ms":null});
+            "code":null, "signal":null, "elapsed_ms":null, "turn":null});
         self.append(end, Phase::Ready)?;
         Ok(true)
     }
@@ -288,7 +487,7 @@ impl Store {
             return Ok(false);
         }
         let event = json!({"kind":"uncertain", "session":pending["session"],
-            "call":pending["call"], "prior_takes":prior, "observed_takes":takes,
+            "call":pending["call"], "prior_takes":prior, "observed_takes":takes, "takes":takes,
             "resolved":resolved});
         self.append(
             event,

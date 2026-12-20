@@ -42,7 +42,7 @@ const MAX_HOOK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ROOM_PAGES: usize = 64;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Turn {
     pub(crate) program: PathBuf,
     pub(crate) harness: PathBuf,
@@ -58,7 +58,7 @@ pub(crate) struct Turn {
     pub(crate) table: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Outcome {
     pub(crate) code: Option<i32>,
     pub(crate) signal: Option<i32>,
@@ -311,6 +311,49 @@ fn validate_home() -> Result<OsString, &'static str> {
 fn same_existing_path(candidate: &str, expected_canon: &Path) -> bool {
     let path = Path::new(candidate);
     path.is_absolute() && fs::canonicalize(path).is_ok_and(|canon| canon == expected_canon)
+}
+
+#[allow(dead_code)]
+pub(super) fn preflight(program: &Path, harness: &Path, resume: &str) -> Result<(), &'static str> {
+    validate_exec(program, "invalid_program")?;
+    validate_exec(harness, "invalid_harness")?;
+    validate_session_and_resume(&host_door_client::fresh_name(), resume)
+}
+
+#[allow(dead_code)]
+pub(super) fn installed(
+    path: &Path,
+    program: &Path,
+    key: &Path,
+    seats: &Path,
+    place: Place,
+    room: &str,
+    table: Option<&str>,
+) -> Result<(), &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "invalid_mcp_config")?;
+    if !meta.file_type().is_file() || meta.len() > MAX_MCP_BYTES {
+        return Err("invalid_mcp_config");
+    }
+    let text = fs::read_to_string(path).map_err(|_| "invalid_mcp_config")?;
+    let root: Value = serde_json::from_str(&text).map_err(|_| "invalid_mcp_config")?;
+    let server = mcp_oneiron_server(&root)?;
+    validate_mcp_command_and_args(server, program, key)?;
+    let expected_table = validate_table(table)?;
+    let kit = validate_mcp_env(server, key, seats, place, room, expected_table)?;
+    if expected_table.is_some()
+        && server
+            .get("env")
+            .and_then(Value::as_object)
+            .and_then(|env| env.get("ONEIRON_TABLE"))
+            .is_none()
+    {
+        return Err("invalid_mcp_config");
+    }
+    kit.harness
+        .as_deref()
+        .is_none_or(|h| h == "claude-code")
+        .then_some(())
+        .ok_or("invalid_harness")
 }
 
 fn validate_mcp(

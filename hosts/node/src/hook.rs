@@ -1141,7 +1141,7 @@ fn kept_by_live(text: &str) -> bool {
     let (ours, our_boot) = here.split_once(' ').unwrap_or((here.as_str(), "-"));
     text.lines().filter_map(|l| l.trim().strip_prefix(KEPT_BY)).filter_map(|k| k.split_once(' ')).any(|(process, machine)| {
         let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
-        if m != ours || m == "-" {
+        if !same_machine(m, boot, ours, our_boot) {
             return true;
         }
         boot == our_boot && lives(process)
@@ -1201,7 +1201,7 @@ fn harness_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
     // a process of the machine `<machine> <boot>`: Some(why) gone, Some(None) lives, None when not looked at from here
     let look = |process: &str, machine: &str, whose: &str| -> Option<Option<String>> {
         let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
-        if m != ours || m == "-" {
+        if !same_machine(m, boot, ours, our_boot) {
             return None;
         }
         if boot != our_boot && boot != "-" {
@@ -1276,12 +1276,35 @@ pub const ENDED_WITHOUT_END: &str = "an earlier session of this seat ended witho
 /// The words a turn so closed is ended with (its end's "done and said"); the finding follows.
 pub const ENDED_WITHOUT_END_MARK: &str = "ENDED WITHOUT AN END: ";
 
-/// This machine, as a mark names it: its machine id and the id of its boot (Linux; `-` for one not read).
-fn this_machine() -> String {
-    let read = |path: &str| std::fs::read_to_string(path).map(|t| t.trim().to_string()).ok().filter(|t| !t.is_empty() && !t.contains(char::is_whitespace));
-    let machine = read("/etc/machine-id").unwrap_or_else(|| "-".into());
-    let boot = read("/proc/sys/kernel/random/boot_id").unwrap_or_else(|| "-".into());
+/// Whether a mark's `<machine> <boot>` belongs to this machine (`ours`, `our_boot`): matching
+/// non-`-` machine ids, or matching non-`-` boot ids when either machine id is `-`.
+fn same_machine(m: &str, boot: &str, ours: &str, our_boot: &str) -> bool {
+    if m != "-" && ours != "-" {
+        m == ours
+    } else {
+        boot != "-" && boot == our_boot
+    }
+}
+
+/// A machine mark `<machine> <boot>` read from `machine_path` and `boot_path` (Linux; when the
+/// machine id file is absent, falls back to the boot id so same-boot processes stay identifiable,
+/// and `-` when neither is read).
+fn machine_from(machine_path: &str, boot_path: &str) -> String {
+    let read = |path: &str| {
+        std::fs::read_to_string(path)
+            .map(|t| t.trim().to_string())
+            .ok()
+            .filter(|t| !t.is_empty() && !t.contains(char::is_whitespace))
+    };
+    let boot = read(boot_path).unwrap_or_else(|| "-".into());
+    let machine = read(machine_path).unwrap_or_else(|| boot.clone());
     format!("{machine} {boot}")
+}
+
+/// This machine, as a mark names it: its machine id and the id of its boot (Linux; `-` for one
+/// not read).
+fn this_machine() -> String {
+    machine_from("/etc/machine-id", "/proc/sys/kernel/random/boot_id")
 }
 
 /// THE SERVER'S BEAT: the door's MCP server renews the mark of its own start's open turn (the mark's time of change),
@@ -1316,7 +1339,7 @@ fn server_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
     let checkable = match theirs {
         // a mark made before this row: its start ran where its key folder is, as every start did then
         None => true,
-        Some((m, _)) => m == ours && m != "-",
+        Some((m, b)) => same_machine(m, b, ours, our_boot),
     };
     if !checkable || server.is_none() {
         let age = beat_age?;
@@ -1529,11 +1552,25 @@ fn end_session(folder: &std::path::Path, session: &str, place: Option<&str>, roo
     Ok(Some(turn.to_string()))
 }
 
+/// This process's PID as `/proc` names it (`/proc/self`), matching `/proc/<pid>` even inside a
+/// child PID namespace sharing an outer `/proc`.
+fn self_proc_pid() -> u32 {
+    std::fs::read_link("/proc/self")
+        .ok()
+        .and_then(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse().ok())
+        })
+        .filter(|&pid| pid > 0)
+        .unwrap_or_else(std::process::id)
+}
+
 /// This process and its ancestors up to the first, nearest first, each `<pid>/<its start time>` (Linux's /proc; none
 /// elsewhere): a pid is given again once its process ended, with its start time it names one process.
 fn lineage() -> Vec<String> {
     let mut out = Vec::new();
-    let mut pid = std::process::id();
+    let mut pid = self_proc_pid();
     while pid > 1 && out.len() < 64 {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { break };
         let Some(after) = stat.rfind(')').map(|i| &stat[i + 1..]) else { break };
@@ -5226,5 +5263,78 @@ mod tests {
         assert_eq!(map.len(), heads.len());
         let map_end: usize = map.iter().map(|l| l.chars().count() + 1).sum();
         assert!(map_end > START_HEAD_WITHIN && map_end <= START_SHOWN, "the head with every call ends at {map_end}");
+    }
+
+    #[test]
+    fn machine_fallback_and_proc_self_lineage_identify_local_dead_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-machine-id");
+        let empty = dir.path().join("empty-machine-id");
+        let fixed = dir.path().join("machine-id");
+        let boot = dir.path().join("boot-id");
+        std::fs::write(&empty, "  \n").unwrap();
+        std::fs::write(&fixed, "abc123\n").unwrap();
+        std::fs::write(&boot, "boot-uuid-1\n").unwrap();
+
+        assert_eq!(
+            machine_from(missing.to_str().unwrap(), boot.to_str().unwrap()),
+            "boot-uuid-1 boot-uuid-1"
+        );
+        assert_eq!(
+            machine_from(empty.to_str().unwrap(), boot.to_str().unwrap()),
+            "boot-uuid-1 boot-uuid-1"
+        );
+        assert_eq!(
+            machine_from(fixed.to_str().unwrap(), boot.to_str().unwrap()),
+            "abc123 boot-uuid-1"
+        );
+        assert_eq!(
+            machine_from(missing.to_str().unwrap(), missing.to_str().unwrap()),
+            "- -"
+        );
+        assert_eq!(
+            machine_from(fixed.to_str().unwrap(), missing.to_str().unwrap()),
+            "abc123 -"
+        );
+
+        assert!(same_machine("m1", "b1", "m1", "b1"));
+        assert!(same_machine("m1", "b1", "m1", "b2"));
+        assert!(!same_machine("c1", "b1", "c2", "b1"));
+        assert!(!same_machine("m1", "b1", "m2", "b2"));
+        assert!(same_machine("-", "b1", "b1", "b1"));
+        assert!(same_machine("-", "b1", "m1", "b1"));
+        assert!(!same_machine("-", "b1", "m1", "b2"));
+        assert!(!same_machine("-", "-", "-", "-"));
+
+        let here = this_machine();
+        let (_, our_boot) = here.split_once(' ').unwrap();
+        assert_ne!(
+            our_boot, "-",
+            "Linux /proc/sys/kernel/random/boot_id is readable"
+        );
+        assert!(
+            !here.starts_with('-'),
+            "missing /etc/machine-id must fall back to boot_id: {here}"
+        );
+        let me = lineage().remove(0);
+        let (pid_str, _) = me.split_once('/').unwrap();
+        assert_eq!(pid_str.parse::<u32>().unwrap(), self_proc_pid());
+
+        let legacy_dead =
+            format!("s1\n1\n{me}\n{MACHINE}- {our_boot}\n{HARNESS}999999999/1\n");
+        assert!(
+            harness_gone(&legacy_dead, Some(0)).is_some(),
+            "legacy `- <boot>` mark with dead harness on this boot is closed immediately"
+        );
+        let far_boot =
+            format!("s1\n1\n{me}\n{MACHINE}- other-boot\n{HARNESS}999999999/1\n");
+        assert_eq!(
+            harness_gone(&far_boot, Some(0)),
+            None,
+            "unknown machine with another boot defers to beat bound"
+        );
+        let dead_server =
+            format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}- {our_boot}\n");
+        assert!(server_gone(&dead_server, Some(0)).is_some());
     }
 }

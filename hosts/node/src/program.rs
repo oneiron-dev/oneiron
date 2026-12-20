@@ -176,6 +176,7 @@ pub fn main_with_ports(
         ["host", "init", "zsh", rest @ ..] => crate::init_zsh_path::main(program.name, rest),
         ["host", "init", "fish", rest @ ..] => crate::init_fish_path::main(program.name, rest),
         ["host", "init", rest @ ..] => crate::host_install::main(rest),
+        ["host", "clock", rest @ ..] => crate::clock::main(rest),
         ["host", "update", rest @ ..] => crate::update::main(rest),
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
@@ -256,6 +257,7 @@ fn runner_line(runner: bool, python: bool) -> &'static str {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
+        eprintln!("usage: {p} host clock PROFILE");
         eprintln!(
             "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>"
         );
