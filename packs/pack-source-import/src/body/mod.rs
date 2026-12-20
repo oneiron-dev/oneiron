@@ -8,14 +8,20 @@ mod read;
 mod run;
 
 use crate::declaration::declaration;
-use crate::forms::{Adapter, Attach, BatchState, Counts, DescribeAsked, Described, Format, ItemState, SourceNamed, SourceState, SourceStated, UploadNamed, UploadPut, Uploaded};
+use crate::forms::{
+    Adapter, Attach, BatchState, Counts, DescribeAsked, Described, Format, ItemState, SourceNamed,
+    SourceState, SourceStated, UploadNamed, UploadPut, Uploaded,
+};
 use crate::{keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint,
+    Pin, read_input,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -93,12 +99,20 @@ pub(crate) struct ItemRow {
 impl ItemRow {
     /// Every earlier state of the item this row remembers, oldest first.
     pub fn chain(&self) -> Vec<Earlier> {
-        self.older.iter().cloned().chain(self.before.clone()).collect()
+        self.older
+            .iter()
+            .cloned()
+            .chain(self.before.clone())
+            .collect()
     }
 
     /// This row as the version a later batch's undo brings back.
     pub fn earlier(&self) -> Earlier {
-        Earlier { document: self.document, batch: self.batch, grew: self.grew }
+        Earlier {
+            document: self.document,
+            batch: self.batch,
+            grew: self.grew,
+        }
     }
 }
 
@@ -154,7 +168,15 @@ pub(crate) struct FoundRow {
 pub(crate) const FOUND_UNDER: &[u8] = b"/call/";
 
 pub(crate) fn found_key(document: Id, n: u32) -> RowKey {
-    RowKey::new(kinds::FOUND_CALL, [document.to_stored().as_slice(), FOUND_UNDER, &n.to_be_bytes()].concat())
+    RowKey::new(
+        kinds::FOUND_CALL,
+        [
+            document.to_stored().as_slice(),
+            FOUND_UNDER,
+            &n.to_be_bytes(),
+        ]
+        .concat(),
+    )
 }
 
 /// The stable segment id of a document's turn: its item (the page of `Read::Document`'s ids) and its place.
@@ -163,7 +185,10 @@ pub(crate) fn turn_segment(page: &str, turn: u32) -> String {
 }
 
 pub(crate) fn landed_key(document: Id) -> RowKey {
-    RowKey::new(kinds::LANDED, [document.to_stored().as_slice(), b"/landed"].concat())
+    RowKey::new(
+        kinds::LANDED,
+        [document.to_stored().as_slice(), b"/landed"].concat(),
+    )
 }
 
 pub(crate) fn document_key(id: Id) -> RowKey {
@@ -182,7 +207,10 @@ pub(crate) fn item_key(source: Id, item: Id) -> RowKey {
 
 /// The id of an item: the source and the source's own id of it.
 pub(crate) fn item_id(source: Id, own_id: &str) -> Id {
-    Id::of(purposes::ITEM_KEY, &[&source.to_stored(), own_id.as_bytes()])
+    Id::of(
+        purposes::ITEM_KEY,
+        &[&source.to_stored(), own_id.as_bytes()],
+    )
 }
 
 pub(crate) fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
@@ -194,7 +222,19 @@ pub(crate) fn encode<T: Serialize>(output: &T) -> Vec<u8> {
 }
 
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
-    Ok(Answer { output: encode(output), batch, ..Answer::default() })
+    Ok(Answer {
+        output: encode(output),
+        batch,
+        ..Answer::default()
+    })
+}
+
+/// Whether an upload at this act's place is readable by this caller (`Bytes`), absent at this
+/// place (`Missing`), or held by another importer without Owner access (`NotTheirs`).
+pub(crate) enum UploadAccess {
+    Bytes(RowKey, Vec<u8>),
+    Missing,
+    NotTheirs,
 }
 
 /// What the body reads through: the act's context, its narrowed view and the core's calls.
@@ -214,7 +254,11 @@ impl Act<'_> {
     }
 
     pub fn kind(&self, name: &Name) -> &KindDecl {
-        self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+        self.decl
+            .kinds
+            .iter()
+            .find(|kind| &kind.name == name)
+            .expect("a kind this pack declares")
     }
 
     /// The pack's own job, as the core started it: inside the pack's own act, another pack's body that calls back
@@ -225,12 +269,23 @@ impl Act<'_> {
 
     /// The proved writer of this act and its moment, for every row the act writes.
     pub fn writer(&self) -> WriteContext {
-        WriteContext { writer: self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at }
+        WriteContext {
+            writer: self.memory().writer().unwrap_or(Writer {
+                id: self.cx.actor.id,
+                class: WriterClass::Outside,
+            }),
+            at: self.cx.at,
+        }
     }
 
     /// A row of one of the pack's own tables, in its stored form by name, at the act's place.
     pub fn row<T: Serialize>(&self, key: RowKey, kind: Name, value: &T) -> Result<Draft, Refusal> {
-        Draft::in_form(key, kind.clone(), self.place, value).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("a row of {kind} does not encode")))
+        Draft::in_form(key, kind.clone(), self.place, value).or_else(|_| {
+            refuse(
+                words::INPUT_UNREADABLE,
+                format!("a row of {kind} does not encode"),
+            )
+        })
     }
 
     /// A row of the pack's own by its key, as this act's view gives it and inside the act's place: a row out of
@@ -245,31 +300,53 @@ impl Act<'_> {
 
     /// [`Act::own`] with the place the row stands at.
     pub fn placed<T: Serialize + DeserializeOwned>(&self, key: &RowKey) -> Option<(Place, T)> {
-        let row = self.view.get(key).filter(|row| row.place.is_inside(&self.place))?;
+        let row = self
+            .view
+            .get(key)
+            .filter(|row| row.place.is_inside(&self.place))?;
         Some((row.place, row.read_in_form().ok()?))
     }
 
     /// This act at a place inside its own: the place of the source or the batch it works on. What a run lands
     /// stands where its source stands, never at the wider place of the call.
     pub fn at(&self, place: Place) -> Act<'_> {
-        Act { decl: self.decl, cx: self.cx, view: self.view, core: self.core, place }
+        Act {
+            decl: self.decl,
+            cx: self.cx,
+            view: self.view,
+            core: self.core,
+            place,
+        }
+    }
+
+    /// True when the row belongs to this act's actor or this act's Owner branch is open
+    /// (`CoreCalls::owner_access`).
+    pub fn is_theirs(&self, by: Id) -> bool {
+        by == self.cx.actor.id || self.core.owner_access().is_open()
     }
 
     /// What a person handed in, attached or ran is theirs: it is taken, detached, discarded or undone by that
-    /// person or by an Owner, whoever else holds the verb. The pack's own job takes nothing of a person's.
-    /// The Owner's exception is a call the Owner decided: inside an Owner's act, another pack's body calling this
-    /// verb chose its arguments, and is no Owner (core-pack-api `ActContext::actor_is_owner`).
+    /// person or with Owner access, whoever else holds the verb. The pack's own job takes nothing of a person's.
     pub fn theirs(&self, by: Id, what: &str) -> Result<(), Refusal> {
-        if by == self.cx.actor.id || (!self.core.called_by_a_body() && self.cx.actor_is_owner(&self.core.owners()?)) {
+        if self.is_theirs(by) {
             return Ok(());
         }
-        refuse(words::NOT_THE_IMPORTERS, format!("{what} is another importer's: its importer or an Owner does this"))
+        refuse(
+            words::NOT_THE_IMPORTERS,
+            format!("{what} is another importer's: its importer or an Owner does this"),
+        )
     }
 
     /// Every row of one of the pack's own tables under a prefix, inside the call's place, with the rest of its key.
-    pub fn own_under<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
+    pub fn own_under<T: Serialize + DeserializeOwned>(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Vec<(Vec<u8>, T)> {
         let rows = self.view.scan(table, prefix).into_iter();
-        rows.filter(|(_, row)| row.place.is_inside(&self.place)).filter_map(|(key, row)| Some((key[prefix.len()..].to_vec(), row.read_in_form().ok()?))).collect()
+        rows.filter(|(_, row)| row.place.is_inside(&self.place))
+            .filter_map(|(key, row)| Some((key[prefix.len()..].to_vec(), row.read_in_form().ok()?)))
+            .collect()
     }
 
     /// What stands of a landed document's words. `None` once the document was erased or deleted: the row went
@@ -281,16 +358,38 @@ impl Act<'_> {
     /// The items of one source, by their id, each with the version a batch expects when it writes the row again.
     pub fn ledger(&self, source: Id) -> BTreeMap<Id, Kept> {
         let prefix = source.to_stored();
-        let rows = self.view.scan(&kinds::ITEM, &prefix).into_iter().filter(|(_, row)| row.place.is_inside(&self.place));
-        rows.filter_map(|(key, row)| Some((Id::from_stored(&key[prefix.len()..])?, Kept { version: row.version(), row: row.read_in_form().ok()? }))).collect()
+        let rows = self
+            .view
+            .scan(&kinds::ITEM, &prefix)
+            .into_iter()
+            .filter(|(_, row)| row.place.is_inside(&self.place));
+        rows.filter_map(|(key, row)| {
+            Some((
+                Id::from_stored(&key[prefix.len()..])?,
+                Kept {
+                    version: row.version(),
+                    row: row.read_in_form().ok()?,
+                },
+            ))
+        })
+        .collect()
     }
 
     /// An item's row in a batch, expected as this act read it (absent, or at that version): of two runs of one
     /// source at one moment the second is refused stale, so no item lands twice.
-    pub fn put_item(&self, batch: Batch, source: Id, item: Id, read: Option<&Kept>, row: &ItemRow) -> Result<Batch, Refusal> {
+    pub fn put_item(
+        &self,
+        batch: Batch,
+        source: Id,
+        item: Id,
+        read: Option<&Kept>,
+        row: &ItemRow,
+    ) -> Result<Batch, Refusal> {
         let key = item_key(source, item);
         let expected = read.map_or(Expected::Absent, |kept| Expected::Version(kept.version));
-        Ok(batch.expect(key.clone(), expected).put(self.row(key, kinds::ITEM, row)?))
+        Ok(batch
+            .expect(key.clone(), expected)
+            .put(self.row(key, kinds::ITEM, row)?))
     }
 
     /// True while the view gives the document: not archived, not erased, not out of this reader's reach.
@@ -300,51 +399,135 @@ impl Act<'_> {
 
     /// One bound of `import.parse.bounds`: the value in force, else the key's default; never below zero.
     pub fn bound(&self, name: &str) -> usize {
-        let default = || self.decl.keys.iter().find(|key| key.name == keys::PARSE_BOUNDS).and_then(|key| key.default.as_map()?.get(name)?.as_int());
-        let set = self.cx.settings.get(&keys::PARSE_BOUNDS).and_then(|value| value.as_map()?.get(name)?.as_int());
+        let default = || {
+            self.decl
+                .keys
+                .iter()
+                .find(|key| key.name == keys::PARSE_BOUNDS)
+                .and_then(|key| key.default.as_map()?.get(name)?.as_int())
+        };
+        let set = self
+            .cx
+            .settings
+            .get(&keys::PARSE_BOUNDS)
+            .and_then(|value| value.as_map()?.get(name)?.as_int());
         usize::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(usize::MAX)
     }
 
     /// `import.archive.entries_ask`: the most entries an archive may declare.
     pub fn archive_entries(&self) -> u64 {
-        let default = || self.decl.keys.iter().find(|key| key.name == keys::ARCHIVE_ENTRIES_ASK).and_then(|key| key.default.as_int());
-        let set = self.cx.settings.get(&keys::ARCHIVE_ENTRIES_ASK).and_then(|value| value.as_int());
+        let default = || {
+            self.decl
+                .keys
+                .iter()
+                .find(|key| key.name == keys::ARCHIVE_ENTRIES_ASK)
+                .and_then(|key| key.default.as_int())
+        };
+        let set = self
+            .cx
+            .settings
+            .get(&keys::ARCHIVE_ENTRIES_ASK)
+            .and_then(|value| value.as_int());
         u64::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(0)
     }
 
     /// `import.tools.land`: whether a tool call found in a history lands as a row. Off unless it is set.
     pub fn tools_land(&self) -> bool {
-        self.cx.settings.get(&keys::TOOLS_LAND).and_then(|value| value.as_bool()).unwrap_or(false)
+        self.cx
+            .settings
+            .get(&keys::TOOLS_LAND)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Look up an upload standing AT this act's place and authorize this caller before reading its
+    /// bytes. Absent and unauthorized uploads stay distinct as [`UploadAccess`] variants so writes
+    /// refuse each by its word while `import.plan` answers the same empty plan for both.
+    pub fn upload_access(&self, upload: Id) -> Result<UploadAccess, Refusal> {
+        let key = RowKey::by_id(kinds::UPLOAD, upload);
+        let Some((_, row)) = self
+            .placed::<UploadRow>(&key)
+            .filter(|(place, _)| *place == self.place)
+        else {
+            return Ok(UploadAccess::Missing);
+        };
+        if !self.is_theirs(row.by) {
+            return Ok(UploadAccess::NotTheirs);
+        }
+        let bytes = self.core.read_blob(
+            self.view,
+            &key,
+            &row.hash,
+            core_pack_api::rows::store::ByteRange {
+                from: 0,
+                len: row.len,
+            },
+        )?;
+        Ok(UploadAccess::Bytes(key, bytes))
     }
 
     /// The bytes of an upload this act's view gives, when the upload stands AT the act's place (a run's place is
     /// its source's: a file handed in at a narrower place is no upload of a wider source) and is the caller's own
-    /// or the caller is an Owner.
+    /// or the act has Owner access.
     pub fn upload_bytes(&self, upload: Id) -> Result<(RowKey, Vec<u8>), Refusal> {
-        let key = RowKey::by_id(kinds::UPLOAD, upload);
-        let Some((_, row)) = self.placed::<UploadRow>(&key).filter(|(place, _)| *place == self.place) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place: a file is handed in at the place of the source that reads it") };
-        self.theirs(row.by, "the upload")?;
-        let bytes = self.core.read_blob(self.view, &key, &row.hash, core_pack_api::rows::store::ByteRange { from: 0, len: row.len })?;
-        Ok((key, bytes))
+        match self.upload_access(upload)? {
+            UploadAccess::Bytes(key, bytes) => Ok((key, bytes)),
+            UploadAccess::Missing => refuse(
+                words::NO_SUCH_UPLOAD,
+                "no upload with that id at this place: a file is handed in at the place of the source that reads it",
+            ),
+            UploadAccess::NotTheirs => refuse(
+                words::NOT_THE_IMPORTERS,
+                "the upload is another importer's: its importer or an Owner does this",
+            ),
+        }
     }
 
     fn upload_put(&self, args: UploadPut) -> Result<Answer, Refusal> {
         if args.bytes.is_empty() || args.bytes.len() > UPLOAD_BYTES_CEILING {
-            return refuse(words::OVER_CEILING, format!("a file handed in has at least one byte and at most {UPLOAD_BYTES_CEILING} (the ceiling of one upload)"));
+            return refuse(
+                words::OVER_CEILING,
+                format!(
+                    "a file handed in has at least one byte and at most {UPLOAD_BYTES_CEILING} (the ceiling of one upload)"
+                ),
+            );
         }
         let upload = Id::of(purposes::UPLOAD, &[&self.cx.act.to_stored()]);
         let key = RowKey::by_id(kinds::UPLOAD, upload);
         let len = args.bytes.len() as u64;
         let hash = self.core.stage_blob(&args.bytes)?;
-        let row = self.row(key.clone(), kinds::UPLOAD, &UploadRow { len, hash, by: self.cx.actor.id, written_from: Vec::new() })?;
-        done(&Uploaded { upload, len }, Batch::new().put(row).use_blob(key, hash))
+        let row = self.row(
+            key.clone(),
+            kinds::UPLOAD,
+            &UploadRow {
+                len,
+                hash,
+                by: self.cx.actor.id,
+                written_from: Vec::new(),
+            },
+        )?;
+        done(
+            &Uploaded { upload, len },
+            Batch::new().put(row).use_blob(key, hash),
+        )
     }
 
     fn upload_discard(&self, args: UploadNamed) -> Result<Answer, Refusal> {
         let key = RowKey::by_id(kinds::UPLOAD, args.upload);
-        let Some(row) = self.own::<UploadRow>(&key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
+        let Some(row) = self.own::<UploadRow>(&key) else {
+            return refuse(
+                words::NO_SUCH_UPLOAD,
+                "no upload with that id at this place",
+            );
+        };
         self.theirs(row.by, "the upload")?;
-        done(&Uploaded { upload: args.upload, len: row.len }, Batch::new().delete(key))
+        done(
+            &Uploaded {
+                upload: args.upload,
+                len: row.len,
+            },
+            Batch::new().delete(key),
+        )
     }
 
     /// A shipped adapter is attached as it is named. A filler is asked to describe itself first: a pack that does
@@ -353,25 +536,65 @@ impl Act<'_> {
         let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
         let mut names_its_readers = false;
         match &args.adapter {
-            Adapter::Shipped(Format::Pdf) => return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)"),
+            Adapter::Shipped(Format::Pdf) => {
+                return refuse(
+                    words::PDF_NOT_CARRIED,
+                    "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)",
+                );
+            }
             Adapter::Shipped(_) => {}
-            Adapter::Filler(pack) => match run::ask::<Described>(self, pack, port::DESCRIBE, encode(&DescribeAsked { source }))? {
+            Adapter::Filler(pack) => match run::ask::<Described>(
+                self,
+                pack,
+                port::DESCRIBE,
+                encode(&DescribeAsked { source }),
+            )? {
                 Err(held) => return Ok(Answer::waiting_on(held)),
-                Ok(described) if args.standing && !described.can_stay_attached => return refuse(words::CANNOT_STAY_ATTACHED, format!("the source of the pack {pack} says it cannot stay attached: attach it for one run")),
+                Ok(described) if args.standing && !described.can_stay_attached => {
+                    return refuse(
+                        words::CANNOT_STAY_ATTACHED,
+                        format!(
+                            "the source of the pack {pack} says it cannot stay attached: attach it for one run"
+                        ),
+                    );
+                }
                 Ok(described) => names_its_readers = described.names_its_readers,
             },
         }
-        let row = SourceRow { adapter: args.adapter, standing: args.standing, state: SourceState::Attached, by: self.cx.actor.id, names_its_readers };
-        done(&SourceStated { source, state: row.state }, Batch::new().put(self.row(source_key(source), kinds::SOURCE, &row)?))
+        let row = SourceRow {
+            adapter: args.adapter,
+            standing: args.standing,
+            state: SourceState::Attached,
+            by: self.cx.actor.id,
+            names_its_readers,
+        };
+        done(
+            &SourceStated {
+                source,
+                state: row.state,
+            },
+            Batch::new().put(self.row(source_key(source), kinds::SOURCE, &row)?),
+        )
     }
 
     /// A detach keeps every row the source brought; a run of a detached source is refused.
     fn source_detach(&self, args: SourceNamed) -> Result<Answer, Refusal> {
         let key = source_key(args.source);
-        let Some((place, mut row)) = self.placed::<SourceRow>(&key) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+        let Some((place, mut row)) = self.placed::<SourceRow>(&key) else {
+            return refuse(
+                words::NO_SUCH_SOURCE,
+                "no source with that id at this place",
+            );
+        };
         self.theirs(row.by, "the source")?;
         row.state = SourceState::Detached;
-        done(&SourceStated { source: args.source, state: row.state }, Batch::new().put(self.at(place).row(key, kinds::SOURCE, &row)?))
+        done(
+            &SourceStated {
+                source: args.source,
+                state: row.state,
+            },
+            Batch::new().put(self.at(place).row(key, kinds::SOURCE, &row)?),
+        )
     }
 }
 
@@ -394,10 +617,25 @@ impl ImportBody {
     }
 
     /// The verb's own form: the frame read as the verb's declaration says, then its `args` as the form.
-    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+    fn args_of<T: DeserializeOwned>(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<T, Refusal> {
+        let decl = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|v| &v.name == verb)
+            .ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
-        postcard::from_bytes(&frame.args).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+        postcard::from_bytes(&frame.args).or_else(|_| {
+            refuse(
+                words::INPUT_UNREADABLE,
+                format!("the arguments of {verb} do not read as its input form"),
+            )
+        })
     }
 }
 
@@ -412,8 +650,21 @@ impl CompiledBody for ImportBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let act = Act { decl: &self.declaration, cx, view, core, place: cx.place };
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let act = Act {
+            decl: &self.declaration,
+            cx,
+            view,
+            core,
+            place: cx.place,
+        };
         if name == &verbs::UPLOAD_PUT {
             act.upload_put(self.args_of(name, cx, input)?)
         } else if name == &verbs::UPLOAD_DISCARD {
@@ -442,11 +693,20 @@ impl CompiledBody for ImportBody {
         }
     }
 
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
     }
 }
 
 pub(crate) fn no_such_entry(name: &Name) -> Refusal {
-    Refusal::new(words::NO_SUCH_ENTRY, format!("the import pack has no verb, job or hook {name}"))
+    Refusal::new(
+        words::NO_SUCH_ENTRY,
+        format!("the import pack has no verb, job or hook {name}"),
+    )
 }
