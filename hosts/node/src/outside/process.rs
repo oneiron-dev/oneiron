@@ -22,6 +22,9 @@
 //! starts, the commit the worktree stands at and whether its tracked files differ from it (`git`), and answers it as
 //! `{"commit","changed"}`: the tree the run is a receipt of. Null: the worktree is no git tree.
 
+#[path = "native_stop.rs"]
+mod native_stop;
+
 use super::confine::{BWRAP, Confine};
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -69,6 +72,7 @@ pub struct ProcessPort {
     pub doors: Vec<std::path::PathBuf>,
     /// Who each key speaks for: a key folder is carried into a seat's run only for the person its key speaks for.
     pub speakers: Speakers,
+    native: Option<Arc<native_stop::Permit>>,
 }
 
 impl ProcessPort {
@@ -77,7 +81,11 @@ impl ProcessPort {
     pub fn of_vault(data: &str, keys: &str, hidden: &[String], kept: &[&str]) -> ProcessPort {
         let mut folders = vec![data.to_string(), keys.to_string()];
         folders.extend(hidden.iter().cloned());
-        ProcessPort { confine: Confine::new(&folders, kept), doors: kept.iter().map(std::path::PathBuf::from).collect(), speakers: Speakers::default() }
+        ProcessPort {
+            confine: Confine::new(&folders, kept),
+            doors: kept.iter().map(std::path::PathBuf::from).collect(),
+            ..Self::default()
+        }
     }
 
     /// This port, reading who each key speaks for in `speakers` (the host's own, [`crate::Host`] keeps it current).
@@ -222,6 +230,9 @@ fn fenced_answer(out_path: &Path, err_path: &Path, runner_exit: Option<i32>, mil
 
 impl OutsidePort for ProcessPort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        if let Some(permit) = &self.native {
+            return permit.send(self, act, request);
+        }
         let Some(wire) = WireRequest::read(request) else {
             return SendOutcome::Failed { why: "the port was handed no wire request".to_string() };
         };
