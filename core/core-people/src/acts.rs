@@ -258,6 +258,10 @@ pub struct Handed {
     /// sign people in at the act's parents. An accept by account counts only from the machine the
     /// invitation names, and only when it is this one; with `None` no such accept counts.
     pub signs_people_in: Option<Id>,
+    /// Gate/Grant's: for `people.person_let_back_in` alone, whether the act's signer holds a
+    /// verified Owner-access opening (`people.owner_open.let_back_in`) at the act's parents.
+    /// Ignored by every other People kind; defaults to `false` in [`Handed::new`].
+    pub let_back_in_opened: bool,
     /// This machine's own clock. People's fold no longer reads it: a landing is judged by its own
     /// stamp, from the log, the same on every machine (card T24).
     pub now: Moment,
@@ -285,6 +289,7 @@ impl Handed {
             recovery_wait: None,
             root_machine: None,
             signs_people_in: None,
+            let_back_in_opened: false,
             now,
         }
     }
@@ -881,10 +886,30 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     Ok(())
 }
 
+/// True when the signer may sign `people.person_let_back_in`: either as an Owner (owner key,
+/// Owner's kit, or first Owner sign-in before an owner key), or with a live bound key of their
+/// own when the fold verified a separate `people.owner_open.let_back_in` opening
+/// ([`Handed::let_back_in_opened`]), with no separate frame actor (`ActBody::actor == None`).
+fn signs_let_back_in(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    if signs_as_an_owner(p, h, act) {
+        return true;
+    }
+    h.let_back_in_opened
+        && act.body.actor.is_none()
+        && crate::whom::whom_signer_proves(
+            p,
+            &h.rooting,
+            &crate::whom::SignerSeen::as_folded(p, act),
+        )
+        .is_some_and(|w| w.how() == crate::whom::HowProved::OwnKey)
+}
+
 /// A person who left or was put out comes back in (the owner's ruling on removal; ARCH-0043: what
-/// they wrote stayed theirs). An owning act, as putting out an Owner is: only an Owner, with an
-/// owner key ([`signs_as_an_owner`]); the power to add or remove people does not carry it. Their
-/// keys that were not removed speak for them again; a removed key stays removed (PE-9).
+/// they wrote stayed theirs). An owning act: an Owner with an owner key or kit
+/// ([`signs_as_an_owner`]), or a proved actor's own key when separately opened through
+/// `people.owner_open.let_back_in` ([`signs_let_back_in`]); ordinary add/remove power does not
+/// carry it. Their keys that were not removed speak for them again; a removed key stays removed
+/// (PE-9).
 fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed, ancestry: Option<&Ancestry>) -> Result<(), Refusal> {
     use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
     let from = state_in(p, &x.person);
@@ -894,7 +919,7 @@ fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed, an
     if from == PersonState::Outside {
         return refuse(words::PERSON_UNKNOWN, "only a person who was in the vault is let back in");
     }
-    if !signs_as_an_owner(p, h, act) {
+    if !signs_let_back_in(p, h, act) {
         return refuse(words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner, with an owner key");
     }
     PERSON_LIFE.go(from, PersonMove::LetBackIn, PersonState::In)?;

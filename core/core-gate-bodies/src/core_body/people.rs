@@ -372,14 +372,16 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
 }
 
-/// An Owner lets a person who left or was put out back in (the owner's ruling on removal): the same
-/// record, and the role the Owner names, given by Grant's act in the same commit. The Grants that
-/// ended when the person went out stay ended. It reaches no Grant but the one it gives.
+/// An Owner (or a caller with an active `people.owner_open.let_back_in` opening) lets a person who
+/// left or was put out back in (the owner's ruling on removal): the same record, and the
+/// non-Owner role the caller names, given by Grant's act in the same commit under the caller's
+/// own assign-role and covering powers. The Grants that ended when the person went out stay ended.
+/// It reaches no Grant but the one it gives.
 fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: LetBackInArgs = args(&LET_BACK_IN, input)?;
     let f = facts.folded;
     let by = person_of(cx)?;
-    if !core_grant::is_owner(by, &f.grant, &f.people) {
+    if !facts.owner_access().is_open() {
         return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner"));
     }
     super::grant::not_the_owner_role(&Some(a.role.clone()))?;
