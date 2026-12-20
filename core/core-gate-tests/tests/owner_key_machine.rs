@@ -558,7 +558,7 @@ fn assert_name_set_receipt_and_act(
     expected_signer: PublicKey,
     expected_machine: MachineId,
     expected_name: &str,
-    expected_trailing_basis: Option<Id>,
+    expected_under: &[Id],
     forbidden_basis: &[Id],
 ) -> ActId {
     let snap = env.gate.store.snapshot();
@@ -581,9 +581,14 @@ fn assert_name_set_receipt_and_act(
         payload.name,
         DisplayName::try_from(expected_name.to_string()).expect("valid")
     );
-    if let Some(basis) = expected_trailing_basis {
-        assert_eq!(stored.under.last(), Some(&basis), "trailing opening basis");
-    }
+    assert_eq!(
+        stored.under, receipt.under,
+        "stored receipt under matches returned receipt"
+    );
+    assert_eq!(
+        stored.under, expected_under,
+        "stored receipt under matches expected authority basis"
+    );
     for bad in forbidden_basis {
         assert!(
             !stored.under.contains(bad),
@@ -886,7 +891,7 @@ fn owner_key_machine() {
         owner_pub,
         phone,
         "Harbor",
-        None,
+        &[env.owner_grant.0],
         &[setting_basis],
     );
     assert_eq!(
@@ -898,7 +903,7 @@ fn owner_key_machine() {
     //    no `K` -> closed (`OWNERS_ONLY`), no name act or display name change.
     let milo = env.invite_person("Milo", PersonKind::Human);
     let oren = env.invite_person("Oren", PersonKind::Human);
-    let _milo_ord = env.give(
+    let milo_ord = env.give(
         Holder::person(milo.id),
         Some(roles::ADMIN),
         &[SET_NAME, powers::READ],
@@ -961,7 +966,7 @@ fn owner_key_machine() {
         milo.pub_key(),
         phone,
         "Desk",
-        Some(milo_open.0),
+        &[milo_ord.0, milo_open.0],
         &[setting_basis],
     );
     assert_eq!(
@@ -1054,6 +1059,7 @@ fn owner_key_machine() {
         bound: vec![],
         carried: None,
     };
+    let nested_before = env.gate.store.snapshot();
     let nested_ans = call_run(&mut env.gate, nested_req, nested_origin, nested_t);
     match nested_ans {
         CallAnswer::Refused { refusal, .. } => {
@@ -1061,6 +1067,17 @@ fn owner_key_machine() {
         }
         other => panic!("nested call with Named opening must refuse OWNERS_ONLY: {other:?}"),
     }
+    let nested_after = env.gate.store.snapshot();
+    assert_eq!(
+        log::acts(&nested_after),
+        log::acts(&nested_before),
+        "nested closed call must append no act"
+    );
+    assert_eq!(
+        nested_after.scan(&TABLE_DISPLAY_NAME, b""),
+        nested_before.scan(&TABLE_DISPLAY_NAME, b""),
+        "nested closed call must not change display name rows"
+    );
     assert_eq!(env.label_row(phone).as_deref(), Some("Desk"));
 
     // Acting `for_whom` another holder never carries direct opening.
@@ -1173,7 +1190,7 @@ fn owner_key_machine() {
     // Eligible Agent (named on this machine via `machine.name_agent`) with ordinary power +
     // direct Owner Grant naming `setting.key.machine.owner_open.set_name`.
     let relay = env.invite_person("Relay", PersonKind::Agent);
-    let _relay_ord = env.give(
+    let relay_ord = env.give(
         Holder::person(relay.id),
         None,
         &[SET_NAME, powers::READ],
@@ -1209,7 +1226,7 @@ fn owner_key_machine() {
         relay.pub_key(),
         home,
         "Studio",
-        Some(relay_open.0),
+        &[relay_ord.0, relay_open.0],
         &[setting_basis],
     );
     env.take_back(relay_open);
@@ -1303,7 +1320,7 @@ fn owner_key_machine() {
         milo.pub_key(),
         phone,
         "Field",
-        Some(setting_basis),
+        &[milo_ord.0, setting_basis],
         &[milo_open.0, env.owner_grant.0],
     );
     assert_eq!(
