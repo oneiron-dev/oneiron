@@ -2,7 +2,7 @@
 use core_pack_api::base::hex;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::{Declaration, Version};
-use pack_talk::{declaration, keys, kinds, verbs};
+use pack_talk::verbs;
 use serde_json::{Value, json};
 use std::env;
 use std::fs;
@@ -64,9 +64,28 @@ impl Drop for Vault {
     }
 }
 
+// A package-only run does not build host-home. Use this checkout's linked packs.
+fn workspace_program() -> PathBuf {
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    BUILD.call_once(|| {
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--offline", "--locked"])
+            .args(["-p", "host-home", "--bin", "oneiron"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    });
+    let exe = env::current_exe().unwrap();
+    exe.parent().unwrap().parent().unwrap().join("oneiron")
+}
+
 impl Vault {
     fn new() -> Self {
-        let tmp = Command::new("/usr/bin/mktemp").arg("-d").output().unwrap();
+        // A long TMPDIR can put the vault's Unix sockets over the path limit.
+        let tmp = Command::new("/usr/bin/mktemp")
+            .args(["-d", "/tmp/talk.XXXXXXXXXX"])
+            .output()
+            .unwrap();
         assert!(tmp.status.success());
         let root = PathBuf::from(String::from_utf8(tmp.stdout).unwrap().trim());
         for dir in [OWNER, CARRIER, LEAD] {
@@ -79,13 +98,9 @@ impl Vault {
             "# Ledger\nNEXT: check the totals.\n",
         )
         .unwrap();
-        // The ordinary workspace test run builds host-home beside the test binaries.
         let program = env::var_os("M1_PROGRAM")
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let exe = env::current_exe().unwrap();
-                exe.parent().unwrap().parent().unwrap().join("oneiron")
-            });
+            .unwrap_or_else(workspace_program);
         assert!(program.is_file());
         let host = Command::new("/bin/bash")
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
@@ -212,29 +227,9 @@ fn standing(old: &Declaration, digest: &str) -> Vault {
 }
 
 fn upgraded() -> Vault {
-    let mut old = declaration();
-    let added_since_0_8 = [
-        keys::WAKE_CLOCK,
-        keys::LEAD_DEFAULTS,
-        keys::LEAD_PLACES,
-        keys::CARRY,
-        keys::WATCH_RULES,
-        keys::WAKE_PLACEMENT,
-    ];
-    let added_kinds = [kinds::WATCH_HIT, kinds::WAKE_SLOT];
-    old.keys.retain(|k| !added_since_0_8.contains(&k.name));
-    old.verbs.retain(|verb| verb.name != verbs::WATCH_SAMPLE);
-    if let Some(job_end) = old.verbs.iter_mut().find(|verb| verb.name == verbs::TURN_JOB_END) {
-        job_end.input = pack_talk::forms::names::POST_ARGS;
-    }
-    old.kinds.retain(|kind| !added_kinds.contains(&kind.name));
-    old.grant_asked
-        .powers
-        .remove(&core_pack_api::base::register::Name::new("gpu.result.delivery"));
-    old.words
-        .error_words
-        .retain(|word| word != &pack_talk::words::INVALID_JOB_END);
-    old.version = Version::new(0, 8, 0);
+    // Frozen from pack-talk 0.8.0 (0f5f67b1a), independent of the current declaration.
+    let mut old = Declaration::decode(include_bytes!("talk-0.8.0.bin"))
+        .expect("canonical talk 0.8.0 declaration");
     let mut v = standing(
         &old,
         "119bb37474752042911c88e060844463899930351df417d1375625644df9fc5b",
