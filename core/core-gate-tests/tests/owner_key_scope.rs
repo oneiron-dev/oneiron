@@ -53,6 +53,7 @@ use core_scope::acts::{
     ACT_ROOM_LINE, ACT_ROOM_LINKED, ACT_THREAD_LINE, ACT_THREAD_STARTED, head_payload, line_payload,
 };
 use core_scope::contact::ContactScope;
+use core_scope::log::ChangeWhat;
 use core_scope::room::{RoomRoster, RoomState, linked_project};
 use core_scope::thread::{PrivateThread, ThreadState};
 use core_scope::{
@@ -74,6 +75,12 @@ const VERB_NESTED_ROSTER: Name = Name::new("scope_probe.nested_roster");
 const VERB_NESTED_ROOMS: Name = Name::new("scope_probe.nested_rooms");
 const VERB_NESTED_CONTACT: Name = Name::new("scope_probe.nested_contact");
 const VERB_NESTED_ADD_ROOM: Name = Name::new("scope_probe.nested_add_room");
+const VERB_NESTED_LINK_ROOM: Name = Name::new("scope_probe.nested_link_room");
+const VERB_NESTED_SET_ROLE: Name = Name::new("scope_probe.nested_set_role");
+const VERB_NESTED_REMOVE_ROOM: Name = Name::new("scope_probe.nested_remove_room");
+const VERB_NESTED_START_THREAD: Name = Name::new("scope_probe.nested_start_thread");
+const VERB_NESTED_ADD_THREAD: Name = Name::new("scope_probe.nested_add_thread");
+const VERB_NESTED_REMOVE_THREAD: Name = Name::new("scope_probe.nested_remove_thread");
 const TEST_P: Purpose = Purpose::new("test.owner_key_scope");
 
 const ALL_VERBS: [Name; 10] = [
@@ -123,6 +130,17 @@ fn probe_decl() -> Declaration {
         name: eff.clone(),
         guarded: false,
     }];
+    let placed_write = |verb, input, output, class| VerbDecl {
+        place: PlaceFrom::Input,
+        ..VerbDecl::write(
+            verb,
+            Name::new(input),
+            Name::new(output),
+            class,
+            Undo::Unstated,
+            std::slice::from_ref(&eff),
+        )
+    };
     d.verbs = vec![
         VerbDecl::read(
             VERB_NESTED_ROSTER,
@@ -150,9 +168,45 @@ fn probe_decl() -> Declaration {
                 Name::new("scope_probe.room_add_out"),
                 MEMBER_ADD,
                 Undo::Unstated,
-                &[eff],
+                std::slice::from_ref(&eff),
             )
         },
+        placed_write(
+            VERB_NESTED_LINK_ROOM,
+            "scope_probe.link_room_in",
+            "scope_probe.link_room_out",
+            REVERSIBLE_WORK,
+        ),
+        placed_write(
+            VERB_NESTED_SET_ROLE,
+            "scope_probe.set_role_in",
+            "scope_probe.set_role_out",
+            REVERSIBLE_WORK,
+        ),
+        placed_write(
+            VERB_NESTED_REMOVE_ROOM,
+            "scope_probe.remove_room_in",
+            "scope_probe.remove_room_out",
+            MEMBER_REMOVE,
+        ),
+        placed_write(
+            VERB_NESTED_START_THREAD,
+            "scope_probe.start_thread_in",
+            "scope_probe.start_thread_out",
+            REVERSIBLE_WORK,
+        ),
+        placed_write(
+            VERB_NESTED_ADD_THREAD,
+            "scope_probe.add_thread_in",
+            "scope_probe.add_thread_out",
+            MEMBER_ADD,
+        ),
+        placed_write(
+            VERB_NESTED_REMOVE_THREAD,
+            "scope_probe.remove_thread_in",
+            "scope_probe.remove_thread_out",
+            MEMBER_REMOVE,
+        ),
     ];
     d
 }
@@ -180,6 +234,18 @@ impl CompiledBody for ProbeBody {
             GIVE_CONTACT_SCOPE
         } else if *name == VERB_NESTED_ADD_ROOM {
             ADD_TO_ROOM
+        } else if *name == VERB_NESTED_LINK_ROOM {
+            LINK_ROOM_PROJECT
+        } else if *name == VERB_NESTED_SET_ROLE {
+            SET_ROOM_ROLE
+        } else if *name == VERB_NESTED_REMOVE_ROOM {
+            REMOVE_FROM_ROOM
+        } else if *name == VERB_NESTED_START_THREAD {
+            START_THREAD
+        } else if *name == VERB_NESTED_ADD_THREAD {
+            ADD_TO_THREAD
+        } else if *name == VERB_NESTED_REMOVE_THREAD {
+            REMOVE_FROM_THREAD
         } else {
             return Err(Refusal::new(
                 Name::new("scope_probe.unknown"),
@@ -695,6 +761,16 @@ impl Env {
         PrivateThread::of_thread(&thread, &row.body).expect("thread decodes")
     }
 
+    fn thread_rows(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        self.gate
+            .store
+            .snapshot()
+            .scan(&TABLE_THREAD, b"")
+            .into_iter()
+            .map(|(k, r)| (k, r.body))
+            .collect()
+    }
+
     fn stored_contact(&self, contact: Id) -> Option<ContactScope> {
         let snap = self.gate.store.snapshot();
         snap.get(&RowKey::by_id(TABLE_CONTACT, contact))
@@ -791,6 +867,19 @@ fn assert_refused(answer: CallAnswer, expected: &Name, context: &str) {
         }
         other => panic!("{context}: expected refusal {expected}, got {other:?}"),
     }
+}
+
+fn assert_signed_act(
+    env: &Env,
+    receipt: &Receipt,
+    expected_kind: &Name,
+    signer: &Device,
+    context: &str,
+) {
+    assert_eq!(receipt.acts.len(), 1, "{context}: expected one signed act");
+    let signed = log::act(&env.gate.store.snapshot(), &receipt.acts[0]).expect(context);
+    assert_eq!(signed.body.kind, *expected_kind, "{context}");
+    assert_eq!(signed.body.signer, signer.pub_key(), "{context}");
 }
 
 /// Checks declarations, defaults, and risky Setting rules across all 10 `scope.owner_open.*` keys.
@@ -1140,6 +1229,13 @@ fn check_public_matrix(
                 linked_project(&env.gate.store.snapshot(), room),
                 Some(proj_c.0)
             );
+            assert_signed_act(
+                env,
+                &rec_set,
+                &ACT_ROOM_LINKED,
+                nora,
+                "setting link_room_project act",
+            );
             assert_stored_receipt(env, &rec_set, nora.id, &verb, Some(setting_basis), false);
             env.owner_set_key(key, Value::Bool(false));
             assert_refused(
@@ -1230,6 +1326,19 @@ fn check_public_matrix(
             env.owner_set_key(key.clone(), Value::Bool(true));
             let (raw_set, rec_set) = env.device_done(nora, ADD_TO_ROOM, &add_tarek, p_add);
             assert!(decode::<Roster>(&raw_set).member(&tarek.id.0).is_some());
+            let stored_set = env.stored_room(room);
+            assert_eq!(stored_set.state_of(&tarek.id.0), RoomState::In);
+            assert!(stored_set.log().lines().any(|l| {
+                l.by() == nora.id.0
+                    && matches!(l.what(), ChangeWhat::Add { who, .. } if *who == tarek.id.0)
+            }));
+            assert_signed_act(
+                env,
+                &rec_set,
+                &ACT_ROOM_LINE,
+                nora,
+                "setting add_to_room act",
+            );
             assert_stored_receipt(env, &rec_set, nora.id, &verb, Some(setting_basis), false);
             env.owner_set_key(key, Value::Bool(false));
             let add_lukas = RoomAdd {
@@ -1339,9 +1448,22 @@ fn check_public_matrix(
             // 6. Setting K = true opens; K = false closes again.
             env.owner_set_key(key.clone(), Value::Bool(true));
             let (_, rec_set) = env.device_done(nora, SET_ROOM_ROLE, &demote_iris, p_role);
-            assert_eq!(
-                env.stored_room(room).role_of(&iris.id.0),
-                Some(room_roles::MEMBER)
+            let stored_set = env.stored_room(room);
+            assert_eq!(stored_set.role_of(&iris.id.0), Some(room_roles::MEMBER));
+            assert!(stored_set.log().lines().any(|l| {
+                l.by() == nora.id.0
+                    && *l.what()
+                        == ChangeWhat::SetRole {
+                            who: iris.id.0,
+                            role: room_roles::MEMBER,
+                        }
+            }));
+            assert_signed_act(
+                env,
+                &rec_set,
+                &ACT_ROOM_LINE,
+                nora,
+                "setting set_room_role act",
             );
             assert_stored_receipt(env, &rec_set, nora.id, &verb, Some(setting_basis), false);
             env.owner_set_key(key, Value::Bool(false));
@@ -1437,7 +1559,18 @@ fn check_public_matrix(
             // 6. Setting K = true opens; K = false closes again.
             env.owner_set_key(key.clone(), Value::Bool(true));
             let (_, rec_set) = env.device_done(nora, REMOVE_FROM_ROOM, &rem_tarek, p_rem);
-            assert_eq!(env.stored_room(room).state_of(&tarek.id.0), RoomState::Out);
+            let stored_set = env.stored_room(room);
+            assert_eq!(stored_set.state_of(&tarek.id.0), RoomState::Out);
+            assert!(stored_set.log().lines().any(|l| {
+                l.by() == nora.id.0 && *l.what() == ChangeWhat::Remove { who: tarek.id.0 }
+            }));
+            assert_signed_act(
+                env,
+                &rec_set,
+                &ACT_ROOM_LINE,
+                nora,
+                "setting remove_from_room act",
+            );
             assert_stored_receipt(env, &rec_set, nora.id, &verb, Some(setting_basis), false);
             env.owner_set_key(key, Value::Bool(false));
             assert_refused(
@@ -1468,10 +1601,16 @@ fn check_public_matrix(
 
             // 2. Non-Owner closed refused.
             let tp_nora_closed = room_place("matrix-thread-nora-closed");
+            let before_threads = env.thread_rows();
             assert_refused(
                 env.device_call(nora, START_THREAD, &room, tp_nora_closed, None),
                 &scope_words::NOT_A_MEMBER,
                 "closed start_thread",
+            );
+            assert_eq!(
+                env.thread_rows(),
+                before_threads,
+                "closed start_thread must not persist any thread row"
             );
 
             // 3. Named Grant lets Nora start thread (real starter = Nora).
@@ -1496,20 +1635,32 @@ fn check_public_matrix(
             // 4. Distinct non-Owner cannot mint opening.
             let tp_lukas = room_place("matrix-thread-lukas");
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
+                let before_threads = env.thread_rows();
                 assert_refused(
                     env.device_call(recip, START_THREAD, &room, tp_lukas, None),
                     &scope_words::NOT_A_MEMBER,
                     "non-owner minted start_thread",
+                );
+                assert_eq!(
+                    env.thread_rows(),
+                    before_threads,
+                    "non-owner minted start_thread must not persist any thread row"
                 );
             });
 
             // 5. Take back closes.
             env.take_back(open_grant);
             let tp_after = room_place("matrix-thread-nora-after");
+            let before_threads = env.thread_rows();
             assert_refused(
                 env.device_call(nora, START_THREAD, &room, tp_after, None),
                 &scope_words::NOT_A_MEMBER,
                 "revoked start_thread",
+            );
+            assert_eq!(
+                env.thread_rows(),
+                before_threads,
+                "revoked start_thread must not persist any thread row"
             );
 
             // 6. Setting K = true opens; K = false closes again.
@@ -1517,14 +1668,29 @@ fn check_public_matrix(
             let tp_set = room_place("matrix-thread-nora-setting");
             let (raw_set, rec_set) = env.device_done(nora, START_THREAD, &room, tp_set);
             let t_set: Id = decode(&raw_set);
-            assert_eq!(env.stored_thread(t_set).starter(), nora.id.0);
+            let stored_set = env.stored_thread(t_set);
+            assert_eq!(stored_set.starter(), nora.id.0);
+            assert_eq!(stored_set.room(), room);
+            assert_signed_act(
+                env,
+                &rec_set,
+                &ACT_THREAD_STARTED,
+                nora,
+                "setting start_thread act",
+            );
             assert_stored_receipt(env, &rec_set, nora.id, &verb, Some(setting_basis), false);
             env.owner_set_key(key, Value::Bool(false));
             let tp_reclosed = room_place("matrix-thread-nora-reclosed");
+            let before_threads = env.thread_rows();
             assert_refused(
                 env.device_call(nora, START_THREAD, &room, tp_reclosed, None),
                 &scope_words::NOT_A_MEMBER,
                 "reclosed start_thread",
+            );
+            assert_eq!(
+                env.thread_rows(),
+                before_threads,
+                "reclosed start_thread must not persist any thread row"
             );
         } else if verb == ADD_TO_THREAD {
             let p_room = room_place("matrix-add-thread-room");
@@ -1617,6 +1783,19 @@ fn check_public_matrix(
                 decode::<ThreadSeen>(&raw_set),
                 ThreadSeen::FromOutside { members: 4, .. }
             ));
+            let stored_set = env.stored_thread(thread);
+            assert_eq!(stored_set.state_of(&tarek.id.0), ThreadState::In);
+            assert!(stored_set.log().lines().any(|l| {
+                l.by() == nora.id.0
+                    && matches!(l.what(), ChangeWhat::Add { who, .. } if *who == tarek.id.0)
+            }));
+            assert_signed_act(
+                env,
+                &rec_set,
+                &ACT_THREAD_LINE,
+                nora,
+                "setting add_to_thread act",
+            );
             assert_stored_receipt(env, &rec_set, nora.id, &verb, Some(setting_basis), false);
             env.owner_set_key(key, Value::Bool(false));
             assert_refused(
@@ -1741,6 +1920,18 @@ fn check_public_matrix(
                 decode::<ThreadSeen>(&raw_set),
                 ThreadSeen::FromOutside { members: 2, .. }
             ));
+            let stored_set = env.stored_thread(thread);
+            assert_eq!(stored_set.state_of(&tarek.id.0), ThreadState::Out);
+            assert!(stored_set.log().lines().any(|l| {
+                l.by() == nora.id.0 && *l.what() == ChangeWhat::Remove { who: tarek.id.0 }
+            }));
+            assert_signed_act(
+                env,
+                &rec_set,
+                &ACT_THREAD_LINE,
+                nora,
+                "setting remove_from_thread act",
+            );
             assert_stored_receipt(env, &rec_set, nora.id, &verb, Some(setting_basis), false);
             env.owner_set_key(key, Value::Bool(false));
             assert_refused(
@@ -2108,12 +2299,44 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             VERB_NESTED_ROOMS,
             VERB_NESTED_CONTACT,
             VERB_NESTED_ADD_ROOM,
+            VERB_NESTED_LINK_ROOM,
+            VERB_NESTED_SET_ROLE,
+            VERB_NESTED_REMOVE_ROOM,
+            VERB_NESTED_START_THREAD,
+            VERB_NESTED_ADD_THREAD,
+            VERB_NESTED_REMOVE_THREAD,
             power_of(&READ_ROSTER),
             power_of(&READ_ROOMS),
             power_of(&GIVE_CONTACT_SCOPE),
             power_of(&ADD_TO_ROOM),
+            power_of(&LINK_ROOM_PROJECT),
+            power_of(&SET_ROOM_ROLE),
+            power_of(&REMOVE_FROM_ROOM),
+            power_of(&START_THREAD),
+            power_of(&ADD_TO_THREAD),
+            power_of(&REMOVE_FROM_THREAD),
         ],
         GrantKind::Ordinary,
+    );
+    let nested_room_before = env.stored_room(r_out).to_bytes();
+    let nested_thread_before = env.stored_thread(thread_out).to_bytes();
+    assert_eq!(linked_project(&env.gate.store.snapshot(), r_out), None);
+    assert_eq!(
+        env.stored_room(r_out).role_of(&hana.id.0),
+        Some(room_roles::OWNER)
+    );
+    assert_eq!(env.stored_room(r_out).state_of(&hana.id.0), RoomState::In);
+    assert_eq!(
+        env.stored_room(r_out).state_of(&iris.id.0),
+        RoomState::NotIn
+    );
+    assert_eq!(
+        env.stored_thread(thread_out).state_of(&hana.id.0),
+        ThreadState::In
+    );
+    assert_eq!(
+        env.stored_thread(thread_out).state_of(&iris.id.0),
+        ThreadState::NotIn
     );
     let q_out = ScopeRosterQuery {
         of: r_out,
@@ -2204,6 +2427,136 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
         &scope_words::NOT_A_MEMBER,
         "nested Named-Grant add_to_room stays closed",
     );
+    assert_eq!(
+        env.stored_room(r_out).state_of(&iris.id.0),
+        RoomState::NotIn
+    );
+    assert_eq!(env.stored_room(r_out).to_bytes(), nested_room_before);
+
+    // All six remaining Scope write verbs stay closed nested for both Owner (Direct) and Nora
+    // (Named Grant) and leave persisted target state unchanged.
+    for (who_label, as_owner) in [("nested Owner", true), ("nested Named-Grant", false)] {
+        let link_args = LinkRoomProject {
+            room: r_out,
+            project: proj.0,
+        };
+        let ans = if as_owner {
+            env.owner_call(VERB_NESTED_LINK_ROOM, &link_args, p_out)
+        } else {
+            env.device_call(nora, VERB_NESTED_LINK_ROOM, &link_args, p_out, None)
+        };
+        assert_refused(
+            ans,
+            &scope_words::NOT_THE_OWNER,
+            &format!("{who_label} link_room_project stays closed"),
+        );
+        assert_eq!(linked_project(&env.gate.store.snapshot(), r_out), None);
+
+        let role_args = RoomRole {
+            room: r_out,
+            who: hana.id.0,
+            role: room_roles::MEMBER,
+        };
+        let ans = if as_owner {
+            env.owner_call(VERB_NESTED_SET_ROLE, &role_args, p_out)
+        } else {
+            env.device_call(nora, VERB_NESTED_SET_ROLE, &role_args, p_out, None)
+        };
+        assert_refused(
+            ans,
+            &scope_words::NOT_A_MEMBER,
+            &format!("{who_label} set_room_role stays closed"),
+        );
+        assert_eq!(
+            env.stored_room(r_out).role_of(&hana.id.0),
+            Some(room_roles::OWNER)
+        );
+        assert_eq!(env.stored_room(r_out).to_bytes(), nested_room_before);
+
+        let rem_room_args = RoomMember {
+            room: r_out,
+            who: hana.id.0,
+        };
+        let ans = if as_owner {
+            env.owner_call(VERB_NESTED_REMOVE_ROOM, &rem_room_args, p_out)
+        } else {
+            env.device_call(nora, VERB_NESTED_REMOVE_ROOM, &rem_room_args, p_out, None)
+        };
+        assert_refused(
+            ans,
+            &scope_words::NOT_A_MEMBER,
+            &format!("{who_label} remove_from_room stays closed"),
+        );
+        assert_eq!(env.stored_room(r_out).state_of(&hana.id.0), RoomState::In);
+        assert_eq!(env.stored_room(r_out).to_bytes(), nested_room_before);
+
+        let before_threads = env.thread_rows();
+        let tp_nested = room_place(&format!("nested-start-thread-{who_label}"));
+        let ans = if as_owner {
+            env.owner_call(VERB_NESTED_START_THREAD, &r_out, tp_nested)
+        } else {
+            env.device_call(nora, VERB_NESTED_START_THREAD, &r_out, tp_nested, None)
+        };
+        assert_refused(
+            ans,
+            &scope_words::NOT_A_MEMBER,
+            &format!("{who_label} start_thread stays closed"),
+        );
+        assert_eq!(env.thread_rows(), before_threads);
+
+        let add_thread_args = ThreadAdd {
+            thread: thread_out,
+            who: iris.id.0,
+            history: History::Full,
+        };
+        let ans = if as_owner {
+            env.owner_call(VERB_NESTED_ADD_THREAD, &add_thread_args, tp_out)
+        } else {
+            env.device_call(nora, VERB_NESTED_ADD_THREAD, &add_thread_args, tp_out, None)
+        };
+        assert_refused(
+            ans,
+            &scope_words::NOT_A_MEMBER,
+            &format!("{who_label} add_to_thread stays closed"),
+        );
+        assert_eq!(
+            env.stored_thread(thread_out).state_of(&iris.id.0),
+            ThreadState::NotIn
+        );
+        assert_eq!(
+            env.stored_thread(thread_out).to_bytes(),
+            nested_thread_before
+        );
+
+        let rem_thread_args = ThreadMember {
+            thread: thread_out,
+            who: hana.id.0,
+        };
+        let ans = if as_owner {
+            env.owner_call(VERB_NESTED_REMOVE_THREAD, &rem_thread_args, tp_out)
+        } else {
+            env.device_call(
+                nora,
+                VERB_NESTED_REMOVE_THREAD,
+                &rem_thread_args,
+                tp_out,
+                None,
+            )
+        };
+        assert_refused(
+            ans,
+            &scope_words::NOT_A_MEMBER,
+            &format!("{who_label} remove_from_thread stays closed"),
+        );
+        assert_eq!(
+            env.stored_thread(thread_out).state_of(&hana.id.0),
+            ThreadState::In
+        );
+        assert_eq!(
+            env.stored_thread(thread_out).to_bytes(),
+            nested_thread_before
+        );
+    }
     // Acting for another holder (`for_whom != actor`) never carries direct opening.
     let for_other = env.device_call(
         nora,
