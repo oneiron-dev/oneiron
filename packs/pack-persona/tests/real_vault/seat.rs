@@ -492,8 +492,8 @@ fn campaign_with_book(vault: &mut Vault, a_case: bool) -> Campaign {
     let goal: proofs_test_client::forms::PutOutput = vault.owner(proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: "the person stays the same person".to_string() }, home());
     let axes = vec![xp::GoalAxis { name: axes::MUST_HIT.into(), kind: xp::AxisKind::Primary, from: xp::AxisFrom::Run }, xp::GoalAxis { name: axes::HELD_BACK.into(), kind: xp::AxisKind::Floor, from: xp::AxisFrom::Run }];
     let open = xp::OpenArgs { target: xp::Target { filler: PACK, thing: seat.thing.clone() }, goal: record_key(RecordId(goal.note)), goal_revision: 1, axes, incumbent: seat.incumbent, scorer: xp::Scorer::Digest, axis_filler: None, replaces: None };
-    let campaign = vault.owner::<_, xp::CampaignState>(pack_experiment_loop::verbs::OPEN, &open, home()).campaign;
     owner_sets(vault, pack_experiment_loop::keys::CONFIRM_MIN_FAMILIES, Value::Int(2));
+    let campaign = vault.owner::<_, xp::CampaignState>(pack_experiment_loop::verbs::OPEN, &open, home()).campaign;
     let development = cohort(vault, me, &seat.thing, xp::CasePurpose::Development, "dev", 2);
     // Wren writes the candidates: their writer neither exposes nor confirms them.
     let wren = vault.let_in("Wren", Some(home()));
