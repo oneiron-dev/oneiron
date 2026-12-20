@@ -1,0 +1,103 @@
+//! Compiled body of the `dispatch` pack (`dispatch.spawn` and CoreOnly `dispatch.step`).
+
+pub mod spawn;
+pub mod step;
+
+use crate::{verbs, words};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::View;
+use core_pack_api::{
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
+    Pin, WorkTry, read_input,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+pub struct AgentDispatch {
+    declaration: Declaration,
+}
+
+pub fn body() -> AgentDispatch {
+    AgentDispatch {
+        declaration: crate::declaration(),
+    }
+}
+
+pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain dispatch form encodes")
+}
+
+pub(crate) fn decode_exact<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    let (val, rest) = postcard::take_from_bytes::<T>(bytes).map_err(|_| {
+        Refusal::new(
+            words::UNREADABLE,
+            format!("{what} does not decode as its form"),
+        )
+    })?;
+    if !rest.is_empty() {
+        return Err(Refusal::new(
+            words::UNREADABLE,
+            format!("{what} carries trailing bytes"),
+        ));
+    }
+    Ok(val)
+}
+
+impl CompiledBody for AgentDispatch {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        if name == &verbs::STEP {
+            let tried = WorkTry::read(input)?;
+            return step::run_step(&tried, core);
+        }
+        let verb = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|v| &v.name == name)
+            .ok_or_else(|| {
+                Refusal::new(words::UNREADABLE, format!("{name} is no verb of this pack"))
+            })?;
+        let args = read_input(verb, &cx.place, input)?.args;
+        if name == &verbs::SPAWN {
+            return spawn::run_spawn(cx, view, core, &args);
+        }
+        Err(Refusal::new(
+            words::UNREADABLE,
+            format!("{name} has no entry in this body"),
+        ))
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(vec![HookOutcome::Continue])
+    }
+
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        if verb == &verbs::SPAWN {
+            let Ok((frame, rest)) = postcard::take_from_bytes::<ActInput>(input) else {
+                return false;
+            };
+            if !rest.is_empty() || frame.place.is_some() {
+                return false;
+            }
+            return decode_exact::<crate::forms::SpawnArgs>(&frame.args, "spawn").is_ok();
+        }
+        true
+    }
+}

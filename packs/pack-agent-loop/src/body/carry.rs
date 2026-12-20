@@ -8,11 +8,80 @@
 //! NEEDS[CARRY-SEAT]: no try of a seat reaches a session yet; a bridge's own run drives this step (the doors).
 //! NEEDS[CARRY-WITHHELD-WRITES]: a forward whose answer is withheld may later let one step make several writes.
 
+use crate::forms::{SeatEnd, SeatEnded, SeatRun};
 use crate::{PACK, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::{ActInput, Answer, CoreCalls, Narrowing, NextMove};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, Narrowing, NextMove};
 use serde::{Deserialize, Serialize};
+
+/// Pure step data handed to a host-installed local step source during a live Gate-proved
+/// `dispatch.seat.run` fill: never a key, Gate, judged state, `CoreCalls`, or authority selector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalStepInput {
+    pub run: SeatRun,
+    pub place: Place,
+}
+
+/// One proposed local step supplied by a host-installed pure step source: optional verb call to
+/// forward blindly as the bound agent, optional place narrowing, and the seat's continuation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalStepPlan {
+    pub call: Option<CarriedCall>,
+    pub narrowing_place: Option<Place>,
+    pub end: SeatEnd,
+}
+
+/// Pure host-installed step source for [`super::body_with_local_steps`].
+pub trait LocalStepSource: Send + Sync {
+    fn next_step(&self, input: &LocalStepInput) -> LocalStepPlan;
+}
+
+impl<F> LocalStepSource for F
+where
+    F: Fn(&LocalStepInput) -> LocalStepPlan + Send + Sync,
+{
+    fn next_step(&self, input: &LocalStepInput) -> LocalStepPlan {
+        self(input)
+    }
+}
+
+/// Runs one local step inside a live Gate-proved `dispatch.seat.run` fill: submits at most one
+/// call through `CoreCalls::forward` in blind mode and answers `SeatEnded` with no extra writes.
+pub(crate) fn run_local_step(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    args: &[u8],
+    source: &dyn LocalStepSource,
+) -> Result<Answer, Refusal> {
+    let run: SeatRun = super::decode(args, "the request of dispatch.seat.run")?;
+    let plan = source.next_step(&LocalStepInput {
+        run,
+        place: cx.place,
+    });
+    if let Some(call) = plan.call {
+        let frame = ActInput {
+            args: call.args,
+            place: call.place,
+            ..ActInput::default()
+        }
+        .encode();
+        let narrowing = Narrowing {
+            verbs: None,
+            place: plan.narrowing_place,
+        };
+        let _ack = core.forward(&call.verb, &frame, &narrowing);
+    }
+    let ended = SeatEnded {
+        end: plan.end,
+        undone: Vec::new(),
+        streams: Vec::new(),
+    };
+    Ok(Answer {
+        output: super::encode(&ended),
+        ..Answer::default()
+    })
+}
 
 /// One call of a program as the try's own bytes carry it: the verb, the call's arguments, and the place its frame
 /// names: `Some` for a verb that reads its place from its input (`PlaceFrom::Input`, talk's writes), whose frame
@@ -30,8 +99,25 @@ pub struct CarriedCall {
 /// forwarded and the step ends with nothing, whatever the forward answered.
 pub fn carried_step(core: &dyn CoreCalls, call: &CarriedCall) -> Result<Answer, Refusal> {
     if call.verb.is_under(&PACK) {
-        return Ok(Answer { next: NextMove::GiveUp { word: words::CARRY_OWN_PACK }, ..Answer::default() });
+        return Ok(Answer {
+            next: NextMove::GiveUp {
+                word: words::CARRY_OWN_PACK,
+            },
+            ..Answer::default()
+        });
     }
-    let _ended = core.forward(&call.verb, &ActInput { args: call.args.clone(), place: call.place, ..ActInput::default() }.encode(), &Narrowing::default());
-    Ok(Answer { next: NextMove::Done, ..Answer::default() })
+    let _ended = core.forward(
+        &call.verb,
+        &ActInput {
+            args: call.args.clone(),
+            place: call.place,
+            ..ActInput::default()
+        }
+        .encode(),
+        &Narrowing::default(),
+    );
+    Ok(Answer {
+        next: NextMove::Done,
+        ..Answer::default()
+    })
 }

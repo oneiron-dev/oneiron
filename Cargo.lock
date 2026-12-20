@@ -4016,6 +4016,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-dispatch"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-machine",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-agent-definitions",
+ "pack-agent-loop",
+ "pack-critic-review",
+ "pack-experiment-loop",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "serde",
+]
+
+[[package]]
 name = "pack-agent-health"
 version = "0.0.1"
 dependencies = [

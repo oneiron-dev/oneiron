@@ -46,6 +46,7 @@ use std::cell::{Cell, RefCell};
 mod home_reads;
 mod model_reads;
 pub(crate) mod runner;
+mod seat;
 
 #[cfg(feature = "opened_for_its_tests")]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
@@ -220,6 +221,8 @@ pub(crate) struct GateCalls<'g> {
     /// Need G34: true once a forward of this body was answered: until the answer's way back is built (run 3), the
     /// act then writes no row, enqueues no work and answers nothing (`read_a_carried_answer`).
     carried_answer: Cell<bool>,
+    /// True once a verified `dispatch.seat.run` fill performed its one blind submission in this step.
+    blind_submitted: Cell<bool>,
     /// Call-bound per-run Owner-access decision and usage tracker for this body.
     owner_access: super::owner_access::Tracker,
     /// Row gate-run-session-lanes: the run this act belongs to (`session::run_of`), handed to the
@@ -292,6 +295,7 @@ impl<'g> GateCalls<'g> {
             work_of_try: None,
             made_with: None,
             carried_answer: Cell::new(false),
+            blind_submitted: Cell::new(false),
             owner_access: super::owner_access::Tracker::new(core_decls::grant::OwnerAccess::Closed),
             scope: None,
             run_cut: None,
@@ -380,7 +384,7 @@ impl<'g> GateCalls<'g> {
     /// Need G34, until the answer's way back is built (run 3): once a forward of this body was answered, the body
     /// forwards nothing more, calls no verb, no port and stages nothing, so no later act carries the answer on.
     fn no_carried_answer_held(&self) -> Result<(), Refusal> {
-        match self.carried_answer.get() {
+        match self.carried_answer.get() || self.blind_submitted.get() {
             true => Err(Refusal::new(
                 carry::words::CARRY_ANSWER_NOT_KEPT,
                 "a step that was handed a forward's answer forwards nothing more, calls no verb or port and stages nothing: the bridge keeps nothing of a carried answer",
@@ -405,8 +409,17 @@ impl<'g> GateCalls<'g> {
         ),
         Refusal,
     > {
+        let is_seat_fill = self.is_dispatch_seat_fill_call();
         if let Some(refusal) = self.stopped.into_inner() {
+            if is_seat_fill {
+                super::run_cut::spawn::clear_flight(self.outer);
+            }
             return Err(refusal);
+        }
+        if self.blind_submitted.get() {
+            super::run_cut::spawn::mark_blind_submitted(self.outer);
+        } else if is_seat_fill {
+            super::run_cut::spawn::clear_flight(self.outer);
         }
         let bound = self
             .bound
@@ -599,6 +612,11 @@ impl<'g> GateCalls<'g> {
 
     /// The slot of the `n`-th call of the operation `line` in this body, taken by no one ([`Self::fill_slot`] takes it).
     fn fill_slot_at(&self, line: &PortCall, request: &[u8], n: u32) -> CallId {
+        if let Some(cut_ref) = self.run_cut
+            && let Some(slot) = self.dispatch_fill_slot(line, request, n, cut_ref)
+        {
+            return slot;
+        }
         CallId::of(&[
             &self.slot_base(request)[..],
             b"fill",
@@ -895,6 +913,9 @@ impl<'g> GateCalls<'g> {
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
         // from inside one. A fill made here is one deeper; a verb called here carries the calling act's depth on.
+        let capture_dispatch = (self.pack == super::run_cut::spawn::DISPATCH_PACK
+            && self.header.act.verb == super::run_cut::spawn::DISPATCH_SPAWN)
+            .then(|| (req.input.clone(), req.place, chain.clone()));
         let origin = match (
             self.nested_origin(&gate, verb, chain, fills, bound),
             forward,
@@ -956,6 +977,13 @@ impl<'g> GateCalls<'g> {
             }
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
+                if let (Some((cap_input, cap_place, cap_chain)), Some(inner_read)) =
+                    (capture_dispatch, read.as_ref())
+                {
+                    self.capture_dispatch_read(
+                        &gate, verb, &cap_input, cap_place, &cap_chain, &output, inner_read,
+                    );
+                }
                 // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.
                 self.read_bytes.set(
                     self.read_bytes.get() || read.as_ref().is_some_and(|inner| inner.read_bytes),
@@ -1638,6 +1666,9 @@ impl CoreCalls for GateCalls<'_> {
     }
 
     fn carry_session(&self) -> Option<core_pack_api::CarrySessionId> {
+        if self.is_dispatch_seat_fill_call() {
+            return self.seat_session().ok().map(|(session, ..)| session.id);
+        }
         self.live_session().ok().map(|(session, _)| session.id)
     }
 
@@ -1649,6 +1680,9 @@ impl CoreCalls for GateCalls<'_> {
         input: &[u8],
         narrowing: &core_pack_api::Narrowing,
     ) -> InnerCall {
+        if self.is_dispatch_seat_fill_call() {
+            return self.seat_forward(verb, input, narrowing);
+        }
         if let Some(refusal) = self.stopped.borrow().clone() {
             return InnerCall::Refused(refusal);
         }

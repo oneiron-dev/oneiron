@@ -91,6 +91,10 @@ pub struct CarrySession {
     pub targets: Vec<VerbPattern>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_only: bool,
+    /// Seat pack and pin authorized to forward over a dispatch-opened session (`None` for ordinary
+    /// G34 `CarryDecl` sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<Pin>,
     pub opened: Moment,
 }
 
@@ -134,7 +138,12 @@ pub fn live_session_in(
     };
     let run = core_run::read_work(view, work);
     let live = run.as_ref().is_some_and(|run| {
-        run.started_under().act == session.opened_by && run.open_try().is_some()
+        run.started_under().act == session.opened_by
+            && !matches!(
+                run.outcome(),
+                Some(core_run::WorkOutcome::Done | core_run::WorkOutcome::Cancelled)
+            )
+            && run.open_try().is_some()
     });
     if !live {
         return Err(Refusal::new(
@@ -154,7 +163,26 @@ pub fn live_session_in(
             ),
         ));
     }
+    if let Some(seat_pin) = &session.seat
+        && !pins.contains(seat_pin)
+    {
+        return Err(Refusal::new(
+            words::CARRY_SESSION_ENDED,
+            format!(
+                "the pin of seat {} changed since the session opened (upgrade, switch-off or removal)",
+                seat_pin.name
+            ),
+        ));
+    }
     Ok(session)
+}
+
+fn live_bound_agent(read: &ReadState, caller: &Holder) -> bool {
+    caller.person_id().is_some_and(|id| {
+        let person = core_people::PersonId(id);
+        read.folded.people.is_in(&person)
+            && read.folded.people.kind(&person) == Some(core_people::PersonKind::Agent)
+    })
 }
 
 /// THE ONE JUDGEMENT OF A FORWARD (design part c), called by `judge::prove_actor` for an act that carries the
@@ -169,13 +197,20 @@ pub fn prove_forwarded(
     work: WorkId,
 ) -> Result<ProvedActor, Refusal> {
     let session = live_session(read, work)?;
-    if session.id != carried.session
-        || session.bridge != carried.bridge
-        || session.pin != carried.pin
-    {
+    let pin_matches = match &session.seat {
+        Some(seat_pin) => carried.bridge == seat_pin.name && carried.pin == *seat_pin,
+        None => session.bridge == carried.bridge && session.pin == carried.pin,
+    };
+    if session.id != carried.session || !pin_matches {
         return Err(Refusal::new(
             words::CARRY_SESSION_ENDED,
             "the forward names a session that is not the live one of its run",
+        ));
+    }
+    if session.seat.is_some() && !live_bound_agent(read, &session.caller) {
+        return Err(Refusal::new(
+            words::CARRY_SESSION_ENDED,
+            "the agent bound to this dispatch session is no longer a live agent",
         ));
     }
     target_admitted(read, &session, verb)?;
@@ -195,8 +230,19 @@ pub fn target_admitted(
     session: &CarrySession,
     verb: &Name,
 ) -> Result<(), Refusal> {
-    direct_only_refused(read, verb, &session.bridge)?;
-    if !session.targets.iter().any(|pattern| pattern.matches(verb)) {
+    let bridge = session
+        .seat
+        .as_ref()
+        .map_or(&session.bridge, |seat_pin| &seat_pin.name);
+    direct_only_refused(read, verb, bridge)?;
+    if let Some(seat_pin) = &session.seat {
+        if verb.is_under(&seat_pin.name) || read.tables.carries.contains_key(verb) {
+            return Err(Refusal::new(
+                words::CARRY_NOT_THIS_TARGET,
+                format!("{} carries no call of {verb}", seat_pin.name),
+            ));
+        }
+    } else if !session.targets.iter().any(|pattern| pattern.matches(verb)) {
         return Err(Refusal::new(
             words::CARRY_NOT_THIS_TARGET,
             format!("{} carries no call of {verb}", session.bridge),

@@ -5,8 +5,9 @@
 //! no `PackWorkRow::run_cut`, no `LaunchCeiling`, no `RunSight`).
 
 pub(crate) mod ceiling;
+pub(crate) mod spawn;
 
-use self::ceiling::LaunchCeiling;
+use self::ceiling::{LaunchCeiling, PowerCell};
 use super::Flight;
 use crate::judge::{self, Judged, ProvedActor};
 use crate::kinds::{KIND_RUN_CUT, KIND_RUN_CUT_PENDING, TABLE_RUN_CUT, TABLE_RUN_CUT_PENDING};
@@ -16,17 +17,19 @@ use crate::view::NarrowedView;
 use crate::view::run_sight::RunSight;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_decls::grant::{Holder, OwnerAccess};
+use core_decls::grant::{Holder, HolderKind, OwnerAccess};
 use core_gate_read::carry::words::RUN_NARROWED;
 use core_gate_read::carry::{self, RUN_NARROWED_WHY};
+use core_grant::{AgentReach, Reach};
 use core_pack_api::body::AgentRun;
 use core_pack_api::carry::{CarryLive, CarrySessionId, RunCut};
-use core_pack_api::{InputRead, Pin};
-use core_rows::scope::{Moment, Place};
+use core_pack_api::{InputRead, Pin, PortCall};
+use core_rows::scope::{Axis, Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View, Want};
 use core_run::{PackWorkRow, TryState, WorkId};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Purpose of the deterministic binding id connecting a `PackWorkRow` and its `RunCutRecord`.
 pub(crate) const PURPOSE_RUN_CUT: Purpose = Purpose::new("gate.run_cut");
@@ -196,6 +199,12 @@ pub(crate) struct RunCutRecord {
     pub(crate) session: Option<CarrySessionId>,
     pub(crate) launch_place: Place,
     pub(crate) cut: RunCut,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) powers: Option<BTreeSet<Name>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) seat: Option<Pin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spawn: Option<spawn::SpawnBinding>,
     pub(crate) ceilings: Vec<LaunchCeiling>,
     pub(crate) opening_request: Id,
     pub(crate) opening_seq: u64,
@@ -250,6 +259,43 @@ impl ActiveCut {
         )
     }
 
+    /// True when this act is the ONE immediate, verified `dispatch.seat.run` fill of this
+    /// dispatch child's work try (its view and writes stay bound; transport entry is not an agent
+    /// target power).
+    pub(crate) fn is_dispatch_seat_fill(&self, f: &Flight) -> bool {
+        let Some(seat_pin) = &self.record.seat else {
+            return false;
+        };
+        let Origin::Nested {
+            fills: Some(fill),
+            carried: None,
+            ..
+        } = &f.origin
+        else {
+            return false;
+        };
+        let expected_line = PortCall::new(spawn::DISPATCH_SEAT_PORT, spawn::DISPATCH_SEAT_RUN);
+        if fill.depth != 1
+            || fill.line != expected_line
+            || fill.by_pack != self.record.pack
+            || fill.by_verb != self.record.work_kind
+            || f.row.owner != seat_pin.name
+            || f.row.entry.decl.fills.as_ref() != Some(&expected_line)
+            || f.from_outer.work_of_try != Some(WorkId(self.record.work))
+        {
+            return false;
+        }
+        let expected_chain = [
+            judge::pack_holder(&self.record.pack),
+            judge::pack_holder(&seat_pin.name),
+        ];
+        matches!(
+            &f.actor,
+            ProvedActor::Carried { first, chain, .. }
+                if *first == expected_chain[0] && chain.as_slice() == expected_chain
+        )
+    }
+
     /// Builds the negative [`RunSight`] filter for `NarrowedView`.
     pub(crate) fn run_sight(&self) -> RunSight {
         let mut frozen_readers = Vec::new();
@@ -275,7 +321,11 @@ pub(crate) fn consume_launch_cut(
     actor: &ProvedActor,
     row: &VerbRow,
 ) -> Result<Option<RunCut>, Refusal> {
+    let is_dispatch = spawn::is_production_dispatch_spawn(read, row);
     if !RunCut::is_framed(&req.input) {
+        if is_dispatch {
+            spawn::record_original_spawn(req.call, &req.input, req.place, actor.holder());
+        }
         return Ok(None);
     }
     let is_declared_run = is_declared_run_entry(read, origin, actor, req.for_whom, row);
@@ -292,11 +342,14 @@ pub(crate) fn consume_launch_cut(
         ));
     };
     req.input = inner;
+    if is_dispatch {
+        spawn::record_original_spawn(req.call, &req.input, req.place, actor.holder());
+    }
     Ok(Some(cut))
 }
 
 /// True when the call is a direct host call by a proved person acting for themselves to a declared
-/// `CarryLive::Run` entry of `row.owner`.
+/// `CarryLive::Run` entry of `row.owner`, OR a person/agent call to production `dispatch.spawn`.
 pub(crate) fn is_declared_run_entry(
     read: &ReadState,
     origin: &Origin,
@@ -304,9 +357,15 @@ pub(crate) fn is_declared_run_entry(
     for_whom: Option<Holder>,
     row: &VerbRow,
 ) -> bool {
+    if for_whom.is_some() {
+        return false;
+    }
+    if spawn::is_production_dispatch_spawn(read, row) {
+        return actor.holder().kind == HolderKind::Person
+            && matches!(origin, Origin::Host | Origin::Nested { .. });
+    }
     matches!(origin, Origin::Host)
         && matches!(actor, ProvedActor::Person(_))
-        && for_whom.is_none()
         && read
             .tables
             .carries
@@ -441,9 +500,23 @@ pub(crate) struct OpenCutArgs<'a> {
     pub(crate) agent: Id,
     pub(crate) session: Option<CarrySessionId>,
     pub(crate) cut: RunCut,
+    pub(crate) powers: Option<BTreeSet<Name>>,
+    pub(crate) seat: Option<Pin>,
+    pub(crate) run_id_override: Option<Id>,
+    pub(crate) spawn: Option<spawn::SpawnBinding>,
+    pub(crate) preserve_child_agent: bool,
     pub(crate) parent: Option<&'a ActiveCut>,
     pub(crate) prior: Option<&'a RunCutRecord>,
     pub(crate) hold_ceiling: Option<LaunchCeiling>,
+}
+
+fn meet_opt_sets(a: Option<&BTreeSet<Name>>, b: Option<BTreeSet<Name>>) -> Option<BTreeSet<Name>> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(sa), None) => Some(sa.clone()),
+        (None, Some(sb)) => Some(sb),
+        (Some(sa), Some(sb)) => Some(sa.intersection(&sb).cloned().collect()),
+    }
 }
 
 /// Constructs and drafts an immutable Gate-only [`RunCutRecord`] at fresh enqueue, bound by
@@ -457,6 +530,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         .cloned()
         .ok_or_else(run_narrowed)?;
     let mut effective_cut = args.cut;
+    let mut effective_powers = args.powers;
     let mut ceilings = Vec::new();
     let mut parent_id = None;
     let mut starter = args.starter;
@@ -464,10 +538,13 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
 
     if let Some(parent) = args.parent {
         effective_cut = parent.record.cut.meet(&effective_cut);
+        effective_powers = meet_opt_sets(parent.record.powers.as_ref(), effective_powers);
         ceilings.extend(parent.record.ceilings.iter().cloned());
         parent_id = Some(parent.record.run_id);
-        starter = parent.record.starter;
-        agent = parent.record.agent;
+        if !args.preserve_child_agent {
+            starter = parent.record.starter;
+            agent = parent.record.agent;
+        }
     }
     if let Some(prev) = args.prior {
         // A retry cannot rebase or shed the old cut or switch starter/agent.
@@ -475,6 +552,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
             return Err(run_narrowed());
         }
         effective_cut = prev.cut.meet(&effective_cut);
+        effective_powers = meet_opt_sets(prev.powers.as_ref(), effective_powers);
         ceilings.extend(prev.ceilings.iter().cloned());
         if parent_id.is_none() {
             parent_id = prev.parent;
@@ -492,13 +570,13 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
     ))?);
 
     let binding = binding_id(args.work, args.opening_act);
-    let run_id = match args.session {
+    let run_id = args.run_id_override.unwrap_or_else(|| match args.session {
         Some(sid) => sid.0,
         None => Id::of(
             PURPOSE_AGENT_RUN,
             &[&args.work.0.to_stored(), &args.opening_act.to_stored()],
         ),
-    };
+    });
     let rec = RunCutRecord {
         binding,
         work: args.work.0,
@@ -513,6 +591,9 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         session: args.session,
         launch_place: args.launch_place,
         cut: effective_cut,
+        powers: effective_powers,
+        seat: args.seat,
+        spawn: args.spawn,
         ceilings,
         opening_request: args.opening_request,
         opening_seq: read.snapshot.seq(),
@@ -530,6 +611,9 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
 /// Fails closed with `Err(gate.run_narrowed)` on any missing, corrupt, mismatched, superseded,
 /// ended, unpinned, or unfenced cut context.
 pub(crate) fn cut_for(read: &ReadState, f: &Flight) -> Result<Option<ActiveCut>, Refusal> {
+    if spawn::is_production_dispatch_spawn(read, &f.row) {
+        spawn::verify_no_spawn_rewrite(f)?;
+    }
     match &f.origin {
         Origin::Work { pack, work } => resolve_work_cut(read, WorkId(*work), Some(pack)),
         Origin::Nested { carried, .. } => resolve_nested_cut(read, f, carried.as_ref()),
@@ -557,7 +641,16 @@ fn resolve_nested_cut(
     let Some(carried_by) = carried else {
         return Ok(from_outer);
     };
-    let work_cut = resolve_work_cut(read, WorkId(carried_by.work), Some(&carried_by.bridge))?;
+    let work_cut = resolve_work_cut(read, WorkId(carried_by.work), None)?;
+    if let Some(work_c) = &work_cut {
+        let carrier_matches = match &work_c.record.seat {
+            Some(seat_pin) => carried_by.bridge == seat_pin.name && carried_by.pin == *seat_pin,
+            None => work_c.record.pack == carried_by.bridge && work_c.record.pin == carried_by.pin,
+        };
+        if !carrier_matches {
+            return Err(run_narrowed());
+        }
+    }
     match (from_outer, work_cut) {
         (None, None) => Ok(None),
         (Some(outer), Some(work_c)) if outer.record.binding == work_c.record.binding => {
@@ -631,7 +724,11 @@ fn resolve_ref(read: &ReadState, cut_ref: &RunCutRef) -> Result<ActiveCut, Refus
     let Some(work_row) = core_run::read_work(view, work) else {
         return Err(run_narrowed());
     };
-    if work_row.outcome().is_some() || work_row.started_under().act != rec.opening_act {
+    let finished = matches!(
+        work_row.outcome(),
+        Some(core_run::WorkOutcome::Done | core_run::WorkOutcome::Cancelled)
+    );
+    if finished || work_row.started_under().act != rec.opening_act {
         return Err(run_narrowed());
     }
     // Compare live try and executor fence before use.
@@ -647,43 +744,75 @@ fn resolve_ref(read: &ReadState, cut_ref: &RunCutRef) -> Result<ActiveCut, Refus
     {
         return Err(run_narrowed());
     }
-    if !read.tables.pins.contains(&rec.pin) {
-        return Err(run_narrowed());
-    }
-    if let Some(sid) = rec.session {
-        let session = carry::live_session(read, work).map_err(|_| run_narrowed())?;
-        if session.id != sid
-            || session.work != rec.work
-            || session.opened_by != rec.opening_act
-            || session.bridge != rec.pack
-            || session.pin != rec.pin
-            || session.caller != rec.starter
-            || session.place != rec.launch_place
-        {
-            return Err(run_narrowed());
-        }
-    }
+    verify_cut_pins_and_session(read, work, &rec)?;
     if rec.ceilings.is_empty() {
         return Err(run_narrowed());
     }
     Ok(ActiveCut { record: rec })
 }
 
+fn verify_cut_pins_and_session(
+    read: &ReadState,
+    work: WorkId,
+    rec: &RunCutRecord,
+) -> Result<(), Refusal> {
+    if !read.tables.pins.contains(&rec.pin) {
+        return Err(run_narrowed());
+    }
+    if let Some(seat_pin) = &rec.seat
+        && !read.tables.pins.contains(seat_pin)
+    {
+        return Err(run_narrowed());
+    }
+    if let Some(sid) = rec.session {
+        let session = carry::live_session(read, work).map_err(|_| run_narrowed())?;
+        let expected_caller = Holder::person(core_people::PersonId(rec.agent));
+        let matches = session.id == sid
+            && session.work == rec.work
+            && session.opened_by == rec.opening_act
+            && session.bridge == rec.pack
+            && session.pin == rec.pin
+            && session.caller == expected_caller
+            && session.seat == rec.seat
+            && session.place == rec.launch_place;
+        if !matches {
+            return Err(run_narrowed());
+        }
+    }
+    Ok(())
+}
+
 /// Step 1 of meeting the cut for one act (`judge_flight`): checks the explicit `RunCut` (exact
-/// verbs and union of places via `Place::is_inside`, rejecting vault-level acts under an `At`-only
-/// cut) BEFORE ordinary Grant power judgement and BEFORE any hook, ask, reserve, or effect.
+/// verbs, definition powers, and union of places via `Place::is_inside`, rejecting vault-level
+/// acts under an `At`-only cut) BEFORE ordinary Grant power judgement and BEFORE any hook, ask,
+/// reserve, or effect.
 pub(crate) fn admit_cut(
     active: &ActiveCut,
     f: &Flight,
     input: &InputRead,
     firing: Option<&judge::FiringPower>,
 ) -> Result<(), Refusal> {
-    if active.is_carrier_work_try(f) {
+    if active.is_carrier_work_try(f) || active.is_dispatch_seat_fill(f) {
         return Ok(());
     }
     let verb = &f.row.entry.decl.name;
     if !active.record.cut.allows_verb(verb) {
         return Err(run_narrowed());
+    }
+    if let Some(allowed_powers) = &active.record.powers {
+        let required = match (&f.origin, firing) {
+            (
+                Origin::Nested {
+                    fills: Some(fill), ..
+                },
+                None,
+            ) => &fill.on_the_way.power,
+            (_, Some(fp)) => &fp.power,
+            (_, None) => &f.row.entry.decl.power,
+        };
+        if !allowed_powers.contains(required) {
+            return Err(run_narrowed());
+        }
     }
     let reach = firing.map_or(core_grant::Reach::At(input.place), |fp| fp.reach.clone());
     admit_cut_reach(&active.record.cut, &reach)?;
@@ -714,7 +843,8 @@ fn admit_cut_reach(cut: &RunCut, reach: &core_grant::Reach) -> Result<(), Refusa
 }
 
 /// Step 2 of meeting the cut (`judge_flight`, AFTER ordinary live power/money verdict succeeded):
-/// verifies coverage under EVERY frozen launch-time ceiling layer.
+/// verifies coverage under EVERY frozen launch-time ceiling layer (including starter and all
+/// ancestor layers when targeting a different agent).
 pub(crate) fn admit_cut_after_power(
     read: &ReadState,
     active: &ActiveCut,
@@ -724,16 +854,11 @@ pub(crate) fn admit_cut_after_power(
     if active.is_carrier_work_try(f) {
         return Ok(());
     }
+    if active.is_dispatch_seat_fill(f) {
+        return check_seat_fill_pins(read, active);
+    }
     for c in &active.record.ceilings {
-        ceiling_cut(c.admit_act(
-            read,
-            &judged.owner,
-            &judged.verb,
-            &f.origin,
-            &judged.power,
-            &judged.power.allowed,
-            &judged.money,
-        ))?;
+        admit_ceiling_layer(read, c, f, judged, &judged.power.allowed)?;
     }
     Ok(())
 }
@@ -746,7 +871,7 @@ pub(crate) fn admit_cut_wait(
     facts: &judge::WaitFacts,
     judged: &Judged,
 ) -> Result<(), Refusal> {
-    if active.is_carrier_work_try(f) {
+    if active.is_carrier_work_try(f) || active.is_dispatch_seat_fill(f) {
         return Ok(());
     }
     for c in &active.record.ceilings {
@@ -809,6 +934,13 @@ pub(crate) fn check_body_writes(
     f: &Flight,
     batch: &Batch,
 ) -> Result<Option<ActiveCut>, Refusal> {
+    if spawn::is_blind_submitted(f.call) && !batch.is_empty() {
+        spawn::clear_flight(f.call);
+        return Err(Refusal::new(
+            carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a seat fill writes no rows after submitting a forward",
+        ));
+    }
     let active = cut_for(read, f)?;
     if let Some(a) = &active {
         check_write_places(&read.snapshot, a, batch)?;
@@ -825,6 +957,16 @@ pub(crate) fn check_pre_commit_cut(
     batch: &Batch,
     owner_access_used: Option<OwnerAccess>,
 ) -> Result<Option<ActiveCut>, Refusal> {
+    if spawn::is_blind_submitted(f.call) && !batch.is_empty() {
+        spawn::clear_flight(f.call);
+        return Err(Refusal::new(
+            carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a seat fill writes no rows after submitting a forward",
+        ));
+    }
+    if spawn::is_production_dispatch_spawn_judged(read, judged) {
+        spawn::check_spawn_batch(f, judged, batch)?;
+    }
     let active = cut_for(read, f)?;
     if let Some(a) = &active {
         admit_cut_pre_commit(read, a, f, judged, allowed, batch, owner_access_used)?;
@@ -856,21 +998,396 @@ pub(crate) fn admit_cut_pre_commit(
     check_write_places(&read.snapshot, active, batch)?;
     let firing = judge::firing_power(read, &f.origin, &judged.verb, &judged.input.place);
     admit_cut(active, f, &judged.input, firing.as_ref())?;
-    if !active.is_carrier_work_try(f) {
-        for c in &active.record.ceilings {
-            ceiling_cut(c.admit_act(
-                read,
-                &judged.owner,
-                &judged.verb,
-                &f.origin,
-                &judged.power,
-                allowed,
-                &judged.money,
-            ))?;
-            ceiling_cut(c.admit_owner_open(&judged.verb.name, owner_access_used))?;
+    if active.is_carrier_work_try(f) {
+        return Ok(());
+    }
+    if active.is_dispatch_seat_fill(f) {
+        return check_seat_fill_pins(read, active);
+    }
+    for c in &active.record.ceilings {
+        admit_ceiling_layer(read, c, f, judged, allowed)?;
+        ceiling_cut(c.admit_owner_open(&judged.verb.name, owner_access_used))?;
+    }
+    Ok(())
+}
+
+fn check_seat_fill_pins(read: &ReadState, active: &ActiveCut) -> Result<(), Refusal> {
+    let seat_name = active.record.seat.as_ref().map(|p| &p.name);
+    for c in &active.record.ceilings {
+        check_pinned_pack(read, c, &active.record.pack)?;
+        if let Some(seat) = seat_name {
+            check_pinned_pack(read, c, seat)?;
         }
     }
     Ok(())
+}
+
+fn check_pinned_pack(read: &ReadState, c: &LaunchCeiling, pack: &Name) -> Result<(), Refusal> {
+    if *pack == core_pack::CORE {
+        return Ok(());
+    }
+    let Some(frozen) = c.pins.get(pack) else {
+        return Err(run_narrowed());
+    };
+    let live = read.tables.pins.iter().find(|p| p.name == *pack);
+    if live != Some(frozen) {
+        return Err(run_narrowed());
+    }
+    Ok(())
+}
+
+fn layer_holds_all_persons(c: &LaunchCeiling, origin: &Origin, power: &judge::Power) -> bool {
+    let check_list = |asked: &[Holder]| {
+        asked
+            .iter()
+            .filter(|h| h.kind == HolderKind::Person)
+            .all(|h| c.holders.iter().any(|hc| hc.holder == *h))
+    };
+    if !check_list(&power.asked) {
+        return false;
+    }
+    if let Origin::Nested {
+        fills: Some(fill), ..
+    } = origin
+    {
+        let way = power.on_the_way.as_ref().unwrap_or(&fill.on_the_way);
+        if !check_list(&way.asked) {
+            return false;
+        }
+    }
+    true
+}
+
+fn admit_ceiling_layer(
+    read: &ReadState,
+    c: &LaunchCeiling,
+    f: &Flight,
+    judged: &Judged,
+    allowed: &core_grant::Allowed,
+) -> Result<(), Refusal> {
+    if layer_holds_all_persons(c, &f.origin, &judged.power) {
+        ceiling_cut(c.admit_act(
+            read,
+            &judged.owner,
+            &judged.verb,
+            &f.origin,
+            &judged.power,
+            allowed,
+            &judged.money,
+        ))?;
+        check_extra_layer_holders(
+            read,
+            c,
+            &f.origin,
+            &judged.power,
+            &judged.money,
+            &judged.verb,
+        )
+    } else {
+        admit_ancestor_layer(read, c, f, judged, allowed)
+    }
+}
+
+fn admit_ancestor_layer(
+    read: &ReadState,
+    c: &LaunchCeiling,
+    f: &Flight,
+    judged: &Judged,
+    allowed: &core_grant::Allowed,
+) -> Result<(), Refusal> {
+    check_pinned_pack(read, c, &judged.owner)?;
+    if let Origin::Nested {
+        fills: Some(fill), ..
+    } = &f.origin
+    {
+        check_pinned_pack(read, c, &fill.by_pack)?;
+    }
+    if judged.verb.is_write()
+        && c.agent_reach == AgentReach::Proposes
+        && judged.power.agent == core_machine::AgentReach::Acts
+    {
+        return Err(run_narrowed());
+    }
+    let require_non_proposal = judged.verb.is_write() && !judged.power.is_proposal_grant();
+    let (check_power, check_reach) = match &f.origin {
+        Origin::Nested {
+            fills: Some(fill), ..
+        } => {
+            let way = judged.power.on_the_way.as_ref().unwrap_or(&fill.on_the_way);
+            (&way.power, &way.reach)
+        }
+        _ => (&judged.power.power, &judged.power.reach),
+    };
+    for hc in &c.holders {
+        check_frozen_and_live(
+            read,
+            c,
+            &hc.holder,
+            &hc.cells,
+            check_power,
+            check_reach,
+            &judged.power,
+            &judged.money,
+            require_non_proposal,
+        )?;
+    }
+    check_ancestor_non_persons(
+        read,
+        c,
+        &f.origin,
+        &judged.power,
+        allowed,
+        &judged.money,
+        require_non_proposal,
+    )
+}
+
+fn check_ancestor_non_persons(
+    read: &ReadState,
+    c: &LaunchCeiling,
+    origin: &Origin,
+    power: &judge::Power,
+    allowed: &core_grant::Allowed,
+    money: &judge::Money,
+    require_non_proposal: bool,
+) -> Result<(), Refusal> {
+    let is_itself = |h: &Holder| {
+        allowed
+            .under
+            .iter()
+            .any(|u| u.holder == *h && matches!(u.basis, core_grant::Basis::Itself))
+    };
+    for h in power.asked.iter().filter(|h| h.kind != HolderKind::Person) {
+        if is_itself(h) {
+            continue;
+        }
+        let cells = non_person_cells(c, h).ok_or_else(run_narrowed)?;
+        check_frozen_and_live(
+            read,
+            c,
+            h,
+            cells,
+            &power.power,
+            &power.reach,
+            power,
+            money,
+            require_non_proposal,
+        )?;
+    }
+    if let Origin::Nested {
+        fills: Some(fill), ..
+    } = origin
+    {
+        let way = power.on_the_way.as_ref().unwrap_or(&fill.on_the_way);
+        for h in way.asked.iter().filter(|h| h.kind != HolderKind::Person) {
+            if is_itself(h) {
+                continue;
+            }
+            let cells = non_person_cells(c, h).ok_or_else(run_narrowed)?;
+            check_frozen_and_live(
+                read,
+                c,
+                h,
+                cells,
+                &way.power,
+                &way.reach,
+                power,
+                money,
+                require_non_proposal,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn non_person_cells<'a>(c: &'a LaunchCeiling, holder: &Holder) -> Option<&'a [PowerCell]> {
+    if let Some((_, cells)) = c
+        .pack_cells
+        .iter()
+        .find(|(pname, _)| core_decls::grant::pack_holder(pname) == *holder)
+    {
+        return Some(cells.as_slice());
+    }
+    if *holder == Holder::machine(c.machine) {
+        return Some(c.machine_cells.as_slice());
+    }
+    None
+}
+
+fn check_extra_layer_holders(
+    read: &ReadState,
+    c: &LaunchCeiling,
+    origin: &Origin,
+    power: &judge::Power,
+    money: &judge::Money,
+    verb: &core_pack_api::VerbDecl,
+) -> Result<(), Refusal> {
+    let (asked, check_power, check_reach) = match origin {
+        Origin::Nested {
+            fills: Some(fill), ..
+        } => {
+            let way = power.on_the_way.as_ref().unwrap_or(&fill.on_the_way);
+            (&way.asked, &way.power, &way.reach)
+        }
+        _ => (&power.asked, &power.power, &power.reach),
+    };
+    if !asked.iter().any(|h| h.kind == HolderKind::Person) {
+        return Ok(());
+    }
+    let require_non_proposal = verb.is_write() && !power.is_proposal_grant();
+    for hc in &c.holders {
+        if asked.contains(&hc.holder) {
+            continue;
+        }
+        check_frozen_and_live(
+            read,
+            c,
+            &hc.holder,
+            &hc.cells,
+            check_power,
+            check_reach,
+            power,
+            money,
+            require_non_proposal,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_frozen_and_live(
+    read: &ReadState,
+    c: &LaunchCeiling,
+    holder: &Holder,
+    cells: &[PowerCell],
+    check_power: &Name,
+    check_reach: &Reach,
+    power: &judge::Power,
+    money: &judge::Money,
+    require_non_proposal: bool,
+) -> Result<(), Refusal> {
+    let live_table = core_grant::RoleTable::read(&power.role_table);
+    let pause_live = pause_value_at(read, &power.chain);
+    for cell in cells {
+        if (require_non_proposal && cell.is_proposal)
+            || !power_cell_covers(cell, check_power, check_reach, &c.project_ancestors)
+            || !line_maxima_ok(cell, money)
+        {
+            continue;
+        }
+        let gid = core_grant::GrantId(cell.base_grant);
+        let live_ok = core_grant::judge::judge_under(
+            gid,
+            holder,
+            check_power,
+            check_reach,
+            &read.folded.grant,
+            live_table.as_ref(),
+            &read.folded.people,
+            &power.chain,
+            read.times.authority,
+        )
+        .is_yes();
+        if !live_ok {
+            continue;
+        }
+        if let Some((g, _)) = read.folded.grant.grant(&gid)
+            && core_grant::access::paused(
+                g,
+                core_grant::access::last_use_of(&read.snapshot, &gid),
+                &pause_live,
+                &read.folded.people,
+                read.times.recording,
+            )
+            .is_err()
+        {
+            continue;
+        }
+        return Ok(());
+    }
+    Err(run_narrowed())
+}
+
+fn pause_value_at(read: &ReadState, chain: &core_scope::ParentChain) -> core_decls::setting::Value {
+    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    if read.tables.keys.get(&key).is_none() {
+        return core_decls::setting::Value::Absent;
+    }
+    let at = core_setting::ReadAt {
+        chain: chain.clone(),
+        person: None,
+        machine: None,
+        item: None,
+        row: None,
+    };
+    core_setting::value_in_force(&read.snapshot, &read.tables.keys, &key, &at)
+        .map_or(core_decls::setting::Value::Absent, |v| v.value)
+}
+
+fn line_maxima_ok(cell: &PowerCell, money: &judge::Money) -> bool {
+    if let judge::Money::Hold { line, amount, .. } = money
+        && let Some(max) = cell.line_maxima.get(&line.line.0)
+        && amount > max
+    {
+        return false;
+    }
+    true
+}
+
+fn power_cell_covers(
+    cell: &PowerCell,
+    power: &Name,
+    target: &Reach,
+    project_ancestors: &BTreeMap<Id, Vec<Place>>,
+) -> bool {
+    let has_power = cell.is_owner
+        || cell.powers.contains(power)
+        || cell.role_added_at.iter().any(|(at, added)| {
+            added.contains(power) && reach_covers_at(&Reach::At(*at), target, project_ancestors)
+        });
+    if !has_power {
+        return false;
+    }
+    if !cell
+        .reaches
+        .iter()
+        .all(|r| reach_covers_at(r, target, project_ancestors))
+    {
+        return false;
+    }
+    if cell.narrowings.iter().any(|(at, removed)| {
+        removed.contains(power) && reach_covers_at(at, target, project_ancestors)
+    }) {
+        return false;
+    }
+    if cell.role_removed_at.iter().any(|(at, removed)| {
+        removed.contains(power) && reach_covers_at(&Reach::At(*at), target, project_ancestors)
+    }) {
+        return false;
+    }
+    true
+}
+
+fn reach_covers_at(
+    outer: &Reach,
+    target: &Reach,
+    project_ancestors: &BTreeMap<Id, Vec<Place>>,
+) -> bool {
+    match (outer, target) {
+        (Reach::Vault, _) => true,
+        (Reach::At(_), Reach::Vault) => false,
+        (Reach::At(outer_place), Reach::At(target_place)) => {
+            if target_place.is_inside(outer_place) {
+                return true;
+            }
+            if let Axis::One(proj) = target_place.project
+                && let Some(ancestors) = project_ancestors.get(&proj)
+            {
+                return ancestors.iter().any(|a| a.is_inside(outer_place));
+            }
+            false
+        }
+    }
 }
 
 /// Applies the negative [`RunSight`] filter to a [`NarrowedView`] when an active cut is present;

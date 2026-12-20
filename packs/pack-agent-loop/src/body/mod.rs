@@ -10,21 +10,43 @@ use crate::forms::*;
 use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use std::sync::Arc;
+
 pub struct AgentLoop {
     declaration: Declaration,
+    local_steps: Option<Arc<dyn carry::LocalStepSource>>,
 }
 
 pub fn body() -> AgentLoop {
-    AgentLoop { declaration: crate::declaration() }
+    AgentLoop {
+        declaration: crate::declaration(),
+        local_steps: None,
+    }
 }
 
 /// The body beside [`crate::declaration::declaration_at_the_door`].
 pub fn body_at_the_door() -> AgentLoop {
-    AgentLoop { declaration: crate::declaration::declaration_at_the_door() }
+    AgentLoop {
+        declaration: crate::declaration::declaration_at_the_door(),
+        local_steps: None,
+    }
+}
+
+/// The body with a host-installed pure local step source, used only when `loop.seat.run` is
+/// invoked as a live Gate-proved `dispatch.seat.run` fill; ordinary unbound fills keep the
+/// existing model/`NotCarried` path.
+pub fn body_with_local_steps(source: impl carry::LocalStepSource + 'static) -> AgentLoop {
+    AgentLoop {
+        declaration: crate::declaration(),
+        local_steps: Some(Arc::new(source)),
+    }
 }
 
 pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
@@ -32,7 +54,12 @@ pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
-    postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::UNREADABLE, format!("{what} does not read as its form")))
+    postcard::from_bytes(bytes).map_err(|_| {
+        Refusal::new(
+            words::UNREADABLE,
+            format!("{what} does not read as its form"),
+        )
+    })
 }
 
 impl CompiledBody for AgentLoop {
@@ -40,14 +67,29 @@ impl CompiledBody for AgentLoop {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         if name == &verbs::CARRY {
             // One call of a try's program, forwarded as the agent's own act (the session of its work).
             let tried = core_pack_api::WorkTry::read(input)?;
-            let call: carry::CarriedCall = decode(&tried.bytes, "a carried call of a try's program")?;
+            let call: carry::CarriedCall =
+                decode(&tried.bytes, "a carried call of a try's program")?;
             return carry::carried_step(core, &call);
         }
-        let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::UNREADABLE, format!("{name} is no verb of this pack")))?;
+        let verb = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|verb| &verb.name == name)
+            .ok_or_else(|| {
+                Refusal::new(words::UNREADABLE, format!("{name} is no verb of this pack"))
+            })?;
         let args = read_input(verb, &cx.place, input)?.args;
         let output = if name == &verbs::SEAT_DESCRIBE {
             // Our own seat: inside the vault, its run is taken again.
@@ -56,7 +98,14 @@ impl CompiledBody for AgentLoop {
             let _: SeatNote = decode(&args, "the request of dispatch.seat.note")?;
             // NEEDS[G162]: a parked run takes no note yet; the wake waits for the agent's next run.
             encode(&SeatNoted { taken: false })
-        } else if [verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST].contains(name) {
+        } else if [
+            verbs::MOMENT_WAKE,
+            verbs::MOMENT_GENERATE,
+            verbs::MOMENT_REPLY,
+            verbs::MOMENT_REST,
+        ]
+        .contains(name)
+        {
             let _: MomentAt = decode(&args, "the input of a moment")?;
             Vec::new()
         } else if name == &verbs::WINDOW {
@@ -69,15 +118,38 @@ impl CompiledBody for AgentLoop {
         } else if name == &verbs::TRY {
             return one_try::entry(cx, view, core, &args);
         } else if name == &verbs::SEAT_RUN {
-            let kind = self.declaration.kinds.iter().find(|kind| kind.name == crate::kinds::STEP).expect("the pack declares its kind");
+            if let Some(source) = &self.local_steps
+                && core.carry_session().is_some()
+                && core.agent_run().is_some()
+            {
+                return carry::run_local_step(cx, core, &args, source.as_ref());
+            }
+            let kind = self
+                .declaration
+                .kinds
+                .iter()
+                .find(|kind| kind.name == crate::kinds::STEP)
+                .expect("the pack declares its kind");
             return run::run(cx, view, core, kind, &args);
         } else {
-            return Err(Refusal::new(words::UNREADABLE, format!("{name} has no entry in this body")));
+            return Err(Refusal::new(
+                words::UNREADABLE,
+                format!("{name} has no entry in this body"),
+            ));
         };
-        Ok(Answer { output, ..Answer::default() })
+        Ok(Answer {
+            output,
+            ..Answer::default()
+        })
     }
 
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(vec![HookOutcome::Continue])
     }
 }
