@@ -214,7 +214,7 @@ fn a_read_with_the_servers_kept_login_sorts_as_a_read_at_its_destination_and_a_w
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 e6c4480664753f6753935c6361192dc95bf6356a8bb33c5a715efdbe8c0f21ec",
+        "0.3.0 d74f07b8a815d577aa79a9cf067f9d55951f12c0646bfff9f3dac69fe9240e2c",
     );
 }
 
