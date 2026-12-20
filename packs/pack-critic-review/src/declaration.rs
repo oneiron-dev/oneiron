@@ -4,12 +4,13 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, keys, kinds, others, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PlaceFrom, Quote, RolePreset, ShownTo, Undo,
-    VerbDecl, Version, Words,
+    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine,
+    PlaceFrom, Quote, RolePreset, ShownTo, Undo, VerbDecl, Version, Words,
 };
 
 /// The version of this pack's declaration.
@@ -36,8 +37,21 @@ pub const FINDING_TEXT: &[u8] = include_bytes!("../FINDING.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = [kinds::REVIEW, kinds::FINDING, kinds::TRIAGE, kinds::OUTCOME, kinds::REVIEW_OF, kinds::FINDING_ID].into_iter().map(derived_kind).collect();
-    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.kinds = [
+        kinds::REVIEW,
+        kinds::FINDING,
+        kinds::TRIAGE,
+        kinds::OUTCOME,
+        kinds::REVIEW_OF,
+        kinds::FINDING_ID,
+    ]
+    .into_iter()
+    .map(derived_kind)
+    .collect();
+    d.effects = vec![EffectDecl {
+        name: EFFECT_ROWS,
+        guarded: false,
+    }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.hears = vec![others::TASKS_RESULT];
@@ -51,11 +65,20 @@ pub fn declaration() -> Declaration {
     // Its nested calls for a caller run under the caller's Grant and this one (`dispatch.spawn`,
     // `attribution.reliability`, `tasktype.of`); the hearing entry reads the reviews and the heard result (`memory.read`).
     d.grant_asked = GrantAsked {
-        powers: [verbs::OUTCOME_HEARD, others::DISPATCH_SPAWN, others::ATTRIBUTION_RELIABILITY, others::TASKTYPE_OF, core_pack_api::decls::grant::powers::READ]
-            .into_iter()
-            .collect(),
+        powers: [
+            verbs::OUTCOME_HEARD,
+            others::DISPATCH_SPAWN,
+            others::ATTRIBUTION_RELIABILITY,
+            others::TASKTYPE_OF,
+            core_pack_api::decls::grant::powers::READ,
+        ]
+        .into_iter()
+        .collect(),
     };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("FINDING.md", FINDING_TEXT)];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of("FINDING.md", FINDING_TEXT),
+    ];
     d
 }
 
@@ -69,44 +92,128 @@ fn derived_kind(name: Name) -> KindDecl {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
-    let mut run = VerbDecl::write(verbs::REVIEW_RUN, form::REVIEW_ARGS, form::REVIEW_STARTED, REVERSIBLE_WORK, Undo::Unstated, &fx);
+    let mut run = VerbDecl::write(
+        verbs::REVIEW_RUN,
+        form::REVIEW_ARGS,
+        form::REVIEW_STARTED,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    );
     // The place of the reviewed row, from the frame; the people of that place see the review.
     run.place = PlaceFrom::Input;
-    run.shows_to = ShownTo::Input { people: true, contacts: false };
+    run.shows_to = ShownTo::Input {
+        people: true,
+        contacts: false,
+    };
     // Each critic is a child run that makes paid calls: the frame's amount is the review's maximum,
     // held on the payer's line the frame names before any critic starts.
     run.losses = vec![Loss::MoneyLeaving];
-    run.money = Some(MoneyOut { quote: Quote::Input { unit: others::UNIT_MICRO_USD }, payer: PayerLine::Input });
-    let mut heard = VerbDecl::write(verbs::OUTCOME_HEARD, form::HEARD_ARGS, form::HEARD, STANDING_GRANT_WORK, Undo::Unstated, &fx);
+    run.money = Some(MoneyOut {
+        quote: Quote::Input {
+            unit: others::UNIT_MICRO_USD,
+        },
+        payer: PayerLine::Input,
+    });
+    let mut heard = VerbDecl::write(
+        verbs::OUTCOME_HEARD,
+        form::HEARD_ARGS,
+        form::HEARD,
+        STANDING_GRANT_WORK,
+        Undo::Unstated,
+        &fx,
+    );
     heard.callers = Callers::CoreOnly;
     vec![
         run,
-        VerbDecl::write(verbs::FINDING_ADD, form::FINDING_ARGS, form::FINDING_ADDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        VerbDecl::write(
+            verbs::FINDING_ADD,
+            form::FINDING_ARGS,
+            form::FINDING_ADDED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &fx,
+        ),
         // A new triage stands beside the old one and removes nothing: no verb undoes it, and none names itself.
-        VerbDecl::write(verbs::TRIAGE_MAKE, form::TRIAGE_ARGS, form::TRIAGED, REVERSIBLE_WORK, Undo::Unstated, &fx),
-        VerbDecl::write(verbs::OUTCOME_RECORD, form::OUTCOME_ARGS, form::OUTCOME_RECORDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        VerbDecl::write(
+            verbs::TRIAGE_MAKE,
+            form::TRIAGE_ARGS,
+            form::TRIAGED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &fx,
+        ),
+        VerbDecl::write(
+            verbs::OUTCOME_RECORD,
+            form::OUTCOME_ARGS,
+            form::OUTCOME_RECORDED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &fx,
+        ),
         // The Owner's verdict is the act of this verb: the Gate judges its power, and no role preset gives it.
-        VerbDecl::write(verbs::OUTCOME_OWNER_VERDICT, form::OWNER_VERDICT_ARGS, form::OUTCOME_RECORDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        VerbDecl::write(
+            verbs::OUTCOME_OWNER_VERDICT,
+            form::OWNER_VERDICT_ARGS,
+            form::OUTCOME_RECORDED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &fx,
+        ),
         VerbDecl::read(verbs::GET, form::GET_ARGS, form::REVIEW_SEEN),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::REVIEWS_SEEN),
         heard,
     ]
 }
 
-/// The seven keys, all NORMAL (ruling (a)), at the vault.
+/// The seven normal keys and the risky opening for verdicts, all at the vault.
 fn declared_keys() -> Vec<KeyDecl> {
-    let int = |name, value: i64, rule| KeyDecl::new(name, Value::Int(value), Value::Int(value), rule);
+    let int =
+        |name, value: i64, rule| KeyDecl::new(name, Value::Int(value), Value::Int(value), rule);
     vec![
         // Learned in the design (ARCH-0086); the core has no learned layer for a pack's key: a plain key with today's seed.
         int(keys::EXPLORE, EXPLORE_PER_MILLE, CompareRule::NotComparable),
         // CHOICE[CRIT-anchor]: the design's "refuses without an anchor" is a default with its key (brief section 9).
-        KeyDecl::new(keys::OUTCOME_NEEDS_ANCHOR, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),
-        int(keys::REF_BYTES_MAX, REF_BYTES_MAX, CompareRule::SmallerIsStricter),
-        int(keys::ID_BYTES_MAX, ID_BYTES_MAX, CompareRule::SmallerIsStricter),
-        int(keys::FLAW_KIND_BYTES_MAX, FLAW_KIND_BYTES_MAX, CompareRule::SmallerIsStricter),
+        KeyDecl::new(
+            keys::OUTCOME_NEEDS_ANCHOR,
+            Value::Bool(true),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        ),
+        int(
+            keys::REF_BYTES_MAX,
+            REF_BYTES_MAX,
+            CompareRule::SmallerIsStricter,
+        ),
+        int(
+            keys::ID_BYTES_MAX,
+            ID_BYTES_MAX,
+            CompareRule::SmallerIsStricter,
+        ),
+        int(
+            keys::FLAW_KIND_BYTES_MAX,
+            FLAW_KIND_BYTES_MAX,
+            CompareRule::SmallerIsStricter,
+        ),
         // Two bounds of the old code the brief's list left out: kept as keys with today's numbers (rules page, rule 5).
-        int(keys::LENS_BYTES_MAX, LENS_BYTES_MAX, CompareRule::SmallerIsStricter),
-        int(keys::EDIT_BYTES_MAX, EDIT_BYTES_MAX, CompareRule::SmallerIsStricter),
+        int(
+            keys::LENS_BYTES_MAX,
+            LENS_BYTES_MAX,
+            CompareRule::SmallerIsStricter,
+        ),
+        int(
+            keys::EDIT_BYTES_MAX,
+            EDIT_BYTES_MAX,
+            CompareRule::SmallerIsStricter,
+        ),
+        KeyDecl::new(
+            owner_open_key(verbs::OUTCOME_OWNER_VERDICT.as_str())
+                .expect("the verdict verb has an opening key"),
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .risky(),
     ]
 }
 
@@ -115,5 +222,14 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     let reads = [verbs::GET, verbs::LIST];
-    vec![RolePreset { role: ADMIN, powers: reads.to_vec() }, RolePreset { role: MEMBER, powers: reads.to_vec() }]
+    vec![
+        RolePreset {
+            role: ADMIN,
+            powers: reads.to_vec(),
+        },
+        RolePreset {
+            role: MEMBER,
+            powers: reads.to_vec(),
+        },
+    ]
 }
