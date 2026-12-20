@@ -56,19 +56,42 @@ fn invoke_tool(
     request: &Request,
     call: &CallParams,
 ) -> Result<Value, Refusal> {
-    match form::handle(server, pages, request, call)? {
+    let decision = form::handle(server, pages, request, call)?;
+    dispatch_decision(
+        decision,
+        call,
+        |effective| tasks::prepare(server, request, effective),
+        |effective| server.call_tool(effective).map_err(Refusal::of),
+        |ready, result| tasks::wrap(server, ready, result),
+        |result| delivered(server, pages, request.id, result),
+    )
+}
+
+/// Runs one `form::Decision` through the single unified dispatch pipeline (`prepare -> call_tool ->
+/// wrap -> deliver`): `Reply` returns immediately without dispatch, while both `Dispatch(completed)`
+/// and `Ordinary` bind the effective `&CallParams` and flow through the exact same path.
+fn dispatch_decision<P>(
+    decision: form::Decision,
+    call: &CallParams,
+    prepare: impl FnOnce(&CallParams) -> Option<P>,
+    call_tool: impl FnOnce(&CallParams) -> Result<Value, Refusal>,
+    wrap: impl FnOnce(P, &Value) -> Option<Value>,
+    deliver: impl FnOnce(Value) -> Value,
+) -> Result<Value, Refusal> {
+    let completed;
+    let effective = match decision {
         form::Decision::Reply(reply) => return Ok(reply),
-        form::Decision::Dispatch(completed) => {
-            let result = server.call_tool(&completed).map_err(Refusal::of)?;
-            return Ok(delivered(server, pages, request.id, result));
+        form::Decision::Dispatch(params) => {
+            completed = params;
+            &completed
         }
-        form::Decision::Ordinary => {}
-    }
-    let prepared = tasks::prepare(server, request, call);
-    let result = server.call_tool(call).map_err(Refusal::of)?;
-    match prepared.and_then(|ready| tasks::wrap(server, ready, &result)) {
+        form::Decision::Ordinary => call,
+    };
+    let prepared = prepare(effective);
+    let result = call_tool(effective)?;
+    match prepared.and_then(|ready| wrap(ready, &result)) {
         Some(task) => Ok(task),
-        None => Ok(delivered(server, pages, request.id, result)),
+        None => Ok(deliver(result)),
     }
 }
 
@@ -319,4 +342,192 @@ fn fit_prefix(text: &str, limit: usize) -> (usize, usize) {
         end = at + ch.len_utf8();
     }
     (end, used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::value::RawValue;
+    use std::cell::RefCell;
+
+    fn call_params(name: &str, args: &str) -> CallParams {
+        CallParams {
+            name: name.to_string(),
+            arguments: Some(RawValue::from_string(args.to_string()).unwrap()),
+        }
+    }
+
+    fn raw_args(call: &CallParams) -> Option<&str> {
+        call.arguments.as_deref().map(RawValue::get)
+    }
+
+    #[test]
+    fn dispatch_and_ordinary_share_prepare_call_and_wrap_pipeline() {
+        let original = call_params("program_run", r#"{"args":{"partial":true}}"#);
+        let completed_args = r#"{"args":{"partial":true,"filled":"yes"},"call":"k-1"}"#;
+
+        for is_dispatch in [true, false] {
+            let make_decision = || {
+                if is_dispatch {
+                    form::Decision::Dispatch(call_params("program_run", completed_args))
+                } else {
+                    form::Decision::Ordinary
+                }
+            };
+            let expected_args = if is_dispatch {
+                Some(completed_args)
+            } else {
+                raw_args(&original)
+            };
+
+            // 1. When prepare -> Some and wrap -> Some(task), both Dispatch and Ordinary return
+            // the wrapped task handle and never call deliver.
+            let steps = RefCell::new(Vec::new());
+            let raw_result = json!({
+                "content": [{"type": "text", "text": "done"}],
+                "isError": false,
+                "structuredContent": {"answer": "done"}
+            });
+            let wrapped_task = json!({"taskId": "v1.program-run.test", "status": "working"});
+            let out = dispatch_decision(
+                make_decision(),
+                &original,
+                |effective| {
+                    steps.borrow_mut().push("prepare");
+                    assert_eq!(effective.name, "program_run");
+                    assert_eq!(raw_args(effective), expected_args);
+                    Some("prepared-token")
+                },
+                |effective| {
+                    steps.borrow_mut().push("call_tool");
+                    assert_eq!(effective.name, "program_run");
+                    assert_eq!(raw_args(effective), expected_args);
+                    Ok(raw_result.clone())
+                },
+                |ready, result| {
+                    steps.borrow_mut().push("wrap");
+                    assert_eq!(ready, "prepared-token");
+                    assert_eq!(result, &raw_result);
+                    Some(wrapped_task.clone())
+                },
+                |_| {
+                    steps.borrow_mut().push("deliver");
+                    panic!("deliver must not run when wrap returns Some(task)");
+                },
+            );
+            assert_eq!(out.ok(), Some(wrapped_task));
+            assert_eq!(*steps.borrow(), vec!["prepare", "call_tool", "wrap"]);
+
+            // 2. When prepare -> None, wrap is skipped and deliver returns the ordinary reply.
+            let steps = RefCell::new(Vec::new());
+            let delivered_reply = json!({"delivered": true, "raw": raw_result});
+            let out = dispatch_decision::<&str>(
+                make_decision(),
+                &original,
+                |effective| {
+                    steps.borrow_mut().push("prepare");
+                    assert_eq!(raw_args(effective), expected_args);
+                    None
+                },
+                |effective| {
+                    steps.borrow_mut().push("call_tool");
+                    assert_eq!(raw_args(effective), expected_args);
+                    Ok(raw_result.clone())
+                },
+                |_, _| {
+                    steps.borrow_mut().push("wrap");
+                    panic!("wrap must not run when prepare returns None");
+                },
+                |result| {
+                    steps.borrow_mut().push("deliver");
+                    assert_eq!(result, raw_result);
+                    delivered_reply.clone()
+                },
+            );
+            assert_eq!(out.ok(), Some(delivered_reply.clone()));
+            assert_eq!(*steps.borrow(), vec!["prepare", "call_tool", "deliver"]);
+
+            // 3. When prepare -> Some and wrap -> None, deliver still returns the ordinary reply.
+            let steps = RefCell::new(Vec::new());
+            let out = dispatch_decision(
+                make_decision(),
+                &original,
+                |effective| {
+                    steps.borrow_mut().push("prepare");
+                    assert_eq!(raw_args(effective), expected_args);
+                    Some("prepared-token")
+                },
+                |effective| {
+                    steps.borrow_mut().push("call_tool");
+                    assert_eq!(raw_args(effective), expected_args);
+                    Ok(raw_result.clone())
+                },
+                |ready, result| {
+                    steps.borrow_mut().push("wrap");
+                    assert_eq!(ready, "prepared-token");
+                    assert_eq!(result, &raw_result);
+                    None
+                },
+                |result| {
+                    steps.borrow_mut().push("deliver");
+                    assert_eq!(result, raw_result);
+                    delivered_reply.clone()
+                },
+            );
+            assert_eq!(out.ok(), Some(delivered_reply));
+            assert_eq!(
+                *steps.borrow(),
+                vec!["prepare", "call_tool", "wrap", "deliver"]
+            );
+
+            // 4. When call_tool returns Err, wrap and deliver are never invoked.
+            let steps = RefCell::new(Vec::new());
+            let out = dispatch_decision(
+                make_decision(),
+                &original,
+                |effective| {
+                    steps.borrow_mut().push("prepare");
+                    assert_eq!(raw_args(effective), expected_args);
+                    Some("prepared-token")
+                },
+                |effective| {
+                    steps.borrow_mut().push("call_tool");
+                    assert_eq!(raw_args(effective), expected_args);
+                    Err(Refusal::Params("rejected by door".into()))
+                },
+                |_, _| {
+                    steps.borrow_mut().push("wrap");
+                    panic!("wrap must not run after call_tool error");
+                },
+                |_| {
+                    steps.borrow_mut().push("deliver");
+                    panic!("deliver must not run after call_tool error");
+                },
+            );
+            match out {
+                Err(Refusal::Params(msg)) => assert_eq!(msg, "rejected by door"),
+                _ => panic!("expected Refusal::Params from call_tool"),
+            }
+            assert_eq!(*steps.borrow(), vec!["prepare", "call_tool"]);
+        }
+    }
+
+    #[test]
+    fn reply_decision_returns_immediately_without_dispatch() {
+        let original = call_params("tasks_create", r#"{"args":{}}"#);
+        let reply = json!({
+            "resultType": "input_required",
+            "requestState": "form1.test",
+            "inputRequests": {}
+        });
+        let out = dispatch_decision::<()>(
+            form::Decision::Reply(reply.clone()),
+            &original,
+            |_| panic!("prepare must not run for Decision::Reply"),
+            |_| panic!("call_tool must not run for Decision::Reply"),
+            |_, _| panic!("wrap must not run for Decision::Reply"),
+            |_| panic!("deliver must not run for Decision::Reply"),
+        );
+        assert_eq!(out.ok(), Some(reply));
+    }
 }

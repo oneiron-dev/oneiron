@@ -10,8 +10,9 @@ use core_pack_api::rows::store::RowKey;
 use host_node::door::{self, OwnKey};
 use host_node::hook;
 use pack_tasks::forms::CreateArgs;
-use proofs_host::{Build, Vault};
+use proofs_host::{Build, Machine, Vault};
 use serde_json::{Map, Value, json};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -205,15 +206,26 @@ impl Drop for CountingProxy {
 struct Harness {
     real_door: PathBuf,
     proxy: CountingProxy,
+    host: Child,
     place_a: Place,
     place_b: Place,
     seat_a: SeatSpec,
     seat_b: SeatSpec,
+    _machine: Machine,
 }
 
 impl Drop for Harness {
     fn drop(&mut self) {
         let _ = door::ask(&self.real_door, "stop", &json!({}));
+        let start = Instant::now();
+        while self.host.try_wait().ok().flatten().is_none() {
+            if start.elapsed() >= Duration::from_secs(10) {
+                let _ = self.host.kill();
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.host.wait();
     }
 }
 
@@ -310,32 +322,43 @@ fn with_harness(reversible_no_ask: bool, test: impl FnOnce(&Harness)) {
     let seat_b = enrol_seat(&mut v, &folder_b, "Checker", Some(place_b), false, place_b);
     v.close();
     let machine = v.machine;
-    let socket = machine.folder().join("door");
-    thread::scope(|scope| {
-        let server = scope.spawn(|| {
-            let mut opening = machine.opening();
-            let b = build();
-            opening.compiled = b.compiled;
-            opening.bodies = b.bodies;
-            opening.forms = vec![pack_context_board::forms, pack_tasks::forms];
-            proofs_host::open(opening).serve(&socket).unwrap();
-        });
-        let start = Instant::now();
-        while UnixStream::connect(&socket).is_err() {
-            assert!(!server.is_finished() && start.elapsed() < Duration::from_secs(20));
-            thread::yield_now();
-        }
-        let proxy = CountingProxy::start(socket.clone());
-        let harness = Harness {
-            real_door: socket.clone(),
-            proxy,
-            place_a,
-            place_b,
-            seat_a,
-            seat_b,
-        };
-        test(&harness);
-    });
+    let socket = door::door_in(&machine.keys());
+    let log_path = machine.folder().join("door.stderr");
+    let log_file = File::create(&log_path).unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_oneiron"))
+        .env_clear()
+        .env("HOME", machine.folder())
+        .arg("run")
+        .arg(machine.data())
+        .arg(machine.keys())
+        .args(["--code-fence", "none"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log_file))
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while UnixStream::connect(&socket).is_err() {
+        let exited = host.try_wait().unwrap();
+        assert!(
+            exited.is_none() && start.elapsed() < Duration::from_secs(20),
+            "host exited or timed out before door answered ({exited:?}): {}",
+            std::fs::read_to_string(&log_path).unwrap_or_default()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let proxy = CountingProxy::start(socket.clone());
+    let harness = Harness {
+        real_door: socket,
+        proxy,
+        host,
+        place_a,
+        place_b,
+        seat_a,
+        seat_b,
+        _machine: machine,
+    };
+    test(&harness);
 }
 
 struct Mcp {
@@ -374,6 +397,7 @@ impl Mcp {
             .env("HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
@@ -435,6 +459,17 @@ fn meta_with(caps: Value, client: Option<(&str, &str)>, trace: Option<&str>) -> 
 
 fn form_meta() -> Value {
     meta_with(json!({"elicitation": {"form": {}}}), None, None)
+}
+
+fn form_and_tasks_meta() -> Value {
+    meta_with(
+        json!({
+            "elicitation": {"form": {}},
+            "extensions": {"io.modelcontextprotocol/tasks": {}},
+        }),
+        None,
+        None,
+    )
 }
 
 fn partial_create_args(
@@ -1478,6 +1513,329 @@ fn facts_do_not_authorise() {
         );
         assert_eq!(held_after["result"]["isError"], false, "{held_after}");
         assert_eq!(held_after["result"]["structuredContent"]["answer"], "held");
+        assert_eq!(h.open_asks(h.place_a).len(), asks_before + 1);
+        assert!(h.proxy.checkin_calls().is_empty());
+    });
+}
+
+#[test]
+fn form_dispatch_with_tasks_extension_uses_ordinary_path() {
+    // 1. Delivered path: declaring both `elicitation.form` and `extensions["io.modelcontextprotocol/tasks"]`
+    // routes one-form retry (`Decision::Dispatch`) through the exact same ordinary `tasks::prepare ->
+    // call_tool -> tasks::wrap -> delivered` path as `Decision::Ordinary`.
+    with_harness(true, |h| {
+        let home = tempfile::tempdir().unwrap();
+        let mut pipe = h.mcp(&h.seat_a, 8000, home.path());
+
+        let direct_args =
+            serde_json::to_value(CreateArgs::line("Ordinary with tasks ext")).unwrap();
+        let ordinary = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks_create",
+                "arguments": {
+                    "args": direct_args,
+                    "place": h.place_a,
+                    "call": "k-both-ext-ordinary"
+                }
+            }
+        }));
+        assert!(ordinary.get("error").is_none(), "{ordinary}");
+        assert_eq!(ordinary["result"]["resultType"], "complete", "{ordinary}");
+        assert_eq!(ordinary["result"]["isError"], false, "{ordinary}");
+        assert!(
+            ordinary["result"]["content"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
+            "{ordinary}"
+        );
+        assert_eq!(
+            ordinary["result"]["structuredContent"]["answer"], "done",
+            "{ordinary}"
+        );
+        assert_eq!(
+            ordinary["result"]["structuredContent"]["receipt"]["verb"], "tasks.create",
+            "{ordinary}"
+        );
+        assert!(ordinary["result"].get("taskId").is_none(), "{ordinary}");
+        assert!(ordinary["result"].get("status").is_none(), "{ordinary}");
+        assert_eq!(h.proxy.dispatches(), 1);
+
+        let partial = Value::Object(partial_create_args(
+            "form-with-tasks-ext",
+            Some(true),
+            None,
+            None,
+        ));
+        let partial_env = json!({
+            "args": partial,
+            "place": h.place_a,
+            "call": "k-both-ext-dispatch"
+        });
+        let form_ask = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks_create",
+                "arguments": partial_env
+            }
+        }));
+        let (state, key, _) = extract_single_form(&form_ask);
+        assert_eq!(h.proxy.dispatches(), 1);
+
+        // Decline and cancel still return `Decision::Reply` with zero dispatch under both capabilities.
+        for (rpc_id, action, expected_word) in [
+            (3, "decline", "mcp.form.declined"),
+            (4, "cancel", "mcp.form.cancelled"),
+        ] {
+            let stopped = pipe.ask(&json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "method": "tools/call",
+                "params": {
+                    "_meta": form_and_tasks_meta(),
+                    "name": "tasks_create",
+                    "arguments": partial_env,
+                    "requestState": state,
+                    "inputResponses": {key.clone(): {"action": action}}
+                }
+            }));
+            assert_eq!(stopped["result"]["resultType"], "complete", "{stopped}");
+            assert_eq!(stopped["result"]["isError"], true, "{stopped}");
+            assert_eq!(
+                stopped["result"]["structuredContent"]["error"]["word"], expected_word,
+                "{stopped}"
+            );
+            assert_eq!(h.proxy.dispatches(), 1);
+        }
+
+        // Accept retry (`Decision::Dispatch`) produces the same delivered shape as `Decision::Ordinary`.
+        let dispatched = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks_create",
+                "arguments": partial_env,
+                "requestState": state,
+                "inputResponses": {
+                    key: {
+                        "action": "accept",
+                        "content": {"line": "Dispatched with tasks ext", "watch": false}
+                    }
+                }
+            }
+        }));
+        assert!(dispatched.get("error").is_none(), "{dispatched}");
+        assert_eq!(
+            dispatched["result"]["resultType"], "complete",
+            "{dispatched}"
+        );
+        assert_eq!(dispatched["result"]["isError"], false, "{dispatched}");
+        assert!(
+            dispatched["result"]["content"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
+            "{dispatched}"
+        );
+        assert_eq!(
+            dispatched["result"]["structuredContent"]["answer"], "done",
+            "{dispatched}"
+        );
+        assert_eq!(
+            dispatched["result"]["structuredContent"]["receipt"]["verb"], "tasks.create",
+            "{dispatched}"
+        );
+        assert!(dispatched["result"].get("taskId").is_none(), "{dispatched}");
+        assert!(dispatched["result"].get("status").is_none(), "{dispatched}");
+        assert_eq!(h.proxy.dispatches(), 2);
+
+        let created_id = dispatched["result"]["structuredContent"]["output"]["task"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let read_back = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks_get",
+                "arguments": {"args": {"task": created_id}, "place": h.place_a}
+            }
+        }));
+        assert_eq!(read_back["result"]["isError"], false, "{read_back}");
+        let out = &read_back["result"]["structuredContent"]["output"];
+        assert_eq!(out["line"], "Dispatched with tasks ext");
+        assert_eq!(out["watch"], false);
+        assert_eq!(out["role"], "Task");
+        assert_eq!(out["open_to_take"], true);
+        assert_eq!(out["brief"]["objective"], "form-with-tasks-ext");
+
+        // Dotted `tasks.create` retry under both capabilities also flows cleanly through the unified path.
+        let dotted_partial = Value::Object(partial_create_args(
+            "dotted-with-tasks-ext",
+            None,
+            Some("Dotted line preset"),
+            None,
+        ));
+        let dotted_env = json!({
+            "args": dotted_partial,
+            "place": h.place_a,
+            "call": "k-both-ext-dotted"
+        });
+        let dotted_ask = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks.create",
+                "arguments": dotted_env
+            }
+        }));
+        let (dotted_state, dotted_key, _) = extract_single_form(&dotted_ask);
+        let dotted_done = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks.create",
+                "arguments": dotted_env,
+                "requestState": dotted_state,
+                "inputResponses": {
+                    dotted_key: {"action": "accept", "content": {"watch": false}}
+                }
+            }
+        }));
+        assert_eq!(
+            dotted_done["result"]["resultType"], "complete",
+            "{dotted_done}"
+        );
+        assert_eq!(dotted_done["result"]["isError"], false, "{dotted_done}");
+        assert_eq!(
+            dotted_done["result"]["structuredContent"]["answer"], "done",
+            "{dotted_done}"
+        );
+        assert_eq!(
+            dotted_done["result"]["structuredContent"]["receipt"]["verb"], "tasks.create",
+            "{dotted_done}"
+        );
+        assert!(
+            dotted_done["result"].get("taskId").is_none(),
+            "{dotted_done}"
+        );
+        assert!(
+            dotted_done["result"].get("status").is_none(),
+            "{dotted_done}"
+        );
+        assert_eq!(h.proxy.dispatches(), 3);
+        assert_eq!(h.list_tasks(h.place_a).len(), 3);
+    });
+
+    // 2. Held-act path: with both capabilities declared, `Decision::Dispatch` matches
+    // `Decision::Ordinary` on held Gate acts without bypassing task preparation or Check-in.
+    with_harness(false, |h| {
+        let home = tempfile::tempdir().unwrap();
+        let mut pipe = h.mcp(&h.seat_a, 8000, home.path());
+
+        let complete = serde_json::to_value(CreateArgs::line("Held ordinary both ext")).unwrap();
+        let held_ordinary = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks_create",
+                "arguments": {
+                    "args": complete,
+                    "place": h.place_a,
+                    "call": "k-both-ext-held-ordinary"
+                }
+            }
+        }));
+        assert_eq!(
+            held_ordinary["result"]["resultType"], "complete",
+            "{held_ordinary}"
+        );
+        assert_eq!(held_ordinary["result"]["isError"], false, "{held_ordinary}");
+        assert_eq!(
+            held_ordinary["result"]["structuredContent"]["answer"], "held",
+            "{held_ordinary}"
+        );
+        assert!(
+            held_ordinary["result"].get("taskId").is_none(),
+            "{held_ordinary}"
+        );
+        assert!(
+            held_ordinary["result"].get("status").is_none(),
+            "{held_ordinary}"
+        );
+
+        let asks_before = h.open_asks(h.place_a).len();
+        let partial = Value::Object(partial_create_args("held-both-ext", None, None, None));
+        let partial_env = json!({
+            "args": partial,
+            "place": h.place_a,
+            "call": "k-both-ext-held-form"
+        });
+        let form_ask = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks_create",
+                "arguments": partial_env
+            }
+        }));
+        let (state, key, _) = extract_single_form(&form_ask);
+        assert_eq!(h.open_asks(h.place_a).len(), asks_before);
+
+        let held_dispatched = pipe.ask(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "_meta": form_and_tasks_meta(),
+                "name": "tasks_create",
+                "arguments": partial_env,
+                "requestState": state,
+                "inputResponses": {
+                    key: {
+                        "action": "accept",
+                        "content": {"line": "Held dispatched both ext", "watch": false}
+                    }
+                }
+            }
+        }));
+        assert_eq!(
+            held_dispatched["result"]["resultType"], "complete",
+            "{held_dispatched}"
+        );
+        assert_eq!(
+            held_dispatched["result"]["isError"], false,
+            "{held_dispatched}"
+        );
+        assert_eq!(
+            held_dispatched["result"]["structuredContent"]["answer"], "held",
+            "{held_dispatched}"
+        );
+        assert!(
+            held_dispatched["result"].get("taskId").is_none(),
+            "{held_dispatched}"
+        );
+        assert!(
+            held_dispatched["result"].get("status").is_none(),
+            "{held_dispatched}"
+        );
         assert_eq!(h.open_asks(h.place_a).len(), asks_before + 1);
         assert!(h.proxy.checkin_calls().is_empty());
     });
