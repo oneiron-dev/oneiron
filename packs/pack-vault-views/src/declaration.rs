@@ -14,7 +14,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Rows a page holds when the caller names no number: old `crates/oneiron/src/inbox/list.rs`, `INBOX_PAGE_DEFAULT`.
 pub const PAGE_DEFAULT: i64 = 100;

@@ -163,7 +163,10 @@ fn a_marks_key_hangs_on_its_readers_id() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 f44a55eb509fbdde342b33e358328abf0af14e49a001ecd910ba1f85c61f5b03");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 bee66abf8ce4505edb9b12c34f825f71b22f4c4ccd36037ea9046d6ea4a053d0",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
