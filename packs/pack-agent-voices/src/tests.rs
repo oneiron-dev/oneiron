@@ -106,7 +106,10 @@ fn the_intake_defaults_are_todays_six_rows() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 32825a2b0fb58e84c2c6d68294171d42bc78207e01172110a5330c66e10a0625");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 5e114ed2494787e2de3e4292b513b02b76f936e42d944649b77e1a78413c860c",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
