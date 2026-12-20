@@ -43,7 +43,10 @@ fn every_sending_verb_is_a_one_way_outbound_send() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 06c37c0cef33d7073f18038861daaf8986ec66b48db78bf86b703f81bc754d19");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 5b094f1b3e5370244cecfb77dff2583b6deb08e43921df11191a2dc946d219a5",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
