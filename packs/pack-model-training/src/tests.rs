@@ -19,7 +19,19 @@ fn verb(name: &Name) -> core_pack_api::VerbDecl {
 fn the_declaration_is_stable_and_marks_its_keys_and_classes_truly() {
     let d = declaration();
     assert_eq!(d.pin(), declaration().pin(), "the pin is stable");
-    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|k| k.name.clone()).collect();
+    // Check the pack's own keys; verb opening keys are checked separately.
+    let opening_keys: BTreeSet<Name> = d
+        .verbs
+        .iter()
+        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
+        .collect();
+    let risky: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|k| !opening_keys.contains(&k.name))
+        .filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky)
+        .map(|k| k.name.clone())
+        .collect();
     assert_eq!(risky, vec![keys::SOURCES_OTHERS, keys::DATA_RIGHTS_CONFIRMED], "two risky keys, the rest normal");
     // TRAIN-I4: only start.outside leaves the owner's machines, and it is a send; start declares no money.
     assert!(matches!(verb(&verbs::START_OUTSIDE).access, Access::Write { ref class, .. } if class == &OUTBOUND_SEND));

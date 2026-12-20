@@ -13,7 +13,7 @@ use crate::forms::{
 };
 use crate::pure::{self, CutRow};
 use crate::{gpu as gpu_names, keys, kinds, ports, verbs, words};
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::{
@@ -23,14 +23,15 @@ use core_pack_api::rows::memory::{
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall,
-    Pin, PortCall, read_input,
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint,
+    InnerCall, Pin, PortCall, read_input,
 };
 use gpu_order::Behind;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// The compiled body. It holds its own declaration.
 #[derive(Clone, Debug)]
@@ -180,10 +181,17 @@ impl<'a> RunAccess<'a> {
     }
 }
 
-/// One checked start or discard authorizes just its own synchronous inner commit. The Gate
-/// proves the calling pack, but not which run it checked. Keep the exact arguments (including
-/// the run) on this call stack, not in a credential a caller could supply or replay.
-#[derive(PartialEq)]
+/// The Gate's held-act purpose (`HeldId::PURPOSE`), binding a held continuation to the exact
+/// inner call (`cx.act`) that Check-in approves and resumes.
+const PURPOSE_HELD: Purpose = Purpose::new("gate.held");
+
+/// One checked start or discard authorizes just its own inner commit, whether it runs
+/// synchronously on this call stack or is held by Check-in and resumed later (including on
+/// another thread or after closing and reopening the vault). The Gate proves the calling pack,
+/// but not which run it checked. Keep the exact arguments (including the run) here — and for a
+/// held inner call, bound to its held-act id — never in a credential a caller could supply or
+/// replay.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Continuation {
     actor: Holder,
     for_whom: Holder,
@@ -194,6 +202,31 @@ struct Continuation {
 
 thread_local! {
     static PENDING: RefCell<Option<Continuation>> = const { RefCell::new(None) };
+}
+
+static HELD: OnceLock<Mutex<BTreeSet<(HeldAct, Continuation)>>> = OnceLock::new();
+
+fn held_continuations() -> MutexGuard<'static, BTreeSet<(HeldAct, Continuation)>> {
+    HELD.get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn held_act_of(act: Id) -> HeldAct {
+    HeldAct(Id::of(PURPOSE_HELD, &[&act.to_stored()]))
+}
+
+fn park_held(held: HeldAct) {
+    if let Some(pending) = PENDING.take() {
+        held_continuations().insert((held, pending));
+    }
+}
+
+fn take_continuation(act: Id, expected: Continuation) -> bool {
+    PENDING
+        .with_borrow_mut(|slot| slot.take_if(|pending| *pending == expected))
+        .is_some()
+        || held_continuations().remove(&(held_act_of(act), expected))
 }
 
 struct Restore(Option<Continuation>);
@@ -236,19 +269,21 @@ impl Continuation {
                 Ok(None)
             }
             InnerCall::DoneNotAtHand(_) => Ok(None),
-            InnerCall::Held(held) => Ok(Some(Answer::waiting_on(held))),
+            InnerCall::Held(held) => {
+                park_held(held);
+                Ok(Some(Answer::waiting_on(held)))
+            }
             InnerCall::Refused(refusal) => Err(refusal),
         }
     }
 
     /// A nested call with no matching parent must not reveal whether its run exists.
-    fn consume(self, core: &dyn CoreCalls) -> Result<(), Refusal> {
+    fn consume(self, act: Id, core: &dyn CoreCalls) -> Result<(), Refusal> {
         if core.calling_pack() != Some(crate::PACK) {
             return Err(TrainBody::no_run());
         }
-        PENDING
-            .with_borrow_mut(|slot| slot.take_if(|expected| *expected == self))
-            .map(|_| ())
+        take_continuation(act, self)
+            .then_some(())
             .ok_or_else(TrainBody::no_run)
     }
 }
@@ -646,7 +681,7 @@ impl TrainBody {
                 "train.pin_dispatch is reached from train.start and train.start.outside alone",
             );
         }
-        Continuation::new(cx, verbs::PIN_DISPATCH, &args).consume(core)?;
+        Continuation::new(cx, verbs::PIN_DISPATCH, &args).consume(cx.act, core)?;
         let (row, mut body) = Self::run_at(cx, view, args.run)?;
         if body.state != RunState::Prepared {
             return refuse(
@@ -1175,7 +1210,7 @@ impl TrainBody {
                 "train.mark_discarding is reached from train.discard alone",
             );
         }
-        Continuation::new(cx, verbs::MARK_DISCARDING, &RunRef { run }).consume(core)?;
+        Continuation::new(cx, verbs::MARK_DISCARDING, &RunRef { run }).consume(cx.act, core)?;
         let (row, mut body) = Self::run_at(cx, view, run)?;
         if Self::running(&body.state) {
             return refuse(
