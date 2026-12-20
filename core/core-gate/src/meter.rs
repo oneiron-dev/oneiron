@@ -2,11 +2,12 @@
 //! Policy facts in Quote and evidence in End are supplied only by the trusted host.
 mod binding;
 mod limits;
+pub(crate) mod named;
 
 use crate::budget::{self, Draw};
 use crate::effect::{IntentKey, IntentState};
 use crate::effect::{IntentOutcome, IntentRow};
-use crate::{CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
+use crate::{ActHeader, CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
 use crate::{CallId, CommitPlan, Origin, ReceiptEnd, call, commit, effect, judge};
 pub(crate) use binding::{at_entry, attach, before_send, continuation, metered_hold, transition};
 use core_base::register::Name;
@@ -209,7 +210,13 @@ impl Meter {
         }
         match intent {
             Some(i) if matches!(i.outcome, Some(IntentOutcome::Sent { .. })) => Stage::Accepted,
-            Some(i) if i.tries == 0 && i.state == IntentState::IntentWritten => Stage::Intended,
+            Some(i)
+                if self.started.is_none()
+                    && i.tries == 0
+                    && i.state == IntentState::IntentWritten =>
+            {
+                Stage::Intended
+            }
             Some(_) => Stage::Unknown,
             None if self.started.is_some() => Stage::Accepted,
             None => Stage::Held,
@@ -258,6 +265,135 @@ impl Meter {
     }
 }
 
+/// The caller commits this proposal, either on its own or with the awaited intent.
+struct Reservation<'a> {
+    header: &'a ActHeader,
+    quote: &'a Quote,
+    line: core_line::LineRow,
+    request: Id,
+    explicit_beneficiary: bool,
+    intent: Option<IntentKey>,
+    issuer_cap: Option<u64>,
+}
+
+enum Proposal {
+    Reserved(Batch, Admission),
+    Blocked(Batch),
+}
+
+impl Reservation<'_> {
+    fn propose(
+        self,
+        gate: &Gate,
+        view: &dyn View,
+        judged: &judge::Judged,
+    ) -> Result<Proposal, Refusal> {
+        let call = self.header.call;
+        let times = judged.times;
+        let (checks, mut room) =
+            limits::reservation(view, self.quote, gate, &self.line, call, times)?;
+        if let Some(cap) = self.issuer_cap {
+            let used = core_line::read_line_count(view, &self.line.line)?;
+            room.include(budget::Bound { used, cap })
+                .map_err(limits::hold_error)?;
+        }
+        // draw normally records a hit against an Applied receipt. A joined draw
+        // must fit now and record the same bound under IntentWritten instead.
+        let (end, notify) = if self.intent.is_some() {
+            if room.short() {
+                return Err(no_room());
+            }
+            (ReceiptEnd::IntentWritten, room.bound.take())
+        } else {
+            (ReceiptEnd::Applied, None)
+        };
+        let permission = judge::payer_permission(&judged.power);
+        let caller = judge::payer_caller(self.header.actor.id, &permission, &judged.power);
+        let draw = budget::draw(
+            gate,
+            self.header,
+            &caller,
+            &self.quote.request.hold,
+            Some(room),
+            times,
+        )
+        .map_err(limits::hold_error)?;
+        let mut batch = match draw {
+            Draw::Held(batch, _) => batch.and(checks),
+            Draw::Exists(_) => return Err(conflict()),
+            Draw::Blocked(batch) => return Ok(Proposal::Blocked(batch.and(checks))),
+        };
+        let receipt = ReceiptId(commit::basis_of_next(gate, &call, end));
+        if let Some(mut bound) = notify {
+            // Room checked held + spent + this draw for overflow and capacity.
+            bound.used.held += self.quote.request.hold.amount;
+            let hit = budget::Transition {
+                line: &self.line,
+                period: room.period,
+                bound,
+                trigger: budget::Trigger::Hold,
+                receipt,
+            };
+            batch = batch.and(hit.record(gate, self.header, times)?);
+        }
+        self.record(view, batch, receipt, times.authority, room.period)
+    }
+
+    fn record(
+        self,
+        view: &dyn View,
+        mut batch: Batch,
+        receipt: ReceiptId,
+        reserved: Moment,
+        period: u64,
+    ) -> Result<Proposal, Refusal> {
+        let row = binding::held_in(&batch)?;
+        let lease = Lease {
+            line: row.line,
+            generation: row.generation,
+            hold: row.hold,
+            take: row.take,
+            effect: self.quote.effect,
+        };
+        let call = self.header.call;
+        let meter = Meter {
+            admission: Admission { lease, receipt },
+            quote: self.quote.clone(),
+            call,
+            request: self.request,
+            explicit_beneficiary: self.explicit_beneficiary,
+            cash: (!matches!(self.quote.mode, Mode::Measured)).then_some(0),
+            bill: self.intent.map(|i| i.call),
+            payer: self.line.payer,
+            place: self.header.place,
+            reserved,
+            started: None,
+            intent: self.intent,
+            closed: None,
+            receipts: vec![receipt],
+        };
+        for k in [key(b'c', call.0), key(b'h', row.hold.0)] {
+            batch = batch.and(binding::claim(view, &meter, k)?);
+        }
+        let exposure = limits::opened(view, &self.line, &meter, period)?;
+        let batch = batch.and(meter.write(Expected::Absent)?).and(exposure);
+        Ok(Proposal::Reserved(batch, meter.admission))
+    }
+}
+
+fn plan(header: ActHeader, end: ReceiptEnd, batch: Batch) -> CommitPlan {
+    CommitPlan {
+        header,
+        end,
+        word: None,
+        batch,
+        arrived: vec![],
+        acts: vec![],
+        clear: vec![],
+        keep_answer: None,
+    }
+}
+
 impl Gate {
     /// Reserve at the issuer. This doesn't write a kept call or spend the proof nonce.
     pub fn reserve_metered(
@@ -286,87 +422,29 @@ impl Gate {
             return Ok(meter.admission);
         }
         let (header, request, judged) = call::for_meter(self, &read, req, times)?;
-        let line = limits::authorize(self, view, quote, &judged)?;
-        let (mut checks, room) = limits::reservation(view, quote, self, &line, req.call, times)?;
-        let permission = judge::payer_permission(&judged.power);
-        let caller = judge::payer_caller(header.actor.id, &permission, &judged.power);
-        let draw = budget::draw(
-            self,
-            &header,
-            &caller,
-            &quote.request.hold,
-            Some(room),
-            times,
-        )
-        .map_err(limits::hold_error)?;
-        let batch = match draw {
-            Draw::Held(batch, _) => batch,
-            Draw::Exists(_) => return Err(conflict()),
-            Draw::Blocked(batch) => {
-                let reason = no_room();
-                let suspended = limits::suspend(self, quote, times)?;
-                let plan = CommitPlan {
-                    header,
-                    end: ReceiptEnd::Refused,
-                    word: Some(reason.word.clone()),
-                    batch: batch.and(checks).and(suspended),
-                    arrived: vec![],
-                    acts: vec![],
-                    clear: vec![],
-                    keep_answer: None,
-                };
-                commit::commit_at(self, plan, times)?;
-                return Err(reason);
-            }
-        };
-        let row = binding::held_in(&batch)?;
-        let lease = Lease {
-            line: row.line,
-            generation: row.generation,
-            hold: row.hold,
-            take: row.take,
-            effect: quote.effect,
-        };
-        let end = ReceiptEnd::Applied;
-        let receipt = ReceiptId(commit::basis_of_next(self, &req.call, end));
-        let admission = Admission { lease, receipt };
-        let cash = (!matches!(quote.mode, Mode::Measured)).then_some(0);
-        let meter = Meter {
-            admission,
-            quote: quote.clone(),
-            call: req.call,
+        let proposal = Reservation {
+            header: &header,
+            quote,
+            line: limits::authorize(self, view, quote, &judged)?,
             request,
             explicit_beneficiary: req.for_whom.is_some(),
-            cash,
-            bill: None,
-            payer: line.payer,
-            place: header.place,
-            reserved: times.authority,
-            started: None,
             intent: None,
-            closed: None,
-            receipts: vec![receipt],
+            issuer_cap: None,
         };
-        for k in [key(b'c', req.call.0), key(b'h', row.hold.0)] {
-            checks = checks.and(binding::claim(view, &meter, k)?);
+        match proposal.propose(self, view, &judged)? {
+            Proposal::Reserved(batch, admission) => {
+                commit::commit_at(self, plan(header, ReceiptEnd::Applied, batch), times)?;
+                Ok(admission)
+            }
+            Proposal::Blocked(batch) => {
+                let reason = no_room();
+                let batch = batch.and(limits::suspend(self, quote, times)?);
+                let mut plan = plan(header, ReceiptEnd::Refused, batch);
+                plan.word = Some(reason.word.clone());
+                commit::commit_at(self, plan, times)?;
+                Err(reason)
+            }
         }
-        let exposure = limits::opened(view, &line, &meter, room.period)?;
-        let batch = batch
-            .and(checks)
-            .and(meter.write(Expected::Absent)?)
-            .and(exposure);
-        let plan = CommitPlan {
-            header,
-            end,
-            word: None,
-            batch,
-            arrived: vec![],
-            acts: vec![],
-            clear: vec![],
-            keep_answer: None,
-        };
-        commit::commit_at(self, plan, times)?;
-        Ok(meter.admission)
     }
 
     /// Execute only on the Gate that wrote the admission, through the normal call door.
@@ -452,7 +530,7 @@ impl Gate {
         self.serves()?;
         let view = self.store.snapshot();
         let (mut meter, version) = load(&view, lease.effect)?;
-        if &meter.admission.lease != lease {
+        if &meter.admission.lease != lease || named::exists(&view, lease.effect) {
             return Err(conflict());
         }
         if let Some((prior, _)) = &meter.closed {
@@ -528,20 +606,7 @@ impl Gate {
                 under: first.under,
                 proved: None,
             };
-            commit::commit_at(
-                self,
-                CommitPlan {
-                    header,
-                    end: outcome,
-                    word: None,
-                    batch,
-                    arrived: vec![],
-                    acts: vec![],
-                    clear: vec![],
-                    keep_answer: None,
-                },
-                times,
-            )?;
+            commit::commit_at(self, plan(header, outcome, batch), times)?;
         }
         stored(&self.store.snapshot(), &receipt)
     }

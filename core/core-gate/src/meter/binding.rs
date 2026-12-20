@@ -3,7 +3,7 @@
 use super::*;
 use core_rows::store::Want;
 
-fn drafts(batch: &Batch) -> impl Iterator<Item = &Draft> {
+pub(super) fn drafts(batch: &Batch) -> impl Iterator<Item = &Draft> {
     batch.wants.iter().filter_map(|w| match w {
         Want::Put(d) => Some(d),
         _ => None,
@@ -78,7 +78,7 @@ pub(crate) fn before_send(
         return Ok(());
     };
     let (m, _) = load(view, effect)?;
-    if m.intent != Some(row.key) || row.tries != 1 {
+    if named::exists(view, effect) || m.intent != Some(row.key) || row.tries != 1 {
         return Err(conflict());
     }
     limits::still_authorized(gate, &row.under, times.authority)?;
@@ -122,6 +122,7 @@ pub(crate) fn transition(
 ) -> Result<Batch, Refusal> {
     let batch = &plan.batch;
     if drafts(batch).any(|d| d.kind == TABLE) {
+        named::check_join(view, plan, receipt)?;
         return Ok(Batch::new());
     } // reservation or verified end
     // Even a manual Line give-back or write-off must not consume an issuer lease.
