@@ -287,7 +287,10 @@ fn a_heard_cancel_goes_over_silence_or_an_older_unknown_only() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 2bc63f31db814ca4a9ff76c3cb50949b28f9d9ecb4f489e68b8ae51a2a6e1b53");
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.2.0 c1bfe735379341bfd501c458a82cc9fa1a07fa652557a1adef36ea10c42be6f7",
+    );
 }
 
 #[path = "../../declaration_pin.rs"]
