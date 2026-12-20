@@ -9,21 +9,23 @@
 //! every source admit it, by the reader's [`ScopeValue`] alone (step 2, 4.1: "the one value it is
 //! handed is the reader's scope value").
 
-use crate::stored::Body;
+use crate::life::ApprovalState;
 use crate::marks::{Mark, mark_of};
 use crate::shapes::{
-    ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, is_content_table,
-    is_taken_by_key, key_bytes, key_from_bytes, level_of,
+    ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE,
+    is_content_table, is_taken_by_key, key_bytes, key_from_bytes, level_of,
 };
+use crate::stored::Body;
 use crate::words;
-use crate::life::ApprovalState;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place, level};
+use core_rows::store::{
+    BlobHash, Draft, KEY_PART, KindDecl, Row, RowKey, View, key_in_parts, subject_of_key,
+};
 use core_scope::ScopeValue;
 use core_scope::audience::Shown;
 use core_scope::reader::{Asked, PlainRow, Sources, plain_row_readable, readable};
-use core_rows::store::{BlobHash, Draft, KEY_PART, KindDecl, Row, RowKey, View, key_in_parts, subject_of_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,7 +33,11 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum SourceMark {
     /// The source was read: where it sat, when it was written (the recording clock), its level.
-    Seen { place: Place, written: Moment, level: u8 },
+    Seen {
+        place: Place,
+        written: Moment,
+        level: u8,
+    },
     /// The source could not be read at the write: not on this machine, withheld from the writer,
     /// or deleted. It admits no one (ARCH-0099 C5: "fails closed").
     // TRIAL[memory-11]: ARCH-0100's waiting state (a source taken in when it arrives later) is not built; an unknown source stays unknown.
@@ -59,22 +65,30 @@ pub struct Lineage {
     /// this row. The row's words may still hold what was read at that level, so a later known reading opens the row
     /// no lower ("a floor only grows"). No entry: the source was never read in a known state. Empty on most rows,
     /// and then not written: a lineage row with no unknown reading keeps the bytes it had before this field.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "levels_if_kept")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "levels_if_kept"
+    )]
     pub kept_levels: BTreeMap<RowKey, u8>,
 }
 
 /// The reader of the last field of a lineage: the kept levels where they were written, else none.
 // TRIAL[seam-T16]: a body of Memory is positional, so a lineage with no kept level ENDS where the field would begin; this reads that end as "none kept" (as `crate::marks` reads a mark's kind). When Memory's bodies are stored forms with names, `default` alone does it and this function goes.
-fn levels_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<BTreeMap<RowKey, u8>, D::Error> {
+fn levels_if_kept<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<BTreeMap<RowKey, u8>, D::Error> {
     Ok(BTreeMap::<RowKey, u8>::deserialize(reader).unwrap_or_default())
 }
 
 impl Lineage {
     /// The highest level a known reading of `key` had on this lineage: the reading's own while it is known, else the
     /// level kept beside the unknown reading. `None`: this lineage never read the source in a known state.
-    fn level_read(&self, key: &RowKey) -> Option<u8> {
+    pub(crate) fn level_read(&self, key: &RowKey) -> Option<u8> {
         match self.sources.get(key)? {
-            SourceMark::Seen { level, .. } => Some(*level),
+            SourceMark::Seen { level, .. } => {
+                Some((*level).max(self.kept_levels.get(key).copied().unwrap_or(0)))
+            }
             SourceMark::Unknown => self.kept_levels.get(key).copied(),
         }
     }
@@ -82,7 +96,18 @@ impl Lineage {
     /// the floor, an unknown one keeps the floor beside it ([`Lineage::kept_levels`]).
     fn set(&mut self, key: RowKey, mark: SourceMark, floor: Option<u8>) {
         let (mark, kept) = match mark {
-            SourceMark::Seen { place, written, level } => (SourceMark::Seen { place, written, level: floor.map_or(level, |floor| level.max(floor)) }, None),
+            SourceMark::Seen {
+                place,
+                written,
+                level,
+            } => (
+                SourceMark::Seen {
+                    place,
+                    written,
+                    level: floor.map_or(level, |floor| level.max(floor)),
+                },
+                None,
+            ),
             SourceMark::Unknown => (mark, floor),
         };
         match kept {
@@ -104,10 +129,21 @@ impl Lineage {
         };
         let floor = self.level_read(&key).max(level);
         let one_state = |held: &SourceMark| match (held, &mark) {
-            (SourceMark::Seen { place: held_at, written: held_when, .. }, SourceMark::Seen { place, written, .. }) => held_at == place && held_when == written,
+            (
+                SourceMark::Seen {
+                    place: held_at,
+                    written: held_when,
+                    ..
+                },
+                SourceMark::Seen { place, written, .. },
+            ) => held_at == place && held_when == written,
             _ => *held == mark,
         };
-        let mark = if self.sources.get(&key).is_some_and(|held| !one_state(held)) { SourceMark::Unknown } else { mark };
+        let mark = if self.sources.get(&key).is_some_and(|held| !one_state(held)) {
+            SourceMark::Unknown
+        } else {
+            mark
+        };
         self.set(key, mark, floor);
     }
     pub(crate) fn seal(&mut self, cause: SealCause) {
@@ -121,7 +157,8 @@ impl Lineage {
     /// Whether this lineage holds the reading of `key` exactly as `other` does: the same mark and the same level
     /// kept beside it (both absent counts as the same).
     pub(crate) fn reads_as(&self, other: &Lineage, key: &RowKey) -> bool {
-        self.sources.get(key) == other.sources.get(key) && self.kept_levels.get(key) == other.kept_levels.get(key)
+        self.sources.get(key) == other.sources.get(key)
+            && self.kept_levels.get(key) == other.kept_levels.get(key)
     }
     /// Whether this write read `key` again, by its key, at a band no lower than `older` holds it: its place and
     /// moment may be later (the source saved again since). [`Lineage::join_named`] then keeps this write's own
@@ -132,7 +169,9 @@ impl Lineage {
     /// Whether `older`, left as it stands, already says all this lineage would: every direct source of this one is
     /// one of `older`'s, every reading is `older`'s own, and this one is not sealed. Need HEALTH-PUT-AGAIN.
     pub(crate) fn adds_nothing_to(&self, older: &Lineage) -> bool {
-        self.sealed.is_none() && self.written_from.is_subset(&older.written_from) && self.sources.keys().all(|key| self.reads_as(older, key))
+        self.sealed.is_none()
+            && self.written_from.is_subset(&older.written_from)
+            && self.sources.keys().all(|key| self.reads_as(older, key))
     }
     /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
     /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
@@ -159,8 +198,12 @@ impl Lineage {
     /// write still names (directly or through a source). Their bands only grow, as a join keeps them; a source only
     /// the older write named is no source of the row any more, and the row's direct sources are this write's.
     pub(crate) fn join_named(&mut self, mut older: Lineage) {
-        older.sources.retain(|key, _| self.sources.contains_key(key));
-        older.kept_levels.retain(|key, _| self.sources.contains_key(key));
+        older
+            .sources
+            .retain(|key, _| self.sources.contains_key(key));
+        older
+            .kept_levels
+            .retain(|key, _| self.sources.contains_key(key));
         older.written_from.clear();
         self.join(older);
     }
@@ -202,7 +245,8 @@ pub enum Held {
 pub fn lineage_held(view: &dyn View, row: &RowKey) -> Held {
     match view.get(&lineage_key(row)) {
         None => Held::Ground,
-        Some(stored) => stored.body::<Lineage>().map_or(Held::Unreadable, Held::Lineage),
+        Some(stored) => crate::word_band::decode_lineage(&stored.body)
+            .map_or(Held::Unreadable, |(lineage, _)| Held::Lineage(lineage)),
     }
 }
 
@@ -222,7 +266,10 @@ pub(crate) fn lineage_carried(view: &dyn View, row: &RowKey) -> Lineage {
     match lineage_held(view, row) {
         Held::Lineage(lineage) => lineage,
         Held::Ground => Lineage::default(),
-        Held::Unreadable => Lineage { sources: BTreeMap::from([(row.clone(), SourceMark::Unknown)]), ..Lineage::default() },
+        Held::Unreadable => Lineage {
+            sources: BTreeMap::from([(row.clone(), SourceMark::Unknown)]),
+            ..Lineage::default()
+        },
     }
 }
 
@@ -242,11 +289,35 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
 /// [`lineage_for`] where some sources are rows of a plain table (`plain`; `crate::source_in_batch` says which it
 /// takes). Such a row carries no band of its own: it is read at the band every plain row is judged at
 /// (`level::UNSTAMPED`), with its place, its moment and the sources of its own lineage beside it.
-pub(crate) fn lineage_read(view: &dyn View, written_from: &[RowKey], plain: &BTreeSet<RowKey>) -> Result<Lineage, Refusal> {
+pub(crate) fn lineage_read(
+    view: &dyn View,
+    written_from: &[RowKey],
+    plain: &BTreeSet<RowKey>,
+) -> Result<Lineage, Refusal> {
+    let bands: BTreeMap<RowKey, Option<u8>> = plain
+        .iter()
+        .map(|key| {
+            let band = view.get(key).and_then(|row| {
+                crate::word_band::plain_band_level(crate::word_band::plain_band_of(view, key, &row))
+            });
+            (key.clone(), band)
+        })
+        .collect();
+    lineage_read_with_bands(view, written_from, &bands)
+}
+
+pub(crate) fn lineage_read_with_bands(
+    view: &dyn View,
+    written_from: &[RowKey],
+    plain: &BTreeMap<RowKey, Option<u8>>,
+) -> Result<Lineage, Refusal> {
     let mut out = Lineage::default();
     for key in written_from {
-        if !is_content_table(&key.table) && !plain.contains(key) {
-            return Err(Refusal::new(words::SOURCE_NOT_MEMORY, format!("a source in {} is not a row of Memory", key.table)));
+        if !is_content_table(&key.table) && !plain.contains_key(key) {
+            return Err(Refusal::new(
+                words::SOURCE_NOT_MEMORY,
+                format!("a source in {} is not a row of Memory", key.table),
+            ));
         }
         out.written_from.insert(key.clone());
         match mark_of(view, key) {
@@ -270,14 +341,26 @@ pub(crate) fn lineage_read(view: &dyn View, written_from: &[RowKey], plain: &BTr
             continue;
         };
         if key.table == TABLE_CLAIM {
-            let approved = row.body::<ClaimBody>().is_some_and(|c| c.approval == ApprovalState::Approved);
+            let approved = row
+                .body::<ClaimBody>()
+                .is_some_and(|c| c.approval == ApprovalState::Approved);
             if !approved {
-                return Err(Refusal::new(words::SOURCE_NOT_APPROVED, "a proposed or rejected claim is not built on"));
+                return Err(Refusal::new(
+                    words::SOURCE_NOT_APPROVED,
+                    "a proposed or rejected claim is not built on",
+                ));
             }
         }
-        let band = if plain.contains(key) { Some(level::UNSTAMPED) } else { level_of(view, key, &row) };
+        let band = match plain.get(key) {
+            Some(band) => *band,
+            None => level_of(view, key, &row),
+        };
         let mark = match band {
-            Some(level) => SourceMark::Seen { place: row.place, written: row.stamp.when, level },
+            Some(level) => SourceMark::Seen {
+                place: row.place,
+                written: row.stamp.when,
+                level,
+            },
             None => SourceMark::Unknown,
         };
         out.add(key.clone(), mark, None);
@@ -303,10 +386,16 @@ pub(crate) fn canonical_marks(marks: impl IntoIterator<Item = SourceMark>) -> Ve
 
 /// Scope's `Shown` names a row by an id that the reader rule never compares, and the marks
 /// Memory keeps of a source hold none: every `Shown` made here carries this one.
-pub(crate) static UNNAMED: std::sync::LazyLock<Id> = std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
+pub(crate) static UNNAMED: std::sync::LazyLock<Id> =
+    std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
 
 pub(crate) fn shown(place: Place, written: Moment, level: u8) -> Shown {
-    Shown { row: *UNNAMED, place, written, level }
+    Shown {
+        row: *UNNAMED,
+        place,
+        written,
+        level,
+    }
 }
 
 /// The marks of a row's sources as Scope's reader rule takes them. One unknown source and the
@@ -315,7 +404,11 @@ pub(crate) fn proved<'a>(marks: impl IntoIterator<Item = &'a SourceMark>) -> Sou
     let sources: Option<Vec<Shown>> = marks
         .into_iter()
         .map(|m| match m {
-            SourceMark::Seen { place, written, level } => Some(shown(*place, *written, *level)),
+            SourceMark::Seen {
+                place,
+                written,
+                level,
+            } => Some(shown(*place, *written, *level)),
             SourceMark::Unknown => None,
         })
         .collect();
@@ -327,8 +420,22 @@ pub(crate) fn proved<'a>(marks: impl IntoIterator<Item = &'a SourceMark>) -> Sou
 /// THE question Memory asks of who may read: one row and its sources, put to Scope's reader rule
 /// (`core_scope::reader::readable`, the one place the rule lives). The scoped read ([`admits`])
 /// and every index entry (`index::IndexedRow::admitted`) call this, so the two narrow by one rule.
-pub(crate) fn reader_admits(scope: &ScopeValue, place: Place, written: Moment, level: u8, sources: Sources) -> bool {
-    !readable(scope, [Asked { row: shown(place, written, level), sources, body: () }]).is_empty()
+pub(crate) fn reader_admits(
+    scope: &ScopeValue,
+    place: Place,
+    written: Moment,
+    level: u8,
+    sources: Sources,
+) -> bool {
+    !readable(
+        scope,
+        [Asked {
+            row: shown(place, written, level),
+            sources,
+            body: (),
+        }],
+    )
+    .is_empty()
 }
 
 /// The rule of seam 7: a row is shown to a reader only where the row itself and every source of
@@ -347,8 +454,14 @@ pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool 
 /// (`core_scope::reader::sealed_row_opened_by_its_writer`). A row sealed by its LINEAGE is not such a row.
 pub(crate) fn admits_one_reader(own: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool {
     let sealed_by_lineage = matches!(lineage, Held::Lineage(lineage) if lineage.sealed.is_some());
-    let asked = || Asked { row: shown(row.place, row.stamp.when, level), sources: band_and_sources(level, lineage).1, body: () };
-    admits(own, row, level, lineage) || (!sealed_by_lineage && core_scope::reader::sealed_row_opened_by_its_writer(own, row.stamp.who, &asked()))
+    let asked = || Asked {
+        row: shown(row.place, row.stamp.when, level),
+        sources: band_and_sources(level, lineage).1,
+        body: (),
+    };
+    admits(own, row, level, lineage)
+        || (!sealed_by_lineage
+            && core_scope::reader::sealed_row_opened_by_its_writer(own, row.stamp.who, &asked()))
 }
 
 /// The band a row is judged at and the sources of its words, as Scope's reader rules take them
@@ -363,7 +476,9 @@ pub fn band_and_sources(level: u8, lineage: &Held) -> (u8, Sources) {
             Some(SealCause::SourceRedacted) => (level::SEALED, proved(l.sources.values())),
             // Sealed because a source was erased or dropped by retention: the source is gone, so what the row
             // says of it is proved by nothing, whatever marks the lineage carried when it arrived.
-            Some(SealCause::SourceErased | SealCause::SourceDropped) => (level::SEALED, Sources::Unproved),
+            Some(SealCause::SourceErased | SealCause::SourceDropped) => {
+                (level::SEALED, Sources::Unproved)
+            }
         },
         Held::Unreadable => (level, Sources::Unproved),
     }
@@ -378,23 +493,55 @@ pub fn band_and_sources(level: u8, lineage: &Held) -> (u8, Sources) {
 /// admit each reader (`crate::holders`): a row that hangs on a held row is read by its holders alone; every
 /// roster that judges a kept source on its lineage (`crate::kept_readers`); and the row's own readers field must
 /// admit each reader (`crate::read::readers_field_admits`, the served floor): the narrower holds.
-pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, row: &Row, readers: impl IntoIterator<Item = &'a ScopeValue>) -> bool {
+pub fn plain_row_shown_to<'a>(
+    view: &dyn View,
+    kind: &KindDecl,
+    key: &RowKey,
+    row: &Row,
+    readers: impl IntoIterator<Item = &'a ScopeValue>,
+) -> bool {
     let lineage = lineage_held(view, key);
-    let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage);
-    let asked = PlainRow { row: shown(row.place, row.stamp.when, band), subject: subject_of_key(&key.key), sources };
+    let Some(own_band) = crate::word_band::plain_own_band(view, key, row) else {
+        return false;
+    };
+    let (band, sources) = band_and_sources(own_band, &lineage);
+    let asked = PlainRow {
+        row: shown(row.place, row.stamp.when, band),
+        subject: subject_of_key(&key.key),
+        sources,
+    };
     let mut on_the_way = crate::holders::on_the_way(view, key, &lineage);
-    on_the_way.extend(asked.subject.and_then(|subject| crate::holders::holders_of(view, &crate::entity_key(crate::EntityId(subject)))));
+    on_the_way.extend(asked.subject.and_then(|subject| {
+        crate::holders::holders_of(view, &crate::entity_key(crate::EntityId(subject)))
+    }));
     let mut readers = readers.into_iter().peekable();
     // Need G50: a plain row written from a kept row (a pack's stub of a turn) is read by that row's roster, as a record is.
-    let rostered = |reader: &ScopeValue| !crate::kept_readers::names_kept(key, &lineage) || crate::kept_readers::roster_admits(&crate::kept_readers::Rosters::of(view, reader.reader), reader, key, row, &lineage);
-    readers.peek().is_some() && readers.all(|reader| plain_row_readable(kind.readers, reader, &asked) && crate::holders::held_admits(reader, row, level::UNSTAMPED, &lineage, &on_the_way) && rostered(reader) && crate::read::readers_field_admits(view, reader, row))
+    let rostered = |reader: &ScopeValue| {
+        !crate::kept_readers::names_kept(key, &lineage)
+            || crate::kept_readers::roster_admits(
+                &crate::kept_readers::Rosters::of(view, reader.reader),
+                reader,
+                key,
+                row,
+                &lineage,
+            )
+    };
+    readers.peek().is_some()
+        && readers.all(|reader| {
+            plain_row_readable(kind.readers, reader, &asked)
+                && crate::holders::held_admits(reader, row, own_band, &lineage, &on_the_way)
+                && rostered(reader)
+                && crate::read::readers_field_admits(view, reader, row)
+        })
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,
 /// one pass finds every row derived at any depth.
 // TRIAL[memory-8]: found by a scan of every lineage row; a table by source (ARCH-0100's FLOOR_OPEN_BY) is left to build.
 pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> {
-    rows_whose_lineage(view, |lineage| lineage.sources.keys().any(|s| sources.contains(s)))
+    rows_whose_lineage(view, |lineage| {
+        lineage.sources.keys().any(|s| sources.contains(s))
+    })
 }
 
 /// The rows written DIRECTLY from `source`: those whose lineage names it among the rows they were written from
@@ -406,7 +553,14 @@ pub fn written_from(view: &dyn View, source: &RowKey) -> Vec<RowKey> {
 
 /// The rows whose lineage `names` holds for: THE scan of every lineage row (TRIAL[memory-8]).
 fn rows_whose_lineage(view: &dyn View, names: impl Fn(&Lineage) -> bool) -> Vec<RowKey> {
-    view.scan(&TABLE_LINEAGE, b"").into_iter().filter_map(|(k, row)| names(&row.body::<Lineage>()?).then(|| key_from_bytes(&k)).flatten()).collect()
+    view.scan(&TABLE_LINEAGE, b"")
+        .into_iter()
+        .filter_map(|(k, row)| {
+            names(&row.body::<Lineage>()?)
+                .then(|| key_from_bytes(&k))
+                .flatten()
+        })
+        .collect()
 }
 
 /// The rows that are parts of a row and go with it: for an entity, the edits of its document, the
@@ -415,11 +569,17 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
     if row.table != crate::TABLE_ENTITY {
         return Vec::new();
     }
-    let Some(id) = Id::from_stored(&row.key) else { return Vec::new() };
+    let Some(id) = Id::from_stored(&row.key) else {
+        return Vec::new();
+    };
     let stored = id.to_stored();
     let mut out = Vec::new();
     for table in [TABLE_DOCUMENT, TABLE_CLAIM, TABLE_EDGE] {
-        out.extend(view.scan(&table, &stored).into_iter().map(|(k, _)| RowKey::new(table.clone(), k)));
+        out.extend(
+            view.scan(&table, &stored)
+                .into_iter()
+                .map(|(k, _)| RowKey::new(table.clone(), k)),
+        );
     }
     for (k, _) in view.scan(&TABLE_EDGE, b"") {
         if k.len() >= 66 && k[33..66] == stored && k[..33] != stored {
@@ -436,7 +596,11 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
 /// key it starts with: an erase takes too much rather than too little.
 pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
     let whole_ids = || key.chunks(33).all(|id| subject_of_key(id).is_some());
-    longer.strip_prefix(key).is_some_and(|rest| !key_in_parts(longer) || rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
+    longer.strip_prefix(key).is_some_and(|rest| {
+        !key_in_parts(longer)
+            || rest.first().is_none_or(|next| *next == KEY_PART)
+            || (subject_of_key(rest).is_some() && whole_ids())
+    })
 }
 
 /// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85) and by what other
@@ -460,22 +624,54 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// kept: what every kind in force of its table declares goes with it. For a delete such a row takes nothing declared.
 /// `said` is the kind an ARRIVING erase's mark carries for `row`: read where this machine holds neither the row nor
 /// a mark that kept its kind.
-fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool, said: Option<&Name>) -> Vec<(RowKey, Reach)> {
+fn declared_with(
+    view: &dyn View,
+    kinds: &Register<KindDecl>,
+    row: &RowKey,
+    for_an_erase: bool,
+    said: Option<&Name>,
+) -> Vec<(RowKey, Reach)> {
     // The kinds whose rows go with a row of `kind`: those its own declaration names (`erased_with`), and those
     // that name it from their side (`goes_with`). A kind that is not in force names none, and none goes with it.
     fn named_by<'k>(kinds: &'k Register<KindDecl>, kind: &Name) -> BTreeSet<&'k Name> {
-        let Some(declared) = kinds.get(kind) else { return BTreeSet::new() };
-        declared.erased_with.iter().chain(kinds.iter().filter(|other| other.what.goes_with.contains(kind)).map(|other| &other.name)).collect()
+        let Some(declared) = kinds.get(kind) else {
+            return BTreeSet::new();
+        };
+        declared
+            .erased_with
+            .iter()
+            .chain(
+                kinds
+                    .iter()
+                    .filter(|other| other.what.goes_with.contains(kind))
+                    .map(|other| &other.name),
+            )
+            .collect()
     }
-    let kept = || mark_of(view, row).and_then(|mark| mark.kept_kind().cloned()).or_else(|| said.cloned());
+    let kept = || {
+        mark_of(view, row)
+            .and_then(|mark| mark.kept_kind().cloned())
+            .or_else(|| said.cloned())
+    };
     // The row's kind: read from the row while it is held; for an erase of a gone row, the kind its mark kept.
-    let kind = view.get(row).map(|held| held.kind).or_else(|| for_an_erase.then(kept).flatten());
+    let kind = view
+        .get(row)
+        .map(|held| held.kind)
+        .or_else(|| for_an_erase.then(kept).flatten());
     let named: BTreeSet<&Name> = match kind {
         Some(kind) if !for_an_erase || kinds.get(&kind).is_some() => named_by(kinds, &kind),
-        _ if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| named_by(kinds, &kind.name)).collect(),
+        _ if for_an_erase => kinds
+            .iter()
+            .filter(|kind| kind.what.table == row.table)
+            .flat_map(|kind| named_by(kinds, &kind.name))
+            .collect(),
         _ => BTreeSet::new(),
     };
-    let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
+    let derived = if named.is_empty() {
+        Vec::new()
+    } else {
+        derived_from(view, &BTreeSet::from([row.clone()]))
+    };
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
     for kind in named.into_iter().filter_map(|name| kinds.get(name)) {
@@ -484,7 +680,8 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_
         }
         let of_kind = |key: &RowKey| view.get(key).is_some_and(|r| r.kind == kind.name);
         for d in derived.iter().filter(|d| of_kind(d)) {
-            out.entry(d.clone()).or_insert_with(|| Reach::DerivedFrom(row.clone()));
+            out.entry(d.clone())
+                .or_insert_with(|| Reach::DerivedFrom(row.clone()));
         }
         if by_prefix {
             for (k, r) in view.scan(&kind.table, &row.key) {
@@ -526,8 +723,15 @@ pub fn erased_with(
     walk: Walk,
 ) -> ErasedWith {
     let statement = erase_statement_met(view, Some(kinds), asked, walk).0;
-    let large_bytes: BTreeSet<BlobHash> = statement.reach.iter().flat_map(|r| large_bytes_of(&r.key)).collect();
-    ErasedWith { statement, large_bytes: large_bytes.into_iter().collect() }
+    let large_bytes: BTreeSet<BlobHash> = statement
+        .reach
+        .iter()
+        .flat_map(|r| large_bytes_of(&r.key))
+        .collect();
+    ErasedWith {
+        statement,
+        large_bytes: large_bytes.into_iter().collect(),
+    }
 }
 
 /// Why a row is in an erase's reach.
@@ -564,7 +768,13 @@ impl Reached {
     /// from its content.
     pub(crate) fn of(view: &dyn View, key: &RowKey, why: Reach) -> Reached {
         let row = view.get(key);
-        Reached { key: key.clone(), kind: row.as_ref().map(|r| r.kind.clone()), why, writer: row.as_ref().map(|r| r.stamp.who), place: row.map(|r| r.place) }
+        Reached {
+            key: key.clone(),
+            kind: row.as_ref().map(|r| r.kind.clone()),
+            why,
+            writer: row.as_ref().map(|r| r.stamp.who),
+            place: row.map(|r| r.place),
+        }
     }
 }
 
@@ -619,7 +829,11 @@ pub fn erase_statement(view: &dyn View, asked: &RowKey) -> EraseStatement {
 
 /// The statement under one reading of what an erase does to a derived row. Only
 /// [`erase_statement`] chooses the reading, by [`DERIVED_ON_ERASE`].
-pub(crate) fn erase_statement_by(view: &dyn View, asked: &RowKey, reading: DerivedOnErase) -> EraseStatement {
+pub(crate) fn erase_statement_by(
+    view: &dyn View,
+    asked: &RowKey,
+    reading: DerivedOnErase,
+) -> EraseStatement {
     erase_statement_met(view, None, asked, Walk::Erase(reading)).0
 }
 
@@ -629,7 +843,12 @@ pub(crate) fn erase_statement_by(view: &dyn View, asked: &RowKey, reading: Deriv
 ///
 /// With the declared kinds in force (`kinds`), the rows each walked row's kind declares as erased
 /// with it are reached too ([`declared_with`]); without them the walk is Memory's own parts and lineage.
-pub(crate) fn erase_statement_met(view: &dyn View, kinds: Option<&Register<KindDecl>>, asked: &RowKey, walk: Walk) -> (EraseStatement, Vec<RowKey>) {
+pub(crate) fn erase_statement_met(
+    view: &dyn View,
+    kinds: Option<&Register<KindDecl>>,
+    asked: &RowKey,
+    walk: Walk,
+) -> (EraseStatement, Vec<RowKey>) {
     erase_statement_said(view, kinds, asked, walk, None)
 }
 
@@ -652,19 +871,33 @@ pub(crate) fn erase_statement_said(
             // this machine relates it to the deleted row, or where it was deleted here too (its own mark, judged
             // when it landed, says so: no row that stands is reached through the list).
             let related = related_reach(view, &k, None, &parts);
-            part_keys.extend(parts.into_iter().filter(|p| related.contains(p) || matches!(mark_of(view, p), Some(Mark::Deleted { .. }))));
+            part_keys.extend(parts.into_iter().filter(|p| {
+                related.contains(p) || matches!(mark_of(view, p), Some(Mark::Deleted { .. }))
+            }));
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
         let said = said.filter(|_| k == *asked);
-        let parts = parts.chain(kinds.map(|kinds| declared_with(view, kinds, &k, matches!(walk, Walk::Erase(_)), said)).unwrap_or_default());
+        let parts = parts.chain(
+            kinds
+                .map(|kinds| declared_with(view, kinds, &k, matches!(walk, Walk::Erase(_)), said))
+                .unwrap_or_default(),
+        );
         // Only an erase under the reading "erased with its source" follows lineage; a delete keeps what was derived.
         let derived = match walk {
-            Walk::Erase(DerivedOnErase::ErasedWithSource) => derived_from(view, &BTreeSet::from([k.clone()])),
+            Walk::Erase(DerivedOnErase::ErasedWithSource) => {
+                derived_from(view, &BTreeSet::from([k.clone()]))
+            }
             Walk::Erase(DerivedOnErase::KeepsWhatItHad) | Walk::Delete => Vec::new(),
         };
-        let derived = derived.into_iter().map(|d| (d, Reach::DerivedFrom(k.clone())));
+        let derived = derived
+            .into_iter()
+            .map(|d| (d, Reach::DerivedFrom(k.clone())));
         // An erase-only bind is followed by an erase, under either reading, and never by a delete.
-        let bound = if matches!(walk, Walk::Erase(_)) { crate::goes_with_erase_of(view, &k) } else { Vec::new() };
+        let bound = if matches!(walk, Walk::Erase(_)) {
+            crate::goes_with_erase_of(view, &k)
+        } else {
+            Vec::new()
+        };
         let bound = bound.into_iter().map(|b| (b, Reach::GoesWith(k.clone())));
         for (key, why) in parts.chain(derived).chain(bound).collect::<Vec<_>>() {
             // THE fence of a reach: a key enters it only where Memory takes a row out by that key when asked. The
@@ -684,7 +917,13 @@ pub(crate) fn erase_statement_said(
             todo.push(key);
         }
     }
-    (EraseStatement { asked: asked.clone(), reach }, met)
+    (
+        EraseStatement {
+            asked: asked.clone(),
+            reach,
+        },
+        met,
+    )
 }
 
 /// True when `row` is ONE step of a reach from `from` that this machine can see for itself (ARCH-0038: an erase
@@ -694,8 +933,10 @@ pub(crate) fn erase_statement_said(
 /// to go with `from`'s erase. Read from keys and this machine's own rows, never from a list a sender wrote.
 fn one_step_from(view: &dyn View, from: &RowKey, row: &RowKey) -> bool {
     if from.table == crate::TABLE_ENTITY && Id::from_stored(&from.key).is_some() {
-        let under = [TABLE_DOCUMENT, TABLE_CLAIM, TABLE_EDGE].contains(&row.table) && row.key.starts_with(&from.key);
-        let edge_to = row.table == TABLE_EDGE && row.key.len() >= 66 && row.key[33..66] == from.key[..];
+        let under = [TABLE_DOCUMENT, TABLE_CLAIM, TABLE_EDGE].contains(&row.table)
+            && row.key.starts_with(&from.key);
+        let edge_to =
+            row.table == TABLE_EDGE && row.key.len() >= 66 && row.key[33..66] == from.key[..];
         if under || edge_to {
             return true;
         }
@@ -712,10 +953,22 @@ fn one_step_from(view: &dyn View, from: &RowKey, row: &RowKey) -> bool {
 /// `case` (this machine's own walk, its purge, or that row's own mark judged when it arrived, wrote it); and,
 /// step by step from the subject, a row one step of a reach ([`one_step_from`]) from a row already related. A key
 /// none of these relate stays out: an erase never reaches an unrelated row through a list.
-pub(crate) fn related_reach(view: &dyn View, subject: &RowKey, case: Option<&RowKey>, named: &[RowKey]) -> Vec<RowKey> {
-    let of_case = |k: &RowKey| case.is_some_and(|c| matches!(mark_of(view, k), Some(Mark::Erased { case: held, .. }) if &held == c));
+pub(crate) fn related_reach(
+    view: &dyn View,
+    subject: &RowKey,
+    case: Option<&RowKey>,
+    named: &[RowKey],
+) -> Vec<RowKey> {
+    let of_case = |k: &RowKey| {
+        case.is_some_and(
+            |c| matches!(mark_of(view, k), Some(Mark::Erased { case: held, .. }) if &held == c),
+        )
+    };
     let mut related: BTreeSet<&RowKey> = BTreeSet::from([subject]);
-    let mut open: Vec<&RowKey> = named.iter().filter(|k| *k != subject && is_taken_by_key(&k.table)).collect();
+    let mut open: Vec<&RowKey> = named
+        .iter()
+        .filter(|k| *k != subject && is_taken_by_key(&k.table))
+        .collect();
     loop {
         let before = open.len();
         open.retain(|k| {
@@ -745,7 +998,9 @@ pub fn seal_arrival(view: &dyn View, carried: &Lineage) -> Lineage {
     for key in carried.sources.keys() {
         match mark_of(view, key) {
             Some(Mark::Erased { .. }) => out.seal(SealCause::SourceErased),
-            Some(Mark::Deleted { by_retention: true, .. }) => out.seal(SealCause::SourceDropped),
+            Some(Mark::Deleted {
+                by_retention: true, ..
+            }) => out.seal(SealCause::SourceDropped),
             Some(Mark::Redacted { .. }) => out.seal(SealCause::SourceRedacted),
             _ => {}
         }

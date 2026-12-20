@@ -44,6 +44,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub mod run_sight;
+mod word_sources;
+
+pub use word_sources::WordSources;
 
 /// The prefix of the tables Memory keeps: a row under it is given by Memory's read rule, reader by reader.
 pub use core_rows::memory::MEMORY;
@@ -165,6 +168,8 @@ pub struct NarrowedView {
     /// A row served again at another version than its first (its own inner act changed it): each such reading,
     /// judged beside the first ([`NarrowedView::sources`]).
     served_again: RefCell<Vec<ServedRow>>,
+    /// Exact snapshot indices in `earlier` (or `earlier.len()` for `base`) where each `(key, version)` was served.
+    served_at: RefCell<BTreeMap<(RowKey, Id), Vec<usize>>>,
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
@@ -408,6 +413,7 @@ impl NarrowedView {
             base: RefCell::new(read.snapshot.clone().shown()),
             earlier: RefCell::new(Vec::new()),
             served_again: RefCell::new(Vec::new()),
+            served_at: RefCell::new(BTreeMap::new()),
             tables: read.tables.clone(),
             body,
             readers,
@@ -633,6 +639,12 @@ impl NarrowedView {
         }
     }
 
+    /// Revision-exact proved source group for a row this view actually served at `version`.
+    /// Returns `None` when `(key, version)` was not served or when proof is absent or broken.
+    pub fn word_sources(&self, key: &RowKey, version: Id) -> Option<WordSources> {
+        word_sources::resolve(self, key, version)
+    }
+
     /// [`Self::sources`] under its older signature: an unproved row or source is given at the sealed band.
     // TRIAL[join-unproved]: kept for the call door's sites, which bind `shown()` (the Owner's scope admits the sealed band); they move to `sources()` and `Audience::bind_sources`, and this goes.
     pub fn shown(&self) -> Vec<Shown> {
@@ -653,69 +665,16 @@ impl NarrowedView {
         let mut proved = true;
         let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
         let (served, again) = (self.served.borrow(), self.served_again.borrow());
+        let served_at = self.served_at.borrow();
         for s in served.values().chain(again.iter()) {
-            // A served row is judged in the store it was served from: the newest store, the view as it reads now first,
-            // that holds the row at the version served (a row the act's own inner act changed or deleted since is
-            // judged as it was served); a version no store holds is judged where the row stands, as before.
-            // Each store is read once: the first that holds the version served, else the first that holds the row.
-            let (mut exact, mut any) = (None, None);
-            for snapshot in std::iter::once(&*base).chain(earlier.iter().rev()) {
-                let Some(row) = snapshot.get(&s.key) else {
-                    continue;
-                };
-                if row.version() == s.version {
-                    exact = Some((snapshot, row));
-                    break;
-                }
-                any.get_or_insert((snapshot, row));
-            }
-            let (at, row) = exact
-                .or(any)
-                .map_or((&*base, None), |(at, row)| (at, Some(row)));
-            proved &= row.is_some();
-            let level = row.map_or(level::SEALED, |row| level_of(at, &s.key, &row));
-            let id = shown_id(&s.key);
-            // A row read at two versions is judged at each place and moment it was read, at the higher band of the two.
-            let shown = Shown {
-                row: id,
-                place: s.place,
-                written: s.written,
-                level,
-            };
-            out.entry((id, s.place, s.written))
-                .and_modify(|was| {
-                    if shown.level > was.level {
-                        *was = shown
-                    }
-                })
-                .or_insert(shown);
-            if let Some(lineage) = core_memory::lineage_of(at, &s.key) {
-                for (source, mark) in &lineage.sources {
-                    let id = shown_id(source);
-                    let shown = match mark {
-                        SourceMark::Seen {
-                            place,
-                            written,
-                            level,
-                        } => Shown {
-                            row: id,
-                            place: *place,
-                            written: *written,
-                            level: *level,
-                        },
-                        SourceMark::Unknown => {
-                            proved = false;
-                            Shown {
-                                row: id,
-                                place: s.place,
-                                written: s.written,
-                                level: level::SEALED,
-                            }
-                        }
-                    };
-                    out.insert((id, shown.place, shown.written), shown);
-                }
-            }
+            word_sources::collect_served_shown(
+                &base,
+                &earlier,
+                &served_at,
+                s,
+                &mut out,
+                &mut proved,
+            );
         }
         (out.into_values().collect(), proved)
     }
@@ -748,6 +707,15 @@ impl NarrowedView {
     }
 
     fn record_served(&self, served: ServedRow) {
+        let snap_idx = self.earlier.borrow().len();
+        let mut served_at = self.served_at.borrow_mut();
+        let indices = served_at
+            .entry((served.key.clone(), served.version))
+            .or_default();
+        if indices.last().copied() != Some(snap_idx) {
+            indices.push(snap_idx);
+            self.shown_kept.borrow_mut().take();
+        }
         let key = &served.key;
         let mut first = self.served.borrow_mut();
         match first.get(key) {
@@ -1470,7 +1438,7 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
         // Need G50: a conversation's row at the band its keeper stamped.
         return band;
     } else {
-        return level::UNSTAMPED;
+        return word_sources::plain_row_level(base, key, row);
     };
     read.unwrap_or(u8::MAX)
 }

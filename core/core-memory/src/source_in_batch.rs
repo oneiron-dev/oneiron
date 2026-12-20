@@ -4,16 +4,24 @@
 //! names. Nothing here judges a reader: the lineage made is judged where every lineage is (`crate::lineage`), and
 //! an erase finds the row by that lineage, as it finds every derived row.
 
-use crate::body_moves::{IsShown, SideRows, not_shown, put_table_row_read};
-use crate::lineage::{Lineage, SourceMark, UNNAMED, lineage_carried, lineage_key, lineage_read};
-use crate::marks::mark_key;
-use crate::shapes::{KIND_LINEAGE, RecordId, WriteContext, is_content_table, level_of, record_id, record_key};
 use crate::NewRecord;
-use core_base::fingerprint::Id;
-use crate::stored::Body;
-use core_rows::scope::{Moment, Place, level};
+use crate::body_moves::{IsShown, SideRows, not_shown, put_table_row_read};
+use crate::lineage::{
+    Held, SourceMark, UNNAMED, lineage_carried, lineage_held, lineage_key, lineage_read_with_bands,
+};
+use crate::marks::mark_key;
+use crate::shapes::{
+    KIND_LINEAGE, RecordId, TABLE_LINEAGE, WriteContext, is_content_table, level_of, record_id,
+    record_key,
+};
+use crate::word_band::{
+    BatchView, decode_lineage, has_caller_word_band, in_batch_plain_band, plain_band_level,
+    plain_band_of,
+};
 use crate::words;
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, Stamp, View, Want};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +38,12 @@ impl View for Reading<'_> {
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let mut rows: BTreeMap<Vec<u8>, Row> = self.view.scan(table, prefix).into_iter().collect();
-        rows.extend(self.known.iter().filter(|(key, _)| key.table == *table && key.key.starts_with(prefix)).map(|(key, row)| (key.key.clone(), row.clone())));
+        rows.extend(
+            self.known
+                .iter()
+                .filter(|(key, _)| key.table == *table && key.key.starts_with(prefix))
+                .map(|(key, row)| (key.key.clone(), row.clone())),
+        );
         rows.into_iter().collect()
     }
     fn seq(&self) -> u64 {
@@ -70,7 +83,19 @@ pub fn put_table_row_in_batch(
     written_from: &[RowKey],
     batch: &Batch,
 ) -> Result<Batch, Refusal> {
-    put_table_row_in_batch_for(view, side, shown, stands_shown, &|_, _| true, own_kind, kind, cx, row, written_from, batch)
+    put_table_row_in_batch_for(
+        view,
+        side,
+        shown,
+        stands_shown,
+        &|_, _| true,
+        own_kind,
+        kind,
+        cx,
+        row,
+        written_from,
+        batch,
+    )
 }
 
 /// A judgement of the reader of an act: true when it may be shown a row at that place, written at that moment, of
@@ -97,7 +122,20 @@ pub fn put_table_row_in_batch_for(
     written_from: &[RowKey],
     batch: &Batch,
 ) -> Result<Batch, Refusal> {
-    put_table_row_in_batch_judged(view, side, shown, stands_shown, could_see, &|_, _, _| false, own_kind, kind, cx, row, written_from, batch)
+    put_table_row_in_batch_judged(
+        view,
+        side,
+        shown,
+        stands_shown,
+        could_see,
+        &|_, _, _| false,
+        own_kind,
+        kind,
+        cx,
+        row,
+        written_from,
+        batch,
+    )
 }
 
 /// [`put_table_row_in_batch_for`] for a door that judges its reader (`sees_reading`): a source of a plain source
@@ -120,9 +158,30 @@ pub fn put_table_row_in_batch_judged(
     written_from: &[RowKey],
     batch: &Batch,
 ) -> Result<Batch, Refusal> {
-    let (reading, in_batch, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &row.key, written_from, batch)?;
+    let (reading, in_batch, plain) = read_in_batch(
+        view,
+        side,
+        shown,
+        sees_reading,
+        own_kind,
+        cx,
+        &row.key,
+        written_from,
+        batch,
+    )?;
     let taken = |key: &RowKey| in_batch.contains(key) || shown(key);
-    put_table_row_read(view, side, &taken, stands_shown, could_see, kind, cx, row, written_from, &|| lineage_read(&reading, written_from, &plain))
+    put_table_row_read(
+        view,
+        side,
+        &taken,
+        stands_shown,
+        could_see,
+        kind,
+        cx,
+        row,
+        written_from,
+        &|| lineage_read_with_bands(&reading, written_from, &plain),
+    )
 }
 
 /// [`put_record`](crate::put_record) for a record written FROM a row the SAME batch puts (`batch`: what the act's body
@@ -133,13 +192,39 @@ pub fn put_table_row_in_batch_judged(
 /// (`memory.source_not_shown`). Every other rule is `put_record`'s. It can NOT reach: a row the reader is not shown,
 /// a row of another pack's kind, a looser reading of a source than `batch` writes.
 #[allow(clippy::too_many_arguments)]
-pub fn put_record_in_batch(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewRecord, batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
+pub fn put_record_in_batch(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    sees_reading: SeesReading<'_>,
+    own_kind: &dyn Fn(&Name) -> bool,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: NewRecord,
+    batch: &Batch,
+) -> Result<(RecordId, Batch), Refusal> {
     let key = record_key(record_id(&kind.name, &new.origin));
-    let (reading, in_batch, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &key, &new.written_from, batch)?;
-    if !new.written_from.iter().all(|source| in_batch.contains(source) || shown(source)) {
+    let (reading, in_batch, plain) = read_in_batch(
+        view,
+        side,
+        shown,
+        sees_reading,
+        own_kind,
+        cx,
+        &key,
+        &new.written_from,
+        batch,
+    )?;
+    if !new
+        .written_from
+        .iter()
+        .all(|source| in_batch.contains(source) || shown(source))
+    {
         return Err(not_shown());
     }
-    crate::moves::put_record_read(view, kind, cx, new, &|written_from| lineage_read(&reading, written_from, &plain))
+    crate::moves::put_record_read(view, kind, cx, new, &|written_from| {
+        lineage_read_with_bands(&reading, written_from, &plain)
+    })
 }
 
 /// [`crate::put_entity_with_claims_admitted`] for an entity written FROM a row of the calling pack's own plain table
@@ -150,10 +235,44 @@ pub fn put_record_in_batch(view: &dyn View, side: SideRows<'_>, shown: IsShown<'
 /// entity and an erase of the row (or of a source of it) takes the entity. Every other rule is the entity door's.
 /// It can NOT reach: a row the reader is not shown, a row of another pack's kind, a source the same act puts.
 #[allow(clippy::too_many_arguments)]
-pub fn put_entity_with_claims_from_own_rows(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, admits: crate::moves::AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, Batch), Refusal> {
+pub fn put_entity_with_claims_from_own_rows(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    sees_reading: SeesReading<'_>,
+    own_kind: &dyn Fn(&Name) -> bool,
+    admits: crate::moves::AdmitsImport<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: crate::NewEntity,
+    claims: Vec<(&KindDecl, crate::NewClaim)>,
+) -> Result<(crate::EntityId, Vec<crate::ClaimId>, Batch), Refusal> {
     let key = crate::entity_key(crate::entity_id(&kind.name, &new.origin));
-    let (reading, _, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &key, &new.written_from, &Batch::new())?;
-    crate::body_moves::entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims, &|from| lineage_read(&reading, from, &plain))
+    let (reading, _, plain) = read_in_batch(
+        view,
+        side,
+        shown,
+        sees_reading,
+        own_kind,
+        cx,
+        &key,
+        &new.written_from,
+        &Batch::new(),
+    )?;
+    crate::body_moves::entity_with_claims(
+        view,
+        side,
+        Some(side),
+        shown,
+        could_see,
+        admits,
+        kind,
+        cx,
+        new,
+        claims,
+        &|from| lineage_read_with_bands(&reading, from, &plain),
+    )
 }
 
 /// [`crate::put_edge`] for an edge between two entities of the calling pack's own kinds that the SAME batch puts, or
@@ -164,52 +283,130 @@ pub fn put_entity_with_claims_from_own_rows(view: &dyn View, side: SideRows<'_>,
 /// refusal is a source's of [`put_table_row_in_batch_judged`], or `put_edge`'s. It can NOT reach: a row the reader is
 /// not shown, an entity of another pack's kind, a looser reading of an end than `batch` writes.
 #[allow(clippy::too_many_arguments)]
-pub fn put_edge_in_batch(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, kind: &KindDecl, cx: &WriteContext, mut new: crate::NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
+pub fn put_edge_in_batch(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    sees_reading: SeesReading<'_>,
+    own_kind: &dyn Fn(&Name) -> bool,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    mut new: crate::NewEdge,
+    batch: &Batch,
+) -> Result<Batch, Refusal> {
     let key = crate::edge_key(new.from, new.to, &new.relation);
     let ends = [crate::entity_key(new.from), crate::entity_key(new.to)];
-    new.written_from = ends.iter().chain(&new.written_from).cloned().collect::<BTreeSet<RowKey>>().into_iter().collect();
-    let (reading, in_batch, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &key, &new.written_from, batch)?;
+    new.written_from = ends
+        .iter()
+        .chain(&new.written_from)
+        .cloned()
+        .collect::<BTreeSet<RowKey>>()
+        .into_iter()
+        .collect();
+    let (reading, in_batch, plain) = read_in_batch(
+        view,
+        side,
+        shown,
+        sees_reading,
+        own_kind,
+        cx,
+        &key,
+        &new.written_from,
+        batch,
+    )?;
     let given = |source: &RowKey| in_batch.contains(source) || shown(source);
-    if !new.written_from.iter().all(given) || !ends.iter().all(|end| reading.get(end).is_some_and(|row| own_kind(&row.kind))) {
+    if !new.written_from.iter().all(given)
+        || !ends
+            .iter()
+            .all(|end| reading.get(end).is_some_and(|row| own_kind(&row.kind)))
+    {
         return Err(not_shown());
     }
-    crate::moves::put_edge_read(&reading, kind, cx, new, &|from| lineage_read(&reading, from, &plain))
+    crate::moves::put_edge_read(&reading, kind, cx, new, &|from| {
+        lineage_read_with_bands(&reading, from, &plain)
+    })
 }
 
 /// The reading of the sources of the row at `row` that `batch` puts beside it or that stand in the pack's own plain
 /// table ([`put_table_row_in_batch_judged`] says what it takes and refuses): the reading, the sources `batch` puts,
 /// and the plain sources.
 #[allow(clippy::too_many_arguments)]
-fn read_in_batch<'a>(view: &'a dyn View, side: SideRows<'_>, shown: IsShown<'_>, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, cx: &WriteContext, row: &RowKey, written_from: &[RowKey], batch: &Batch) -> Result<(Reading<'a>, BTreeSet<RowKey>, BTreeSet<RowKey>), Refusal> {
+fn read_in_batch<'a>(
+    view: &'a dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    sees_reading: SeesReading<'_>,
+    own_kind: &dyn Fn(&Name) -> bool,
+    cx: &WriteContext,
+    row: &RowKey,
+    written_from: &[RowKey],
+    batch: &Batch,
+) -> Result<(Reading<'a>, BTreeSet<RowKey>, BTreeMap<RowKey, Option<u8>>), Refusal> {
     let put = |key: &RowKey| last_put(batch, key, cx.writer.id, cx.at);
-    let mut reading = Reading { view, known: BTreeMap::new() };
-    let (mut in_batch, mut plain) = (BTreeSet::new(), BTreeSet::new());
+    let mut reading = Reading {
+        view,
+        known: BTreeMap::new(),
+    };
+    let (mut in_batch, mut plain) = (BTreeSet::new(), BTreeMap::new());
     for source in written_from {
-        if batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if key == source)) {
+        if batch
+            .wants
+            .iter()
+            .any(|want| matches!(want, Want::Delete(key) if key == source))
+        {
             return Err(not_shown());
         }
         let is_plain = !is_content_table(&source.table);
         let stands = match put(source) {
-            Some(written) if own_kind(&written.kind) && (side.0.get(source).is_none() || shown(source)) => {
+            Some(written)
+                if own_kind(&written.kind) && (side.0.get(source).is_none() || shown(source)) =>
+            {
                 in_batch.insert(source.clone());
                 written
             }
             Some(_) => return Err(not_shown()),
-            None if is_plain => side.0.get(source).filter(|_| shown(source)).ok_or_else(not_shown)?,
+            None if is_plain => side
+                .0
+                .get(source)
+                .filter(|_| shown(source))
+                .ok_or_else(not_shown)?,
             // A row of Memory's that stands is read through the body's view, as by `put_table_row`.
             None => continue,
         };
         if is_plain {
             if !own_kind(&stands.kind) || !crate::shapes::is_taken_by_key(&source.table) {
-                return Err(Refusal::new(words::SOURCE_NOT_MEMORY, format!("a source in {} is no row of Memory and no row of the calling pack's own kind", source.table)));
+                return Err(Refusal::new(
+                    words::SOURCE_NOT_MEMORY,
+                    format!(
+                        "a source in {} is no row of Memory and no row of the calling pack's own kind",
+                        source.table
+                    ),
+                ));
             }
-            plain.insert(source.clone());
+            let resolved = plain_source_band(
+                side,
+                batch,
+                source,
+                &stands,
+                in_batch.contains(source),
+                cx.at,
+            );
+            plain.insert(source.clone(), resolved);
         }
         // Memory's side rows of the source: those the batch puts beside a source it puts, else for a plain row (no
         // body's view gives a side row of one) those the vault holds.
         let put_beside = |side_key: &RowKey| put(side_key).filter(|_| in_batch.contains(source));
-        for side_key in [lineage_key(source), mark_key(source)] {
-            if let Some(side_row) = put_beside(&side_key).or_else(|| is_plain.then(|| side.0.get(&side_key)).flatten()) {
+        let lkey = lineage_key(source);
+        for side_key in [lkey.clone(), mark_key(source)] {
+            if in_batch.contains(source)
+                && side_key == lkey
+                && crate::word_band::is_deleted_in_batch(batch, &side_key)
+            {
+                continue;
+            }
+            if let Some(side_row) =
+                put_beside(&side_key).or_else(|| is_plain.then(|| side.0.get(&side_key)).flatten())
+            {
                 reading.known.insert(side_key, side_row);
             }
         }
@@ -220,7 +417,10 @@ fn read_in_batch<'a>(view: &'a dyn View, side: SideRows<'_>, shown: IsShown<'_>,
         *source == *row || carried.sources.contains_key(row) || carried.written_from.contains(row)
     };
     if in_batch.iter().any(names_the_row) {
-        return Err(Refusal::new(words::SOURCE_NOT_SHOWN, "a source put by the same batch is the row itself or is written from it: two rows of one batch do not name each other"));
+        return Err(Refusal::new(
+            words::SOURCE_NOT_SHOWN,
+            "a source put by the same batch is the row itself or is written from it: two rows of one batch do not name each other",
+        ));
     }
     // The lineage of a plain source is read from the WHOLE view, and the draft answered hands out every source of
     // it with its STORED reading (its place, moment and band). Each is handed only where the act's view shows that
@@ -229,10 +429,33 @@ fn read_in_batch<'a>(view: &'a dyn View, side: SideRows<'_>, shown: IsShown<'_>,
     // A source written again in place since the reading (an entity's facts changed) counts as shown when the act's
     // view gives it now at that place and band AND the reader is judged to see the reading itself (`sees_reading`);
     // one deleted or erased stands no more and refuses.
-    let handed_unshown = |(key, mark): &(RowKey, SourceMark)| !shown(key) || (*mark != SourceMark::Unknown && !view.get(key).is_some_and(|row| reads_now(view, key, &row, mark, sees_reading)));
-    let withheld = plain.iter().flat_map(|source| lineage_carried(&reading, source).sources).filter(handed_unshown).map(|(key, _)| key).collect::<BTreeSet<RowKey>>().len();
+    let handed_unshown = |source: &RowKey, (key, mark): &(RowKey, SourceMark)| {
+        !in_batch_transitive_ok(
+            &reading, side, shown, own_kind, batch, cx, &in_batch, source, key, mark,
+        ) && (!shown(key)
+            || (*mark != SourceMark::Unknown
+                && !view
+                    .get(key)
+                    .is_some_and(|row| reads_now(view, side, key, &row, mark, sees_reading))))
+    };
+    let withheld = plain
+        .keys()
+        .flat_map(|source| {
+            lineage_carried(&reading, source)
+                .sources
+                .into_iter()
+                .filter(move |entry| handed_unshown(source, entry))
+                .map(|(key, _)| key)
+        })
+        .collect::<BTreeSet<RowKey>>()
+        .len();
     if withheld > 0 {
-        return Err(Refusal::new(words::SOURCE_NOT_SHOWN, format!("a source in a plain table was written from {withheld} row(s) this reader is not shown")));
+        return Err(Refusal::new(
+            words::SOURCE_NOT_SHOWN,
+            format!(
+                "a source in a plain table was written from {withheld} row(s) this reader is not shown"
+            ),
+        ));
     }
     Ok((reading, in_batch, plain))
 }
@@ -240,26 +463,144 @@ fn read_in_batch<'a>(view: &'a dyn View, side: SideRows<'_>, shown: IsShown<'_>,
 /// The row the last put of `key` in `batch` becomes. The Gate has not stamped the batch's rows yet: who and when
 /// are handed in, and the two parts of a stamp that no reading of a source reads stand as the writer.
 fn last_put(batch: &Batch, key: &RowKey, who: Id, when: Moment) -> Option<Row> {
-    batch.wants.iter().rev().find_map(|want| match want {
-        Want::Put(draft) if draft.key == *key => Some(draft.clone().stamped(&Stamp { who, when, basis: who, machine: who }).1),
-        _ => None,
+    crate::word_band::last_put_draft(batch, key).map(|draft| {
+        draft
+            .clone()
+            .stamped(&Stamp {
+                who,
+                when,
+                basis: who,
+                machine: who,
+            })
+            .1
     })
 }
 
 /// True when `mark` is a reading of `row`, the row at `source` written at `at`: its place, that moment, and a band
 /// no lower than the row's (a plain row is judged at `level::UNSTAMPED`). `Unknown` is the reading of no row.
-fn is_reading_of(view: &dyn View, source: &RowKey, row: &Row, at: Moment, mark: &SourceMark) -> bool {
-    let SourceMark::Seen { place, written, level: read_band } = mark else { return false };
-    let band = if is_content_table(&source.table) { level_of(view, source, row) } else { Some(level::UNSTAMPED) };
+fn plain_source_band(
+    side: SideRows<'_>,
+    batch: &Batch,
+    source: &RowKey,
+    stands: &Row,
+    in_batch: bool,
+    at: Moment,
+) -> Option<u8> {
+    let plain_band = if in_batch {
+        in_batch_plain_band(side.0, batch, source, at)
+    } else {
+        plain_band_of(side.0, source, stands)
+    };
+    plain_band_level(plain_band)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn in_batch_transitive_ok(
+    reading: &Reading<'_>,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    own_kind: &dyn Fn(&Name) -> bool,
+    batch: &Batch,
+    cx: &WriteContext,
+    in_batch: &BTreeSet<RowKey>,
+    source: &RowKey,
+    key: &RowKey,
+    mark: &SourceMark,
+) -> bool {
+    if !in_batch.contains(source)
+        || batch
+            .wants
+            .iter()
+            .any(|want| matches!(want, Want::Delete(k) if k == key))
+        || (side.0.get(key).is_some() && !shown(key))
+    {
+        return false;
+    }
+    let Some(written) = last_put(batch, key, cx.writer.id, cx.at).filter(|w| own_kind(&w.kind))
+    else {
+        return false;
+    };
+    let SourceMark::Seen {
+        place,
+        written: at,
+        level: read_band,
+    } = mark
+    else {
+        return false;
+    };
+    let band = if is_content_table(&key.table) {
+        let overlay_stamp = Stamp {
+            who: cx.writer.id,
+            when: cx.at,
+            basis: cx.writer.id,
+            machine: cx.writer.id,
+        };
+        let overlay = BatchView {
+            view: reading,
+            batch,
+            stamp: &overlay_stamp,
+            use_draft_wb_stamp: true,
+        };
+        level_of(&overlay, key, &written)
+    } else {
+        plain_band_level(in_batch_plain_band(side.0, batch, key, cx.at))
+    };
+    written.place == *place && cx.at == *at && band.is_some_and(|b| *read_band >= b)
+}
+
+fn plain_effective_band(side: Option<SideRows<'_>>, source: &RowKey, row: &Row) -> Option<u8> {
+    match side {
+        Some(side) => plain_band_level(plain_band_of(side.0, source, row)),
+        None => Some(level::UNSTAMPED),
+    }
+}
+
+fn is_reading_of(
+    view: &dyn View,
+    side: Option<SideRows<'_>>,
+    source: &RowKey,
+    row: &Row,
+    at: Moment,
+    mark: &SourceMark,
+) -> bool {
+    let SourceMark::Seen {
+        place,
+        written,
+        level: read_band,
+    } = mark
+    else {
+        return false;
+    };
+    let band = if is_content_table(&source.table) {
+        level_of(view, source, row)
+    } else {
+        plain_effective_band(side, source, row)
+    };
     row.place == *place && at == *written && band.is_some_and(|band| *read_band >= band)
 }
 
 /// True when `mark` reads the row that stands at `source` now: [`is_reading_of`] at the reading's own moment, for a
 /// row written then, or written again in place since where the reader is judged to see the reading as it was
 /// written (`sees_reading`: its place, its moment, its band). The place and the band are judged as they are too.
-fn reads_now(view: &dyn View, source: &RowKey, row: &Row, mark: &SourceMark, sees_reading: SeesReading<'_>) -> bool {
-    let SourceMark::Seen { place, written, level: band } = mark else { return false };
-    (row.stamp.when == *written || (row.stamp.when > *written && sees_reading(place, *written, *band))) && is_reading_of(view, source, row, *written, mark)
+fn reads_now(
+    view: &dyn View,
+    side: SideRows<'_>,
+    source: &RowKey,
+    row: &Row,
+    mark: &SourceMark,
+    sees_reading: SeesReading<'_>,
+) -> bool {
+    let SourceMark::Seen {
+        place,
+        written,
+        level: band,
+    } = mark
+    else {
+        return false;
+    };
+    (row.stamp.when == *written
+        || (row.stamp.when > *written && sees_reading(place, *written, *band)))
+        && is_reading_of(view, Some(side), source, row, *written, mark)
 }
 
 /// The reading of a claim's sources where some are rows of the claiming pack's own plain table: an account the pack
@@ -269,20 +610,42 @@ fn reads_now(view: &dyn View, source: &RowKey, row: &Row, mark: &SourceMark, see
 /// of its own (a row written from other rows is refused, so no lineage of it is dropped or handed out). It is read
 /// as every plain row is (`level::UNSTAMPED`), with the mark that stands at it. It can NOT make a row of another
 /// pack, a derived plain row, or a row the caller is not shown (the moves ask `shown` first) a claim's source.
-pub(crate) fn claim_sources<'a>(view: &'a dyn View, accounts: Option<SideRows<'_>>, claim_kind: &Name, written_from: &[RowKey]) -> Result<(Reading<'a>, BTreeSet<RowKey>), Refusal> {
-    let mut reading = Reading { view, known: BTreeMap::new() };
+pub(crate) fn claim_sources<'a>(
+    view: &'a dyn View,
+    accounts: Option<SideRows<'_>>,
+    claim_kind: &Name,
+    written_from: &[RowKey],
+) -> Result<(Reading<'a>, BTreeSet<RowKey>), Refusal> {
+    let mut reading = Reading {
+        view,
+        known: BTreeMap::new(),
+    };
     let mut plain = BTreeSet::new();
-    for source in written_from.iter().filter(|source| !is_content_table(&source.table)) {
+    for source in written_from
+        .iter()
+        .filter(|source| !is_content_table(&source.table))
+    {
         let account = |side: SideRows<'_>| {
             let row = side.0.get(source)?;
-            let ground = side.0.get(&lineage_key(source)).is_none();
-            (crate::shapes::is_taken_by_key(&source.table) && row.kind.first_segment() == claim_kind.first_segment() && ground).then_some(row)
+            let ground = is_ground_lineage(side.0, source);
+            (crate::shapes::is_taken_by_key(&source.table)
+                && row.kind.first_segment() == claim_kind.first_segment()
+                && ground)
+                .then_some(row)
         };
         let Some((side, row)) = accounts.and_then(|side| Some((side, account(side)?))) else {
-            return Err(Refusal::new(words::SOURCE_NOT_MEMORY, format!("a source in {} is no row of Memory and no account row of the claiming pack", source.table)));
+            return Err(Refusal::new(
+                words::SOURCE_NOT_MEMORY,
+                format!(
+                    "a source in {} is no row of Memory and no account row of the claiming pack",
+                    source.table
+                ),
+            ));
         };
-        if let Some(mark) = side.0.get(&mark_key(source)) {
-            reading.known.insert(mark_key(source), mark);
+        for side_key in [lineage_key(source), mark_key(source)] {
+            if let Some(side_row) = side.0.get(&side_key) {
+                reading.known.insert(side_key, side_row);
+            }
         }
         reading.known.insert(source.clone(), row);
         plain.insert(source.clone());
@@ -296,16 +659,92 @@ pub(crate) fn claim_sources<'a>(view: &'a dyn View, accounts: Option<SideRows<'_
 /// that the same act writes again, as before this move). So a body that handed [`put_table_row_in_batch`] one
 /// draft of a source and answers with another, or named another moment, lands no looser reading. A reading that is
 /// unknown, and a lineage row that does not read, admit no one and pass.
-pub fn sources_read_as_the_batch_writes(view: &dyn View, batch: &Batch, written: Moment) -> Result<(), Refusal> {
+fn is_ground_lineage(view: &dyn View, key: &RowKey) -> bool {
+    match lineage_held(view, key) {
+        Held::Ground => true,
+        Held::Lineage(l) => l.written_from.is_empty() && l.sources.is_empty() && l.sealed.is_none(),
+        Held::Unreadable => false,
+    }
+}
+
+fn reject_caller_word_bands(batch: &Batch) -> Result<(), Refusal> {
+    for want in &batch.wants {
+        let Want::Put(draft) = want else { continue };
+        if (draft.kind == KIND_LINEAGE || draft.key.table == TABLE_LINEAGE)
+            && has_caller_word_band(&draft.body)
+        {
+            return Err(Refusal::new(
+                words::MOVE_NOT_MADE,
+                "a caller batch may not supply a Gate word band on a lineage row",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn sources_read_as_the_batch_writes(
+    view: &dyn View,
+    batch: &Batch,
+    written: Moment,
+) -> Result<(), Refusal> {
+    reject_caller_word_bands(batch)?;
     let put = |key: &RowKey| last_put(batch, key, *UNNAMED, written);
     for want in &batch.wants {
         let Want::Put(draft) = want else { continue };
-        let Some(lineage) = (draft.kind == KIND_LINEAGE).then(|| put(&draft.key)).flatten().and_then(|row| row.body::<Lineage>()) else { continue };
+        let Some((lineage, _)) = (draft.kind == KIND_LINEAGE)
+            .then(|| put(&draft.key))
+            .flatten()
+            .and_then(|row| decode_lineage(&row.body))
+        else {
+            continue;
+        };
         for (source, mark) in &lineage.sources {
-            let (Some(writes), SourceMark::Seen { .. }) = (put(source), mark) else { continue };
-            let as_written = is_reading_of(&Reading { view, known: BTreeMap::from([(source.clone(), writes.clone())]) }, source, &writes, written, mark);
-            if !as_written && !view.get(source).is_some_and(|stands| is_reading_of(view, source, &stands, stands.stamp.when, mark)) {
-                return Err(Refusal::new(words::SOURCE_NOT_SHOWN, "a lineage row of this batch reads a source the batch puts, and not as the batch writes it"));
+            let (Some(writes), SourceMark::Seen { .. }) = (put(source), mark) else {
+                continue;
+            };
+            let as_written = if is_content_table(&source.table) {
+                let overlay_stamp = Stamp {
+                    who: *UNNAMED,
+                    when: written,
+                    basis: *UNNAMED,
+                    machine: *UNNAMED,
+                };
+                let overlay = BatchView {
+                    view,
+                    batch,
+                    stamp: &overlay_stamp,
+                    use_draft_wb_stamp: true,
+                };
+                is_reading_of(&overlay, None, source, &writes, written, mark)
+            } else if let SourceMark::Seen {
+                place,
+                written: mark_written,
+                level: read_band,
+            } = mark
+            {
+                let band = plain_band_level(in_batch_plain_band(view, batch, source, written));
+                writes.place == *place
+                    && written == *mark_written
+                    && band.is_some_and(|b| *read_band >= b)
+            } else {
+                false
+            };
+            if !as_written
+                && !view.get(source).is_some_and(|stands| {
+                    is_reading_of(
+                        view,
+                        Some(SideRows(view)),
+                        source,
+                        &stands,
+                        stands.stamp.when,
+                        mark,
+                    )
+                })
+            {
+                return Err(Refusal::new(
+                    words::SOURCE_NOT_SHOWN,
+                    "a lineage row of this batch reads a source the batch puts, and not as the batch writes it",
+                ));
             }
         }
     }
