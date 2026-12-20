@@ -424,6 +424,17 @@ pub(crate) mod testing {
             }
         }
 
+        pub(crate) fn owner_access(&self, actor: &Holder) -> core_decls::grant::OwnerAccess {
+            if actor
+                .as_person()
+                .is_some_and(|p| core_grant::is_owner(p, &self.folded.grant, &self.folded.people))
+            {
+                core_decls::grant::OwnerAccess::Direct
+            } else {
+                core_decls::grant::OwnerAccess::Closed
+            }
+        }
+
         /// What a call of a verb of part A would reach beyond its declared effects, asked as the Gate's door asks.
         pub(crate) fn reaches<A: Serialize>(&self, verb: &Name, actor: Holder, place: Place, args: &A) -> Vec<Name> {
             self.reaches_raw(verb, actor, place, postcard::to_allocvec(args).expect("test arguments encode"))
@@ -432,7 +443,16 @@ pub(crate) mod testing {
         pub(crate) fn reaches_raw(&self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Vec<Name> {
             let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
             let (frame, cx) = self.framed(&v, actor, place, args);
-            crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &self.facts()).expect("the reach is answered").into_iter().collect()
+            let access = self.owner_access(&actor);
+            let owner_access_of = move || access;
+            let facts = CoreFacts {
+                owner_access_of: &owner_access_of,
+                ..self.facts()
+            };
+            crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &facts)
+                .expect("the reach is answered")
+                .into_iter()
+                .collect()
         }
 
         /// Calls a verb of the core (part A's, or one of part B's that a test of part A needs, such as a give):
@@ -442,7 +462,13 @@ pub(crate) mod testing {
             self.n += 1;
             let v = crate::core_body::all().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of the core's");
             let (frame, cx) = self.framed(&v, actor, place, args);
-            let out = (v.run)(&cx, &self.store.snapshot(), &frame, &self.facts())?;
+            let access = self.owner_access(&actor);
+            let owner_access_of = move || access;
+            let facts = CoreFacts {
+                owner_access_of: &owner_access_of,
+                ..self.facts()
+            };
+            let out = (v.run)(&cx, &self.store.snapshot(), &frame, &facts)?;
             if !v.decl.is_write() {
                 assert_eq!(out.batch, Batch::new(), "the read {verb} answers with an empty batch");
                 assert!(out.acts.is_empty(), "the read {verb} asks for no signed act");
@@ -541,5 +567,58 @@ mod tests {
             assert!(d.effects.is_empty() && d.losses.is_empty() && d.money.is_none(), "{}", d.name);
             assert_eq!(d.shows_to, core_pack_api::ShownTo::Caller);
         }
+    }
+
+    #[test]
+    fn bench_gives_direct_owner_access_only_to_owners() {
+        use super::scope::{ContactSights, GIVE_CONTACT_SCOPE, MAKE_ROOM, Nothing};
+        use super::testing::{Bench, id, output, world};
+        use core_decls::grant::{Holder, OwnerAccess};
+        use core_pack_api::roster::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
+        use core_people::PersonKind;
+        use core_rows::scope::Window;
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let member = b.person("member", PersonKind::Human);
+        b.owner(owner);
+        let pack = Holder::pack(id("a pack"));
+        let machine = Holder::machine(id("a machine"));
+
+        assert_eq!(b.facts().owner_access(), OwnerAccess::Closed);
+        assert_eq!(b.owner_access(&owner), OwnerAccess::Direct);
+        assert_eq!(b.owner_access(&member), OwnerAccess::Closed);
+        assert_eq!(b.owner_access(&pack), OwnerAccess::Closed);
+        assert_eq!(b.owner_access(&machine), OwnerAccess::Closed);
+
+        let room: core_base::fingerprint::Id = output(
+            &b.call(&MAKE_ROOM, member, world(), &Nothing)
+                .expect("member makes a room"),
+        );
+        let roster: Option<ScopeRoster> = output(
+            &b.call(
+                &READ_ROSTER,
+                owner,
+                world(),
+                &ScopeRosterQuery {
+                    of: room,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            )
+            .expect("owner reads roster from outside"),
+        );
+        assert_eq!(roster.expect("owner sees the room roster").members.len(), 1);
+
+        let sights = ContactSights {
+            contact: id("a contact"),
+            sights: Vec::new(),
+        };
+        let refusal = b
+            .call(&GIVE_CONTACT_SCOPE, member, world(), &sights)
+            .expect_err("non-owner cannot give contact scope");
+        assert_eq!(refusal.word, core_scope::words::NOT_THE_OWNER);
+        b.call(&GIVE_CONTACT_SCOPE, owner, world(), &sights)
+            .expect("owner gives contact scope when unrooted");
     }
 }
