@@ -119,6 +119,7 @@ fn template() -> WorkloadPin {
 
 struct Rig {
     vault: Vault,
+    lead: LetIn,
     carrier: LetIn,
     args: WakeArgs,
     activity: Arc<Mutex<Activity>>,
@@ -176,7 +177,8 @@ impl Rig {
             &MAKE_ROOM,
         );
         let room = decode(&room);
-        let lead = agent(&mut v, "poet", room, true).person.0;
+        let lead_in = agent(&mut v, "poet", room, true);
+        let lead = lead_in.person.0;
         let carrier = agent(&mut v, "courier", room, false);
         let holder = Holder::person(carrier.person);
         v.give(
@@ -247,6 +249,7 @@ impl Rig {
         };
         Self {
             vault: v,
+            lead: lead_in,
             carrier,
             args,
             activity,
@@ -287,6 +290,45 @@ impl Rig {
             .vault
             .owner_frame(verbs::ORDER_READ, frame(args), place());
         decode(&done(ans, &verbs::ORDER_READ).0)
+    }
+    fn set_clock(&mut self, deadline_s: i64) {
+        let clock = Value::Map(
+            [
+                ("gap_s".into(), Value::Int(2)),
+                ("per_hour".into(), Value::Int(4)),
+                ("deadline_s".into(), Value::Int(deadline_s)),
+            ]
+            .into(),
+        );
+        set(
+            &mut self.vault,
+            talk::keys::WAKE_CLOCK,
+            Value::Map([(place().world.to_hex(), clock)].into()),
+        );
+    }
+    fn ready_machine(&mut self, workload: Id) -> Id {
+        let home = &mut self.vault;
+        let here = home.this_machine();
+        self.activity.lock().unwrap().home = Some(here.id);
+        for key in [keys::SCOPE_FILLED_BY, keys::DECIDE_FILLED_BY] {
+            set(home, key, Value::Text(PORT_PACK.into()));
+        }
+        set(home, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
+        set(
+            home,
+            keys::MACHINE_WORK_ROLES,
+            Value::List(vec![Value::Text("agents".into())]),
+        );
+        let entries = [(
+            format!("{}/agents", here.id.to_hex()),
+            Value::List(vec![Value::Text(workload.to_hex())]),
+        )];
+        set(home, keys::LANE_ENTRIES, Value::Map(entries.into()));
+        home.give(here, None, &[fleet::REPORT], Reach::Vault);
+        report(home, 1, 100);
+        assert!(home.tick_after(1500).refused.is_empty());
+        let _: PassReport = home.owner(jobs::LOOP_SERVE, &(), place());
+        here.id
     }
 }
 fn wire(seen: &GuardedWake, entry: &str) -> Vec<u8> {
@@ -736,4 +778,227 @@ fn round_trip<T: Serialize + DeserializeOwned>() {
     let mut short = wake;
     short["wake"].as_object_mut().unwrap().remove("entry");
     assert!(from_value::<T>(short).is_err());
+}
+
+#[test]
+fn cancelled_unused_wake_order_allows_replacement_and_blocks_member_cancel() {
+    let mut r = Rig::new();
+    let first = r.read();
+    let o1 = r.open(&first);
+    assert!(matches!(o1.state, OrderState::Open { .. }));
+    let initial = r.order(o1.order);
+    assert!(initial.placements.is_empty());
+    assert!(initial.attempts.is_empty());
+
+    // An unrelated ordinary MEMBER at place must not cancel, read, list, or read outputs of O1.
+    let bystander = r.vault.let_in("bystander", Some(place()));
+    let cancel_args = CancelArgs {
+        order: o1.order,
+        why: gpu::words::STOPPED,
+        key: None,
+    };
+    let refused_cancel = r.vault.call(
+        Some(bystander.key),
+        verbs::ORDER_CANCEL,
+        frame(bytes(&cancel_args)),
+        place(),
+    );
+    assert!(
+        matches!(
+            refused_cancel,
+            CallAnswer::Refused { ref refusal, .. } if refusal.word == gpu::words::NO_SUCH_ORDER
+        ),
+        "{refused_cancel:?}"
+    );
+    let refused_read = r.vault.call(
+        Some(bystander.key),
+        verbs::ORDER_READ,
+        frame(bytes(&OrderRef { order: o1.order })),
+        place(),
+    );
+    assert!(
+        matches!(
+            refused_read,
+            CallAnswer::Refused { ref refusal, .. } if refusal.word == gpu::words::NO_SUCH_ORDER
+        ),
+        "{refused_read:?}"
+    );
+    let refused_output = r.vault.call(
+        Some(bystander.key),
+        verbs::OUTPUT_READ,
+        frame(bytes(&OutputAsk {
+            order: o1.order,
+            n: 1,
+            name: None,
+            from: 0,
+            len: 0,
+        })),
+        place(),
+    );
+    assert!(
+        matches!(
+            refused_output,
+            CallAnswer::Refused { ref refusal, .. } if refusal.word == gpu::words::NO_SUCH_ORDER
+        ),
+        "{refused_output:?}"
+    );
+    let bystander_list_ans = r.vault.call(
+        Some(bystander.key),
+        verbs::ORDER_LIST,
+        frame(bytes(&())),
+        place(),
+    );
+    let bystander_list: Vec<OrderListed> = decode(&done(bystander_list_ans, &verbs::ORDER_LIST).0);
+    assert!(bystander_list.is_empty());
+
+    // Proved lead still has read/list visibility on O1.
+    let lead_read_ans = r.vault.call(
+        Some(r.lead.key),
+        verbs::ORDER_READ,
+        frame(bytes(&OrderRef { order: o1.order })),
+        place(),
+    );
+    let lead_seen: OrderSeen = decode(&done(lead_read_ans, &verbs::ORDER_READ).0);
+    assert_eq!(lead_seen.order, o1.order);
+    let lead_list_ans = r.vault.call(
+        Some(r.lead.key),
+        verbs::ORDER_LIST,
+        frame(bytes(&())),
+        place(),
+    );
+    let lead_list: Vec<OrderListed> = decode(&done(lead_list_ans, &verbs::ORDER_LIST).0);
+    assert_eq!(lead_list.len(), 1);
+    assert_eq!(lead_list[0].order, o1.order);
+
+    // O1 remains open after the refused member cancel.
+    let still_open = r.order(o1.order);
+    assert!(matches!(still_open.state.state, OrderState::Open { .. }));
+    assert!(still_open.cancelled.is_none());
+
+    // Owner cancels O1: becomes Cancelled while the wake remains untaken.
+    let cancelled: OrderOutcome = r.vault.owner(verbs::ORDER_CANCEL, &cancel_args, place());
+    assert_eq!(
+        cancelled,
+        OrderOutcome {
+            order: o1.order,
+            state: OrderState::Cancelled,
+        }
+    );
+    let after_cancel = r.order(o1.order);
+    assert_eq!(after_cancel.state.state, OrderState::Cancelled);
+    assert!(after_cancel.cancelled.is_some());
+    assert!(after_cancel.placements.is_empty());
+    assert!(after_cancel.attempts.is_empty());
+    assert_eq!(r.read().line.takes, first.line.takes);
+
+    // Resubmitting under unchanged (revision, control, cutoff), including a newer due token,
+    // returns Cancelled cleanly without resurrecting O1.
+    assert_eq!(
+        r.open(&first),
+        OrderOutcome {
+            order: o1.order,
+            state: OrderState::Cancelled,
+        }
+    );
+    note(&mut r.vault, "later 0", &["wake", "wake-entry:orchid-2"]);
+    let newer = r.read();
+    assert_ne!(first.line.clock, newer.line.clock);
+    assert_eq!(first.revision, newer.revision);
+    assert_eq!(
+        first.line.clock.as_ref().unwrap().stop_revision,
+        newer.line.clock.as_ref().unwrap().stop_revision
+    );
+    assert_eq!(
+        r.open(&newer),
+        OrderOutcome {
+            order: o1.order,
+            state: OrderState::Cancelled,
+        }
+    );
+    assert_eq!(r.order(o1.order).state.state, OrderState::Cancelled);
+
+    // Owner pauses and resumes control so the carrier can open a replacement O2 != O1.
+    note(&mut r.vault, "paused", &["wake-pause"]);
+    note(&mut r.vault, "resumed", &["wake-pause"]);
+    let after = r.read();
+    assert_eq!(after.line.takes, first.line.takes);
+    assert_ne!(
+        after.line.clock.as_ref().unwrap().stop_revision,
+        first.line.clock.as_ref().unwrap().stop_revision
+    );
+    let machine = r.ready_machine(after.binding.workload);
+    let o2 = r.open(&after);
+    assert_ne!(o2.order, o1.order);
+    assert!(matches!(o2.state, OrderState::Open { .. }));
+    assert_eq!(r.order(o1.order).state.state, OrderState::Cancelled);
+    assert!(matches!(
+        r.order(o2.order).state.state,
+        OrderState::Open { .. }
+    ));
+
+    // gpu.loop.place places O2 cleanly while leaving O1 Cancelled.
+    let placed = r.pass();
+    assert_eq!(placed.placed, vec![(o2.order, 1, machine)]);
+    assert_eq!(r.order(o2.order).state.state, OrderState::Placed { n: 1 });
+    assert_eq!(r.order(o1.order).state.state, OrderState::Cancelled);
+}
+
+#[test]
+fn updated_wake_clock_deadline_supersedes_unused_wake_order() {
+    let mut r = Rig::new();
+    let first = r.read();
+    let o1 = r.open(&first);
+    assert!(matches!(o1.state, OrderState::Open { .. }));
+    assert_eq!(r.order(o1.order).row.cutoff_ms, Some(37_000));
+
+    // Owner updates talk.wake.clock deadline_s from 37 to 60 without changing placement or control.
+    r.set_clock(60);
+    let machine = r.ready_machine(first.binding.workload);
+    let after = r.read();
+    assert_eq!(after.revision, first.revision);
+    assert_eq!(
+        after.line.clock.as_ref().unwrap().stop_revision,
+        first.line.clock.as_ref().unwrap().stop_revision
+    );
+    assert_eq!(after.line.clock.as_ref().unwrap().deadline_s, 60);
+    assert_eq!(after.line.takes, first.line.takes);
+
+    // gpu.loop.place must not place stale O1.
+    let stale_pass = r.pass();
+    assert!(stale_pass.placed.is_empty());
+    let seen_stale = r.order(o1.order);
+    assert!(seen_stale.placements.is_empty());
+    assert!(matches!(
+        seen_stale.state.state,
+        OrderState::Open { ref blocked, .. }
+            if blocked.iter().any(|b| b.word == gpu::words::INVALID_BINDING)
+    ));
+
+    // Carrier calls gpu.order.place_bound: supersedes unused O1 as GivenUp(INVALID_BINDING)
+    // and opens replacement O2 != O1 with cutoff_ms = Some(60_000).
+    let o2 = r.open(&after);
+    assert_ne!(o2.order, o1.order);
+    assert!(matches!(o2.state, OrderState::Open { .. }));
+    assert_eq!(
+        r.order(o1.order).state.state,
+        OrderState::GivenUp {
+            why: gpu::words::INVALID_BINDING,
+        }
+    );
+    assert_eq!(r.order(o2.order).row.cutoff_ms, Some(60_000));
+
+    // gpu.loop.place places O2 cleanly.
+    let placed = r.pass();
+    assert_eq!(placed.placed, vec![(o2.order, 1, machine)]);
+    assert_eq!(r.order(o2.order).state.state, OrderState::Placed { n: 1 });
+
+    // Once placed, a further talk.wake.clock update must never supersede O2.
+    r.set_clock(90);
+    let later = r.read();
+    assert_eq!(later.line.clock.as_ref().unwrap().deadline_s, 90);
+    assert!(matches!(
+        r.submit(wire(&later, ENTRY)),
+        CallAnswer::Refused { .. }
+    ));
+    assert_eq!(r.order(o2.order).state.state, OrderState::Placed { n: 1 });
 }

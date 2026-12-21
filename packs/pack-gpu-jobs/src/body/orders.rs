@@ -381,7 +381,7 @@ pub(super) fn order_binding(call: &Call, id: Id) -> Option<Binding> {
 
 fn can_access_bound(call: &Call, id: Id) -> Result<bool, Refusal> {
     let Some(authority) = order_binding(call, id) else {
-        return Ok(true);
+        return Ok(wake::can_access(call, id)?.unwrap_or(true));
     };
     if call.own {
         return Ok(true);

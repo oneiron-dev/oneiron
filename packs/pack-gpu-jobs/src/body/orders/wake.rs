@@ -5,7 +5,7 @@ use super::{
 };
 use crate::fleet::wake::{INTAKE, RESIDENT, Wake};
 use crate::forms::{
-    OrderClass, OrderOutcome, OrderRow, PlaceArgs, Wait, WarmInput, Wishes, WorkloadPin,
+    CancelRow, OrderClass, OrderOutcome, OrderRow, PlaceArgs, Wait, WarmInput, Wishes, WorkloadPin,
     WorkloadRow,
 };
 use crate::forms::{OrderState, OrderStateRow, waits};
@@ -199,7 +199,8 @@ struct Intake {
 
 // The generation index holds only an id, like a ticket reservation. The
 // return facts live under <order>/ and are erased with the order. Only a
-// change of signed binding or stop revision can name a replacement.
+// change of signed binding, stop revision, or deadline cutoff can name a
+// replacement.
 fn generation(place: Place, prior: u64) -> RowKey {
     let id = Id::of(
         purposes::WAKE_ORDER,
@@ -208,15 +209,42 @@ fn generation(place: Place, prior: u64) -> RowKey {
     RowKey::by_id(INTAKE, id)
 }
 
-fn order_id(slot: &RowKey, want: &Wake) -> Id {
+fn order_id(slot: &RowKey, want: &Wake, cutoff_ms: u64) -> Id {
     Id::of(
         purposes::WAKE_ORDER,
         &[
             &slot.key,
             &want.revision.to_stored(),
             want.control.as_bytes(),
+            &cutoff_ms.to_be_bytes(),
         ],
     )
+}
+
+/// Returns `None` if `id` is not a wake order, or `Some(allowed)` if it is.
+pub(super) fn can_access(call: &Call, id: Id) -> Result<Option<bool>, Refusal> {
+    let Some(row) = call.view.get(&part(INTAKE, id, &[])) else {
+        return Ok(None);
+    };
+    if call.own {
+        return Ok(Some(true));
+    }
+    if call.cx.actor == call.cx.for_whom && call.cx.actor_is_owner(&call.core.owners()?) {
+        return Ok(Some(true));
+    }
+    let Ok(caller) = person(call) else {
+        return Ok(Some(false));
+    };
+    if row.kind != INTAKE || !row.place.is_inside(&call.cx.place) {
+        return Ok(Some(false));
+    }
+    let Ok(intake) = row.read_in_form::<Intake>() else {
+        return Ok(Some(false));
+    };
+    Ok(Some(
+        row.stamp.who == intake.route.carrier
+            && (caller == intake.route.carrier || caller == intake.route.lead),
+    ))
 }
 
 fn verify(call: &Call, want: &Wake) -> Result<(Guarded, u64), Refusal> {
@@ -253,7 +281,7 @@ pub(super) fn enqueue(call: &Call, want: Wake) -> Result<Answer, Refusal> {
     let args = template(&pinned.pin, &want, cutoff)?;
     let row = build_order(call, args, pinned, false)?;
     let slot = generation(call.cx.place, want.prior);
-    let id = order_id(&slot, &want);
+    let id = order_id(&slot, &want, cutoff);
     let key = part(INTAKE, id, &[]);
     let mut batch = call.expect_as_read(Batch::new(), pin_key);
     let intake = Intake {
@@ -282,32 +310,54 @@ pub(super) fn enqueue(call: &Call, want: Wake) -> Result<Answer, Refusal> {
 fn close_unused(call: &Call, batch: Batch, slot: &RowKey, id: Id) -> Result<Batch, Refusal> {
     let intake = part(INTAKE, id, &[]);
     let (_, old) = super::stored_row::<Intake>(call, &intake)?;
+    let order = RowKey::by_id(kinds::ORDER, id);
+    let (_, old_order) = super::stored_row::<OrderRow>(call, &order)?;
     let state = part(kinds::ORDER_STATE, id, &[]);
     let (_, mut prior) = super::stored_row::<OrderStateRow>(call, &state)?;
-    if order_id(slot, &old.pending) != id
-        || !matches!(prior.state, OrderState::Open { .. })
+    if !old_order
+        .cutoff_ms
+        .is_some_and(|c| order_id(slot, &old.pending, c) == id)
         || !call.placements(id).is_empty()
         || !call.attempts(id).is_empty()
     {
         return Err(conflict());
     }
     let open = part(kinds::OPEN, id, &[]);
-    super::stored_row::<super::OpenRow>(call, &open)?;
-    prior.state = OrderState::GivenUp {
-        why: words::INVALID_BINDING,
-    };
+    let cancel = part(kinds::CANCEL, id, &[]);
     let batch = call.expect_as_read(batch, intake);
-    let batch = call
-        .expect_as_read(batch, open.clone())
-        .delete(open)
-        .expect(part(kinds::CANCEL, id, &[]), Expected::Absent)
-        .expect(super::numbered(kinds::PLACEMENT, id, 1), Expected::Absent)
-        .expect(super::numbered(kinds::ATTEMPT, id, 1), Expected::Absent);
-    let batch = call.put_as_read(batch, call.draft(state, &prior)?);
-    Ok(call.put_as_read(
-        batch,
-        call.draft(part(waits::CHANGE, id, b"superseded"), &id)?,
-    ))
+    let batch = call.expect_as_read(batch, order);
+    match prior.state {
+        OrderState::Open { .. } => {
+            super::stored_row::<super::OpenRow>(call, &open)?;
+            prior.state = OrderState::GivenUp {
+                why: words::INVALID_BINDING,
+            };
+            let batch = call
+                .expect_as_read(batch, open.clone())
+                .delete(open)
+                .expect(cancel, Expected::Absent)
+                .expect(super::numbered(kinds::PLACEMENT, id, 1), Expected::Absent)
+                .expect(super::numbered(kinds::ATTEMPT, id, 1), Expected::Absent);
+            let batch = call.put_as_read(batch, call.draft(state, &prior)?);
+            Ok(call.put_as_read(
+                batch,
+                call.draft(part(waits::CHANGE, id, b"superseded"), &id)?,
+            ))
+        }
+        OrderState::Cancelled => {
+            if call.view.get(&open).is_some() {
+                return Err(conflict());
+            }
+            super::stored_row::<CancelRow>(call, &cancel)?;
+            let batch = call.expect_as_read(batch, cancel);
+            let batch = call.expect_as_read(batch, state);
+            Ok(batch
+                .expect(open, Expected::Absent)
+                .expect(super::numbered(kinds::PLACEMENT, id, 1), Expected::Absent)
+                .expect(super::numbered(kinds::ATTEMPT, id, 1), Expected::Absent))
+        }
+        _ => Err(conflict()),
+    }
 }
 
 fn coalesce(
@@ -329,11 +379,12 @@ fn coalesce(
         return Err(conflict());
     }
     let state = visible_state(call, id).ok_or_else(invalid)?.state;
+    let cancelled = matches!(state, OrderState::Cancelled);
     let mut done = answer(&OrderOutcome { order: id, state });
     next.source = old.source;
     let batch = call.expect_as_read(batch, order);
     let batch = call.expect_as_read(batch, part(kinds::ORDER_STATE, id, &[]));
-    done.batch = if same {
+    done.batch = if same || cancelled {
         call.expect_as_read(batch, key)
     } else {
         let open = part(kinds::OPEN, id, &[]);
@@ -355,7 +406,9 @@ pub(in crate::body) fn current(call: &Call, id: Id, order: &OrderRow) -> bool {
     let place = row.place;
     let want = &intake.pending;
     let slot = generation(place, want.prior);
-    if order_id(&slot, want) != id
+    if !order
+        .cutoff_ms
+        .is_some_and(|c| order_id(&slot, want, c) == id)
         || call.row::<Id>(&slot) != Some(id)
         || want.workload != order.workload
         || row.stamp.who != intake.route.carrier
@@ -372,4 +425,49 @@ pub(in crate::body) fn current(call: &Call, id: Id, order: &OrderRow) -> bool {
             .cutoff(want)
             .is_some_and(|ms| Some(ms) == order.cutoff_ms)
         && standing(call, place, &seen.route).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn sample_wake(revision: Id, control: String, prior: u64, token: String) -> Wake {
+        Wake {
+            room: Id::of(purposes::WAKE_ORDER, &[b"room"]),
+            lead: Id::of(purposes::WAKE_ORDER, &[b"lead"]),
+            revision,
+            control,
+            prior,
+            token,
+            entry: "kit-1".into(),
+            workload: Id::of(purposes::WAKE_ORDER, &[b"workload"]),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn order_id_distinguishes_cutoff_and_ignores_token(
+            world_seed in any::<[u8; 8]>(),
+            rev_seed in any::<[u8; 8]>(),
+            prior in any::<u64>(),
+            control in "[a-f0-9]{0,16}",
+            token_a in "[a-z0-9]{1,16}",
+            token_b in "[a-z0-9]{1,16}",
+            cutoff_a in 1u64..10_000_000u64,
+            cutoff_b in 1u64..10_000_000u64,
+        ) {
+            let slot = generation(
+                Place::whole_world(Id::of(purposes::WAKE_ORDER, &[&world_seed])),
+                prior,
+            );
+            let rev = Id::of(purposes::WAKE_ORDER, &[&rev_seed]);
+            let want_a = sample_wake(rev, control.clone(), prior, token_a);
+            let want_b = sample_wake(rev, control, prior, token_b);
+            prop_assert_eq!(order_id(&slot, &want_a, cutoff_a), order_id(&slot, &want_b, cutoff_a));
+            if cutoff_a != cutoff_b {
+                prop_assert_ne!(order_id(&slot, &want_a, cutoff_a), order_id(&slot, &want_a, cutoff_b));
+            }
+        }
+    }
 }
