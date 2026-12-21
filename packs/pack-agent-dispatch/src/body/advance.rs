@@ -216,7 +216,10 @@ pub(crate) fn settle_cursor_ended(
             left: Some(left),
         },
         terminal @ (SeatEnd::Ended | SeatEnd::GaveBack | SeatEnd::Failed { .. }) => {
-            RunPhase::Terminal { end: terminal }
+            RunPhase::Terminal {
+                end: terminal,
+                owner_act: None,
+            }
         }
     };
     Ok(RunCursor {
@@ -254,6 +257,7 @@ pub(crate) fn settle_cursor_failed(
         generation: next_gen,
         phase: RunPhase::Terminal {
             end: SeatEnd::Failed { word },
+            owner_act: Some(owner_act),
         },
         ..cur.clone()
     })
@@ -539,7 +543,7 @@ fn verify_unique_accepted_fact(
     let prefix = [task.to_stored().as_slice(), b"/"].concat();
     let mut matches = Vec::new();
     for (key, row) in view.scan(&outside::TASKS_FACT, &prefix) {
-        if !row.place.is_inside(&cx.place) {
+        if row.place != cx.place {
             continue;
         }
         if row.kind != outside::TASKS_FACT {
@@ -639,10 +643,14 @@ pub(crate) fn run_advance(
             "no wake stands for this agent and cause; call dispatch.wake first",
         )
     })?;
-    if wake_rec.wake != wake || wake_rec.agent != actor_id || wake_rec.cause != args.cause {
+    if wake_rec.wake != wake
+        || wake_rec.agent != actor_id
+        || wake_rec.cause != args.cause
+        || wake_rec.place != cx.place
+    {
         return Err(Refusal::new(
             words::NOT_WOKEN,
-            "stored wake record does not match this agent and cause",
+            "stored wake record does not match this agent, cause, and place",
         ));
     }
     let wake_class = message_class_from_u8(wake_rec.class)?;
@@ -654,10 +662,10 @@ pub(crate) fn run_advance(
             "the named tasks.fact row is not shown at this place",
         )
     })?;
-    if fact_row_raw.kind != outside::TASKS_FACT || !fact_row_raw.place.is_inside(&cx.place) {
+    if fact_row_raw.kind != outside::TASKS_FACT || fact_row_raw.place != cx.place {
         return Err(Refusal::new(
             words::NOT_HOLDER,
-            "the named tasks.fact row is outside this call place",
+            "the named tasks.fact row does not stand at this call place",
         ));
     }
     let fact_row: TaskFactRow = fact_row_raw.read_in_form().map_err(|_| {
@@ -686,7 +694,7 @@ pub(crate) fn run_advance(
         }
     };
 
-    let run_id = holder_run_id(&actor_id, &cx.place, &attempt);
+    let run_id = holder_run_id(&actor_id, &fact_row_raw.place, &attempt);
     if view.get(&RowKey::by_id(kinds::CHILD, run_id)).is_some() {
         return Err(Refusal::new(
             words::CUT_RUN_REFUSED,
@@ -698,20 +706,20 @@ pub(crate) fn run_advance(
     // Reconcile any already-committed reservation and Gate fill outcome before minting a new send.
     let prior_fill = seat::prior_seat_outcome(core, outside::LOOP_PACK)?;
     let existing = read_run_cursor(view, run_id)?;
-    if let Some(cur) = &existing {
+    let resumed_reservation = if let Some(cur) = &existing {
         match &cur.phase {
-            RunPhase::Reserved { owner_act, .. } => {
+            RunPhase::Reserved { owner_act, left } => {
                 if *owner_act != cx.act {
                     return Err(Refusal::new(
                         words::RUN_BUSY,
                         "another act holds an active single-use reservation for this run",
                     ));
                 }
-                return match prior_fill {
-                    Some(SeatHandover::Held(held)) => Ok(Answer::waiting_on(held)),
+                match prior_fill {
+                    Some(SeatHandover::Held(held)) => return Ok(Answer::waiting_on(held)),
                     Some(SeatHandover::Ended(ended)) => {
                         if let Err(err) = validate_seat_ended(&ended) {
-                            let _ = call_cursor_move(
+                            return match call_cursor_move(
                                 core,
                                 &CursorMove::SettleUnknown {
                                     run: run_id,
@@ -720,8 +728,10 @@ pub(crate) fn run_advance(
                                     owner_act: cx.act,
                                     source,
                                 },
-                            )?;
-                            return Err(err);
+                            )? {
+                                Ok(_) => Err(err),
+                                Err(held) => Ok(Answer::waiting_on(held)),
+                            };
                         }
                         let next = settle_cursor_ended(
                             cur,
@@ -731,7 +741,7 @@ pub(crate) fn run_advance(
                             cx.at,
                         )?;
                         let batch = put_cursor_batch(cx, view, core, cursor_kind, &next, &source)?;
-                        Ok(Answer {
+                        return Ok(Answer {
                             output: encode(&Advanced {
                                 run: run_id,
                                 landed: next.landed,
@@ -739,10 +749,10 @@ pub(crate) fn run_advance(
                             }),
                             batch,
                             ..Answer::default()
-                        })
+                        });
                     }
                     Some(SeatHandover::Refused(refusal)) => {
-                        match call_cursor_move(
+                        return match call_cursor_move(
                             core,
                             &CursorMove::SettleFailed {
                                 run: run_id,
@@ -755,10 +765,10 @@ pub(crate) fn run_advance(
                         )? {
                             Ok(_) => Err(refusal),
                             Err(held) => Ok(Answer::waiting_on(held)),
-                        }
+                        };
                     }
-                    Some(SeatHandover::Unrecoverable) | None => {
-                        match call_cursor_move(
+                    Some(SeatHandover::Unrecoverable) => {
+                        return match call_cursor_move(
                             core,
                             &CursorMove::SettleUnknown {
                                 run: run_id,
@@ -773,19 +783,80 @@ pub(crate) fn run_advance(
                                 "reserved attempt has no recoverable Gate outcome; refusing auto-resend",
                             )),
                             Err(held) => Ok(Answer::waiting_on(held)),
-                        }
+                        };
                     }
-                };
+                    None => {
+                        if cur.run != run_id
+                            || cur.agent != actor_id
+                            || cur.place != fact_row_raw.place
+                            || cur.wake != wake
+                            || cur.cause != args.cause
+                            || cur.task != parsed.task
+                            || cur.attempt != attempt
+                        {
+                            return Err(Refusal::new(
+                                words::UNREADABLE,
+                                "stored run cursor identity does not match the proved run",
+                            ));
+                        }
+                        if cur.landed != args.expected {
+                            return Err(Refusal::new(
+                                words::EXPECTED_MISMATCH,
+                                "expected try count does not match the reserved run cursor",
+                            ));
+                        }
+                        if cur.landed.checked_add(1) != Some(cur.sequence_fence) {
+                            return Err(Refusal::new(
+                                words::UNREADABLE,
+                                "reserved run cursor sequence fence disagrees with landed count",
+                            ));
+                        }
+                        Some((cur.generation, cur.landed, left.clone()))
+                    }
+                }
             }
             RunPhase::Unknown => {
+                if let Some(SeatHandover::Ended(ended)) = prior_fill
+                    && let Err(err) = validate_seat_ended(&ended)
+                {
+                    return Err(err);
+                }
                 return Err(Refusal::new(
                     words::OUTCOME_UNKNOWN,
                     "a prior reserved attempt ended with an unknown outcome; refusing auto-resend",
                 ));
             }
-            RunPhase::Terminal { .. } | RunPhase::Idle { .. } => {
+            RunPhase::Terminal { end, owner_act } => {
+                match prior_fill {
+                    Some(SeatHandover::Ended(ended))
+                        if args.expected.checked_add(1) == Some(cur.landed) =>
+                    {
+                        validate_seat_ended(&ended)?;
+                        return Ok(Answer {
+                            output: encode(&Advanced {
+                                run: run_id,
+                                landed: cur.landed,
+                                seat: ended,
+                            }),
+                            ..Answer::default()
+                        });
+                    }
+                    Some(SeatHandover::Refused(refusal)) => return Err(refusal),
+                    _ => {}
+                }
+                if *owner_act == Some(cx.act)
+                    && let SeatEnd::Failed { word } = end
+                {
+                    return Err(Refusal::new(
+                        word.clone(),
+                        "dispatch.seat.run refused this reserved try",
+                    ));
+                }
+                return Err(Refusal::new(words::RUN_ENDED, "this run has already ended"));
+            }
+            RunPhase::Idle { .. } => {
                 if let Some(SeatHandover::Ended(ended)) = prior_fill
-                    && cur.landed == args.expected.saturating_add(1)
+                    && args.expected.checked_add(1) == Some(cur.landed)
                 {
                     validate_seat_ended(&ended)?;
                     return Ok(Answer {
@@ -797,12 +868,12 @@ pub(crate) fn run_advance(
                         ..Answer::default()
                     });
                 }
-                if matches!(cur.phase, RunPhase::Terminal { .. }) {
-                    return Err(Refusal::new(words::RUN_ENDED, "this run has already ended"));
-                }
+                None
             }
         }
-    }
+    } else {
+        None
+    };
 
     // Fresh visit: re-read live `tasks.get` holder + attempt and verify exact unique `Accepted` fact.
     let seen = call_tasks_get(core, parsed.task)?;
@@ -838,48 +909,53 @@ pub(crate) fn run_advance(
         ));
     }
 
-    // Fail fast on expected/due checks before making any write inner call.
-    let preview_params = PrepareParams {
-        run: run_id,
-        agent: actor_id,
-        place: cx.place,
-        wake,
-        cause: args.cause.clone(),
-        task: parsed.task,
-        attempt,
-        expected: args.expected,
-        owner_act: cx.act,
-    };
-    let _ = prepare_cursor(existing.as_ref(), &preview_params, cx.at)?;
+    let (reserved_generation, reserved_landed, seat_left) =
+        if let Some(reserved) = resumed_reservation {
+            reserved
+        } else {
+            // Fail fast on expected/due checks before making any write inner call.
+            let preview_params = PrepareParams {
+                run: run_id,
+                agent: actor_id,
+                place: fact_row_raw.place,
+                wake,
+                cause: args.cause.clone(),
+                task: parsed.task,
+                attempt,
+                expected: args.expected,
+                owner_act: cx.act,
+            };
+            let _ = prepare_cursor(existing.as_ref(), &preview_params, cx.at)?;
 
-    // Persist the single-use reservation in its own committed act BEFORE handing over to the seat.
-    let (reserved_generation, reserved_landed, seat_left) = match call_cursor_move(
-        core,
-        &CursorMove::Prepare {
-            run: run_id,
-            agent: actor_id,
-            wake,
-            cause: args.cause.clone(),
-            task: parsed.task,
-            attempt,
-            expected: args.expected,
-            owner_act: cx.act,
-            source: source.clone(),
-        },
-    )? {
-        Ok(CursorMoved::Prepared {
-            generation,
-            landed,
-            left,
-        }) => (generation, landed, left),
-        Ok(CursorMoved::Settled { .. }) => {
-            return Err(Refusal::new(
-                words::UNREADABLE,
-                "cursor preparation returned an unexpected response",
-            ));
-        }
-        Err(held) => return Ok(Answer::waiting_on(held)),
-    };
+            // Persist the single-use reservation in its own committed act BEFORE handing over to the seat.
+            match call_cursor_move(
+                core,
+                &CursorMove::Prepare {
+                    run: run_id,
+                    agent: actor_id,
+                    wake,
+                    cause: args.cause.clone(),
+                    task: parsed.task,
+                    attempt,
+                    expected: args.expected,
+                    owner_act: cx.act,
+                    source: source.clone(),
+                },
+            )? {
+                Ok(CursorMoved::Prepared {
+                    generation,
+                    landed,
+                    left,
+                }) => (generation, landed, left),
+                Ok(CursorMoved::Settled { .. }) => {
+                    return Err(Refusal::new(
+                        words::UNREADABLE,
+                        "cursor preparation returned an unexpected response",
+                    ));
+                }
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            }
+        };
 
     let seat_landed = u32::try_from(reserved_landed)
         .map_err(|_| Refusal::new(words::RUN_ENDED, "run landed count exceeds seat limit"))?;
@@ -909,7 +985,7 @@ pub(crate) fn run_advance(
         SeatHandover::Held(held) => Ok(Answer::waiting_on(held)),
         SeatHandover::Ended(ended) => {
             if let Err(err) = validate_seat_ended(&ended) {
-                let _ = call_cursor_move(
+                return match call_cursor_move(
                     core,
                     &CursorMove::SettleUnknown {
                         run: run_id,
@@ -918,8 +994,10 @@ pub(crate) fn run_advance(
                         owner_act: cx.act,
                         source,
                     },
-                )?;
-                return Err(err);
+                )? {
+                    Ok(_) => Err(err),
+                    Err(held) => Ok(Answer::waiting_on(held)),
+                };
             }
             match call_cursor_move(
                 core,

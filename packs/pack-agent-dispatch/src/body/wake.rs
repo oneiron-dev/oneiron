@@ -204,10 +204,10 @@ pub(crate) fn run_wake(
                 "the named tasks.fact row is not shown at this place",
             )
         })?;
-        if row.kind != outside::TASKS_FACT || !row.place.is_inside(&cx.place) {
+        if row.kind != outside::TASKS_FACT || row.place != cx.place {
             return Err(Refusal::new(
                 words::NOT_HOLDER,
-                "the named tasks.fact row is outside this call place",
+                "the named tasks.fact row does not stand at this call place",
             ));
         }
         let fact_row: TaskFactRow = row.read_in_form().map_err(|_| {

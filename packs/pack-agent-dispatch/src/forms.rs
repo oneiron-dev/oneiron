@@ -245,6 +245,7 @@ pub(crate) enum RunPhase {
     },
     Terminal {
         end: SeatEnd,
+        owner_act: Option<Id>,
     },
     Unknown,
 }

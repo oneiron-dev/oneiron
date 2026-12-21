@@ -13,6 +13,7 @@ mod seat_window_support;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
+use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{FormNames, named_by};
 use host_node::door;
@@ -1011,4 +1012,629 @@ fn holder_enters_the_real_seat() {
     // 7. Cut-run boundary: `dispatch.spawn` child without `dispatch.wake` leaves zero cursor rows,
     //    its talk turn stands, and `dispatch.advance` refuses `dispatch.child`.
     verify_cut_run_boundary();
+}
+
+fn reply_refusal_word(reply: &seat_window_support::CliReply) -> &str {
+    reply
+        .json
+        .as_ref()
+        .and_then(|v| v.pointer("/data/word"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("expected refusal /data/word in reply: {reply:?}"))
+}
+
+fn answer_ask(door: &seat_window_support::DoorSession<'_>, ask: &Value, reply_kind: &str) {
+    door.owner_call_done(
+        "checkin.answer",
+        None,
+        json!({
+            "ask": ask["ask"],
+            "reply": reply_kind,
+            "proof": "ConfirmByHand",
+            "effect": ask["effect"],
+        }),
+    );
+}
+
+#[test]
+fn hold_fixes_prepare_settlement_and_enclosing_place() {
+    // 1. Held `CursorMove::Prepare`: under `AlwaysAsk` on `dispatch.run_rows`, approving `Prepare`
+    //    (and subsequent asks) advances cleanly with `landed == 1`, then `landed == 2` with
+    //    `model.slot` hearing the brief once and zero `OUTCOME_UNKNOWN`. Losing standing while
+    //    `Prepare` is held refuses `dispatch.stale_attempt` without calling the seat.
+    {
+        let vault = SeatWindowVault::new("world-hold-fix-prepare", 200_000);
+        let place = vault.place;
+        let mut host = vault.open();
+
+        let (holder, task_id, attempt1, task_b_id, attempt_b) = vault.serve(&mut host, |door| {
+            door.install_objective_28_packs();
+            door.configure_scripted_model(place);
+            let holder = door.enrol_agent("holder-prepare", place, &[dispatch_verbs::WAKE]);
+            let reach = serde_json::to_value(core_pack_api::decls::grant::Reach::At(place))
+                .expect("reach json");
+            door.owner_call_done(
+                "grant.give",
+                None,
+                json!({
+                    "holder": {"kind": "Person", "id": holder.person},
+                    "role": null,
+                    "powers": [dispatch_verbs::ADVANCE],
+                    "reach": reach,
+                    "kind": {"Proposal": {"end": "Never"}},
+                    "line_maxima": {},
+                    "widens": null,
+                }),
+            );
+            let task = door.create_and_assign_task(
+                place,
+                "Prepare hold calibration",
+                "amber-compass-brief-4821",
+                holder.person,
+            );
+            let taken = door.agent_take_task(&holder, place, task);
+            let attempt = taken.attempt.expect("attempt 1");
+
+            let task_b = door.create_and_assign_task(
+                place,
+                "Prepare lost standing task",
+                "silver-compass-brief-9910",
+                holder.person,
+            );
+            let taken_b = door.agent_take_task(&holder, place, task_b);
+            let att_b = taken_b.attempt.expect("attempt b");
+            (holder, task, attempt, task_b, att_b)
+        });
+
+        let cause1 = Cause {
+            kind: Name::new("tasks.fact"),
+            row: accepted_fact_key(&host, task_id, attempt1),
+        };
+        let cause_b = Cause {
+            kind: Name::new("tasks.fact"),
+            row: accepted_fact_key(&host, task_b_id, attempt_b),
+        };
+        let expected_run = pack_agent_dispatch::holder_run_id(&holder.person, &place, &attempt1);
+        let run_b = pack_agent_dispatch::holder_run_id(&holder.person, &place, &attempt_b);
+
+        vault.slot.push_text_reply("```");
+
+        vault.serve(&mut host, |door| {
+            for cause in [&cause1, &cause_b] {
+                let w = door.cli_wake_raw(
+                    &holder,
+                    place,
+                    &WakeArgs {
+                        agent: holder.person,
+                        cause: cause.clone(),
+                        line: None,
+                        class: None,
+                        job: None,
+                        from: None,
+                    },
+                );
+                assert!(w.is_done(), "wake failed: {w:?}");
+            }
+
+            door.owner_call_done(
+                "checkin.write_mode_row",
+                None,
+                json!({
+                    "Put": {
+                        "id": test_id("always-ask-dispatch-run-rows"),
+                        "about": {"Effect": "dispatch.run_rows"},
+                        "at": "Vault",
+                        "whom": "Everyone",
+                        "mode": "AlwaysAsk",
+                        "author": {"PolicyHolder": vault.owner_person}
+                    }
+                }),
+            );
+
+            // Advance expected 0 under held `CursorMove::Prepare` -> `landed == 1`.
+            let adv0_args = Advance {
+                cause: cause1.clone(),
+                expected: 0,
+            };
+            let mut reply0 =
+                door.cli_advance_stdin(&holder, place, &adv0_args, Some("held-prepare-0"));
+            assert!(
+                reply0.is_held(),
+                "advance 0 should hold under AlwaysAsk on dispatch.run_rows: {reply0:?}"
+            );
+            let mut seen_verbs0 = Vec::new();
+            let start = Instant::now();
+            while reply0.is_held() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "held advance 0 did not settle: {reply0:?}"
+                );
+                let asks = door.open_asks();
+                for ask in &asks {
+                    if let Some(v) = ask["verb"].as_str() {
+                        seen_verbs0.push(v.to_owned());
+                    }
+                    answer_ask(door, ask, "ApproveOnce");
+                }
+                let _ = door.owner_rpc("status", json!({}));
+                std::thread::sleep(Duration::from_millis(70));
+                reply0 = door.cli_advance_stdin(&holder, place, &adv0_args, Some("held-prepare-0"));
+            }
+            assert!(
+                seen_verbs0.iter().any(|v| v == "dispatch.cursor.move"),
+                "expected held dispatch.cursor.move ask during advance 0: {seen_verbs0:?}"
+            );
+            assert!(
+                reply0.is_done(),
+                "advance 0 after held Prepare must succeed (not OUTCOME_UNKNOWN): {reply0:?}"
+            );
+            let out0: Advanced = reply0.decode_output();
+            assert_eq!(out0.run, expected_run);
+            assert_eq!(out0.landed, 1);
+
+            // Advance expected 1 under held `CursorMove::Prepare` -> `model.slot` hears brief once.
+            let adv1_args = Advance {
+                cause: cause1.clone(),
+                expected: 1,
+            };
+            let mut reply1 =
+                door.cli_advance_stdin(&holder, place, &adv1_args, Some("held-prepare-1"));
+            assert!(
+                reply1.is_held(),
+                "advance 1 should hold under AlwaysAsk on dispatch.run_rows: {reply1:?}"
+            );
+            let mut seen_verbs1 = Vec::new();
+            let start1 = Instant::now();
+            while reply1.is_held() {
+                assert!(
+                    start1.elapsed() < Duration::from_secs(30),
+                    "held advance 1 did not settle: {reply1:?}"
+                );
+                let asks = door.open_asks();
+                for ask in &asks {
+                    if let Some(v) = ask["verb"].as_str() {
+                        seen_verbs1.push(v.to_owned());
+                    }
+                    answer_ask(door, ask, "ApproveOnce");
+                }
+                let _ = door.owner_rpc("status", json!({}));
+                std::thread::sleep(Duration::from_millis(70));
+                reply1 = door.cli_advance_stdin(&holder, place, &adv1_args, Some("held-prepare-1"));
+            }
+            assert!(
+                seen_verbs1.iter().any(|v| v == "dispatch.cursor.move"),
+                "expected held dispatch.cursor.move ask during advance 1: {seen_verbs1:?}"
+            );
+            assert!(
+                reply1.is_done(),
+                "advance 1 after held Prepare must succeed: {reply1:?}"
+            );
+            let out1: Advanced = reply1.decode_output();
+            assert_eq!(out1.run, expected_run);
+            assert_eq!(out1.landed, 2);
+
+            // Standing lost while `Prepare` is held: give back task B before approving `Prepare`.
+            let adv_b_args = Advance {
+                cause: cause_b.clone(),
+                expected: 0,
+            };
+            let mut reply_b =
+                door.cli_advance_stdin(&holder, place, &adv_b_args, Some("held-prepare-lost"));
+            assert!(reply_b.is_held(), "advance B should hold: {reply_b:?}");
+            let mut gave_back = false;
+            let start_b = Instant::now();
+            while reply_b.is_held() {
+                assert!(
+                    start_b.elapsed() < Duration::from_secs(30),
+                    "held advance B did not settle: {reply_b:?}"
+                );
+                let asks = door.open_asks();
+                for ask in &asks {
+                    if ask["verb"].as_str() == Some("dispatch.cursor.move") && !gave_back {
+                        let gb = door.cli_call_raw(
+                            &holder,
+                            "tasks.give_back",
+                            place,
+                            &NoteArgs {
+                                task: task_b_id,
+                                text: "giving back while Prepare is held".to_owned(),
+                                attempt: Some(attempt_b),
+                            },
+                        );
+                        assert!(gb.is_done(), "tasks.give_back failed: {gb:?}");
+                        gave_back = true;
+                    }
+                    answer_ask(door, ask, "ApproveOnce");
+                }
+                let _ = door.owner_rpc("status", json!({}));
+                std::thread::sleep(Duration::from_millis(70));
+                reply_b =
+                    door.cli_advance_stdin(&holder, place, &adv_b_args, Some("held-prepare-lost"));
+            }
+            assert!(
+                gave_back,
+                "must have observed held Prepare before give_back"
+            );
+            assert!(
+                reply_b.is_refused(),
+                "advance B with lost standing after Prepare must be refused: {reply_b:?}"
+            );
+            assert_eq!(
+                reply_refusal_word(&reply_b),
+                pack_agent_dispatch::words::STALE_ATTEMPT.as_str()
+            );
+        });
+
+        let captured = vault.slot.captured();
+        assert_eq!(
+            captured.len(),
+            1,
+            "model.slot must hear the brief exactly once"
+        );
+        assert!(
+            captured[0].all_text().contains("amber-compass-brief-4821"),
+            "model.slot did not hear task 1 brief: {}",
+            captured[0].all_text()
+        );
+        let steps_for_b = scan_table(&host, &loop_kinds::STEP)
+            .into_iter()
+            .filter_map(|(_, r)| r.read_in_form::<StepRow>().ok())
+            .filter(|s| s.run == run_b)
+            .count();
+        assert_eq!(
+            steps_for_b, 0,
+            "lost standing while Prepare held must never enter loop.seat.run"
+        );
+        host.close();
+    }
+
+    // 2. Held `CursorMove::SettleFailed`: when `loop.seat.run` refuses (`gate.ask_denied`) while
+    //    `dispatch.cursor.move` holds, approving `SettleFailed` returns the seat's exact refusal
+    //    word (NOT `dispatch.run_ended`) and commits `RunPhase::Terminal` so a subsequent call
+    //    refuses with `dispatch.run_ended`.
+    {
+        let vault = SeatWindowVault::new("world-hold-fix-settle-failed", 300_000);
+        let place = vault.place;
+        let mut host = vault.open();
+
+        let (holder, task_id, attempt1) = vault.serve(&mut host, |door| {
+            door.install_objective_28_packs();
+            door.configure_scripted_model(place);
+            let holder = door.enrol_agent("holder-settle-failed", place, &[dispatch_verbs::WAKE]);
+            let reach = serde_json::to_value(core_pack_api::decls::grant::Reach::At(place))
+                .expect("reach json");
+            door.owner_call_done(
+                "grant.give",
+                None,
+                json!({
+                    "holder": {"kind": "Person", "id": holder.person},
+                    "role": null,
+                    "powers": [dispatch_verbs::ADVANCE],
+                    "reach": reach,
+                    "kind": {"Proposal": {"end": "Never"}},
+                    "line_maxima": {},
+                    "widens": null,
+                }),
+            );
+            let task = door.create_and_assign_task(
+                place,
+                "Settle failed preservation",
+                "cobalt-dial-brief-6102",
+                holder.person,
+            );
+            let taken = door.agent_take_task(&holder, place, task);
+            let attempt = taken.attempt.expect("attempt 1");
+            (holder, task, attempt)
+        });
+
+        let cause1 = Cause {
+            kind: Name::new("tasks.fact"),
+            row: accepted_fact_key(&host, task_id, attempt1),
+        };
+
+        vault.serve(&mut host, |door| {
+            let w = door.cli_wake_raw(
+                &holder,
+                place,
+                &WakeArgs {
+                    agent: holder.person,
+                    cause: cause1.clone(),
+                    line: None,
+                    class: None,
+                    job: None,
+                    from: None,
+                },
+            );
+            assert!(w.is_done(), "wake failed: {w:?}");
+
+            door.owner_call_done(
+                "checkin.write_mode_row",
+                None,
+                json!({
+                    "Put": {
+                        "id": test_id("always-ask-dispatch-run-rows-sf"),
+                        "about": {"Effect": "dispatch.run_rows"},
+                        "at": "Vault",
+                        "whom": "Everyone",
+                        "mode": "AlwaysAsk",
+                        "author": {"PolicyHolder": vault.owner_person}
+                    }
+                }),
+            );
+            door.owner_call_done(
+                "checkin.write_mode_row",
+                None,
+                json!({
+                    "Put": {
+                        "id": test_id("always-ask-loop-step-rows-sf"),
+                        "about": {"Effect": "loop.step_rows"},
+                        "at": "Vault",
+                        "whom": "Everyone",
+                        "mode": "AlwaysAsk",
+                        "author": {"PolicyHolder": vault.owner_person}
+                    }
+                }),
+            );
+
+            let adv_args = Advance {
+                cause: cause1.clone(),
+                expected: 0,
+            };
+            let mut reply =
+                door.cli_advance_stdin(&holder, place, &adv_args, Some("settle-failed-1"));
+            assert!(reply.is_held(), "advance should hold: {reply:?}");
+
+            let mut saw_prepare = false;
+            let mut denied_seat = false;
+            let mut saw_settle_failed = false;
+            let start = Instant::now();
+            while reply.is_held() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "held settle-failed advance did not settle: {reply:?}"
+                );
+                let asks = door.open_asks();
+                for ask in &asks {
+                    match ask["verb"].as_str() {
+                        Some("loop.seat.run") => {
+                            denied_seat = true;
+                            answer_ask(door, ask, "Deny");
+                        }
+                        Some("dispatch.cursor.move") => {
+                            if denied_seat {
+                                saw_settle_failed = true;
+                            } else {
+                                saw_prepare = true;
+                            }
+                            answer_ask(door, ask, "ApproveOnce");
+                        }
+                        _ => {
+                            answer_ask(door, ask, "ApproveOnce");
+                        }
+                    }
+                }
+                let _ = door.owner_rpc("status", json!({}));
+                std::thread::sleep(Duration::from_millis(70));
+                reply = door.cli_advance_stdin(&holder, place, &adv_args, Some("settle-failed-1"));
+            }
+
+            assert!(saw_prepare, "must have observed held Prepare");
+            assert!(denied_seat, "must have denied held loop.seat.run");
+            assert!(saw_settle_failed, "must have observed held SettleFailed");
+            assert!(
+                reply.is_refused(),
+                "advance after denied seat must refuse: {reply:?}"
+            );
+            assert_eq!(
+                reply_refusal_word(&reply),
+                "gate.ask_denied",
+                "held SettleFailed must preserve the seat refusal word, not dispatch.run_ended: {reply:?}"
+            );
+
+            // Subsequent call with a different act sees committed `RunPhase::Terminal` -> `dispatch.run_ended`.
+            let mut subsequent =
+                door.cli_advance_stdin(&holder, place, &adv_args, Some("settle-failed-2"));
+            let start2 = Instant::now();
+            while subsequent.is_held() {
+                assert!(
+                    start2.elapsed() < Duration::from_secs(30),
+                    "subsequent advance did not settle: {subsequent:?}"
+                );
+                door.approve_all_open_asks();
+                let _ = door.owner_rpc("status", json!({}));
+                std::thread::sleep(Duration::from_millis(70));
+                subsequent =
+                    door.cli_advance_stdin(&holder, place, &adv_args, Some("settle-failed-2"));
+            }
+            assert!(
+                subsequent.is_refused(),
+                "subsequent advance after Terminal must refuse: {subsequent:?}"
+            );
+            assert_eq!(
+                reply_refusal_word(&subsequent),
+                pack_agent_dispatch::words::RUN_ENDED.as_str(),
+                "subsequent advance after Terminal must return dispatch.run_ended: {subsequent:?}"
+            );
+        });
+
+        host.close();
+    }
+
+    // 3. Enclosing place `Q` vs narrower room `P`: task created and taken in `P` inside `Q`
+    //    (`P != Q`, `P.is_inside(&Q)`) while holder holds grants at `Q`.
+    {
+        let vault = SeatWindowVault::new("world-hold-fix-enclosing", 400_000);
+        let place_q = vault.place;
+        let place_p = Place {
+            relationship: Axis::One(test_id("narrow-room-p")),
+            ..place_q
+        };
+        assert_ne!(place_p, place_q);
+        assert!(place_p.is_inside(&place_q));
+
+        let mut host = vault.open();
+
+        let (holder, task_id, attempt1) = vault.serve(&mut host, |door| {
+            door.install_objective_28_packs();
+            door.configure_scripted_model(place_q);
+            let holder = door.enrol_agent(
+                "holder-enclosing",
+                place_q,
+                &[dispatch_verbs::WAKE, dispatch_verbs::ADVANCE],
+            );
+            let room_p: Id = serde_json::from_value(
+                door.owner_call_done("scope.make_room", Some(place_p), Value::Null)["output"]
+                    .clone(),
+            )
+            .expect("room_p id");
+            door.owner_call_done(
+                "scope.add_to_room",
+                Some(place_p),
+                json!({
+                    "room": room_p,
+                    "who": holder.person,
+                    "history": "Full",
+                    "role": null,
+                }),
+            );
+            let task = door.create_and_assign_task(
+                place_p,
+                "Room-scoped task",
+                "verdigris-prism-brief-5183",
+                holder.person,
+            );
+            let taken = door.agent_take_task(&holder, place_p, task);
+            let attempt = taken.attempt.expect("attempt 1");
+            (holder, task, attempt)
+        });
+
+        let cause1 = Cause {
+            kind: Name::new("tasks.fact"),
+            row: accepted_fact_key(&host, task_id, attempt1),
+        };
+        let wake_args = WakeArgs {
+            agent: holder.person,
+            cause: cause1.clone(),
+            line: None,
+            class: None,
+            job: None,
+            from: None,
+        };
+        let expected_run_p =
+            pack_agent_dispatch::holder_run_id(&holder.person, &place_p, &attempt1);
+
+        // `dispatch.wake` at enclosing `Q` is refused with `NOT_HOLDER` and writes zero cursor rows.
+        vault.serve(&mut host, |door| {
+            let wake_q = door.cli_wake_raw(&holder, place_q, &wake_args);
+            assert!(
+                wake_q.is_refused(),
+                "dispatch.wake at enclosing Q must be refused: {wake_q:?}"
+            );
+            assert_eq!(
+                reply_refusal_word(&wake_q),
+                pack_agent_dispatch::words::NOT_HOLDER.as_str()
+            );
+        });
+        assert_eq!(
+            count_table(&host, &dispatch_kinds::CURSOR),
+            0,
+            "refused wake at Q must write zero cursor rows"
+        );
+
+        // `dispatch.wake` at `P` succeeds (`Woken`); `dispatch.advance` at `Q` before advancing at
+        // `P` is refused with zero `RunCursor` and zero `loop.step`.
+        vault.serve(&mut host, |door| {
+            let wake_p = door.cli_wake_raw(&holder, place_p, &wake_args);
+            assert!(wake_p.is_done(), "dispatch.wake at P failed: {wake_p:?}");
+            let woken: Woken = wake_p.decode_output();
+            assert_eq!(
+                woken.wake,
+                pack_agent_dispatch::wake_id(&holder.person, &cause1)
+            );
+
+            let adv_q_before = door.cli_advance_stdin(
+                &holder,
+                place_q,
+                &Advance {
+                    cause: cause1.clone(),
+                    expected: 0,
+                },
+                Some("enclosing-adv-q-before"),
+            );
+            assert!(
+                adv_q_before.is_refused(),
+                "dispatch.advance at enclosing Q before P must be refused: {adv_q_before:?}"
+            );
+            let w_before = reply_refusal_word(&adv_q_before);
+            assert!(
+                w_before == pack_agent_dispatch::words::NOT_WOKEN.as_str()
+                    || w_before == pack_agent_dispatch::words::NOT_HOLDER.as_str(),
+                "unexpected refusal word at Q before P: {w_before}"
+            );
+        });
+        assert_eq!(
+            count_table(&host, &dispatch_kinds::CURSOR),
+            1,
+            "only the single wake row should exist after refused advance at Q"
+        );
+        assert_eq!(
+            count_table(&host, &loop_kinds::STEP),
+            0,
+            "refused advance at Q must start zero seat runs"
+        );
+
+        // `dispatch.advance` at `P` advances normally under `holder_run_id(actor, P, attempt)`;
+        // calling `dispatch.advance` at `Q` afterwards is still refused and creates zero second cursor.
+        vault.serve(&mut host, |door| {
+            let adv_p = door.cli_advance_stdin(
+                &holder,
+                place_p,
+                &Advance {
+                    cause: cause1.clone(),
+                    expected: 0,
+                },
+                Some("enclosing-adv-p-0"),
+            );
+            assert!(adv_p.is_done(), "dispatch.advance at P failed: {adv_p:?}");
+            let out_p: Advanced = adv_p.decode_output();
+            assert_eq!(out_p.run, expected_run_p);
+            assert_eq!(out_p.landed, 1);
+
+            for (expected, name) in [
+                (0, "enclosing-adv-q-after-0"),
+                (1, "enclosing-adv-q-after-1"),
+            ] {
+                let adv_q_after = door.cli_advance_stdin(
+                    &holder,
+                    place_q,
+                    &Advance {
+                        cause: cause1.clone(),
+                        expected,
+                    },
+                    Some(name),
+                );
+                assert!(
+                    adv_q_after.is_refused(),
+                    "dispatch.advance at Q after P (expected={expected}) must be refused: {adv_q_after:?}"
+                );
+                let w_after = reply_refusal_word(&adv_q_after);
+                assert!(
+                    w_after == pack_agent_dispatch::words::NOT_WOKEN.as_str()
+                        || w_after == pack_agent_dispatch::words::NOT_HOLDER.as_str(),
+                    "unexpected refusal word at Q after P: {w_after}"
+                );
+            }
+        });
+        assert_eq!(
+            count_table(&host, &dispatch_kinds::CURSOR),
+            2,
+            "must hold exactly 1 wake row + 1 RunCursor row (zero second cursor at Q)"
+        );
+        assert_eq!(
+            count_table(&host, &loop_kinds::STEP),
+            1,
+            "must hold exactly 1 loop.step row from P (zero second seat run from Q)"
+        );
+        host.close();
+    }
 }
