@@ -116,12 +116,12 @@ fn run(command: &mut Command, input: &str) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
-struct Repo(tempfile::TempDir);
+struct Repo(tempfile::TempDir, tempfile::TempDir);
 
 impl Repo {
     fn new() -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let repo = Self(tempfile::tempdir().unwrap());
+        let repo = Self(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         run(
             Command::new("cp")
                 .current_dir(root)
@@ -144,7 +144,45 @@ impl Repo {
         repo.git(&["init", "-q"]);
         repo.git(&["add", "-f", "."]);
         repo.git(&["commit", "-qm", "base"]);
+        let head = repo.git(&["symbolic-ref", "HEAD"]);
+        let branch = head.strip_prefix("refs/heads/").unwrap().to_owned();
+        let origin = repo.remote_path();
+        run(
+            Command::new("git")
+                .args(["init", "-q", "--bare", "-b", &branch])
+                .arg(&origin),
+            "",
+        );
+        repo.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        repo.git(&["push", "-q", "origin", &branch]);
         repo
+    }
+
+    fn remote_path(&self) -> PathBuf {
+        self.1.path().join("origin.git")
+    }
+
+    fn remote_git(&self, args: &[&str]) -> String {
+        run(
+            Command::new("git")
+                .arg("--git-dir")
+                .arg(self.remote_path())
+                .args(args),
+            "",
+        )
+        .trim_end()
+        .to_owned()
+    }
+
+    fn refs_and_head(&self) -> (String, String, String, String, Vec<u8>, Vec<u8>) {
+        (
+            self.git(&["for-each-ref"]),
+            self.remote_git(&["for-each-ref"]),
+            self.git(&["symbolic-ref", "HEAD"]),
+            self.remote_git(&["symbolic-ref", "HEAD"]),
+            fs::read(self.path(".git/HEAD")).unwrap(),
+            fs::read(self.remote_path().join("HEAD")).unwrap(),
+        )
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -213,6 +251,7 @@ impl Repo {
         let base = self.git(&["rev-parse", "HEAD"]);
         let index = self.git(&["write-tree"]);
         let before = self.git(&["diff"]);
+        let refs_before = self.refs_and_head();
         let stamp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/lane/day_stamp.py");
         let text = run(
             Command::new("nice")
@@ -225,6 +264,7 @@ impl Repo {
         assert_eq!(self.git(&["rev-parse", "HEAD"]), base);
         assert_eq!(self.git(&["write-tree"]), index);
         assert_eq!(self.git(&["diff"]), before);
+        assert_eq!(self.refs_and_head(), refs_before);
         serde_json::from_str(&text).unwrap()
     }
 
@@ -492,5 +532,207 @@ fn lane_piece() {
         "--",
         "--exact",
         "copy_matches",
+    ]);
+}
+
+#[test]
+fn lane_stamp_hold_regressions() {
+    let repo = Repo::new();
+    repo.git(&["reset", "--hard", "-q"]);
+    repo.write(
+        "hosts/home/tests/copy.rs",
+        "#[test]\nfn copy_present() {}\n",
+    );
+    repo.write(
+        "tracked.txt",
+        "keep\n-- declaration_pin::holds(removed);\nkeep again\n",
+    );
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "augmented base"]);
+
+    // (1) An unlinked VERSION slot does not drive declaration().
+    let unlinked_lib = r#"//! A fern counter.
+
+use core_pack_api::base::register::Name;
+use core_pack_api::{Declaration, Version};
+
+pub const PACK: Name = Name::new("fern");
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+    d.words.purposes.push(Name::new("fern.count"));
+    d
+}
+"#;
+    let unlinked = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", unlinked_lib);
+        r.write(
+            "packs/pack-fern/src/unused.rs",
+            "use core_pack_api::Version;\n\npub const VERSION: Version = Version::new(0, 1, 0);\n",
+        );
+    });
+    refused(&repo.prepare(&[&unlinked], json!([{"pack-fern": "adds"}])));
+
+    // (2) A second VERSION outside src/ is not the checked starter slot.
+    let extra_version = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write(
+            "packs/pack-fern/tests/extra.rs",
+            "use core_pack_api::Version;\n\npub const VERSION: Version = Version::new(0, 1, 0);\n",
+        );
+    });
+    refused(&repo.prepare(&[&extra_version], json!([{"pack-fern": "adds"}])));
+
+    // (3a) A directory test module is refused instead of colliding with tests.rs.
+    let module_lib = format!("{FERN_LIB}\n#[cfg(test)]\nmod tests;\n");
+    let directory_module = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", &module_lib);
+        r.write(
+            "packs/pack-fern/src/tests/mod.rs",
+            "#[test]\nfn in_module() {}\n",
+        );
+    });
+    refused(&repo.prepare(&[&directory_module], json!([{"pack-fern": "adds"}])));
+
+    // (3b) A nested test module does not count as the crate-root link.
+    let nested_lib = format!("{FERN_LIB}\nmod detail {{\n    #[cfg(test)]\n    mod tests;\n}}\n");
+    let nested = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", &nested_lib);
+        r.write(
+            "packs/pack-fern/src/detail/tests.rs",
+            "#[test]\nfn detail_present() {}\n",
+        );
+    });
+    let nested_stamp = repo.prepare(&[&nested], json!([{"pack-fern": "adds"}]));
+    repo.replay(&[&nested], &nested_stamp);
+    let nested_lib_text = repo.read("packs/pack-fern/src/lib.rs");
+    assert_eq!(nested_lib_text.matches("mod tests;").count(), 2);
+    assert!(nested_lib_text.ends_with("#[cfg(test)]\nmod tests;\n"));
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--lib",
+        "--",
+        "--exact",
+        "tests::declaration_pin",
+    ]);
+
+    // (4) Two pending reservations on one line are ambiguous.
+    let two_pending = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write(
+            "hosts/home/tests/two_pending.rs",
+            "const PIN: &str = \"pending:pack-fern\"; const PIN_LINE: &str = \"pending:pack-fern\";\n",
+        );
+    });
+    refused(&repo.prepare(&[&two_pending], json!([{"pack-fern": "adds"}])));
+
+    // (5a) A file that existed at the base cannot reappear as a new caller.
+    let deleted = repo.hand_in(|r| {
+        fs::remove_file(r.path("hosts/home/tests/copy.rs")).unwrap();
+    });
+    let recreated = repo.hand_in_on(&deleted, |r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write(
+            "hosts/home/tests/copy.rs",
+            "const PIN: &str = \"pending:pack-fern\";\n\n#[test]\nfn copy_present() {\n    assert!(!PIN.is_empty());\n}\n",
+        );
+    });
+    refused(&repo.prepare(&[&deleted, &recreated], json!([{}, {"pack-fern": "adds"}])));
+
+    // (5b) A reservation must name a pack born in its own hand-in.
+    let fern_birth = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+    });
+    let cross_reservation = repo.hand_in_on(&fern_birth, |r| {
+        r.write("packs/pack-lichen/Cargo.toml", LICHEN_CARGO);
+        r.write("packs/pack-lichen/src/lib.rs", LICHEN_LIB);
+        r.write("packs/pack-lichen/src/tests.rs", LICHEN_TESTS);
+        r.write(
+            "hosts/home/tests/cross_pending.rs",
+            "const PIN: &str = \"pending:pack-fern\";\n",
+        );
+    });
+    refused(&repo.prepare(
+        &[&fern_birth, &cross_reservation],
+        json!([{"pack-fern": "adds"}, {"pack-lichen": "adds"}]),
+    ));
+
+    // (6) A removed protected line inside a hunk is not a diff file header.
+    let removed_protected = repo.hand_in(|r| {
+        r.edit("tracked.txt", "-- declaration_pin::holds(removed);\n", "");
+    });
+    refused(&repo.prepare(&[&removed_protected], json!([{}])));
+
+    // (7) TOML literal strings and comments, and a comment naming the
+    // helper file in an ordinary tests.rs, are accepted.
+    let fern_cargo = r#"[package]
+name = 'pack-fern'
+version.workspace = true # inherited
+edition.workspace = true # inherited
+publish = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+"#;
+    let moss_cargo = r#"[package]
+name = 'pack-moss'
+version.workspace = true # inherited
+edition.workspace = true # inherited
+publish = false
+
+[dependencies]
+"#;
+    let ordinary_tests = r#"// See declaration_pin.rs for the format.
+
+#[test]
+fn ordinary_present() {
+    let _ = crate::declaration();
+}
+"#;
+    let commented = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", fern_cargo);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write("packs/pack-fern/src/tests.rs", ordinary_tests);
+        r.write("packs/pack-moss/Cargo.toml", moss_cargo);
+        r.write("packs/pack-moss/src/lib.rs", "pub mod forms;\n");
+        r.write(
+            "packs/pack-moss/src/forms.rs",
+            "#[derive(Clone, Debug, PartialEq, Eq)]\npub struct Frond {\n    pub blades: u32,\n}\n",
+        );
+    });
+    let commented_stamp = repo.prepare(&[&commented], json!([{"pack-fern": "adds"}]));
+    repo.replay(&[&commented], &commented_stamp);
+    let fern_tests = repo.read("packs/pack-fern/src/tests.rs");
+    assert!(fern_tests.starts_with(ordinary_tests));
+    assert_eq!(fern_tests.matches("fn declaration_pin").count(), 1);
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--lib",
+        "--",
+        "--exact",
+        "tests::declaration_pin",
+    ]);
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--lib",
+        "--",
+        "--exact",
+        "tests::ordinary_present",
     ]);
 }

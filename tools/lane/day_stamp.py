@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import tomllib
 
 
 _VERSION = re.compile(r"^pub const VERSION: Version = Version::new\((\d+), (\d+), (\d+)\);$", re.M)
@@ -55,7 +56,7 @@ _OWN = re.compile(r"packs/(pack-[a-z0-9-]+)/.+")
 _BUILD = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 # The stock scaffold of a declaring pack at its birth: one starter VERSION.
 _STARTER = ("0", "1", "0")
-_PENDING = re.compile(r'^const PIN(?:_LINE)?: &str = "pending:(pack-[a-z0-9-]+)";', re.M)
+_PENDING = re.compile(r'\bconst\s+PIN(?:_LINE)?\s*:\s*&str\s*=\s*"pending:(pack-[a-z0-9-]+)";')
 _CALLER_FILE = re.compile(r".+/tests/[^/]+\.rs")
 _DECL_ONE = re.compile(r"\bpub\s+fn\s+declaration\s*\(\s*\)\s*->\s*Declaration\b")
 _DECL_MANY = re.compile(r"\bpub\s+fn\s+declarations\s*\(\s*\)\s*->\s*Vec\s*<\s*Declaration\s*>")
@@ -64,6 +65,11 @@ _DECL_MANY = re.compile(r"\bpub\s+fn\s+declarations\s*\(\s*\)\s*->\s*Vec\s*<\s*D
 def _require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def _at_crate_root(mask, start):
+    before = mask[:start]
+    return before.count("{") == before.count("}")
 
 
 class _Scratch:
@@ -121,6 +127,7 @@ class _Scratch:
         # tip files are judged whole here; _merge also judges it against the
         # actual base and every earlier prefix.
         births = {}
+        birth_slots = {}
         added_packs = {match[1] for path, old_mode, *_ in entries if old_mode == "000000"
                        for match in [_OWN.fullmatch(path)] if match}
         for name in sorted(added_packs):
@@ -130,6 +137,12 @@ class _Scratch:
                              or (path.startswith(f"packs/{name}/src/") and path.endswith(".rs")) else "")
                      for path in self.tree_paths(tip, f"packs/{name}")}
             births[name] = _classify_birth(name, files)
+            if births[name]:
+                slots = [path for path, text in files.items()
+                         if path.startswith(f"packs/{name}/src/") and path.endswith(".rs")
+                         for _ in _VERSION.finditer(_code_mask(text))]
+                if len(slots) == 1:
+                    birth_slots[name] = slots[0]
         pending = []
         for path, old_mode, new_mode, before, after in entries:
             _require(not _LANDING.search(path), f"protected path: {path}")
@@ -149,22 +162,43 @@ class _Scratch:
         patch = self.patch(parent, tip)
         protected = r"\bconst\s+VERSION\s*:\s*Version\b|declaration_pin::|^[-+]mod tests;$|" + _PIN
         current = ""
+        old_left = new_left = 0
+        starter_seen = set()
         for line in patch.splitlines():
-            if line.startswith("+++ b/"):
-                current = line[6:]
+            if not old_left and not new_left:
+                hunk = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
+                if hunk:
+                    old_left = int(hunk[2]) if hunk[2] is not None else 1
+                    new_left = int(hunk[4]) if hunk[4] is not None else 1
+                    continue
+                if line.startswith("+++ b/"):
+                    current = line[6:]
+                elif line.startswith("+++ "):
+                    current = ""
                 continue
-            if line.startswith("--- "):
+            if line.startswith("\\"):
                 continue
-            if not line.startswith(("+", "-")):
+            marker = line[:1]
+            if marker == "-":
+                old_left -= 1
+            elif marker == "+":
+                new_left -= 1
+            else:
+                old_left -= 1
+                new_left -= 1
+            if marker not in ("+", "-"):
                 continue
-            if line.startswith("+"):
+            if marker == "+":
                 match = _OWN.fullmatch(current)
                 if match and match[1] in births:
-                    # Only the checked starter slot and the normal test link
-                    # of a birth may carry these words. The whole tip files
-                    # were judged above; every other such line in the birth
-                    # still falls through to the refusal below.
-                    if births[match[1]] and line == "+pub const VERSION: Version = Version::new(0, 1, 0);":
+                    # Only the single checked starter slot in src/ and the
+                    # normal test link of a birth may carry these words.
+                    # Every other such line still falls through below.
+                    if (births[match[1]]
+                            and line == "+pub const VERSION: Version = Version::new(0, 1, 0);"
+                            and current == birth_slots.get(match[1])
+                            and match[1] not in starter_seen):
+                        starter_seen.add(match[1])
                         continue
                     if line == "+mod tests;" and current == f"packs/{match[1]}/src/lib.rs":
                         continue
@@ -261,17 +295,33 @@ def _code_mask(text):
     return "".join(out)
 
 
+def _manifest(text):
+    try:
+        data = tomllib.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _manifest_name(text):
-    match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', text)
-    return match[1] if match else ""
+    package = _manifest(text).get("package", {})
+    name = package.get("name", "") if isinstance(package, dict) else ""
+    return name if isinstance(name, str) else ""
 
 
 def _check_manifest(name, text, declaring=True):
-    _require(_manifest_name(text) == name, f"mismatched Cargo.toml: {name}")
+    data = _manifest(text)
+    package = data.get("package", {})
+    _require(isinstance(package, dict) and package.get("name") == name,
+             f"mismatched Cargo.toml: {name}")
     if declaring:
-        _require(re.search(r"(?m)^version\.workspace\s*=\s*true\s*$", text), f"partial birth: {name}")
-        _require(re.search(r"(?m)^edition\.workspace\s*=\s*true\s*$", text), f"partial birth: {name}")
-        _require("core-pack-api" in text, f"partial birth: {name}")
+        for key in ("version", "edition"):
+            value = package.get(key)
+            _require(isinstance(value, dict) and value.get("workspace") is True,
+                     f"partial birth: {name}")
+        dependencies = data.get("dependencies", {})
+        _require(isinstance(dependencies, dict) and "core-pack-api" in dependencies,
+                 f"partial birth: {name}")
 
 
 def _birth_keeps_pins(path, name, after):
@@ -313,7 +363,7 @@ def _birth_info(name, files):
         many += len(_DECL_MANY.findall(mask))
         defined.extend((path, match) for match in _DECL_ONE.finditer(mask))
         defined.extend((path, match) for match in _DECL_MANY.finditer(mask))
-        pin_words = pin_words or bool(re.search(r"\bdeclaration_pin\b", mask)) or "declaration_pin.rs" in src[path]
+        pin_words = pin_words or bool(re.search(r"\bdeclaration_pin\b", mask)) or "declaration_pin.rs" in mask
     if not (slots or one or many or pin_words):
         if prefix + "Cargo.toml" in files or src:
             _require(prefix + "Cargo.toml" in files and prefix + "src/lib.rs" in files,
@@ -323,6 +373,7 @@ def _birth_info(name, files):
     _require(prefix + "Cargo.toml" in files and prefix + "src/lib.rs" in files,
              f"partial birth: {name}")
     _check_manifest(name, files[prefix + "Cargo.toml"])
+    _require(prefix + "src/tests/mod.rs" not in files, f"ambiguous test module: {name}")
     _require(len(slots) == 1, f"ambiguous VERSION: {name}")
     [(slot_path, version)] = slots
     _require(version == _STARTER, f"invalid initial VERSION: {name}")
@@ -349,11 +400,14 @@ def _birth_info(name, files):
     lib, lib_mask = prefix + "src/lib.rs", masks[prefix + "src/lib.rs"]
     for inner in _INNER_CFG.finditer(lib_mask):
         _require("any()" not in inner[0], f"disabled pack: {name}")
-    guards = [files[lib][guard.start():guard.end()] for guard in _GUARD.finditer(lib_mask)]
+    guard_matches = list(_GUARD.finditer(lib_mask))
+    guards = [files[lib][guard.start():guard.end()] for guard in guard_matches]
     _require(all("declaration_pin" not in guard for guard in guards), f"supplied pin: {name}")
-    _require(len(guards) <= 1, f"ambiguous test module: {name}")
-    if guards:
-        _require(_code(guards[0]) == _code("#[cfg(test)]\nmod tests;"),
+    root_guards = [files[lib][guard.start():guard.end()] for guard in guard_matches
+                   if _at_crate_root(lib_mask, guard.start())]
+    _require(len(root_guards) <= 1, f"ambiguous test module: {name}")
+    if root_guards:
+        _require(_code(root_guards[0]) == _code("#[cfg(test)]\nmod tests;"),
                  f"disabled test module: {name}")
     tests = prefix + "src/tests.rs"
     if tests in masks:
@@ -459,13 +513,15 @@ class _BornPack:
         return f"{major}.{minor}.{patch}"
 
     def generate(self, scratch, line):
+        _require(not (self.tests.parent / "tests" / "mod.rs").exists(),
+                 f"ambiguous test module: {self.name}")
         try:
             text = scratch.indexed(self.tests)
         except subprocess.CalledProcessError:
             text = ""
         mask = _code_mask(text)
         _require(not re.search(r"\bdeclaration_pin\b", mask), f"supplied pin: {self.name}")
-        _require("declaration_pin.rs" not in text, f"supplied pin: {self.name}")
+        _require("declaration_pin.rs" not in mask, f"supplied pin: {self.name}")
         for inner in _INNER_CFG.finditer(mask):
             _require("any()" not in inner[0], f"disabled tests: {self.name}")
         if text and not text.endswith("\n"):
@@ -486,11 +542,14 @@ class _BornPack:
         scratch.stage(self.tests, text)
         lib_text = scratch.indexed(self.lib)
         lib_mask = _code_mask(lib_text)
-        guards = [lib_text[guard.start():guard.end()] for guard in _GUARD.finditer(lib_mask)]
+        guard_matches = list(_GUARD.finditer(lib_mask))
+        guards = [lib_text[guard.start():guard.end()] for guard in guard_matches]
         _require(all("declaration_pin" not in guard for guard in guards), f"supplied pin: {self.name}")
-        _require(len(guards) <= 1, f"ambiguous test module: {self.name}")
-        if guards:
-            _require(_code(guards[0]) == _code("#[cfg(test)]\nmod tests;"),
+        root_guards = [lib_text[guard.start():guard.end()] for guard in guard_matches
+                       if _at_crate_root(lib_mask, guard.start())]
+        _require(len(root_guards) <= 1, f"ambiguous test module: {self.name}")
+        if root_guards:
+            _require(_code(root_guards[0]) == _code("#[cfg(test)]\nmod tests;"),
                      f"disabled test module: {self.name}")
             return
         if lib_text and not lib_text.endswith("\n"):
@@ -736,6 +795,10 @@ def _merge(scratch, base, handins, intents):
         for name in intent:
             _require(name in births or scratch.tree_paths(tree, f"packs/{name}/Cargo.toml"),
                      "unknown pack")
+        for path, target in reserved:
+            _require(births.get(target), f"pending pin for no birth: {path}")
+            _require(path not in paths, f"pin check: {path}")
+            _require(not scratch.tree_paths(base, path), f"pin check: {path}")
         paths.update(changed)
         pending.extend(reserved)
         # Use the parent blobs in the full-index patch for a three-way merge.
@@ -745,6 +808,27 @@ def _merge(scratch, base, handins, intents):
             tree = scratch.git("write-tree").strip()
         steps.append((tree, intent, births))
     return tree, steps, paths, pending
+
+def _prove_version_slots(scratch, packs):
+    if not packs:
+        return
+    originals = {}
+    try:
+        for name, pack in packs.items():
+            text = pack._slot.read_text()
+            originals[pack._slot] = text
+            bumped, count = _VERSION.subn(
+                "pub const VERSION: Version = Version::new(0, 1, 1);", text)
+            _require(count == 1, f"missing VERSION: {name}")
+            pack._slot.write_text(bumped)
+        probed = _measure(scratch.root, packs, "merge")
+        for name in packs:
+            _require(probed[name][0].split()[0] != ".".join(_STARTER),
+                     f"unused VERSION: {name}")
+    finally:
+        for slot, text in originals.items():
+            slot.write_text(text)
+
 
 def _prepare(scratch, base, handins, intents):
     tree, steps, paths, pending = _merge(scratch, base, handins, intents)
@@ -783,6 +867,7 @@ def _prepare(scratch, base, handins, intents):
             _require(current[name][0].split()[0] == ".".join(_STARTER),
                      f"invalid initial VERSION: {name}")
             original[name] = current[name]
+        _prove_version_slots(scratch, {name: born[name] for name in creating})
         for name in active.keys() | intent.keys():
             if name in creating:
                 delta = "adds"
