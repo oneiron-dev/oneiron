@@ -46,6 +46,7 @@ const EXPECTED_LINKED: &[&str] = &[
     "linux-scope",
     "dispatch",
     "fold",
+    "keepsake",
 ];
 
 fn make() -> Machine {
