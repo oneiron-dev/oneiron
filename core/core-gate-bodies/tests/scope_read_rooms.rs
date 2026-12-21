@@ -6,6 +6,7 @@ use core_decls::grant::Holder;
 use core_gate_bodies::core_body::{self, part_a::scope::*};
 use core_gate_read::folded::Folded;
 use core_gate_read::types::{CoreFacts, Times};
+use core_grant::HolderPerson;
 use core_pack_api::{ActContext, ActInput, PlaceFrom, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use core_people::{PersonId, PersonKind};
 use core_rows::replica::CopyState;
@@ -78,6 +79,15 @@ impl Vault {
             scope: ScopeValue::nothing(actor.id, at),
         };
         let machine = id("machine");
+        let access = if actor
+            .as_person()
+            .is_some_and(|p| core_grant::is_owner(p, &self.folded.grant, &self.folded.people))
+        {
+            core_decls::grant::OwnerAccess::Direct
+        } else {
+            core_decls::grant::OwnerAccess::Closed
+        };
+        let owner_access_of = move || access;
         let facts = CoreFacts {
             folded: &self.folded,
             tables: &self.tables,
@@ -95,7 +105,7 @@ impl Vault {
             parent_fields: &[],
             called_by: None,
             children_in_vault: &|_, _| vec![],
-            owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
+            owner_access_of: &owner_access_of,
         };
         let answer = (verb.run)(&cx, &self.store.snapshot(), &frame.encode(), &facts).unwrap();
         assert!(answer.acts.is_empty());

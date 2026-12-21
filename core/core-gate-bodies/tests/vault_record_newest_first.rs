@@ -140,6 +140,12 @@ impl Bed {
             act: id(act),
             scope: ScopeValue::nothing(actor.into(), at),
         };
+        let access = if core_grant::is_owner(actor, &self.folded.grant, &self.folded.people) {
+            core_decls::grant::OwnerAccess::Direct
+        } else {
+            core_decls::grant::OwnerAccess::Closed
+        };
+        let owner_access_of = move || access;
         let facts = CoreFacts {
             folded: &self.folded,
             tables: &self.tables,
@@ -157,7 +163,7 @@ impl Bed {
             called_by: None,
             parent_fields: &[],
             children_in_vault: &|_, _| Vec::new(),
-            owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
+            owner_access_of: &owner_access_of,
         };
         let frame = ActInput {
             args: postcard::to_allocvec(args).unwrap(),

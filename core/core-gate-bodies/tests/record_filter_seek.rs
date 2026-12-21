@@ -13,6 +13,7 @@ use core_gate_bodies::core_body::part_b::vault::{
 use core_gate_bodies::core_body::part_b::words::INPUT_UNREADABLE;
 use core_gate_read::folded::Folded;
 use core_gate_read::types::{CallId, CoreFacts, Receipt, ReceiptEnd, ReceiptId, Times};
+use core_grant::HolderPerson;
 use core_pack_api::{ActContext, ActInput};
 use core_people::{PersonId, PersonKind};
 use core_rows::replica::CopyState;
@@ -218,6 +219,15 @@ impl Bed {
             act: id("list"),
             scope: ScopeValue::nothing(actor.id, at),
         };
+        let access = if actor
+            .as_person()
+            .is_some_and(|p| core_grant::is_owner(p, &self.folded.grant, &self.folded.people))
+        {
+            core_decls::grant::OwnerAccess::Direct
+        } else {
+            core_decls::grant::OwnerAccess::Closed
+        };
+        let owner_access_of = move || access;
         let facts = CoreFacts {
             folded: &self.folded,
             tables: &self.tables,
@@ -235,7 +245,7 @@ impl Bed {
             called_by: None,
             parent_fields: &[],
             children_in_vault: &|_, _| Vec::new(),
-            owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
+            owner_access_of: &owner_access_of,
         };
         let frame = ActInput {
             args: postcard::to_allocvec(args).unwrap(),
