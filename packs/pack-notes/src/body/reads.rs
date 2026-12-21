@@ -184,17 +184,24 @@ impl Act<'_> {
     }
 }
 
-/// `notes.list`: the newest first, by first version or (`order: edited`) by newest version; each with both moments,
-/// its version and its pin. Row hole-list-index: a list cut at a count with no tag and no about reads Memory's order
-/// of the place's notes by time (the entries and rows of the notes it gives), so it takes the same time in a vault of 3,000 notes as in one of 30; the rest read every note.
-/// Row t29-turn-end-notes-since-start: a list `since` a moment with no tag and no about reads Memory's order of the
-/// place's notes by newest version back to the first note older than it, so it reads what was written since, not
-/// every note of the place.
+/// `notes.list`: newest first by first version or (`order: edited`) by newest version.
+/// Without `since` or `about`, a list of one indexed tag walks that tag alone, even without
+/// a count. A bounded untagged list walks the order of the kind or of the whole place.
+/// With `since` alone, the walk stops at the first note edited before that moment.
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let order = args.order.unwrap_or_default();
     let by_order = match (args.since, args.count) {
-        (Some(since), _) if args.tag.is_none() && args.about.is_none() => listed_since(act, &args, since),
-        (None, Some(count)) if args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet) => listed_by_order(act, &args, order, count as usize),
+        (Some(since), _) if args.tag.is_none() && args.about.is_none() => {
+            listed_since(act, &args, since)
+        }
+        (None, Some(count))
+            if args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet) =>
+        {
+            listed_by_order(act, &args, order, Some(count as usize))
+        }
+        (None, None) if args.about.is_none() && args.tag.as_deref().is_some_and(tag_is_a_facet) => {
+            listed_by_order(act, &args, order, None)
+        }
         _ => None,
     };
     let mut seen: Vec<NoteSeen> = match by_order {
@@ -239,20 +246,24 @@ fn tag_is_a_facet(tag: &str) -> bool {
     !tag.is_empty() && !tag.contains(['\n', '\r', '\0'])
 }
 
-/// Row hole-list-index: the first `count` notes of the list, read page by page from Memory's order of the place's
-/// notes (of the tag asked, else of the kind asked, else of every kind; a writer-only note is in it too, read back as
-/// its reader's view gives it); `None` where this Memory keeps no order. Row m3-notes-reads-flat-in-old-vault: a list
-/// of one tag (the charter hook start reads at every turn) reads that tag's notes alone, not every note of the place.
-fn listed_by_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize) -> Option<Vec<NoteSeen>> {
+/// Read up to `count` visible notes, or exhaust the facet when unbounded. Memory includes
+/// writer-only notes in the order but reads them back through the caller's view. `None`
+/// means Memory keeps no order, so the caller must read the table instead.
+fn listed_by_order(
+    act: &Act,
+    args: &ListArgs,
+    order: ListOrder,
+    count: Option<usize>,
+) -> Option<Vec<NoteSeen>> {
     let facet = match args.tag.as_deref() {
         Some(tag) => format!("\u{2}{tag}"),
         None => args.kind.clone().unwrap_or_default(),
     };
     let at = Newest { place: act.cx.place, facet, edited: order == ListOrder::Edited };
-    let page = count.clamp(1, 64);
+    let page = count.unwrap_or(64).clamp(1, 64);
     let mut seen: Vec<NoteSeen> = Vec::new();
     let mut after: Option<Vec<u8>> = None;
-    while seen.len() < count {
+    while count.is_none_or(|limit| seen.len() < limit) {
         let (rows, next) = act.memory().newest(act.view, &at, after.as_deref(), page)?;
         let notes = rows.into_iter().filter_map(|row| act.note_from(&row.key, row.row));
         seen.extend(noted(act, args, notes, order));

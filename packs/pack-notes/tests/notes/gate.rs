@@ -762,6 +762,180 @@ fn a_list_of_one_tag_cut_at_a_count_gives_what_the_read_of_every_note_gives_and_
     assert_eq!(ids(&ledger), vec![charters[5], charters[4], charters[3]], "a second tag has its own list");
 }
 
+/// The real order index reads its hits through the caller's view. Catch both a table scan
+/// and a walk of the whole place followed by filtering the rows down to one tag.
+#[test]
+fn an_unbounded_charter_list_reads_only_charter_rows() {
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
+    use core_pack_api::rows::store::{Row, View};
+    use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin};
+
+    struct Charters<'a>(&'a dyn View);
+
+    impl View for Charters<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            let row = self.0.get(key)?;
+            if key.table == TABLE_ENTITY {
+                let body = row.read::<EntityBody>().expect("note entity");
+                assert_eq!(body.fields.get("tags").map(String::as_str), Some("charter"));
+            }
+            Some(row)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            assert_ne!(table, &TABLE_ENTITY, "scanned the place instead of the tag");
+            self.0.scan(table, prefix)
+        }
+
+        fn seq(&self) -> u64 {
+            self.0.seq()
+        }
+    }
+
+    struct Checked(pack_notes::NotesBody);
+
+    impl CompiledBody for Checked {
+        fn pin(&self) -> Pin {
+            self.0.pin()
+        }
+
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if name == &verbs::LIST {
+                self.0.call(name, cx, &Charters(view), input, core)
+            } else {
+                self.0.call(name, cx, view, input, core)
+            }
+        }
+
+        fn hook(
+            &self,
+            hook: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            self.0.hook(hook, cx, view, point)
+        }
+    }
+
+    let build = proofs_host::Build::default()
+        .with_pack(pack_notes::declaration(), Checked(pack_notes::body()));
+    let mut vault = proofs_host::Vault::open(build);
+    vault.install(&pack_notes::declaration());
+    let mut charter = a_note("research", "Charter", "the ledger stands");
+    charter.tags.push("charter".into());
+    let made: Created = vault.owner(verbs::CREATE, &charter, home());
+    for i in 0..200 {
+        create(
+            &mut vault,
+            "research",
+            &format!("Plain {i}"),
+            "no tag",
+            home(),
+        );
+    }
+    let args = ListArgs {
+        tag: Some("charter".into()),
+        ..ListArgs::default()
+    };
+    let listed: Vec<NoteSeen> = vault.owner(verbs::LIST, &args, home());
+    assert_eq!(
+        listed.iter().map(|n| n.note).collect::<Vec<_>>(),
+        [made.note]
+    );
+}
+
+#[test]
+fn an_unbounded_charter_list_keeps_the_writers_held_note_beyond_the_first_page() {
+    use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+    use core_pack_api::rows::memory::{EntityId, Source};
+    use pack_notes::forms::ListOrder;
+
+    let mut vault = vault();
+    let writer = vault.let_in("Bea", Some(home()));
+    let charter = |kind: &str, title: &str, held: bool| {
+        let mut note = a_note(kind, title, "the ledger stands");
+        note.tags.push("charter".into());
+        note.overrides.level = held.then_some(Level::WriterOnly);
+        note
+    };
+    let own = charter("research", "My charter", true);
+    let mine: Created = done_as(&mut vault, &writer, verbs::CREATE, &own, home());
+    let mut visible = vec![mine.note];
+    for i in 1..70 {
+        vault.machine.later(1_000);
+        let kind = if i == 1 { "research" } else { "observation" };
+        let shared = charter(kind, &format!("Charter {i}"), false);
+        let made: Created = vault.owner(verbs::CREATE, &shared, home());
+        visible.push(made.note);
+    }
+    let _: Created = vault.owner(verbs::CREATE, &charter("research", "Held", true), home());
+    let old: Created = vault.owner(verbs::CREATE, &charter("research", "Old", false), home());
+    let _: NoteState = vault.owner(verbs::ARCHIVE, &NoteNamed { note: old.note }, home());
+    create(&mut vault, "research", "Plain", "no tag", home());
+
+    // Move the oldest shared charter to the front only in edited order.
+    vault.machine.later(1_000);
+    let edit = EditDocumentInput {
+        entity: EntityId(visible[1]),
+        offset: 0,
+        remove: 0,
+        insert: "Revised: ".into(),
+        source: Source::UserStated,
+        written_from: Vec::new(),
+    };
+    let frame = core_pack_api::ActInput {
+        place: Some(home()),
+        args: postcard::to_allocvec(&edit).expect("edit"),
+        ..Default::default()
+    };
+    done(
+        vault.owner_frame(EDIT_DOCUMENT, frame, home()),
+        &EDIT_DOCUMENT,
+    );
+
+    let mut list = |order, kind: Option<&str>, count| -> Vec<NoteSeen> {
+        let args = ListArgs {
+            tag: Some("charter".into()),
+            kind: kind.map(str::to_owned),
+            order: Some(order),
+            count,
+            ..ListArgs::default()
+        };
+        done_as(&mut vault, &writer, verbs::LIST, &args, home())
+    };
+    let ids = |notes: &[NoteSeen]| notes.iter().map(|n| n.note).collect::<Vec<_>>();
+    let mut written = list(ListOrder::Written, None, None);
+    assert_eq!(
+        ids(&written),
+        visible.iter().rev().copied().collect::<Vec<_>>()
+    );
+    assert_eq!(list(ListOrder::Written, None, Some(4)), written[..4]);
+    assert!(
+        written
+            .iter()
+            .all(|n| n.pin.is_some() && n.version.as_ref().and_then(|v| v.pin()) == n.pin)
+    );
+    for order in [ListOrder::Written, ListOrder::Edited] {
+        assert_eq!(
+            ids(&list(order, Some("research"), None)),
+            [visible[1], mine.note]
+        );
+    }
+    let revised = written.remove(written.len() - 2);
+    assert!(revised.edited > revised.written);
+    written.insert(0, revised);
+    assert_eq!(list(ListOrder::Edited, None, None), written);
+}
+
 /// Row m3-notes-find-flat-in-old-vault: a find reads a writer's own held notes from Memory's order by that writer
 /// alone, and answers as the read of every held note did: each writer is given its own held note that has the words,
 /// with the shared notes that have them, best first; never another writer's held note, at any count.

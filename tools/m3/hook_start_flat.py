@@ -192,6 +192,7 @@ def parts(c):
         ("notes.list decision", "notes.list", {"kind": "decision", "tag": None, "about": None, "count": 16}),
         ("notes.list result", "notes.list", {"kind": "result", "tag": None, "about": None, "count": 16}),
         ("notes.list charter", "notes.list", {"kind": None, "tag": "charter", "about": None, "count": 4}),
+        ("notes.list charter unbounded", "notes.list", {"kind": None, "tag": "charter", "about": None, "count": None}),
         ("notes.list memory 64", "notes.list", {"kind": "memory", "tag": None, "about": None, "count": 64}),
         ("talk.read.room headers 64", "talk.read.room", {"room": room, "after": None, "rows": 64, "order": "NewestFirst", "limit": 0}),
         ("talk.read.room oldest 256 cut 400", "talk.read.room", {"room": room, "after": None, "rows": 256, "order": "OldestFirst", "limit": 400}),
