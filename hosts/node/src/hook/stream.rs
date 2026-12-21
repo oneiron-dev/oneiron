@@ -235,8 +235,13 @@ fn turns(
         }
         if shown_whole(t) {
             candidates.push(t);
-        } else if !batched && held_of(terms, &scored_text(t)) > 0 {
-            cut.push(t["turn"].clone());
+        } else if held_of(terms, &scored_text(t)) > 0 {
+            if batched {
+                // The shared room page already holds the scoring prefix.
+                candidates.push(t);
+            } else {
+                cut.push(t["turn"].clone());
+            }
         }
     }
     let whole = hook.whole_turns(room, &cut).map_err(|_| REFUSED)?;

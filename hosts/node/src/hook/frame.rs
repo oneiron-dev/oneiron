@@ -159,10 +159,11 @@ impl Unit {
     fn key(&self) -> String {
         format!("{}:{}", self.group, self.id)
     }
-    fn priority(&self) -> usize {
+    fn priority(&self, shared: bool) -> usize {
         match self.group {
             "charter" => 0,
             "notice" => 1,
+            "plan" if shared => 1,
             "answer" => 2,
             "outside" => 3,
             "handover" => 4,
@@ -317,10 +318,7 @@ impl Frame {
         cut
     }
 
-    /// Reserve complete blocks. Include the diagnostic, recovery line, LF and
-    /// the settled clipping map in the same byte count as the payload.
-    fn fit(&mut self, unread: &[Unread], mode: &str) -> Output {
-        self.units.sort_by_key(Unit::priority);
+    fn prefix(&self, unread: &[Unread]) -> Vec<String> {
         let cap = self.policy.bytes;
         let mut prefix = Vec::new();
         if !unread.is_empty() {
@@ -337,6 +335,69 @@ impl Frame {
                 prefix.push(brief);
             }
         }
+        prefix
+    }
+
+    // Render the selected IDs, including the recovery reads for omitted state.
+    // After the post, late replies can change the parts but not that selection.
+    fn render(&self, prefix: &[String], mode: &str, shared: bool) -> Output {
+        let cap = self.policy.bytes;
+        let mut lines = prefix.to_vec();
+        let mut parts = Vec::new();
+        let mut recovery = Vec::new();
+        let mut calls = Vec::new();
+        for u in &self.units {
+            if u.shown {
+                lines.extend_from_slice(&u.lines);
+                parts.push(u.part.clone());
+            } else if u.rank.is_none() && !u.part.call.is_empty() {
+                recovery.push(u.key());
+                calls.push(u.part.call.trim_start_matches(READ_AGAIN).to_string());
+            }
+        }
+        let mut omitted = Vec::new();
+        if !calls.is_empty() {
+            let direct = calls.join("\n");
+            if direct.len() + 1 + bytes(&lines) <= cap {
+                lines.extend(calls);
+            } else if bytes(&lines) + MAP_TOOL.len() + 4 > cap
+                && self.shown().all(|u| u.group == "charter")
+            {
+                // Never evict a fitting charter for a notice that cannot fit beside it.
+                omitted = calls;
+            } else {
+                lines.push(format!("{MAP_TOOL} {{}}"));
+                omitted = calls;
+            }
+        }
+        if lines.is_empty() && self.units.is_empty() {
+            lines.push(format!("the vault: {mode}, no changes"));
+        }
+        let separate = shared
+            && self
+                .shown()
+                .any(|u| u.group == "charter" && chars_of(&u.lines) > START_WHOLE);
+        let (lines, mut map) = with_map_layout(
+            lines,
+            &parts,
+            !prefix.is_empty(),
+            &format!("{MAP_TOOL} {{}}"),
+            separate,
+        );
+        map.extend(omitted);
+        Output {
+            lines,
+            map,
+            recovery,
+        }
+    }
+
+    /// Reserve complete blocks. Include the diagnostic, recovery line, LF and
+    /// the settled clipping map in the same byte count as the payload.
+    fn fit(&mut self, unread: &[Unread], mode: &str, shared: bool) -> Output {
+        self.units.sort_by_key(|u| u.priority(shared));
+        let cap = self.policy.bytes;
+        let prefix = self.prefix(unread);
         let mut left = cap.saturating_sub(bytes(&prefix));
         for u in &mut self.units {
             let size = bytes(&u.lines);
@@ -346,64 +407,23 @@ impl Frame {
             }
         }
         loop {
-            let mut lines = prefix.clone();
-            let mut parts = Vec::new();
-            let mut recovery = Vec::new();
-            let mut calls = Vec::new();
-            for u in &self.units {
-                if u.shown {
-                    lines.extend_from_slice(&u.lines);
-                    parts.push(u.part.clone());
-                } else if u.rank.is_none() && !u.part.call.is_empty() {
-                    recovery.push(u.key());
-                    calls.push(u.part.call.trim_start_matches(READ_AGAIN).to_string());
-                }
-            }
-            let mut omitted = Vec::new();
-            if !calls.is_empty() {
-                let direct = calls.join("\n");
-                if direct.len() + 1 + bytes(&lines) <= cap {
-                    lines.extend(calls);
-                } else if bytes(&lines) + MAP_TOOL.len() + 4 > cap
-                    && self
-                        .units
-                        .iter()
-                        .filter(|u| u.shown)
-                        .all(|u| u.group == "charter")
-                {
-                    // Never evict a fitting charter for a notice that cannot fit beside it.
-                    omitted = calls;
-                } else {
-                    lines.push(format!("{MAP_TOOL} {{}}"));
-                    omitted = calls;
-                }
-            }
-            if lines.is_empty() && self.units.is_empty() {
-                lines.push(format!("the vault: {mode}, no changes"));
-            }
-            let (lines, mut map) = with_map(
-                lines,
-                &parts,
-                !prefix.is_empty(),
-                &format!("{MAP_TOOL} {{}}"),
-            );
-            if bytes(&lines) <= cap {
-                map.extend(omitted);
-                return Output {
-                    lines,
-                    map,
-                    recovery,
-                };
+            let output = self.render(&prefix, mode, shared);
+            if bytes(&output.lines) <= cap {
+                return output;
             }
             let Some(last) = self.units.iter_mut().rev().find(|u| u.shown) else {
                 return Output {
                     lines: prefix,
                     map: Vec::new(),
-                    recovery,
+                    recovery: output.recovery,
                 };
             };
             last.shown = false;
         }
+    }
+
+    fn shown(&self) -> impl Iterator<Item = &Unit> {
+        self.units.iter().filter(|u| u.shown)
     }
 
     pub fn finish(
@@ -418,7 +438,7 @@ impl Frame {
         whom: &Value,
         post_told: &Told,
         mut unread: Vec<Unread>,
-        delivery: Option<standing::Stamp>,
+        mut delivery: Option<standing::Stamp>,
         epoch: Option<String>,
         late: Vec<Late<'_>>,
     ) -> ExitCode {
@@ -449,6 +469,7 @@ impl Frame {
         let base = (cursor.sequence > 0).then_some(cursor.sequence);
         let mode = if base.is_some() { "delta" } else { "keyframe" };
         self.changes(&cursor);
+        let shared = self.batch.is_some();
         let (rank, count_cut) =
             match self
                 .policy
@@ -471,10 +492,9 @@ impl Frame {
                     (format!("failed: {reason}"), 0)
                 }
             };
-        let mut output = self.fit(&unread, mode);
-        let shown = || self.units.iter().filter(|u| u.shown);
-        let refs: Vec<_> = shown().flat_map(|u| u.refs.iter().cloned()).collect();
-        let names: Vec<_> = shown().filter_map(|u| u.carried.as_deref()).collect();
+        let mut output = self.fit(&unread, mode, shared);
+        let refs: Vec<_> = self.shown().flat_map(|u| u.refs.iter().cloned()).collect();
+        let names: Vec<_> = self.shown().filter_map(|u| u.carried.as_deref()).collect();
         let named = if names.is_empty() {
             String::new()
         } else {
@@ -494,25 +514,34 @@ impl Frame {
             let mut params = vec![hook.params(POST, &args, Some(post_told))];
             let reads: Vec<_> = late
                 .into_iter()
-                .filter(|r| shown().any(|u| u.group == r.group))
+                .filter_map(|read| {
+                    let index = self
+                        .units
+                        .iter()
+                        .position(|u| u.shown && u.group == read.group)?;
+                    Some((read, index))
+                })
                 .collect();
-            for read in &reads {
+            for (read, _) in &reads {
                 params.push(hook.params("memory.read_document_at", &read.args, Some(read.told)));
             }
-            let first = match door::ask_calls(&hook.door, &params) {
-                Ok(answers) => {
-                    let mut answers = answers.into_iter();
-                    let first = answers
-                        .next()
-                        .ok_or("post not answered".to_string())
-                        .and_then(|a| hook.answered_raw(POST, &args, post_told, a));
-                    for (read, answer) in reads.into_iter().zip(answers) {
-                        read.expand(hook, &mut output, &self.units, answer, self.policy.bytes);
-                    }
-                    first
-                }
-                Err(e) => Err(e.to_string()),
+            let mut answers = door::ask_calls(&hook.door, &params).map(Vec::into_iter);
+            let mut next = |verb: &str, args: &str, told: &Told| match &mut answers {
+                Ok(answers) => answers
+                    .next()
+                    .ok_or_else(|| format!("{verb} not answered"))
+                    .and_then(|a| hook.answered_raw(verb, args, told, a)),
+                Err(e) => Err(format!("{verb}: {e}")),
             };
+            let first = next(POST, &args, post_told);
+            if !reads.is_empty() {
+                for (read, index) in reads {
+                    let answer = next("memory.read_document_at", &read.args, read.told);
+                    let stamp = read.expand(hook, &mut self.units[index], answer, &mut unread);
+                    delivery = delivery.or(stamp);
+                }
+                output = self.render(&self.prefix(&unread), mode, shared);
+            }
             let (posted, tries) = hook.post_after_head(room, first, |h| {
                 post_args(room, h, &Value::Null, &text, "Incomplete")
             });
@@ -538,7 +567,7 @@ impl Frame {
         }
         if let Err(e) = standing::emit(
             &output.lines,
-            delivery.filter(|_| shown().any(|u| u.group == "charter")),
+            delivery.filter(|_| self.shown().any(|u| u.group == "charter")),
         ) {
             return said(&format!("the start was not written: {e}"));
         }
@@ -547,7 +576,7 @@ impl Frame {
         };
         self.pending.commit(&self.units, turn.as_deref());
         let mut state = Vec::new();
-        for unit in shown() {
+        for unit in self.shown() {
             if let Some(rev) = &unit.revision {
                 cursor.delivered.insert(unit.key(), rev.clone());
             } else if unit.group == "removed" {
@@ -596,6 +625,7 @@ impl Frame {
                     bar: self.policy.bar,
                     count: self.policy.count,
                     byte_limit: self.policy.bytes,
+                    recall: self.shown().filter_map(|u| u.rank.clone()).collect(),
                     sources: self.policy.sources,
                     deadline_ms: self.policy.deadline_ms,
                     rank_ms: self.policy.rank_ms,
@@ -603,7 +633,6 @@ impl Frame {
                     rank,
                     cuts: json!({"count":count_cut,"bytes":cut}),
                     model_calls: 0,
-                    recall: shown().filter_map(|u| u.rank.clone()).collect(),
                     state,
                     recovery: output.recovery,
                 },
@@ -632,36 +661,29 @@ pub(super) struct Late<'a> {
     pub charter: Option<standing::Charter>,
 }
 impl Late<'_> {
-    fn expand(self, hook: &Hook, out: &mut Output, units: &[Unit], answer: Value, cap: usize) {
-        if !out.map.is_empty() || chars_of(&out.lines) > START_WHOLE {
-            return;
-        }
-        let Some(unit) = units.iter().find(|u| u.group == self.group && u.shown) else {
-            return;
-        };
-        let Some(at) = out.lines.iter().position(|l| *l == unit.lines[0]) else {
-            return;
-        };
-        let Ok(read) = result_of("memory.read_document_at", &answer) else {
-            return;
-        };
-        let mut lines = Vec::new();
+    fn expand(
+        self,
+        hook: &Hook,
+        unit: &mut Unit,
+        answer: Result<Value, String>,
+        unread: &mut Vec<Unread>,
+    ) -> Option<standing::Stamp> {
         if let Some(charter) = self.charter {
-            charter.render(
-                hook,
-                Some(Ok(answer)),
-                &mut Vec::new(),
-                &mut lines,
-                &mut Vec::new(),
-            );
-        } else if let Some(text) = read["output"]["text"].as_str() {
-            lines.push(format!("{}: {}", unit.lines[0], one_line(text, PLAN_SHOWN)));
-        }
-        if !lines.is_empty()
-            && bytes(&out.lines) + bytes(&lines) - bytes(&unit.lines) <= cap
-            && chars_of(&out.lines) + chars_of(&lines) - chars_of(&unit.lines) <= START_WHOLE
-        {
-            out.lines.splice(at..at + 1, lines);
+            let mut lines = Vec::new();
+            let mut parts = Vec::new();
+            let stamp = charter.render(hook, Some(answer), unread, &mut lines, &mut parts);
+            if let Some(part) = parts.pop() {
+                unit.lines = lines;
+                unit.part = part;
+            }
+            stamp
+        } else {
+            let id = Value::String(unit.id.clone());
+            let now = hook.plan_suffix(&id, answer, unread);
+            let line = &mut unit.lines[0];
+            *line = format!("{}{now}", line.strip_suffix(')').unwrap_or(line));
+            unit.part.first.clone_from(line);
+            None
         }
     }
 }

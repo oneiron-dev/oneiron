@@ -244,6 +244,25 @@ impl Seat {
         (text, receipt)
     }
     fn proxy(&self, args: &[&str], lag: Duration) -> (String, usize) {
+        self.measured(self.program().arg("hook").args(args), lag, |_| false)
+    }
+
+    fn sessionless(&self, room: bool, refuse: impl Fn(&Value) -> bool + Send) -> (String, usize) {
+        let mut cmd = self.program();
+        cmd.env_remove(hook::ROOM_VAR)
+            .args(["hook", "start", "--query", QUERY]);
+        if room {
+            cmd.args(["--room", self.room.as_str().unwrap()]);
+        }
+        self.measured(&mut cmd, Duration::ZERO, refuse)
+    }
+
+    fn measured(
+        &self,
+        cmd: &mut Command,
+        lag: Duration,
+        refuse: impl Fn(&Value) -> bool + Send,
+    ) -> (String, usize) {
         let path = self.folder.join("proxy");
         let socket = UnixListener::bind(&path).unwrap();
         thread::scope(|s| {
@@ -271,20 +290,29 @@ impl Seat {
                     real.write_all(line.as_bytes()).unwrap();
                     line.clear();
                     BufReader::new(real).read_line(&mut line).unwrap();
+                    if req["method"] == "calls"
+                        && let Some(i) = req["params"]["calls"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .position(&refuse)
+                    {
+                        let mut reply: Value = serde_json::from_str(&line).unwrap();
+                        reply["result"]["answers"][i] = json!({"error":{
+                            "code":"gate.not_available_here",
+                            "message":"refused (gate.not_available_here): read unavailable"
+                        }});
+                        line = format!("{reply}\n");
+                    }
                     let _ = conn.write_all(line.as_bytes());
                 }
                 assert!(find);
                 count
             });
-            let result = self
-                .program()
-                .arg("hook")
-                .args(args)
-                .env(door::DOOR_VAR, &path)
-                .output()
-                .unwrap();
+            let result = cmd.env(door::DOOR_VAR, &path).output().unwrap();
             drop(UnixStream::connect(&path).unwrap());
             let calls = listener.join().unwrap();
+            fs::remove_file(path).unwrap();
             assert!(result.status.success(), "{:?}", result.stderr);
             (String::from_utf8(result.stdout).unwrap(), calls)
         })
@@ -696,5 +724,127 @@ fn outside_ledger_additions_do_not_replay_earlier_files_or_rank_as_talk() {
             assert!(!again.contains(name), "{again}");
             assert!(receipt.recall.is_empty());
         }
+    });
+}
+
+const QUERY: &str = "amber beacon";
+
+impl Seat {
+    fn todays_plan(&self) -> String {
+        let snippet = "inspect the new moorings";
+        let today = self.call("notes.create", plan("today", snippet, &[]));
+        let pin = today["pin"].as_str().unwrap();
+        format!(", at its version {pin}): {snippet}")
+    }
+
+    fn opening(&self, receipt: &StartReceipt) -> String {
+        let posted = self.call(
+            "talk.read.turn",
+            json!({"room":self.room,"turn":receipt.turn}),
+        );
+        posted["turn"]["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+#[test]
+fn sessionless_without_room_or_refused_room_keeps_plan_pin_and_charter() {
+    attached(true, |f| {
+        let plan_text = f.todays_plan();
+        f.create(plan("rules", BODY, &["charter"]));
+        for room in [false, true] {
+            let (out, calls) = f.sessionless(room, |call| call["verb"] == "talk.read.room");
+            assert!(calls <= 3, "{calls}: {out}");
+            assert_eq!(out.contains("talk.read.room refused"), room, "{out}");
+            assert!(out.contains(&plan_text) && out.contains(BODY), "{out}");
+        }
+    });
+}
+
+#[test]
+fn sessionless_with_room_renders_long_charter_tight_cap_plan_pin_and_late_refusal() {
+    attached(true, |f| {
+        f.set("board.start.rank_ms", 5000);
+        let body = "木".repeat(12_000);
+        let charter = f.create(plan("rules", &body, &["charter"]));
+        let plan_text = f.todays_plan();
+        let (out, calls) = f.sessionless(true, |_| false);
+        assert!(calls <= 3, "{calls}");
+        assert!(out.contains(&body));
+        assert!(out.contains(hook::START_HEAD) && out.contains("start_map {}"));
+        assert!(out.lines().last().unwrap().contains(hook::START_END));
+        let map = fs::read_to_string(f.folder.join(hook::START_MAP)).unwrap();
+        assert!(
+            map.lines()
+                .any(|l| l.contains(&charter) && l.contains("memory.read_document_at"))
+        );
+        assert!(out.contains(&plan_text));
+        assert_eq!(f.end(None, QUERY, &out).byte_limit, 327_680);
+
+        for (refuse_charter, part, sibling) in [
+            (true, "the charter's text", &plan_text),
+            (false, "the plan's text", &body),
+        ] {
+            let (partial, calls) = f.sessionless(true, |call| {
+                call["verb"] == "memory.read_document_at"
+                    && (call["args"]["document"]["entity"] == charter) == refuse_charter
+            });
+            assert_eq!(calls, 3);
+            let first = partial.lines().next().unwrap();
+            assert!(
+                first.starts_with("partial:") && first.contains(part),
+                "{first}"
+            );
+            assert!(first.contains("memory.read_document_at refused"), "{first}");
+            assert!(partial.contains(sibling));
+            // end also verifies the byte count and hash against the exact stdout.
+            assert_eq!(f.end(None, QUERY, &partial).outcome, "partial");
+        }
+    });
+    attached(true, |f| {
+        f.set("board.start.rank_ms", 5000);
+        let cap = 1600;
+        f.set("board.start.bytes", cap);
+        let body = "x".repeat(1200);
+        let charter = f.create(plan("rules", &body, &["charter"]));
+        let note = f.create(memory("carried lamp", QUERY));
+        let (out, _) = f.sessionless(true, |_| false);
+        assert!(out.len() <= cap as usize && out.contains(&body), "{out}");
+        assert!(!out.contains(&note));
+        let r = f.end(None, QUERY, &out);
+        assert_eq!(r.rank, "ranked");
+        assert!(r.recall.is_empty());
+        let posted = f.opening(&r);
+        assert!(
+            posted.contains(&charter) && !posted.contains(&note),
+            "{posted}"
+        );
+    });
+}
+
+#[test]
+fn sessionless_recalls_complete_room_turn_over_score_bytes() {
+    attached(true, |f| {
+        f.set("board.start.rank_ms", 5000);
+        let head = f.call(
+            "talk.read.room",
+            json!({"room":f.room,"after":null,"rows":1}),
+        );
+        let text = format!("{QUERY} {}", "waves ".repeat(1000));
+        let posted = f.call("talk.turn.post", json!({
+            "placing":{"room":f.room,"thread":null,"head":head["head"],"answers":null,
+                "addressed":[],"once_for":null,"continues":null,"regenerates":null,"started_session":null},
+            "parts":[{"text":text,"quote":null}],"end":"Complete"
+        }));
+        let id = posted["turn"].as_str().unwrap();
+        let (out, calls) = f.sessionless(true, |_| false);
+        assert!(calls <= 3 && out.contains(id), "{calls}: {out}");
+        let r = f.end(None, QUERY, &out);
+        let hit = r.recall.iter().find(|h| h.id == id).unwrap();
+        assert_eq!(hit.kind, "turn");
+        assert!(u64::from(hit.score_milli) > r.bar);
+        assert!(f.opening(&r).contains(id));
     });
 }

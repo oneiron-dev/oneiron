@@ -387,6 +387,18 @@ fn cut_name(what: &str, most: usize) -> String {
 /// A shortened head's first line names `map_call`, printed as it is run, after [`READ_AGAIN`] (row
 /// m3-short-start-map-read-at-the-door: the read of the map note at the vault's door, else the kit's [`MAP_TOOL`]).
 fn with_map(out: Vec<String>, parts: &[Part], partial: bool, map_call: &str) -> (Vec<String>, Vec<String>) {
+    with_map_layout(out, parts, partial, map_call, false)
+}
+
+// A long sessionless Board charter needs a separate recovery map even when
+// its only other part is the plan and both calls would fit in the head.
+fn with_map_layout(
+    out: Vec<String>,
+    parts: &[Part],
+    partial: bool,
+    map_call: &str,
+    separate: bool,
+) -> (Vec<String>, Vec<String>) {
     if chars_of(&out) <= START_WHOLE {
         return (out, Vec::new());
     }
@@ -478,7 +490,7 @@ fn with_map(out: Vec<String>, parts: &[Part], partial: bool, map_call: &str) -> 
     // A long start names its length and parts within its first [`START_HEAD_WITHIN`] characters: shortened to stand
     // there when a cap of the names makes it so; else the head with every call when it stands inside [`START_SHOWN`];
     // else the longest names that stand inside it.
-    if before + head_len > START_HEAD_WITHIN {
+    if separate || before + head_len > START_HEAD_WITHIN {
         const CAPS: [usize; 5] = [80, 48, 24, 12, 0];
         let mut fitted = CAPS.iter().map(|&cap| settle(Some(cap))).find(|s| before + s.0 <= START_HEAD_WITHIN);
         if fitted.is_none() && before + head_len > START_SHOWN {
@@ -3088,6 +3100,28 @@ impl Hook {
         one_line(&text, PLAN_SHOWN)
     }
 
+    fn plan_suffix(
+        &self,
+        id: &Value,
+        answer: Result<Value, String>,
+        unread: &mut Vec<Unread>,
+    ) -> String {
+        match answer.and_then(|a| result_of("memory.read_document_at", &a)) {
+            Ok(read) => {
+                let read = &read["output"];
+                format!(
+                    ", at its version {}): {}",
+                    text_of(&read["pin"]),
+                    self.plan_shown(id, read, unread)
+                )
+            }
+            Err(e) => {
+                unread.push(Unread::of("the plan's text", &e));
+                ")".into()
+            }
+        }
+    }
+
     /// The charter's text as a start shows it, from `read`, its first slice (row m3-long-charter-shown-whole): the
     /// slices after it, of [`DIRECTION_SHOWN`] characters each, at the version the first was read at, to its end or to
     /// [`CHARTER_SHOWN`] characters, all in ONE request at the door after the one that gives the key's proofs for them;
@@ -3800,17 +3834,6 @@ impl Hook {
             };
             plan_slice(&note["note"], pin, 0)
         });
-        if board.is_some()
-            && shared
-            && let Some(args) = read_args.take()
-        {
-            late.push(frame::Late {
-                group: "plan",
-                args,
-                told: read_told,
-                charter: None,
-            });
-        }
         // Rebuild the same opening with what was carried, keeping the asks whole both times.
         let seat = current_seat();
         let opening_text =
@@ -3860,13 +3883,22 @@ impl Hook {
         let direction_told = told.get(calls.len() + 4);
         let charter_told = told.get(calls.len() + 2 + 3 * usize::from(self.table.is_some()));
         let mut charter_args = charter.as_ref().and_then(standing::Charter::first_slice);
-        if let (Some(b), true, Some(told), Some(id)) =
-            (&mut board, shared, charter_told, &charter_id)
+        // Even without a post, read the sessionless charter in one batch.
+        if shared && board.is_some()
+            && let Some(args) = &mut charter_args
+        {
+            let mut slice: Value = serde_json::from_str(args).expect("a charter document slice");
+            slice["count"] = json!(CHARTER_SHOWN);
+            *args = slice.to_string();
+        }
+        // Only a room opening can carry reads after fitting. Under a tight cap,
+        // fit the actual text before committing to any optional recall IDs.
+        let can_batch = shared && room.is_some() && head.is_some();
+        if can_batch
+            && let (Some(b), Some(told), Some(id)) = (&mut board, charter_told, &charter_id)
+            && b.policy.bytes >= CHARTER_SHOWN as usize * 4 + 32_768
             && let Some(args) = charter_args.take()
         {
-            let mut args: Value = serde_json::from_str(&args).expect("a charter document slice");
-            args["count"] = json!(CHARTER_SHOWN);
-            let args = args.to_string();
             let read = format!("memory.read_document_at {args}");
             let lines = [format!("- the charter at this place: {read}")];
             b.add(Unit::new("charter", id, &lines, read).with_refs(vec![format!("note {id}")]));
@@ -3875,6 +3907,20 @@ impl Hook {
                 args,
                 told,
                 charter: charter.take(),
+            });
+        }
+        // If the charter already needs a pre-read, fit the plan beside its
+        // actual size in that same request, not against the entire byte cap.
+        if can_batch
+            && charter_args.is_none()
+            && board.as_ref().is_some_and(|b| b.policy.bytes >= 16_384)
+            && let Some(args) = read_args.take()
+        {
+            late.push(frame::Late {
+                group: "plan",
+                args,
+                told: read_told,
+                charter: None,
             });
         }
         let direction_args = direction.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
@@ -3942,18 +3988,10 @@ impl Hook {
             .unwrap_or_default();
         let (first, swap) = sign.first_start(&sign_page, session, &seat);
         if let Some(plan) = &plan {
-            let now = match last_answers.remove("memory.read_document_at").map(|read| read.and_then(|read| result_of("memory.read_document_at", &read))) {
-                Some(Ok(read)) => {
-                    let read = read.get("output").cloned().unwrap_or(Value::Null);
-                    let id = plan_id.clone().unwrap_or(Value::Null);
-                    format!(", at its version {}): {}", text_of(&read["pin"]), self.plan_shown(&id, &read, &mut unread))
-                }
-                Some(Err(e)) => {
-                    unread.push(Unread::of("the plan's text", &e));
-                    ")".into()
-                }
-                None => ")".into(),
-            };
+            let now = last_answers
+                .remove("memory.read_document_at")
+                .map(|answer| self.plan_suffix(&plan["note"], answer, &mut unread))
+                .unwrap_or_else(|| ")".into());
             let line = note_line(plan);
             let line = format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line));
             // The plan's list gives its id, title, kind and writer again.
