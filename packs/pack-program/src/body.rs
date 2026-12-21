@@ -1431,6 +1431,7 @@ impl CompiledBody for ProgramBody {
         match name {
             _ if name == &verbs::RUN => self.run(cx, view, input, core),
             _ if name == &verbs::READ => self.read(view, input),
+            _ if name == &crate::files::READ => crate::files::read(cx, args(input)?, core),
             _ if name == &verbs::RECEIPTS => self.receipts(view, input),
             _ if name == &verbs::OUTCOME => self.outcome(view, input, core),
             _ if name == &verbs::HAND_IN => self.hand_in(cx, view, input, core),

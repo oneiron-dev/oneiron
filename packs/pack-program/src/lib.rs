@@ -47,6 +47,7 @@
 //! set: the record says `after: not set` and `grade: not set`.
 
 mod body;
+pub mod files;
 pub mod forms;
 mod hand_ins;
 pub mod reading;
@@ -364,6 +365,7 @@ pub fn declaration() -> Declaration {
             ],
         }],
     };
+    files::declare(&mut d);
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

@@ -14,6 +14,12 @@ The Engine runs a builder's program in its worktree and keeps the run.
   the expected output; only then `passed`), `did not print what it should` with the first line that differs, `exited
   <code>`, `ended by a signal`, `not started`, `cut` (the host stopped while the program ran), or `running`.
 - `program.receipts`: every run under a work id, the first first.
+- `program.file_read`: a separate direct Grant (no role default; neither needs nor gives `program.run`).
+  `program.form.file_read` names an operator-bound alias, an admitted relative path and either no commit for a
+  document or the full pinned commit for a tracked regular Git blob. The local `program.files` port has only
+  `program.files.read` (`/program/files`), bound to the proved person and place. No binding, no read.
+  `program.form.file_result` returns untrusted UTF-8 `content` and its length in `bytes` to that caller, unkept.
+  The vault Setting `program.file_bytes` (default 65,536) limits each object; larger reads fail whole. No writes.
 - `program.hand_in` (a builder hands in from inside): the row's work id, the folder of the repository on the machine,
   the branch and its head commit. The row holds them and reads `handed-in`. A hand-in again replaces the last one.
 - `program.land` (the landing): the target branch, the remote, and a file of the machine's own patterns for the scan
