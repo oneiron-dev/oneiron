@@ -31,6 +31,8 @@ pub const OBJECT: Name = Name::new("checkin.object");
 pub const OPEN_ASKS: Name = Name::new("checkin.open_asks");
 /// The proved caller's own held acts whose asks still wait, and no one else's ([`OwnHeldActSeen`]).
 pub const OWN_HELD_ACTS: Name = Name::new("checkin.own_held_acts");
+/// The proved caller's own ask, waiting or ended, and no one else's ([`OwnAskSeen`]).
+pub const OWN_ASK: Name = Name::new("checkin.own_ask");
 pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
 /// Card T23-FIRST-KEY: the caller opens their own sudo mode, by a fresh login our host attests (a signed moment, never
 /// the caller's word) or by a key of their own (a passkey is one).
@@ -187,6 +189,14 @@ pub struct OwnHeldActSeen {
     pub ask: AskId,
 }
 
+/// The state or terminal end of the proved caller's own ask (`checkin.own_ask`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OwnAskSeen {
+    Waits,
+    Went { at: core_rows::scope::Moment },
+    Ended { word: Name, at: core_rows::scope::Moment },
+}
+
 /// `checkin.write_mode_row`: put a row, or clear one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModeChange {
@@ -295,6 +305,15 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 powers::READ,
             ),
             run: own_held_acts,
+        },
+        CoreVerb {
+            decl: read(
+                OWN_ASK,
+                "checkin.ask_id",
+                "checkin.own_ask_seen",
+                powers::READ,
+            ),
+            run: own_ask,
         },
         CoreVerb {
             decl: read(
@@ -565,6 +584,66 @@ fn own_held_acts(
         "the Gate's table of held acts",
         instead,
     ))
+}
+
+fn no_such_ask() -> Refusal {
+    Refusal::new(core_checkin::words::NO_SUCH_ASK, "no ask under this id")
+}
+
+fn own_ask_seen(
+    ask: &core_checkin::AskRow,
+    stamped_at: core_rows::scope::Moment,
+) -> Result<OwnAskSeen, Refusal> {
+    let at = ask.settlement.as_ref().map(|s| s.at).unwrap_or(stamped_at);
+    let ended = || OwnAskSeen::Ended {
+        word: ask.closed.clone().unwrap_or(Name::new("gate.ask_denied")),
+        at,
+    };
+    match ask.state {
+        core_checkin::AskState::None => Err(no_such_ask()),
+        core_checkin::AskState::Open
+        | core_checkin::AskState::Held
+        | core_checkin::AskState::HeldByObjection => Ok(OwnAskSeen::Waits),
+        core_checkin::AskState::Answered => {
+            if ask.settlement.as_ref().is_some_and(|s| s.reply.is_go()) {
+                Ok(OwnAskSeen::Went { at })
+            } else {
+                Ok(ended())
+            }
+        }
+        core_checkin::AskState::GoneAhead
+        | core_checkin::AskState::WindowPassed
+        | core_checkin::AskState::Bound
+        | core_checkin::AskState::Spent => Ok(OwnAskSeen::Went { at }),
+        core_checkin::AskState::LetGo
+        | core_checkin::AskState::Withdrawn
+        | core_checkin::AskState::Replaced => Ok(ended()),
+    }
+}
+
+/// `checkin.own_ask`: the proved caller's own ask on this machine, waiting or ended, without
+/// naming who answered, a vote, a rung, or the act's input.
+fn own_ask(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let ask_id: AskId = args(&OWN_ASK, input)?;
+    let caller = person_of(cx)?;
+    if cx.actor != cx.for_whom || facts.called_by.is_some() {
+        return Err(no_such_ask());
+    }
+    let (ask, stored) = core_checkin::read_ask(view, ask_id)?;
+    if ask.asker != caller || ask.decides_on != facts.machine {
+        return Err(no_such_ask());
+    }
+    let seen = own_ask_seen(&ask, stored.stamp.when)?;
+    Ok(CoreAnswer {
+        output: output(&seen),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
 }
 
 /// `checkin.open_sudo` with the strength of the proof the Gate took from the caller (People's `Proved::strength`): the
@@ -1014,6 +1093,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<GiveMoreTimeArgs>(Name::new("checkin.give_more_time_args"));
     w.form::<Vec<OpenAskSeen>>(Name::new("checkin.open_asks_seen"));
     w.form::<Vec<OwnHeldActSeen>>(Name::new("checkin.own_held_acts_seen"));
+    w.form::<OwnAskSeen>(Name::new("checkin.own_ask_seen"));
     w.form::<Vec<core_checkin::EraseEntry>>(Name::new("checkin.erase_entries"));
     w.form::<OpenSudoArgs>(Name::new("checkin.open_sudo_args"));
     w.form::<ModeChange>(Name::new("checkin.mode_change"));

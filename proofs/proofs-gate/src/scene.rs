@@ -6,6 +6,8 @@ use core_gate::CallAnswer;
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutEntityInput, PutRecordInput};
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
 use core_gate::core_body::part_a::scope::{self as scope_verbs, History, Nothing, RoomAdd, ThreadAdd};
+use core_checkin::AskId;
+use core_gate::core_body::part_b::checkin as checkin_verbs;
 use core_gate::core_body::part_b::line as line_verbs;
 use core_line::LineId;
 use core_people::PersonId;
@@ -74,6 +76,10 @@ pub struct Scene {
     pub hidden_notes: Vec<&'static str>,
     /// The hidden acts this bench could not make through `call`, each with why.
     pub not_woven: Vec<String>,
+    /// A held ask whose asker is the reader, opened in every twin (`checkin.own_ask` is asked about it).
+    pub own_ask: AskId,
+    /// The Owner's hidden erase ask in the woven twin only (`checkin.own_ask` is asked about it).
+    pub hidden_ask: Option<AskId>,
     /// The write every twin made after the hidden acts: what its caller, the Owner, got back from each.
     pub write_after: crate::Asked,
 }
@@ -95,6 +101,7 @@ pub struct Base {
     pub readable: Vec<RowKey>,
     /// The garden's room, with the reader and the other person in it.
     pub room: Id,
+    pub own_ask: AskId,
 }
 
 /// An entity of Memory's contact kind, made by `act`; its id comes from its kind and its origin. No kind this build
@@ -184,7 +191,28 @@ impl Scene {
         for who in [reader, other] {
             crate::done(base.act(&devices, Who::Owner, &scope_verbs::ADD_TO_ROOM, encode(&RoomAdd { room, who: who.0, history: History::FromNow, role: None }), room_place));
         }
-        (base, devices, Base { reader: reader_key, other: other_key, reader_person: reader, other_person: other, owner, owners_device, line, project, document, readable: vec![first], room })
+        // One held ask whose asker is the reader, present in every twin (`checkin.own_ask` answers about it).
+        // `read_powers()` already includes `powers::ERASE` (from `memory.read_erase`), so `reader`'s standing powers stay unchanged.
+        assert!(
+            matches!(
+                base.act(&devices, Who::Device(reader_key), &memory_verbs::ERASE, encode(&first), garden),
+                CallAnswer::Held { .. }
+            ),
+            "the reader's erase of the garden record is held for an ask"
+        );
+        let held: Vec<checkin_verbs::OwnHeldActSeen> = crate::done_as(base.act(
+            &devices,
+            Who::Device(reader_key),
+            &checkin_verbs::OWN_HELD_ACTS,
+            Vec::new(),
+            garden,
+        ));
+        let own_ask = held
+            .into_iter()
+            .find(|h| h.verb == memory_verbs::ERASE)
+            .expect("the reader's held erase ask")
+            .ask;
+        (base, devices, Base { reader: reader_key, other: other_key, reader_person: reader, other_person: other, owner, owners_device, line, project, document, readable: vec![first], room, own_ask })
     }
 
     /// The garden's room: a place inside the garden, on the facet axis, so that a thread of the room can have a place
@@ -207,7 +235,7 @@ impl Scene {
         let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
         let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
         let cellar = Place::whole_world(id("the cellar's world"));
-        let (base, devices, Base { reader, other, other_person, owner, reader_person: _, owners_device, line, project, document: page, mut readable, room }) = Scene::base(reader_of, garden, thread);
+        let (base, devices, Base { reader, other, other_person, owner, reader_person: _, owners_device, line, project, document: page, mut readable, room, own_ask }) = Scene::base(reader_of, garden, thread);
         let twins = GateTwins::of(base, devices, reader, garden);
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
@@ -301,15 +329,28 @@ impl Scene {
         readable.push(decode(&write_after.plain.answer[b"applied:".len()..]));
 
         // An Owner's erase is held for his own confirm: a held act and an open ask about a row the reader may not read.
+        let mut hidden_ask = None;
         if let Some((_, sealed)) = hidden.first().cloned() {
-            if let CallAnswer::Refused { refusal, .. } = twins.hidden(Who::Owner, &memory_verbs::ERASE, encode(&sealed), garden) {
-                not_woven.push(format!("an erase of the sealed row, held for the Owner's confirm: refused with {}: {}", refusal.word, refusal.why));
+            match twins.hidden(Who::Owner, &memory_verbs::ERASE, encode(&sealed), garden) {
+                CallAnswer::Held { .. } => {
+                    match twins.hidden(Who::Owner, &checkin_verbs::OWN_HELD_ACTS, Vec::new(), vault_place()) {
+                        CallAnswer::Done { output, .. } => {
+                            let held: Vec<checkin_verbs::OwnHeldActSeen> = decode(&output);
+                            hidden_ask = held.into_iter().find(|h| h.verb == memory_verbs::ERASE).map(|h| h.ask);
+                        }
+                        other => not_woven.push(format!("reading the Owner's held erase ask: {:?}", landed(other))),
+                    }
+                }
+                CallAnswer::Refused { refusal, .. } => {
+                    not_woven.push(format!("an erase of the sealed row, held for the Owner's confirm: refused with {}: {}", refusal.word, refusal.why));
+                }
+                CallAnswer::Done { .. } => {}
             }
         }
         for _ in 0..2 {
             twins.tick_every_twin();
         }
-        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, document: page, room, hidden_rosters, hidden_document, hidden_cap, readable, hidden, hidden_notes, not_woven, write_after };
+        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, document: page, room, hidden_rosters, hidden_document, hidden_cap, readable, hidden, hidden_notes, not_woven, own_ask, hidden_ask, write_after };
         let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
         for key in keys {
             scene.twins.ask_about(key);

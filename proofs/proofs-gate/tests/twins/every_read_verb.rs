@@ -107,6 +107,9 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         // stretch.
         use core_pack_api::rows::scope::Moment;
         [(0, u64::MAX), (0, 1)].map(|(from, to)| encode(&vault_verbs::ReceiptsAsk { from: Moment(from), to: Moment(to), after: None })).to_vec()
+    } else if *name == core_gate::core_body::part_b::checkin::OWN_ASK {
+        // The reader's own held ask in every twin, the Owner's hidden erase ask in the woven twin only, and an id no ask has.
+        [scene.own_ask].into_iter().chain(scene.hidden_ask).chain([core_checkin::AskId::of(&[b"no ask of the bench"])]).map(|ask| encode(&ask)).collect()
     } else if *name == core_pack_api::AGENTS_BROUGHT {
         vec![proofs_test_client::declaration().encode()]
     } else {
