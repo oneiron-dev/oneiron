@@ -128,7 +128,7 @@ impl Act<'_> {
     }
 
     /// `tasks.answer`: one word. It settles the ask in this commit when the rule is met; a word after the
-    /// settlement is kept and changes nothing.
+    /// settlement (and one stamped after "until") is kept and changes nothing.
     pub fn answer(&self, args: AnswerArgs) -> Result<Answer, Refusal> {
         self.fits("the evidence", args.evidence.len(), consult::MAX_REFS)?;
         let (ask, spec) = self.open_ask(args.ask)?;
@@ -158,7 +158,9 @@ impl Act<'_> {
         if ask.settled.is_some() {
             return Ok(done(&Answered { ask: ask.id, state: TaskState::Settled, counted: false }, batch)?.ending_in(receipts::ANSWERED));
         }
-        if let Some(text) = args.text {
+        if let Some(text) = args.text
+            && spec.until.is_none_or(|until| self.cx.at <= until)
+        {
             let batch = self.with_closing_result(&ask, text, batch)?;
             let answered = done(&Answered { ask: ask.id, state: TaskState::Settled, counted: true }, Batch::new())?;
             return Ok(self.settle(&ask, &spec, Settled::InWords, vec![own], batch, answered)?.ending_in(receipts::SETTLED));
