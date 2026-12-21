@@ -7,21 +7,24 @@
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_decls::checkin::classes;
-use core_decls::grant::Holder;
+use core_decls::grant::{Holder, owner_open_key, powers};
 use core_decls::setting::Loss;
+use core_gate::call::{HandedValue, invitee::accept_on_own_proof};
 use core_gate::core_body::part_a::pack::{self, LIST_VERBS, Nothing, VerbListed};
+use core_gate::core_body::part_b::{grant, machine::SET_NAME, people};
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Times};
 use core_gate_read::types::CoreFacts;
+use core_grant::{GrantKind, Reach, fold::Give};
 use core_pack_api::{
     Access, ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration,
     EffectDecl, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, Quote, Undo, VerbDecl, Version,
 };
-use core_people::PersonId;
+use core_people::{PersonId, PersonKind, Presented};
 use core_rows::scope::{Moment, Place, ScopeValue};
 use core_rows::store::View;
 use core_scope::ParentChain;
-use core_secret::Keystore;
+use core_secret::{KeyHandle, Keystore};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -33,6 +36,7 @@ const READ_FREE: Name = Name::new("probe.read_free");
 const READ_SPENDS: Name = Name::new("probe.read_spends");
 const WRITE_FREE: Name = Name::new("probe.write_free");
 const WRITE_SPENDS: Name = Name::new("probe.write_spends");
+const PROBES: [Name; 4] = [READ_FREE, READ_SPENDS, WRITE_FREE, WRITE_SPENDS];
 
 fn at(ms: u64) -> Times {
     Times {
@@ -133,18 +137,74 @@ impl CompiledBody for ProbeBody {
     }
 }
 
-fn open(decl: &Declaration) -> Gate {
-    let bodies: Vec<Arc<dyn CompiledBody + Send + Sync>> = vec![Arc::new(ProbeBody(decl.pin()))];
-    OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1000))
-        .compiled(vec![decl.clone()])
-        .bodies(bodies)
-        .start(Start::OwnersKey)
+fn open(linked: Option<&Declaration>) -> Gate {
+    let mut args = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1000));
+    if let Some(decl) = linked {
+        args = args
+            .compiled(vec![decl.clone()])
+            .bodies(vec![Arc::new(ProbeBody(decl.pin()))]);
+    }
+    args.start(Start::OwnersKey)
         .first_person("Owner")
         .open()
         .expect("the gate opens")
 }
 
+struct Reader {
+    holder: Holder,
+    keys: Keystore,
+    key: KeyHandle,
+}
+
+fn invite_reader(gate: &mut Gate) -> Reader {
+    let invite = people::InviteArgs {
+        kind: PersonKind::Human,
+        label: "Reader".into(),
+        lasts: 86_400_000,
+        by_link: true,
+        asks_account: false,
+    };
+    let bytes = call(
+        gate,
+        1300,
+        people::INVITE,
+        postcard::to_allocvec(&invite).unwrap(),
+    );
+    let handed: HandedValue = postcard::from_bytes(&bytes).unwrap();
+    let invited: people::Invited = postcard::from_bytes(&handed.answer).unwrap();
+    let mut keys = Keystore::in_memory();
+    let key = keys.generate();
+    let accepted = accept_on_own_proof(
+        gate,
+        &keys,
+        &key,
+        invited.invitation,
+        handed.value.as_slice().try_into().unwrap(),
+        "reader joins",
+        vault_place(),
+        at(1400),
+    )
+    .expect("the reader accepts");
+    assert!(matches!(accepted, CallAnswer::Done { .. }), "{accepted:?}");
+    Reader {
+        holder: Holder::person(invited.person),
+        keys,
+        key,
+    }
+}
+
 fn call(gate: &mut Gate, ms: u64, verb: Name, args: Vec<u8>) -> Vec<u8> {
+    call_at(gate, ms, verb, args, None, vault_place())
+}
+
+fn call_at(
+    gate: &mut Gate,
+    ms: u64,
+    verb: Name,
+    args: Vec<u8>,
+    reader: Option<&Reader>,
+    place: Place,
+) -> Vec<u8> {
     let call = CallId::of(&[verb.as_str().as_bytes(), &ms.to_le_bytes()]);
     let req = CallReq {
         call,
@@ -154,11 +214,24 @@ fn call(gate: &mut Gate, ms: u64, verb: Name, args: Vec<u8>) -> Vec<u8> {
             ..ActInput::default()
         }
         .encode(),
-        presented: gate
-            .present_signing_key(call, at(ms))
-            .expect("the owner presents"),
+        presented: match reader {
+            Some(r) => Presented::Key {
+                key: r.keys.public(&r.key).unwrap(),
+                signature: r
+                    .keys
+                    .sign(
+                        &r.key,
+                        core_people::proof::PURPOSE_CALLER_PROOF,
+                        &gate.challenge_for(call, at(ms)).message(),
+                    )
+                    .expect("the reader signs"),
+            },
+            None => gate
+                .present_signing_key(call, at(ms))
+                .expect("the owner presents"),
+        },
         for_whom: None,
-        place: vault_place(),
+        place,
     };
     match gate.call(req, at(ms)) {
         CallAnswer::Done { output, .. } => output,
@@ -166,9 +239,15 @@ fn call(gate: &mut Gate, ms: u64, verb: Name, args: Vec<u8>) -> Vec<u8> {
     }
 }
 
-fn listed_through_gate(gate: &mut Gate, ms: u64) -> Vec<VerbListed> {
+fn listed_through_gate(
+    gate: &mut Gate,
+    ms: u64,
+    reader: Option<&Reader>,
+    place: Place,
+) -> Vec<VerbListed> {
     let args = postcard::to_allocvec(&Nothing).expect("the empty input encodes");
-    postcard::from_bytes(&call(gate, ms, LIST_VERBS, args)).expect("the listing decodes")
+    postcard::from_bytes(&call_at(gate, ms, LIST_VERBS, args, reader, place))
+        .expect("the listing decodes")
 }
 
 fn context(actor: PersonId, place: Place, ms: u64) -> ActContext {
@@ -280,10 +359,10 @@ fn by_name(listed: &[VerbListed]) -> BTreeMap<Name, &VerbListed> {
 #[test]
 fn list_verbs_class_and_spends() {
     let decl = probe_decl();
-    let mut gate = open(&decl);
+    let mut gate = open(Some(&decl));
     call(&mut gate, 1100, core_pack::verbs::INSTALL, decl.encode());
 
-    let through_gate = listed_through_gate(&mut gate, 1200);
+    let through_gate = listed_through_gate(&mut gate, 1200, None, vault_place());
     let owner = gate.first_person().expect("the first person");
     let elsewhere = Place::whole_world(Id::of(
         Purpose::new("test.list_verbs_class_and_spends"),
@@ -445,4 +524,75 @@ fn list_verbs_class_and_spends() {
             .collect::<Vec<_>>(),
         "both constructors keep the same order"
     );
+
+    // Listing is allowed everywhere. The four probe powers are added only at the first place.
+    let reader = invite_reader(&mut gate);
+    let give = |gate: &mut Gate, ms, powers, reach| {
+        let grant = Give::new(reader.holder, None, powers, reach, GrantKind::Ordinary);
+        call(
+            gate,
+            ms,
+            grant::GIVE,
+            postcard::to_allocvec(&grant).unwrap(),
+        );
+    };
+    give(&mut gate, 1500, [powers::READ].into(), Reach::Vault);
+    let before = listed_through_gate(&mut gate, 1600, Some(&reader), vault_place());
+    give(&mut gate, 1700, PROBES.into(), Reach::At(vault_place()));
+    let after = listed_through_gate(&mut gate, 1800, Some(&reader), vault_place());
+    let away = listed_through_gate(&mut gate, 1900, Some(&reader), elsewhere);
+
+    // Availability follows the machine's body, not the caller's Grant or the place alone.
+    let mut unlinked = open(None);
+    call(
+        &mut unlinked,
+        1100,
+        core_pack::verbs::INSTALL,
+        decl.encode(),
+    );
+    let missing = listed_through_gate(&mut unlinked, 1200, None, elsewhere);
+    for listing in [&before, &after, &away, &missing] {
+        check(listing, &table_decls);
+        for verb in listing {
+            let bench = direct_by_name[&verb.name];
+            assert_eq!(verb.class, bench.class, "direct class of {}", verb.name);
+            assert_eq!(verb.spends, bench.spends, "direct spends of {}", verb.name);
+        }
+    }
+
+    // The direct body has no signer in this rooted vault, even with the Owner as actor.
+    let key = owner_open_key(SET_NAME.as_str()).expect("machine.set_name has an opening");
+    for (listing, opened, granted) in [
+        (&through_gate, true, true),
+        (&before, false, false),
+        (&after, false, true),
+        (&away, false, false),
+        (&direct, false, true),
+    ] {
+        let rows = by_name(listing);
+        assert_eq!(
+            rows[&SET_NAME].opening,
+            Some(pack::OpeningListed {
+                key: key.clone(),
+                opened
+            })
+        );
+        assert!(rows[&LIST_VERBS].granted);
+        for name in PROBES {
+            let probe = rows[&name];
+            assert_eq!(probe.granted, granted, "grant of {name}");
+            assert_eq!(probe.opening, None, "opening of {name}");
+            assert_eq!(probe.not_here, None, "local body of {name}");
+        }
+    }
+    let missing = by_name(&missing);
+    for name in PROBES {
+        let probe = missing[&name];
+        assert!(probe.granted, "the Owner still has {name}");
+        assert_eq!(
+            probe.not_here,
+            Some(pack::NotHereListed::no_body()),
+            "missing body of {name}"
+        );
+    }
 }
