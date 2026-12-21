@@ -32,7 +32,7 @@ pub const OPEN_ASKS: Name = Name::new("checkin.open_asks");
 /// The proved caller's own held acts whose asks still wait, and no one else's ([`OwnHeldActSeen`]).
 pub const OWN_HELD_ACTS: Name = Name::new("checkin.own_held_acts");
 /// The proved caller's own ask, waiting or ended, and no one else's ([`OwnAskSeen`]).
-pub const OWN_ASK: Name = Name::new("checkin.own_ask");
+pub const OWN_ASK_STATE: Name = Name::new("checkin.own_ask_state");
 pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
 /// Card T23-FIRST-KEY: the caller opens their own sudo mode, by a fresh login our host attests (a signed moment, never
 /// the caller's word) or by a key of their own (a passkey is one).
@@ -189,7 +189,7 @@ pub struct OwnHeldActSeen {
     pub ask: AskId,
 }
 
-/// The state or terminal end of the proved caller's own ask (`checkin.own_ask`).
+/// The state or terminal end of the proved caller's own ask (`checkin.own_ask_state`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OwnAskSeen {
     Waits,
@@ -308,7 +308,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         },
         CoreVerb {
             decl: read(
-                OWN_ASK,
+                OWN_ASK_STATE,
                 "checkin.ask_id",
                 "checkin.own_ask_seen",
                 powers::READ,
@@ -621,7 +621,7 @@ fn own_ask_seen(
     }
 }
 
-/// `checkin.own_ask`: the proved caller's own ask on this machine, waiting or ended, without
+/// `checkin.own_ask_state`: the proved caller's own ask on this machine, waiting or ended, without
 /// naming who answered, a vote, a rung, or the act's input.
 fn own_ask(
     cx: &ActContext,
@@ -629,7 +629,7 @@ fn own_ask(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let ask_id: AskId = args(&OWN_ASK, input)?;
+    let ask_id: AskId = args(&OWN_ASK_STATE, input)?;
     let caller = person_of(cx)?;
     if cx.actor != cx.for_whom || facts.called_by.is_some() {
         return Err(no_such_ask());

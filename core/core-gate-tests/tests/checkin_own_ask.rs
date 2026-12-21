@@ -1,4 +1,4 @@
-//! `checkin.own_ask` reports the state or terminal end of the proved caller's own ask on this
+//! `checkin.own_ask_state` reports the state or terminal end of the proved caller's own ask on this
 //! machine and nothing about any other person's ask, without naming who answered, a vote, a
 //! rung, or the held act's input.
 
@@ -12,7 +12,7 @@ use core_gate::commit::commit_at;
 use core_gate::core_body::all as core_verbs;
 use core_gate::core_body::part_a::memory;
 use core_gate::core_body::part_b::checkin::{
-    ANSWER, AnswerArgs, AskArgs, LET_GO, OPEN_ASKS, OWN_ASK, OWN_HELD_ACTS, OpenAskSeen,
+    ANSWER, AnswerArgs, AskArgs, LET_GO, OPEN_ASKS, OWN_ASK_STATE, OWN_HELD_ACTS, OpenAskSeen,
     OwnAskSeen, OwnHeldActSeen,
 };
 use core_gate::core_body::part_b::people::{InviteArgs, Invited};
@@ -426,11 +426,16 @@ fn run_own_ask_body(
 ) -> (Result<CoreAnswer, Refusal>, Vec<Name>, usize, usize, usize) {
     let verb = core_verbs()
         .into_iter()
-        .find(|v| v.decl.name == OWN_ASK)
-        .expect("checkin.own_ask is registered");
+        .find(|v| v.decl.name == OWN_ASK_STATE)
+        .expect("checkin.own_ask_state is registered");
     let snap = gate.store.snapshot();
     let recorded = RecordingView::new(&snap);
-    let input = frame(gate, &OWN_ASK, postcard::to_allocvec(&ask).unwrap(), home());
+    let input = frame(
+        gate,
+        &OWN_ASK_STATE,
+        postcard::to_allocvec(&ask).unwrap(),
+        home(),
+    );
     let cx = ActContext {
         act: Id::of(P, &[b"body call", &ms.to_le_bytes()]),
         actor,
@@ -462,10 +467,24 @@ fn run_own_ask_body(
 }
 
 #[test]
+fn checkin_own_ask_state_name_and_refusal_unchanged() {
+    let verbs = core_verbs();
+    let count = |name: Name| verbs.iter().filter(|v| v.decl.name == name).count();
+
+    assert_eq!(OWN_ASK_STATE, Name::new("checkin.own_ask_state"));
+    assert_eq!(count(OWN_ASK_STATE), 1);
+    assert_eq!(count(Name::new("checkin.own_ask")), 0);
+    assert_eq!(core_checkin::words::OWN_ASK, Name::new("checkin.own_ask"));
+}
+
+#[test]
 fn checkin_own_ask() {
     // Verify declaration metadata.
     let all = core_verbs();
-    let own_ask_verbs: Vec<_> = all.iter().filter(|v| v.decl.name == OWN_ASK).collect();
+    let own_ask_verbs: Vec<_> = all
+        .iter()
+        .filter(|v| v.decl.name == OWN_ASK_STATE)
+        .collect();
     assert_eq!(own_ask_verbs.len(), 1);
     let decl = &own_ask_verbs[0].decl;
     assert!(!decl.is_write());
@@ -493,7 +512,7 @@ fn checkin_own_ask() {
         &mut gate,
         4_500,
         "read waiting ask",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_go,
         home(),
     ));
@@ -512,7 +531,7 @@ fn checkin_own_ask() {
         &mut gate,
         5_100,
         "read approved ask",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_go,
         home(),
     ));
@@ -526,7 +545,7 @@ fn checkin_own_ask() {
     assert!(!contains_bytes(&go_out, b"secret-input-for-go"));
     assert!(!contains_bytes(&go_out, &key_go.key));
 
-    // After tick spends the go, checkin.own_ask still returns OwnAskSeen::Went { at }.
+    // After tick spends the go, checkin.own_ask_state still returns OwnAskSeen::Went { at }.
     drain_ticks(&mut gate, 5_200, &held_go);
     assert_eq!(
         core_checkin::read_ask(&gate.store.snapshot(), ask_go)
@@ -540,7 +559,7 @@ fn checkin_own_ask() {
         &mut gate,
         5_300,
         "read spent ask",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_go,
         home(),
     ));
@@ -556,7 +575,7 @@ fn checkin_own_ask() {
         &mut gate,
         7_100,
         "read denied ask",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_no,
         home(),
     ));
@@ -579,7 +598,7 @@ fn checkin_own_ask() {
         &mut gate,
         7_300,
         "read denied ask after tick",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_no,
         home(),
     ));
@@ -612,7 +631,7 @@ fn checkin_own_ask() {
         &mut gate,
         9_100,
         "read let-go ask",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_cut,
         home(),
     ));
@@ -631,7 +650,7 @@ fn checkin_own_ask() {
         &mut gate,
         9_300,
         "read let-go ask after tick",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_cut,
         home(),
     ));
@@ -660,7 +679,7 @@ fn checkin_own_ask() {
         &mut gate,
         12_000,
         "absent ask",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &absent_ask,
         home(),
     ));
@@ -678,7 +697,7 @@ fn checkin_own_ask() {
             &mut gate,
             12_100,
             label,
-            OWN_ASK,
+            OWN_ASK_STATE,
             &ask,
             home(),
         ));
@@ -687,7 +706,14 @@ fn checkin_own_ask() {
     }
 
     for (label, ask) in [("owner waiting", ask_waiting), ("owner approved", ask_go)] {
-        let r = refused(owner_call(&mut gate, 12_200, label, OWN_ASK, &ask, home()));
+        let r = refused(owner_call(
+            &mut gate,
+            12_200,
+            label,
+            OWN_ASK_STATE,
+            &ask,
+            home(),
+        ));
         assert_eq!(r, ref_absent, "{label}");
         assert_eq!(postcard::to_allocvec(&r).unwrap(), absent_bytes, "{label}");
     }
@@ -697,7 +723,7 @@ fn checkin_own_ask() {
         &mut gate,
         12_300,
         "other decides_on",
-        OWN_ASK,
+        OWN_ASK_STATE,
         &ask_other_machine,
         home(),
     ));
