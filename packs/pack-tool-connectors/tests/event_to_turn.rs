@@ -904,7 +904,7 @@ impl Env {
 
 fn check_declaration_contract() {
     let d = declaration();
-    assert_eq!(d.version, Version::new(0, 7, 0));
+    assert_eq!(d.version, pack_tool_connectors::VERSION);
 
     let every = d
         .keys
