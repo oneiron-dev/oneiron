@@ -299,10 +299,13 @@ fn set_name(
 ) -> Result<CoreAnswer, Refusal> {
     needs_root(&SET_NAME, facts)?;
     let _ = super::person_of(cx)?;
-    if !facts.owner_access().is_open() {
-        return Err(Refusal::new(words::OWNERS_ONLY, "only an Owner may name a machine"));
-    }
     let NameArgs { machine, name } = args(&SET_NAME, input)?;
+    if !facts.owner_access().is_open() {
+        return Err(facts.deny_opening(Refusal::new(
+            words::OWNERS_ONLY,
+            "only an Owner may name a machine",
+        )));
+    }
     if !facts.folded.machine.is_in(&machine) {
         return Err(Refusal::new(
             words::MACHINE_NOT_IN,
