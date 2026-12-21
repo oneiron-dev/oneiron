@@ -79,6 +79,8 @@ const SIGKILL: usize = 9;
 const SIGCONT: usize = 18;
 const SIGSTOP: usize = 19;
 
+pub mod native;
+
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod linux;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
