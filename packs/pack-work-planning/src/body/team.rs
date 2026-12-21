@@ -706,10 +706,10 @@ impl Act<'_> {
         if me != terms.referee {
             // An override: the lead's or under Owner access. It is logged beside the referee's result; the award follows the referee.
             if me != team.row.lead && !self.core.owner_access().is_open() {
-                return Err(Refusal::new(
+                return Err(self.core.deny_opening(Refusal::new(
                     words::NOT_OF_THE_TEAM,
                     "a market's score comes from its referee; an override is the lead's or requires Owner access",
-                ));
+                )));
             }
             // One row for each override, keyed by its act: a later override of the same lead stands beside the
             // earlier one, and the log loses none.

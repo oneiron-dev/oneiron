@@ -332,7 +332,7 @@ fn a_markets_referee_is_fixed_at_the_start_a_score_no_sealed_run_of_that_referee
     assert_eq!((logged.len(), logged[0].by, logged[0].member, logged[0].score), (1, owner, ann.id, None));
     assert_eq!((seen.pick, seen.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Pick).count()), (None, 0));
     // One who may record and is neither the referee nor the lead scores nothing.
-    assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(1_000), charged: None, digest: None, candidate: None, run: None }).word, words::NOT_OF_THE_TEAM);
+    assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(1_000), charged: None, digest: None, candidate: None, run: None }).word, core_gate::words::OPENING_REQUIRED);
 }
 
 /// Sentence 8, at PROJECTS: two sibling projects in one world. The plan, its launch, the team, its ballot and a
