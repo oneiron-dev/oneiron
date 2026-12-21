@@ -116,6 +116,7 @@ fn order_query(call: &Call, name: &Name) -> Result<Answer, Refusal> {
         n if n == &verbs::ORDER_READ => order_read(call),
         n if n == &verbs::ORDER_LIST => order_list(call),
         n if n == &verbs::ORDER_BY_KEY => order_by_key(call),
+        n if n == &verbs::ORDER_STATUS => super::reports::order_status(call),
         _ => Err(refuse(
             words::NO_SUCH_ENTRY,
             format!("no order entry {name}"),
@@ -272,11 +273,15 @@ fn can_access_bound(call: &Call, id: Id) -> Result<bool, Refusal> {
     if call.own {
         return Ok(true);
     }
-    if call.cx.actor_is_owner(&call.core.owners()?) {
+    if call.cx.actor == call.cx.for_whom && call.cx.actor_is_owner(&call.core.owners()?) {
         return Ok(true);
     }
-    Ok(person(call).ok() == Some(authority.ticket.target.lead)
-        && authority.ticket.target.place == call.cx.place)
+    let Ok(caller) = person(call) else {
+        return Ok(false);
+    };
+    Ok(super::reports::legacy_bound_lead_allowed(
+        call, id, &authority, caller, true,
+    ))
 }
 
 pub(super) fn ticket_order(ticket: &JobTicket) -> Id {
@@ -827,7 +832,7 @@ pub(super) fn order_read(call: &Call) -> Result<Answer, Refusal> {
 /// An order's state as the reads answer it: the placing side's snapshot with the caller's latest disposition
 /// (`gpu.order.steer`) laid over its blockers, so a steer shows at once, before the next pass. An order never
 /// steered reads exactly as before.
-fn visible_state(call: &Call, id: Id) -> Option<OrderStateRow> {
+pub(super) fn visible_state(call: &Call, id: Id) -> Option<OrderStateRow> {
     let state = call.state(id)?;
     Some(match call.row(&part(kinds::STEER, id, &[])) {
         Some(row) => super::steer::seen_state(state, &row),
@@ -873,6 +878,15 @@ pub(super) fn order_list(call: &Call) -> Result<Answer, Refusal> {
 /// `gpu.machine.list`: every machine's offer. An offer holds no content and lies at the vault's level, so it is
 /// given to every holder of the verb's power, wherever the call is made.
 pub(super) fn machine_list(call: &Call) -> Result<Answer, Refusal> {
+    let allowed = call.own
+        || (call.cx.actor == call.cx.for_whom && call.cx.actor_is_owner(&call.core.owners()?))
+        || super::reports::has_explicit_machine_list(call);
+    if !allowed {
+        return Err(refuse(
+            words::REPORT_DENIED,
+            "full machine list requires Owner or an explicit gpu.machine.list grant",
+        ));
+    }
     let seen: Vec<MachineSeen> = call.offers().into_iter().map(|(machine, offer)| MachineSeen { machine, offer }).collect();
     Ok(answer(&seen))
 }
@@ -892,6 +906,9 @@ pub(super) fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)
 pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     let ask: OutputAsk = call.args()?;
     order(call, ask.order)?;
+    if !can_access_bound(call, ask.order)? {
+        return Err(refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"));
+    }
     let Some(name) = ask.name else { return Ok(answer(&OutputsSeen { outputs: outputs_of(call, ask.order), bytes: Vec::new() })) };
     let key = output_key(ask.order, ask.n, &name);
     let stored: OutputStored = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "the attempt returned no output of this name"))?;

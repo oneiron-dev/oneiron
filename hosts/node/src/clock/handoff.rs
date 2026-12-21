@@ -109,6 +109,7 @@ pub(super) fn validate(p: &Profile, raw: Option<&serde_json::Value>) -> ClockRes
 // The guard and its stop watcher have both finished at this point, even
 // when the harness failed. A failed turn can still have committed requests.
 pub(super) fn after_turn(p: &Profile, store: &Store, control: &super::Control) -> ClockResult<()> {
+    job::reconcile_reports(p, store);
     if let Some(wake) = p.continuing(control) {
         sweep(p, store, &wake)?;
     }
@@ -178,6 +179,7 @@ fn deliver(p: &Profile, store: &Store, c: Candidate, stop: &str) -> ClockResult<
 }
 
 pub(super) fn sweep(p: &Profile, store: &Store, wake: &Wake) -> ClockResult<()> {
+    job::reconcile_reports(p, store);
     let Some(control) = wake.live() else {
         return Ok(());
     };

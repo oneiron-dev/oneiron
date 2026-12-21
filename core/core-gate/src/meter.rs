@@ -941,3 +941,188 @@ pub(crate) fn read_settlement(
         settled,
     }))
 }
+
+/// Returns `(hold_id, booked_seconds)` for a verified home `ComputeSeconds` meter admission
+/// covering `place`, retained after settlement. Never infers a booking without a persisted
+/// home meter admission.
+pub(crate) fn read_booking(
+    gate: &Gate,
+    effect: Id,
+    place: Place,
+) -> Result<Option<(Id, u64)>, Refusal> {
+    gate.serves()?;
+    let view = gate.store.snapshot();
+    let Some((meter, _)) = find(&view, effect)? else {
+        return Ok(None);
+    };
+    if meter.quote.request.issuer != MachineId(gate.machine)
+        || meter.quote.request.hold.unit.class != UnitClass::ComputeSeconds
+        || matches!(meter.closed, Some((End::NotSent { .. }, _)))
+    {
+        return Ok(None);
+    }
+    let Some(line) = core_line::read_line(&view, &meter.admission.lease.line) else {
+        return Ok(None);
+    };
+    if !place.is_inside(&line.place) && line.place != core_vault::log::log_place() {
+        return Ok(None);
+    }
+    Ok(Some((
+        meter.admission.lease.hold.0,
+        meter.quote.request.hold.amount,
+    )))
+}
+
+/// Read-only probe for whether an unbooked bound placement currently hits `gate.meter_no_room`
+/// (either already recorded in `budget.fact` for `effect`, or rejected by the live home
+/// admission policy before `gpu.loop.serve` commits `MeterSuspension::NoRoom`).
+/// Performs zero mutations and takes no holds.
+pub(crate) fn probe_shortage(
+    gate: &Gate,
+    effect: Id,
+    ticket_key: &RowKey,
+    place: Place,
+    launch_body: Vec<u8>,
+    times: Times,
+) -> Result<bool, Refusal> {
+    gate.serves()?;
+    let read = gate.read_state(times);
+    let view: &dyn View = &read.snapshot;
+    if find(view, effect)?.is_some() {
+        return Ok(false);
+    }
+    if view
+        .get(&budget::key(budget::FACT, b'x', &effect.to_stored()))
+        .is_some()
+    {
+        return Ok(true);
+    }
+    if launch_body.is_empty() {
+        return Ok(false);
+    }
+    let op = Name::new("linux-scope.host.launch");
+    let Some(port) = gate
+        .ports
+        .outside
+        .values()
+        .find(|p| p.meters_operation(Some(&op)))
+        .cloned()
+    else {
+        return Ok(false);
+    };
+    let Some(bound_row) = view.get(ticket_key) else {
+        return Ok(false);
+    };
+    if bound_row.place != place {
+        return Ok(false);
+    }
+    let Some(auth_receipt) = commit::read_receipt(view, &ReceiptId(bound_row.stamp.basis)) else {
+        return Ok(false);
+    };
+    if auth_receipt.end != ReceiptEnd::Applied
+        || auth_receipt.outer.is_some()
+        || auth_receipt.carried.is_some()
+        || auth_receipt.proved.is_none()
+        || auth_receipt.actor.kind != core_decls::grant::HolderKind::Person
+        || auth_receipt.for_whom != auth_receipt.actor
+        || auth_receipt.place != place
+        || bound_row.stamp.who != auth_receipt.actor.id
+        || !auth_receipt.changed.contains(ticket_key)
+    {
+        return Ok(false);
+    }
+    let Some(order_verb_row) = gate.verbs.get(&auth_receipt.verb) else {
+        return Ok(false);
+    };
+    if order_verb_row.owner.as_str() != "gpu" {
+        return Ok(false);
+    }
+    let person_id = auth_receipt.actor.id;
+    let person = core_people::PersonId(person_id);
+    if !read.folded.people.is_in(&person) {
+        return Ok(false);
+    }
+    let probe_call = CallId(Id::of(
+        core_base::fingerprint::Purpose::new("gate.meter.probe_shortage"),
+        &[effect.as_bytes(), &times.authority.0.to_be_bytes()],
+    ));
+    let beneficiary = core_decls::grant::Holder::person(person);
+    let beneficiary_actor = judge::ProvedActor::Carried {
+        outer: probe_call,
+        first: beneficiary,
+        chain: vec![beneficiary],
+        owner_grade: false,
+        sign_in_alone: false,
+    };
+    let Ok(authorizer_power) = judge::judge_power_under(
+        &read,
+        &order_verb_row.entry.decl,
+        &order_verb_row.entry.decl.power,
+        core_grant::Reach::At(place),
+        &beneficiary_actor,
+        None,
+        &place,
+    ) else {
+        return Ok(false);
+    };
+    let frame = effect::RequestFrame {
+        host: "linux-scope.host".into(),
+        method: "POST".into(),
+        path: "/scope/launch".into(),
+        body: launch_body,
+        ..effect::RequestFrame::default()
+    };
+    let mut quote = match port.meter_quote(
+        &read,
+        probe_call,
+        person_id,
+        place,
+        Some(&op),
+        &frame.encode(),
+        times.authority,
+    ) {
+        Ok(q) => q,
+        Err(r) => return Ok(r.word == no_room().word),
+    };
+    quote.person = person_id;
+    if quote.mode != Mode::Measured
+        || quote.request.hold.held_for != HeldFor::Act(probe_call.0)
+        || find(view, quote.effect)?.is_some()
+    {
+        return Ok(false);
+    }
+    if authorizer_power
+        .allowed
+        .line_maxima
+        .get(&quote.request.hold.line.0)
+        .is_some_and(|limit| *limit < quote.request.hold.amount)
+    {
+        return Ok(true);
+    }
+    let Ok(line) = quote.line(gate, view) else {
+        return Ok(false);
+    };
+    let room = match limits::reservation(view, &quote, gate, &line, probe_call, times) {
+        Ok((_, room)) => room,
+        Err(r) => return Ok(r.word == no_room().word),
+    };
+    if room.short() {
+        return Ok(true);
+    }
+    let Ok(cap) = budget::limit_in(gate, view, &line) else {
+        return Ok(false);
+    };
+    let permission = judge::payer_permission(&read, person_id, &authorizer_power);
+    let caller = judge::payer_caller(person_id, &permission, &authorizer_power);
+    match core_line::hold_as(
+        view,
+        &effect::this_machine(gate),
+        &caller,
+        &quote.request.hold,
+        cap,
+    ) {
+        Ok(_) => Ok(false),
+        Err(r) => Ok(limits::hold_error(r).word == no_room().word),
+    }
+}
+

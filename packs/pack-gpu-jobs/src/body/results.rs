@@ -126,19 +126,19 @@ pub(super) fn verb(call: &Call, name: &Name) -> Result<Answer, Refusal> {
     }
 }
 
-fn result_key(order: Id) -> RowKey {
+pub(super) fn result_key(order: Id) -> RowKey {
     part(kinds::RESULT, order, &[])
 }
 
-fn report_key(order: Id) -> RowKey {
+pub(super) fn report_key(order: Id) -> RowKey {
     part(kinds::REPORT, order, &[])
 }
 
-fn unread_key(order: Id) -> RowKey {
+pub(super) fn unread_key(order: Id) -> RowKey {
     part(kinds::RESULT_UNREAD, order, &[])
 }
 
-fn call_gate<T: Serialize, O: serde::de::DeserializeOwned>(
+pub(super) fn call_gate<T: Serialize, O: serde::de::DeserializeOwned>(
     call: &Call,
     verb: &Name,
     args: &T,
@@ -156,7 +156,7 @@ fn call_gate<T: Serialize, O: serde::de::DeserializeOwned>(
     }
 }
 
-fn require_issuer(call: &Call) -> Result<(Option<Id>, Id), Refusal> {
+pub(super) fn require_issuer(call: &Call) -> Result<(Option<Id>, Id), Refusal> {
     let (vault, machine): (Option<Id>, Id) = call_gate(call, &HOME_IDENTITY, &())
         .map_err(|_| refuse(words::RESULT_DENIED, "local home identity is unavailable"))?;
     let expected = Holder::machine(machine);
@@ -920,7 +920,10 @@ fn read(call: &Call) -> Result<Answer, Refusal> {
             "only the proved lead may read this result",
         )
     })?;
-    if caller != bound.ticket.target.lead || call.cx.for_whom != Holder::person(caller) {
+    if caller != bound.ticket.target.lead
+        || call.cx.for_whom != Holder::person(caller)
+        || !super::reports::legacy_bound_lead_allowed(call, order, &bound, caller, false)
+    {
         return Err(refuse(
             words::RESULT_DENIED,
             "only the bound lead may read this order result",

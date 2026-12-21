@@ -2544,26 +2544,49 @@ fn addressed_to(t: &Value, me: &Value) -> bool {
     !me.is_null() && t["row"]["addressed_to"].as_array().is_some_and(|to| to.contains(me))
 }
 
-/// The block of the answers to the person's asks and requests (oldest first): one line that names them, then for each
-/// one line that names what it answers, the turn, who answered and when, and its words whole, line by line.
+/// The block of the answers to the person's asks and requests (oldest first) followed by owed
+/// job reports in descending page order: one line that names them, then each room answer with
+/// its words whole, then each owed job report line.
+#[cfg(test)]
 fn answer_block(answers: &[Value], room: &str) -> Vec<String> {
+    answer_block_with_reports(answers, Some(room), &[])
+}
+
+fn answer_block_with_reports(
+    answers: &[Value],
+    room: Option<&str>,
+    owed_reports: &[pack_gpu_jobs::forms::ReportItem],
+) -> Vec<String> {
+    let total = answers.len() + owed_reports.len();
+    if total == 0 {
+        return Vec::new();
+    }
     let mut lines = vec![format!(
-        "the answers to your asks and requests ({}), shown at each start until a turn of yours begun after the answer has ended:",
-        answers.len()
+        "the answers to your asks and requests ({total}), shown at each start until a turn of yours begun after the answer has ended:"
     )];
-    for t in answers {
-        let text = whole_text(t);
-        let (what, id) = linked_answers::subject(t, &text);
-        // A carried answer (talk.turn.carry_answer, q84): its turn is marked Carried, the carrier's own.
-        let carried = if t["row"]["mark"].as_str() == Some("Carried") { " (carried, not signed by the Owner)" } else { "" };
+    if let Some(room) = room {
+        for t in answers {
+            let text = whole_text(t);
+            let (what, id) = linked_answers::subject(t, &text);
+            // A carried answer (talk.turn.carry_answer, q84): its turn is marked Carried, the carrier's own.
+            let carried = if t["row"]["mark"].as_str() == Some("Carried") { " (carried, not signed by the Owner)" } else { "" };
+            lines.push(format!(
+                "- the answer to your {what} {id}: turn {} in room {room}, by {}{carried} at {} ({} lines):",
+                text_of(&t["turn"]),
+                text_of(&t["row"]["author"]),
+                text_of(&t["row"]["at"]),
+                text.lines().count()
+            ));
+            lines.extend(text.lines().map(|line| format!("  | {line}")));
+        }
+    }
+    for item in owed_reports {
         lines.push(format!(
-            "- the answer to your {what} {id}: turn {} in room {room}, by {}{carried} at {} ({} lines):",
-            text_of(&t["turn"]),
-            text_of(&t["row"]["author"]),
-            text_of(&t["row"]["at"]),
-            text.lines().count()
+            "- job report {} order {} result {}",
+            item.report.to_hex(),
+            item.order.to_hex(),
+            item.handle.to_hex(),
         ));
-        lines.extend(text.lines().map(|line| format!("  | {line}")));
     }
     lines
 }
@@ -2584,6 +2607,54 @@ impl Hook {
         let place = place.map(|p| format!(",\"place\":{p}")).unwrap_or_default();
         let told = told.map(|t| format!(",\"call\":{}{}", json!(t.name), t.proof.as_ref().map(|p| format!(",\"as\":{p}")).unwrap_or_default())).unwrap_or_default();
         format!("{{\"verb\":{}{place}{told},\"args\":{args}}}", json!(verb))
+    }
+
+    /// Pages `gpu.report.page` without mutating report state and returns all owed (`Unread`)
+    /// job reports in descending `(at, report)` page order. Silently yields empty if the pack
+    /// is not installed or the caller lacks `gpu.report.page`.
+    fn owed_job_reports(
+        &self,
+        first: Option<Result<Value, String>>,
+    ) -> Vec<pack_gpu_jobs::forms::ReportItem> {
+        use pack_gpu_jobs::forms::{ReportPageSeen, ReportState};
+
+        let decode = |reply: &Value| -> Option<ReportPageSeen> {
+            let raw = reply["output_raw"].as_str()?;
+            let bytes = core_base::hex::decode_vec(raw)?;
+            postcard::from_bytes(&bytes).ok()
+        };
+        let Some(Ok(mut current)) = first else {
+            return Vec::new();
+        };
+        let mut owed = Vec::new();
+        let mut seen_cursors = BTreeSet::new();
+        loop {
+            let Some(page) = decode(&current) else {
+                break;
+            };
+            for item in page.items {
+                if matches!(item.state, ReportState::Unread(_)) {
+                    owed.push(item);
+                }
+            }
+            let Some((at, report)) = page.next else {
+                break;
+            };
+            if !seen_cursors.insert((at, report)) {
+                break;
+            }
+            let Ok(args) = serde_json::to_string(&pack_gpu_jobs::forms::ReportPageAsk {
+                after: Some((at, report)),
+                limit: 64,
+            }) else {
+                break;
+            };
+            match self.call("gpu.report.page", &args) {
+                Ok(next_page) => current = next_page,
+                Err(_) => break,
+            }
+        }
+        owed
     }
 
     /// One call at the door, as the hook's person: the call's result, or the refusal in the door's words.
@@ -3250,7 +3321,8 @@ impl Hook {
         // The room is read and the turn opened in it whenever the start has words OR names its session: a harness's
         // `SessionStart` gives a session and no prompt, and its turn is opened all the same (an end of that session
         // finds it). A start with neither opens no turn, for no end could tell that turn as its own.
-        let room = self.room.as_deref().filter(|_| !words.is_empty() || session.is_some());
+        let read_room = self.room.as_deref();
+        let room = read_room.filter(|_| !words.is_empty() || session.is_some());
         // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
         let list_of = |kind: &str| format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{PLANS}}}", json!(kind));
         let mut calls: Vec<(&str, &str, String)> = Vec::new();
@@ -3264,8 +3336,8 @@ impl Hook {
                 calls.push((kind, "notes.list", list_of(kind)));
             }
         }
-        if let Some(room) = room {
-            calls.push(("talk.read.room", "talk.read.room", newest_headers_args(room, ROOM_TURNS)));
+        if let Some(read_room) = read_room {
+            calls.push(("talk.read.room", "talk.read.room", newest_headers_args(read_room, ROOM_TURNS)));
         }
         calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
         // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, its direction note, the newest note there
@@ -3273,9 +3345,14 @@ impl Hook {
         if self.table.is_some() {
             calls.push((DIRECTION_TAG, "notes.list", format!("{{\"kind\":null,\"tag\":{},\"about\":null,\"count\":4}}", json!(DIRECTION_TAG))));
         }
-        // Read the charter metadata and policy with the recall, before deciding on a body read.
+        // Read the charter metadata, policy, and owed job reports with the recall.
         if self.place.is_some() {
             calls.extend(standing::calls());
+            calls.push((
+                "gpu.report.page",
+                "gpu.report.page",
+                r#"{"after":null,"limit":64}"#.into(),
+            ));
         }
         // THE FIRST START OF A SESSION: one name more, for the read of the person's newest opened turn, when the start
         // names a session and reads the room.
@@ -3333,7 +3410,7 @@ impl Hook {
         let (read_told, post_told) = (&told[calls.len()], &told[calls.len() + 1]);
         let mut person = Value::Null;
         // The room's newest page, read in the same request: its head (for the post) and the person's turns in it.
-        let room_read = room.and_then(|_| answered.remove("talk.read.room"));
+        let room_read = read_room.and_then(|_| answered.remove("talk.read.room"));
         // The person the room's page was answered to (a start whose notes are not read still knows its own turns).
         let room_actor = room_read.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.pointer("/receipt/actor/id").cloned()).unwrap_or(Value::Null);
         let room_page = room_read.map(|page| page.map(|mut p| {
@@ -3442,7 +3519,7 @@ impl Hook {
         // as the note search cuts them), the newest first. A turn the hooks kept only when no note holds any of the
         // words (the person has those in its harness and pages them); the room's talk whatever the notes hold.
         let me = if person.is_null() { &room_actor } else { &person };
-        let turns = match room.zip(room_page) {
+        let turns = match read_room.zip(room_page) {
             Some((room, Ok(page))) => self.room_recall(
                 room, page, me, session.is_some() && opened != Some(true),
                 &words, count, found_any, arrived_asked,
@@ -3466,15 +3543,19 @@ impl Hook {
             ..
         } = turns;
         resumed::merge_reconciled(reconciled, room, &mut unkept_lines, &mut recalled, &mut parts);
-        // The answers' block, and the turns it shows among what the opening names as recalled.
-        let answer_lines_shown = match room {
-            Some(room) if !answers.is_empty() => answer_block(&answers, room),
-            _ => Vec::new(),
-        };
-        if let (Some(first), Some(room)) = (answer_lines_shown.first(), room) {
-            parts.push(Part::of(first, answer_lines_shown.len(), "the answers to your asks and requests".into(), "talk.read.room", &newest_room_args(room, &Value::Null, Some(ROOM_TURNS)), None));
+        // Owed job reports from `gpu.report.page` (non-mutating, descending page order, reachable beyond wake cursor).
+        let owed_reports = self.owed_job_reports(answered.remove("gpu.report.page"));
+        // The answers' block, and the turns/reports it shows among what the opening names as recalled.
+        let answer_lines_shown = answer_block_with_reports(&answers, read_room, &owed_reports);
+        if let Some(first) = answer_lines_shown.first() {
+            let (verb, args) = match (read_room, answers.is_empty()) {
+                (Some(r), false) => ("talk.read.room", newest_room_args(r, &Value::Null, Some(ROOM_TURNS))),
+                _ => ("gpu.report.page", r#"{"after":null,"limit":64}"#.into()),
+            };
+            parts.push(Part::of(first, answer_lines_shown.len(), "the answers to your asks and requests".into(), verb, &args, None));
         }
         recalled.extend(answers.iter().map(|t| format!("turn {}", text_of(&t["turn"]))));
+        recalled.extend(owed_reports.iter().map(|item| format!("report {}", item.report.to_hex())));
         // The person's open asks, each as the vault gives it (the person they were answered to: the tasks given to it).
         let mut asker = Value::Null;
         match answered.remove("checkin.open_asks").unwrap_or_else(|| Err("checkin.open_asks: not asked".into())) {
@@ -3524,7 +3605,8 @@ impl Hook {
             + unkept_lines.len()
             + usize::from(plan.is_some())
             + usize::from(charter.is_some())
-            + answers.len();
+            + answers.len()
+            + owed_reports.len();
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
         let read_args = plan_id.as_ref().map(|id| plan_slice(id, &Value::Null, 0));

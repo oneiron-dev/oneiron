@@ -243,6 +243,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::RESULT_READ, form::ORDER_REF, form::RESULT_SEEN),
         VerbDecl::read(verbs::RESULT_DELIVERY, form::ORDER_REF, form::REPORT_FOUND),
         write(verbs::RESULT_RECONCILE, form::ORDER_REF, form::DELIVERY, Undo::Unstated, &rows),
+        VerbDecl::read(verbs::ORDER_STATUS, form::ORDER_REF, form::ORDER_STATUS_SEEN),
+        VerbDecl::read(verbs::REPORT_PAGE, form::REPORT_PAGE_ASK, form::REPORT_PAGE_SEEN),
+        write(verbs::REPORT_INTAKE, form::REPORT_INTAKE, form::REPORT_ID, Undo::Unstated, &rows),
+        write(verbs::REPORT_ACK, form::REPORT_ACK, form::REPORT_ID, Undo::Unstated, &rows),
+        write(verbs::REPORT_HANDOVER, form::REPORT_HANDOVER, form::REPORT_ID, Undo::Unstated, &rows),
         place_loop,
         serve_loop,
     ]

@@ -33,6 +33,7 @@ mod host_install;
 mod init_fish_path;
 mod init_zsh_path;
 mod launchd;
+mod report_intake;
 pub mod outside;
 pub mod pool_io;
 pub mod program;
@@ -884,7 +885,19 @@ impl Host {
     /// One tick at the time the host reads.
     pub fn tick(&mut self, budget: TickBudget) -> TickReport {
         self.speakers_now();
-        self.gate.tick(self.clock.now(), budget)
+        let report = self.gate.tick(self.clock.now(), budget);
+        self.reconcile_report_intake();
+        report
+    }
+
+    pub(crate) fn reconcile_report_intake(&mut self) {
+        let dir = self
+            .came_in
+            .file
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let path = report_intake::journal_path(dir);
+        report_intake::reconcile(&mut self.gate, self.clock.now(), &path);
     }
 
     /// Who each key speaks for, read again from the Gate when its commit moved since the last read (row

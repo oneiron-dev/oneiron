@@ -95,17 +95,50 @@ pub mod kinds {
     pub const REPORT: Name = Name::new("gpu.report");
     /// Whether the published result is unread by its lead.
     pub const RESULT_UNREAD: Name = Name::new("gpu.result_unread");
+    /// Per-report intake, acknowledgement and explicit successor state beside the order.
+    pub const REPORT_PROGRESS: Name = Name::new("gpu.report_progress");
     pub const ALL: &[Name] = &[
-        WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, STEER, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX,
-        DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN, TICKET, BINDING, DRAIN_ACK, LANE_TERM, COST, RESULT,
-        REPORT, RESULT_UNREAD,
+        WORKLOAD,
+        ORDER,
+        OPEN,
+        CANCEL,
+        ORDER_STATE,
+        STEER,
+        PLACEMENT,
+        ATTEMPT,
+        OUTPUT,
+        OFFER,
+        BOX,
+        DRAIN_CLEAR,
+        UNKNOWN_BOX,
+        BOX_DOWN,
+        TICKET,
+        BINDING,
+        DRAIN_ACK,
+        LANE_TERM,
+        COST,
+        RESULT,
+        REPORT,
+        RESULT_UNREAD,
+        REPORT_PROGRESS,
     ];
     /// The rows that go with a box's erase.
     pub const OF_A_BOX: &[Name] = &[BOX_DOWN, LANE_TERM];
     /// The rows that go with an order's erase.
     pub const OF_AN_ORDER: &[Name] = &[
-        OPEN, CANCEL, ORDER_STATE, STEER, PLACEMENT, ATTEMPT, OUTPUT, BINDING, COST, RESULT,
-        REPORT, RESULT_UNREAD,
+        OPEN,
+        CANCEL,
+        ORDER_STATE,
+        STEER,
+        PLACEMENT,
+        ATTEMPT,
+        OUTPUT,
+        BINDING,
+        COST,
+        RESULT,
+        REPORT,
+        RESULT_UNREAD,
+        REPORT_PROGRESS,
     ];
 }
 
@@ -153,6 +186,11 @@ pub mod verbs {
     pub const RESULT_READ: Name = Name::new("gpu.result.read");
     pub const RESULT_DELIVERY: Name = Name::new("gpu.result.delivery");
     pub const RESULT_RECONCILE: Name = Name::new("gpu.result.reconcile");
+    pub const ORDER_STATUS: Name = Name::new("gpu.order.status");
+    pub const REPORT_PAGE: Name = Name::new("gpu.report.page");
+    pub const REPORT_INTAKE: Name = Name::new("gpu.report.intake");
+    pub const REPORT_ACK: Name = Name::new("gpu.report.ack");
+    pub const REPORT_HANDOVER: Name = Name::new("gpu.report.handover");
 }
 
 /// Its two jobs, each also a verb of the same name: the placing loop (the home machine) and the serving loop.
@@ -426,6 +464,9 @@ pub mod words {
     pub const RESULT_INVALID: Name = Name::new("gpu.result_invalid");
     pub const RESULT_DENIED: Name = Name::new("gpu.result_denied");
     pub const CANCELLED: Name = Name::new("gpu.cancelled");
+    pub const REPORT_DENIED: Name = Name::new("gpu.report_denied");
+    pub const REPORT_NOT_READY: Name = Name::new("gpu.report_not_ready");
+    pub const REPORT_CONFLICT: Name = Name::new("gpu.report_conflict");
 
     pub const ALL: &[Name] = &[
         NOT_ISSUER, LANE_CLOSED,
@@ -442,6 +483,7 @@ pub mod words {
         INVALID_BINDING,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE, PORT_ROW_NOT_SHOWN,
         RESULT_CONFLICT, RESULT_PENDING, RESULT_INVALID, RESULT_DENIED, CANCELLED,
+        REPORT_DENIED, REPORT_NOT_READY, REPORT_CONFLICT,
     ];
 }
 

@@ -440,6 +440,7 @@ impl Host {
             "challenge" => self.door_challenge(&params),
             "arrived" => self.door_arrived(&params, side),
             "detached_facts" => self.door_detached_facts(&params, side),
+            "report_intake_for" => self.door_report_intake_for(&params, side),
             "linked" => Ok(self.door_linked()),
             "call" => self.door_call_stepped(params, side, steps),
             "calls" => self.door_calls(&params, side),
@@ -952,6 +953,95 @@ impl Host {
         Ok(result)
     }
 
+    /// Reconciles durably completed kit openings on this home host, then runs `gpu.report.page`
+    /// under the caller's signed proof and returns `(report, order, intake)` ONLY for reports
+    /// currently in `ReportState::Received` on the requested page, plus the `next` cursor so
+    /// callers can reconcile pending acks beyond the first 64-item page.
+    fn door_report_intake_for(
+        &mut self,
+        params: &Params,
+        side: Side,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        use pack_gpu_jobs::forms::{ReportPageAsk, ReportPageSeen, ReportState};
+
+        let ask = match &params.args_raw {
+            Some(raw) => {
+                let bytes = core_base::hex::decode_vec_any_case(raw).ok_or_else(|| {
+                    (
+                        -32602,
+                        "`args_raw` of report_intake_for is not hex".to_string(),
+                        None,
+                    )
+                })?;
+                postcard::from_bytes::<ReportPageAsk>(&bytes).map_err(|_| {
+                    (
+                        -32602,
+                        "`args_raw` of report_intake_for is invalid".to_string(),
+                        None,
+                    )
+                })?
+            }
+            None => ReportPageAsk {
+                after: None,
+                limit: 64,
+            },
+        };
+        if ask.after.is_none() {
+            self.reconcile_report_intake();
+        }
+        let place_val = params
+            .place
+            .clone()
+            .ok_or_else(|| (-32602, "`place` of report_intake_for is required".to_string(), None))?;
+        let mut told = Vec::new();
+        for one in params.calls.iter().flatten() {
+            let one: Told = serde_json::from_str(one.get()).map_err(|_| {
+                (-32602, "`calls` of report_intake_for is invalid".to_string(), None)
+            })?;
+            told.push(one);
+        }
+        let ask_bytes = postcard::to_allocvec(&ask).unwrap_or_default();
+        let result = match self.run_detached_call(
+            &place_val,
+            side,
+            told.first(),
+            pack_gpu_jobs::verbs::REPORT_PAGE.as_str(),
+            &ask_bytes,
+        ) {
+            Ok(CallAnswer::Done { output, .. }) => {
+                match postcard::from_bytes::<ReportPageSeen>(&output) {
+                    Ok(page) => {
+                        let snapshot = self.gate.store_snapshot();
+                        let mut items = Vec::new();
+                        for item in page.items {
+                            if matches!(item.state, ReportState::Received(_))
+                                && let Some(intake) = crate::report_intake::intake_act_for(
+                                    &snapshot,
+                                    item.order,
+                                    item.report,
+                                )
+                            {
+                                items.push(json!({
+                                    "report": item.report.to_hex(),
+                                    "order": item.order.to_hex(),
+                                    "intake": intake.to_hex(),
+                                }));
+                            }
+                        }
+                        let next = page
+                            .next
+                            .map(|(at, report)| json!([at.0, report.to_hex()]));
+                        json!({"status": "ok", "items": items, "next": next})
+                    }
+                    Err(_) => json!({"status": "denied"}),
+                }
+            }
+            _ => json!({"status": "denied"}),
+        };
+        self.release_challenges(&told);
+        Ok(result)
+    }
+
     fn door_linked(&self) -> Value {
         let packs: Vec<Value> = self
             .linked
@@ -1089,13 +1179,18 @@ impl Host {
                     })
                 })
                 .collect();
-            if reads.len() > 1 && let Some(done) = self.recall_reads(&reads, &span) {
+            if reads.len() > 1 {
+                if reads.iter().any(|r| needs_report_reconcile(&r.verb)) {
+                    self.reconcile_report_intake();
+                }
+                if let Some(done) = self.recall_reads(&reads, &span) {
                 rest = &rest[done.len()..];
                 for (req, answer) in reads.into_iter().zip(done) {
                     trace_call(began, before, req.verb.as_str());
                     answers.push(wrap(self.call_answer(req.verb, answer)));
                 }
                 continue;
+                }
             }
             rest = tail;
             let answered = match serde_json::from_str::<Params>(one.get()) {
@@ -1224,6 +1319,9 @@ impl Host {
         side: Side,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let (call, verb, input, place, presented) = self.call_parts(params, side)?;
+        if needs_report_reconcile(&verb) {
+            self.reconcile_report_intake();
+        }
         let called = verb.clone();
         let answer = match presented {
             Some(presented) => self.call(CallReq { call, verb, input, presented, for_whom: None, place }),
@@ -2067,4 +2165,15 @@ mod tests {
             .expect_err("refused");
         assert_eq!(data.expect("data").get("opening_key"), None);
     }
+}
+
+fn needs_report_reconcile(verb: &Name) -> bool {
+    matches!(
+        verb.as_str(),
+        "gpu.report.page"
+            | "gpu.report.ack"
+            | "gpu.report.handover"
+            | "gpu.order.status"
+            | "gpu.result.read"
+    )
 }

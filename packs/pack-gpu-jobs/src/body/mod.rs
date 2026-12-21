@@ -7,6 +7,7 @@ mod orders;
 mod place_exit;
 mod placing;
 mod renting;
+mod reports;
 mod results;
 mod serving;
 mod steer;
@@ -279,6 +280,7 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
             n if n.is_under(&kinds::ORDER) => order_verb(&call, name),
             n if n.is_under(&kinds::RESULT) => results::verb(&call, name),
+            n if n.is_under(&kinds::REPORT) => reports::verb(&call, name),
             n if n == &fleet::REPORT => fleet::report(&call),
             n if n == &fleet::OBSERVE => fleet::observe(&call),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),

@@ -72,6 +72,13 @@ pub mod names {
     pub const RESULT_SEEN: Name = Name::new("gpu.form.result_seen");
     pub const REPORT_FOUND: Name = Name::new("gpu.form.report_found");
     pub const DELIVERY: Name = Name::new("gpu.form.delivery");
+    pub const ORDER_STATUS_SEEN: Name = Name::new("gpu.form.order_status_seen");
+    pub const REPORT_PAGE_ASK: Name = Name::new("gpu.form.report_page_ask");
+    pub const REPORT_PAGE_SEEN: Name = Name::new("gpu.form.report_page_seen");
+    pub const REPORT_INTAKE: Name = Name::new("gpu.form.report_intake");
+    pub const REPORT_ACK: Name = Name::new("gpu.form.report_ack");
+    pub const REPORT_HANDOVER: Name = Name::new("gpu.form.report_handover");
+    pub const REPORT_ID: Name = Name::new("gpu.form.report_id");
 }
 
 // ---- The typed request ----
@@ -1311,6 +1318,87 @@ pub struct ResultSeen {
     pub unread: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusPhase {
+    Waiting,
+    PlacedNoAttempt,
+    Asked,
+    Running,
+    Stopping,
+    Unconfirmed,
+    Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportState {
+    None,
+    Unread(Id),
+    Received(Id),
+    Acked(Id),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderStatusSeen {
+    pub order: Id,
+    pub phase: StatusPhase,
+    pub machine: Option<Id>,
+    pub observed: Moment,
+    pub latest: Option<AttemptRow>,
+    pub blocker: Option<Blocker>,
+    pub reason: Option<Name>,
+    pub remaining_ms: Option<u64>,
+    pub reservation: Option<Id>,
+    pub maximum: Option<u64>,
+    pub result: Option<Id>,
+    pub delivery: Option<Delivery>,
+    pub report: ReportState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportPageAsk {
+    pub after: Option<(Moment, Id)>,
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportItem {
+    pub at: Moment,
+    pub report: Id,
+    pub order: Id,
+    pub handle: Id,
+    pub state: ReportState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportPageSeen {
+    pub items: Vec<ReportItem>,
+    pub next: Option<(Moment, Id)>,
+    pub unread_total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportIntake {
+    pub report: Id,
+    pub lead: Id,
+    pub opening: Id,
+    pub receipt: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportAck {
+    pub report: Id,
+    pub intake: Id,
+    pub key: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportHandover {
+    pub report: Id,
+    pub from: Id,
+    pub to: Id,
+    pub revision: Id,
+}
+
 /// The input and output forms of the verbs and the three ports, once per declared name.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<()>(names::NOTHING);
@@ -1372,4 +1460,11 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ResultSeen>(names::RESULT_SEEN);
     w.form::<Option<Report>>(names::REPORT_FOUND);
     w.form::<Delivery>(names::DELIVERY);
+    w.form::<OrderStatusSeen>(names::ORDER_STATUS_SEEN);
+    w.form::<ReportPageAsk>(names::REPORT_PAGE_ASK);
+    w.form::<ReportPageSeen>(names::REPORT_PAGE_SEEN);
+    w.form::<ReportIntake>(names::REPORT_INTAKE);
+    w.form::<ReportAck>(names::REPORT_ACK);
+    w.form::<ReportHandover>(names::REPORT_HANDOVER);
+    w.form::<Id>(names::REPORT_ID);
 }
