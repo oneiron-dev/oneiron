@@ -187,7 +187,12 @@ fn cohort(
     id: Id,
     order: &OrderRow,
 ) -> (Option<Place>, Option<Id>) {
-    if worlds.is_empty() {
+    if worlds.is_empty()
+        && call
+            .view
+            .get(&part(crate::fleet::wake::INTAKE, id, &[]))
+            .is_none()
+    {
         return (None, None);
     }
     let place = call
@@ -432,6 +437,13 @@ impl PassState<'_> {
         else {
             return Ok(FitOutcome::Skip);
         };
+        let resident = pinned.pin.scope_form == crate::fleet::wake::RESIDENT;
+        if resident && !super::orders::wake::current(self.call, job.id, &job.order) {
+            return Ok(FitOutcome::Blocked(vec![blocker::because(
+                words::INVALID_BINDING,
+                None,
+            )]));
+        }
         let per_machine: Vec<Vec<Blocker>> = self
             .offers
             .iter()
@@ -449,7 +461,7 @@ impl PassState<'_> {
             .map(|((machine, offer), _)| (*machine, offer))
             .collect();
         // Looking ahead must never ask a decider. Only the actual turn may do so.
-        let default_only = probe || job.order.limits.machines.len() == 1;
+        let default_only = probe || resident || job.order.limits.machines.len() == 1;
         if let Some(chosen) = choice::choose(
             self.call,
             job.id,
@@ -460,9 +472,13 @@ impl PassState<'_> {
         ) {
             return Ok(FitOutcome::Ready(chosen));
         }
+        Ok(self.no_fit(job, per_machine, resident))
+    }
+
+    fn no_fit(&self, job: &Waiting, per_machine: Vec<Vec<Blocker>>, resident: bool) -> FitOutcome {
         // No machine fits now. An order that no offered machine can ever run, or that does not wait, is given
         // up. With no offer at all the order waits: a machine's offer is made again at its next pass.
-        if (!per_machine.is_empty() && blocker::never_by_waiting(&per_machine))
+        if (!resident && !per_machine.is_empty() && blocker::never_by_waiting(&per_machine))
             || job.order.wait == Wait::No
         {
             let why = per_machine
@@ -470,7 +486,7 @@ impl PassState<'_> {
                 .flatten()
                 .next()
                 .map_or(words::NO_MACHINE, |reason| reason.word.clone());
-            return Ok(FitOutcome::GiveUp(why));
+            return FitOutcome::GiveUp(why);
         }
         let mut blocked: Vec<Blocker> = per_machine.into_iter().flatten().collect();
         // A machine the order is limited to that offers nothing is not read as idle: it is not ready.
@@ -495,7 +511,7 @@ impl PassState<'_> {
                 clears_at: None,
             });
         }
-        Ok(FitOutcome::Blocked(blocked))
+        FitOutcome::Blocked(blocked)
     }
 
     fn record_blocked(&mut self, job: &Waiting, mut blocked: Vec<Blocker>) -> Result<(), Refusal> {

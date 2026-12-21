@@ -3,6 +3,7 @@
 
 pub mod admission;
 pub mod snapshot;
+pub mod wake;
 pub use snapshot::{Snapshot, assess};
 
 use super::body::{Call, answer, refuse};
@@ -66,6 +67,7 @@ pub(crate) fn with_serving_machine<R>(machine: Id, f: impl FnOnce() -> R) -> R {
 }
 
 pub(crate) fn walk(w: &mut impl core_pack_api::FormWalker) {
+    wake::walk(w);
     w.form::<Sample>(SAMPLE_FORM);
     w.form::<(Id, u32, u32)>(INVENTORY_FORM);
     w.form::<Option<Snapshot>>(SNAPSHOT_FORM);
@@ -82,6 +84,14 @@ pub(crate) fn declare(d: &mut Declaration) {
             &[effects::ROWS],
         )
     };
+    d.kinds
+        .push(KindDecl::new(wake::INTAKE, wake::INTAKE, Shape::Table));
+    d.kinds
+        .iter_mut()
+        .find(|kind| kind.name == kinds::ORDER)
+        .expect("order kind")
+        .erased_with
+        .push(wake::INTAKE);
     d.verbs.extend([
         VerbDecl::read(INVENTORY, INVENTORY_FORM, SNAPSHOT_FORM),
         write(REPORT, SAMPLE_FORM),
@@ -400,6 +410,10 @@ fn live_marks(c: &Call) -> EffectiveMarks {
     live_marks_with_origins(c).0
 }
 
+fn needs_measurement(offer: &OfferRow) -> bool {
+    admission::scope_carries_reader(&offer.facts) || offer.facts.scopes.contains(&wake::RESIDENT)
+}
+
 /// Builds the owner-verified policy observation row written beside `gpu.offer`
 /// in the same commit by `gpu.loop.serve`.
 pub(crate) fn policy_draft(
@@ -421,7 +435,7 @@ pub(crate) fn policy_draft(
         || enrolled.is_some()
         || head.is_some()
         || pending.is_some()
-        || admission::scope_carries_reader(&offer.facts);
+        || needs_measurement(offer);
     let generation = [
         prev.and_then(|p| p.generation),
         enrolled.map(|e| e.highest_generation),
@@ -665,7 +679,7 @@ pub(crate) fn at_offer(
     let (head, head_ok) = read_head_unchecked(c, machine);
     let (pending, pending_ok) = read_authentic_pending(c, machine);
     let (enrolled, enrolled_ok) = read_enrolled(c, machine);
-    let has_reader = admission::scope_carries_reader(&offer.facts);
+    let has_reader = needs_measurement(offer);
     let has_reported_row = head.is_some() || pending.is_some() || enrolled.is_some();
     let any_evidence = has_reported_row || !head_ok || !pending_ok || !enrolled_ok || has_reader;
     let peer = peer_policy(c, machine, offer, any_evidence, has_reported_row, enrolled);
@@ -709,6 +723,14 @@ pub(crate) fn at_offer_live(
     machine: Id,
     offer: &OfferRow,
 ) -> Result<Vec<Blocker>, Refusal> {
+    // No resident permit exists yet. This is a refusal to serve, not a failed
+    // attempt. Even a replicated placement and a ready scope cannot issue it.
+    if pin.scope_form == wake::RESIDENT {
+        return Err(refuse(
+            crate::words::INVALID_BINDING,
+            "resident permit required",
+        ));
+    }
     let marks = live_marks(c);
     let prev_measured = c
         .view
@@ -726,7 +748,7 @@ pub(crate) fn at_offer_live(
         || !pending_ok
         || enrolled.is_some()
         || !enrolled_ok
-        || admission::scope_carries_reader(&offer.facts);
+        || needs_measurement(offer);
     let expected_generation = [
         enrolled.map(|e| e.highest_generation),
         pending.as_ref().map(|p| Generation::of(&p.stamp)),

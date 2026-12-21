@@ -325,6 +325,8 @@ pub mod ports {
 /// The purposes of its ids.
 pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
+    /// A pending wake at one exact place and predecessor generation.
+    pub const WAKE_ORDER: Purpose = Purpose::new("gpu.wake_order");
     /// An order's id, from the id of the placing act.
     pub const ORDER: Purpose = Purpose::new("gpu.order");
     /// A workload's digest, from the bytes of its pin.
@@ -342,7 +344,15 @@ pub mod purposes {
     /// A published delivery report id, from vault and order.
     pub const REPORT: Purpose = Purpose::new("gpu.report");
     pub const ALL: &[Purpose] = &[
-        ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY, UNKNOWN_BOX, RESULT, REPORT,
+        ORDER,
+        ORDER_BY_KEY,
+        WORKLOAD,
+        BOX,
+        ATTEMPT_KEY,
+        UNKNOWN_BOX,
+        RESULT,
+        REPORT,
+        WAKE_ORDER,
     ];
 }
 
@@ -469,21 +479,96 @@ pub mod words {
     pub const REPORT_CONFLICT: Name = Name::new("gpu.report_conflict");
 
     pub const ALL: &[Name] = &[
-        NOT_ISSUER, LANE_CLOSED,
-        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_WORKLOAD, NO_SUCH_ORDER, NO_SUCH_ATTEMPT, NO_SUCH_BOX, NO_SUCH_MACHINE,
-        WORKLOAD_SHAPE, WORKLOAD_WITHDRAWN, ORDER_CLOSED, NEEDS_PLACE_OPEN, REQUEST_ABOVE_WORKLOAD, REQUEST_SHAPE, CUTOFF_NEEDED,
-        ORDER_HELD, ORDER_NOT_HELD, ORDER_CLAIMED, ORDER_NOT_LOCAL,
-        ORDER_STEER_CRITICAL, ORDER_STEER_HIGH, ORDER_STEER_MIDDLE, ORDER_STEER_LOW,
-        NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
-        NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
-        PRESSURE_HIGH, FREE_MEMORY_LOW, PRESSURE_UNKNOWN, FREE_MEMORY_UNKNOWN,
-        RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
-        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, RENT_LABEL_MALFORMED, RENT_DELETE_FAILED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
-        START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
+        NOT_ISSUER,
+        LANE_CLOSED,
+        INPUT_UNREADABLE,
+        NO_SUCH_ENTRY,
+        NO_SUCH_WORKLOAD,
+        NO_SUCH_ORDER,
+        NO_SUCH_ATTEMPT,
+        NO_SUCH_BOX,
+        NO_SUCH_MACHINE,
+        WORKLOAD_SHAPE,
+        WORKLOAD_WITHDRAWN,
+        ORDER_CLOSED,
+        NEEDS_PLACE_OPEN,
+        REQUEST_ABOVE_WORKLOAD,
+        REQUEST_SHAPE,
+        CUTOFF_NEEDED,
+        ORDER_HELD,
+        ORDER_NOT_HELD,
+        ORDER_CLAIMED,
+        ORDER_NOT_LOCAL,
+        ORDER_STEER_CRITICAL,
+        ORDER_STEER_HIGH,
+        ORDER_STEER_MIDDLE,
+        ORDER_STEER_LOW,
+        NO_MACHINE,
+        NOT_THIS_MACHINE,
+        MACHINE_NOT_READY,
+        MACHINE_DRAINING,
+        EXECUTION_OFF,
+        NETWORK_CLOSED,
+        NO_SCOPE,
+        BOUND_MISSING,
+        NO_TOOL,
+        NO_DEVICE,
+        ABOVE_CEILING,
+        DEVICE_BUSY,
+        MEMORY_BUSY,
+        THREADS_BUSY,
+        DISK_SHORT,
+        KEEP_FREE,
+        PRESSURE_HIGH,
+        FREE_MEMORY_LOW,
+        PRESSURE_UNKNOWN,
+        FREE_MEMORY_UNKNOWN,
+        RESUMABLE_ONLY,
+        WARM_INPUT_ABSENT,
+        AFTER_ORDER,
+        CAP_FULL,
+        RETRY_NOT_BEFORE,
+        ATTEMPT_OPEN,
+        ATTEMPT_UNCONFIRMED,
+        WAIT_OVER,
+        NO_ACCOUNT,
+        BOX_HAS_NO_END,
+        NOT_THE_ORDERS_LINE,
+        BOX_STANDS,
+        QUOTE_SHORT,
+        AMOUNT_NOT_THE_QUOTE,
+        QUOTE_STALE,
+        RENT_TERMS_CHANGED,
+        RENT_LABEL_MALFORMED,
+        RENT_DELETE_FAILED,
+        KEY_OF_ANOTHER_ORDER,
+        NO_ORDER_UNDER_KEY,
+        OUTPUTS_NOT_HELD,
+        WRITE_OFF_TOO_EARLY,
+        NEVER_STARTED,
+        START_WINDOW_PASSED,
+        LOST,
+        EXITED,
+        MEMORY_LIMIT,
+        DISK_LIMIT,
+        TIME_LIMIT,
+        STOPPED,
+        REVOKED,
+        OUTPUT_MISMATCH,
+        OUTPUT_GONE,
+        WRITTEN_OFF,
         INVALID_BINDING,
-        DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE, PORT_ROW_NOT_SHOWN,
-        RESULT_CONFLICT, RESULT_PENDING, RESULT_INVALID, RESULT_DENIED, CANCELLED,
-        REPORT_DENIED, REPORT_NOT_READY, REPORT_CONFLICT,
+        DRAIN_NOT_CLEARABLE,
+        PORT_ANSWER_UNREADABLE,
+        PORT_ROW_NOT_SHOWN,
+        RESULT_CONFLICT,
+        RESULT_PENDING,
+        RESULT_INVALID,
+        RESULT_DENIED,
+        CANCELLED,
+        REPORT_DENIED,
+        REPORT_NOT_READY,
+        REPORT_CONFLICT,
     ];
 }
 
@@ -494,6 +579,5 @@ pub fn body() -> GpuBody {
 
 /// Walk the forms of the GPU verbs and ports for the host's door.
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
-    forms::walk(w);
     fleet::walk(w);
 }
