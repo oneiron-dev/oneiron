@@ -396,7 +396,7 @@ fn coalesce(
 
 /// The loop can veto a stale plan, but cannot create or refresh one. Only a
 /// fresh issuer call can coalesce a newer token into the existing order.
-pub(in crate::body) fn current(call: &Call, id: Id, order: &OrderRow) -> bool {
+pub(in super::super) fn current(call: &Call, id: Id, order: &OrderRow) -> bool {
     let Some(row) = call.view.get(&part(INTAKE, id, &[])) else {
         return false;
     };
