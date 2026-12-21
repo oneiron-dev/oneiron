@@ -17,6 +17,7 @@ mod record;
 mod turn;
 
 pub mod handoff;
+pub mod native;
 pub mod returns;
 
 use ClockError::{Busy, InvalidProfile, Unavailable};
@@ -77,8 +78,11 @@ pub struct Profile {
     pub carrier_key: PathBuf,
     pub new: PathBuf,
     pub lead_key: PathBuf,
+    #[serde(default)]
     pub program: PathBuf,
+    #[serde(default)]
     pub harness: PathBuf,
+    #[serde(default)]
     pub resume: String,
     pub table: Option<String>,
     #[serde(
@@ -87,8 +91,16 @@ pub struct Profile {
         deserialize_with = "deserialize_entries"
     )]
     pub entries: Option<Vec<ModelEntry>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "native::deserialize_native"
+    )]
+    pub native: Option<native::NativeReference>,
     #[serde(skip)]
     validated_scope: Option<returns::Scope>,
+    #[serde(skip)]
+    validated_native: Option<native::ValidatedNative>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +344,7 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
         place(table)?;
     }
     p.paths(&profile_path)?;
+    p.validated_native = native::validate(&p)?;
     p.validated_scope = returns::Scope::of(&p);
     Ok(p)
 }
@@ -355,7 +368,11 @@ impl Profile {
             self.seats.is_absolute()
                 && fs::metadata(&self.seats).is_ok_and(|m| m.file_type().is_socket()),
         )?;
-        turn::preflight(&self.program, &self.harness, &self.resume).map_err(|_| InvalidProfile)
+        if self.native.is_none() {
+            turn::preflight(&self.program, &self.harness, &self.resume)
+                .map_err(|_| InvalidProfile)?;
+        }
+        Ok(())
     }
 
     fn store(&self) -> ClockResult<Store> {
@@ -369,6 +386,9 @@ impl Profile {
             if !disjoint(&state, &canon) {
                 return Err(Unavailable);
             }
+        }
+        if self.native.is_some() {
+            native::check_store_disjoint(self, &root, &state)?;
         }
         self.installed()?;
         if !base.try_exists()? {
@@ -432,6 +452,9 @@ impl Profile {
         let lead = self.made(&self.lead_key, &self.lead, "lead")?;
         let carrier = self.made(&self.carrier_key, &self.carrier, "carrier")?;
         valid(lead == carrier)?;
+        if self.native.is_some() {
+            return native::installed(self);
+        }
         turn::preflight(&self.program, &self.harness, &self.resume).map_err(|_| InvalidProfile)?;
         let program = canon_profile(&self.program)?;
         let lead_key = canon_profile(&self.lead_key)?;
@@ -454,6 +477,9 @@ impl Profile {
         valid(probe["error"]["data"]["word"] == "host.door_not_the_owners_side")?;
         let status = ask(&self.seats, "status", &json!({}))?;
         valid(status["result"]["vault"] == self.vault)?;
+        if self.native.is_some() {
+            native::check_grants(self)?;
+        }
         let name = fresh_name();
         let args = json!({"room":self.room,"after":null,"rows":1});
         let reply = self.call(&self.lead_key, "talk.read.room", args, &name)?;
@@ -659,7 +685,7 @@ impl Profile {
     }
 
     fn continuing(&self, c: &Control) -> Option<Wake> {
-        let w = self.fresh(false).ok()??;
+        let w = self.fresh(self.native.is_some()).ok()??;
         (w.live()?.stop_revision == c.stop_revision && !stopping()).then_some(w)
     }
 }
@@ -696,6 +722,20 @@ fn time() -> io::Result<Time> {
 
 impl Profile {
     fn serve(&self, profile_arg: &Path) -> ClockResult<()> {
+        self.serve_with(profile_arg, None)
+    }
+
+    fn serve_with(
+        &self,
+        profile_arg: &Path,
+        mut host: Option<&mut native::NativeHost<'_>>,
+    ) -> ClockResult<()> {
+        if self.native.is_some() {
+            self.installed()?;
+            if let Err(InvalidProfile) = self.prove_lead_within(3 * SECOND) {
+                return Err(InvalidProfile);
+            }
+        }
         let mut store = self.store()?;
         store.recover(None)?;
         let mut arming = true;
@@ -717,7 +757,7 @@ impl Profile {
                 arming = false;
                 if !stopping() {
                     handoff::sweep(self, &store, &read)?;
-                    self.tick(profile_arg, &mut store, read)?;
+                    self.tick_with(profile_arg, &mut store, read, host.as_deref_mut())?;
                 }
             }
             // A long turn never accumulates a debt of missed ticks.
@@ -731,7 +771,18 @@ impl Profile {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn tick(&self, profile_arg: &Path, store: &mut Store, read: Wake) -> ClockResult<()> {
+        self.tick_with(profile_arg, store, read, None)
+    }
+
+    fn tick_with(
+        &self,
+        profile_arg: &Path,
+        store: &mut Store,
+        read: Wake,
+        host: Option<&mut native::NativeHost<'_>>,
+    ) -> ClockResult<()> {
         let Some(original) = read.live().filter(|_| read.due().is_some()) else {
             return Ok(());
         };
@@ -774,18 +825,20 @@ impl Profile {
             return Ok(());
         }
         if store.admit_with(&req, time()?, sample)? == Decision::Admit {
-            self.take(
+            self.take_with(
                 profile_arg,
                 store,
                 &req,
                 c,
                 fresh.entry.as_deref(),
                 after_read,
+                host,
             )?;
         }
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn take(
         &self,
         profile_arg: &Path,
@@ -794,6 +847,20 @@ impl Profile {
         c: &Control,
         expected_entry: Option<&str>,
         before: Instant,
+    ) -> ClockResult<()> {
+        self.take_with(profile_arg, store, req, c, expected_entry, before, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_with(
+        &self,
+        profile_arg: &Path,
+        store: &mut Store,
+        req: &Request,
+        c: &Control,
+        expected_entry: Option<&str>,
+        before: Instant,
+        host: Option<&mut native::NativeHost<'_>>,
     ) -> ClockResult<()> {
         let lost = |s: &mut Store| {
             s.close(&req.session, "no-take", None, None, None)
@@ -811,13 +878,14 @@ impl Profile {
                     && w.takes == req.prior_takes + 1
                     && w.entry.as_deref() == expected_entry =>
             {
-                self.winner(profile_arg, store, req, c, w, receipt)
+                self.winner_with(profile_arg, store, req, c, w, receipt, host)
             }
             _ => store.recover(None).map(drop).map_err(Into::into),
         }
     }
 
-    fn winner(
+    #[allow(clippy::too_many_arguments)]
+    fn winner_with(
         &self,
         profile_arg: &Path,
         store: &mut Store,
@@ -825,6 +893,7 @@ impl Profile {
         c: &Control,
         w: Wake,
         receipt: String,
+        host: Option<&mut native::NativeHost<'_>>,
     ) -> ClockResult<()> {
         let Some(reason) = w
             .line
@@ -847,11 +916,28 @@ impl Profile {
         }
         let mut resolved = resolve_entry(self.entries.as_deref(), w.entry);
         let scope = self.validated_scope.as_ref().ok_or(InvalidProfile)?;
+        let mut carried_holds = Vec::new();
         for hold in scope.outstanding(store.events()).map_err(|_| Unavailable)? {
-            resolved
-                .opening_lines
-                .push(format!("Carrying held: cap ({})", hold.suspension));
+            carried_holds.push(format!("Carrying held: cap ({})", hold.suspension));
         }
+        if let Some(host) = host {
+            return native::run(
+                self,
+                store,
+                req,
+                c,
+                &receipt,
+                w.takes,
+                &reason,
+                &resolved,
+                carried_holds,
+                host,
+            );
+        }
+        if self.native.is_some() {
+            return Err(InvalidProfile);
+        }
+        resolved.opening_lines.extend(carried_holds);
         self.run(profile_arg, store, req, c, &reason, &resolved)
     }
 
@@ -1201,7 +1287,7 @@ fn runner() -> io::Result<()> {
 }
 
 fn stopping() -> bool {
-    STOP.load(Ordering::Acquire)
+    STOP.load(Ordering::Acquire) || native::host_stopping()
 }
 #[cfg(target_os = "linux")]
 extern "C" fn stop(_: i32) {
@@ -1241,12 +1327,37 @@ fn foreground(path: &Path) -> ClockResult<()> {
             return Err(Unavailable);
         }
     }
-    read_profile(path)?.serve(path)
+    let profile = read_profile(path)?;
+    valid(profile.native.is_none())?;
+    profile.serve(path)
 }
 
 #[cfg(not(target_os = "linux"))]
 fn foreground(_path: &Path) -> ClockResult<()> {
     let _ = runner;
+    Err(Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_native(path: &Path, mut host: native::NativeHost<'_>) -> ClockResult<()> {
+    STOP.store(false, Ordering::Release);
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    for sig in [2, 15] {
+        // SAFETY: SIGINT and SIGTERM, static C handler with only a lock-free store.
+        if unsafe { signal(sig, stop as *const () as usize) } == usize::MAX {
+            return Err(Unavailable);
+        }
+    }
+    let _stop_guard = native::HostStopGuard::push(host.stop.clone());
+    let profile = read_profile(path)?;
+    valid(profile.native.is_some() && profile.entries.as_deref().is_some_and(|e| !e.is_empty()))?;
+    profile.serve_with(path, Some(&mut host))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn foreground_native(_path: &Path, _host: native::NativeHost<'_>) -> ClockResult<()> {
     Err(Unavailable)
 }
 
@@ -1257,6 +1368,23 @@ pub fn main(args: &[&str]) -> ExitCode {
             Err(InvalidProfile) => (2, "clock.invalid_profile"),
             Err(Busy) => (1, "clock.busy"),
             Err(Unavailable) => (1, "clock.unavailable"),
+        },
+        _ => (2, "usage: oneiron host clock PROFILE"),
+    };
+    eprintln!("{word}");
+    ExitCode::from(code)
+}
+
+pub fn main_with_native(args: &[&str], host: Option<native::NativeHost<'_>>) -> ExitCode {
+    let (code, word) = match args {
+        [path] if !path.starts_with('-') => match host {
+            Some(host) => match foreground_native(Path::new(path), host) {
+                Ok(()) => return ExitCode::SUCCESS,
+                Err(InvalidProfile) => (2, "clock.invalid_profile"),
+                Err(Busy) => (1, "clock.busy"),
+                Err(Unavailable) => (1, "clock.unavailable"),
+            },
+            None => (2, "clock.invalid_profile"),
         },
         _ => (2, "usage: oneiron host clock PROFILE"),
     };
