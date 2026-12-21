@@ -2335,6 +2335,7 @@ dependencies = [
  "pack-dreamer",
  "pack-git-bridge",
  "pack-gpu-jobs",
+ "pack-keepsake",
  "pack-lens",
  "pack-linux-scope",
  "pack-memory-consolidation",
@@ -4818,6 +4819,31 @@ dependencies = [
  "sha2 0.10.9",
  "url",
  "zip",
+]
+
+[[package]]
+name = "pack-keepsake"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-machine",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-store",
+ "core-vault",
+ "host-node",
+ "pack-budget-presets",
+ "pack-claim-extraction",
+ "pack-notes",
+ "pack-recall-ranking",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

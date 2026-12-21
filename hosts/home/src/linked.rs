@@ -160,6 +160,11 @@ pub fn linked() -> Linked {
             pack_context_folding::declaration(),
             pack_context_folding::body(),
             pack_context_folding::forms,
+        )
+        .pack(
+            pack_keepsake::declaration(),
+            pack_keepsake::body(),
+            pack_keepsake::forms,
         );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's

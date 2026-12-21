@@ -1,0 +1,553 @@
+//! The `keepsake` pack: custody and unanimous parent consent for keeping one copy of a personal
+//! model at a vault place.
+
+pub mod custody;
+mod declaration;
+pub mod forms;
+
+pub use custody::KeepsakeBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::fingerprint::Purpose;
+use core_pack_api::base::register::Name;
+
+/// Pack name: every kind, verb, effect, form, and error word sits under `keepsake`.
+pub const PACK: Name = Name::new("keepsake");
+
+/// Purpose for deriving opaque keepsake request identifiers.
+pub const REQUEST_ID_PURPOSE: Purpose = Purpose::new("keepsake.request_id");
+
+/// Declared table kinds (both private `Shape::Table`).
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+
+    /// Local-only pending proposals and parent decisions (`stays_on_one_machine`).
+    pub const DRAFT: Name = Name::new("keepsake.draft");
+    /// Travelling immutable kept records written once at an absent id.
+    pub const KEPT: Name = Name::new("keepsake.kept");
+    /// Core person entity kind bound via lineage and `goes_with`.
+    pub const PERSON: Name = Name::new("people.person");
+}
+
+/// Declared unguarded effects.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+
+    pub const ROWS: Name = Name::new("keepsake.rows");
+}
+
+/// Declared direct-only public verbs.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+
+    pub const LIST: Name = Name::new("keepsake.list");
+    pub const READ: Name = Name::new("keepsake.read");
+    pub const PROPOSE: Name = Name::new("keepsake.propose");
+    pub const YES: Name = Name::new("keepsake.yes");
+    pub const NO: Name = Name::new("keepsake.no");
+}
+
+/// Declared pack refusal words.
+pub mod words {
+    use core_pack_api::base::register::Name;
+
+    pub const INVALID: Name = Name::new("keepsake.invalid");
+    pub const UNAVAILABLE: Name = Name::new("keepsake.unavailable");
+    pub const NOT_PARENT: Name = Name::new("keepsake.not_parent");
+}
+
+/// Returns the compiled body for `pack-keepsake`.
+pub fn body() -> KeepsakeBody {
+    KeepsakeBody::new()
+}
+
+/// Walks every wire form named by `declaration()`, once each.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::custody::{
+        FIXED_YES_SENTENCE, MODEL_FILE_NAME, canonical_parents, derive_request_id,
+        is_valid_gguf_v3, validate_file_bytes, validate_proposal,
+    };
+    use crate::forms::{
+        DecisionArgs, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, ProposalFile, ReadReply,
+        Reply, ReplyState, Summary, SummaryState, WhichArgs,
+    };
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::decls::grant::roles;
+    use core_pack_api::rows::scope::{Moment, Place};
+    use core_pack_api::rows::store::{BlobHash, Shape};
+    use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom, Version};
+    use host_node::forms::Forms;
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+    use std::collections::BTreeSet;
+
+    fn sample_id(label: &str) -> Id {
+        Id::of(Purpose::new("keepsake.unit_test"), &[label.as_bytes()])
+    }
+
+    fn valid_gguf_bytes(extra: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(8 + extra.len());
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(extra);
+        bytes
+    }
+
+    #[test]
+    fn declaration_contract_and_form_walk() {
+        let decl = declaration();
+        assert_eq!(decl.name, Name::new("keepsake"));
+        assert_eq!(decl.version, Version::new(0, 1, 0));
+        assert_eq!(decl.body, BodyForm::Compiled);
+        assert_eq!(decl.content_hash(), declaration().content_hash());
+        assert!(decl.hooks.is_empty());
+        assert!(decl.jobs.is_empty());
+        assert!(decl.hears.is_empty());
+
+        let verb_names: Vec<Name> = decl.verbs.iter().map(|v| v.name.clone()).collect();
+        assert_eq!(
+            verb_names,
+            vec![
+                verbs::LIST,
+                verbs::READ,
+                verbs::PROPOSE,
+                verbs::YES,
+                verbs::NO,
+            ]
+        );
+        for verb in &decl.verbs {
+            assert_eq!(verb.place, PlaceFrom::Call);
+            assert!(
+                decl.is_direct_only(verb),
+                "{} must be direct-only",
+                verb.name
+            );
+            if verb.name == verbs::LIST || verb.name == verbs::READ {
+                assert_eq!(verb.access, Access::Read);
+                assert_eq!(verb.power, verbs::READ);
+            } else {
+                match &verb.access {
+                    Access::Write { undo, .. } => assert!(undo.verb().is_none()),
+                    Access::Read => panic!("{} must be a write", verb.name),
+                }
+                assert_eq!(verb.effects, vec![effects::ROWS]);
+                let expected_power = if verb.name == verbs::PROPOSE {
+                    verbs::PROPOSE
+                } else {
+                    verbs::READ
+                };
+                assert_eq!(verb.power, expected_power);
+            }
+        }
+
+        let member_preset = decl
+            .words
+            .role_presets
+            .iter()
+            .find(|p| p.role == roles::MEMBER)
+            .expect("Member role preset");
+        assert!(member_preset.powers.contains(&verbs::READ));
+        assert!(
+            decl.words
+                .role_presets
+                .iter()
+                .all(|p| !p.powers.contains(&verbs::PROPOSE))
+        );
+
+        let draft = decl
+            .kinds
+            .iter()
+            .find(|k| k.name == kinds::DRAFT)
+            .expect("keepsake.draft");
+        assert_eq!(draft.shape, Shape::Table);
+        assert!(!draft.travels());
+
+        let kept = decl
+            .kinds
+            .iter()
+            .find(|k| k.name == kinds::KEPT)
+            .expect("keepsake.kept");
+        assert_eq!(kept.shape, Shape::Table);
+        assert!(kept.travels());
+
+        assert_eq!(
+            decl.words.error_words,
+            vec![words::INVALID, words::UNAVAILABLE, words::NOT_PARENT]
+        );
+
+        let mut walk = FormNames::default();
+        crate::forms(&mut walk);
+        assert_eq!(walk.against(&decl), Ok(7));
+    }
+
+    #[test]
+    fn host_node_forms_round_trip_and_strict_json_checks() {
+        let core = core_gate::tables::core_decl().expect("core declaration");
+        let decl = declaration();
+        let forms = Forms::of(&core, &[decl], &[crate::forms]);
+
+        // keepsake.list
+        let list_in = forms
+            .rpc_request_bytes(&verbs::LIST, json!({}))
+            .expect("binding")
+            .expect("valid {}");
+        assert_eq!(
+            postcard::from_bytes::<PlaceArgs>(&list_in),
+            Ok(PlaceArgs {})
+        );
+        assert!(
+            forms
+                .rpc_request_bytes(&verbs::LIST, json!({"extra": 1}))
+                .expect("binding")
+                .is_err()
+        );
+
+        let id = sample_id("k1");
+        let p1 = sample_id("p1");
+        let keeper = sample_id("keeper");
+        let place = Place::whole_world(sample_id("world"));
+        let bytes = valid_gguf_bytes(b"weights");
+        let hash = BlobHash::of(&bytes);
+        let corpus_hash = BlobHash::of(b"corpus");
+
+        // keepsake.propose
+        let propose_json = json!({
+            "name": "Winter Keepsake",
+            "parents": [p1.to_hex()],
+            "corpus_hash": corpus_hash.to_hex(),
+            "items": 42u64,
+            "file": {
+                "name": MODEL_FILE_NAME,
+                "hash": hash.to_hex(),
+                "size": bytes.len() as u64,
+                "bytes": bytes,
+            }
+        });
+        let propose_bytes = forms
+            .rpc_request_bytes(&verbs::PROPOSE, propose_json)
+            .expect("binding")
+            .expect("valid proposal");
+        let decoded: ProposalArgs = postcard::from_bytes(&propose_bytes).expect("decodes");
+        assert_eq!(decoded.name, "Winter Keepsake");
+        assert_eq!(decoded.file.hash, hash);
+
+        // Uppercase hash must be rejected in JSON.
+        let bad_hash = json!({
+            "name": "Winter Keepsake",
+            "parents": [p1.to_hex()],
+            "corpus_hash": corpus_hash.to_hex().to_uppercase(),
+            "items": 42u64,
+            "file": {
+                "name": MODEL_FILE_NAME,
+                "hash": hash.to_hex(),
+                "size": bytes.len() as u64,
+                "bytes": bytes,
+            }
+        });
+        assert!(
+            forms
+                .rpc_request_bytes(&verbs::PROPOSE, bad_hash)
+                .expect("binding")
+                .is_err()
+        );
+
+        // Unknown field rejected.
+        let unknown = json!({"id": id.to_hex(), "unexpected": true});
+        assert!(
+            forms
+                .rpc_request_bytes(&verbs::READ, unknown)
+                .expect("binding")
+                .is_err()
+        );
+
+        // Duplicate key rejected by serde_json + serde.
+        let dup_raw = format!(r#"{{"id":"{}","id":"{}"}}"#, id.to_hex(), id.to_hex());
+        assert!(serde_json::from_str::<WhichArgs>(&dup_raw).is_err());
+
+        // keepsake.yes & keepsake.no & outputs
+        let yes_bytes = forms
+            .rpc_request_bytes(
+                &verbs::YES,
+                json!({"id": id.to_hex(), "words": FIXED_YES_SENTENCE}),
+            )
+            .expect("binding")
+            .expect("valid decision");
+        assert_eq!(
+            postcard::from_bytes::<DecisionArgs>(&yes_bytes)
+                .unwrap()
+                .words,
+            FIXED_YES_SENTENCE
+        );
+
+        let no_bytes = forms
+            .rpc_request_bytes(&verbs::NO, json!({"id": id.to_hex()}))
+            .expect("binding")
+            .expect("valid which");
+        assert_eq!(postcard::from_bytes::<WhichArgs>(&no_bytes).unwrap().id, id);
+
+        let summary = Summary {
+            id,
+            name: "Winter Keepsake".into(),
+            parents: vec![p1],
+            place,
+            date: Moment(100),
+            made: Made { outside: keeper },
+            size: 15,
+            state: SummaryState::Proposed,
+        };
+        let list_out = forms
+            .rpc_result_value(
+                &verbs::LIST,
+                &postcard::to_allocvec(&ListReply {
+                    items: vec![summary.clone()],
+                })
+                .unwrap(),
+            )
+            .expect("list json");
+        assert_eq!(list_out["items"][0]["state"], "proposed");
+        assert_eq!(
+            list_out["items"][0]["made"],
+            json!({"outside": keeper.to_hex()})
+        );
+
+        let read_reply = ReadReply {
+            summary,
+            corpus_hash,
+            items: 42,
+            keeper,
+            proposed_at: Moment(100),
+            kept_at: None,
+            file: FileMeta {
+                name: MODEL_FILE_NAME.into(),
+                hash,
+                size: 15,
+            },
+            agreed: vec![],
+            words: FIXED_YES_SENTENCE.into(),
+        };
+        let read_out = forms
+            .rpc_result_value(&verbs::READ, &postcard::to_allocvec(&read_reply).unwrap())
+            .expect("read json");
+        assert_eq!(read_out["corpus_hash"], corpus_hash.to_hex());
+        assert_eq!(read_out["file"]["hash"], hash.to_hex());
+        assert!(read_out["file"].get("bytes").is_none());
+        assert_eq!(read_out["kept_at"], Value::Null);
+        assert_eq!(read_out["words"], FIXED_YES_SENTENCE);
+
+        for (state, expected) in [
+            (ReplyState::Proposed, "proposed"),
+            (ReplyState::Kept, "kept"),
+            (ReplyState::Ended, "ended"),
+        ] {
+            let reply_out = forms
+                .rpc_result_value(
+                    &verbs::YES,
+                    &postcard::to_allocvec(&Reply { id, state }).unwrap(),
+                )
+                .expect("reply json");
+            assert_eq!(reply_out["state"], expected);
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Yes { who: usize, exact_words: bool },
+        No { who: usize },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ModelState {
+        Proposed,
+        Kept,
+        Ended,
+    }
+
+    proptest! {
+        #[test]
+        fn prop_gguf_v3_and_file_validation(
+            extra in proptest::collection::vec(any::<u8>(), 0..64),
+            bad_magic in any::<[u8; 4]>(),
+            bad_ver in any::<u32>(),
+        ) {
+            let good = valid_gguf_bytes(&extra);
+            prop_assert!(is_valid_gguf_v3(&good));
+            let hash = BlobHash::of(&good);
+            prop_assert!(validate_file_bytes(MODEL_FILE_NAME, hash, good.len() as u64, &good).is_ok());
+
+            // Wrong filename rejected.
+            prop_assert_eq!(
+                validate_file_bytes("other.gguf", hash, good.len() as u64, &good).unwrap_err().word,
+                words::INVALID
+            );
+            // Wrong size rejected.
+            prop_assert_eq!(
+                validate_file_bytes(MODEL_FILE_NAME, hash, good.len() as u64 + 1, &good).unwrap_err().word,
+                words::INVALID
+            );
+            // Wrong digest rejected.
+            let mut wrong_hash = hash;
+            wrong_hash.0[0] ^= 0xff;
+            prop_assert_eq!(
+                validate_file_bytes(MODEL_FILE_NAME, wrong_hash, good.len() as u64, &good).unwrap_err().word,
+                words::INVALID
+            );
+
+            // Mutated magic or version rejected.
+            if &bad_magic != b"GGUF" {
+                let mut mutated = good.clone();
+                mutated[..4].copy_from_slice(&bad_magic);
+                prop_assert!(!is_valid_gguf_v3(&mutated));
+                let mh = BlobHash::of(&mutated);
+                prop_assert_eq!(
+                    validate_file_bytes(MODEL_FILE_NAME, mh, mutated.len() as u64, &mutated).unwrap_err().word,
+                    words::INVALID
+                );
+            }
+            if bad_ver != 3 {
+                let mut mutated = good.clone();
+                mutated[4..8].copy_from_slice(&bad_ver.to_le_bytes());
+                prop_assert!(!is_valid_gguf_v3(&mutated));
+            }
+        }
+
+        #[test]
+        fn prop_parents_canonical_and_id_entropy(
+            seeds in proptest::collection::hash_set(any::<u16>(), 1..8),
+            r1 in any::<[u8; 32]>(),
+            r2 in any::<[u8; 32]>(),
+        ) {
+            let mut ids: Vec<Id> = seeds
+                .into_iter()
+                .map(|s| Id::of(Purpose::new("keepsake.prop.p"), &[&s.to_le_bytes()]))
+                .collect();
+            let sorted_a = canonical_parents(&ids).expect("distinct non-empty");
+            ids.reverse();
+            let sorted_b = canonical_parents(&ids).expect("distinct reversed");
+            prop_assert_eq!(&sorted_a, &sorted_b);
+            prop_assert!(sorted_a.windows(2).all(|w| w[0].to_stored() < w[1].to_stored()));
+
+            // Adding a duplicate parent fails keepsake.invalid.
+            let mut with_dup = sorted_a.clone();
+            with_dup.push(sorted_a[0]);
+            prop_assert_eq!(canonical_parents(&with_dup).unwrap_err().word, words::INVALID);
+
+            let bytes = valid_gguf_bytes(b"ok");
+            let file_hash = BlobHash::of(&bytes);
+            let proposal = ProposalArgs {
+                name: "Model".into(),
+                parents: ids,
+                corpus_hash: BlobHash::of(b"c"),
+                items: 7,
+                file: ProposalFile {
+                    name: MODEL_FILE_NAME.into(),
+                    hash: file_hash,
+                    size: bytes.len() as u64,
+                    bytes,
+                },
+            };
+            let v = validate_proposal(&proposal).expect("valid");
+            let place = Place::whole_world(sample_id("w"));
+            let proposer = sample_id("proposer");
+            let id1 = derive_request_id(&r1, &v, &place, proposer, Moment(10));
+            let id2 = derive_request_id(&r2, &v, &place, proposer, Moment(10));
+            if r1 != r2 {
+                prop_assert_ne!(id1, id2);
+            } else {
+                prop_assert_eq!(id1, id2);
+            }
+        }
+
+        #[test]
+        fn prop_plain_hash_strict_hex(raw in any::<[u8; 32]>()) {
+            let hash = BlobHash(raw);
+            let meta = FileMeta {
+                name: MODEL_FILE_NAME.into(),
+                hash,
+                size: 8,
+            };
+            let encoded_json = serde_json::to_string(&meta).expect("json");
+            let back: FileMeta = serde_json::from_str(&encoded_json).expect("back");
+            prop_assert_eq!(back.hash, hash);
+
+            let encoded_bin = postcard::to_allocvec(&meta).expect("bin");
+            let back_bin: FileMeta = postcard::from_bytes(&encoded_bin).expect("back bin");
+            prop_assert_eq!(back_bin.hash, hash);
+
+            let hex = hash.to_hex();
+            if hex.bytes().any(|b| b.is_ascii_alphabetic()) {
+                let upper = json!({"name": MODEL_FILE_NAME, "hash": hex.to_uppercase(), "size": 8});
+                prop_assert!(serde_json::from_value::<FileMeta>(upper).is_err());
+            }
+        }
+
+        #[test]
+        fn prop_unanimous_consent_laws(
+            parent_count in 1usize..=5,
+            steps in proptest::collection::vec(
+                prop_oneof![
+                    (0usize..7, any::<bool>()).prop_map(|(who, exact_words)| Op::Yes { who, exact_words }),
+                    (0usize..7).prop_map(|who| Op::No { who }),
+                ],
+                1..20,
+            )
+        ) {
+            let mut state = ModelState::Proposed;
+            let mut agreed: BTreeSet<usize> = BTreeSet::new();
+
+            // Always starts Proposed with zero implicit agreements (even when parent_count == 1).
+            prop_assert_eq!(state, ModelState::Proposed);
+            prop_assert!(agreed.is_empty());
+
+            for op in steps {
+                match op {
+                    Op::Yes { who, exact_words } => {
+                        if !exact_words {
+                            // Wrong words never change state.
+                            continue;
+                        }
+                        if state != ModelState::Proposed {
+                            // Kept or Ended rejects further yes without changing state.
+                            continue;
+                        }
+                        if who >= parent_count {
+                            // Non-parent never changes state.
+                            continue;
+                        }
+                        if agreed.contains(&who) {
+                            // Duplicate yes never double-counts or finalizes.
+                            continue;
+                        }
+                        agreed.insert(who);
+                        if agreed.len() == parent_count {
+                            state = ModelState::Kept;
+                        }
+                    }
+                    Op::No { who } => {
+                        if state != ModelState::Proposed {
+                            continue;
+                        }
+                        if who >= parent_count {
+                            continue;
+                        }
+                        // Any named parent (even one in `agreed`) ends the pending draft.
+                        state = ModelState::Ended;
+                    }
+                }
+
+                // Invariants after every step:
+                if state == ModelState::Kept {
+                    prop_assert_eq!(agreed.len(), parent_count);
+                }
+                if state == ModelState::Proposed {
+                    prop_assert!(agreed.len() < parent_count);
+                }
+            }
+        }
+    }
+}

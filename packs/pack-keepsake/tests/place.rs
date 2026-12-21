@@ -1,0 +1,463 @@
+//! Exact-place isolation (vault home, project place, dedicated room place), Member Grant vs room
+//! roster enforcement, Member preset scope (`keepsake.read`, not `keepsake.propose`), withheld
+//! standing parent reads, and Home hook pattern non-interference tests for `pack-keepsake`.
+
+use core_gate::core_body::part_a::scope::{self, History, Nothing, RoomAdd};
+use core_gate::types::CallAnswer;
+use core_grant::Reach;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::rows::scope::{Axis, Place};
+use core_pack_api::rows::store::BlobHash;
+use core_pack_api::{ActInput, Declaration, HookAt};
+use pack_keepsake::custody::{FIXED_YES_SENTENCE, MODEL_FILE_NAME};
+use pack_keepsake::forms::{
+    DecisionArgs, ListReply, PlaceArgs, ProposalArgs, ProposalFile, ReadReply, Reply, ReplyState,
+    SummaryState, WhichArgs,
+};
+use pack_keepsake::{body, declaration, verbs, words};
+use proofs_host::{Build, Vault, decode, done};
+use serde::Serialize;
+
+fn test_id(label: &str) -> Id {
+    Id::of(Purpose::new("keepsake.place_test"), &[label.as_bytes()])
+}
+
+fn world_id() -> Id {
+    core_vault::log::log_place().world
+}
+
+fn home() -> Place {
+    Place::whole_world(world_id())
+}
+
+fn room_place() -> Place {
+    Place {
+        relationship: Axis::One(test_id("dedicated-room")),
+        ..home()
+    }
+}
+
+fn gguf_v3(tag: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8 + tag.len());
+    bytes.extend_from_slice(b"GGUF");
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(tag);
+    bytes
+}
+
+fn proposal(name: &str, parents: Vec<Id>, bytes: Vec<u8>) -> ProposalArgs {
+    let hash = BlobHash::of(&bytes);
+    ProposalArgs {
+        name: name.into(),
+        parents,
+        corpus_hash: BlobHash::of(b"place-corpus"),
+        items: 5,
+        file: ProposalFile {
+            name: MODEL_FILE_NAME.into(),
+            hash,
+            size: bytes.len() as u64,
+            bytes,
+        },
+    }
+}
+
+fn refusal_of(answer: CallAnswer) -> Refusal {
+    match answer {
+        CallAnswer::Refused { refusal, .. } => refusal,
+        other => panic!("expected refusal, got {other:?}"),
+    }
+}
+
+fn scope_move(vault: &mut Vault, at: Place, verb: Name, args: &impl Serialize) -> CallAnswer {
+    let input = ActInput {
+        place: Some(at),
+        args: postcard::to_allocvec(args).expect("scope args"),
+        ..ActInput::default()
+    };
+    vault.owner_frame(verb, input, at)
+}
+
+fn open_vault() -> (Vault, Place, Place, Id) {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    vault.never_ask_for_reversible_work();
+
+    let project = vault.start_project("Studio", world_id());
+    let room_at = room_place();
+    let made = scope_move(&mut vault, room_at, scope::MAKE_ROOM, &Nothing);
+    let room_id: Id = decode(&done(made, &scope::MAKE_ROOM).0);
+    (vault, project, room_at, room_id)
+}
+
+#[test]
+fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads() {
+    let (mut vault, project, room_at, room_id) = open_vault();
+    let owner = vault.owner_person().0;
+    let alice = vault.let_in("Alice", Some(home()));
+    let room_only = vault.let_in("RoomMember", Some(room_at));
+
+    // Add room_only to the room roster too, while keeping their Grant strictly at `room_at`
+    // (so `people.person` rows at `whole_world` are withheld from `room_only`).
+    let added = scope_move(
+        &mut vault,
+        room_at,
+        scope::ADD_TO_ROOM,
+        &RoomAdd {
+            room: room_id,
+            who: room_only.person.0,
+            history: History::Full,
+            role: None,
+        },
+    );
+    vault.done_or_confirmed(added, &scope::ADD_TO_ROOM);
+
+    // Create two keepsakes at home (one kept, one draft), one at project, one at room.
+    let home_kept_prop: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal("Home Kept", vec![owner], gguf_v3(b"home-kept")),
+        home(),
+    );
+    let _: Reply = vault.owner(
+        verbs::YES,
+        &DecisionArgs {
+            id: home_kept_prop.id,
+            words: FIXED_YES_SENTENCE.into(),
+        },
+        home(),
+    );
+    let home_draft: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal("Home Draft", vec![alice.person.0], gguf_v3(b"home-draft")),
+        home(),
+    );
+
+    let proj_draft: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal(
+            "Project Draft",
+            vec![alice.person.0],
+            gguf_v3(b"proj-draft"),
+        ),
+        project,
+    );
+
+    let room_kept_prop: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal("Room Kept", vec![owner], gguf_v3(b"room-kept")),
+        room_at,
+    );
+    let _: Reply = vault.owner(
+        verbs::YES,
+        &DecisionArgs {
+            id: room_kept_prop.id,
+            words: FIXED_YES_SENTENCE.into(),
+        },
+        room_at,
+    );
+
+    // `keepsake.list` at `home` returns ONLY `home`'s entries (sorted by id ascending),
+    // never enumerating child `project` or `room_at` places.
+    let home_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, home());
+    let mut expected_home_ids = vec![home_kept_prop.id, home_draft.id];
+    expected_home_ids.sort();
+    let got_home_ids: Vec<Id> = home_list.items.iter().map(|s| s.id).collect();
+    assert_eq!(got_home_ids, expected_home_ids);
+    assert!(home_list.items.iter().all(|s| s.place == home()));
+
+    // `keepsake.list` at `project` sees ONLY `proj_draft`.
+    let proj_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, project);
+    assert_eq!(proj_list.items.len(), 1);
+    assert_eq!(proj_list.items[0].id, proj_draft.id);
+    assert_eq!(proj_list.items[0].place, project);
+
+    // `keepsake.list` at `room_at` sees ONLY `room_kept_prop`.
+    let room_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, room_at);
+    assert_eq!(room_list.items.len(), 1);
+    assert_eq!(room_list.items[0].id, room_kept_prop.id);
+    assert_eq!(room_list.items[0].place, room_at);
+
+    // Cross-place read / yes / no ALL fail `keepsake.unavailable`.
+    assert_eq!(
+        refusal_of(vault.owner_answer(verbs::READ, &WhichArgs { id: proj_draft.id }, home())).word,
+        words::UNAVAILABLE
+    );
+    assert_eq!(
+        refusal_of(vault.owner_answer(
+            verbs::READ,
+            &WhichArgs {
+                id: room_kept_prop.id
+            },
+            home()
+        ))
+        .word,
+        words::UNAVAILABLE
+    );
+    assert_eq!(
+        refusal_of(vault.owner_answer(
+            verbs::READ,
+            &WhichArgs {
+                id: home_kept_prop.id
+            },
+            project
+        ))
+        .word,
+        words::UNAVAILABLE
+    );
+    assert_eq!(
+        refusal_of(vault.call_as(
+            &alice.key,
+            verbs::YES,
+            &DecisionArgs {
+                id: proj_draft.id,
+                words: FIXED_YES_SENTENCE.into(),
+            },
+            home(),
+        ))
+        .word,
+        words::UNAVAILABLE
+    );
+    assert_eq!(
+        refusal_of(vault.call_as(
+            &alice.key,
+            verbs::NO,
+            &WhichArgs { id: proj_draft.id },
+            room_at,
+        ))
+        .word,
+        words::UNAVAILABLE
+    );
+
+    // `room_only` holds Member Grant strictly at `room_at`: parent `people.person` row sits at
+    // `whole_world` (withheld-but-standing, not gone), so `room_only` CAN list and read at `room_at`.
+    let member_room_list: ListReply = decode(
+        &done(
+            vault.call_as(&room_only.key, verbs::LIST, &PlaceArgs {}, room_at),
+            &verbs::LIST,
+        )
+        .0,
+    );
+    assert_eq!(member_room_list.items.len(), 1);
+    assert_eq!(member_room_list.items[0].id, room_kept_prop.id);
+    assert_eq!(member_room_list.items[0].state, SummaryState::Kept);
+
+    let member_room_read: ReadReply = decode(
+        &done(
+            vault.call_as(
+                &room_only.key,
+                verbs::READ,
+                &WhichArgs {
+                    id: room_kept_prop.id,
+                },
+                room_at,
+            ),
+            &verbs::READ,
+        )
+        .0,
+    );
+    assert_eq!(member_room_read.summary.id, room_kept_prop.id);
+    assert_eq!(member_room_read.words, FIXED_YES_SENTENCE);
+
+    // Narrower Grant refused outside its place: `room_only` cannot read or list at `home` or `project`.
+    for outside_place in [home(), project] {
+        let r =
+            refusal_of(vault.call_as(&room_only.key, verbs::LIST, &PlaceArgs {}, outside_place));
+        assert_ne!(r.word, words::INVALID);
+    }
+}
+
+#[test]
+fn roster_without_grant_refused_and_member_preset_grants_read_not_propose() {
+    let (mut vault, _project, room_at, room_id) = open_vault();
+    let owner = vault.owner_person().0;
+
+    // 1. Person on room roster ONLY (NO Grant at all).
+    let roster_only = vault.let_in("RosterOnly", None);
+    let added = scope_move(
+        &mut vault,
+        room_at,
+        scope::ADD_TO_ROOM,
+        &RoomAdd {
+            room: room_id,
+            who: roster_only.person.0,
+            history: History::Full,
+            role: None,
+        },
+    );
+    vault.done_or_confirmed(added, &scope::ADD_TO_ROOM);
+
+    let room_draft: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal(
+            "Room Draft",
+            vec![roster_only.person.0],
+            gguf_v3(b"roster-check"),
+        ),
+        room_at,
+    );
+
+    // Every keepsake verb is refused by the Gate without a Grant covering `room_at`.
+    assert!(matches!(
+        vault.call_as(&roster_only.key, verbs::LIST, &PlaceArgs {}, room_at),
+        CallAnswer::Refused { .. }
+    ));
+    assert!(matches!(
+        vault.call_as(
+            &roster_only.key,
+            verbs::READ,
+            &WhichArgs { id: room_draft.id },
+            room_at
+        ),
+        CallAnswer::Refused { .. }
+    ));
+    assert!(matches!(
+        vault.call_as(
+            &roster_only.key,
+            verbs::YES,
+            &DecisionArgs {
+                id: room_draft.id,
+                words: FIXED_YES_SENTENCE.into(),
+            },
+            room_at
+        ),
+        CallAnswer::Refused { .. }
+    ));
+    assert!(matches!(
+        vault.call_as(
+            &roster_only.key,
+            verbs::NO,
+            &WhichArgs { id: room_draft.id },
+            room_at
+        ),
+        CallAnswer::Refused { .. }
+    ));
+
+    // 2. Member Grant includes `keepsake.read` (list, read, yes, no), NOT `keepsake.propose`.
+    let member = vault.let_in("Member", Some(home()));
+    let home_draft: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal(
+            "Member Draft",
+            vec![member.person.0],
+            gguf_v3(b"member-preset"),
+        ),
+        home(),
+    );
+
+    // Member CAN list, read, yes, no via the Member preset (`keepsake.read`).
+    let listed: ListReply = decode(
+        &done(
+            vault.call_as(&member.key, verbs::LIST, &PlaceArgs {}, home()),
+            &verbs::LIST,
+        )
+        .0,
+    );
+    assert_eq!(listed.items.len(), 1);
+
+    let read: ReadReply = decode(
+        &done(
+            vault.call_as(
+                &member.key,
+                verbs::READ,
+                &WhichArgs { id: home_draft.id },
+                home(),
+            ),
+            &verbs::READ,
+        )
+        .0,
+    );
+    assert_eq!(read.summary.id, home_draft.id);
+
+    // Member CANNOT call `keepsake.propose` without an explicit `keepsake.propose` Grant.
+    assert!(matches!(
+        vault.call_as(
+            &member.key,
+            verbs::PROPOSE,
+            &proposal("Blocked", vec![owner], gguf_v3(b"blocked-propose")),
+            home(),
+        ),
+        CallAnswer::Refused { .. }
+    ));
+
+    // Member CAN vote `keepsake.no` (covered by `keepsake.read`) on their own draft.
+    let ended: Reply = decode(
+        &done(
+            vault.call_as(
+                &member.key,
+                verbs::NO,
+                &WhichArgs { id: home_draft.id },
+                home(),
+            ),
+            &verbs::NO,
+        )
+        .0,
+    );
+    assert_eq!(ended.state, ReplyState::Ended);
+
+    // Once granted `keepsake.propose` explicitly, Member CAN propose.
+    vault.give(
+        Holder::person(member.person),
+        None,
+        &[verbs::PROPOSE],
+        Reach::At(home()),
+    );
+    let proposed: Reply = decode(
+        &done(
+            vault.call_as(
+                &member.key,
+                verbs::PROPOSE,
+                &proposal(
+                    "Allowed",
+                    vec![member.person.0],
+                    gguf_v3(b"allowed-propose"),
+                ),
+                home(),
+            ),
+            &verbs::PROPOSE,
+        )
+        .0,
+    );
+    assert_eq!(proposed.state, ReplyState::Proposed);
+}
+
+#[test]
+fn no_home_linked_hook_matches_any_keepsake_verb() {
+    let probe_verbs = [
+        verbs::LIST,
+        verbs::READ,
+        verbs::PROPOSE,
+        verbs::YES,
+        verbs::NO,
+        Name::new("keepsake.talk"),
+    ];
+    let declarations: Vec<Declaration> = vec![
+        core_gate::tables::core_decl().expect("core declaration"),
+        declaration(),
+        pack_notes::declaration(),
+        pack_recall_ranking::declaration(),
+        pack_claim_extraction::declaration(),
+        pack_budget_presets::declaration(),
+    ];
+
+    for decl in &declarations {
+        for hook in &decl.hooks {
+            let selector = match &hook.at {
+                HookAt::Before(verb_selector) | HookAt::After(verb_selector) => verb_selector,
+                HookAt::Host { .. } => continue,
+            };
+            for pattern in &selector.verbs {
+                for verb in &probe_verbs {
+                    assert!(
+                        !pattern.matches(verb),
+                        "hook {} in pack {} matched keepsake verb {} via {:?}",
+                        hook.name,
+                        decl.name,
+                        verb,
+                        pattern
+                    );
+                }
+            }
+        }
+    }
+}
