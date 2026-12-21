@@ -37,6 +37,7 @@
 //! verb the job's own name, its actor the pack under its own Grant.
 
 pub(crate) mod arming;
+mod before_wait;
 mod closed_write;
 pub mod connection;
 mod hands;
@@ -737,6 +738,10 @@ pub(crate) struct FromOuter {
     pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
     /// On a failed Grant comparison the refusal receipt must not name the actual Grants.
     grant_mismatch: std::cell::Cell<bool>,
+    /// Set when `body_would_answer` already bound-checked the current unchanged `Flight::input`
+    /// with `sign::acting_key` during the latest `judge_flight`, preventing a second probe in
+    /// `to_the_hold`.
+    before_wait_probed: std::cell::Cell<bool>,
     /// Need G34: set once this act's body began ([`run_body`]). The forward that started the act reads it when the act
     /// ends: a refusal from then on is the target's, and the step is handed the Gate's word in its place.
     pub(crate) body_began: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1637,6 +1642,7 @@ pub(crate) fn judge_flight(
     f: &Flight,
     decide_wait: bool,
 ) -> Result<Judged, Refusal> {
+    f.from_outer.before_wait_probed.set(false);
     if let Some(err) = &f.from_outer.launch_cut_err {
         return Err(err.clone());
     }
@@ -1933,8 +1939,19 @@ fn body_would_answer(
     // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
     // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+    let owner_decision = owner_access::decide(read, f, judged);
+    let active_cut = run_cut::cut_for(read, f)?;
+    let closable_closed = !f.went_on_before()
+        && route.is_none()
+        && judged.verb.is_write()
+        && judged.verb.name != core_gate_read::opening::REQUEST_OPENING
+        && owner_access::opening_would_open(read, &judged.verb.name)
+        && owner_decision == core_decls::grant::OwnerAccess::Closed;
+    if closable_closed && sign::acting_key(gate, read, &judged.actor) != signer {
+        before_wait::probe_core(gate, read, f, judged, active_cut.as_ref())?;
+    }
     // The preflight's Owner check is a bound check too: a denial here is bound at its exit (0015).
-    let owner_tracker = owner_access::Tracker::new(owner_access::decide(read, f, judged));
+    let owner_tracker = owner_access::Tracker::new(owner_decision);
     let parent_fields = crate::tables::parent_fields(gate, &read.tables);
     let core = CoreFacts {
         folded: &read.folded,
@@ -1949,7 +1966,6 @@ fn body_would_answer(
         parent_fields: &parent_fields,
         owner_access_of: &owner_tracker,
     };
-    let active_cut = run_cut::cut_for(read, f)?;
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     let exit = closed_write::Exit::open(read, &judged.verb);
     if opening_answer_preflight {
@@ -1977,7 +1993,11 @@ fn body_would_answer(
         let admitted = act_admission(&judged.context(), &view, &f.input, &core);
         return exit.of(admitted.map(|_| ()));
     }
-    exit.of(body(&judged.context(), &view, &f.input, &core).map(|_| ()))
+    let ran = exit.of(body(&judged.context(), &view, &f.input, &core).map(|_| ()));
+    if ran.is_ok() && closable_closed {
+        f.from_outer.before_wait_probed.set(true);
+    }
+    ran
 }
 
 /// Check-in's facts of one act, with ALL it reaches and what covers it: the effects its verb
@@ -2219,6 +2239,17 @@ fn to_the_hold(
                     judged.verb.name
                 ),
             );
+            return Err((r, Some(Box::new(judged)), Stage::Judging));
+        }
+        if !f.from_outer.before_wait_probed.get()
+            && matches!(judged.wait, Waits::Ask { .. })
+            && matches!(f.row.body, VerbBody::Core(_))
+            && judged.verb.name != core_gate_read::opening::REQUEST_OPENING
+            && hands::route_of(&judged.verb.name, read.folded.rooted).is_none()
+            && owner_access::opening_would_open(read, &judged.verb.name)
+            && owner_access::decide(read, f, &judged) == core_decls::grant::OwnerAccess::Closed
+            && let Err(r) = before_wait::check_core(gate, read, f, &judged, active_cut.as_ref())
+        {
             return Err((r, Some(Box::new(judged)), Stage::Judging));
         }
     } else if let Some((held, _)) = &f.resumed {

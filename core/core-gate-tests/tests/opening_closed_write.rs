@@ -1502,3 +1502,1023 @@ fn opening_body_denial() {
     assert_eq!(output, b"core-open".to_vec());
     assert_eq!(receipt.end, ReceiptEnd::Applied);
 }
+mod pre_wait {
+    use super::*;
+    use core_checkin::{TABLE_ASK, WORK_NOTICE};
+    use core_decls::grant::GrantId;
+    use core_gate::call::read_measurement;
+    use core_gate::call::words::SKIPPED_BY_HOOK;
+    use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, RoomAdd, SET_ROOM_ROLE};
+    use core_gate::kinds::{TABLE_HELD, TABLE_RUN_CUT_PENDING};
+    use core_gate::words::OPENING_REQUIRED;
+    use core_gate_read::carry::words::CARRY_WOULD_HOLD;
+    use core_grant::fold::TakeBack;
+    use core_line::TABLE_HOLD;
+    use core_pack_api::{
+        Callers, CarryDecl, CarryLive, EnqueueWork, HookAt, HookDecl, Narrowing, NextMove,
+        OutcomeKind, VerbPattern, VerbSelector, WorkDecl, WorkTry,
+    };
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub(super) const VERB_CORE: Name = Name::new("gate.opening_before_wait_probe");
+    pub(super) const VERB_UNSIGNALLED: Name = Name::new("gate.opening_before_wait_unsignalled");
+    pub(super) const WORD_CLOSED_CORE: Name = Name::new("gate.opening_before_wait_closed");
+    const WORD_NO_SIGNER: Name = Name::new("gate.opening_before_wait_no_signer");
+    const WORD_ADMISSION: Name = Name::new("gate.opening_before_wait_admission");
+    const PACK_HOOKS: Name = Name::new("prewait_hooks");
+    const HOOK_BEFORE: Name = Name::new("prewait_hooks.before");
+    const VERB_CARRIED: Name = Name::new("memory.put_record");
+    const PACK_RELAY: Name = Name::new("prewait_relay");
+    const VERB_RELAY_START: Name = Name::new("prewait_relay.start");
+    const VERB_RELAY_STEP: Name = Name::new("prewait_relay.step");
+    const KIND_CORE_MARK: Name = Name::new("opening_probe.marker");
+    const KIND_RELAY_SEEN: Name = Name::new("prewait_relay.seen");
+
+    static CORE_RUNS: AtomicUsize = AtomicUsize::new(0);
+    static BEYOND_RUNS: AtomicUsize = AtomicUsize::new(0);
+    static FORWARD_RESULT: Mutex<Option<Refusal>> = Mutex::new(None);
+
+    pub(super) fn core_mark_key(tag: &str) -> RowKey {
+        RowKey::new(KIND_CORE_MARK, format!("prewait:{tag}").into_bytes())
+    }
+
+    pub(super) fn core_decl() -> VerbDecl {
+        VerbDecl::write(
+            VERB_CORE,
+            Name::new("gate.opening_before_wait_in"),
+            Name::new("gate.opening_before_wait_out"),
+            REVERSIBLE_WORK,
+            Undo::ByVerb { verb: VERB_CORE },
+            &[core_gate::tables::effects::GATE],
+        )
+    }
+
+    fn unsignalled_decl() -> VerbDecl {
+        VerbDecl::write(
+            VERB_UNSIGNALLED,
+            Name::new("gate.opening_before_wait_in"),
+            Name::new("gate.opening_before_wait_out"),
+            REVERSIBLE_WORK,
+            Undo::ByVerb {
+                verb: VERB_UNSIGNALLED,
+            },
+            &[core_gate::tables::effects::GATE],
+        )
+    }
+
+    fn mark_answer(cx: &ActContext, tag: &str, out: &[u8]) -> CoreAnswer {
+        let draft = Draft::of(core_mark_key(tag), KIND_CORE_MARK, cx.place, &cx.actor);
+        CoreAnswer {
+            output: out.to_vec(),
+            batch: Batch::new().put(draft),
+            acts: Vec::new(),
+        }
+    }
+
+    pub(super) fn core_body(
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        facts: &CoreFacts<'_>,
+    ) -> Result<CoreAnswer, Refusal> {
+        CORE_RUNS.fetch_add(1, Ordering::SeqCst);
+        let frame: ActInput = postcard::from_bytes(input)
+            .map_err(|_| Refusal::new(WORD_CLOSED_CORE, "unreadable prewait frame"))?;
+        let tag: String = postcard::from_bytes(&frame.args)
+            .map_err(|_| Refusal::new(WORD_ADMISSION, "malformed prewait args"))?;
+        // Read a row from the narrowed view to prove probe reads never leak into measurement.
+        let _ = view.get(&core_mark_key("probe-read-target"));
+        let mut parts = tag.splitn(2, ':');
+        let mode = parts.next().unwrap_or("");
+        let label = parts.next().unwrap_or(&tag);
+        let family = Refusal::new(WORD_CLOSED_CORE, "core prewait owner branch closed");
+        match mode {
+            "bind" => {
+                if facts.owner_access().is_open() {
+                    return Ok(mark_answer(cx, label, b"prewait-applied"));
+                }
+                Err(facts.deny_opening(family))
+            }
+            "need_signer" => {
+                if facts.signer.is_none() {
+                    return Err(Refusal::new(WORD_NO_SIGNER, "missing signer eligibility"));
+                }
+                if facts.owner_access().is_open() {
+                    return Ok(mark_answer(cx, label, b"signer-applied"));
+                }
+                Err(facts.deny_opening(family))
+            }
+            "narrow_ok" => {
+                let _ = facts.owner_access();
+                Ok(mark_answer(cx, label, b"narrow-ok"))
+            }
+            "check_only" => {
+                let _ = facts.owner_access();
+                Err(family)
+            }
+            "no_check" => Err(facts.deny_opening(family)),
+            "diff_why" => {
+                let _ = facts.owner_access();
+                let _ = facts.deny_opening(Refusal::new(WORD_CLOSED_CORE, "signalled why"));
+                Err(Refusal::new(WORD_CLOSED_CORE, "altered why"))
+            }
+            "fabricate" => {
+                let _ = facts.owner_access();
+                let key = owner_open_key(VERB_CORE.as_str()).expect("key");
+                Err(Refusal::new(
+                    OPENING_REQUIRED,
+                    format!("An Owner opening is required for {key}."),
+                ))
+            }
+            other => Err(Refusal::new(
+                WORD_ADMISSION,
+                format!("unknown prewait mode: {other}"),
+            )),
+        }
+    }
+
+    fn unsignalled_body(
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        facts: &CoreFacts<'_>,
+    ) -> Result<CoreAnswer, Refusal> {
+        let frame: ActInput = postcard::from_bytes(input)
+            .map_err(|_| Refusal::new(WORD_CLOSED_CORE, "unreadable unsignalled frame"))?;
+        let tag: String = postcard::from_bytes(&frame.args).unwrap_or_default();
+        let _ = view.get(&core_mark_key("probe-read-target"));
+        if facts.owner_access().is_open() {
+            return Ok(mark_answer(cx, &tag, b"unsignalled-open"));
+        }
+        Err(Refusal::new(
+            WORD_CLOSED_CORE,
+            "core prewait owner branch closed",
+        ))
+    }
+
+    fn beyond_add_to_room_body(
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        facts: &CoreFacts<'_>,
+    ) -> Result<CoreAnswer, Refusal> {
+        BEYOND_RUNS.fetch_add(1, Ordering::SeqCst);
+        let frame: ActInput =
+            postcard::from_bytes(input).map_err(|_| Refusal::new(WORD_ADMISSION, "bad frame"))?;
+        let add: RoomAdd = postcard::from_bytes(&frame.args)
+            .map_err(|_| Refusal::new(WORD_ADMISSION, "bad room add args"))?;
+        let _ = view.get(&core_mark_key("beyond-probe-read"));
+        let tag = add.room;
+        if tag == Id::of(TEST_P, &[b"beyond-signal"]) {
+            if facts.signer.is_none() {
+                return Err(Refusal::new(WORD_NO_SIGNER, "missing signer eligibility"));
+            }
+            if facts.owner_access().is_open() {
+                return Ok(mark_answer(cx, "beyond-signal-open", b"beyond-open"));
+            }
+            return Err(
+                facts.deny_opening(Refusal::new(WORD_CLOSED_CORE, "beyond owner branch closed"))
+            );
+        }
+        if tag == Id::of(TEST_P, &[b"beyond-needs-local-signer"]) {
+            if facts.signer.is_none() {
+                return Err(Refusal::new(WORD_NO_SIGNER, "local signer required"));
+            }
+            return Ok(CoreAnswer::default());
+        }
+        if tag == Id::of(TEST_P, &[b"beyond-ok-no-signer"]) {
+            return Ok(CoreAnswer::default());
+        }
+        Err(Refusal::new(WORD_ADMISSION, "independent beyond admission"))
+    }
+
+    struct HookPack(Pin);
+
+    fn hook_pack_decl() -> Declaration {
+        let mut d = Declaration::new(PACK_HOOKS, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.grant_asked.powers.insert(powers::WORK);
+        d.hooks = vec![HookDecl {
+            name: HOOK_BEFORE,
+            at: HookAt::Before(VerbSelector {
+                verbs: vec![VerbPattern::Exact(SET_ROOM_ROLE)],
+                keys: Vec::new(),
+            }),
+            actors: Vec::new(),
+            priority: 10,
+            outcomes: vec![
+                OutcomeKind::Continue,
+                OutcomeKind::Rewrite,
+                OutcomeKind::Skip,
+            ],
+        }];
+        d
+    }
+
+    impl CompiledBody for HookPack {
+        fn pin(&self) -> Pin {
+            self.0.clone()
+        }
+
+        fn call(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            Ok(Answer::default())
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            let Ok(mut frame) = postcard::from_bytes::<ActInput>(&point.args) else {
+                return Ok(vec![HookOutcome::Continue]);
+            };
+            let Ok(tag) = postcard::from_bytes::<String>(&frame.args) else {
+                return Ok(vec![HookOutcome::Continue]);
+            };
+            if tag == "skip:1" {
+                return Ok(vec![HookOutcome::Skip {
+                    reason: "skipped before prewait".into(),
+                }]);
+            }
+            if tag == "bind:rewrite-to-ok" {
+                frame.args = args("narrow_ok:rewritten");
+                return Ok(vec![HookOutcome::Rewrite(frame.encode())]);
+            }
+            if tag == "narrow_ok:rewrite-to-bind" {
+                frame.args = args("bind:rewritten");
+                return Ok(vec![HookOutcome::Rewrite(frame.encode())]);
+            }
+            Ok(vec![HookOutcome::Continue])
+        }
+    }
+
+    struct RelayPack(Pin);
+
+    fn relay_pack_decl() -> Declaration {
+        let mut d = Declaration::new(PACK_RELAY, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(
+            KIND_RELAY_SEEN,
+            KIND_RELAY_SEEN,
+            Shape::Table,
+        )];
+        d.effects = vec![EffectDecl {
+            name: Name::new("prewait_relay.keep"),
+            guarded: false,
+        }];
+        d.grant_asked.powers.insert(powers::READ);
+        d.grant_asked.powers.insert(powers::WORK);
+        d.grant_asked.powers.insert(VERB_RELAY_STEP);
+        let form = Name::new("prewait_relay.form");
+        let start = VerbDecl::write(
+            VERB_RELAY_START,
+            form.clone(),
+            form.clone(),
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[Name::new("prewait_relay.keep")],
+        );
+        let step = VerbDecl::write(
+            VERB_RELAY_STEP,
+            form.clone(),
+            form,
+            core_checkin::classes::STANDING_GRANT_WORK,
+            Undo::Unstated,
+            &[Name::new("prewait_relay.keep")],
+        );
+        d.verbs = vec![
+            start,
+            VerbDecl {
+                callers: Callers::CoreOnly,
+                ..step
+            },
+        ];
+        d.work = vec![WorkDecl::new(VERB_RELAY_STEP)];
+        d.carries = vec![CarryDecl {
+            entry: VERB_RELAY_START,
+            targets: vec![VerbPattern::Exact(VERB_CARRIED)],
+            reads_only: false,
+            live: CarryLive::Run,
+        }];
+        d
+    }
+
+    impl CompiledBody for RelayPack {
+        fn pin(&self) -> Pin {
+            self.0.clone()
+        }
+
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            _: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            let frame: ActInput =
+                postcard::from_bytes(input).map_err(|_| Refusal::new(WORD_FRAME, "bad frame"))?;
+            if *name == VERB_RELAY_START {
+                return Ok(Answer {
+                    work: vec![EnqueueWork {
+                        kind: VERB_RELAY_STEP,
+                        key: b"fwd-1".to_vec(),
+                        bytes: frame.args,
+                    }],
+                    ..Answer::default()
+                });
+            }
+            let tr: WorkTry = postcard::from_bytes(&frame.args)
+                .map_err(|_| Refusal::new(WORD_FRAME, "bad work try"))?;
+            let inner = ActInput {
+                args: tr.bytes,
+                place: Some(cx.place),
+                ..ActInput::default()
+            };
+            let ans = core.forward(&VERB_CARRIED, &inner.encode(), &Narrowing::default());
+            if let InnerCall::Refused(r) = ans {
+                *FORWARD_RESULT.lock().unwrap() = Some(r.clone());
+                let row = Draft::of(
+                    RowKey::new(KIND_RELAY_SEEN, tr.key),
+                    KIND_RELAY_SEEN,
+                    cx.place,
+                    &r.word.as_str().to_string(),
+                );
+                return Ok(Answer {
+                    batch: Batch::new().put(row),
+                    next: NextMove::Done,
+                    ..Answer::default()
+                });
+            }
+            Ok(Answer {
+                next: NextMove::Done,
+                ..Answer::default()
+            })
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    pub(super) struct WaitCounts {
+        pub(super) asks: usize,
+        pub(super) held: usize,
+        pub(super) run_cut_pending: usize,
+        pub(super) line_holds: usize,
+        pub(super) notices: usize,
+    }
+
+    pub(super) fn wait_counts(env: &Env) -> WaitCounts {
+        let snap = env.gate.store.snapshot();
+        WaitCounts {
+            asks: snap.scan(&TABLE_ASK, b"").len(),
+            held: snap.scan(&TABLE_HELD, b"").len(),
+            run_cut_pending: snap.scan(&TABLE_RUN_CUT_PENDING, b"").len(),
+            line_holds: snap.scan(&TABLE_HOLD, b"").len(),
+            notices: snap.markers(&WORK_NOTICE).len(),
+        }
+    }
+
+    pub(super) fn assert_zero_wait_delta(before: &WaitCounts, after: &WaitCounts, ctx: &str) {
+        assert_eq!(after.asks, before.asks, "{ctx}: zero AskRow");
+        assert_eq!(after.held, before.held, "{ctx}: zero HeldAct");
+        assert_eq!(
+            after.run_cut_pending, before.run_cut_pending,
+            "{ctx}: zero run_cut_pending"
+        );
+        assert_eq!(after.line_holds, before.line_holds, "{ctx}: zero line.hold");
+        assert_eq!(after.notices, before.notices, "{ctx}: zero checkin.notice");
+    }
+
+    pub(super) fn set_mode_for(env: &mut Env, whom: Whom, mode: Mode) {
+        let author = Author::PolicyHolder(env.owner);
+        let about = Subject::Class(REVERSIBLE_WORK);
+        let row = ModeRow {
+            id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author),
+            about,
+            at: Reach::Vault,
+            whom,
+            mode,
+            author,
+        };
+        let bytes = postcard::to_allocvec(&ModeChange::Put(row)).expect("encodes");
+        env.owner_done(Name::new("checkin.write_mode_row"), bytes, vault_place());
+    }
+
+    pub(super) fn give_id(env: &mut Env, holder: Holder, powers: &[Name]) -> GrantId {
+        let give = Give {
+            holder,
+            role: None,
+            powers: powers.iter().cloned().collect(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let bytes = postcard::to_allocvec(&give).expect("encodes");
+        let (_, receipt) = env.owner_done(Name::new("grant.give"), bytes, vault_place());
+        match receipt.acts.first() {
+            Some(act_id) => GrantId::of(&[&act_id.0.to_stored()]),
+            None => GrantId::of(&[&receipt.call.0.to_stored()]),
+        }
+    }
+
+    pub(super) fn take_back(env: &mut Env, grant: GrantId) {
+        let bytes = postcard::to_allocvec(&TakeBack { grant }).expect("encodes");
+        env.owner_done(Name::new("grant.take_back"), bytes, vault_place());
+    }
+
+    pub(super) fn open_env() -> Env {
+        let probe_decl = fixture_decl();
+        let hook_decl = hook_pack_decl();
+        let relay_decl = relay_pack_decl();
+        let probe_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(Probe(probe_decl.pin()));
+        let hook_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(HookPack(hook_decl.pin()));
+        let relay_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(RelayPack(relay_decl.pin()));
+        let gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![probe_decl.clone(), hook_decl.clone(), relay_decl.clone()],
+            bodies: vec![probe_body.clone(), hook_body.clone(), relay_body.clone()],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+        let owner = gate.first_person().expect("first person");
+        let mut env = Env {
+            gate,
+            owner,
+            clock: 1_100,
+        };
+        for decl in [&probe_decl, &hook_decl, &relay_decl] {
+            env.owner_done(Name::new("pack.install"), decl.encode(), vault_place());
+            let t = env.next_time();
+            let report = env.gate.tick(t, TickBudget::default());
+            assert!(report.refused.is_empty(), "{:?}", report.refused);
+        }
+
+        let mut core_d = core_gate::tables::core_decl().expect("core decl");
+        core_d.verbs.push(core_decl());
+        core_d.verbs.push(unsignalled_decl());
+        core_d.keys.push(owner_open_decl(&VERB_CORE));
+        core_d.keys.push(owner_open_decl(&VERB_UNSIGNALLED));
+        core_d.keys.push(owner_open_decl(&VERB_CARRIED));
+        core_d.words.error_words.push(WORD_CLOSED_CORE);
+        core_d.words.error_words.push(WORD_NO_SIGNER);
+        core_d.words.error_words.push(WORD_ADMISSION);
+
+        let mut core_verbs = core_gate::core_body::all();
+        for cv in &mut core_verbs {
+            if cv.decl.name == ADD_TO_ROOM {
+                cv.run = beyond_add_to_room_body;
+            } else if cv.decl.name == SET_ROOM_ROLE || cv.decl.name == VERB_CARRIED {
+                cv.run = core_body;
+            }
+        }
+        core_verbs.push(CoreVerb {
+            decl: core_decl(),
+            run: core_body,
+        });
+        core_verbs.push(CoreVerb {
+            decl: unsignalled_decl(),
+            run: unsignalled_body,
+        });
+
+        let snap = env.gate.store.snapshot();
+        let compiled_decls = vec![probe_decl, hook_decl, relay_decl];
+        let compiled_bodies = vec![probe_body, hook_body, relay_body];
+        let tables = core_gate::tables::build_tables(&core_d, &compiled_decls, &snap)
+            .expect("tables with prewait core probes");
+        let verbs =
+            core_gate::verbs::build_verb_table(&tables, &core_verbs, &compiled_bodies, &snap)
+                .expect("verb table with prewait core probes");
+        env.gate.tables = Arc::new(tables);
+        env.gate.verbs = Arc::new(verbs);
+        env
+    }
+
+    fn open_asks_at(env: &mut Env, place: Place) -> Vec<OpenAskSeen> {
+        let none = postcard::to_allocvec(&()).expect("encodes");
+        let (raw, _) = env.owner_done(Name::new("checkin.open_asks"), none, place);
+        postcard::from_bytes(&raw).expect("open asks")
+    }
+
+    fn confirm_one_ask_at(env: &mut Env, place: Place) {
+        let asks = open_asks_at(env, place);
+        assert_eq!(asks.len(), 1, "one open ask at {place:?}: {asks:?}");
+        let answer = AnswerArgs {
+            ask: asks[0].ask,
+            reply: Reply::ApproveOnce,
+            proof: core_checkin::ProofKind::HolderKey,
+            effect: asks[0].effect,
+        };
+        let bytes = postcard::to_allocvec(&answer).expect("encodes");
+        env.owner_done(Name::new("checkin.answer"), bytes, place);
+        let t = env.next_time();
+        let report = env.gate.tick(t, TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+
+    pub(super) fn deny_all_asks(env: &mut Env, place: Place) {
+        for ask in open_asks_at(env, place) {
+            let ans = AnswerArgs {
+                ask: ask.ask,
+                reply: Reply::Deny,
+                proof: core_checkin::ProofKind::HolderKey,
+                effect: ask.effect,
+            };
+            let bytes = postcard::to_allocvec(&ans).expect("encodes");
+            env.owner_done(Name::new("checkin.answer"), bytes, place);
+        }
+        let t = env.next_time();
+        let _ = env.gate.tick(t, TickBudget::default());
+    }
+
+    fn invite_agent(env: &mut Env, label: &str) -> Device {
+        let invite = InviteArgs {
+            kind: PersonKind::Agent,
+            label: label.into(),
+            lasts: 86_400_000,
+            by_link: true,
+            asks_account: false,
+        };
+        let bytes = postcard::to_allocvec(&invite).expect("encodes");
+        let (raw, _) = env.owner_done(Name::new("people.invite"), bytes, vault_place());
+        let handed: HandedValue = postcard::from_bytes(&raw).expect("handed");
+        let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
+        let secret: [u8; 32] = handed.value.as_slice().try_into().expect("secret");
+        let mut keys = Keystore::in_memory();
+        let key = keys.generate();
+        let t = env.next_time();
+        let joined = accept_on_own_proof(
+            &mut env.gate,
+            &keys,
+            &key,
+            invited.invitation,
+            secret,
+            &format!("join-{label}"),
+            vault_place(),
+            t,
+        )
+        .expect("agent accepts");
+        assert!(matches!(joined, CallAnswer::Done { .. }), "{joined:?}");
+        Device {
+            id: invited.person,
+            keys,
+            key,
+        }
+    }
+
+    pub(super) fn call_add_to_room_full(
+        env: &mut Env,
+        who: &Device,
+        room_tag: &[u8],
+        place: Place,
+    ) -> CallAnswer {
+        let add = RoomAdd {
+            room: Id::of(TEST_P, &[room_tag]),
+            who: env.owner.0,
+            history: History::Full,
+            role: None,
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(&add).expect("room add encodes"),
+            place: Some(place),
+            ..ActInput::default()
+        }
+        .encode();
+        let label = format!(
+            "add-room-{}-{}",
+            String::from_utf8_lossy(room_tag),
+            env.clock
+        );
+        let req = CallReq {
+            call: CallId::of(&[label.as_bytes()]),
+            verb: ADD_TO_ROOM,
+            input,
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place,
+        };
+        env.tell(who, &req)
+    }
+
+    pub(super) fn run_test() {
+        let mut env = open_env();
+        let place = world("world-before-the-wait");
+        let core_key = owner_open_key(VERB_CORE.as_str()).expect("core key");
+        let core_decl_v = core_decl();
+        let family = Refusal::new(WORD_CLOSED_CORE, "core prewait owner branch closed");
+
+        // Create remote eligible members Bob (Human), Scout (Agent for beyond-effect ADD_TO_ROOM),
+        // and Carol (no power). All have remote device keys NOT in gate.keystore.
+        let bob = env.invite("Bob");
+        let scout = invite_agent(&mut env, "Scout");
+        let carol = env.invite("Carol");
+        give_id(
+            &mut env,
+            Holder::person(scout.id),
+            &[powers::WORK, powers::READ],
+        );
+        give_id(
+            &mut env,
+            Holder::person(bob.id),
+            &[
+                VERB_CORE,
+                VERB_UNSIGNALLED,
+                powers::WORK,
+                VERB_RELAY_START,
+                powers::READ,
+            ],
+        );
+        give_id(&mut env, pack_holder(&PACK_HOOKS), &[powers::WORK]);
+
+        // Put Bob under AlwaysAsk for REVERSIBLE_WORK.
+        set_mode_for(&mut env, Whom::Person(bob.id), Mode::AlwaysAsk);
+
+        // 1. Signalling closed core write under AlwaysAsk -> FIRST answer Refused (NOT Held),
+        //    exact gate.opening_required, why, opening_key, recorded receipt, zero wait artifacts,
+        //    zero probe read-log entries, zero leaked standalone denial slot, idempotent retell.
+        let before = wait_counts(&env);
+        let (req1, ans1) = env.device_call(&bob, VERB_CORE, "bind:closed-1", place);
+        let (r1, rec1) = refused(ans1);
+        assert_eq!(r1, required(&core_key));
+        assert_eq!(opening_key(&r1, &VERB_CORE), Some(core_key.clone()));
+        assert_eq!(
+            (rec1.verb.clone(), rec1.word.clone(), rec1.end),
+            (VERB_CORE, Some(OPENING_REQUIRED), ReceiptEnd::Refused)
+        );
+        let stored1 = read_receipt(&env.gate.store.snapshot(), &rec1.id).expect("stored receipt");
+        assert_eq!(
+            (stored1.word, stored1.end),
+            (Some(OPENING_REQUIRED), ReceiptEnd::Refused)
+        );
+        let after = wait_counts(&env);
+        assert_zero_wait_delta(&before, &after, "signalling closed core write");
+        assert!(
+            env.gate
+                .store
+                .snapshot()
+                .get(&core_mark_key("closed-1"))
+                .is_none(),
+            "refused pre-wait call must write no marker row"
+        );
+        let meas = read_measurement(&env.gate.store.snapshot(), &req1.call);
+        assert!(
+            meas.is_none_or(|m| m.served.is_empty()),
+            "pre-wait probe must leave zero read-log entries in gate.measurement"
+        );
+        assert_eq!(
+            closed_write(&core_decl_v, OwnerAccess::Closed, &family),
+            None,
+            "pre-wait refusal must leave zero leaked standalone denial"
+        );
+        // Retell of the same CallId repeats the exact bound refusal with zero wait artifacts.
+        let (r1_retell, rec1_retell) = refused(env.tell(&bob, &req1));
+        assert_eq!(r1_retell, r1);
+        assert_eq!(rec1_retell.word, Some(OPENING_REQUIRED));
+        assert_zero_wait_delta(&before, &wait_counts(&env), "retell of pre-wait refusal");
+
+        // 2. Unsignalled / negative probe controls -> FIRST answer stays Held under AlwaysAsk,
+        //    zero written probe rows, zero leaked standalone denial slot.
+        let (_, ans_unsig) = env.device_call(&bob, VERB_UNSIGNALLED, "unsig-1", place);
+        assert!(
+            matches!(ans_unsig, CallAnswer::Held { .. }),
+            "paired unsignalled core write must stay Held: {ans_unsig:?}"
+        );
+        assert_eq!(
+            closed_write(&unsignalled_decl(), OwnerAccess::Closed, &family),
+            None
+        );
+
+        for (tag, marker_label) in [
+            ("narrow_ok:neg-narrow", Some("neg-narrow")),
+            ("check_only:neg-check", None),
+            ("no_check:neg-nocheck", None),
+            ("diff_why:neg-diffwhy", None),
+            ("fabricate:neg-fab", None),
+        ] {
+            let (_, ans) = env.device_call(&bob, VERB_CORE, tag, place);
+            assert!(
+                matches!(ans, CallAnswer::Held { .. }),
+                "negative control {tag} must stay Held under AlwaysAsk: {ans:?}"
+            );
+            if let Some(lbl) = marker_label {
+                assert!(
+                    env.gate.store.snapshot().get(&core_mark_key(lbl)).is_none(),
+                    "narrow_ok probe must discard batch rows before wait"
+                );
+            }
+            assert_eq!(
+                closed_write(&core_decl_v, OwnerAccess::Closed, &family),
+                None,
+                "negative control {tag} must leak zero standalone denial"
+            );
+        }
+        deny_all_asks(&mut env, place);
+
+        // 3. Opened caller & re-close contrast: Direct Owner, Named Grant, Setting K = true;
+        //    approve once, apply once under original actor; re-closing restores gate.opening_required.
+        // 3a. Direct Owner under AlwaysAsk: second Owner Dana waits -> Ann approves once ->
+        //     applies once under Dana (the original actor).
+        let dana = env.invite("Dana");
+        env.owner_confirmed(
+            Name::new("grant.make_owner"),
+            postcard::to_allocvec(&Holder::person(dana.id)).expect("encodes"),
+        );
+        set_mode_for(&mut env, Whom::Person(dana.id), Mode::AlwaysAsk);
+        CORE_RUNS.store(0, Ordering::SeqCst);
+        let (_, owner_ans) = env.device_call(&dana, VERB_CORE, "bind:owner-held", place);
+        assert!(
+            matches!(owner_ans, CallAnswer::Held { .. }),
+            "Direct Owner must still wait under AlwaysAsk: {owner_ans:?}"
+        );
+        assert_eq!(
+            CORE_RUNS.load(Ordering::SeqCst),
+            0,
+            "Direct Owner must not trigger closed pre-wait probe"
+        );
+        confirm_one_ask_at(&mut env, place);
+        assert_eq!(
+            CORE_RUNS.load(Ordering::SeqCst),
+            1,
+            "approved Direct Owner call applies once"
+        );
+        let owner_row = env
+            .gate
+            .store
+            .snapshot()
+            .get(&core_mark_key("owner-held"))
+            .expect("owner marker written");
+        let owner_actor: Holder = owner_row.read().expect("actor");
+        assert_eq!(owner_actor, Holder::person(dana.id));
+
+        // 3b. Live Named Owner Grant for K: Held -> approve once -> applies once under Bob
+        //     (resume never re-runs pre-wait probe).
+        let named_grant = give_id(
+            &mut env,
+            Holder::person(bob.id),
+            &[setting_key_power(&core_key).expect("setting key power")],
+        );
+        CORE_RUNS.store(0, Ordering::SeqCst);
+        let (_, named_ans) = env.device_call(&bob, VERB_CORE, "bind:named-held", place);
+        assert!(
+            matches!(named_ans, CallAnswer::Held { .. }),
+            "Named-opened Bob must wait under AlwaysAsk: {named_ans:?}"
+        );
+        assert_eq!(
+            CORE_RUNS.load(Ordering::SeqCst),
+            0,
+            "Named-opened caller must skip closed pre-wait probe"
+        );
+        confirm_one_ask_at(&mut env, place);
+        assert_eq!(
+            CORE_RUNS.load(Ordering::SeqCst),
+            1,
+            "approved Named-opened call applies once without re-probing on resume"
+        );
+        let named_row = env
+            .gate
+            .store
+            .snapshot()
+            .get(&core_mark_key("named-held"))
+            .expect("named marker written");
+        let named_actor: Holder = named_row.read().expect("actor");
+        assert_eq!(named_actor, Holder::person(bob.id));
+
+        // TakeBack Named Grant -> re-closed fresh call restores gate.opening_required.
+        take_back(&mut env, named_grant);
+        let before_reclose = wait_counts(&env);
+        let (_, reclosed_ans) = env.device_call(&bob, VERB_CORE, "bind:after-takeback", place);
+        let (r_reclosed, _) = refused(reclosed_ans);
+        assert_eq!(r_reclosed, required(&core_key));
+        assert_zero_wait_delta(
+            &before_reclose,
+            &wait_counts(&env),
+            "re-closed after take_back",
+        );
+
+        // 3c. Setting K = true -> Held -> approve once -> applies once under Bob;
+        //     resetting K = false restores gate.opening_required.
+        env.set_key(core_key.clone(), Value::Bool(true));
+        CORE_RUNS.store(0, Ordering::SeqCst);
+        let (_, setting_ans) = env.device_call(&bob, VERB_CORE, "bind:setting-held", place);
+        assert!(
+            matches!(setting_ans, CallAnswer::Held { .. }),
+            "SettingOpen Bob must wait under AlwaysAsk: {setting_ans:?}"
+        );
+        assert_eq!(CORE_RUNS.load(Ordering::SeqCst), 0);
+        confirm_one_ask_at(&mut env, place);
+        assert_eq!(CORE_RUNS.load(Ordering::SeqCst), 1);
+        let setting_row = env
+            .gate
+            .store
+            .snapshot()
+            .get(&core_mark_key("setting-held"))
+            .expect("setting marker written");
+        let setting_actor: Holder = setting_row.read().expect("actor");
+        assert_eq!(setting_actor, Holder::person(bob.id));
+
+        env.set_key(core_key.clone(), Value::Bool(false));
+        let before_reset = wait_counts(&env);
+        let (_, reset_ans) = env.device_call(&bob, VERB_CORE, "bind:after-reset", place);
+        let (r_reset, _) = refused(reset_ans);
+        assert_eq!(r_reset, required(&core_key));
+        assert_zero_wait_delta(&before_reset, &wait_counts(&env), "re-closed after K=false");
+
+        // 4. Actual signer, beyond-effect preflight, post-hook frame, and independent errors.
+        // 4a. Remote eligible member (acting_key present, no local keystore key) calling
+        //     need_signer still gets gate.opening_required instead of waiting.
+        let before_sig = wait_counts(&env);
+        let (_, sig_ans) = env.device_call(&bob, VERB_CORE, "need_signer:remote-1", place);
+        let (r_sig, _) = refused(sig_ans);
+        assert_eq!(r_sig, required(&core_key));
+        assert_zero_wait_delta(&before_sig, &wait_counts(&env), "remote eligible signer");
+
+        // 4b. Beyond-effect preflight (`scope.add_to_room` with `History::Full`):
+        //     - Remote eligible member signalling closed write -> gate.opening_required in 1 probe
+        //       (before local-only signer miss can misclassify).
+        //     - Non-signalling write needing local signer -> keeps WORD_NO_SIGNER (not relaxed).
+        //     - Independent admission error -> keeps WORD_ADMISSION.
+        //     - Unchanged frame returning Ok -> never double-probed in to_the_hold.
+        let room_key = owner_open_key(ADD_TO_ROOM.as_str()).expect("add_to_room key");
+        let before_beyond = wait_counts(&env);
+        BEYOND_RUNS.store(0, Ordering::SeqCst);
+        let beyond_sig = call_add_to_room_full(&mut env, &scout, b"beyond-signal", place);
+        let (r_beyond_sig, _) = refused(beyond_sig);
+        assert_eq!(r_beyond_sig, required(&room_key));
+        assert_eq!(opening_key(&r_beyond_sig, &ADD_TO_ROOM), Some(room_key));
+        assert_eq!(
+            BEYOND_RUNS.load(Ordering::SeqCst),
+            1,
+            "beyond signalling closed write must probe once with actual signer"
+        );
+        assert_zero_wait_delta(&before_beyond, &wait_counts(&env), "beyond signalling");
+
+        let beyond_local_req =
+            call_add_to_room_full(&mut env, &scout, b"beyond-needs-local-signer", place);
+        let (r_local_req, _) = refused(beyond_local_req);
+        assert_eq!(
+            r_local_req.word, WORD_NO_SIGNER,
+            "beyond preflight must not relax local signing requirements"
+        );
+        assert_eq!(opening_key(&r_local_req, &ADD_TO_ROOM), None);
+
+        let beyond_adm = call_add_to_room_full(&mut env, &scout, b"beyond-independent", place);
+        let (r_adm, _) = refused(beyond_adm);
+        assert_eq!(r_adm.word, WORD_ADMISSION);
+        assert_eq!(opening_key(&r_adm, &ADD_TO_ROOM), None);
+
+        // Unchanged frame with beyond returning Ok -> held and never double-probed in to_the_hold.
+        BEYOND_RUNS.store(0, Ordering::SeqCst);
+        let beyond_ok = call_add_to_room_full(&mut env, &scout, b"beyond-ok-no-signer", place);
+        assert!(
+            matches!(beyond_ok, CallAnswer::Held { .. }),
+            "non-signalling beyond Ok must stay Held: {beyond_ok:?}"
+        );
+        // 1 probe with actual_signer + 1 local_signer preflight; to_the_hold does NOT run a 3rd.
+        assert_eq!(BEYOND_RUNS.load(Ordering::SeqCst), 2);
+        deny_all_asks(&mut env, place);
+
+        // 4c. Post-hook rewrites govern pre-wait outcome; hook skip keeps SKIPPED_BY_HOOK.
+        let role_key = owner_open_key(SET_ROOM_ROLE.as_str()).expect("set_room_role key");
+        let role_req = |tag: &str, nonce: u64| CallReq {
+            call: CallId::of(&[format!("role-{tag}-{nonce}").as_bytes()]),
+            verb: SET_ROOM_ROLE,
+            input: ActInput {
+                args: args(tag),
+                place: Some(place),
+                ..ActInput::default()
+            }
+            .encode(),
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place,
+        };
+        let rw_to_ok = env.tell(&bob, &role_req("bind:rewrite-to-ok", 1));
+        assert!(
+            matches!(rw_to_ok, CallAnswer::Held { .. }),
+            "hook rewriting bind -> narrow_ok must stay Held: {rw_to_ok:?}"
+        );
+        deny_all_asks(&mut env, place);
+
+        let before_rw_bind = wait_counts(&env);
+        let rw_to_bind = env.tell(&bob, &role_req("narrow_ok:rewrite-to-bind", 2));
+        let (r_rw_bind, _) = refused(rw_to_bind);
+        assert_eq!(r_rw_bind, required(&role_key));
+        assert_zero_wait_delta(
+            &before_rw_bind,
+            &wait_counts(&env),
+            "hook rewriting narrow_ok -> bind",
+        );
+
+        let skip_ans = env.tell(&bob, &role_req("skip:1", 3));
+        let (r_skip, _) = refused(skip_ans);
+        assert_eq!(r_skip.word, SKIPPED_BY_HOOK);
+        assert_eq!(opening_key(&r_skip, &SET_ROOM_ROLE), None);
+
+        // 4d. Independent errors: missing ordinary power, malformed frame, carried forward.
+        let (_, carol_ans) = env.device_call(&carol, VERB_CORE, "bind:no-power", place);
+        let (r_carol, _) = refused(carol_ans);
+        assert_ne!(r_carol.word, OPENING_REQUIRED);
+        assert_eq!(opening_key(&r_carol, &VERB_CORE), None);
+
+        let bad_req = CallReq {
+            call: CallId::of(&[b"bad-prewait-frame"]),
+            verb: VERB_CORE,
+            input: vec![0xff, 0xff, 0xff],
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place,
+        };
+        let (r_bad, _) = refused(env.tell(&bob, &bad_req));
+        assert_eq!(r_bad.word, core_pack_api::words::INPUT_FRAME);
+        assert_eq!(opening_key(&r_bad, &VERB_CORE), None);
+
+        // Carried forward of VERB_CORE under AlwaysAsk keeps CARRY_WOULD_HOLD.
+        *FORWARD_RESULT.lock().unwrap() = None;
+        let (_, start_ans) = env.device_call(&bob, VERB_RELAY_START, "bind:carried", place);
+        assert!(
+            matches!(start_ans, CallAnswer::Held { .. }),
+            "relay start waits under AlwaysAsk: {start_ans:?}"
+        );
+        confirm_one_ask_at(&mut env, place);
+        let t = env.next_time();
+        let _ = env.gate.tick(t, TickBudget::default());
+        let fwd = FORWARD_RESULT
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("relay step forwarded VERB_CORE");
+        assert_eq!(
+            fwd.word, CARRY_WOULD_HOLD,
+            "carried forward under AlwaysAsk must keep CARRY_WOULD_HOLD: {fwd:?}"
+        );
+        assert_eq!(opening_key(&fwd, &VERB_CARRIED), None);
+
+        // 5. No-Gate bench: calling core_body directly returns original family word and arms nothing.
+        let no_blobs = |_: &RowKey| Vec::new();
+        let no_children = |_: &RowKey, _: &str| Vec::new();
+        let bench_facts = CoreFacts {
+            folded: &env.gate.folded,
+            tables: &env.gate.tables,
+            machine: env.gate.machine,
+            copy: env.gate.copy,
+            times: at(50_000),
+            signer: None,
+            large_bytes_of: &no_blobs,
+            called_by: None,
+            parent_fields: &[],
+            children_in_vault: &no_children,
+            owner_access_of: &|| OwnerAccess::Closed,
+        };
+        let bench_cx = ActContext {
+            actor: Holder::person(bob.id),
+            for_whom: Holder::person(bob.id),
+            place,
+            settings: BTreeMap::new(),
+            at: Moment(50_000),
+            act: Id::of(TEST_P, &[b"bench-act"]),
+            scope: core_scope::ScopeValue::nothing(bob.id.0, Moment(50_000)),
+        };
+        let bench_input = ActInput {
+            args: args("bind:bench"),
+            ..ActInput::default()
+        }
+        .encode();
+        let snap = env.gate.store.snapshot();
+        let bench_res = core_body(&bench_cx, &snap, &bench_input, &bench_facts);
+        let bench_err = bench_res.expect_err("bench call must refuse with family word");
+        assert_eq!(bench_err, family);
+        assert_eq!(opening_key(&bench_err, &VERB_CORE), None);
+        assert_eq!(
+            closed_write(&core_decl_v, OwnerAccess::Closed, &bench_err),
+            None,
+            "no-Gate bench must arm nothing"
+        );
+    }
+}
+
+#[test]
+fn opening_before_the_wait() {
+    pre_wait::run_test();
+}
