@@ -29,6 +29,11 @@ use core_secret::FileKey;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod stream;
+#[cfg(test)]
+mod stream_tests;
+use stream::Tail;
+
 pub(crate) const JOURNAL_FILE: &str = "oneiron.journal";
 const JOURNAL_TMP: &str = "oneiron.journal.tmp";
 const IMAGE_PREFIX: &str = "oneiron.image.";
@@ -116,7 +121,7 @@ pub(crate) struct JournalEngine {
     log_bytes: AtomicU64,
     /// While an image is written beside the writer (q178): the frames appended since its moment, which the fresh
     /// journal carries after its head.
-    tail: Mutex<Option<Vec<u8>>>,
+    tail: Mutex<Option<Tail>>,
     blobs: BlobFiles,
     seam: Seam,
     /// Dropped last, after the journal is closed (ST-1).
@@ -187,6 +192,7 @@ impl JournalEngine {
         let frame = frame_of(&self.key.seal(number, plain));
         self.seam.reached(CommitStep::Sealed)?;
         let _writing = hold(&self.writing);
+        self.seam.alive()?;
         // Part of the frame may be in the file after a failed append: the next open cuts it
         // away, and until then nothing more may be appended after it.
         self.wrote("append to the journal", self.files.append(JOURNAL_FILE, &frame))?;
@@ -197,7 +203,7 @@ impl JournalEngine {
         Step::Publish.begins(steps);
         self.wrote("flush the journal", synced)?;
         self.log_bytes.fetch_add(frame.len() as u64, Ordering::SeqCst);
-        if let Some(tail) = hold(&self.tail).as_mut() {
+        if let Some(Tail::Buffered(tail)) = hold(&self.tail).as_mut() {
             tail.extend_from_slice(&frame);
         }
         self.seam.reached(CommitStep::Synced)
@@ -392,47 +398,29 @@ impl Engine for JournalEngine {
     fn begin_image(&self) -> Result<(), Refusal> {
         self.seam.alive()?;
         let _writing = hold(&self.writing);
-        *hold(&self.tail) = Some(Vec::new());
+        let reader = self.files.follow(JOURNAL_FILE).map_err(|e| io("follow the journal", e))?;
+        *hold(&self.tail) = Some(Tail::new(reader, self.log_bytes()));
         Ok(())
     }
 
-    fn write_image(&self, image: &[u8]) -> Result<ImageWritten, Refusal> {
+    fn write_image(&self, image: &crate::state::State) -> Result<ImageWritten, Refusal> {
         self.seam.alive()?;
-        let old = *hold(&self.head);
-        let generation = old.generation + 1;
-        let sealed = self.key.seal(image_piece(generation), image);
-        let hash = core_base::fingerprint::file_hash(&sealed);
-        let image_frame = frame_of(&sealed);
-        drop(sealed);
-        // Until the cut, the old journal names the old image and holds every record: the next open removes the rest.
+        let old_generation = hold(&self.head).generation;
+        let generation = old_generation + 1;
         let name = image_file(generation);
         let tmp = format!("{name}.tmp");
-        self.wrote("write the image", self.files.write_new_beside(&tmp, &image_frame))?;
-        drop(image_frame);
+        let frame = self.stream_frame(image, generation, &tmp);
+        let (plain_bytes, hash) = self.wrote("write the image", frame)?;
         self.seam.alive()?;
         self.wrote("put the image in place", self.files.rename(&tmp, &name))?;
         self.wrote("flush the store's folder", self.files.flush_folder(""))?;
-        Ok(ImageWritten { generation, hash, old_generation: old.generation })
+        Ok(ImageWritten { plain_bytes, generation, hash, old_generation })
     }
 
     fn cut_log(&self, written: ImageWritten, first_record: u64) -> Result<(), Refusal> {
         let head = LogHead { generation: written.generation, first_record, image: Some(written.hash) };
-        let mut journal = frame_of(&self.key.seal(0, &head.plain()));
-        {
-            let _writing = hold(&self.writing);
-            self.seam.alive()?;
-            let Some(tail) = hold(&self.tail).take() else {
-                return Err(Refusal::new(words::STOPPED, "an image was cut that was not begun".to_string()));
-            };
-            journal.extend_from_slice(&tail);
-            self.wrote("write the fresh journal", self.files.write_new(JOURNAL_TMP, &journal))?;
-            self.wrote("put the fresh journal in place", self.files.rename(JOURNAL_TMP, JOURNAL_FILE))?;
-            *hold(&self.head) = head;
-            self.log_bytes.store(tail.len() as u64, Ordering::SeqCst);
-            // As in a whole compaction: a commit appended before the folder is flushed could be lost with the
-            // switch, so a failure here stops the store.
-            self.wrote("flush the store's folder", self.files.flush_folder(""))?;
-        }
+        let frame = frame_of(&self.key.seal(0, &head.plain()));
+        self.replace_log(head, frame)?;
         if written.old_generation > 0 {
             self.wrote("remove the old image", self.files.remove(&image_file(written.old_generation)))?;
             self.wrote("flush the store's folder", self.files.flush_folder(""))?;

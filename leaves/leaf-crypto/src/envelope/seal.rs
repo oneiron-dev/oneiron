@@ -203,7 +203,7 @@ pub fn seal_with_aad<R: TryCryptoRng + ?Sized>(
     extra_aad: &[u8],
     rng: &mut R,
 ) -> Result<Envelope> {
-    seal_with_aad_inner(params, key, plaintext, extra_aad, rng, None)
+    seal_with_aad_inner(params, key, Plain::Slice(plaintext), extra_aad, rng)
 }
 
 /// Seals with the same key schedule, header and extra AAD as [`seal_with_aad`],
@@ -219,23 +219,67 @@ pub fn seal_with_aad_into<R: TryCryptoRng + ?Sized>(
     rng: &mut R,
     ciphertext: Vec<u8>,
 ) -> Result<Envelope> {
-    seal_with_aad_inner(
-        params,
-        key,
-        plaintext,
-        extra_aad,
-        rng,
-        Some(Zeroizing::new(ciphertext)),
-    )
+    let input = Plain::Into(plaintext, Zeroizing::new(ciphertext));
+    seal_with_aad_inner(params, key, input, extra_aad, rng)
+}
+
+impl Envelope {
+    /// Like [`seal_with_aad`], taking ownership of the plaintext buffer. Reserve
+    /// `TAG_LEN` extra bytes to avoid reallocating it. Wiped on error.
+    pub fn seal_with_aad_in_place<R: TryCryptoRng + ?Sized>(
+        params: &SealParams<'_>,
+        key: SealKey<'_>,
+        plaintext: Vec<u8>,
+        extra_aad: &[u8],
+        rng: &mut R,
+    ) -> Result<Self> {
+        let input = Plain::InPlace(Zeroizing::new(plaintext));
+        seal_with_aad_inner(params, key, input, extra_aad, rng)
+    }
+
+    /// Take back the cleared ciphertext allocation after writing an envelope.
+    pub fn recycle(mut self) -> Vec<u8> {
+        self.ciphertext.clear();
+        self.ciphertext
+    }
+}
+
+enum Plain<'a> {
+    Slice(&'a [u8]),
+    Into(&'a [u8], Zeroizing<Vec<u8>>),
+    InPlace(Zeroizing<Vec<u8>>),
+}
+
+impl Plain<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Slice(bytes) | Self::Into(bytes, _) => bytes.len(),
+            Self::InPlace(bytes) => bytes.len(),
+        }
+    }
+
+    fn encrypt(self, header: &Header, key: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>> {
+        let suite = header.suite;
+        let nonce = &header.nonce;
+        match self {
+            Self::Slice(bytes) => aead_seal(suite, key, nonce, aad, bytes),
+            Self::Into(bytes, output) => {
+                aead_seal_into(suite, key, nonce, aad, Some(bytes), output)
+            }
+            Self::InPlace(mut bytes) => {
+                bytes.resize(header.ciphertext_len as usize, 0);
+                aead_seal_into(suite, key, nonce, aad, None, bytes)
+            }
+        }
+    }
 }
 
 fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
     params: &SealParams<'_>,
     key: SealKey<'_>,
-    plaintext: &[u8],
+    plaintext: Plain<'_>,
     extra_aad: &[u8],
     rng: &mut R,
-    ciphertext: Option<Zeroizing<Vec<u8>>>,
 ) -> Result<Envelope> {
     let suite = Suite::require(params.suite, &[SuiteKind::Aead], params.epoch)?;
     check_len("plaintext", plaintext.len(), 0, MAX_PLAINTEXT_LEN)?;
@@ -361,10 +405,7 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
     aead_key(&secret, header.kdf.salt(), &header_bytes, &mut key)?;
     let aad = aad_with_extra(&header_bytes, extra_aad)?;
     let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAYLOAD_CIPHER_STACK_WIPE>);
-    let ciphertext = match ciphertext {
-        Some(output) => aead_seal_into(header.suite, &key, &header.nonce, &aad, plaintext, output)?,
-        None => aead_seal(header.suite, &key, &header.nonce, &aad, plaintext)?,
-    };
+    let ciphertext = plaintext.encrypt(&header, &key, &aad)?;
     if ciphertext.len() != header.ciphertext_len as usize {
         return Err(Error::Primitive("aead output length"));
     }
@@ -650,7 +691,7 @@ fn aead_seal_into(
     key: &[u8; 32],
     nonce: &[u8],
     aad: &[u8],
-    plaintext: &[u8],
+    plaintext: Option<&[u8]>,
     mut ciphertext: Zeroizing<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     let tag_at = ciphertext
@@ -658,8 +699,11 @@ fn aead_seal_into(
         .checked_sub(TAG_LEN)
         .ok_or(Error::Primitive("aead output length"))?;
     let (output, tag_output) = ciphertext.split_at_mut(tag_at);
-    let buffer =
-        InOutBuf::new(plaintext, output).map_err(|_| Error::Primitive("aead output length"))?;
+    let buffer = match plaintext {
+        Some(bytes) => InOutBuf::new(bytes, output)
+            .map_err(|_| Error::Primitive("aead output length"))?,
+        None => InOutBuf::from(output),
+    };
     let tag = match suite {
         SuiteId::XCHACHA20POLY1305_V1 => {
             let nonce = XNonce::try_from(nonce).map_err(|_| Error::Primitive("nonce"))?;

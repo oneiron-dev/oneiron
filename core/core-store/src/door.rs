@@ -1166,24 +1166,24 @@ impl WriteHandle {
         image_trace(format_args!("began {} {}", current.seq, taking.elapsed().as_micros()));
         let spawned = std::thread::Builder::new().name("store-image".into()).spawn(move || {
             let seq = current.seq;
-            let (image_bytes, done) = timed_part(3, || {
-                let image = current.image();
+            let done = timed_part(3, || {
+                let written = inner.engine.write_image(&current)?;
                 drop(current);
-                let image_bytes = image.len() as u64;
-                let done = inner.engine.write_image(&image).and_then(|written| {
-                    drop(image);
-                    image_trace(format_args!("whole {} {image_bytes} {}", written.generation, began.elapsed().as_millis()));
-                    let cut = std::time::Instant::now();
-                    inner.engine.cut_log(written, first_record)?;
-                    image_trace(format_args!("cut {} {} {}", written.generation, inner.engine.log_bytes(), cut.elapsed().as_millis()));
-                    Ok(())
-                });
-                (image_bytes, done)
+                let image_bytes = written.plain_bytes;
+                let generation = written.generation;
+                let elapsed = began.elapsed().as_millis();
+                image_trace(format_args!("whole {generation} {image_bytes} {elapsed}"));
+                let cut = std::time::Instant::now();
+                inner.engine.cut_log(written, first_record)?;
+                let carried = inner.engine.log_bytes();
+                let took = cut.elapsed().as_millis();
+                image_trace(format_args!("cut {generation} {carried} {took}"));
+                Ok(Compacted { seq, log_bytes_before, image_bytes })
             });
             if done.is_err() {
                 inner.engine.drop_image();
             }
-            done.map(|()| Compacted { seq, log_bytes_before, image_bytes })
+            done
         });
         match spawned {
             Ok(thread) => {

@@ -59,7 +59,7 @@ pub(crate) trait Engine: Send + Sync {
     }
     /// Beside the writer: writes the image of the next generation whole on the disk (written, synced, in place). The
     /// log is not touched: interrupted here, the store opens to the old image and its whole log.
-    fn write_image(&self, image: &[u8]) -> Result<ImageWritten, Refusal> {
+    fn write_image(&self, image: &crate::state::State) -> Result<ImageWritten, Refusal> {
         let _ = image;
         Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
     }
@@ -97,6 +97,8 @@ pub(crate) trait Engine: Send + Sync {
 /// An image written whole beside the writer and not yet followed by its log ([`Engine::write_image`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ImageWritten {
+    /// Length of the plain image, before the envelope and frame.
+    pub plain_bytes: u64,
     pub generation: u64,
     /// The BLAKE3 hash of its sealed bytes, as the fresh head names it.
     pub hash: [u8; 32],

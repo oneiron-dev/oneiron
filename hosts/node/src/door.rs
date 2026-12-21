@@ -1279,10 +1279,11 @@ impl Host {
 
 /// One request at the door.
 #[derive(serde::Deserialize)]
-struct Request {
+struct Request<'a> {
     id: Option<Value>,
     method: Option<String>,
-    params: Option<Box<RawValue>>,
+    #[serde(borrow)]
+    params: Option<&'a RawValue>,
 }
 
 /// The params of every method; each reads the ones it needs.
@@ -1828,10 +1829,15 @@ fn log_answered(connection: &mut Option<Connection>, side: Side, accepted: u128,
 fn given_here(line: &str, given: Option<&Given>) -> Option<String> {
     let given = given?;
     let request: Request = serde_json::from_str(line).ok()?;
-    let method = request.method.as_deref().filter(|method| ["give", "prove"].contains(method))?.to_string();
     let id = request.id.unwrap_or(Value::Null);
-    let params = request.params.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok());
-    let answered = if method == "give" { given.give(params.as_ref()) } else { given.prove(params.as_ref()) };
+    let answered = match request.method.as_deref()? {
+        "give" => given.give_raw(request.params),
+        "prove" => {
+            let params = request.params.and_then(|raw| serde_json::from_str(raw.get()).ok());
+            given.prove(params.as_ref())
+        }
+        _ => return None,
+    };
     Some(match answered {
         Ok(taken) => result(id, taken),
         Err(why) => error(id, -32602, &why, None),

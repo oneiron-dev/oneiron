@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+mod units;
+
 /// The longest a hand-over waits for the other door's answer.
 const GIVE_WAIT: Duration = Duration::from_secs(10);
 
@@ -75,13 +77,7 @@ impl Given {
         let from = params.get("from").cloned().unwrap_or(Value::Null);
         let from: MachineId = serde_json::from_value(from.clone()).map_err(|e| format!("give's from is no machine: {}", crate::forms::unquoted(&e.to_string(), &from)))?;
         let units = params.get("units").and_then(Value::as_array).ok_or("give holds no list of units")?;
-        let units = units
-            .iter()
-            .map(|unit| unit.as_str().and_then(core_base::hex::decode_vec_any_case).ok_or("a unit of give is not hex"))
-            .collect::<Result<Vec<_>, _>>()?;
-        let count = units.len();
-        self.put(from, units);
-        Ok(json!({ "taken": count }))
+        self.accept(from, units.iter().map(Value::as_str))
     }
 }
 
@@ -132,13 +128,17 @@ pub fn give(door: &Path, from: MachineId, to: MachineId, messages: &[Vec<u8>]) -
         (Some(key), Some(_)) if MachineId::of_key(&key) != to => return Err(format!("the door does not prove it is that machine: the machine {} answers there", MachineId::of_key(&key))),
         _ => return Err("the door does not prove it is that machine: its proof does not verify".into()),
     }
-    let units: Vec<String> = messages.iter().map(|m| core_base::hex::encode(m)).collect();
-    exchange(&mut stream, &mut answers, "give", &json!({ "from": from_json, "units": units }))
+    units::write(&mut stream, from, messages).map_err(|e| e.to_string())?;
+    answer(&mut answers)
 }
 
 /// One request and its answer on a connection that stays open: the `result`, or the `error` as text.
 fn exchange(stream: &mut UnixStream, answers: &mut BufReader<UnixStream>, method: &str, params: &Value) -> Result<Value, String> {
     writeln!(stream, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).and_then(|()| stream.flush()).map_err(|e| e.to_string())?;
+    answer(answers)
+}
+
+fn answer(answers: &mut BufReader<UnixStream>) -> Result<Value, String> {
     let mut line = String::new();
     answers.read_line(&mut line).map_err(|e| e.to_string())?;
     if line.is_empty() {

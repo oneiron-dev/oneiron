@@ -1623,6 +1623,19 @@ impl FileKey {
         seal_with(&self.key, PURPOSE_FILE_PIECE, &piece.to_le_bytes(), plain).into_bytes()
     }
 
+    /// The same envelope as [`FileKey::seal`], writing one part at a time. The number
+    /// of parts is authenticated, so the producer must write exactly `len` bytes.
+    /// Discard the partial output on any error.
+    pub fn seal_stream(
+        &self,
+        piece: u64,
+        len: usize,
+        out: &mut dyn std::io::Write,
+        produce: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        crate::envelope::stream::seal(&self.key, piece, len, out, produce, &mut getrandom::SysRng)
+    }
+
     /// Opens one sealed piece. `None` when the bytes were changed, belong to another piece or
     /// another key, or are of an unknown format.
     pub fn open(&self, piece: u64, sealed: &[u8]) -> Option<Vec<u8>> {

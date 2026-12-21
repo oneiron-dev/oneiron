@@ -44,6 +44,8 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use std::fmt;
 
+pub(crate) mod stream;
+
 /// The version byte of the envelope format. Format 2 is the leaf's envelope in parts under one seal
 /// id (format 1 was the trial's bare nonce and ciphertext, which no vault ever stored).
 pub const ENVELOPE_FORMAT: u8 = 2;

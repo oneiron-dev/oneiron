@@ -8,7 +8,7 @@ use core_base::register::Refusal;
 use core_secret::FileKey;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -47,6 +47,24 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// bytes are written and flushed without holding the writes of the other files back. By default the same.
     fn write_new_beside(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         self.write_new(name, bytes)
+    }
+    /// Write a temporary file beside the writer, filling its prefix after the body.
+    /// Whole-file adapters still receive one complete write at their usual boundary.
+    fn stream_new_beside(
+        &self,
+        name: &str,
+        prefix: &mut [u8],
+        body: &mut dyn FnMut(&mut dyn Write, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut bytes = prefix.to_vec();
+        body(&mut bytes, prefix)?;
+        bytes[..prefix.len()].copy_from_slice(prefix);
+        self.write_new_beside(name, &bytes)
+    }
+    /// A reader positioned at the current end, for following durable appends.
+    /// Without a reader the journal keeps the concurrent frames as they arrive.
+    fn follow(&self, _name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        Ok(None)
     }
     /// Appends `bytes` at the end of the file `name`. Not flushed: [`StoreFiles::flush`] is the
     /// durable step.
@@ -279,15 +297,33 @@ impl StoreFiles for FolderFiles {
         f.sync_all()
     }
     fn write_new_beside(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        // Opened while the store holds the writer lock; written and synced without the guard, so an append to the
-        // journal goes on meanwhile. A file left by a store that closed meanwhile is a temporary one no head names.
+        self.stream_new_beside(name, &mut [], &mut |out, _| out.write_all(bytes))
+    }
+    fn stream_new_beside(
+        &self,
+        name: &str,
+        prefix: &mut [u8],
+        body: &mut dyn FnMut(&mut dyn Write, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        // Only the open takes the guard. A concurrent append need not wait for the
+        // body, the prefix or the sync of this unreferenced temporary file.
         let mut f = {
             let mut held = self.writing()?;
             held.appending.remove(name);
             private_file().write(true).create(true).truncate(true).open(self.path(name))?
         };
-        f.write_all(bytes)?;
+        f.write_all(prefix)?;
+        body(&mut f, prefix)?;
+        if !prefix.is_empty() {
+            f.rewind()?;
+            f.write_all(prefix)?;
+        }
         f.sync_all()
+    }
+    fn follow(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        let mut file = File::open(self.path(name))?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(Some(Box::new(file)))
     }
     fn append(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         self.with_appending(name, |f| f.write_all(bytes))

@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod image;
+
 pub(crate) type MarkerKey = (Name, Vec<u8>);
 
 /// One entry of the feed, with what the Gate needs to narrow it when it hands the entry over
