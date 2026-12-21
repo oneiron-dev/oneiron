@@ -520,28 +520,17 @@ impl ProgramBody {
         if Self::task_named(work).is_none() {
             return Ok((None, None, false));
         }
-        if Self::owners_own(cx, core)? {
-            let accepted = Self::task_head(core, work)
-                .ok()
-                .flatten()
-                .and_then(Self::accepted_from);
-            return Ok((accepted, None, true));
-        }
-        let Some(seen) = Self::task_head(core, work)? else {
-            return Ok((None, None, false));
+        let seen = match Self::task_head(core, work) {
+            Ok(Some(seen)) => seen,
+            Ok(None) => return Ok((None, None, false)),
+            Err(refusal) => {
+                if core.owner_access().is_open() {
+                    return Ok((None, None, true));
+                }
+                return Err(refusal);
+            }
         };
-        // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled: the
-        // states 5 to 7 of `tasks`' TaskState) is handed in by nobody, its holder's try set aside by the close.
-        if (5..=7).contains(&seen.state) {
-            let state = ["done", "failed", "cancelled"][seen.state as usize - 5];
-            return Err(Refusal::new(
-                words::NOT_THE_HOLDER,
-                format!(
-                    "the task {work} is closed (it reads as {state}): nobody holds it to hand in; nothing was handed in"
-                ),
-            ));
-        }
-        if seen.holder == Some(cx.actor.id) {
+        if !(5..=7).contains(&seen.state) && seen.holder == Some(cx.actor.id) {
             let attempt = seen.attempt.ok_or_else(|| {
                 Refusal::new(
                     words::CLAIM_UNREAD,
@@ -554,6 +543,20 @@ impl ProgramBody {
                 attempt,
             };
             return Ok((Some(accepted), Some(attempt), false));
+        }
+        if core.owner_access().is_open() {
+            return Ok((Self::accepted_from(seen), None, true));
+        }
+        // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled: the
+        // states 5 to 7 of `tasks`' TaskState) is handed in by nobody, its holder's try set aside by the close.
+        if (5..=7).contains(&seen.state) {
+            let state = ["done", "failed", "cancelled"][seen.state as usize - 5];
+            return Err(Refusal::new(
+                words::NOT_THE_HOLDER,
+                format!(
+                    "the task {work} is closed (it reads as {state}): nobody holds it to hand in; nothing was handed in"
+                ),
+            ));
         }
         Err(Refusal::new(
             words::NOT_THE_HOLDER,
@@ -578,7 +581,7 @@ impl ProgramBody {
     ) -> Result<Answer, Refusal> {
         let asked: HandInArgs = args(input)?;
         crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
-        let (claim, attempt, owners) = Self::claim_checked(cx, core, &asked.work)?;
+        let (claim, attempt, owners_open) = Self::claim_checked(cx, core, &asked.work)?;
         // A hand-in again replaces the last one; what it lands on is judged by program.land, against the receipts. A
         // landing of the one it replaced that is still in flight ends on its own record, not on this one (TEAM3-01).
         let landing = LandingSeen {
@@ -605,20 +608,33 @@ impl ProgramBody {
         };
         // The builder's route goes with the hand-in, and a hand-in again reads with no reading yet (M3 piece 7).
         let reading = crate::reading::handed_in(&asked.work, asked.route);
-        let batch = Batch::new()
-            .put(Draft::of(
-                landing_key(&asked.work),
-                LANDING_ROW,
-                cx.place,
-                &landing,
-            ))
-            .put(Draft::of(
-                crate::reading::reading_key(&asked.work),
-                crate::READING_ROW,
-                cx.place,
-                &reading,
-            ));
-        crate::hand_ins::accept(cx, view, claim, owners, landing, batch)
+        let make_batch = || {
+            Batch::new()
+                .put(Draft::of(
+                    landing_key(&asked.work),
+                    LANDING_ROW,
+                    cx.place,
+                    &landing,
+                ))
+                .put(Draft::of(
+                    crate::reading::reading_key(&asked.work),
+                    crate::READING_ROW,
+                    cx.place,
+                    &reading,
+                ))
+        };
+        match crate::hand_ins::accept(cx, view, claim, owners_open, landing.clone(), make_batch()) {
+            Ok(answer) => Ok(answer),
+            Err(refusal)
+                if !owners_open
+                    && refusal.word == words::NOT_THE_HOLDER
+                    && core.owner_access().is_open() =>
+            {
+                let retry_batch = make_batch();
+                crate::hand_ins::accept(cx, view, None, true, landing, retry_batch)
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
     /// The landing kept under a work id, as it reads now; none when nothing is handed in.
@@ -680,7 +696,7 @@ impl ProgramBody {
         // THE REQUIRED TEST (TEAM4-06): a pass of the handed-in head counts only when it is the test the task's brief
         // requires now; a work id that names no task, or a brief that names no command, takes any pass as before
         let required = Self::required_test(core, &landing.work)?;
-        let taken = Self::passed_receipt(view, &landing, owners, required.as_ref())?;
+        let taken = Self::passed_receipt(view, &landing, core, required.as_ref())?;
         let receipt = taken.receipt.clone();
         let sent_accepted = crate::hand_ins::slot_accepted(view, &kept, &landing.work);
         // THE MERGED TREE (TEAM2-12): the done command of the receipt taken, its expected output and its environment
@@ -969,7 +985,7 @@ impl ProgramBody {
     fn passed_receipt(
         view: &dyn View,
         landing: &LandingSeen,
-        owners: bool,
+        core: &dyn CoreCalls,
         required: Option<&Required>,
     ) -> Result<ReceiptRow, Refusal> {
         let head = landing.head.trim().to_ascii_lowercase();
@@ -987,8 +1003,20 @@ impl ProgramBody {
             .iter()
             .filter(|r| required.is_none_or(|test| test.is_run_of(&r.run)))
             .collect();
-        if let Some(taken) = of_test.iter().rev().find(|r| owners || r.fence.is_some()) {
-            return Ok((***taken).clone());
+        if let Some(newest) = of_test.last() {
+            if newest.fence.is_some() || core.owner_access().is_open() {
+                return Ok((***newest).clone());
+            }
+            if let Some(fenced) = of_test.iter().rev().find(|r| r.fence.is_some()) {
+                return Ok((***fenced).clone());
+            }
+            return Err(Refusal::new(
+                words::RUN_NOT_FENCED,
+                format!(
+                    "the passed run {} of the handed-in head {} under the work id {} names no fence: it ran outside the sandbox runner; run the done command again (program.run runs it behind host.fence.linux_landlock_run), then land; nothing was merged or pushed",
+                    newest.number, landing.head, landing.work
+                ),
+            ));
         }
         if let (Some(test), true, false) = (required, of_test.is_empty(), passing.is_empty()) {
             let ran: Vec<String> = passing
@@ -1009,15 +1037,6 @@ impl ProgramBody {
                     test.command,
                     test.expect,
                     ran.join(", ")
-                ),
-            ));
-        }
-        if let Some(bare) = of_test.last() {
-            return Err(Refusal::new(
-                words::RUN_NOT_FENCED,
-                format!(
-                    "the passed run {} of the handed-in head {} under the work id {} names no fence: it ran outside the sandbox runner; run the done command again (program.run runs it behind host.fence.linux_landlock_run), then land; nothing was merged or pushed",
-                    bare.number, landing.head, landing.work
                 ),
             ));
         }

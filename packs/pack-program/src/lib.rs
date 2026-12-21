@@ -56,7 +56,7 @@ pub use body::ProgramBody;
 
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::roles::MEMBER;
+use core_pack_api::decls::grant::{owner_open_key, roles::MEMBER};
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
@@ -268,6 +268,15 @@ pub fn declaration() -> Declaration {
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let command = |key| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky();
+    let owner_open = |verb: &Name| {
+        KeyDecl::new(
+            owner_open_key(verb.as_str()).expect("program verb has an Owner opening key"),
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .risky()
+    };
     d.keys = vec![
         command(keys::LAND_SCAN),
         command(keys::LAND_GUARD),
@@ -276,6 +285,8 @@ pub fn declaration() -> Declaration {
         command(keys::RUN_ADMIT),
         command(keys::REVIEW_POLICY),
         KeyDecl::new(keys::READING_ROUTE, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
+        owner_open(&verbs::HAND_IN),
+        owner_open(&verbs::LAND),
     ];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
