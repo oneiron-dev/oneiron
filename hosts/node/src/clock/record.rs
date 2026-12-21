@@ -12,6 +12,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+#[path = "native_record.rs"]
+mod native_record;
+#[allow(unused_imports)]
+pub(crate) use native_record::{NativeState, NativeStep};
+
 #[derive(Serialize)]
 pub(crate) struct Request {
     pub(crate) session: String,
@@ -198,10 +203,15 @@ impl Journal {
         let file = private_file(&dir.join("events.jsonl"))?;
         let checksum = checksum(&file)?;
         let mut events = Vec::new();
-        for line in BufReader::new(file).lines() {
-            let event: Value = serde_json::from_str(&line?)?;
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        while reader.read_line(&mut line)? != 0 {
+            let event: Value = serde_json::from_str(&line)?;
             require(event["vault"] == vault && event["world"] == world)?;
+            // The checksum covers values. Also reject changed encoding or a torn final newline.
+            require(line.strip_suffix('\n') == Some(serde_json::to_string(&event)?.as_str()))?;
             events.push(event);
+            line.clear();
         }
         require(checksum == file_hash(&serde_json::to_vec(&events)?))?;
         Ok(Self {
@@ -299,13 +309,17 @@ impl Store {
         &self.journal.events
     }
 
+    fn clock_events(&self) -> impl Iterator<Item = &Value> {
+        self.events().iter().rev().filter(|e| e["kind"] != "native")
+    }
+
+    fn phases(&self) -> impl Iterator<Item = &Value> {
+        // Busy observations and native progress never advance the clock phase.
+        self.clock_events().filter(|e| e["kind"] != "refused")
+    }
+
     fn last(&self) -> &Value {
-        // Busy observations interleave with a live start and never advance it.
-        self.events()
-            .iter()
-            .rev()
-            .find(|event| event["kind"] != "refused")
-            .unwrap_or(&Value::Null)
+        self.phases().next().unwrap_or(&Value::Null)
     }
 
     pub(super) fn check(&mut self) -> Result<()> {
@@ -350,7 +364,7 @@ impl Store {
             if event["kind"] == "refused" {
                 event.as_object_mut().unwrap().remove("call");
                 event.as_object_mut().unwrap().remove("session");
-            } else if event["kind"] != "intent" {
+            } else if event["kind"] != "intent" && event["kind"] != "native" {
                 for key in ["call", "lead", "carrier", "room"] {
                     event[key] = self.last()[key].clone();
                 }
@@ -395,7 +409,7 @@ impl Store {
         event["wall_ms"] = json!(now.wall_ms);
         if let Some(block) = self.block(req, &now)? {
             block.describe(&mut event);
-            if !same_block(self.events().last().unwrap_or(&Value::Null), &event) {
+            if !same_block(self.clock_events().next().unwrap_or(&Value::Null), &event) {
                 let phase = std::mem::replace(&mut self.phase, Phase::Failed);
                 self.append(event, phase)?;
             }
@@ -403,7 +417,8 @@ impl Store {
         }
         require(!req.session.is_empty() && !req.call.is_empty() && req.prior_takes < u64::MAX)?;
         let replay = self.events().iter().any(|e| {
-            e["kind"] == "intent" && (e["session"] == req.session || e["call"] == req.call)
+            (e["kind"] == "intent" && (e["session"] == req.session || e["call"] == req.call))
+                || (e["kind"] == "native" && e["step"]["call"] == req.call)
         });
         require(!replay)?;
         if let Some((revision, deadline)) = control {
@@ -451,7 +466,7 @@ impl Store {
                 .as_deref()
                 .is_none_or(|r| matches!(r, "entry-not-listed" | "invalid-entry")),
         )?;
-        let intent = &self.events()[self.events().len() - 2];
+        let intent = self.phases().nth(1).ok_or_else(invalid)?;
         require(intent["boot_id"] == now.boot_id)?;
         require(now.elapsed_ms >= intent["elapsed_ms"].as_u64().ok_or_else(invalid)?)?;
         let mut start = self.last().clone();
@@ -503,6 +518,7 @@ impl Store {
             }
             _ => self.phase == Phase::Started && !(code.is_some() && signal.is_some()),
         })?;
+        self.check_native_end(session, outcome, turn)?;
         let end = json!({"kind":"end", "session":session, "outcome":outcome,
             "code":code, "signal":signal, "elapsed_ms":elapsed_ms, "turn":turn});
         self.append(end, Phase::Ready)
