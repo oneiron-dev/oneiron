@@ -146,7 +146,7 @@ fn git_origin_move_by_a_member_who_holds_the_verb_is_refused_and_the_origin_stay
         }
         other => vec![refused_word(&other)],
     };
-    assert_eq!(refusals, vec!["git.not_the_owner".to_owned()]);
+    assert_eq!(refusals, vec!["gate.opening_required".to_owned()]);
     assert_eq!(seen(&mut vault, repository).origin.map(|origin| (origin.machine, origin.number)), Some((id("the first machine"), 1)));
 }
 

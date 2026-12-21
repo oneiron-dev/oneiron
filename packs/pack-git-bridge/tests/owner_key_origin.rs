@@ -1,13 +1,17 @@
 //! Owner-key opening matrix and boundary invariants for `git.origin.move`.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use core_gate::call::opening_key;
 use core_gate::core_body::part_a::setting;
 use core_gate::core_body::part_b::{grant, machine::NAME_AGENT};
 use core_gate::host::CallAnswer;
 use core_gate::kinds::TABLE_RECEIPT;
+use core_gate::words::OPENING_REQUIRED;
 use core_gate::{Receipt, ReceiptEnd};
 use core_grant::fold::{Give, TakeBack};
+use core_grant::words as grant_words;
 use core_grant::{GrantId, GrantKind, GrantState, Holder, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -420,7 +424,7 @@ fn move_closed(
         },
         home(),
     ));
-    assert_eq!(denial.word, words::NOT_THE_OWNER);
+    assert_eq!(denial.word, OPENING_REQUIRED);
     let receipt = receipt.expect("refused receipt");
     assert_eq!(receipt.end, ReceiptEnd::Refused);
     assert_eq!(receipt.actor, Holder::person(who.person));
@@ -620,7 +624,7 @@ fn check_competing_and_held_moves() {
         }
         other => vec![refused(other).word],
     };
-    assert_eq!(closed_words, vec![words::NOT_THE_OWNER]);
+    assert_eq!(closed_words, vec![OPENING_REQUIRED]);
     assert_eq!(seen_origin(&mut v, None, repo), Some(initial));
 
     // Two opened non-Owner callers submit competing moves (confirming any Held asks):
@@ -770,7 +774,7 @@ fn check_competing_and_held_moves() {
         let (_, refusals) = v.ticks_and_refusals(8);
         assert_eq!(
             refusals.iter().map(|r| r.word.clone()).collect::<Vec<_>>(),
-            vec![words::NOT_THE_OWNER]
+            vec![OPENING_REQUIRED]
         );
         assert_eq!(seen_origin(&mut v, None, repo), Some(after_agents.clone()));
     }
@@ -1189,4 +1193,552 @@ fn owner_key_origin() {
 
     // 8. Competing held moves and same-version CAS checks.
     check_competing_and_held_moves();
+}
+
+const EXPECTED_OPENING_WHY: &str = "An Owner opening is required for git.owner_open.origin.move.";
+
+struct BenchCore {
+    memory: BatchMemory,
+    called_by_body: bool,
+    access: OwnerAccess,
+    owner_access_calls: Cell<usize>,
+    deny_calls: RefCell<Vec<Refusal>>,
+}
+
+impl BenchCore {
+    fn new(called_by_body: bool, access: OwnerAccess) -> Self {
+        Self {
+            memory: BatchMemory,
+            called_by_body,
+            access,
+            owner_access_calls: Cell::new(0),
+            deny_calls: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl CoreCalls for BenchCore {
+    fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
+        unreachable!("not called by origin_move")
+    }
+    fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+        unreachable!("not called by origin_move")
+    }
+    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+        unreachable!("not called by origin_move")
+    }
+    fn read_blob(
+        &self,
+        _: &dyn View,
+        _: &RowKey,
+        _: &BlobHash,
+        _: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        unreachable!("not called by origin_move")
+    }
+    fn memory(&self) -> &dyn MemoryCalls {
+        &self.memory
+    }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
+    fn called_by_a_body(&self) -> bool {
+        self.called_by_body
+    }
+    fn owner_access(&self) -> OwnerAccess {
+        self.owner_access_calls
+            .set(self.owner_access_calls.get() + 1);
+        self.access
+    }
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        self.deny_calls.borrow_mut().push(family.clone());
+        family
+    }
+}
+
+fn assert_opening_required_refusal(denial: &Refusal) {
+    assert_eq!(denial.word, OPENING_REQUIRED);
+    assert_eq!(denial.why, EXPECTED_OPENING_WHY);
+    assert_eq!(opening_key(denial, &verbs::ORIGIN_MOVE), Some(KEY));
+}
+
+fn assert_refused_receipt_recorded(v: &mut Vault, receipt: &Receipt, expected_actor: Holder) {
+    assert_eq!(receipt.end, ReceiptEnd::Refused);
+    assert_eq!(receipt.word, Some(OPENING_REQUIRED));
+    assert_eq!(receipt.actor, expected_actor);
+    assert_eq!(receipt.verb, verbs::ORIGIN_MOVE);
+    assert!(
+        receipt
+            .changed
+            .iter()
+            .all(|k| !k.table.as_str().starts_with("git."))
+    );
+
+    let rows = snapshot_view(v);
+    let head = RowKey::by_id(TABLE_RECEIPT, receipt.id.0);
+    let stored: Receipt = rows
+        .get(&head)
+        .expect("refused receipt row stored")
+        .read_in_form()
+        .expect("refused receipt decodes");
+    assert_eq!(stored.end, ReceiptEnd::Refused);
+    assert_eq!(stored.word, Some(OPENING_REQUIRED));
+    assert_eq!(stored.verb, verbs::ORIGIN_MOVE);
+    assert_eq!(stored.actor, expected_actor);
+    assert!(stored.changed.is_empty());
+}
+
+#[test]
+fn opening_signal_origin() {
+    // 1. Late form with no wait in the way: direct closed caller with ordinary power.
+    let mut v = open_vault(true);
+    let owner_root = owner_root_grant(&mut v);
+    let repo = register_repo(&mut v, "signal-repo");
+    let no_origin_repo = register_repo(&mut v, "signal-no-origin-repo");
+    let initial = move_applied(&mut v, None, repo, id("signal-m1"), 1, &[owner_root.0]);
+    let origin_key = RowKey::by_id(kinds::ORIGIN, repo);
+    let before_version = snapshot_view(&mut v)
+        .get(&origin_key)
+        .expect("standing origin row")
+        .version();
+
+    let caller = v.let_in("DirectCaller", None);
+    let ordinary = give(
+        &mut v,
+        caller,
+        Some(roles::MEMBER),
+        &[
+            verbs::ORIGIN_MOVE,
+            verbs::REFS,
+            verbs::PUSH,
+            verbs::PUSH_FORCE,
+            PROXY_MOVE,
+            powers::READ,
+        ],
+    );
+
+    // 1a. Present repository at home(): gate.opening_required + exact why + opening_key + receipt + zero write.
+    let (denial_present, receipt_present) = refused_with_receipt(call_framed(
+        &mut v,
+        Some(&caller.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: repo,
+            machine: id("signal-closed-present"),
+        },
+        home(),
+    ));
+    assert_opening_required_refusal(&denial_present);
+    let receipt_present = receipt_present.expect("refused receipt for present repo");
+    assert_eq!(receipt_present.under, [ordinary.0]);
+    assert_refused_receipt_recorded(&mut v, &receipt_present, Holder::person(caller.person));
+    assert_eq!(seen_origin(&mut v, None, repo), Some(initial.clone()));
+    assert_eq!(
+        snapshot_view(&mut v)
+            .get(&origin_key)
+            .expect("standing origin row unchanged")
+            .version(),
+        before_version
+    );
+
+    // 1b. Absent repository: byte-for-byte identical refusal (no existence oracle) and zero write.
+    let absent_repo = id("signal-absent-repo");
+    let (denial_absent, receipt_absent) = refused_with_receipt(call_framed(
+        &mut v,
+        Some(&caller.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: absent_repo,
+            machine: id("signal-closed-absent"),
+        },
+        home(),
+    ));
+    assert_eq!(denial_absent, denial_present);
+    assert_opening_required_refusal(&denial_absent);
+    let receipt_absent = receipt_absent.expect("refused receipt for absent repo");
+    assert_eq!(receipt_absent.under, [ordinary.0]);
+    assert_refused_receipt_recorded(&mut v, &receipt_absent, Holder::person(caller.person));
+    assert!(
+        snapshot_view(&mut v)
+            .get(&RowKey::by_id(kinds::ORIGIN, absent_repo))
+            .is_none()
+    );
+
+    // 1c. Out-of-place repository and repository with no origin yet: identical refusal, no leak.
+    let (denial_elsewhere, receipt_elsewhere) = refused_with_receipt(call_framed(
+        &mut v,
+        Some(&caller.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: repo,
+            machine: id("signal-closed-elsewhere"),
+        },
+        elsewhere(),
+    ));
+    assert_eq!(denial_elsewhere, denial_present);
+    assert_refused_receipt_recorded(
+        &mut v,
+        &receipt_elsewhere.expect("refused receipt at elsewhere"),
+        Holder::person(caller.person),
+    );
+
+    let (denial_no_origin, receipt_no_origin) = refused_with_receipt(call_framed(
+        &mut v,
+        Some(&caller.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: no_origin_repo,
+            machine: id("signal-closed-no-origin"),
+        },
+        home(),
+    ));
+    assert_eq!(denial_no_origin, denial_present);
+    assert_refused_receipt_recorded(
+        &mut v,
+        &receipt_no_origin.expect("refused receipt for no-origin repo"),
+        Holder::person(caller.person),
+    );
+    assert_eq!(seen_origin(&mut v, None, no_origin_repo), None);
+    assert_eq!(seen_origin(&mut v, None, repo), Some(initial.clone()));
+    assert_eq!(
+        snapshot_view(&mut v)
+            .get(&origin_key)
+            .expect("standing origin row unchanged")
+            .version(),
+        before_version
+    );
+
+    // 2. Independent refusal controls while K is closed.
+    // 2a. Nested call (called_by_a_body()) keeps git.not_the_owner (NOT gate.opening_required).
+    check_nested_closed(&mut v, Some(caller), repo, Some(initial.clone()));
+    check_nested_closed(&mut v, None, repo, Some(initial.clone()));
+    assert_eq!(
+        opening_key(
+            &Refusal::new(words::NOT_THE_OWNER, "nested control"),
+            &verbs::ORIGIN_MOVE
+        ),
+        None
+    );
+
+    // 2b. Unrelated push refusals keep their own words while K is closed.
+    let stale = refused(call_framed(
+        &mut v,
+        Some(&caller.key),
+        verbs::PUSH,
+        &PushArgs {
+            repository: repo,
+            expect_origin: 0,
+            moves: vec![update("refs/heads/next", None, Some(1))],
+        },
+        home(),
+    ));
+    assert_eq!(stale.word, words::NOT_ORIGIN_HERE);
+    assert_eq!(opening_key(&stale, &verbs::PUSH), None);
+
+    let needs_force = refused(call_framed(
+        &mut v,
+        Some(&caller.key),
+        verbs::PUSH,
+        &PushArgs {
+            repository: repo,
+            expect_origin: initial.number,
+            moves: vec![update("refs/heads/main", Some(1), None)],
+        },
+        home(),
+    ));
+    assert_eq!(needs_force.word, words::NEEDS_PUSH_FORCE);
+    assert_eq!(opening_key(&needs_force, &verbs::PUSH), None);
+
+    let missing_objs = refused(call_framed(
+        &mut v,
+        Some(&caller.key),
+        verbs::PUSH,
+        &PushArgs {
+            repository: repo,
+            expect_origin: initial.number,
+            moves: vec![update("refs/heads/next", None, Some(1))],
+        },
+        home(),
+    ));
+    assert_eq!(missing_objs.word, words::REF_REFUSED);
+    assert_eq!(opening_key(&missing_objs, &verbs::PUSH), None);
+
+    // 2c. Ordinary / framing refusals on git.origin.move keep their own words while K is closed.
+    let bad_args = refused(v.call(
+        Some(caller.key.clone()),
+        verbs::ORIGIN_MOVE,
+        ActInput {
+            place: Some(home()),
+            args: vec![0xff, 0xff],
+            ..ActInput::default()
+        },
+        home(),
+    ));
+    assert_eq!(bad_args.word, words::INVALID);
+    assert_eq!(opening_key(&bad_args, &verbs::ORIGIN_MOVE), None);
+
+    let unpowered = v.let_in("UnpoweredCaller", None);
+    give(
+        &mut v,
+        unpowered,
+        Some(roles::MEMBER),
+        &[verbs::REFS, powers::READ],
+    );
+    let missing_power = refused(call_framed(
+        &mut v,
+        Some(&unpowered.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: repo,
+            machine: id("unpowered-move"),
+        },
+        home(),
+    ));
+    assert_eq!(missing_power.word, grant_words::MISSING_POWER);
+    assert_eq!(opening_key(&missing_power, &verbs::ORIGIN_MOVE), None);
+
+    // 3. Late form under a policy that asks: stays held first, then ends in gate.opening_required + K
+    // after the ask's go with nothing written; and an opened caller still waits under the ask policy.
+    let mut v_ask = open_vault(false);
+    let ask_owner_root = owner_root_grant(&mut v_ask);
+    let ask_repo = register_repo(&mut v_ask, "signal-ask-repo");
+    let ask_initial = move_applied(
+        &mut v_ask,
+        None,
+        ask_repo,
+        id("signal-ask-m1"),
+        1,
+        &[ask_owner_root.0],
+    );
+    let ask_origin_key = RowKey::by_id(kinds::ORIGIN, ask_repo);
+    let ask_before_version = snapshot_view(&mut v_ask)
+        .get(&ask_origin_key)
+        .expect("ask standing origin row")
+        .version();
+
+    // No role preset -> Check-in defaults to AlwaysAsk for REVERSIBLE_WORK.
+    let ask_caller = v_ask.let_in("AskCaller", None);
+    give(
+        &mut v_ask,
+        ask_caller,
+        None,
+        &[verbs::ORIGIN_MOVE, verbs::REFS, powers::READ],
+    );
+
+    // 3a. Closed caller on present repository under ask policy.
+    let held_present = call_framed(
+        &mut v_ask,
+        Some(&ask_caller.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: ask_repo,
+            machine: id("signal-ask-closed-present"),
+        },
+        home(),
+    );
+    let CallAnswer::Held {
+        held,
+        receipt: held_rec,
+    } = held_present
+    else {
+        panic!("closed caller under ask policy must stay held on first answer: {held_present:?}");
+    };
+    assert_eq!(
+        seen_origin(&mut v_ask, None, ask_repo),
+        Some(ask_initial.clone())
+    );
+    v_ask.answer_the_ask_of(held);
+    let (resumed_receipts, resumed_refusals) = v_ask.ticks_and_refusals(8);
+    assert_eq!(resumed_refusals.len(), 1);
+    assert_opening_required_refusal(&resumed_refusals[0]);
+    let matching_present: Vec<_> = resumed_receipts
+        .iter()
+        .filter(|r| r.call == held_rec.call && r.end == ReceiptEnd::Refused)
+        .collect();
+    assert_eq!(matching_present.len(), 1);
+    assert_refused_receipt_recorded(
+        &mut v_ask,
+        matching_present[0],
+        Holder::person(ask_caller.person),
+    );
+    assert_eq!(
+        seen_origin(&mut v_ask, None, ask_repo),
+        Some(ask_initial.clone())
+    );
+    assert_eq!(
+        snapshot_view(&mut v_ask)
+            .get(&ask_origin_key)
+            .expect("ask origin row unchanged")
+            .version(),
+        ask_before_version
+    );
+
+    // 3b. Closed caller on absent repository under ask policy: identical post-go refusal, nothing written.
+    let ask_absent_repo = id("signal-ask-absent-repo");
+    let held_absent = call_framed(
+        &mut v_ask,
+        Some(&ask_caller.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: ask_absent_repo,
+            machine: id("signal-ask-closed-absent"),
+        },
+        home(),
+    );
+    let CallAnswer::Held {
+        held: held_absent_id,
+        receipt: held_absent_rec,
+    } = held_absent
+    else {
+        panic!("closed caller on absent repo under ask policy must stay held: {held_absent:?}");
+    };
+    v_ask.answer_the_ask_of(held_absent_id);
+    let (absent_receipts, absent_refusals) = v_ask.ticks_and_refusals(8);
+    assert_eq!(absent_refusals.len(), 1);
+    assert_eq!(absent_refusals[0], resumed_refusals[0]);
+    assert_opening_required_refusal(&absent_refusals[0]);
+    let matching_absent: Vec<_> = absent_receipts
+        .iter()
+        .filter(|r| r.call == held_absent_rec.call && r.end == ReceiptEnd::Refused)
+        .collect();
+    assert_eq!(matching_absent.len(), 1);
+    assert_refused_receipt_recorded(
+        &mut v_ask,
+        matching_absent[0],
+        Holder::person(ask_caller.person),
+    );
+    assert!(
+        snapshot_view(&mut v_ask)
+            .get(&RowKey::by_id(kinds::ORIGIN, ask_absent_repo))
+            .is_none()
+    );
+
+    // 3c. Opened caller still waits under the ask policy, then applies after the ask's go.
+    let key_power = setting_key_power(&KEY).expect("setting key power");
+    give(
+        &mut v_ask,
+        ask_caller,
+        None,
+        std::slice::from_ref(&key_power),
+    );
+    let opened_held = call_framed(
+        &mut v_ask,
+        Some(&ask_caller.key),
+        verbs::ORIGIN_MOVE,
+        &OriginMoveArgs {
+            repository: ask_repo,
+            machine: id("signal-ask-opened-m2"),
+        },
+        home(),
+    );
+    let CallAnswer::Held {
+        held: opened_held_id,
+        receipt: opened_held_rec,
+    } = opened_held
+    else {
+        panic!("opened caller must still wait under an ask policy: {opened_held:?}");
+    };
+    assert_eq!(seen_origin(&mut v_ask, None, ask_repo), Some(ask_initial));
+    v_ask.answer_the_ask_of(opened_held_id);
+    let (opened_receipts, opened_refusals) = v_ask.ticks_and_refusals(8);
+    assert!(
+        opened_refusals.is_empty(),
+        "unexpected refusals: {opened_refusals:?}"
+    );
+    assert_eq!(
+        opened_receipts
+            .iter()
+            .filter(|r| r.call == opened_held_rec.call && r.end == ReceiptEnd::Applied)
+            .count(),
+        1
+    );
+    assert_eq!(
+        seen_origin(&mut v_ask, None, ask_repo),
+        Some(OriginRow {
+            repository: ask_repo,
+            machine: id("signal-ask-opened-m2"),
+            number: 2,
+        })
+    );
+
+    // 4. No-Gate bench returns the family's old word (git.not_the_owner) and nested bench never calls deny_opening.
+    let git_body = body();
+    let snap = snapshot_view(&mut v);
+    let cx = ActContext {
+        actor: Holder::person(caller.person),
+        for_whom: Holder::person(caller.person),
+        place: home(),
+        settings: SettingsInForce::default(),
+        at: Moment(1_000),
+        act: id("no-gate-call"),
+        scope: ScopeValue::nothing(caller.person.0, Moment(1_000)),
+    };
+    let present_input = frame(
+        &OriginMoveArgs {
+            repository: repo,
+            machine: id("no-gate-present"),
+        },
+        home(),
+    )
+    .encode();
+    let absent_input = frame(
+        &OriginMoveArgs {
+            repository: absent_repo,
+            machine: id("no-gate-absent"),
+        },
+        home(),
+    )
+    .encode();
+
+    // 4a. Default CoreCalls::deny_opening (no Gate) returns git.not_the_owner identically for present and absent repos.
+    let closed_core = OpenedCore {
+        memory: BatchMemory,
+        access: OwnerAccess::Closed,
+    };
+    let raw_present = git_body
+        .call(
+            &verbs::ORIGIN_MOVE,
+            &cx,
+            &snap,
+            &present_input,
+            &closed_core,
+        )
+        .expect_err("closed no-Gate bench refuses");
+    let raw_absent = git_body
+        .call(&verbs::ORIGIN_MOVE, &cx, &snap, &absent_input, &closed_core)
+        .expect_err("closed no-Gate bench refuses on absent repo");
+    assert_eq!(raw_present.word, words::NOT_THE_OWNER);
+    assert_eq!(raw_absent, raw_present);
+    assert_eq!(opening_key(&raw_present, &verbs::ORIGIN_MOVE), None);
+
+    // 4b. Direct closed calls deny_opening once with the exact family refusal; nested calls never call deny_opening.
+    let direct_bench = BenchCore::new(false, OwnerAccess::Closed);
+    let direct_err = git_body
+        .call(
+            &verbs::ORIGIN_MOVE,
+            &cx,
+            &snap,
+            &present_input,
+            &direct_bench,
+        )
+        .expect_err("direct closed bench refuses");
+    assert_eq!(direct_err, raw_present);
+    assert_eq!(direct_bench.owner_access_calls.get(), 1);
+    assert_eq!(direct_bench.deny_calls.borrow().as_slice(), &[direct_err]);
+
+    for nested_access in [OwnerAccess::Closed, OwnerAccess::Direct] {
+        let nested_bench = BenchCore::new(true, nested_access);
+        let nested_err = git_body
+            .call(
+                &verbs::ORIGIN_MOVE,
+                &cx,
+                &snap,
+                &present_input,
+                &nested_bench,
+            )
+            .expect_err("nested bench refuses");
+        assert_eq!(nested_err.word, words::NOT_THE_OWNER);
+        assert_eq!(nested_bench.owner_access_calls.get(), 0);
+        assert!(nested_bench.deny_calls.borrow().is_empty());
+    }
 }

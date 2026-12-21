@@ -351,11 +351,17 @@ impl Act<'_> {
     /// first move sets number 1. The batch expects the row as read, so two moves never both land on one number.
     /// Requires a direct call with Owner access (`Direct`, a named opening Grant, or the `owner_open` Setting).
     fn origin_move(&self, args: OriginMoveArgs) -> Result<Answer, Refusal> {
-        if self.core.called_by_a_body() || !self.core.owner_access().is_open() {
+        if self.core.called_by_a_body() {
             return Err(Refusal::new(
                 words::NOT_THE_OWNER,
                 "moving a repository's origin requires a direct call with Owner access",
             ));
+        }
+        if !self.core.owner_access().is_open() {
+            return Err(self.core.deny_opening(Refusal::new(
+                words::NOT_THE_OWNER,
+                "moving a repository's origin requires a direct call with Owner access",
+            )));
         }
         let repository = self.repository(args.repository)?;
         let key = RowKey::by_id(kinds::ORIGIN, args.repository);
