@@ -9,8 +9,11 @@ M3_PA, M3_DOOR_A, M3_M2) and M3_LOG (host A's log, its trace on: ONEIRON_TURN_TR
                           checkin.open_asks a hook makes (the hook start makes at least one) measured at all four stages
                           and the same at each (row m3-go-open-asks-read-by-person); each talk.turn.post a hook makes
                           (the hook start and the hook end each make at least one) measured at all four stages and the
-                          same at each, the start's and the end's apart (row m3-go-post-finds-its-room-by-key); every
-                          other read flat by the bound or ONE LACKS line with its rise and its cause; the last line
+                          same at each, the start's and the end's apart (row m3-go-post-finds-its-room-by-key); each
+                          notes.find (the hook start makes at least one) and each notes.list (the hook start and the
+                          hook end each make at least one) measured at all four stages and the same at each, the
+                          start's and the end's apart (row m3-go-notes-reads-flat-with-companies); every other read
+                          flat by the bound or ONE LACKS line with its rise and its cause; the last line
 """
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,8 +25,10 @@ BOUND = 5  # pre-registered by the row: at most 5 rows above the stage of 3
 STAGES = ("3 companies", "6 companies", "12 companies", "12 companies and 30 bare seats")  # as the script runs them
 ASKS = "checkin.open_asks"  # read by the person (row m3-go-open-asks-read-by-person): the same rows at every stage
 POST = "talk.turn.post"  # its room found by the place's key (row m3-go-post-finds-its-room-by-key): the same rows at every stage
+FIND = "notes.find"  # its words and order read by place (row m3-go-notes-reads-flat-with-companies): the same rows at every stage
+LIST = "notes.list"  # its order read by place (row m3-go-notes-reads-flat-with-companies): the same rows at every stage
 # The calls judged by equality, each with the hooks that must make it at least once.
-EQUAL = {ASKS: ("start",), POST: ("start", "end")}
+EQUAL = {ASKS: ("start",), POST: ("start", "end"), FIND: ("start",), LIST: ("start", "end")}
 TRIES = 3
 
 
@@ -110,13 +115,9 @@ def stage(label):
 # person may answer are read by an index of the waiting asks by person (checkin.asks_by_person), so checkin.open_asks has
 # no cause here: it is judged by equality (equal_judged). A post's room is found by an index of the rooms and threads by
 # place and the commit's kept check keeps its fold of every room and thread beside the store until either changes, so
-# talk.turn.post has no cause here either: it is judged by equality too (equal_judged).
-CAUSE = {
-    "notes.find": "Memory's order by time and the words' postings span every place (memory.index.order, memory.entity): a later company's"
-                  " notes that hold the task's words are walked and left out by the act's place; a company's content, not a bare seat",
-    "notes.list": "Memory's order by time spans every place (memory.index.order): the person's newest notes of a kind are found by"
-                  " walking it newest first, past the notes later companies wrote since; a company's content, not a bare seat",
-}
+# talk.turn.post has no cause here either: it is judged by equality too (equal_judged). notes.find and notes.list read
+# by the act's place too, so neither has a cause here: both are judged by equality (equal_judged).
+CAUSE = {}
 
 
 def equal_judged(st):

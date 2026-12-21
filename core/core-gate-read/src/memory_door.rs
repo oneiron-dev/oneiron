@@ -1049,6 +1049,7 @@ impl MemoryCalls for ActMemory<'_> {
         if matches!(self.0.body(), BodyOf::Pack(_)) && std::ptr::addr_eq(view, self.0 as &dyn View)
         {
             let base = self.0.whole();
+            let possible = |place: &_| self.0.possible_word_ground(place);
             let whole = |facet: &_| self.0.whole_word_facet(&base, facet);
             let mut remaining = if query.limit == 0 {
                 usize::MAX
@@ -1060,7 +1061,9 @@ impl MemoryCalls for ActMemory<'_> {
                 let found = narrowed::read_row(self.0, &hit.row).map(|row| Found { hit, row });
                 found.is_none_or(&mut *each) && remaining > 0
             };
-            if core_memory::index::walk_words(&base, self.0, query, &whole, &mut give).is_some() {
+            if core_memory::index::walk_words(&base, self.0, query, &possible, &whole, &mut give)
+                .is_some()
+            {
                 return;
             }
         }

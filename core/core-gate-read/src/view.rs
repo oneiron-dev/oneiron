@@ -1128,6 +1128,19 @@ impl NarrowedView {
         now
     }
 
+    /// Ignore bands, windows and sources here: one sight covering the place is necessary,
+    /// not sufficient. A partially visible ground still needs the full document scan.
+    pub(crate) fn possible_word_ground(&self, place: &Place) -> bool {
+        let worlds = BTreeSet::from([place.world]);
+        self.readers.iter().all(|reader| {
+            reader
+                .value_over(&worlds)
+                .sights
+                .iter()
+                .any(|s| place.is_inside(&s.place))
+        })
+    }
+
     /// Every reader must have an unbounded sight of the row and each source.
     /// Test each reader separately, just as for an individual index entry.
     pub(crate) fn whole_word_facet(

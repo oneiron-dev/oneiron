@@ -154,6 +154,9 @@ fn row_of(entry: &[u8], prefix: &[u8]) -> Option<RowKey> {
 /// last entry read, from which the next page goes on (`None`: no entry is left).
 pub fn newest_rows(view: &dyn View, place: &Place, facet: &str, edited: bool, after: Option<&[u8]>, limit: usize, admit: &dyn Fn(&IndexedRow) -> bool, read: &dyn Fn(&RowKey) -> Option<Row>) -> (Vec<(RowKey, Row)>, Option<Vec<u8>>) {
     let prefix = order_prefix(place, edited, facet);
+    // The terminating NUL bounds every page, even when `after` advances within the facet.
+    let mut end = prefix.clone();
+    end[prefix.len() - 1] = 1;
     let next_key = |key: &[u8]| [key, &[0]].concat();
     let mut from = after.map(next_key).filter(|past| past.as_slice() > prefix.as_slice()).unwrap_or_else(|| prefix.clone());
     let mut page = Vec::new();
@@ -161,7 +164,7 @@ pub fn newest_rows(view: &dyn View, place: &Place, facet: &str, edited: bool, af
     let want = limit.max(1);
     loop {
         let asked = (want - page.len()).max(8);
-        let entries = view.scan_range(&TABLE_ORDER, &from, None, asked);
+        let entries = view.scan_range(&TABLE_ORDER, &from, Some(&end), asked);
         let ended = entries.len() < asked;
         let mut out_of_prefix = false;
         for (key, entry) in entries {

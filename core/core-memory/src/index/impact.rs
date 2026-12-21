@@ -4,11 +4,12 @@
 
 use super::words::{channel_terms, contribution, idf, means, partition_key, posting_key, term_id};
 use super::{Hit, Narrowing, Posting, Query, TABLE_DOCUMENT, WordDocument, admitted_now};
-use super::{encode_row_key, finish_hits};
+use super::{RowEntries, TABLE_ROW, encode_row_key, finish_hits};
+use crate::lineage::SourceMark;
 use core_base::fingerprint::Id;
 use core_rows::scope::{Moment, Place, ScopeValue, Window};
 use core_rows::store::{ReaderRule, RowKey, View};
-use core_rows::words::{Corpus, Counts, Facet, Ground, Run, WordIndex};
+use core_rows::words::{ByChannel, Corpus, Counts, Facet, Ground, Run, WordIndex};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -39,6 +40,7 @@ pub(super) fn scoped(view: &dyn View, scope: &ScopeValue, query: &Query) -> Opti
         base: view,
         view,
         narrowing: Narrowing::Scope(scope),
+        possible: &|place| scope.sights.iter().any(|s| place.is_inside(&s.place)),
     };
     search.walk(query, &whole, &mut |hit| {
         hits.push(hit);
@@ -53,6 +55,7 @@ pub fn walk_words(
     base: &dyn View,
     view: &dyn View,
     query: &Query,
+    possible: &dyn Fn(&Place) -> bool,
     whole: &dyn Fn(&Facet) -> bool,
     each: &mut dyn FnMut(Hit) -> bool,
 ) -> Option<()> {
@@ -62,6 +65,7 @@ pub fn walk_words(
         base,
         view,
         narrowing: Narrowing::View,
+        possible,
     }
     .walk(query, whole, each)
 }
@@ -71,11 +75,43 @@ struct Search<'a> {
     base: &'a dyn View,
     view: &'a dyn View,
     narrowing: Narrowing<'a>,
+    possible: &'a dyn Fn(&Place) -> bool,
 }
 
 struct Plan<'a> {
     corpus: Corpus,
-    groups: Vec<(&'a dyn Counts, bool)>,
+    groups: Vec<(&'a Facet, &'a dyn Counts, bool)>,
+}
+
+struct Match<'a> {
+    term: Id,
+    facet: &'a Facet,
+    when: Moment,
+    length: ByChannel,
+    score: f64,
+}
+
+impl Match<'_> {
+    fn agrees(&self, list: &RowEntries) -> bool {
+        let of = &list.of;
+        let (table, place, level) = &self.facet.ground;
+        // Whole sights cover all moments, including those of document edits.
+        let sources = of.sources.iter().map(|mark| match mark {
+            SourceMark::Seen { place, level, .. } => Some((*place, *level)),
+            SourceMark::Unknown => None,
+        });
+        *table == of.row.table
+            && *place == of.place
+            && *level == of.level
+            && self.when == of.written
+            && self.facet.kind.is_some()
+            && sources.collect::<Option<BTreeSet<_>>>().as_ref() == Some(&self.facet.sources)
+            && list.length == Some(self.length.into_iter().fold(0u32, u32::saturating_add))
+    }
+
+    fn same_document(&self, other: &Self) -> bool {
+        self.when == other.when && self.facet == other.facet && self.length == other.length
+    }
 }
 
 impl Search<'_> {
@@ -84,6 +120,7 @@ impl Search<'_> {
             .index
             .facets()
             .filter(|(f, _)| query.tables.is_empty() || query.tables.contains(&f.ground.0))
+            .filter(|(f, _)| (self.possible)(&f.ground.1))
             .collect();
         // A document prefix covers the entire ground, including all derived
         // facets. Replace *all* its sums together so none is counted twice.
@@ -111,7 +148,7 @@ impl Search<'_> {
                     plan.corpus.length[c] += sum.length[c];
                 }
             }
-            plan.groups.push((group, counted));
+            plan.groups.push((facet, group, counted));
         }
         plan
     }
@@ -146,25 +183,100 @@ impl Search<'_> {
             .is_some_and(|p| admitted_now(self.view, self.narrowing, &p.of))
     }
 
-    fn postings<'a>(&self, plan: &'a Plan<'_>, term: &Id) -> (u64, Vec<Run<'a>>) {
+    fn postings<'a>(&self, plan: &'a Plan<'_>, term: &Id) -> (u64, Vec<(&'a Facet, Run<'a>)>) {
         let mut df = 0;
         let mut runs = Vec::new();
-        for &(group, counted) in &plan.groups {
+        for &(facet, group, counted) in &plan.groups {
             if counted {
                 df += group.frequency(term);
-                runs.extend(group.runs(term));
+                runs.extend(group.runs(term).into_iter().map(|run| (facet, run)));
                 continue;
             }
             for run in group.runs(term) {
                 let rows: Vec<_> = run.rows.filter(|(_, k)| self.admits(term, k)).collect();
                 df += rows.len() as u64;
-                runs.push(Run {
-                    impact: run.impact,
-                    rows: Box::new(rows.into_iter()),
-                });
+                runs.push((
+                    facet,
+                    Run {
+                        impact: run.impact,
+                        rows: Box::new(rows.into_iter()),
+                    },
+                ));
             }
         }
         (df, runs)
+    }
+
+    // Only the Store's whole, usable runs can share admission. They prove there is no
+    // individual reader field, holder or standing lineage. Check the row list as a
+    // consistency witness for the projected posting marks, never as a grant.
+    fn listed(&self, key: &RowKey, matches: &[Match<'_>]) -> bool {
+        let at = RowKey::new(TABLE_ROW, encode_row_key(key));
+        let Some(row) = self.base.get(&at) else {
+            return false;
+        };
+        let Some(list) = row.read::<RowEntries>() else {
+            return false;
+        };
+        let first = &matches[0];
+        row.kind == TABLE_ROW
+            && row.readers.is_none()
+            && row.place == list.of.place
+            && list.of.row == *key
+            && first.agrees(&list)
+            && matches
+                .iter()
+                .all(|m| first.same_document(m) && list.terms.contains(&m.term))
+    }
+
+    fn candidates<'a>(
+        &self,
+        plan: &'a Plan<'_>,
+        terms: Vec<Id>,
+        mean: &[f64; 4],
+    ) -> BTreeMap<&'a RowKey, Vec<Match<'a>>> {
+        // Keep each row's contributions in lexical term order. Round only at the cut.
+        let mut candidates = BTreeMap::new();
+        for term in terms {
+            let (df, runs) = self.postings(plan, &term);
+            let weight = idf(plan.corpus.documents, df);
+            for (facet, run) in runs {
+                let score = contribution(run.impact, weight, mean);
+                if score <= 0.0 || !score.is_finite() {
+                    continue;
+                }
+                for (Reverse(when), key) in run.rows {
+                    candidates.entry(key).or_insert_with(Vec::new).push(Match {
+                        term,
+                        facet,
+                        when: *when,
+                        length: run.impact.length,
+                        score,
+                    });
+                }
+            }
+        }
+        candidates
+    }
+
+    fn multi(&self, plan: &Plan<'_>, terms: Vec<Id>, mean: &[f64; 4]) -> Vec<Hit> {
+        let covered = matches!(self.narrowing, Narrowing::View)
+            && plan.groups.iter().all(|(_, _, counted)| *counted);
+        let mut scores = BTreeMap::new();
+        let mut written = BTreeMap::new();
+        for (key, matches) in self.candidates(plan, terms, mean) {
+            // Serve an actual posting through the narrowed view, including its current
+            // side-row checks. Without proof of equivalence, ask for every posting.
+            let shared =
+                covered && self.listed(key, &matches) && self.admits(&matches[0].term, key);
+            for m in matches {
+                if shared || self.admits(&m.term, key) {
+                    written.insert(key.clone(), m.when);
+                    *scores.entry(key.clone()).or_default() += m.score;
+                }
+            }
+        }
+        finish_hits(scores, written, usize::MAX)
     }
 
     fn walk(
@@ -176,36 +288,28 @@ impl Search<'_> {
         if query.vector.is_some() {
             return None;
         }
-        let terms = channel_terms(query.words.as_deref()?).0;
+        let words = channel_terms(query.words.as_deref()?).0;
+        let terms: Vec<_> = words.keys().map(|word| term_id(word)).collect();
         let plan = self.plan(query, whole);
         let mean = means(&plan.corpus);
-        let mut scores = BTreeMap::new();
-        let mut written = BTreeMap::new();
-        for term in terms.keys().map(|word| term_id(word)) {
-            let (df, runs) = self.postings(&plan, &term);
+        if let [term] = terms.as_slice() {
+            let (df, runs) = self.postings(&plan, term);
             let weight = idf(plan.corpus.documents, df);
-            for (key, when, score) in Order::new(runs, weight, &mean) {
-                if !self.admits(&term, key) {
-                    continue;
-                }
-                if terms.len() == 1 {
-                    if !each(Hit {
+            for (key, _, score) in Order::new(runs, weight, &mean) {
+                if self.admits(term, key)
+                    && !each(Hit {
                         row: key.clone(),
                         score: score as f32,
-                    }) {
-                        return Some(());
-                    }
-                } else {
-                    // One term alone cannot bound the sum. Accumulate in
-                    // lexical term order, rounding only at the final cut.
-                    written.insert(key.clone(), when);
-                    *scores.entry(key.clone()).or_default() += score;
+                    })
+                {
+                    break;
                 }
             }
-        }
-        for hit in finish_hits(scores, written, usize::MAX) {
-            if !each(hit) {
-                break;
+        } else {
+            for hit in self.multi(&plan, terms, &mean) {
+                if !each(hit) {
+                    break;
+                }
             }
         }
         Some(())
@@ -220,12 +324,12 @@ struct Order<'a> {
 }
 
 impl<'a> Order<'a> {
-    fn new(runs: Vec<Run<'a>>, weight: f64, mean: &[f64; 4]) -> Self {
+    fn new(runs: Vec<(&Facet, Run<'a>)>, weight: f64, mean: &[f64; 4]) -> Self {
         let mut order = Self {
             heads: BinaryHeap::new(),
             runs: Vec::new(),
         };
-        for run in runs {
+        for (_, run) in runs {
             let score = contribution(run.impact, weight, mean);
             if score > 0.0 && score.is_finite() {
                 let at = order.runs.len();
