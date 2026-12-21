@@ -67,6 +67,9 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
 }
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod unit_tests {
     use super::*;
     use crate::custody::{
