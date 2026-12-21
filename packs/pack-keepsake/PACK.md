@@ -1,12 +1,15 @@
-# keepsake — custody and parent decisions
+# keepsake — custody, parent decisions and copies
 
 Install `keepsake` explicitly. Linking the pack leaves every vault inert until the Owner
 installs it.
 
 ## Powers
 - `keepsake.read` (included in the `Member` role preset): grants `keepsake.list`,
-  `keepsake.read`, `keepsake.yes`, and `keepsake.no` at the covered place. A Member role
-  requires a Grant covering the place, not merely a room roster entry.
+  `keepsake.read`, `keepsake.yes`, `keepsake.no`, and `keepsake.parent_copy` at the covered
+  place. A Member role requires a Grant covering the place, not merely a room roster entry.
+  Only a named parent can use `keepsake.parent_copy`, while still in and acting for self.
+- `keepsake.copy` (no role preset): an explicit Grant allows a copy at the covered place
+  without being a named parent.
 - `keepsake.propose` (no role preset): grants `keepsake.propose` at the covered place.
 
 ## When is a model kept?
@@ -33,8 +36,17 @@ or someone with an Owner Grant naming the key can change it.
 - `keepsake.read`: reads metadata and decision status for one visible entry strictly at
   the call place. `decisions` is in time order, then act id order. `agreed` lists parents
   whose last answer was yes; `words` is the last answer's text, or empty without answers.
-  `settings_at_keep` is null while pending and the effective pack settings frozen at keep
-  thereafter. Never returns file bytes or a loader handle.
+  `settings_at_keep` is null while pending and records the parent decision policy at keep
+  thereafter. `copies` lists each answered release (`who`, `at`) by time then act id,
+  including repeats, or `[]` while pending. Never returns file bytes or a loader handle.
+- `keepsake.parent_copy` and `keepsake.copy`: send just the `id` of a kept model. The
+  answer pairs its full `record` (as in `keepsake.read`, including this release) with
+  `bytes` (the entire file, verified against its recorded size, digest and GGUF header).
+  A draft cannot be copied. The file goes directly to the caller.
+
+The risky vault setting `keepsake.no_parent_copy` defaults to `false`. When it is on,
+`keepsake.parent_copy` is unavailable, even for an earlier keep. This setting is checked
+at release, not frozen at keep. It does not restrict `keepsake.copy`.
 
 ## Custody & Erasure
 - `keepsake.draft` stays on the proposing machine.
@@ -45,3 +57,7 @@ or someone with an Owner Grant naming the key can change it.
   its unshared blob even with the pack switched off.
 - Each subsequent answer travels as a separate `keepsake.decision` row sourced from its
   speaker. Erasing the kept record also removes its decisions.
+- The Gate records each answered copy in the private travelling `keepsake.copy_record`
+  table by act, with the verb, proved caller acting for self, time and id-only request.
+  The log contains no answer bytes. A refusal leaves no copy entry. Erasing the model
+  in the vault does not recall a pair already saved by the caller.

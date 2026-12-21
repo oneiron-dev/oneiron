@@ -1,7 +1,9 @@
 //! Pack declaration for `keepsake`.
 
 use crate::forms::names as form_names;
-use crate::{PACK, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, effects, kinds, verbs, words};
+use crate::{
+    NO_PARENT_COPY, PACK, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, effects, kinds, verbs, words,
+};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles;
@@ -37,10 +39,22 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.files = vec![FileDecl::of("PACK.md", include_bytes!("../PACK.md"))];
-    d.kinds = vec![kind_draft(), kind_kept(), kind_decision()];
+    d.kinds = vec![
+        kind_draft(),
+        kind_kept(),
+        kind_decision(),
+        KindDecl::new(kinds::COPY_RECORD, kinds::COPY_RECORD, Shape::Table),
+    ];
     d.keys = vec![
         KeyDecl::new(
             PARENTS_YES_REQUIRED,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+        KeyDecl::new(
+            NO_PARENT_COPY,
             Value::Bool(false),
             Value::Bool(true),
             CompareRule::TrueIsStricter,
@@ -87,6 +101,13 @@ pub fn declaration() -> Declaration {
                 &[effects::ROWS],
             )
         },
+        VerbDecl {
+            power: verbs::READ,
+            ..VerbDecl::read(verbs::PARENT_COPY, form_names::WHICH, form_names::COPY)
+                .logged_in(kinds::COPY_RECORD)
+        },
+        VerbDecl::read(verbs::COPY, form_names::WHICH, form_names::COPY)
+            .logged_in(kinds::COPY_RECORD),
     ];
     d.direct_only = vec![
         verbs::LIST,
@@ -94,6 +115,8 @@ pub fn declaration() -> Declaration {
         verbs::PROPOSE,
         verbs::YES,
         verbs::NO,
+        verbs::PARENT_COPY,
+        verbs::COPY,
     ];
     d.words.purposes =
         vec![Name::parse(REQUEST_ID_PURPOSE.as_str()).expect("keepsake request id purpose")];

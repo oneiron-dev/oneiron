@@ -18,6 +18,7 @@ pub mod names {
     pub const SUMMARY: Name = Name::new("keepsake.form.summary");
     pub const LIST: Name = Name::new("keepsake.form.list");
     pub const ONE: Name = Name::new("keepsake.form.one");
+    pub const COPY: Name = Name::new("keepsake.form.copy");
 }
 
 /// Serde adapter for plain 32-byte BLAKE3 hashes (`BlobHash`):
@@ -88,7 +89,7 @@ pub mod plain_hash {
 #[serde(deny_unknown_fields)]
 pub struct PlaceArgs {}
 
-/// Input of `keepsake.read`.
+/// Input of `keepsake.read`, `keepsake.parent_copy`, and `keepsake.copy`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhichArgs {
@@ -216,6 +217,24 @@ pub struct ReadReply {
     pub words: String,
     pub settings_at_keep: Option<SettingsInForce>,
     pub decisions: Vec<Decision>,
+    pub copies: Vec<CopyTaken>,
+}
+
+/// One answered release, in recording order with ties broken by act id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyTaken {
+    pub who: Id,
+    pub at: Moment,
+}
+
+/// The record at release and the complete verified model file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyReply {
+    pub record: ReadReply,
+    #[serde(with = "core_pack_api::rows::form::bytes")]
+    pub bytes: Vec<u8>,
 }
 
 /// Walks every verb input/output form declared by `keepsake`, once each.
@@ -227,4 +246,5 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<Reply>(names::REPLY);
     w.form::<ListReply>(names::LIST);
     w.form::<ReadReply>(names::ONE);
+    w.form::<CopyReply>(names::COPY);
 }

@@ -20,6 +20,9 @@ pub const REQUEST_ID_PURPOSE: Purpose = Purpose::new("keepsake.request_id");
 /// Risky vault setting controlling new proposals and decisions after keep.
 pub const PARENTS_YES_REQUIRED: Name = Name::new("keepsake.parents_yes_required");
 
+/// Live risky vault setting blocking the named-parent route to file copies.
+pub const NO_PARENT_COPY: Name = Name::new("keepsake.no_parent_copy");
+
 /// Declared table kinds (private `Shape::Table`).
 pub mod kinds {
     use core_pack_api::base::register::Name;
@@ -30,6 +33,8 @@ pub mod kinds {
     pub const KEPT: Name = Name::new("keepsake.kept");
     /// Travelling post-keep decisions, one per act.
     pub const DECISION: Name = Name::new("keepsake.decision");
+    /// Travelling Gate receipts, one per answered copy act.
+    pub const COPY_RECORD: Name = Name::new("keepsake.copy_record");
     /// Core person entity kind bound via lineage and `goes_with`.
     pub const PERSON: Name = Name::new("people.person");
 }
@@ -50,6 +55,8 @@ pub mod verbs {
     pub const PROPOSE: Name = Name::new("keepsake.propose");
     pub const YES: Name = Name::new("keepsake.yes");
     pub const NO: Name = Name::new("keepsake.no");
+    pub const PARENT_COPY: Name = Name::new("keepsake.parent_copy");
+    pub const COPY: Name = Name::new("keepsake.copy");
 }
 
 /// Declared pack refusal words.
@@ -82,11 +89,12 @@ mod unit_tests {
         validate_file_bytes, validate_proposal,
     };
     use crate::forms::{
-        DecisionArgs, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, ProposalFile, ReadReply,
-        Reply, ReplyState, Summary, SummaryState, WhichArgs,
+        CopyReply, CopyTaken, DecisionArgs, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs,
+        ProposalFile, ReadReply, Reply, ReplyState, Summary, SummaryState, WhichArgs,
     };
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::decls::grant::roles;
+    use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value as SettingValue};
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{BlobHash, Shape};
     use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom};
@@ -127,6 +135,8 @@ mod unit_tests {
                 verbs::PROPOSE,
                 verbs::YES,
                 verbs::NO,
+                verbs::PARENT_COPY,
+                verbs::COPY,
             ]
         );
         for verb in &decl.verbs {
@@ -136,6 +146,20 @@ mod unit_tests {
                 "{} must be direct-only",
                 verb.name
             );
+            if verb.name == verbs::PARENT_COPY || verb.name == verbs::COPY {
+                assert_eq!(verb.access, Access::Read);
+                assert_eq!(verb.input, forms::names::WHICH);
+                assert_eq!(verb.output, forms::names::COPY);
+                assert_eq!(verb.logged_in, Some(kinds::COPY_RECORD));
+                let power = if verb.name == verbs::PARENT_COPY {
+                    verbs::READ
+                } else {
+                    verbs::COPY
+                };
+                assert_eq!(verb.power, power);
+                continue;
+            }
+            assert_eq!(verb.logged_in, None);
             if verb.name == verbs::LIST || verb.name == verbs::READ {
                 assert_eq!(verb.access, Access::Read);
                 assert_eq!(verb.power, verbs::READ);
@@ -168,6 +192,25 @@ mod unit_tests {
                 .all(|p| !p.powers.contains(&verbs::PROPOSE))
         );
 
+        assert!(
+            decl.words
+                .role_presets
+                .iter()
+                .all(|p| !p.powers.contains(&verbs::COPY))
+        );
+        assert_eq!(decl.keys.len(), 2);
+        assert!(
+            decl.keys.contains(
+                &KeyDecl::new(
+                    NO_PARENT_COPY,
+                    SettingValue::Bool(false),
+                    SettingValue::Bool(true),
+                    CompareRule::TrueIsStricter,
+                )
+                .risky()
+            )
+        );
+
         let draft = decl
             .kinds
             .iter()
@@ -192,6 +235,15 @@ mod unit_tests {
         assert_eq!(decision.shape, Shape::Table);
         assert_eq!(decision.table, kinds::DECISION);
         assert!(decision.travels());
+        let log = decl
+            .kinds
+            .iter()
+            .find(|k| k.name == kinds::COPY_RECORD)
+            .unwrap();
+        assert_eq!(log.table, kinds::COPY_RECORD);
+        assert_eq!(log.shape, Shape::Table);
+        assert!(log.travels());
+        assert!(log.readers.is_undeclared());
 
         assert_eq!(
             decl.words.error_words,
@@ -200,7 +252,7 @@ mod unit_tests {
 
         let mut walk = FormNames::default();
         crate::forms(&mut walk);
-        assert_eq!(walk.against(&decl), Ok(7));
+        assert_eq!(walk.against(&decl), Ok(8));
     }
 
     #[test]
@@ -356,6 +408,7 @@ mod unit_tests {
             words: String::new(),
             settings_at_keep: None,
             decisions: vec![],
+            copies: vec![],
         };
         let read_out = forms
             .rpc_result_value(&verbs::READ, &postcard::to_allocvec(&read_reply).unwrap())
@@ -367,6 +420,25 @@ mod unit_tests {
         assert_eq!(read_out["words"], "");
         assert_eq!(read_out.get("settings_at_keep"), Some(&Value::Null));
         assert_eq!(read_out["decisions"], json!([]));
+        assert_eq!(read_out["copies"], json!([]));
+        assert!(read_out.get("bytes").is_none());
+
+        let mut record = read_reply;
+        record.summary.state = SummaryState::Kept;
+        record.kept_at = Some(record.summary.date);
+        record.settings_at_keep = Some(Default::default());
+        record.copies.push(CopyTaken {
+            who: p1,
+            at: Moment(101),
+        });
+        let copy = CopyReply { record, bytes };
+        for verb in [verbs::PARENT_COPY, verbs::COPY] {
+            let output = forms
+                .rpc_result_value(&verb, &postcard::to_allocvec(&copy).unwrap())
+                .expect("copy json");
+            assert_eq!(output["bytes"], json!(copy.bytes));
+            assert_eq!(serde_json::from_value::<CopyReply>(output).unwrap(), copy);
+        }
 
         for (state, expected) in [
             (ReplyState::Proposed, "proposed"),

@@ -1,12 +1,13 @@
 //! Custody rules, direct-only identity checks, file verification, and exact-place lookup for
 //! `pack-keepsake`.
 
+mod copies;
 mod decisions;
 
 use crate::declaration::{declaration, kind_draft, kind_kept};
 use crate::forms::{
-    FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, ReadReply, Reply, ReplyState, Summary,
-    SummaryState, WhichArgs,
+    CopyTaken, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, ReadReply, Reply, ReplyState,
+    Summary, SummaryState, WhichArgs,
 };
 use crate::{PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -128,6 +129,8 @@ impl CompiledBody for KeepsakeBody {
             propose(cx, view, &frame.args, core)
         } else if name == &verbs::YES || name == &verbs::NO {
             decisions::decide(cx, view, &frame.args, core, name == &verbs::YES)
+        } else if name == &verbs::PARENT_COPY || name == &verbs::COPY {
+            copies::release(cx, view, &frame.args, core, name == &verbs::PARENT_COPY)
         } else {
             Err(invalid("unknown keepsake verb"))
         }
@@ -233,6 +236,7 @@ impl DraftRow {
             words,
             settings_at_keep: None,
             decisions,
+            copies: Vec::new(),
         }
     }
 
@@ -254,7 +258,7 @@ impl DraftRow {
             file: self.file,
             decisions: self.decisions,
             words: self.words,
-            settings_at_keep: cx.settings.clone(),
+            settings_at_keep: settings_at_keep(cx),
         };
         if !kept.is_well_formed(kept.id, kept.place) {
             return Err(unavailable("keepsake consent set is incomplete"));
@@ -310,7 +314,12 @@ impl KeptRow {
         }
     }
 
-    fn to_read_reply(mut self, view: &dyn View, core: &dyn CoreCalls) -> ReadReply {
+    fn to_read_reply(
+        mut self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        current: Option<(Id, CopyTaken)>,
+    ) -> ReadReply {
         let summary = self.summary();
         decisions::join_parts(&mut self, view, core);
         let (decisions, agreed, words) = decisions::project(&self.parents, self.decisions);
@@ -326,6 +335,7 @@ impl KeptRow {
             words,
             settings_at_keep: Some(self.settings_at_keep),
             decisions,
+            copies: copies::history(view, self.id, self.place, current),
         }
     }
 }
@@ -455,6 +465,13 @@ fn parents_yes_required(cx: &ActContext) -> bool {
         cx.settings.get(&PARENTS_YES_REQUIRED),
         Some(Value::Bool(true))
     )
+}
+
+// Copy policy is live at release, not a term of keeping the model.
+fn settings_at_keep(cx: &ActContext) -> SettingsInForce {
+    let mut settings = cx.settings.clone();
+    settings.remove(&crate::NO_PARENT_COPY);
+    settings
 }
 
 /// Derives an opaque `keepsake.request_id` from fresh act entropy plus all canonical frozen terms.
@@ -658,7 +675,7 @@ fn read(
 
     if let Some((_, kept)) = read_visible_kept(cx, view, core, args.id) {
         return Ok(Answer {
-            output: encode_postcard(&kept.to_read_reply(view, core)),
+            output: encode_postcard(&kept.to_read_reply(view, core, None)),
             ..Answer::default()
         });
     }
@@ -736,7 +753,7 @@ fn propose(
             file: validated.file,
             decisions: Vec::new(),
             words: String::new(),
-            settings_at_keep: cx.settings.clone(),
+            settings_at_keep: settings_at_keep(cx),
         };
         let row = Draft::in_form(k_key.clone(), kinds::KEPT, cx.place, &kept);
         (kind_kept(), row, ReplyState::Kept)
