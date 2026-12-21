@@ -1719,7 +1719,9 @@ fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart
         return Err(refuse(words::OWNER_ONLY, "only an Owner makes a pact with another vault"));
     }
     let id = PactId::of(&[&d.seed.to_stored()]);
-    part.pacts.insert(id, Pact { id, peer_vault: p.peer_vault, made_by: by, standing: true, guests: BTreeMap::new(), moves: Default::default() });
+    let mut moves = crate::pact::PactMoves::default();
+    moves.made_in.extend(d.act_id);
+    part.pacts.insert(id, Pact { id, peer_vault: p.peer_vault, made_by: by, standing: true, guests: BTreeMap::new(), moves });
     Ok(())
 }
 
@@ -1764,9 +1766,8 @@ fn pact_end(part: &mut GrantPart, p: PactEnd, d: &Decided, people: &PeoplePart) 
     if !is_owner && pact.made_by != by {
         return Err(refuse(words::NOT_YOURS_TO_TAKE_BACK, "an Owner of the host vault ends a pact"));
     }
-    if !pact.moves.is_empty() {
-        crate::pact::end_by_owner(pact, d);
-    }
+    pact.moves.legacy_ended_in.extend(d.act_id);
+    crate::pact::end_by_owner(pact, d);
     pact.standing = false;
     crate::pact::end_guests(pact)
 }

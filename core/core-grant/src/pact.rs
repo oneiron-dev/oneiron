@@ -86,6 +86,18 @@ pub struct PactMoves {
     /// The acts by which an Owner of this vault ended the pact: a guest Grant is refused to an act that knows one.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     ended_in: BTreeSet<core_vault::ActId>,
+    /// Causal act provenance of signed terms: each act that folded both-signed terms.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    signed_acts: BTreeSet<(core_vault::ActId, PactTerms)>,
+    /// Causal act provenance of peer-proof endings: each act that folded a peer-proof `PactEndV2`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    peer_ended_acts: BTreeSet<(core_vault::ActId, PactEndKind, PactProof)>,
+    /// The acts by which `grant.act.pact_make` created a legacy pact.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub made_in: BTreeSet<core_vault::ActId>,
+    /// The acts by which `grant.act.pact_end` ended a pact.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub legacy_ended_in: BTreeSet<core_vault::ActId>,
 }
 
 impl PactMoves {
@@ -139,8 +151,7 @@ fn known_live_pact_mut<'a>(
             "the pact names another vault",
         ));
     }
-    let live = (!require_signed || !pact.moves.is_empty()) && known_live_at_parents(pact, d);
-    if !live {
+    if !known_live_at_parents(pact, d, require_signed) {
         return Err(refuse(
             words::PACT_NOT_STANDING,
             "only a known live pact may be moved under an Owner opening",
@@ -149,14 +160,98 @@ fn known_live_pact_mut<'a>(
     Ok(pact)
 }
 
-/// Whether `pact` was known live at `d`'s parents: standing for a `pact_make` pact, live on
-/// linear history, and with both-signed terms known and no known local end on rooted history.
-fn known_live_at_parents(pact: &Pact, d: &Decided) -> bool {
+/// Whether `pact` was created by legacy `grant.act.pact_make` rather than two-Owner moves.
+fn is_legacy_pact(pact: &Pact) -> bool {
+    !pact.moves.made_in.is_empty() || pact.moves.is_empty()
+}
+
+/// Whether `pact` was known live at `d`'s parents:
+/// - For a legacy `pact_make` pact: never satisfies `require_signed`; otherwise live on linear
+///   history while standing with no endings, and on rooted history iff its `pact_make` act is
+///   known in `d.history` and no local end (`legacy_ended_in` or `ended_in`) is known.
+/// - For a two-Owner pact: live on linear history iff `view(pact).state == PactState::Live`; on
+///   rooted history iff `d.history` knows at least one signed terms set whose highest epoch is not
+///   suspended, knows no local end, and knows no peer-proof end that verifies against any signed
+///   terms set known in `d.history`.
+fn known_live_at_parents(pact: &Pact, d: &Decided, require_signed: bool) -> bool {
     let m = &pact.moves;
+    if is_legacy_pact(pact) {
+        if require_signed {
+            return false;
+        }
+        return match d.history {
+            History::Linear => pact.standing && m.endings.is_empty(),
+            h => {
+                m.made_in.iter().any(|a| h.knows(a))
+                    && !m.legacy_ended_in.iter().any(|a| h.knows(a))
+                    && !m.ended_in.iter().any(|a| h.knows(a))
+            }
+        };
+    }
     match d.history {
-        _ if m.is_empty() => pact.standing,
         History::Linear => view(pact).state == PactState::Live,
-        h => m.signed_in.iter().any(|a| h.knows(a)) && !m.ended_in.iter().any(|a| h.knows(a)),
+        h => {
+            let known_signed: BTreeSet<&PactTerms> = if !m.signed_acts.is_empty() {
+                m.signed_acts
+                    .iter()
+                    .filter(|(a, _)| h.knows(a))
+                    .map(|(_, t)| t)
+                    .collect()
+            } else if m.signed_in.iter().any(|a| h.knows(a)) {
+                m.signed.iter().collect()
+            } else {
+                BTreeSet::new()
+            };
+            let max_epoch = known_signed.iter().map(|t| t.epoch).max().unwrap_or(0);
+            if max_epoch == 0 {
+                return false;
+            }
+            if known_signed.iter().filter(|t| t.epoch == max_epoch).count() != 1 {
+                return false;
+            }
+            if m.ended_in.iter().any(|a| h.knows(a))
+                || m.legacy_ended_in.iter().any(|a| h.knows(a))
+            {
+                return false;
+            }
+            let peer_ended_by_known_act =
+                m.peer_ended_acts.iter().any(|(act_id, kind, proof)| {
+                    if !h.knows(act_id) {
+                        return false;
+                    }
+                    let message = PactEnding {
+                        pact: pact.id,
+                        kind: *kind,
+                    }
+                    .signed_bytes();
+                    known_signed
+                        .iter()
+                        .any(|t| proves(t, proof, PURPOSE_PACT_ENDING, &message))
+                });
+            if peer_ended_by_known_act {
+                return false;
+            }
+            let legacy_peer_ended = m.endings.iter().any(|(kind, proof)| {
+                let Some(proof) = proof else {
+                    return false;
+                };
+                if m.peer_ended_acts
+                    .iter()
+                    .any(|(_, k, p)| k == kind && p == proof)
+                {
+                    return false;
+                }
+                let message = PactEnding {
+                    pact: pact.id,
+                    kind: *kind,
+                }
+                .signed_bytes();
+                known_signed
+                    .iter()
+                    .any(|t| proves(t, proof, PURPOSE_PACT_ENDING, &message))
+            });
+            !legacy_peer_ended
+        }
     }
 }
 
@@ -258,6 +353,9 @@ pub(crate) fn sign(
         Some(owner) => record(part, p.terms.pact_id(), p.peer_vault, Some(owner))?,
         None => known_live_pact_mut(part, &p.terms.pact_id(), &p.peer_vault, d, true)?,
     };
+    if let Some(act_id) = d.act_id {
+        pact.moves.signed_acts.insert((act_id, p.terms.clone()));
+    }
     pact.moves.signed.insert(p.terms);
     pact.moves.signed_in.extend(d.act_id);
     settle(pact)
@@ -299,17 +397,27 @@ pub(crate) fn end(
         },
         Some(e) => {
             signer(d)?;
-            let made_by_pact_make = part.pacts.get(&p.ending.pact).is_some_and(|pact| pact.moves.is_empty());
+            let made_by_pact_make = part.pacts.get(&p.ending.pact).is_some_and(is_legacy_pact);
             if made_by_pact_make || e.proof.vault != p.peer_vault || !verifies(&e.key, &e.proof, PURPOSE_PACT_ENDING, &p.ending.signed_bytes()) {
                 return Err(refuse(words::PACT_PROOF_INVALID, "an end carries the other Owner's own proof over it, by a key of the pact's terms"));
             }
             record(part, p.ending.pact, p.peer_vault, None)?
         }
     };
-    if p.proof.is_none() {
-        pact.moves.ended_in.extend(d.act_id);
+    match p.proof {
+        None => {
+            pact.moves.ended_in.extend(d.act_id);
+            pact.moves.endings.insert((p.ending.kind, None));
+        }
+        Some(e) => {
+            if let Some(act_id) = d.act_id {
+                pact.moves
+                    .peer_ended_acts
+                    .insert((act_id, p.ending.kind, e.proof.clone()));
+            }
+            pact.moves.endings.insert((p.ending.kind, Some(e.proof)));
+        }
     }
-    pact.moves.endings.insert((p.ending.kind, p.proof.map(|e| e.proof)));
     settle(pact)
 }
 
@@ -837,5 +945,129 @@ mod owner_open_tests {
                 .word,
             words::PACT_NOT_STANDING
         );
+    }
+
+    #[test]
+    fn live_parents_legacy_bytes_fallback_linear_history_and_stored_form() {
+        let mut fx = PactFixture::new();
+        let base_hist: BTreeSet<ActId> = [fx.first_act].into();
+
+        // 1. Peer-ended two-Owner pact round-trips through stored form with provenance intact.
+        let t1 = fx.terms("stored-peer", 1);
+        let pid = t1.pact_id();
+        let match_act = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_MATCH,
+            payload(&fx.signed_terms(t1)),
+        );
+        fx.fold_as(&match_act, fx.owner, &base_hist, || OwnerAccess::Closed)
+            .unwrap();
+        let ending = PactEnding {
+            pact: pid,
+            kind: PactEndKind::Disconnect,
+        };
+        let peer_sig = fx
+            .ks
+            .sign(&fx.peer_key, PURPOSE_PACT_ENDING, &ending.signed_bytes())
+            .unwrap()
+            .to_stored();
+        let peer_end = fx.sign(
+            fx.delegate_key,
+            act_kinds::PACT_END_V2,
+            payload(&PactEndV2 {
+                peer_vault: fx.peer,
+                ending,
+                proof: Some(PactEndProof {
+                    proof: PactProof {
+                        vault: fx.peer,
+                        signature: peer_sig,
+                    },
+                    key: fx.ks.public(&fx.peer_key).unwrap().to_stored().to_vec(),
+                }),
+            }),
+        );
+        fx.fold_as(&peer_end, fx.delegate, &base_hist, || OwnerAccess::Closed)
+            .unwrap();
+
+        let pact = fx.part.pact(&pid).unwrap().clone();
+        assert!(!pact.moves.signed_acts.is_empty());
+        assert!(!pact.moves.peer_ended_acts.is_empty());
+        let encoded = core_rows::form::encode(&pact).expect("encode pact");
+        let decoded: Pact = core_rows::form::decode(&encoded).expect("decode pact");
+        assert_eq!(decoded, pact);
+
+        // 2. Pre-upgrade stored bytes (without signed_acts / peer_ended_acts) fall back cleanly.
+        let mut legacy_ended = pact.clone();
+        legacy_ended.moves.signed_acts.clear();
+        legacy_ended.moves.peer_ended_acts.clear();
+        let knows_match: BTreeSet<ActId> = [fx.first_act, match_act.id()].into();
+        let d_anc = Decided {
+            signer: Some(fx.delegate),
+            unsigned: None,
+            seed: tid("seed-1"),
+            act_id: None,
+            at: Moment(200),
+            history: History::Ancestors(&knows_match),
+            root_holder: Some(fx.owner),
+            owning: true,
+        };
+        assert!(!known_live_at_parents(&legacy_ended, &d_anc, true));
+        assert!(!known_live_at_parents(&legacy_ended, &d_anc, false));
+
+        // Legacy live pact (no peer ending in endings) falls back to signed_in.
+        let mut legacy_live = legacy_ended.clone();
+        legacy_live.moves.endings.clear();
+        legacy_live.standing = true;
+        assert!(known_live_at_parents(&legacy_live, &d_anc, true));
+        assert!(known_live_at_parents(&legacy_live, &d_anc, false));
+
+        // 3. History::Linear for legacy pact_make and two-Owner pacts.
+        let make = fx.sign(
+            fx.owner_key,
+            act_kinds::PACT_MAKE,
+            payload(&crate::fold::PactMake { peer_vault: fx.peer }),
+        );
+        fx.fold_as(&make, fx.owner, &base_hist, || OwnerAccess::Closed)
+            .unwrap();
+        let made_id = PactId::of(&[&make.id().0.to_stored()]);
+        let made_pact = fx.part.pact(&made_id).unwrap().clone();
+        let enc_made = core_rows::form::encode(&made_pact).expect("encode made pact");
+        let dec_made: Pact = core_rows::form::decode(&enc_made).expect("decode made pact");
+        assert_eq!(dec_made, made_pact);
+        let d_lin = Decided {
+            signer: Some(fx.delegate),
+            unsigned: None,
+            seed: tid("seed-2"),
+            act_id: None,
+            at: Moment(201),
+            history: History::Linear,
+            root_holder: Some(fx.owner),
+            owning: true,
+        };
+        assert!(known_live_at_parents(&made_pact, &d_lin, false));
+        assert!(!known_live_at_parents(&made_pact, &d_lin, true));
+        assert!(!known_live_at_parents(&pact, &d_lin, true));
+        assert!(!known_live_at_parents(&pact, &d_lin, false));
+
+        // On rooted history, a legacy pact_make pact never satisfies require_signed (even after
+        // local endings populate `moves.endings` while concurrent to `d.history`).
+        let knows_make: BTreeSet<ActId> = [fx.first_act, make.id()].into();
+        let d_knows_make = Decided {
+            signer: Some(fx.delegate),
+            unsigned: None,
+            seed: tid("seed-3"),
+            act_id: None,
+            at: Moment(202),
+            history: History::Ancestors(&knows_make),
+            root_holder: Some(fx.owner),
+            owning: true,
+        };
+        assert!(known_live_at_parents(&made_pact, &d_knows_make, false));
+        assert!(!known_live_at_parents(&made_pact, &d_knows_make, true));
+        let mut made_with_end = made_pact;
+        made_with_end.moves.endings.insert((PactEndKind::Disconnect, None));
+        assert!(!made_with_end.moves.is_empty());
+        assert!(known_live_at_parents(&made_with_end, &d_knows_make, false));
+        assert!(!known_live_at_parents(&made_with_end, &d_knows_make, true));
     }
 }
