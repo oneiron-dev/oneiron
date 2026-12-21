@@ -2329,7 +2329,7 @@ fn assert_opening_required_refusal(
     refusal
 }
 
-fn assert_closed_after_ask_go<T: Serialize>(
+fn assert_closed_under_always_ask<T: Serialize>(
     home: &mut Env,
     dev: &Device,
     verb: &Name,
@@ -2339,66 +2339,35 @@ fn assert_closed_after_ask_go<T: Serialize>(
 ) -> Refusal {
     let heads_before = log::heads(&home.gate.store.snapshot());
     let pact_before = home.gate.folded.grant.pact_view(&live_pact);
-    let call_id = home.next_call(&format!("ask-go-{}", verb.as_str()));
+    let asks_before = home.open_asks().len();
+    let call_id = home.next_call(&format!("always-ask-{}", verb.as_str()));
 
-    let CallAnswer::Held { held, receipt } =
-        home.device_call_with_id(dev, call_id, verb.clone(), args, None)
-    else {
-        panic!("expected Held under AlwaysAsk for {verb}");
-    };
-    assert_eq!(receipt.end, ReceiptEnd::Held);
-    assert!(
-        read_held(&home.gate.store.snapshot(), &held).is_some(),
-        "held row must exist before ask answer"
-    );
-
-    home.approve_all_open_asks();
-    let report = home.tick();
-    assert!(
-        read_held(&home.gate.store.snapshot(), &held).is_none(),
-        "held row must clear after ask go"
-    );
+    let first_ans = home.device_call_with_id(dev, call_id, verb.clone(), args, None);
+    let first = assert_opening_required_refusal(home, verb, expected_key, first_ans);
     assert_eq!(
-        report.refused.len(),
-        1,
-        "expected one refused resume for {verb}: {:?}",
-        report.refused
+        home.open_asks().len(),
+        asks_before,
+        "closed write under AlwaysAsk must open zero asks for {verb}"
     );
-    let expected_why = format!("An Owner opening is required for {expected_key}.");
-    let resumed_refusal = &report.refused[0];
-    assert_eq!(resumed_refusal.word, core_gate::words::OPENING_REQUIRED);
-    assert_eq!(resumed_refusal.why, expected_why);
-    assert_eq!(
-        opening_key(resumed_refusal, verb),
-        Some(expected_key.clone())
-    );
-    let refused_receipt = report
-        .receipts
-        .iter()
-        .find(|r| r.verb == *verb && r.end == ReceiptEnd::Refused)
-        .expect("resumed refusal receipt must be in tick report");
-    assert_eq!(
-        refused_receipt.word,
-        Some(core_gate::words::OPENING_REQUIRED)
-    );
-    assert!(refused_receipt.acts.is_empty());
-    let stored = read_receipt(&home.gate.store.snapshot(), &refused_receipt.id)
-        .expect("resumed refused receipt must be stored");
-    assert_eq!(&stored, refused_receipt);
 
     // Retelling the exact same CallId yields the exact same gate.opening_required refusal.
     let retold_ans = home.device_call_with_id(dev, call_id, verb.clone(), args, None);
     let retold = assert_opening_required_refusal(home, verb, expected_key, retold_ans);
-    assert_eq!(&retold, resumed_refusal);
+    assert_eq!(retold, first);
+    assert_eq!(
+        home.open_asks().len(),
+        asks_before,
+        "retelling closed write under AlwaysAsk must open zero asks for {verb}"
+    );
     assert_eq!(
         log::heads(&home.gate.store.snapshot()),
         heads_before,
-        "closed write after ask go must mutate zero log heads"
+        "closed write under AlwaysAsk must mutate zero log heads"
     );
     assert_eq!(
         home.gate.folded.grant.pact_view(&live_pact),
         pact_before,
-        "closed write after ask go must mutate zero pact state"
+        "closed write under AlwaysAsk must mutate zero pact state"
     );
     retold
 }
@@ -2531,13 +2500,14 @@ fn opening_signal_pacts() {
     assert_eq!(home.open_asks().len(), asks_0, "no ask filed without wait");
 
     // -------------------------------------------------------------------------
-    // 1b. Closed direct-self writes AFTER an ask's go (AlwaysAsk policy),
-    //     plus opened callers (Named Grant and SettingOpen) still wait!
+    // 1b. Closed direct-self writes under AlwaysAsk refuse BEFORE Check-in
+    //     opens a wait (zero asks), while opened callers (Named Grant and
+    //     SettingOpen) still wait!
     // -------------------------------------------------------------------------
     home.set_class_mode(lina.id, classes::REVERSIBLE_WORK, Mode::AlwaysAsk);
     home.set_class_mode(lina.id, classes::WIDEN_OTHERS_GRANT, Mode::AlwaysAsk);
 
-    let r_disc_ask_present = assert_closed_after_ask_go(
+    let r_disc_ask_present = assert_closed_under_always_ask(
         &mut home,
         &lina,
         &PACT_DISCONNECT,
@@ -2545,7 +2515,7 @@ fn opening_signal_pacts() {
         &live_pact,
         live_pact,
     );
-    let r_disc_ask_absent = assert_closed_after_ask_go(
+    let r_disc_ask_absent = assert_closed_under_always_ask(
         &mut home,
         &lina,
         &PACT_DISCONNECT,
@@ -2556,7 +2526,7 @@ fn opening_signal_pacts() {
     assert_eq!(r_disc_ask_present, r_disc_ask_absent);
     assert_eq!(r_disc_ask_present, r_disc_present);
 
-    let r_resign_ask_present = assert_closed_after_ask_go(
+    let r_resign_ask_present = assert_closed_under_always_ask(
         &mut home,
         &lina,
         &PACT_RESIGN,
@@ -2564,7 +2534,7 @@ fn opening_signal_pacts() {
         &live_e2,
         live_pact,
     );
-    let r_resign_ask_absent = assert_closed_after_ask_go(
+    let r_resign_ask_absent = assert_closed_under_always_ask(
         &mut home,
         &lina,
         &PACT_RESIGN,
