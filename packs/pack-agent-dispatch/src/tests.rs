@@ -352,7 +352,7 @@ fn cursor_state_machine_enforces_single_use_fence_due_and_unknown() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.1.0 14889d5cb2d3d93d638cbbcd1f760b2a16f5d26f179bea421b97b90cb13abc18",
+        "0.2.0 33b0d2f1790fd3dad74f3c5c544df68cbc194a0b7452a3eb5391ee040324ba73",
     );
 }
 
