@@ -396,7 +396,15 @@ fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
     let f = facts.folded;
     let by = person_of(cx)?;
     if !facts.owner_access().is_open() {
-        return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner"));
+        let refusal = Refusal::new(
+            core_people::words::NOT_AN_OWNER_KEY,
+            "a person is let back in only by an Owner",
+        );
+        return Err(if facts.called_by.is_some() || cx.actor != cx.for_whom {
+            refusal
+        } else {
+            facts.deny_opening(refusal)
+        });
     }
     super::grant::not_the_owner_role(&Some(a.role.clone()))?;
     let moved = core_people::person::let_back_in(view, &f.people, a.person, cx.place, f.rooted)?;

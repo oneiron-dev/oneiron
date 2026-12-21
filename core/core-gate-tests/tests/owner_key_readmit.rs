@@ -8,15 +8,16 @@
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_checkin::classes::{MEMBER_ADD, REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
-use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, mode_row_id};
+use core_checkin::{
+    Author, Mode, ModeRow, ProofKind, Reply, Subject, TABLE_ASK, WORK_NOTICE, Whom, mode_row_id,
+};
 use core_decls::grant::{
-    EndChoice, GrantId, GrantKind, Holder, Reach, owner_open_key, owner_open_setting_basis,
-    pack_holder, powers, roles,
+    EndChoice, GrantId, GrantKind, Holder, OwnerAccess, Reach, owner_open_key,
+    owner_open_setting_basis, pack_holder, powers, roles,
 };
 use core_decls::people::Invited;
 use core_decls::setting::{CompareRule, PlaceKind, SetBy, SlotValue, Value, ValueType};
-use core_gate::call::HandedValue;
-use core_gate::call::invitee::accept_on_own_proof;
+use core_gate::call::{HandedValue, closed_write, invitee::accept_on_own_proof, opening_key};
 use core_gate::commit::read_receipt;
 use core_gate::core_body::part_b::checkin::{
     ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, WRITE_MODE_ROW,
@@ -27,14 +28,24 @@ use core_gate::core_body::part_b::people::{
     INVITE, InviteArgs, LET_BACK_IN, LetBackInArgs, PUT_OUT, PutOutArgs, READ, READ_OWN,
     RecoveryRootArgs, SET_RECOVERY_ROOT, WhoIsIn,
 };
+use core_gate::core_body::part_b::words::{
+    ACTOR_NOT_A_PERSON, INPUT_UNREADABLE, OWNER_ROLE_OWN_VERB,
+};
+use core_gate::kinds::{TABLE_HELD, TABLE_RUN_CUT_PENDING};
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::tick::TickBudget;
-use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, ReceiptEnd, Times};
+use core_gate::words::OPENING_REQUIRED;
+use core_gate::{CallAnswer, CallId, CallReq, CoreFacts, Gate, Ports, Receipt, ReceiptEnd, Times};
+use core_gate_read::types::OwnerAccessHandle;
 use core_grant::fold::{Give, TakeBack};
 use core_grant::judge::{is_owner, is_owner_grant, setting_key_power};
+use core_grant::rows::TABLE_GRANT;
+use core_grant::words::{GIVER_LACKS_POWER, MISSING_POWER};
 use core_grant::{EndCause, GrantState};
+use core_line::TABLE_HOLD;
 use core_machine::MachineId;
 use core_machine::acts::AgentNamed;
+use core_pack_api::words::INPUT_FRAME;
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, Undo, VerbDecl, Version,
@@ -44,15 +55,19 @@ use core_people::acts::{
     LetBackIn, PURPOSE_KEY_POSSESSION, PURPOSE_KIT_SECOND, PutOut, PutOutHow, kit_add_second,
     kit_message, possession_message,
 };
+use core_people::invitation::TABLE_INVITATION;
 use core_people::person::read_person;
+use core_people::words::{ALREADY_ON_ROSTER, NOT_AN_OWNER_KEY, PERSON_UNKNOWN};
 use core_people::{PersonId, PersonKind, Presented, Standing};
 use core_replica::{Unit, encode};
-use core_rows::scope::{Moment, Place};
-use core_rows::store::View;
+use core_rows::memory::TABLE_ENTITY;
+use core_rows::scope::{Moment, Place, ScopeValue};
+use core_rows::store::{Row, RowKey, View};
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::{ReadAt, SettingPlace, value_in_force};
 use core_vault::{ActBody, ActId, SignedAct, Verdict, log};
 use serde::Serialize;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -691,6 +706,29 @@ fn assert_closed_not_owner(ans: CallAnswer) {
     }
 }
 
+const EXPECTED_OPENING_WHY: &str =
+    "An Owner opening is required for people.owner_open.let_back_in.";
+
+fn assert_closed_opening_required(ans: CallAnswer) -> (Refusal, Receipt) {
+    let key = owner_open_key(LET_BACK_IN.as_str()).expect("owner_open key for people.let_back_in");
+    match ans {
+        CallAnswer::Refused { refusal, receipt } => {
+            assert_eq!(
+                refusal.word, OPENING_REQUIRED,
+                "expected gate.opening_required, got {refusal:?}"
+            );
+            assert_eq!(refusal.why, EXPECTED_OPENING_WHY);
+            assert_eq!(opening_key(&refusal, &LET_BACK_IN), Some(key));
+            let receipt = receipt.expect("refused receipt recorded");
+            assert_eq!(receipt.end, ReceiptEnd::Refused);
+            assert_eq!(receipt.word, Some(OPENING_REQUIRED));
+            assert!(receipt.acts.is_empty());
+            (refusal, receipt)
+        }
+        other => panic!("expected closed gate.opening_required refusal, got {other:?}"),
+    }
+}
+
 fn check_decl_and_key(env: &Env, key: &Name) {
     let decl = env
         .gate
@@ -731,7 +769,7 @@ fn check_nested_and_sibling_isolation(
         GrantKind::Ordinary,
     );
     env.owner_set_key(sibling_key.clone(), Value::Bool(true));
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         milo,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -876,7 +914,7 @@ fn check_follow_on_give_and_bounds(
         },
     );
     let _ = env.next_time();
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         &veda,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -949,7 +987,7 @@ fn check_agent_caller(env: &mut Env, target: PersonId, open_power: &Name) -> Vec
         &[MAKE_OWNER, powers::ASSIGN_ROLE],
         GrantKind::Ordinary,
     );
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         &relay,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -1210,7 +1248,7 @@ fn check_one_machine_mode(key: &Name, open_power: &Name) {
         GrantKind::Ordinary,
     );
     env.put_out(kira.id);
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         &milo,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -1342,7 +1380,7 @@ fn owner_key_readmit() {
     );
     env.put_out(kira.id);
     assert_person_out(&env, kira.id);
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         &milo,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -1454,7 +1492,7 @@ fn owner_key_readmit() {
         GrantKind::Ordinary,
     );
     env.put_out(tessa.id);
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         &bram,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -1481,7 +1519,7 @@ fn owner_key_readmit() {
         env.gate.folded.grant.grant(&milo_ord).map(|(_, s)| s),
         Some(GrantState::Standing)
     );
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         &milo,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -1525,7 +1563,7 @@ fn owner_key_readmit() {
     env.owner_set_key(key.clone(), Value::Bool(false));
     assert_eq!(env.read_key_in_force(&key), Value::Bool(false));
     env.put_out(bram.id);
-    assert_closed_not_owner(env.device_call(
+    assert_closed_opening_required(env.device_call(
         &milo,
         LET_BACK_IN,
         &LetBackInArgs {
@@ -1575,4 +1613,888 @@ fn owner_key_readmit() {
     );
 
     check_one_machine_mode(&key, &open_power);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WaitSnapshot {
+    asks: usize,
+    held: usize,
+    run_cut_pending: usize,
+    line_holds: usize,
+    notices: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DomainSnapshot {
+    entities: Vec<(Vec<u8>, Row)>,
+    grants: Vec<(Vec<u8>, Row)>,
+    invitations: Vec<(Vec<u8>, Row)>,
+    people_in: BTreeSet<PersonId>,
+    heads: Vec<ActId>,
+}
+
+fn wait_snapshot(env: &Env) -> WaitSnapshot {
+    let snap = env.gate.store.snapshot();
+    WaitSnapshot {
+        asks: snap.scan(&TABLE_ASK, b"").len(),
+        held: snap.scan(&TABLE_HELD, b"").len(),
+        run_cut_pending: snap.scan(&TABLE_RUN_CUT_PENDING, b"").len(),
+        line_holds: snap.scan(&TABLE_HOLD, b"").len(),
+        notices: snap.markers(&WORK_NOTICE).len(),
+    }
+}
+
+fn domain_snapshot(env: &Env) -> DomainSnapshot {
+    let snap = env.gate.store.snapshot();
+    let mut heads = log::heads(&snap);
+    heads.sort();
+    DomainSnapshot {
+        entities: snap.scan(&TABLE_ENTITY, b""),
+        grants: snap.scan(&TABLE_GRANT, b""),
+        invitations: snap.scan(&TABLE_INVITATION, b""),
+        people_in: env.gate.folded.people.everyone_in().into_iter().collect(),
+        heads,
+    }
+}
+
+fn assert_zero_wait_delta(before: &WaitSnapshot, after: &WaitSnapshot, ctx: &str) {
+    assert_eq!(after.asks, before.asks, "{ctx}: zero AskRow");
+    assert_eq!(after.held, before.held, "{ctx}: zero HeldAct");
+    assert_eq!(
+        after.run_cut_pending, before.run_cut_pending,
+        "{ctx}: zero run_cut_pending"
+    );
+    assert_eq!(after.line_holds, before.line_holds, "{ctx}: zero line.hold");
+    assert_eq!(after.notices, before.notices, "{ctx}: zero checkin.notice");
+}
+
+fn assert_zero_domain_delta(before: &DomainSnapshot, after: &DomainSnapshot, ctx: &str) {
+    assert_eq!(
+        after.entities, before.entities,
+        "{ctx}: zero entity mutation"
+    );
+    assert_eq!(after.grants, before.grants, "{ctx}: zero grant mutation");
+    assert_eq!(
+        after.invitations, before.invitations,
+        "{ctx}: zero invite mutation"
+    );
+    assert_eq!(
+        after.people_in, before.people_in,
+        "{ctx}: zero roster mutation"
+    );
+    assert_eq!(after.heads, before.heads, "{ctx}: zero authority log acts");
+}
+
+impl Env {
+    fn set_member_add_mode(&mut self, whom: Whom, mode: Mode) {
+        let about = Subject::Class(MEMBER_ADD);
+        let author = Author::PolicyHolder(self.owner_id);
+        let row = ModeRow {
+            id: mode_row_id(&about, &Reach::Vault, &whom, &author),
+            about,
+            at: Reach::Vault,
+            whom,
+            mode,
+            author,
+        };
+        self.owner_done(WRITE_MODE_ROW, &ModeChange::Put(row), vault_place());
+    }
+
+    fn open_asks(&mut self) -> Vec<OpenAskSeen> {
+        let (raw, _) = self.owner_done(OPEN_ASKS, &(), vault_place());
+        postcard::from_bytes(&raw).expect("open asks decode")
+    }
+
+    fn deny_all_open_asks(&mut self) {
+        let asks = self.open_asks();
+        assert!(!asks.is_empty(), "expected an open ask to deny");
+        for open in asks {
+            let ans = AnswerArgs {
+                ask: open.ask,
+                reply: Reply::Deny,
+                proof: ProofKind::HolderKey,
+                effect: open.effect,
+            };
+            self.owner_done(ANSWER, &ans, open.place.unwrap_or_else(vault_place));
+        }
+        let _ = self.tick();
+    }
+
+    fn device_first_call_raw(
+        &mut self,
+        who: &Device,
+        verb: Name,
+        input: Vec<u8>,
+        place: Place,
+        for_whom: Option<Holder>,
+    ) -> CallAnswer {
+        let t = self.next_time();
+        let call = CallId::of(&[
+            b"first-call",
+            who.id.0.as_bytes(),
+            verb.as_str().as_bytes(),
+            &t.recording.0.to_le_bytes(),
+        ]);
+        let req = CallReq {
+            call,
+            verb,
+            input,
+            presented: who.present(&self.gate, call, t),
+            for_whom,
+            place,
+        };
+        self.gate.call(req, t)
+    }
+
+    fn device_first_call<A: Serialize>(
+        &mut self,
+        who: &Device,
+        verb: Name,
+        args: &A,
+        place: Place,
+        for_whom: Option<Holder>,
+    ) -> CallAnswer {
+        let bytes = postcard::to_allocvec(args).expect("encodes");
+        let input = self.encoded_input(&verb, bytes, place);
+        self.device_first_call_raw(who, verb, input, place, for_whom)
+    }
+}
+
+struct SpyOwnerAccess {
+    decision: OwnerAccess,
+    checks: Cell<usize>,
+    denials: Cell<usize>,
+    last_denied: RefCell<Option<Refusal>>,
+}
+
+impl SpyOwnerAccess {
+    fn new(decision: OwnerAccess) -> Self {
+        Self {
+            decision,
+            checks: Cell::new(0),
+            denials: Cell::new(0),
+            last_denied: RefCell::new(None),
+        }
+    }
+}
+
+impl OwnerAccessHandle for SpyOwnerAccess {
+    fn check(&self) -> OwnerAccess {
+        self.checks.set(self.checks.get() + 1);
+        self.decision
+    }
+
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        self.denials.set(self.denials.get() + 1);
+        *self.last_denied.borrow_mut() = Some(family.clone());
+        family
+    }
+}
+
+fn assert_refused_word_not_opening(ans: CallAnswer, expected: Name, verb: &Name, ctx: &str) {
+    let CallAnswer::Refused { refusal, receipt } = ans else {
+        panic!("{ctx}: expected Refused({expected}), got {ans:?}");
+    };
+    assert_eq!(refusal.word, expected, "{ctx}: got {refusal:?}");
+    assert_ne!(
+        refusal.word, OPENING_REQUIRED,
+        "{ctx}: must never become gate.opening_required"
+    );
+    assert_eq!(opening_key(&refusal, verb), None, "{ctx}: no opening key");
+    if let Some(rec) = receipt {
+        assert_eq!(rec.end, ReceiptEnd::Refused, "{ctx}");
+        assert_eq!(rec.word, Some(expected), "{ctx}");
+        assert!(rec.acts.is_empty(), "{ctx}");
+    }
+}
+
+fn check_closed_signal_targets(
+    env: &mut Env,
+    caller: &Device,
+    removed: PersonId,
+    absent: PersonId,
+    ctx: &str,
+) {
+    let open_slot = owner_open_key(LET_BACK_IN.as_str()).expect("owner_open slot for let_back_in");
+    let mut results = Vec::new();
+    for (tag, target) in [("removed", removed), ("absent", absent)] {
+        let label = format!("{ctx} ({tag})");
+        let waits_before = wait_snapshot(env);
+        let domain_before = domain_snapshot(env);
+        let ans = env.device_first_call(
+            caller,
+            LET_BACK_IN,
+            &LetBackInArgs {
+                person: target,
+                role: roles::MEMBER,
+            },
+            vault_place(),
+            None,
+        );
+        let (refusal, receipt) = assert_closed_opening_required(ans);
+        assert_eq!(receipt.verb, LET_BACK_IN, "{label}");
+        assert_eq!(receipt.actor, Holder::person(caller.id), "{label}");
+        assert_eq!(
+            opening_key(&refusal, &LET_BACK_IN),
+            Some(open_slot.clone()),
+            "{label}"
+        );
+        assert_eq!(
+            read_receipt(&env.gate.store.snapshot(), &receipt.id).as_ref(),
+            Some(&receipt),
+            "{label}: stored refused receipt"
+        );
+        assert_zero_wait_delta(&waits_before, &wait_snapshot(env), &label);
+        assert_zero_domain_delta(&domain_before, &domain_snapshot(env), &label);
+        assert!(env.open_asks().is_empty(), "{label}: no open asks");
+        assert_person_out(env, removed);
+        results.push((refusal, receipt));
+    }
+    assert_eq!(
+        results[0].0, results[1].0,
+        "{ctx}: removed vs absent target must yield identical public refusal"
+    );
+    assert_eq!(
+        results[0].1.end, results[1].1.end,
+        "{ctx}: identical receipt end"
+    );
+    assert_eq!(
+        results[0].1.word, results[1].1.word,
+        "{ctx}: identical receipt word"
+    );
+}
+
+fn check_no_gate_bench(
+    env: &Env,
+    caller: PersonId,
+    other: PersonId,
+    removed: PersonId,
+    absent: PersonId,
+    present: PersonId,
+    no_assign_caller: PersonId,
+    member_only_caller: PersonId,
+) {
+    let verbs = core_gate::core_body::all();
+    let verb = verbs
+        .iter()
+        .find(|v| v.decl.name == LET_BACK_IN)
+        .expect("people.let_back_in core verb");
+    let snap = env.gate.store.snapshot();
+    let no_blobs = |_key: &RowKey| Vec::new();
+    let no_children = |_key: &RowKey, _field: &str| Vec::new();
+    let encode_args = |person: PersonId, role: Name| {
+        ActInput {
+            args: postcard::to_allocvec(&LetBackInArgs { person, role }).expect("encodes"),
+            ..ActInput::default()
+        }
+        .encode()
+    };
+    let mut bench_settings = BTreeMap::new();
+    bench_settings.insert(
+        core_grant::KEY_ROLE_TABLE,
+        env.read_key_in_force(&core_grant::KEY_ROLE_TABLE),
+    );
+    let make_cx = |actor: Holder, for_whom: Holder, tag: &[u8]| ActContext {
+        actor,
+        for_whom,
+        place: vault_place(),
+        settings: bench_settings.clone(),
+        at: Moment(env.clock + 50),
+        act: Id::of(TEST_P, &[b"bench", tag]),
+        scope: ScopeValue::nothing(actor.id, Moment(env.clock + 50)),
+    };
+
+    // Default closure OwnerAccessHandle (no Gate): returns old family word and arms nothing.
+    for (tag, target) in [("removed", removed), ("absent", absent)] {
+        let cx = make_cx(
+            Holder::person(caller),
+            Holder::person(caller),
+            tag.as_bytes(),
+        );
+        let input = encode_args(target, roles::MEMBER);
+        let closed_fn = || OwnerAccess::Closed;
+        let facts = CoreFacts {
+            folded: &env.gate.folded,
+            tables: &env.gate.tables,
+            machine: env.gate.machine,
+            copy: env.gate.copy,
+            times: at(env.clock + 50),
+            signer: None,
+            large_bytes_of: &no_blobs,
+            called_by: None,
+            parent_fields: &[],
+            children_in_vault: &no_children,
+            owner_access_of: &closed_fn,
+        };
+        let err = (verb.run)(&cx, &snap, &input, &facts)
+            .expect_err("no-Gate closed let_back_in must refuse");
+        assert_eq!(err.word, NOT_AN_OWNER_KEY);
+        assert_eq!(err.why, "a person is let back in only by an Owner");
+        assert_eq!(opening_key(&err, &LET_BACK_IN), None);
+        assert_eq!(
+            closed_write(&verb.decl, OwnerAccess::Closed, &err),
+            None,
+            "default OwnerAccessHandle::deny_opening must arm nothing"
+        );
+    }
+
+    let run_spy =
+        |cx: &ActContext, input: &[u8], called_by: Option<&Name>, decision: OwnerAccess| {
+            let spy = SpyOwnerAccess::new(decision);
+            let facts = CoreFacts {
+                folded: &env.gate.folded,
+                tables: &env.gate.tables,
+                machine: env.gate.machine,
+                copy: env.gate.copy,
+                times: at(env.clock + 50),
+                signer: None,
+                large_bytes_of: &no_blobs,
+                called_by,
+                parent_fields: &[],
+                children_in_vault: &no_children,
+                owner_access_of: &spy,
+            };
+            let res = (verb.run)(cx, &snap, input, &facts);
+            (
+                res,
+                spy.checks.get(),
+                spy.denials.get(),
+                spy.last_denied.into_inner(),
+            )
+        };
+
+    // Direct-self Closed: check == 1, deny_opening == 1, returns NOT_AN_OWNER_KEY verbatim.
+    for (tag, target) in [("spy-removed", removed), ("spy-absent", absent)] {
+        let cx = make_cx(
+            Holder::person(caller),
+            Holder::person(caller),
+            tag.as_bytes(),
+        );
+        let input = encode_args(target, roles::MEMBER);
+        let (res, checks, denials, last) = run_spy(&cx, &input, None, OwnerAccess::Closed);
+        let err = res.expect_err("closed spy call refuses");
+        assert_eq!(err.word, NOT_AN_OWNER_KEY);
+        assert_eq!(err.why, "a person is let back in only by an Owner");
+        assert_eq!((checks, denials), (1, 1));
+        assert_eq!(last, Some(err));
+    }
+
+    // Bad args fail BEFORE owner_access() and never signal deny_opening.
+    let caller_cx = make_cx(Holder::person(caller), Holder::person(caller), b"bad-args");
+    let bad_input = ActInput {
+        args: vec![0xff, 0xfe, 0xfd],
+        ..ActInput::default()
+    }
+    .encode();
+    let (res, checks, denials, _) = run_spy(&caller_cx, &bad_input, None, OwnerAccess::Closed);
+    assert_eq!(res.unwrap_err().word, INPUT_UNREADABLE);
+    assert_eq!((checks, denials), (0, 0));
+
+    // Non-person actors fail at person_of(cx) BEFORE owner_access() and never signal deny_opening.
+    let valid_input = encode_args(removed, roles::MEMBER);
+    for actor in [Holder::machine(env.gate.machine), pack_holder(&PACK)] {
+        let cx = make_cx(actor, actor, b"non-person");
+        let (res, checks, denials, _) = run_spy(&cx, &valid_input, None, OwnerAccess::Closed);
+        assert_eq!(res.unwrap_err().word, ACTOR_NOT_A_PERSON);
+        assert_eq!((checks, denials), (0, 0));
+    }
+
+    // Nested pack call & acting-for-another under Closed keep NOT_AN_OWNER_KEY with 0 denials.
+    let (res, _, denials, _) = run_spy(&caller_cx, &valid_input, Some(&PACK), OwnerAccess::Closed);
+    assert_eq!(res.unwrap_err().word, NOT_AN_OWNER_KEY);
+    assert_eq!(denials, 0);
+
+    let for_other_cx = make_cx(Holder::person(caller), Holder::person(other), b"for-other");
+    let (res, _, denials, _) = run_spy(&for_other_cx, &valid_input, None, OwnerAccess::Closed);
+    assert_eq!(res.unwrap_err().word, NOT_AN_OWNER_KEY);
+    assert_eq!(denials, 0);
+
+    // Open branch errors keep their own refusal words and NEVER signal deny_opening.
+    let owner_role_input = encode_args(removed, roles::OWNER);
+    let (res, checks, denials, _) = run_spy(
+        &caller_cx,
+        &owner_role_input,
+        None,
+        OwnerAccess::SettingOpen,
+    );
+    assert_eq!(res.unwrap_err().word, OWNER_ROLE_OWN_VERB);
+    assert_eq!((checks, denials), (1, 0));
+
+    let absent_input = encode_args(absent, roles::MEMBER);
+    let (res, checks, denials, _) =
+        run_spy(&caller_cx, &absent_input, None, OwnerAccess::SettingOpen);
+    assert_eq!(res.unwrap_err().word, PERSON_UNKNOWN);
+    assert_eq!((checks, denials), (1, 0));
+
+    let present_input = encode_args(present, roles::MEMBER);
+    let (res, checks, denials, _) =
+        run_spy(&caller_cx, &present_input, None, OwnerAccess::SettingOpen);
+    assert_eq!(res.unwrap_err().word, ALREADY_ON_ROSTER);
+    assert_eq!((checks, denials), (1, 0));
+
+    if !env.rooted {
+        let no_assign_cx = make_cx(
+            Holder::person(no_assign_caller),
+            Holder::person(no_assign_caller),
+            b"no-assign",
+        );
+        let (res, checks, denials, _) =
+            run_spy(&no_assign_cx, &valid_input, None, OwnerAccess::SettingOpen);
+        assert_eq!(res.unwrap_err().word, GIVER_LACKS_POWER);
+        assert_eq!((checks, denials), (1, 0));
+
+        let member_cx = make_cx(
+            Holder::person(member_only_caller),
+            Holder::person(member_only_caller),
+            b"member-only",
+        );
+        let admin_input = encode_args(removed, roles::ADMIN);
+        let (res, checks, denials, _) =
+            run_spy(&member_cx, &admin_input, None, OwnerAccess::SettingOpen);
+        assert_eq!(res.unwrap_err().word, GIVER_LACKS_POWER);
+        assert_eq!((checks, denials), (1, 0));
+    }
+}
+
+#[test]
+fn opening_signal_readmit() {
+    let open_slot = owner_open_key(LET_BACK_IN.as_str()).expect("owner_open slot for let_back_in");
+    assert_eq!(open_slot, Name::new("people.owner_open.let_back_in"));
+    let open_power = setting_key_power(&open_slot).expect("setting power");
+    let absent = PersonId::of(&[b"opening-signal-readmit-absent"]);
+
+    // =========================================================================
+    // A. Rooted vault (`Start::OwnersKey`)
+    // =========================================================================
+    let mut env = Env::open_with(Start::OwnersKey);
+    let milo = env.invite_person("Milo", PersonKind::Human);
+    let tessa = env.invite_person("Tessa", PersonKind::Human);
+    let oren = env.invite_person("Oren", PersonKind::Human);
+    let no_pow = env.invite_person("Jude", PersonKind::Human);
+    let no_assign = env.invite_person("Cora", PersonKind::Human);
+    let member_only = env.invite_person("Lark", PersonKind::Human);
+
+    env.give(
+        Holder::person(milo.id),
+        Some(roles::ADMIN),
+        &[MAKE_OWNER, powers::ASSIGN_ROLE, VERB_NESTED_READMIT],
+        GrantKind::Ordinary,
+    );
+    env.give(
+        Holder::person(oren.id),
+        Some(roles::MEMBER),
+        &[MAKE_OWNER, powers::ASSIGN_ROLE],
+        GrantKind::Ordinary,
+    );
+    env.give(
+        Holder::person(no_pow.id),
+        Some(roles::MEMBER),
+        &[powers::READ],
+        GrantKind::Ordinary,
+    );
+    env.give(
+        Holder::person(no_assign.id),
+        Some(roles::MEMBER),
+        &[MAKE_OWNER],
+        GrantKind::Ordinary,
+    );
+    env.give(
+        Holder::person(member_only.id),
+        Some(roles::MEMBER),
+        &[MAKE_OWNER, powers::ASSIGN_ROLE],
+        GrantKind::Ordinary,
+    );
+    env.give(
+        pack_holder(&PACK),
+        Some(roles::ADMIN),
+        &[MAKE_OWNER, powers::ASSIGN_ROLE],
+        GrantKind::Ordinary,
+    );
+    env.put_out(tessa.id);
+    assert_person_out(&env, tessa.id);
+
+    // 1a. Closed eligible caller under AlwaysAsk: FIRST answer is Refused(gate.opening_required),
+    //     NEVER Held, zero AskRow / HeldAct / checkin.notice, zero domain mutation, identical for
+    //     removed vs absent target.
+    env.set_member_add_mode(Whom::Everyone, Mode::AlwaysAsk);
+    check_closed_signal_targets(&mut env, &milo, tessa.id, absent, "rooted always ask");
+
+    // 1b. Closed eligible caller under Go (NeverAsk): identical public answer & zero mutation.
+    env.set_member_add_mode(Whom::Everyone, Mode::NeverAsk);
+    check_closed_signal_targets(&mut env, &milo, tessa.id, absent, "rooted go");
+
+    // 2a. Independent refusal controls while K is closed.
+    for (mode_name, mode) in [("AlwaysAsk", Mode::AlwaysAsk), ("Go", Mode::NeverAsk)] {
+        env.set_member_add_mode(Whom::Everyone, mode);
+
+        // Malformed ActInput frame keeps pack.input_frame.
+        let waits_before = wait_snapshot(&env);
+        let domain_before = domain_snapshot(&env);
+        let bad_frame = env.device_first_call_raw(
+            &milo,
+            LET_BACK_IN,
+            vec![0xff, 0x00, 0xfe, 0x01],
+            vault_place(),
+            None,
+        );
+        assert_refused_word_not_opening(
+            bad_frame,
+            INPUT_FRAME,
+            &LET_BACK_IN,
+            &format!("malformed-frame/{mode_name}"),
+        );
+        assert_zero_wait_delta(&waits_before, &wait_snapshot(&env), mode_name);
+        assert_zero_domain_delta(&domain_before, &domain_snapshot(&env), mode_name);
+
+        // Missing ordinary power keeps grant.missing_power.
+        let waits_before = wait_snapshot(&env);
+        let domain_before = domain_snapshot(&env);
+        let missing = env.device_first_call(
+            &no_pow,
+            LET_BACK_IN,
+            &LetBackInArgs {
+                person: tessa.id,
+                role: roles::MEMBER,
+            },
+            vault_place(),
+            None,
+        );
+        assert_refused_word_not_opening(
+            missing,
+            MISSING_POWER,
+            &LET_BACK_IN,
+            &format!("missing-power/{mode_name}"),
+        );
+        assert_zero_wait_delta(&waits_before, &wait_snapshot(&env), mode_name);
+        assert_zero_domain_delta(&domain_before, &domain_snapshot(&env), mode_name);
+    }
+
+    // Unreadable verb args inside a valid ActInput frame keep gate.verb_input_unreadable.
+    env.set_member_add_mode(Whom::Everyone, Mode::NeverAsk);
+    let waits_before = wait_snapshot(&env);
+    let domain_before = domain_snapshot(&env);
+    let bad_args = env.device_first_call_raw(
+        &milo,
+        LET_BACK_IN,
+        ActInput {
+            args: vec![0xff, 0xfe, 0xfd],
+            ..ActInput::default()
+        }
+        .encode(),
+        vault_place(),
+        None,
+    );
+    assert_refused_word_not_opening(bad_args, INPUT_UNREADABLE, &LET_BACK_IN, "bad-verb-args");
+    assert_zero_wait_delta(&waits_before, &wait_snapshot(&env), "bad-verb-args");
+    assert_zero_domain_delta(&domain_before, &domain_snapshot(&env), "bad-verb-args");
+
+    // Nested pack call and acting-for-another while K is closed keep NOT_AN_OWNER_KEY.
+    let nested_args = LetBackInArgs {
+        person: tessa.id,
+        role: roles::MEMBER,
+    };
+    assert_refused_word_not_opening(
+        env.owner_call(VERB_NESTED_READMIT, &nested_args, vault_place()),
+        NOT_AN_OWNER_KEY,
+        &VERB_NESTED_READMIT,
+        "nested-owner-closed",
+    );
+    assert_refused_word_not_opening(
+        env.device_first_call(
+            &milo,
+            VERB_NESTED_READMIT,
+            &nested_args,
+            vault_place(),
+            None,
+        ),
+        NOT_AN_OWNER_KEY,
+        &VERB_NESTED_READMIT,
+        "nested-milo-closed",
+    );
+    assert_refused_word_not_opening(
+        env.device_first_call(
+            &milo,
+            LET_BACK_IN,
+            &nested_args,
+            vault_place(),
+            Some(Holder::person(oren.id)),
+        ),
+        NOT_AN_OWNER_KEY,
+        &LET_BACK_IN,
+        "for-other-closed",
+    );
+    assert_person_out(&env, tessa.id);
+
+    // 2b. Independent refusal controls while K is open (both Named Grant and Setting K = true).
+    let milo_open = env.give(
+        Holder::person(milo.id),
+        None,
+        &[open_power.clone()],
+        GrantKind::Ordinary,
+    );
+    let no_assign_open = env.give(
+        Holder::person(no_assign.id),
+        None,
+        &[open_power.clone()],
+        GrantKind::Ordinary,
+    );
+    let member_only_open = env.give(
+        Holder::person(member_only.id),
+        None,
+        &[open_power.clone()],
+        GrantKind::Ordinary,
+    );
+
+    for open_mode in ["named-grant", "setting-open"] {
+        if open_mode == "setting-open" {
+            env.take_back(milo_open);
+            env.take_back(no_assign_open);
+            env.take_back(member_only_open);
+            env.owner_set_key(open_slot.clone(), Value::Bool(true));
+        }
+
+        // Disallowed Owner role keeps gate.owner_role_by_its_own_verb.
+        assert_refused_word_not_opening(
+            env.device_call(
+                &milo,
+                LET_BACK_IN,
+                &LetBackInArgs {
+                    person: tessa.id,
+                    role: roles::OWNER,
+                },
+                vault_place(),
+                None,
+            ),
+            OWNER_ROLE_OWN_VERB,
+            &LET_BACK_IN,
+            &format!("owner-role/{open_mode}"),
+        );
+        assert_person_out(&env, tessa.id);
+
+        // Lacking grant.assign_role keeps grant.giver_lacks_power.
+        assert_refused_word_not_opening(
+            env.device_call(
+                &no_assign,
+                LET_BACK_IN,
+                &LetBackInArgs {
+                    person: tessa.id,
+                    role: roles::MEMBER,
+                },
+                vault_place(),
+                None,
+            ),
+            GIVER_LACKS_POWER,
+            &LET_BACK_IN,
+            &format!("no-assign-role/{open_mode}"),
+        );
+        assert_person_out(&env, tessa.id);
+
+        // Lacking covering role powers (MEMBER asking for ADMIN) keeps grant.giver_lacks_power.
+        assert_refused_word_not_opening(
+            env.device_call(
+                &member_only,
+                LET_BACK_IN,
+                &LetBackInArgs {
+                    person: tessa.id,
+                    role: roles::ADMIN,
+                },
+                vault_place(),
+                None,
+            ),
+            GIVER_LACKS_POWER,
+            &LET_BACK_IN,
+            &format!("uncovered-role/{open_mode}"),
+        );
+        assert_person_out(&env, tessa.id);
+
+        // Already-in and absent targets keep their own people.* refusal words.
+        assert_refused_word_not_opening(
+            env.device_call(
+                &milo,
+                LET_BACK_IN,
+                &LetBackInArgs {
+                    person: oren.id,
+                    role: roles::MEMBER,
+                },
+                vault_place(),
+                None,
+            ),
+            ALREADY_ON_ROSTER,
+            &LET_BACK_IN,
+            &format!("already-in/{open_mode}"),
+        );
+        assert_refused_word_not_opening(
+            env.device_call(
+                &milo,
+                LET_BACK_IN,
+                &LetBackInArgs {
+                    person: absent,
+                    role: roles::MEMBER,
+                },
+                vault_place(),
+                None,
+            ),
+            PERSON_UNKNOWN,
+            &LET_BACK_IN,
+            &format!("absent/{open_mode}"),
+        );
+    }
+    env.owner_set_key(open_slot.clone(), Value::Bool(false));
+
+    // 3a. Opened caller under the SAME AlwaysAsk policy still waits (Held).
+    env.set_member_add_mode(Whom::Everyone, Mode::AlwaysAsk);
+    // Sanity control: Milo is closed again -> Refused(gate.opening_required) before any wait.
+    check_closed_signal_targets(&mut env, &milo, tessa.id, absent, "rooted reclosed");
+
+    // Named Grant opens Milo -> FIRST answer under AlwaysAsk is Held (creates Ask + HeldAct).
+    let milo_open_wait = env.give(
+        Holder::person(milo.id),
+        None,
+        &[open_power.clone()],
+        GrantKind::Ordinary,
+    );
+    let waits_before = wait_snapshot(&env);
+    let held_named = env.device_first_call(
+        &milo,
+        LET_BACK_IN,
+        &LetBackInArgs {
+            person: tessa.id,
+            role: roles::MEMBER,
+        },
+        vault_place(),
+        None,
+    );
+    assert!(
+        matches!(held_named, CallAnswer::Held { .. }),
+        "opened caller (Named) under AlwaysAsk must wait (Held), got {held_named:?}"
+    );
+    let waits_after = wait_snapshot(&env);
+    assert_eq!(waits_after.asks, waits_before.asks + 1);
+    assert_eq!(waits_after.held, waits_before.held + 1);
+    assert_eq!(env.open_asks().len(), 1);
+    env.deny_all_open_asks();
+    assert_person_out(&env, tessa.id);
+    env.take_back(milo_open_wait);
+
+    // Setting K = true opens Milo -> FIRST answer under AlwaysAsk is Held.
+    env.owner_set_key(open_slot.clone(), Value::Bool(true));
+    let waits_before = wait_snapshot(&env);
+    let held_setting = env.device_first_call(
+        &milo,
+        LET_BACK_IN,
+        &LetBackInArgs {
+            person: tessa.id,
+            role: roles::MEMBER,
+        },
+        vault_place(),
+        None,
+    );
+    assert!(
+        matches!(held_setting, CallAnswer::Held { .. }),
+        "opened caller (SettingOpen) under AlwaysAsk must wait (Held), got {held_setting:?}"
+    );
+    let waits_after = wait_snapshot(&env);
+    assert_eq!(waits_after.asks, waits_before.asks + 1);
+    assert_eq!(waits_after.held, waits_before.held + 1);
+    env.deny_all_open_asks();
+    assert_person_out(&env, tessa.id);
+    env.owner_set_key(open_slot.clone(), Value::Bool(false));
+
+    // 3b. No-Gate core body bench on rooted vault state.
+    check_no_gate_bench(
+        &env,
+        milo.id,
+        oren.id,
+        tessa.id,
+        absent,
+        oren.id,
+        no_assign.id,
+        member_only.id,
+    );
+
+    // =========================================================================
+    // B. One-machine vault (`Start::NoRootYet`)
+    // =========================================================================
+    let mut local = Env::open_with(Start::NoRootYet);
+    let l_milo = local.invite_person("MiloLocal", PersonKind::Human);
+    let l_tessa = local.invite_person("TessaLocal", PersonKind::Human);
+    let l_oren = local.invite_person("OrenLocal", PersonKind::Human);
+    let l_no_assign = local.invite_person("CoraLocal", PersonKind::Human);
+    let l_member_only = local.invite_person("LarkLocal", PersonKind::Human);
+    local.give(
+        Holder::person(l_milo.id),
+        Some(roles::ADMIN),
+        &[MAKE_OWNER, powers::ASSIGN_ROLE],
+        GrantKind::Ordinary,
+    );
+    local.give(
+        Holder::person(l_no_assign.id),
+        Some(roles::MEMBER),
+        &[MAKE_OWNER],
+        GrantKind::Ordinary,
+    );
+    local.give(
+        Holder::person(l_member_only.id),
+        Some(roles::MEMBER),
+        &[MAKE_OWNER, powers::ASSIGN_ROLE],
+        GrantKind::Ordinary,
+    );
+    local.put_out(l_tessa.id);
+    assert_person_out(&local, l_tessa.id);
+
+    local.set_member_add_mode(Whom::Everyone, Mode::AlwaysAsk);
+    check_closed_signal_targets(&mut local, &l_milo, l_tessa.id, absent, "local always ask");
+
+    local.set_member_add_mode(Whom::Everyone, Mode::NeverAsk);
+    check_closed_signal_targets(&mut local, &l_milo, l_tessa.id, absent, "local go");
+
+    // No-Gate core body bench on one-machine vault state (covers apply_on_one_machine checks).
+    check_no_gate_bench(
+        &local,
+        l_milo.id,
+        l_oren.id,
+        l_tessa.id,
+        absent,
+        l_oren.id,
+        l_no_assign.id,
+        l_member_only.id,
+    );
+
+    // Opened caller under AlwaysAsk in one-machine mode waits (Held), then completes on approve.
+    local.set_member_add_mode(Whom::Everyone, Mode::AlwaysAsk);
+    local.owner_set_key(open_slot.clone(), Value::Bool(true));
+    let held_local = local.device_first_call(
+        &l_milo,
+        LET_BACK_IN,
+        &LetBackInArgs {
+            person: l_tessa.id,
+            role: roles::MEMBER,
+        },
+        vault_place(),
+        None,
+    );
+    assert!(
+        matches!(held_local, CallAnswer::Held { .. }),
+        "one-machine opened caller under AlwaysAsk must wait (Held), got {held_local:?}"
+    );
+    let asks = local.open_asks();
+    assert_eq!(asks.len(), 1);
+    for open in asks {
+        let ans = AnswerArgs {
+            ask: open.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: open.effect,
+        };
+        local.owner_done(ANSWER, &ans, open.place.unwrap_or_else(vault_place));
+    }
+    let report = local.tick();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_person_in_with_role(
+        &local,
+        l_tessa.id,
+        &roles::MEMBER,
+        GrantKind::Ordinary,
+        None,
+    );
 }
