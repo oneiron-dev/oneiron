@@ -30,10 +30,15 @@ pub struct ProgramBody;
 /// The fewest last lines the host is asked to keep.
 const KEEP: usize = 20;
 
+fn raw_args(input: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let frame: ActInput = postcard::from_bytes(input)
+        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the input is no frame"))?;
+    Ok(frame.args)
+}
+
 fn args<T: serde::de::DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
     let bad = |what: &str| Refusal::new(words::INPUT_UNREADABLE, what.to_string());
-    let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad("the input is no frame"))?;
-    postcard::from_bytes(&frame.args).map_err(|_| bad("the arguments are not the verb's form"))
+    postcard::from_bytes(&raw_args(input)?).map_err(|_| bad("the arguments are not the verb's form"))
 }
 
 pub(crate) fn out<T: serde::Serialize>(value: &T) -> Vec<u8> {
@@ -586,9 +591,25 @@ impl ProgramBody {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let asked: HandInArgs = args(input)?;
-        crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
-        let (claim, attempt, owners_open) = Self::claim_checked(cx, core, &asked.work)?;
+        let raw = raw_args(input)?;
+        let bad = || Refusal::new(words::INPUT_UNREADABLE, "invalid hand-in request");
+        let (asked, tail) = postcard::take_from_bytes::<HandInArgs>(&raw).map_err(|_| bad())?;
+        let (claim, attempt, owners_open, delta) = match tail {
+            [] => {
+                crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
+                let (claim, attempt, owners) = Self::claim_checked(cx, core, &asked.work)?;
+                (claim, attempt, owners, None)
+            }
+            [1, guard @ ..] => {
+                let Ok((expected, [])) = postcard::take_from_bytes(guard) else {
+                    return Err(bad());
+                };
+                let (claim, delta) = crate::hand_ins::compare(cx, view, core, &asked.work, expected)?;
+                let attempt = claim.attempt;
+                (Some(claim), Some(attempt), false, Some(delta))
+            }
+            _ => return Err(bad()),
+        };
         // A hand-in again replaces the last one; what it lands on is judged by program.land, against the receipts. A
         // landing of the one it replaced that is still in flight ends on its own record, not on this one (TEAM3-01).
         let landing = LandingSeen {
@@ -630,14 +651,15 @@ impl ProgramBody {
                     &reading,
                 ))
         };
-        match crate::hand_ins::accept(cx, view, claim, owners_open, landing.clone(), make_batch()) {
+        let plain = claim.is_none();
+        match crate::hand_ins::accept(cx, view, claim, delta, owners_open, landing.clone(), make_batch()) {
             Ok(answer) => Ok(answer),
-            Err(refusal) if !owners_open && refusal.word == words::NOT_THE_HOLDER => {
+            Err(refusal) if plain && !owners_open && refusal.word == words::NOT_THE_HOLDER => {
                 if core.called_by_a_body() {
                     Err(refusal)
                 } else if core.owner_access().is_open() {
                     let retry_batch = make_batch();
-                    crate::hand_ins::accept(cx, view, None, true, landing, retry_batch)
+                    crate::hand_ins::accept(cx, view, None, None, true, landing, retry_batch)
                 } else {
                     Err(core.deny_opening(refusal))
                 }
@@ -1435,7 +1457,7 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::RECEIPTS => self.receipts(view, input),
             _ if name == &verbs::OUTCOME => self.outcome(view, input, core),
             _ if name == &verbs::HAND_IN => self.hand_in(cx, view, input, core),
-            _ if name == &verbs::HAND_IN_CUT => crate::hand_ins::read(view, cx.place, args(input)?),
+            _ if name == &verbs::HAND_IN_CUT => crate::hand_ins::cut_request(view, cx.place, &raw_args(input)?),
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
             _ if name == &verbs::LANDING => self.landing(view, input),
             _ if name == &verbs::RESTORE_LANDING => self.restore_landing(cx, view, input),

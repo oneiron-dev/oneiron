@@ -61,7 +61,7 @@ pub fn declaration() -> Declaration {
     };
     // The Grant the pack asks for itself: its three jobs, its entry for the board, and the read of the rows they read.
     d.ports_filled = vec![ports::BOARD_SECTION];
-    d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, jobs::TRACKER_TELL, verbs::BOARD_SECTION, powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, jobs::TRACKER_TELL, verbs::BOARD_SECTION, powers::READ, crate::HAND_IN_CUT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // A task names its parent task by its id in hex (`Meta::fields`): Memory's delete and erase of a parent take
     // the person's pick for its children (cascade or promote), and a leaf goes at once with no pick.
@@ -111,10 +111,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // CHOICE[S3-Q2]: answer A built: the owner and the project's lead may give a task to someone else.
         write(verbs::REASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::REASSIGN)),
         write(verbs::ACCEPT, form::TASK_REF, form::MOVED, by(verbs::GIVE_BACK)),
-        write(verbs::TAKE, form::TASK_REF, form::MOVED, by(verbs::GIVE_BACK)),
+        write(verbs::TAKE, form::TAKE_ARGS, form::MOVED, by(verbs::GIVE_BACK)),
         write(verbs::DECLINE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
         write(verbs::REPORT, form::REPORT_ARGS, form::MOVED, Undo::OneWay),
-        write(verbs::GIVE_BACK, form::NOTE_ARGS, form::MOVED, by(verbs::ACCEPT)),
+        write(verbs::GIVE_BACK, form::GIVE_BACK_ARGS, form::MOVED, by(verbs::ACCEPT)),
         VerbDecl {
             power: verbs::GIVE_BACK,
             ..write(verbs::PAUSE, form::PAUSE_ARGS, form::MOVED, by(verbs::STEER))

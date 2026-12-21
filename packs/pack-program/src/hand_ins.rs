@@ -3,6 +3,7 @@
 //! task's latest acceptance (or returned to `HandedIn` by a scan hit on it) stands as `current`.
 
 use crate::body::{ProgramBody, landing_key, landing_of_row, out};
+use crate::forms::{AcceptedDelta, ExpectedState, Previous, Standing, TaskBriefed, TaskRef};
 use crate::forms::{
     HandInCut, HandInCutArgs, HandInCutSeen, HandInProof, HandInSeen, LandSent, LandState,
     LandingSeen,
@@ -13,7 +14,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, Stamp, View};
-use core_pack_api::{ActContext, Answer};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -218,6 +219,7 @@ pub(crate) fn accept(
     cx: &ActContext,
     view: &dyn View,
     claim: Option<AcceptedTask>,
+    delta: Option<AcceptedDelta>,
     owners: bool,
     landing: LandingSeen,
     mut batch: Batch,
@@ -238,13 +240,21 @@ pub(crate) fn accept(
             holder: accepted.holder,
             attempt: accepted.attempt,
         };
-        let number = next_number(view, cx.place, accepted.task);
+        // Use the same per-task ordinal for the immutable key and the reply.
+        let number = match &delta {
+            Some(accepted) => accepted.seq,
+            None => next_number(view, cx.place, accepted.task),
+        };
         let record = proof_key(cx.place, accepted.task, number, proof.id);
         batch = batch
             .expect(record.clone(), Expected::Absent)
             .put(Draft::of(record, HAND_IN_ROW, cx.place, &proof));
         batch = put_slot_meta(batch, cx.place, accepted.task, Some(proof.id));
-        out(&HandInSeen { landing, proof })
+        let mut output = out(&HandInSeen { landing, proof });
+        if let Some(delta) = delta {
+            output.extend(out(&delta));
+        }
+        output
     } else {
         // `tasks.get` also says "no such task" when the writer lacks read reach. An existing
         // task slot must not be overwritten as if the work were plain by a non-Owner, even
@@ -300,13 +310,24 @@ fn canonical_task(work: &str) -> Option<Id> {
 }
 
 fn is_standing(
-    view: &dyn View,
+    accepted: Option<Id>,
     kept: &Row,
     landing: &LandingSeen,
     last_row: &Row,
     last: &HandInProof,
 ) -> bool {
-    if landing.state != LandState::HandedIn {
+    if landing.state != LandState::HandedIn || landing.commit.is_some() || accepted != Some(last.id) {
+        return false;
+    }
+    if landing.work != last.work
+        || landing.repo != last.repo
+        || landing.branch != last.branch
+        || landing.head != last.head
+        || landing.handed_in_by != last_row.stamp.who
+        || landing
+            .attempt
+            .is_some_and(|attempt| attempt != last.attempt || landing.handed_in_by != last.holder)
+    {
         return false;
     }
     if kept.stamp == last_row.stamp {
@@ -320,9 +341,6 @@ fn is_standing(
             .as_deref()
             .is_some_and(|why| why.starts_with(SCAN_HIT))
         && landing.receipt.is_some()
-        && slot_meta(view, last.task).is_some_and(|(meta_row, meta)| {
-            meta_row.stamp == kept.stamp && meta.accepted == Some(last.id)
-        })
 }
 
 fn scan_proofs(
@@ -330,36 +348,45 @@ fn scan_proofs(
     place: Place,
     wanted: Option<Id>,
     basis: &mut Basis,
-) -> Result<(Vec<HandInProof>, Option<(Row, HandInProof)>), Refusal> {
+) -> Result<(Vec<HandInProof>, Option<(Row, u64)>), Refusal> {
     let mut history = Vec::new();
-    let mut last_proof = None;
+    let mut acts = BTreeSet::new();
+    let mut last = None;
     for (key, row) in view.scan(&HAND_IN_ROW, &out(&place)) {
         if row.place != place {
             continue;
         }
-        let Ok((key_place, task, _, _)): Result<(Place, Id, [u8; 8], Id), _> =
-            postcard::from_bytes(&key)
-        else {
+        let (key_place, task, number, act): (Place, Id, [u8; 8], Id) =
+            whole(&key).ok_or_else(not_here)?;
+        if key_place != place || key != out(&(place, task, number, act)) || row.kind != HAND_IN_ROW
+        {
+            return Err(not_here());
+        }
+        if task_place(view, task) != Some(place) {
             continue;
-        };
-        if key_place != place || task_place(view, task) != Some(place) {
-            continue;
+        }
+        let proof: HandInProof = whole(&row.body).ok_or_else(not_here)?;
+        let seq = u64::from_be_bytes(number);
+        if proof.id != act
+            || !acts.insert(act)
+            || proof.at != row.stamp.when
+            || proof.place != place
+            || proof.task != task
+            || ProgramBody::task_named(&proof.work) != Some(task)
+            || seq == 0
+        {
+            return Err(not_here());
         }
         basis.include(RowKey::new(HAND_IN_ROW, key), &row);
         if Some(task) == wanted {
-            let proof = row
-                .read::<HandInProof>()
-                .filter(|p| {
-                    p.place == place
-                        && p.task == task
-                        && ProgramBody::task_named(&p.work) == Some(task)
-                })
-                .ok_or_else(not_here)?;
-            last_proof = Some((row, proof.clone()));
+            if seq != history.len() as u64 + 1 {
+                return Err(not_here());
+            }
+            last = Some((row, seq));
             history.push(proof);
         }
     }
-    Ok((history, last_proof))
+    Ok((history, last))
 }
 
 fn scan_landings(
@@ -382,10 +409,20 @@ fn scan_landings(
         if task_place(view, task) != Some(place) {
             continue;
         }
-        basis.include(RowKey::new(LANDING_ROW, key), &row);
+        // Read exactly one published layout. A broken suffix isn't an
+        // older landing without an attempt or without a commit.
+        let landing = whole::<LandingSeen>(&row.body)
+            .or_else(|| whole::<crate::forms::LandingAfter>(&row.body).map(Into::into))
+            .or_else(|| whole::<crate::forms::LandingReceipt>(&row.body).map(Into::into))
+            .or_else(|| whole::<crate::forms::LandingBefore>(&row.body).map(Into::into))
+            .ok_or_else(not_here)?;
+        if row.kind != LANDING_ROW || ProgramBody::task_named(&landing.work) != Some(task) {
+            return Err(not_here());
+        }
         if Some(task) == wanted {
-            let landing = landing_of_row(&row).ok_or_else(not_here)?;
             wanted_landing = Some((row, landing));
+        } else {
+            basis.include(RowKey::new(LANDING_ROW, key), &row);
         }
     }
     Ok(wanted_landing)
@@ -395,32 +432,202 @@ fn scan_landings(
 /// task's acceptances here in order and the one that stands now, both empty when it has none here,
 /// is not a visible canonical task at this exact place, or is plain work.
 pub(crate) fn read(view: &dyn View, place: Place, args: HandInCutArgs) -> Result<Answer, Refusal> {
-    let ask_work = args.work.is_some();
-    let wanted = args
-        .work
-        .as_deref()
-        .and_then(canonical_task)
-        .filter(|task| task_place(view, *task) == Some(place));
-    let mut basis = Basis::default();
-    let (history, last_proof) = scan_proofs(view, place, wanted, &mut basis)?;
-    let wanted_landing = scan_landings(view, place, wanted, &mut basis)?;
-    let current = match (&wanted_landing, &last_proof) {
-        (Some((kept, landing)), Some((last_row, last)))
-            if is_standing(view, kept, landing, last_row, last) =>
-        {
-            Some(last.clone())
-        }
-        _ => None,
-    };
-    let reply = HandInCutSeen {
-        cut: basis.cut(place),
-        history: ask_work.then_some(history),
-        current: ask_work.then_some(current).flatten(),
-    };
+    let (reply, _, _) = snapshot(view, place, args.work.as_deref())?;
     Ok(Answer {
         output: out(&reply),
         ..Answer::default()
     })
+}
+
+fn snapshot(
+    view: &dyn View,
+    place: Place,
+    work: Option<&str>,
+) -> Result<(HandInCutSeen, Standing, u64), Refusal> {
+    let wanted = work
+        .and_then(canonical_task)
+        .filter(|task| task_place(view, *task) == Some(place));
+    let mut basis = Basis::default();
+    let (history, last_row) = scan_proofs(view, place, wanted, &mut basis)?;
+    let slot = scan_landings(view, place, wanted, &mut basis)?;
+    // P counts distinct acts, not rows. A replacement retains every proof
+    // and every other slot; the new slot and proof share one new act. The
+    // old slot still belongs to the *predecessor*, including its frontier.
+    let next_revision = basis.stamps.len() as u64 + 1;
+    let mut current = None;
+    let mut seq = None;
+    if let Some((kept, landing)) = slot {
+        basis.include(landing_key(&landing.work), &kept);
+        // The slot's acceptance marker is written in the same batch. A
+        // damaged marker must not fall back to an older proof or to None.
+        let task = wanted.ok_or_else(not_here)?;
+        let accepted = if let Some(row) = view.get(&slot_meta_key(task)) {
+            let meta: SlotMeta = whole(&row.body).ok_or_else(not_here)?;
+            if row.kind != LANDING_ROW || row.place != place || row.stamp != kept.stamp
+                || meta.magic != SLOT_META_MAGIC
+            {
+                return Err(not_here());
+            }
+            meta.accepted
+        } else {
+            // Before slot markers, only a proof stamped with the slot counted.
+            proof_at_stamp(view, place, task, &kept.stamp)
+        };
+        if let (Some((row, number)), Some(last)) = (last_row, history.last())
+            && is_standing(accepted, &kept, &landing, &row, last)
+        {
+            current = Some(last.clone());
+            seq = Some(number);
+        } else if landing.state == LandState::HandedIn
+            && (landing.attempt.is_some() || accepted.is_some())
+        {
+            // There should be a matching proof. Missing or incoherent is not absent.
+            return Err(not_here());
+        }
+    } else if !history.is_empty() {
+        return Err(not_here());
+    }
+    Ok((
+        HandInCutSeen {
+            cut: basis.cut(place),
+            history: work.is_some().then_some(history),
+            current,
+        },
+        Standing { seq },
+        next_revision,
+    ))
+}
+
+fn whole<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    match postcard::take_from_bytes(bytes) {
+        Ok((value, [])) => Some(value),
+        _ => None,
+    }
+}
+
+fn moved() -> Refusal {
+    Refusal::new(
+        words::MOVED_SINCE_READ,
+        "cannot establish the same task and hand-in cut",
+    )
+}
+
+pub(crate) fn cut_request(view: &dyn View, place: Place, raw: &[u8]) -> Result<Answer, Refusal> {
+    match postcard::take_from_bytes::<HandInCutArgs>(raw) {
+        Ok((args, [] | [0])) => read(view, place, args),
+        Ok((args, [1])) => {
+            if let Some(work) = &args.work
+                && canonical_task(work).and_then(|id| task_place(view, id)) != Some(place)
+            {
+                return Err(not_here());
+            }
+            let (reply, standing, _) = snapshot(view, place, args.work.as_deref())?;
+            Ok(Answer {
+                output: out(&(reply, standing)),
+                ..Answer::default()
+            })
+        }
+        _ => Err(Refusal::new(words::INPUT_UNREADABLE, "invalid cut request")),
+    }
+}
+
+fn peer<T: serde::de::DeserializeOwned>(
+    core: &dyn CoreCalls,
+    verb: core_pack_api::base::register::Name,
+    args: Vec<u8>,
+) -> Result<T, Refusal> {
+    let frame = ActInput {
+        args,
+        ..ActInput::default()
+    };
+    match core.call_verb(&verb, &frame.encode()) {
+        InnerCall::Done(bytes) => whole(&bytes).ok_or_else(moved),
+        _ => Err(moved()),
+    }
+}
+
+/// No plain-work or Owner fallback on this path. Both peer reads are made
+/// in the changing Gate act. The actual open try supplies the proof fields.
+pub(crate) fn compare(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    work: &str,
+    expected: ExpectedState,
+) -> Result<(AcceptedTask, AcceptedDelta), Refusal> {
+    let task = canonical_task(work).ok_or_else(moved)?;
+    if task_place(view, task) != Some(cx.place) {
+        return Err(moved());
+    }
+    check_slot(view, cx.place, work).map_err(|_| moved())?;
+    let (seen, _, revision) = snapshot(view, cx.place, Some(work)).map_err(|_| moved())?;
+    // A restored or independently updated landing can be the only row
+    // retaining its commit stamp. Overwriting it would exchange one stamp
+    // for another, not advance P. Never promise a delta in that case.
+    if seen.cut != expected.program || revision <= seen.cut.revision {
+        return Err(moved());
+    }
+    // ListQuery::default() with stamp_only. The reply must be an empty,
+    // complete page with a cut, not the prefix of an ordinary list.
+    let query = (
+        None::<Id>,
+        None::<Id>,
+        None::<u32>,
+        false,
+        0u32,
+        None::<Id>,
+        false,
+        false,
+        true,
+    );
+    let page: (u32, bool, u32, Option<Id>, Option<HandInCut>) =
+        peer(core, tasks::LIST, out(&query))?;
+    if page != (0, false, 0, None, Some(expected.tasks)) {
+        return Err(moved());
+    }
+    // TaskSeen of a live ordinary task ends with no result, Ask or done_at.
+    let (head, result, ask, key, done): (TaskBriefed, u8, u8, RowKey, Option<Moment>) =
+        peer(core, tasks::GET, out(&TaskRef { task }))?;
+    if head.task != task
+        || key != RowKey::by_id(TABLE_ENTITY, task)
+        || result != 0
+        || ask != 0
+        || done.is_some()
+        || head.fork.is_some()
+        || head.watch
+        || head.role > 3
+        || head.brief.is_none()
+        || !matches!(head.state, 2 | 3)
+        || head.holder != expected.holder
+        || head.attempt != expected.attempt
+        || head.holder != Some(cx.actor.id)
+    {
+        return Err(moved());
+    }
+    let attempt = head.attempt.ok_or_else(moved)?;
+    let current = seen.current.filter(|proof| proof.attempt == attempt);
+    if current.as_ref().map(|proof| proof.id) != expected.hand_in
+        || current.is_some_and(|proof| proof.holder != cx.actor.id || proof.work != work)
+    {
+        return Err(moved());
+    }
+    Ok((
+        AcceptedTask {
+            task,
+            holder: cx.actor.id,
+            attempt,
+        },
+        AcceptedDelta {
+            previous: Previous {
+                tasks: expected.tasks,
+                program: seen.cut,
+            },
+            revision,
+            // The key's ordinal follows this task's verified prefix, not
+            // another task's history, the Gate sequence, or the clock.
+            seq: seen.history.ok_or_else(moved)?.len() as u64 + 1,
+        },
+    ))
 }
 
 #[cfg(test)]

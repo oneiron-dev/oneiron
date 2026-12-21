@@ -502,6 +502,10 @@ impl Act<'_> {
     pub fn steer(&self, verb: &Name, args: SteerArgs) -> Result<Answer, Refusal> {
         let steered = |task: Id, state: TaskState, ordered: Vec<(Id, Option<u8>)>, batch: Batch| done(&Steered { task, state, ordered }, batch);
         match args {
+            SteerArgs::Checked { expected, change } => {
+                let action = self.checked_action(expected, change)?;
+                self.steer(verb, action)
+            }
             SteerArgs::Add(row) => {
                 let (created, batch) = self.add_row(row, None)?;
                 steered(created.task, created.state, Vec::new(), batch)

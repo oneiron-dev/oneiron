@@ -244,6 +244,117 @@ pub struct HandInArgs {
     pub route: Option<String>,
 }
 
+/// Both stamps are opaque. T and P have the same positional shape.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedState {
+    pub tasks: HandInCut,
+    pub program: HandInCut,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub holder: Option<Id>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub attempt: Option<Id>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub hand_in: Option<Id>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandInRequest {
+    work: String,
+    repo: String,
+    branch: String,
+    head: String,
+    route: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected: Option<ExpectedState>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Previous {
+    pub tasks: HandInCut,
+    pub program: HandInCut,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct AcceptedDelta {
+    pub previous: Previous,
+    pub revision: u64,
+    pub seq: u64,
+}
+
+/// The optional peer projection gives the ordinal of this particular
+/// acceptance, which need not be the latest event at the place.
+#[derive(Serialize, Deserialize)]
+struct CutQuery {
+    work: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    with_seq: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Standing {
+    pub seq: Option<u64>,
+}
+
+/// Walk a reply with an optional positional extension. The legacy reply
+/// is unchanged, including its named fields at top level. Only for outputs:
+/// absence of an extension can never opt a write out of comparison.
+struct Extended<R, D> {
+    reply: R,
+    delta: Option<D>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NamedReply<R, D> {
+    #[serde(flatten)]
+    reply: R,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delta: Option<D>,
+}
+
+impl<R: Serialize, D: Serialize> Serialize for Extended<R, D> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            NamedReply {
+                reply: &self.reply,
+                delta: self.delta.as_ref(),
+            }
+            .serialize(to)
+        } else {
+            match &self.delta {
+                Some(delta) => (&self.reply, delta).serialize(to),
+                None => self.reply.serialize(to),
+            }
+        }
+    }
+}
+
+impl<'de, R: Deserialize<'de>, D: Deserialize<'de>> Deserialize<'de> for Extended<R, D> {
+    fn deserialize<T: serde::Deserializer<'de>>(from: T) -> Result<Self, T::Error> {
+        if from.is_human_readable() {
+            let NamedReply { reply, delta } = NamedReply::deserialize(from)?;
+            return Ok(Self { reply, delta });
+        }
+        #[derive(Deserialize)]
+        struct Positional<R, D> {
+            reply: R,
+            #[serde(
+                deserialize_with = "extension",
+                bound(deserialize = "D: Deserialize<'de>")
+            )]
+            delta: Option<D>,
+        }
+        fn extension<'de, D: Deserialize<'de>, T: serde::Deserializer<'de>>(
+            from: T,
+        ) -> Result<Option<D>, T::Error> {
+            Ok(D::deserialize(from).ok())
+        }
+        let Positional { reply, delta } = Positional::deserialize(from)?;
+        Ok(Self { reply, delta })
+    }
+}
+
 /// `program.second_reading` (M3 piece 7): a second reading of a handed-in row, asked by its work id with its branch
 /// and its piece. The route it is dispatched on: this one, else the Setting `program.reading.route`; never the route
 /// the builder handed in with.
@@ -527,6 +638,7 @@ pub struct HandInCutArgs {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HandInCut {
     pub stamp: Id,
     pub revision: u64,
@@ -769,10 +881,10 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<()>(names::NOTHING);
     w.bytes(names::REQUEST);
     w.bytes(names::ANSWER);
-    w.form::<HandInArgs>(names::HAND_IN_ARGS);
-    w.form::<HandInReply>(names::HAND_IN_SEEN);
-    w.form::<HandInCutArgs>(names::HAND_IN_CUT_ARGS);
-    w.form::<HandInCutSeen>(names::HAND_IN_CUT_SEEN);
+    w.form::<HandInRequest>(names::HAND_IN_ARGS);
+    w.form::<Extended<HandInReply, AcceptedDelta>>(names::HAND_IN_SEEN);
+    w.form::<CutQuery>(names::HAND_IN_CUT_ARGS);
+    w.form::<Extended<HandInCutSeen, Standing>>(names::HAND_IN_CUT_SEEN);
     w.form::<LandArgs>(names::LAND_ARGS);
     w.form::<LandingSeen>(names::LANDING_SEEN);
     w.form::<Vec<RunSeen>>(names::RUNS_SEEN);

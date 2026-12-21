@@ -46,6 +46,9 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("tasks");
 
+/// The scoped peer read used by checked writes.
+pub(crate) const HAND_IN_CUT: Name = Name::new("program.hand_in_cut");
+
 /// Its kinds of row. `TASK` is an Entity of Memory's with a text document (the brief); every other kind is a plain
 /// table of the pack's own, named as the kind, whose rows are keyed by the stored id of their task and go with it.
 pub mod kinds {

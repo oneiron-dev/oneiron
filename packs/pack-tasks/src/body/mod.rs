@@ -2,6 +2,7 @@
 //! judges no permission (the Gate did) and starts nothing (a deadline is an armed job).
 
 mod ask;
+mod expected;
 mod moves;
 mod pauses;
 mod read;
@@ -98,17 +99,8 @@ impl TasksBody {
                 format!("the arguments of {verb} do not read as its input form"),
             )
         };
-        // Read whole. Only tries reads a page after TaskRef: a move refuses one. A steer
-        // refuses bytes after a carried segment rather than drop them.
-        if [
-            verbs::PAUSE,
-            verbs::STEER,
-            verbs::ACCEPT,
-            verbs::TAKE,
-            verbs::ASK_WITHDRAW,
-        ]
-        .contains(verb)
-        {
+        // Only tries reads a page after TaskRef. A steer must consume the entire action.
+        if [verbs::STEER, verbs::ACCEPT, verbs::ASK_WITHDRAW].contains(verb) {
             return match postcard::take_from_bytes(&args) {
                 Ok((value, [])) => Ok(value),
                 _ => Err(unreadable()),
@@ -231,20 +223,20 @@ impl TasksBody {
         match name {
             // Every published form of a verb's arguments reads through the real type: a field added at the end of a
             // form reads as its default when a caller's bytes from before end before it (`forms::tail`).
-            v if v == &verbs::CREATE => act.create(args!()),
+            v if v == &verbs::CREATE => act.create_request(&self.raw_args(name, cx, input)?),
             v if v == &verbs::ASSIGN => act.assign(v, args!()),
             v if v == &verbs::REASSIGN => act.reassign(v, args!()),
             v if v == &verbs::DISPATCH => act.dispatch(v, args!()),
             v if v == &verbs::STEER => act.steer(v, args!()),
             v if v == &verbs::ACCEPT => act.accept(v, args!(), false),
-            v if v == &verbs::TAKE => act.accept(v, args!(), true),
+            v if v == &verbs::TAKE => act.take_request(&self.raw_args(name, cx, input)?),
             v if v == &verbs::DECLINE => act.decline(v, args!()),
             v if v == &verbs::REPORT => act.report_progress(args!()),
             v if v == &verbs::WAIT => act.wait(args!()),
-            v if v == &verbs::GIVE_BACK => act.give_back(args!()),
-            v if v == &verbs::PAUSE => act.pause(args!()),
+            v if v == &verbs::GIVE_BACK => act.give_back_request(&self.raw_args(name, cx, input)?),
+            v if v == &verbs::PAUSE => act.pause_request(&self.raw_args(name, cx, input)?),
             v if v == &verbs::REFUSE => act.refuse_task(args!()),
-            v if v == &verbs::FINISH => act.finish(args!()),
+            v if v == &verbs::FINISH => act.finish_request(&self.raw_args(name, cx, input)?),
             v if v == &verbs::REDO => act.redo(v, args!()),
             v if v == &verbs::FAIL => act.fail(v, args!()),
             v if v == &verbs::CANCEL => act.cancel(v, args!(), false),

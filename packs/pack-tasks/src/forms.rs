@@ -27,8 +27,10 @@ pub mod names {
     pub const CREATE_ARGS: Name = Name::new("tasks.form.create_args");
     pub const CREATED: Name = Name::new("tasks.form.created");
     pub const TASK_REF: Name = Name::new("tasks.form.task_ref");
+    pub const TAKE_ARGS: Name = Name::new("tasks.form.take_args");
     pub const ASSIGN_ARGS: Name = Name::new("tasks.form.assign_args");
     pub const NOTE_ARGS: Name = Name::new("tasks.form.note_args");
+    pub const GIVE_BACK_ARGS: Name = Name::new("tasks.form.give_back_args");
     pub const PAUSE_ARGS: Name = Name::new("tasks.form.pause_args");
     pub const REPORT_ARGS: Name = Name::new("tasks.form.report_args");
     pub const FINISH_ARGS: Name = Name::new("tasks.form.finish_args");
@@ -321,9 +323,127 @@ pub struct Dispatched {
     pub moved: Vec<Moved>,
 }
 
+/// A checkpoint of both exact-place tables. An absent identity must be
+/// explicit, not a missing field. Program's cut has the same wire shape as T.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedState {
+    pub tasks: TableCut,
+    pub program: TableCut,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub holder: Option<Id>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub attempt: Option<Id>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub hand_in: Option<Id>,
+}
+
+/// Publication is evidence supplied with the verdict, not a program landing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verdict {
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub hand_in_seq: Option<u64>,
+    pub commit: String,
+    pub detail: String,
+}
+
+// A check follows the complete legacy bytes. Its marker is neither an
+// Option tag (caller_key or attempt) nor a tries page. The entry reads
+// this suffix strictly, never through `tail`.
+pub(crate) const CHECK: u8 = 2;
+
+fn write_expected<S: Serializer>(value: &Option<ExpectedState>, to: S) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(expected) if !to.is_human_readable() => (CHECK, expected).serialize(to),
+        _ => value.serialize(to),
+    }
+}
+
+// Keep the named fields at top level and leave Rust callers of the old
+// structs (including the other verbs using TaskRef and NoteArgs) alone.
+macro_rules! request {
+    ($name:ident { $($field:tt)* }) => {
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $name {
+            $($field)*
+            #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "write_expected")]
+            expected: Option<ExpectedState>,
+        }
+    };
+}
+
+request!(TakeRequest {
+    task: Id,
+    // Previously walked as TriesArgs: a supplied page still reaches the
+    // move as a page (and is refused), never as a checkpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<EntryPage>,
+});
+request!(GiveBackRequest {
+    task: Id,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<Id>,
+});
+request!(PauseRequest {
+    task: Id,
+    attempt: Id,
+    reason: String,
+    head: String,
+    session: String,
+    session_id: String,
+    via: String,
+    hand_in_seq: Option<u64>,
+});
+request!(CreateRequest {
+    line: String,
+    role: Role,
+    brief: Brief,
+    parent: Option<Id>,
+    waits_on: Vec<Id>,
+    due: Option<Moment>,
+    type_ref: Option<Id>,
+    assignee: Option<Id>,
+    open_to_take: Option<bool>,
+    watch: bool,
+    origin: Option<Id>,
+    #[serde(default)]
+    written_from: Vec<RowKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller_key: Option<Vec<u8>>,
+});
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishRequest {
+    task: Id,
+    attempt: Option<Id>,
+    result: String,
+    behind: Option<Id>,
+    judged: Option<Judged>,
+    expected: Option<ExpectedState>,
+    verdict: Option<Verdict>,
+}
+
+impl Serialize for FinishRequest {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let prefix = (self.task, self.attempt, &self.result, self.behind, self.judged);
+        match self.expected {
+            Some(expected) => (prefix, CHECK, expected, &self.verdict).serialize(to),
+            None if self.verdict.is_none() => prefix.serialize(to),
+            None => Err(serde::ser::Error::custom("a verdict requires a checkpoint")),
+        }
+    }
+}
+
 /// `tasks.steer` (row m3-steer-table-inside): ONE act on a table's rows by the one who steers it, the holder of the
 /// giving power `tasks.dispatch` (the Owner, or his gift by name). The rows are the tasks at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum SteerArgs {
     /// A new row, made as `tasks.create` makes a task, its maker the steering one.
     Add(SteerRow),
@@ -361,6 +481,26 @@ pub enum SteerArgs {
     /// Carry a source's events in as evidence only, against the cut `expected` read at the task's place: the
     /// task's state, admission and holder stay as its native rows make them. (Added at the end of the form so the
     /// tags above stay.)
+    Carry { task: Id, expected: TableCut, source: Id, events: Vec<Event> },
+    /// Exactly one of the original actions, under the joint checkpoint.
+    Checked { expected: ExpectedState, change: SteerAction },
+}
+
+/// No nested checks. The order here is the published order of `SteerArgs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum SteerAction {
+    Add(SteerRow),
+    Change(SteerChange),
+    Order { task: Id, to: Placing },
+    Close { task: Id, reason: String },
+    Reopen { task: Id, left: String },
+    Answer { ask: Id, text: String },
+    AddAt { row: SteerRow, to: Placing },
+    DisposeTry { task: Id, attempt: Id, kind: TryDisposition, reason: String },
+    Resume { task: Id, pause: Id },
+    CloseWithDone { task: Id, reason: String, done_means: Vec<String> },
+    AnswerLegacyQuestion { task: Id, expected_revision: u32, answer: String },
     Carry { task: Id, expected: TableCut, source: Id, events: Vec<Event> },
 }
 
@@ -1143,14 +1283,16 @@ pub struct TrackerTold {
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     use crate::board_forms::{SectionAnswer, SectionRequest};
     use crate::ports;
-    w.form::<CreateArgs>(names::CREATE_ARGS);
+    w.form::<CreateRequest>(names::CREATE_ARGS);
     w.form::<Created>(names::CREATED);
     w.form::<TriesArgs>(names::TASK_REF);
+    w.form::<TakeRequest>(names::TAKE_ARGS);
+    w.form::<GiveBackRequest>(names::GIVE_BACK_ARGS);
     w.form::<AssignArgs>(names::ASSIGN_ARGS);
     w.form::<NoteArgs>(names::NOTE_ARGS);
-    w.form::<PauseArgs>(names::PAUSE_ARGS);
+    w.form::<PauseRequest>(names::PAUSE_ARGS);
     w.form::<ReportArgs>(names::REPORT_ARGS);
-    w.form::<FinishArgs>(names::FINISH_ARGS);
+    w.form::<FinishRequest>(names::FINISH_ARGS);
     w.form::<Moved>(names::MOVED);
     w.form::<DispatchArgs>(names::DISPATCH_ARGS);
     w.form::<Dispatched>(names::DISPATCHED);

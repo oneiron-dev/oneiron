@@ -192,6 +192,7 @@ pub mod tasks {
     pub const TASK: Name = Name::new("tasks.task");
     /// Read: one task, with the holder of its open try.
     pub const GET: Name = Name::new("tasks.get");
+    pub const LIST: Name = Name::new("tasks.list");
     /// `tasks.get` found no task of that id that the caller may see.
     pub const NO_SUCH_TASK: Name = Name::new("tasks.no_such_task");
     /// The Gate's words for a verb that is not in the vault's table (the pack `tasks` is not installed).
@@ -214,6 +215,7 @@ pub mod words {
     pub const NOT_THE_HOLDER: Name = Name::new("program.not_the_holder");
     /// The work id names a task whose claim `tasks.get` did not give: nothing is handed in.
     pub const CLAIM_UNREAD: Name = Name::new("program.claim_unread");
+    pub const MOVED_SINCE_READ: Name = Name::new("program.moved_since_read");
     /// A second reading names no route and the Setting `program.reading.route` is empty: nothing is dispatched.
     pub const NO_SECOND_ROUTE: Name = Name::new("program.no_second_route");
     /// A second reading asked on the route the builder handed in with: nothing is dispatched.
@@ -239,6 +241,7 @@ pub mod words {
         NO_PASSED_RUN,
         NOT_THE_HOLDER,
         CLAIM_UNREAD,
+        MOVED_SINCE_READ,
         NO_SECOND_ROUTE,
         SAME_ROUTE,
         READING_UNUSABLE,
@@ -342,6 +345,7 @@ pub fn declaration() -> Declaration {
     // holds `tasks.get`, this pack's Grant too, with the read that reaches the task row's place (without it the row is
     // narrowed away and every task would read as none).
     d.grant_asked.powers.insert(tasks::GET);
+    d.grant_asked.powers.insert(tasks::LIST);
     d.grant_asked.powers.insert(core_pack_api::decls::grant::powers::READ);
     // The second reading's model call runs inside the asker's act (as the Dreamer's): every holder on the way narrows
     // model-routing's four calls, so the pack holds them too.
