@@ -184,6 +184,8 @@ pub enum Settled {
     /// The words disagree past the rule: as many for the answer as against it (all of a set), or two options each
     /// reached the number (at least N). Nobody is picked.
     Conflict,
+    /// The answer is the ask's closing result. No option was picked.
+    InWords,
 }
 
 /// True when `who` is one of those the ask names.

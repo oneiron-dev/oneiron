@@ -660,7 +660,7 @@ fn a_team_of_peers_reads_as_closed_while_its_task_is_failed_cancelled_settled_or
     let _: Moved = plans.done(Some(&lee), tasks::FAIL, &fail);
     let cancel = NoteArgs::new(cancelled, "there is no west field");
     let _: Moved = plans.done(Some(&lee), tasks::CANCEL, &cancel);
-    let answer = AnswerArgs { ask: settled, option: "yes".into(), evidence: Vec::new() };
+    let answer = AnswerArgs { ask: settled, option: "yes".into(), evidence: Vec::new(), text: None };
     let _: pack_tasks::forms::Answered = plans.done(Some(&bo), tasks::ANSWER, &answer);
     let _: Moved = plans.done(Some(&lee), tasks::ASK_WITHDRAW, &TaskRef { task: withdrawn });
     for (task, team) in &teams {

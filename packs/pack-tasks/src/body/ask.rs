@@ -4,7 +4,7 @@
 
 use super::rows::{Loaded, Meta, act_row_id, id_key, settlement_key, task_key};
 use super::{Act, done, refuse};
-use crate::ask_rule::{self, ASK_LIMITS, AskSpec, Settled, WordSeen};
+use crate::ask_rule::{self, ASK_LIMITS, AskSpec, Decide, Settled, WordSeen};
 use crate::facts::Fact;
 use crate::forms::{AnswerArgs, AnswerRow, Answered, AskArgs, Asked, ConsultArgs, KeyedAskArgs, KeyedAsked, Moved, SettlementRow, TaskRef};
 use crate::state::TaskState;
@@ -120,8 +120,15 @@ impl Act<'_> {
         Ok(if spec.until.is_some() { answer.disarming(jobs::ASK_CUTOFF, task_key(ask.id)) } else { answer })
     }
 
+    pub(super) fn put_answer(&self, ask: &Loaded, option: String, evidence: Vec<Id>) -> Result<(Id, Batch), Refusal> {
+        let own = act_row_id(self.cx.act, b"answer");
+        let row = AnswerRow { ask: ask.id, by: self.me(), option, evidence };
+        let draft = self.draft(&kinds::ANSWER, id_key(&kinds::ANSWER, ask.id, own), ask.place, &row)?;
+        Ok((own, Batch::new().put(draft)))
+    }
+
     /// `tasks.answer`: one word. It settles the ask in this commit when the rule is met; a word after the
-    /// settlement (and one stamped after "until") is kept and changes nothing.
+    /// settlement is kept and changes nothing.
     pub fn answer(&self, args: AnswerArgs) -> Result<Answer, Refusal> {
         self.fits("the evidence", args.evidence.len(), consult::MAX_REFS)?;
         let (ask, spec) = self.open_ask(args.ask)?;
@@ -130,20 +137,31 @@ impl Act<'_> {
         if !ask_rule::may_answer(&spec, self.me()) {
             return Err(refuse(words::NOT_ASKED, "the ask does not name the caller"));
         }
-        if !spec.options.iter().any(|option| option.id == args.option) {
+        if let Some(text) = &args.text {
+            if spec.consult || spec.decide != Some(Decide::First) {
+                return Err(refuse(words::NO_SUCH_OPTION, "this ask requires an option"));
+            }
+            if !args.option.is_empty() {
+                return Err(refuse(words::ASK_MALFORMED, "answer in words or pick an option, not both"));
+            }
+            self.not_blank("an answer", text)?;
+            self.fits("an answer", text.len(), ASK_LIMITS.text_bytes)?;
+        } else if !spec.options.iter().any(|option| option.id == args.option) {
             return Err(refuse(words::NO_SUCH_OPTION, "the ask has no such option"));
-        }
-        if spec.consult {
+        } else if spec.consult {
             consult::check_answer(&args.option, &args.evidence).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
         }
         if ask.state == TaskState::Withdrawn {
             return Err(refuse(words::NOT_IN_THAT_STATE, "the ask was withdrawn"));
         }
-        let own = act_row_id(self.cx.act, b"answer");
-        let row = AnswerRow { ask: ask.id, by: self.me(), option: args.option.clone(), evidence: args.evidence };
-        let batch = Batch::new().put(self.draft(&kinds::ANSWER, id_key(&kinds::ANSWER, ask.id, own), ask.place, &row)?);
+        let (own, batch) = self.put_answer(&ask, args.option.clone(), args.evidence)?;
         if ask.settled.is_some() {
             return Ok(done(&Answered { ask: ask.id, state: TaskState::Settled, counted: false }, batch)?.ending_in(receipts::ANSWERED));
+        }
+        if let Some(text) = args.text {
+            let batch = self.with_closing_result(&ask, text, batch)?;
+            let answered = done(&Answered { ask: ask.id, state: TaskState::Settled, counted: true }, Batch::new())?;
+            return Ok(self.settle(&ask, &spec, Settled::InWords, vec![own], batch, answered)?.ending_in(receipts::SETTLED));
         }
         let mut said: Vec<WordSeen> = ask.answers.iter().map(|(seen, _)| seen.clone()).collect();
         said.push(WordSeen { id: own, by: self.me(), option: args.option, at: self.cx.at });

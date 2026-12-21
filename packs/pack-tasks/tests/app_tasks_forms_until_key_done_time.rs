@@ -127,6 +127,7 @@ fn a_waiting_question_carries_its_until_and_a_settled_one_carries_none() {
             ask: waiting,
             option: "yes".into(),
             evidence: Vec::new(),
+            text: None,
         },
         project(),
     );

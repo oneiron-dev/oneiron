@@ -98,7 +98,7 @@ fn the_names_of_a_goals_axes_stand_in_one_record_of_memorys_and_in_no_table_of_t
     owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of, home());
     let asked: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
     let TradeoffSettled::Asked { ask } = asked else { panic!("the Owners are asked: {asked:?}") };
-    let _: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "candidate".into(), evidence: Vec::new() }, home());
+    let _: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "candidate".into(), evidence: Vec::new(), text: None }, home());
     let picked: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
     assert!(matches!(picked, TradeoffSettled::Picked { by: PickedBy::Person, .. }), "{picked:?}");
     let [verdict] = bed.verdicts(slower).try_into().expect("one verdict");
@@ -348,7 +348,7 @@ fn a_pick_is_taken_from_the_settlement_of_the_verdicts_ask_and_no_caller_names_a
     assert_eq!(unanswered.word.as_str(), "experiment.pick_not_settled", "an ask nobody answered is no pick: {unanswered}");
     // The Owner answers the ask for the INCUMBENT. A call that names the candidate, or a judgment as the settler,
     // records nothing; the trade-off reads the settlement and records the incumbent, as a person's pick.
-    let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "incumbent".into(), evidence: Vec::new() }, home());
+    let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "incumbent".into(), evidence: Vec::new(), text: None }, home());
     assert!(answered.counted);
     let other_choice = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &pick(candidate.hash), home()));
     assert_eq!(other_choice.word.as_str(), "experiment.pick_not_settled", "{other_choice}");

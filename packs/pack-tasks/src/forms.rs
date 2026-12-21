@@ -337,8 +337,8 @@ pub enum SteerArgs {
     /// A closed row opened again with what is left: its closing result set aside, what is left a report of it.
     Reopen { task: Id, left: String },
     /// A builder's question on a row answered (row m3-question-rows-inside): the ask `ask` at the call's place, still
-    /// open, settles on its first option with `text` as its answer, under the steering one's name and time. (Added
-    /// at the end of the form after its first publication.)
+    /// open, settles with `text` under the steering one's name and time. Only a single-option ask picks that
+    /// option. (Added at the end of the form after its first publication.)
     Answer { ask: Id, text: String },
     /// A new row placed in the active order in the same act. The anchor must already stand.
     AddAt { row: SteerRow, to: Placing },
@@ -618,6 +618,9 @@ pub struct AnswerArgs {
     pub ask: Id,
     pub option: String,
     pub evidence: Vec<Id>,
+    /// An answer in words instead of an option: `option` must be empty. Only for non-consult `Decide::First` asks.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
+    pub text: Option<String>,
 }
 
 /// What `tasks.answer` answers. `counted` is false for a word after the settlement and for a second word.

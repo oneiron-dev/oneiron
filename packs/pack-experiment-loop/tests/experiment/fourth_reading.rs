@@ -45,7 +45,7 @@ fn an_ask_another_caller_opened_first_with_the_verdicts_question_is_not_adopted_
     let spec = pack_experiment_loop::tasks_forms::tradeoff_ask(of.verdict, vec![owner.into()]);
     let wren = bed.writer.key;
     let theirs: pack_tasks::forms::KeyedAsked = bed.vault.done_by(Some(wren), pack_tasks::verbs::ASK, &pack_experiment_loop::tasks_forms::AskArgs { task: None, spec }, home());
-    let answer = |ask, option: &str| pack_tasks::forms::AnswerArgs { ask, option: option.into(), evidence: Vec::new() };
+    let answer = |ask, option: &str| pack_tasks::forms::AnswerArgs { ask, option: option.into(), evidence: Vec::new(), text: None };
     let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &answer(theirs.asked.ask, "candidate"), home());
     assert!(answered.counted);
     owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of, home());

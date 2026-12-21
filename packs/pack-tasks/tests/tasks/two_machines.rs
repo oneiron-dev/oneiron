@@ -75,7 +75,7 @@ fn a_settlement_that_arrived_is_the_state_a_word_given_later_on_the_other_machin
     let mut second = tasks.vault.pair_a_second_machine();
     tasks.vault.give_a_full_copy(&mut second);
     second.reopen();
-    let answer = |ask: Id, option: &str| AnswerArgs { ask, option: option.into(), evidence: Vec::new() };
+    let answer = |ask: Id, option: &str| AnswerArgs { ask, option: option.into(), evidence: Vec::new(), text: None };
     // On the first machine Bea says yes to both: the first ask settles there, the collection waits for Cal.
     let settled: Answered = tasks.done(Some(&bea), verbs::ANSWER, &answer(by_the_first, "yes"));
     let waits: Answered = tasks.done(Some(&bea), verbs::ANSWER, &answer(collected, "yes"));

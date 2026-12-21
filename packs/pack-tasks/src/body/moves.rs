@@ -10,7 +10,7 @@ use super::{Act, done, refuse};
 use crate::facts::{self, Fact, FactSeen, Holder, TryDisposition};
 use crate::ask_rule::Settled;
 use crate::forms::PauseArgs;
-use crate::forms::{AnswerRow, AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Placing, SteerArgs, Steered, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
+use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Placing, SteerArgs, Steered, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{self, Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
@@ -280,7 +280,7 @@ impl Act<'_> {
     }
 
     /// A text a move must carry: the line of a task, the reason of a give-back, the cause of a failure.
-    fn not_blank(&self, what: &str, text: &str) -> Result<(), Refusal> {
+    pub(super) fn not_blank(&self, what: &str, text: &str) -> Result<(), Refusal> {
         if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }
     }
 
@@ -543,25 +543,22 @@ impl Act<'_> {
                 let state = state::state_of(task.meta.role, &standing, &results, &reports, &set_aside(&facts), task.settled.is_some());
                 steered(task.id, state, Vec::new(), batch)
             }
-            // A builder's question on a row (row m3-question-rows-inside): the open ask settles on its first option,
-            // the text its answer, written as the ask's closing result under the steering one's name (the Closed fact
-            // makes it the result a read gives), with the steering one's word on it.
+            // A steering answer picks the sole option, but never chooses among alternatives.
             SteerArgs::Answer { ask, text } => {
                 self.not_blank("an answer", &text)?;
                 let (ask, spec) = self.open_ask(ask)?;
                 if ask.state != TaskState::Asked {
                     return Err(refuse(words::NOT_IN_THAT_STATE, format!("the question reads as {}: only an open question is answered", ask.state.word())));
                 }
-                let Some(option) = spec.options.first().map(|option| option.id.clone()) else { return Err(refuse(words::NO_SUCH_OPTION, "the ask has no option")) };
-                let word = act_row_id(self.cx.act, b"answer");
-                let row = AnswerRow { ask: ask.id, by: self.me(), option: option.clone(), evidence: Vec::new() };
-                let (own, draft) = self.result(ask.id, ask.place, None, Outcome::Done, text, None)?;
-                let batch = Batch::new()
-                    .put(self.draft(&kinds::ANSWER, id_key(&kinds::ANSWER, ask.id, word), ask.place, &row)?)
-                    .put(draft)
-                    .put(self.fact(ask.id, ask.place, Fact::Closed { by: self.me(), result: own })?);
+                let (option, how) = match spec.options.as_slice() {
+                    [] => return Err(refuse(words::NO_SUCH_OPTION, "the ask has no option")),
+                    [only] => (only.id.clone(), Settled::Decided { option: only.id.clone() }),
+                    _ => (String::new(), Settled::InWords),
+                };
+                let (word, batch) = self.put_answer(&ask, option, Vec::new())?;
+                let batch = self.with_closing_result(&ask, text, batch)?;
                 let answer = steered(ask.id, TaskState::Settled, Vec::new(), Batch::new())?;
-                Ok(self.settle(&ask, &spec, Settled::Decided { option }, vec![word], batch, answer)?.ending_in(receipts::SETTLED))
+                Ok(self.settle(&ask, &spec, how, vec![word], batch, answer)?.ending_in(receipts::SETTLED))
             }
             // A fact about one counted try, never a new state. A refused start of the open try
             // gives that try back in the same act. A late one, a continuation and a receipt do not.
@@ -612,13 +609,18 @@ impl Act<'_> {
         Ok(task)
     }
 
+    /// The result and the fact that makes it the closing result, under the caller's name.
+    pub(super) fn with_closing_result(&self, task: &Loaded, text: String, batch: Batch) -> Result<Batch, Refusal> {
+        let (result, draft) = self.result(task.id, task.place, None, Outcome::Done, text, None)?;
+        let closed = Fact::Closed { by: self.me(), result };
+        Ok(batch.put(draft).put(self.fact(task.id, task.place, closed)?))
+    }
+
     /// Append the ordinary steering close to any revision made in the same act.
     fn close(&self, task: &Loaded, reason: String, batch: Batch) -> Result<Answer, Refusal> {
-        let (result, draft) = self.result(task.id, task.place, None, Outcome::Done, reason, None)?;
-        let closed = Fact::Closed { by: self.me(), result };
         done(
             &Steered { task: task.id, state: TaskState::Done, ordered: Vec::new() },
-            batch.put(draft).put(self.fact(task.id, task.place, closed)?),
+            self.with_closing_result(task, reason, batch)?,
         )
     }
 

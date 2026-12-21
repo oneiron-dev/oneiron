@@ -409,7 +409,7 @@ fn the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_
     let seen: QuestionSeen = vault.owner(verbs::GET, &question(caller), project);
     let spec = ladder::ask_spec(&seen.row, vec![owner]);
     let asked: Asked = vault.owner(pack_tasks::verbs::ASK, &AskArgs { task: None, spec }, project);
-    let answer = pack_tasks::forms::AnswerArgs { ask: asked.ask, option: Verdict::ABot.option().to_string(), evidence: Vec::new() };
+    let answer = pack_tasks::forms::AnswerArgs { ask: asked.ask, option: Verdict::ABot.option().to_string(), evidence: Vec::new(), text: None };
     let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, project);
     let rows = vault.stored_rows();
     vault.reopen();
@@ -491,7 +491,7 @@ fn s3_one_question_of_tasks_reaches_the_owners_and_their_answer_is_written_with_
     let QuestionState::Asked { ask: Some(ask) } = asked.state else { panic!("the sweep asked: {:?}", asked.state) };
     assert_eq!(asks_open_with(&mut vault, owner), vec![ask], "one question of tasks, to the Owner");
     assert!(the_callers_call(&mut vault, &caller).questions.len() == 1, "the caller's call is done while it is asked");
-    let answer = pack_tasks::forms::AnswerArgs { ask, option: Verdict::ValidBurst.option().to_string(), evidence: Vec::new() };
+    let answer = pack_tasks::forms::AnswerArgs { ask, option: Verdict::ValidBurst.option().to_string(), evidence: Vec::new(), text: None };
     let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
     sweep_and_confirm(&mut vault);
     let answered = the_question(&mut vault, &question(id));
@@ -512,7 +512,7 @@ fn s4_the_same_kind_of_crossing_while_an_answer_is_in_force_writes_no_new_questi
     let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
     sweep_and_confirm(&mut vault);
     let QuestionState::Asked { ask: Some(ask) } = the_question(&mut vault, &question(caller)).state else { panic!("asked") };
-    let answer = pack_tasks::forms::AnswerArgs { ask, option: Verdict::ABot.option().to_string(), evidence: Vec::new() };
+    let answer = pack_tasks::forms::AnswerArgs { ask, option: Verdict::ABot.option().to_string(), evidence: Vec::new(), text: None };
     let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
     sweep_and_confirm(&mut vault);
     let answered = the_question(&mut vault, &question(caller));
@@ -772,7 +772,7 @@ fn an_asked_question_whose_ask_the_owner_cancelled_opens_past_the_covers_seconds
 #[test]
 fn an_answer_given_before_the_ask_is_withdrawn_is_kept_as_the_earlier_answer_and_the_new_check_is_asked() {
     let (mut vault, owner, ids, of, first) = a_verbs_question_asked(&["first", "second"]);
-    let answer = pack_tasks::forms::AnswerArgs { ask: first, option: Verdict::ABot.option().to_string(), evidence: Vec::new() };
+    let answer = pack_tasks::forms::AnswerArgs { ask: first, option: Verdict::ABot.option().to_string(), evidence: Vec::new(), text: None };
     let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
     let _: Reported = vault.owner(verbs::REPORT, &a_verbs_report(ids[1]), place());
     assert_eq!(the_question(&mut vault, &of).state, QuestionState::Withdrawing { ask: first });
@@ -795,7 +795,7 @@ fn an_answered_question_a_new_caller_reopens_after_two_asks_is_put_to_the_owner_
     let asked = the_question(&mut vault, &of);
     let QuestionState::Asked { ask: Some(second) } = asked.state else { panic!("asked twice") };
     assert_eq!(asked.asks, 2);
-    let answer = pack_tasks::forms::AnswerArgs { ask: second, option: Verdict::ValidBurst.option().to_string(), evidence: Vec::new() };
+    let answer = pack_tasks::forms::AnswerArgs { ask: second, option: Verdict::ValidBurst.option().to_string(), evidence: Vec::new(), text: None };
     let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
     sweep_and_confirm(&mut vault);
     assert!(matches!(the_question(&mut vault, &of).state, QuestionState::Answered { .. }), "the Owner answered");

@@ -257,7 +257,7 @@ fn on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_wr
     assert_eq!(again, TradeoffSettled::Asked { ask }, "said again, the trade-off is the same ask");
     // The writer of the candidate holds the powers to answer and to record a pick, and may do neither.
     let wren = bed.writer.key;
-    let answer = pack_tasks::forms::AnswerArgs { ask, option: "candidate".into(), evidence: Vec::new() };
+    let answer = pack_tasks::forms::AnswerArgs { ask, option: "candidate".into(), evidence: Vec::new(), text: None };
     let not_asked = refused(bed.vault.call_as(&wren, pack_tasks::verbs::ANSWER, &answer, home()));
     assert_eq!(not_asked.word.as_str(), "tasks.not_asked", "{not_asked}");
     let her_pick = refused(bed.vault.call_as(&wren, verbs::PICK_RECORD, &PickArgs { verdict: of_the_tradeoff, choice: slower.hash, by: PickedBy::Person }, home()));

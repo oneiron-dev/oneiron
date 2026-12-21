@@ -30,7 +30,7 @@ fn one_tick_after_the_ask_of_a_tradeoff_was_settled_the_pick_stands_with_no_call
     let ask = bed.verdicts(candidate)[0].asked.expect("the job asked the Owners");
     bed.vault.tick_after(HOUR_MS);
     assert_eq!((asks(&mut bed), bed.rows_in(&kinds::PICK)), (1, 0), "an open ask is read and left: no pick, no second ask");
-    let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "incumbent".into(), evidence: Vec::new() }, home());
+    let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "incumbent".into(), evidence: Vec::new(), text: None }, home());
     assert!(answered.counted);
     bed.vault.tick_after(HOUR_MS);
     assert_eq!(bed.rows_in(&kinds::PICK), 1, "one tick after the settlement the pick stands");

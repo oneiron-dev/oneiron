@@ -110,7 +110,7 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     let ask = tasks.ask_first(None, "peat-free compost?", &[bea.id]);
     assert_eq!(tasks.refused(Some(&bea), verbs::ASK_WITHDRAW, &TaskRef { task: ask }).word, words::NOT_OWNER);
     assert_eq!(tasks.moved(None, verbs::ASK_WITHDRAW, &TaskRef { task: ask }).state, TaskState::Withdrawn);
-    assert_eq!(tasks.refused(Some(&bea), verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() }).word, words::NOT_IN_THAT_STATE);
+    assert_eq!(tasks.refused(Some(&bea), verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "yes".into(), evidence: Vec::new(), text: None }).word, words::NOT_IN_THAT_STATE);
     tasks.vault.tick_after(2 * super::harness::HOUR_MS);
     assert_eq!((tasks.get(None, ask).state, tasks.settlements(ask)), (TaskState::Withdrawn, 0), "the cutoff of a withdrawn ask writes nothing");
     // A habit's check-in is a child done at once; the streak is made from the children's days.
@@ -304,7 +304,7 @@ fn a_consult_is_answered_with_evidence_or_i_cannot_tell_and_at_until_the_cutoff_
         let args = ConsultArgs { task: None, what: what.into(), context: vec![evidence], who: bea.id, until: until(tasks) };
         tasks.done::<_, Asked>(None, verbs::CONSULT, &args).ask
     };
-    let answer = |ask, option: &str, evidence: Vec<Id>| AnswerArgs { ask, option: option.into(), evidence };
+    let answer = |ask, option: &str, evidence: Vec<Id>| AnswerArgs { ask, option: option.into(), evidence, text: None };
     // The old payload's rule: a reference named twice in a consult's context is refused, never dropped in silence.
     let twice = ConsultArgs { task: None, what: "is the plot too acid for brassicas?".into(), context: vec![evidence, evidence], who: bea.id, until: until(&tasks) };
     assert_eq!(tasks.refused(None, verbs::CONSULT, &twice).word, words::ASK_MALFORMED, "a repeated reference in the context");
@@ -409,8 +409,8 @@ fn a_done_acts_receipt_ends_in_the_packs_word_for_what_happened() {
     let (progress, _) = ends_in(&mut tasks, Some(&bea), verbs::REPORT, &ReportArgs { task, text: "half done".into(), blocked_on: Vec::new() });
     let (done, _) = ends_in(&mut tasks, Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "thinned".into(), behind: None, judged: None });
     let ask = tasks.ask_first(None, "again next week?", &[bea.id]);
-    let (settled, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
-    let (later, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
+    let (settled, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new(), text: None });
+    let (later, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new(), text: None });
     assert_eq!(
         [created, accepted, blocked, progress, done, settled, later],
         [Some(receipts::CREATED), Some(receipts::ACCEPTED), Some(receipts::BLOCKED), None, Some(receipts::DONE), Some(receipts::SETTLED), Some(receipts::ANSWERED)],

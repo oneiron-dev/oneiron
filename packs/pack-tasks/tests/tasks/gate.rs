@@ -138,9 +138,9 @@ fn an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_wor
     let mut tasks = Tasks::open();
     let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
     let ask = tasks.ask_first(None, "shall the beds be dug this week?", &[bea.id, cal.id]);
-    let first: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
+    let first: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new(), text: None });
     assert_eq!((first.state, first.counted), (TaskState::Settled, true), "the first answer settles it");
-    let later: Answered = tasks.done(Some(&cal), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
+    let later: Answered = tasks.done(Some(&cal), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new(), text: None });
     assert_eq!((later.state, later.counted), (TaskState::Settled, false), "a later word is kept and not counted");
     let decided = Some(Settled::Decided { option: "yes".into() });
     let seen = tasks.get(None, ask).ask.expect("an ask reads its form and words");
@@ -264,7 +264,7 @@ fn memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_
     tasks.moved(Some(&bea), verbs::REPORT, &pack_tasks::forms::ReportArgs { task, text: "half are up".into(), blocked_on: Vec::new() });
     tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "all in the shed".into(), behind: None, judged: None });
     let ask = tasks.ask_first(None, "store them dry?", &[bea.id]);
-    let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
+    let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new(), text: None });
     let hanging = |tasks: &mut Tasks, on: pack_tasks::forms::TaskRef| -> Vec<String> {
         let mut tables: Vec<String> = tasks.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.") && key.key.starts_with(&on.task.to_stored())).map(|(key, _)| key.table.to_string()).collect();
         tables.sort();
@@ -563,8 +563,8 @@ fn a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_
     let mut tasks = Tasks::open();
     let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
     let ask = tasks.ask_first(None, "shall the beds be dug this week?", &[bea.id, cal.id]);
-    let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
-    let _: Answered = tasks.done(Some(&cal), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
+    let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new(), text: None });
+    let _: Answered = tasks.done(Some(&cal), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new(), text: None });
     let read = |vault: &mut proofs_host::Vault| {
         // Read by a member with her own key on the device: the restored copy's keystore keeps no key of the Owner's.
         let seen: TaskSeen = vault.done_by(Some(bea.key), verbs::GET, &TaskRef { task: ask }, super::harness::project());

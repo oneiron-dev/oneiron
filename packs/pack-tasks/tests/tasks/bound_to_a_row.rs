@@ -89,7 +89,7 @@ fn an_ask_about_a_person_goes_with_that_persons_erase_with_the_body_switched_off
     let until = Some(Moment(tasks.vault.now() + HOUR_MS));
     let spec = AskSpec { about: Some(bea.id), ..yes_or_no("may the plover marsh tally be lifted for her", &[owner], until) };
     let ask = tasks.done::<_, Asked>(None, verbs::ASK, &AskArgs { task: None, spec }).ask;
-    let answered: Answered = tasks.done(None, verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
+    let answered: Answered = tasks.done(None, verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new(), text: None });
     assert_eq!(answered.state, TaskState::Settled, "the ask has its word and its settlement row");
     let about_no_one = tasks.ask_first(None, "shall the reed beds be cut", &[cal.id]);
     assert_eq!(holding_words(&mut tasks, "plover marsh"), ["memory.entity (tasks.task)", "memory.entity (tasks.task)"], "the line, and the form's hex in its field");
