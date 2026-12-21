@@ -3246,3 +3246,433 @@ fn native_job() {
     prove_outcome_exact_model_and_unknown_launch();
     prove_pin_isolation_and_attached_unaffected();
 }
+
+struct PreparedOrdinary {
+    ticket: JobTicket,
+    workload_pin: WorkloadPin,
+    order: Id,
+    key: Id,
+}
+
+impl TestHarness {
+    fn prepare_and_authorize_ordinary(
+        &mut self,
+        tag: &str,
+        entry_rel: &str,
+        entry_hash: ContentHash,
+    ) -> PreparedOrdinary {
+        let given = tid(&format!("ord-given-{tag}"));
+        let task_id: Id = self.seat_done(
+            self.lead,
+            TASK_PUT,
+            &TaskPutArgs {
+                origin: format!("ord-task-{tag}"),
+                given,
+                by: self.lead.person.0,
+                to: self.resident.person.0,
+                objective: format!("Build ordinary task {tag}"),
+            },
+            self.place,
+        );
+        let get_raw: Vec<u8> = match self.seat_call(
+            self.lead,
+            TASK_GET,
+            &DispatchQuery {
+                task: task_id,
+                dispatch_view: true,
+            },
+            self.place,
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("tasks.get failed: {other:?}"),
+        };
+        let (body, len_bytes) = get_raw.split_last_chunk::<4>().unwrap();
+        let start = body.len() - u32::from_le_bytes(*len_bytes) as usize;
+        let assignment: DispatchSeen = postcard::from_bytes::<Option<DispatchSeen>>(&body[start..])
+            .unwrap()
+            .expect("dispatch projection");
+
+        let ticket_id = tid(&format!("ord-ticket-{tag}"));
+        let reference = format!("ticket:{}", ticket_id.to_hex());
+        let request_note: Id = self.seat_done(
+            self.lead,
+            NOTE_PUT,
+            &NotePutArgs {
+                origin: format!("ord-req-{tag}"),
+                title: format!("request job: {reference}"),
+                tags: vec!["request".into(), "request-job".into()],
+                text: reference,
+                kind_field: Some("observation".into()),
+            },
+            self.place,
+        );
+
+        let cutoff_ms = 30_000u64;
+        let grace_ms = 2_000u64;
+        let model = "ordinary-local-model".to_string();
+        let revision = "rev-1".to_string();
+        let rule = "local".to_string();
+        let spec = UnitSpec {
+            entry: entry_rel.to_string(),
+            pin: entry_hash,
+            inputs: vec![(self.input_rel.clone(), self.input_hash)],
+            tasks: 16,
+            grace_ms,
+        };
+        let workload_pin = WorkloadPin {
+            scope_form: UNIT,
+            spec: enc(&spec),
+            args: vec![
+                entry_rel.to_string(),
+                model.clone(),
+                revision.clone(),
+                rule.clone(),
+                self.input_rel.clone(),
+                hex::encode(&self.input_file_hash),
+            ],
+            outputs: vec!["RESULT".into(), "VERDICT".into()],
+            network: NETWORK_NONE,
+            require: vec![],
+            request: Request {
+                threads: 2,
+                memory_mib: 64,
+                disk_mib: 128,
+                devices: vec![],
+                tools: vec![],
+                whole_machine: false,
+            },
+            retry_safe: false,
+            resumable: false,
+        };
+        let workload: WorkloadRef = self.seat_done(
+            self.lead,
+            gpu_verbs::WORKLOAD_PIN,
+            &workload_pin,
+            self.place,
+        );
+
+        let now = self.machine.now();
+        let place_args = PlaceArgs {
+            workload: workload.workload,
+            request: None,
+            cutoff_ms: Some(cutoff_ms),
+            limits: Limits {
+                machines: vec![self.machine_id],
+                ..Limits::default()
+            },
+            wishes: Wishes::default(),
+            class: OrderClass::Normal,
+            wait: Wait::Until(Moment(now.saturating_add(cutoff_ms).saturating_add(60_000))),
+            retry_on: vec![],
+            rent_from: None,
+            after: None,
+            output_to: Some(request_note),
+        };
+        let ticket = JobTicket {
+            ticket: ticket_id,
+            target: ReturnPath {
+                place: self.place,
+                lead: self.lead.person.0,
+                carrier: self.carrier.person.0,
+                room: self.room,
+                request: request_note,
+                task: task_id,
+                dispatch: given,
+                attempt: None,
+                grant: self.lead_grant,
+            },
+            assignment,
+            need: "source".into(),
+            prompt: format!("execute ordinary order {tag}"),
+            difficulty: Difficulty::Hardest,
+            deliverable: "RESULT".into(),
+            budget: cutoff_ms.div_ceil(1_000),
+            unit: "second".into(),
+            deadline: Moment(now.saturating_add(cutoff_ms).saturating_add(120_000)),
+            entry: entry_rel.to_string(),
+            inputs: vec![(self.input_rel.clone(), self.input_file_hash)],
+            model,
+            revision,
+            rule,
+            verdict_file: "VERDICT".into(),
+            recipient: self.lead.person.0,
+            order: place_args,
+        };
+        let auth_ticket: Id =
+            self.seat_done(self.lead, gpu_verbs::ORDER_AUTHORIZE, &ticket, self.place);
+        assert_eq!(auth_ticket, ticket.ticket);
+
+        let order = native_job::order_id_for_ticket(&ticket);
+        let key = native_job::attempt_key_for(order, 1);
+        PreparedOrdinary {
+            ticket,
+            workload_pin,
+            order,
+            key,
+        }
+    }
+
+    fn redeem_ordinary(&mut self, prep: &PreparedOrdinary) -> OrderOutcome {
+        let redemption = Redemption {
+            ticket: prep.ticket.ticket,
+            request: prep.ticket.target.request,
+            expected: Some(prep.ticket.clone()),
+        };
+        self.seat_done(
+            self.carrier,
+            gpu_verbs::ORDER_PLACE_BOUND,
+            &redemption,
+            self.place,
+        )
+    }
+
+    fn launch_ask_ordinary(&self, prep: &PreparedOrdinary) -> ScopeLaunch {
+        ScopeLaunch {
+            key: prep.key,
+            scope_form: prep.workload_pin.scope_form.clone(),
+            spec: prep.workload_pin.spec.clone(),
+            args: prep.workload_pin.args.clone(),
+            request: prep.workload_pin.request.clone(),
+            devices: vec![],
+            cutoff_at: Some(Moment(self.machine.now() + 30_000)),
+            require: vec![],
+            network: NETWORK_NONE,
+            outputs: prep.workload_pin.outputs.clone(),
+        }
+    }
+
+    fn write_ordinary_outputs(&self, key: Id, result_text: &str, verdict: &str) {
+        let dir = self.scope.scratch.join(key.to_hex());
+        fs::create_dir_all(&dir).expect("scratch attempt dir");
+        fs::write(dir.join("RESULT"), result_text.as_bytes()).expect("write RESULT");
+        fs::write(dir.join("VERDICT"), format!("{verdict}\n")).expect("write VERDICT");
+    }
+}
+
+#[test]
+fn non_canonical_pin_spelling_isolated() {
+    // 1. Multi-component reserved native pin ("bin/native_worker"): non-canonical plain spellings
+    //    are recognized as reserved pins and refused on ordinary non-`plan-v1:` orders, while an
+    //    unreserved ordinary entry on the same scope continues to quote, launch, and complete.
+    {
+        let mut h = TestHarness::new("non-canon-multi", true);
+        let revs = vec![(h.place, h.rev_place)];
+
+        let native_prep = h.prepare_and_authorize(
+            "nc-multi-native",
+            &h.native_entry_rel.clone(),
+            h.native_entry_hash,
+            None,
+            revs,
+        );
+        // Strict bind validation continues to reject non-canonical spec.entry spellings.
+        let mut bad_bind = native_prep.bind_req.clone();
+        bad_bind.spec.entry = "bin//native_worker".into();
+        assert_eq!(
+            native_job::bind(&h.scope, &bad_bind),
+            Err(NativeError::Invalid)
+        );
+
+        let _ = native_job::bind(&h.scope, &native_prep.bind_req).expect("bind multi-component");
+        for reserved in [
+            "bin/native_worker",
+            "bin//native_worker",
+            "bin/./native_worker",
+            "bin/native_worker/",
+            "bin/native_worker/.",
+        ] {
+            assert!(
+                native_job::is_native_pin(&h.scope, reserved).unwrap(),
+                "expected is_native_pin=true for {reserved:?}"
+            );
+        }
+        for not_reserved in [
+            "/bin/native_worker",
+            "../bin/native_worker",
+            "./bin/native_worker",
+            "",
+        ] {
+            assert!(
+                !native_job::is_native_pin(&h.scope, not_reserved).unwrap(),
+                "expected is_native_pin=false for {not_reserved:?}"
+            );
+        }
+
+        let bad_spellings = [
+            ("dbl-slash", "bin//native_worker"),
+            ("mid-dot", "bin/./native_worker"),
+            ("trail-slash", "bin/native_worker/"),
+            ("trail-dot", "bin/native_worker/."),
+        ];
+        let mut refused_orders = Vec::new();
+        for (tag, spelling) in bad_spellings {
+            let ord = h.prepare_and_authorize_ordinary(tag, spelling, h.native_entry_hash);
+            let _ = h.redeem_ordinary(&ord);
+            refused_orders.push((tag, ord));
+        }
+
+        h.step_ticks(6, 100);
+        assert_eq!(
+            h.read_line().held,
+            0,
+            "zero ComputeSeconds held on refusals"
+        );
+        assert_eq!(
+            h.read_line().spent,
+            0,
+            "zero ComputeSeconds spent on refusals"
+        );
+
+        for (tag, ord) in &refused_orders {
+            let ask = h.launch_ask_ordinary(ord);
+            assert_eq!(h.backend.exec_count(ord.key), 0, "zero execs for {tag}");
+            let err = h
+                .call_meter_quote(h.lead.person.0, &ask)
+                .expect_err("meter_quote must refuse non-canonical reserved pin");
+            assert_eq!(err.word, gpu_words::INVALID_BINDING);
+            assert_eq!(
+                err.why,
+                "reserved native entry pin cannot run on the ordinary path"
+            );
+            assert_eq!(
+                h.send_direct_launch(&format!("nc-direct-{tag}"), &ask),
+                SendOutcome::Failed {
+                    why: "reserved native entry pin cannot run on the ordinary path".into(),
+                }
+            );
+            assert_eq!(h.backend.exec_count(ord.key), 0);
+            assert_eq!(
+                h.order_state(ord.order),
+                Some(OrderState::GivenUp {
+                    why: gpu_words::INVALID_BINDING,
+                })
+            );
+        }
+        assert_eq!(h.read_line().held, 0);
+        assert_eq!(h.read_line().spent, 0);
+
+        // Unrelated unreserved ordinary entry on the same scope quotes, launches, and completes.
+        let ok_entry = h.attached_entry_rel.clone();
+        assert!(!native_job::is_native_pin(&h.scope, &ok_entry).unwrap());
+        let ok_ord =
+            h.prepare_and_authorize_ordinary("nc-multi-ordinary", &ok_entry, h.attached_entry_hash);
+        let _ = h.redeem_ordinary(&ok_ord);
+        h.step_ticks(6, 100);
+
+        let ok_ask = h.launch_ask_ordinary(&ok_ord);
+        let quote = h
+            .call_meter_quote(h.lead.person.0, &ok_ask)
+            .expect("unreserved ordinary entry quotes");
+        assert!(quote.request.hold.amount > 0);
+        assert_eq!(h.backend.exec_count(ok_ord.key), 1);
+
+        h.write_ordinary_outputs(ok_ord.key, "ordinary multi output\n", "passed");
+        let _ = h.backend.finish_exited(ok_ord.key, 0, 2_000);
+        h.machine.later(2_100);
+        h.step_ticks(8, 200);
+        assert_eq!(h.order_state(ok_ord.order), Some(OrderState::Done));
+        for (_, ord) in &refused_orders {
+            assert_eq!(h.backend.exec_count(ord.key), 0);
+        }
+    }
+
+    // 2. Single-component reserved native pin ("worker" at <mirror>/worker): "worker/" and
+    //    "worker/." are recognized as reserved pins and refused on ordinary non-`plan-v1:` orders,
+    //    while an unreserved ordinary entry on the same scope still quotes, launches, and completes.
+    {
+        let mut h = TestHarness::new("non-canon-single", true);
+        let revs = vec![(h.place, h.rev_place)];
+
+        let worker_bytes = b"#!/bin/sh\n# inert single-component native worker\n";
+        fs::write(h.scope.mirror.join("worker"), worker_bytes).expect("write mirror/worker");
+        let worker_hash = ContentHash::of(worker_bytes);
+
+        let native_prep =
+            h.prepare_and_authorize("nc-single-native", "worker", worker_hash, None, revs);
+        let _ = native_job::bind(&h.scope, &native_prep.bind_req).expect("bind single-component");
+
+        for reserved in ["worker", "worker/", "worker/."] {
+            assert!(
+                native_job::is_native_pin(&h.scope, reserved).unwrap(),
+                "expected is_native_pin=true for {reserved:?}"
+            );
+        }
+        for not_reserved in ["/worker", "../worker", "./worker", ""] {
+            assert!(
+                !native_job::is_native_pin(&h.scope, not_reserved).unwrap(),
+                "expected is_native_pin=false for {not_reserved:?}"
+            );
+        }
+
+        let ord_dot = h.prepare_and_authorize_ordinary("single-dot", "worker/.", worker_hash);
+        let ord_slash = h.prepare_and_authorize_ordinary("single-slash", "worker/", worker_hash);
+        let _ = h.redeem_ordinary(&ord_dot);
+        let _ = h.redeem_ordinary(&ord_slash);
+
+        h.step_ticks(6, 100);
+        assert_eq!(
+            h.read_line().held,
+            0,
+            "zero ComputeSeconds held on refusals"
+        );
+        assert_eq!(
+            h.read_line().spent,
+            0,
+            "zero ComputeSeconds spent on refusals"
+        );
+
+        for (tag, ord) in [("single-dot", &ord_dot), ("single-slash", &ord_slash)] {
+            let ask = h.launch_ask_ordinary(ord);
+            assert_eq!(h.backend.exec_count(ord.key), 0, "zero execs for {tag}");
+            let err = h
+                .call_meter_quote(h.lead.person.0, &ask)
+                .expect_err("meter_quote must refuse single-component non-canonical pin");
+            assert_eq!(err.word, gpu_words::INVALID_BINDING);
+            assert_eq!(
+                err.why,
+                "reserved native entry pin cannot run on the ordinary path"
+            );
+            assert_eq!(
+                h.send_direct_launch(&format!("nc-direct-{tag}"), &ask),
+                SendOutcome::Failed {
+                    why: "reserved native entry pin cannot run on the ordinary path".into(),
+                }
+            );
+            assert_eq!(h.backend.exec_count(ord.key), 0);
+            assert_eq!(
+                h.order_state(ord.order),
+                Some(OrderState::GivenUp {
+                    why: gpu_words::INVALID_BINDING,
+                })
+            );
+        }
+        assert_eq!(h.read_line().held, 0);
+        assert_eq!(h.read_line().spent, 0);
+
+        // Unrelated unreserved ordinary entry on the same scope quotes, launches, and completes.
+        let ok_entry = h.attached_entry_rel.clone();
+        assert!(!native_job::is_native_pin(&h.scope, &ok_entry).unwrap());
+        let ok_ord = h.prepare_and_authorize_ordinary(
+            "nc-single-ordinary",
+            &ok_entry,
+            h.attached_entry_hash,
+        );
+        let _ = h.redeem_ordinary(&ok_ord);
+        h.step_ticks(6, 100);
+
+        let ok_ask = h.launch_ask_ordinary(&ok_ord);
+        let quote = h
+            .call_meter_quote(h.lead.person.0, &ok_ask)
+            .expect("unreserved ordinary entry quotes");
+        assert!(quote.request.hold.amount > 0);
+        assert_eq!(h.backend.exec_count(ok_ord.key), 1);
+
+        h.write_ordinary_outputs(ok_ord.key, "ordinary single output\n", "passed");
+        let _ = h.backend.finish_exited(ok_ord.key, 0, 2_000);
+        h.machine.later(2_100);
+        h.step_ticks(8, 200);
+        assert_eq!(h.order_state(ok_ord.order), Some(OrderState::Done));
+        assert_eq!(h.backend.exec_count(ord_dot.key), 0);
+        assert_eq!(h.backend.exec_count(ord_slash.key), 0);
+    }
+}

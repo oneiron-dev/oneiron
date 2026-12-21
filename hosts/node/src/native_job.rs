@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 /// Maximum number of host-owned request/result exchange ordinals per bound native attempt.
@@ -128,6 +128,35 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Canonical plain-relative entry key normalized using the exact `Path::components()` walk
+/// accepted by `local_scope::is_plain` and `local_scope::read_regular_bytes`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CanonicalEntry(String);
+
+impl CanonicalEntry {
+    fn parse(entry: &str) -> Option<Self> {
+        let mut segments = Vec::new();
+        for part in Path::new(entry).components() {
+            let Component::Normal(seg) = part else {
+                return None;
+            };
+            segments.push(seg.to_str()?);
+        }
+        if segments.is_empty() {
+            return None;
+        }
+        Some(Self(segments.join("/")))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn into_string(self) -> String {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NativeState {
     version: u32,
@@ -195,6 +224,36 @@ impl NativeState {
             return false;
         };
         !win_stands_now(bound, resumed_notes)
+    }
+
+    fn pin_for(&self, canonical: &CanonicalEntry) -> Option<ContentHash> {
+        if let Some(&pin) = self.pins.get(canonical.as_str()) {
+            return Some(pin);
+        }
+        self.pins.iter().find_map(|(stored, &pin)| {
+            (CanonicalEntry::parse(stored).as_ref() == Some(canonical)).then_some(pin)
+        })
+    }
+
+    fn has_pin(&self, canonical: &CanonicalEntry) -> bool {
+        self.pin_for(canonical).is_some()
+    }
+
+    fn has_pin_conflict(&self, canonical: &CanonicalEntry, pin: ContentHash) -> bool {
+        if self
+            .pins
+            .get(canonical.as_str())
+            .is_some_and(|&reserved| reserved != pin)
+        {
+            return true;
+        }
+        self.pins.iter().any(|(stored, &reserved)| {
+            reserved != pin && CanonicalEntry::parse(stored).as_ref() == Some(canonical)
+        })
+    }
+
+    fn insert_pin(&mut self, canonical: CanonicalEntry, pin: ContentHash) {
+        self.pins.insert(canonical.into_string(), pin);
     }
 }
 
@@ -441,6 +500,9 @@ pub fn bind(scope: &LocalScope, req: &BindRequest) -> Result<BoundJob, Error> {
     {
         return Err(Error::Invalid);
     }
+    let Some(canonical_entry) = CanonicalEntry::parse(&spec.entry) else {
+        return Err(Error::Invalid);
+    };
 
     let mut seen_paths = BTreeSet::new();
     seen_paths.insert(spec.entry.as_str());
@@ -513,9 +575,7 @@ pub fn bind(scope: &LocalScope, req: &BindRequest) -> Result<BoundJob, Error> {
 
     let _guard = lock_state();
     let mut state = NativeState::load_unlocked(&scope.state)?;
-    if let Some(&reserved_pin) = state.pins.get(&spec.entry)
-        && reserved_pin != spec.pin
-    {
+    if state.has_pin_conflict(&canonical_entry, spec.pin) {
         return Err(Error::PinConflict);
     }
     if let Some(existing) = state.jobs.get(&req.key) {
@@ -528,7 +588,7 @@ pub fn bind(scope: &LocalScope, req: &BindRequest) -> Result<BoundJob, Error> {
         return Err(Error::Conflict);
     }
 
-    state.pins.insert(spec.entry.clone(), spec.pin);
+    state.insert_pin(canonical_entry, spec.pin);
     state.jobs.insert(req.key, candidate.clone());
     state.save_unlocked(&scope.state)?;
     Ok(candidate)
@@ -582,7 +642,10 @@ pub fn is_native_pin(scope: &LocalScope, entry: &str) -> Result<bool, Error> {
     validate_scope(scope)?;
     let _guard = lock_state();
     let state = NativeState::load_unlocked(&scope.state)?;
-    Ok(state.pins.contains_key(entry))
+    let Some(canonical) = CanonicalEntry::parse(entry) else {
+        return Ok(false);
+    };
+    Ok(state.has_pin(&canonical))
 }
 
 /// Records one host-owned bounded request/result exchange entry by attempt key and monotonic
@@ -700,7 +763,7 @@ pub(crate) fn check_launch(
         Err(_) => return LaunchGuard::Hold("native job state unreadable"),
     };
     let Some(bound) = state.jobs.get(&key) else {
-        if state.pins.contains_key(&spec.entry) {
+        if CanonicalEntry::parse(&spec.entry).is_some_and(|canonical| state.has_pin(&canonical)) {
             return LaunchGuard::Refuse(
                 "reserved native entry pin cannot run on the ordinary path",
             );
@@ -708,6 +771,10 @@ pub(crate) fn check_launch(
         return LaunchGuard::NotNative;
     };
 
+    let bound_pin_stands = CanonicalEntry::parse(&bound.pin.entry).is_some_and(|canonical| {
+        state.pin_for(&canonical) == Some(bound.pin.pin)
+            && !state.has_pin_conflict(&canonical, bound.pin.pin)
+    });
     if bound.key != key
         || bound.order != order
         || bound.attempt != attempt
@@ -716,7 +783,7 @@ pub(crate) fn check_launch(
         || bound.ordering_person != scope.lead
         || bound.ordering_person == bound.carrier
         || beneficiary.is_some_and(|p| p != bound.ordering_person)
-        || state.pins.get(&bound.pin.entry) != Some(&bound.pin.pin)
+        || !bound_pin_stands
     {
         return LaunchGuard::Refuse("native job binding or persona mismatch");
     }
@@ -1214,6 +1281,185 @@ mod tests {
         assert_eq!(bind(&f.scope, &req3), Err(Error::Conflict));
     }
 
+    #[test]
+    fn canonical_entry_pin_spellings_and_bind_strictness() {
+        for spelling in [
+            "bin/native_worker",
+            "bin//native_worker",
+            "bin///native_worker",
+            "bin/./native_worker",
+            "bin/././native_worker",
+            "bin/native_worker/",
+            "bin/native_worker//",
+            "bin/native_worker/.",
+            "bin/native_worker/./",
+        ] {
+            assert_eq!(
+                CanonicalEntry::parse(spelling)
+                    .as_ref()
+                    .map(CanonicalEntry::as_str),
+                Some("bin/native_worker"),
+                "expected canonical match for {spelling:?}"
+            );
+        }
+        for spelling in ["worker", "worker/", "worker//", "worker/.", "worker/./"] {
+            assert_eq!(
+                CanonicalEntry::parse(spelling)
+                    .as_ref()
+                    .map(CanonicalEntry::as_str),
+                Some("worker"),
+                "expected single-component canonical match for {spelling:?}"
+            );
+        }
+        for non_plain in [
+            "",
+            "/",
+            "/bin/native_worker",
+            ".",
+            "./",
+            "./worker",
+            "./bin/native_worker",
+            "..",
+            "../worker",
+            "../bin/native_worker",
+            "bin/../native_worker",
+            "bin/native_worker/..",
+        ] {
+            assert_eq!(
+                CanonicalEntry::parse(non_plain),
+                None,
+                "expected None for non-plain {non_plain:?}"
+            );
+        }
+
+        let f = make_fixture("canonical", false);
+        // bind keeps strict is_plain_rel validation and rejects non-canonical spellings.
+        for non_canonical in [
+            "bin//native_worker",
+            "bin/./native_worker",
+            "bin/native_worker/",
+            "bin/native_worker/.",
+        ] {
+            let mut bad = f.req.clone();
+            bad.spec.entry = non_canonical.into();
+            bad.ticket.entry = non_canonical.into();
+            bad.dispatch.entry = non_canonical.into();
+            assert_eq!(bind(&f.scope, &bad), Err(Error::Invalid));
+        }
+
+        let bound = bind(&f.scope, &f.req).expect("canonical bind succeeds");
+        for spelling in [
+            "bin/native_worker",
+            "bin//native_worker",
+            "bin/./native_worker",
+            "bin/native_worker/",
+            "bin/native_worker/.",
+        ] {
+            assert!(
+                is_native_pin(&f.scope, spelling).unwrap(),
+                "is_native_pin must match {spelling:?}"
+            );
+        }
+        for non_pin in [
+            "",
+            "/bin/native_worker",
+            "../bin/native_worker",
+            "./bin/native_worker",
+            "bin/other_worker",
+        ] {
+            assert!(
+                !is_native_pin(&f.scope, non_pin).unwrap(),
+                "is_native_pin must be false for {non_pin:?}"
+            );
+        }
+
+        // Ordinary check_launch refuses every non-canonical plain spelling of a reserved pin.
+        let ordinary_order = tid("ordinary-order");
+        let ordinary_key = attempt_key_for(ordinary_order, 1);
+        assert_ne!(ordinary_key, bound.key);
+        let dummy_ask = ScopeLaunch {
+            key: ordinary_key,
+            scope_form: Name::new("linux-scope.unit"),
+            spec: vec![],
+            args: vec![],
+            request: pack_gpu_jobs::forms::Request {
+                threads: 1,
+                memory_mib: 64,
+                disk_mib: 64,
+                devices: vec![],
+                tools: vec![],
+                whole_machine: false,
+            },
+            devices: vec![],
+            cutoff_at: None,
+            require: vec![],
+            network: pack_gpu_jobs::forms::NETWORK_NONE,
+            outputs: vec![],
+        };
+        for spelling in [
+            "bin/native_worker",
+            "bin//native_worker",
+            "bin/./native_worker",
+            "bin/native_worker/",
+            "bin/native_worker/.",
+        ] {
+            let mut spec = f.req.spec.clone();
+            spec.entry = spelling.into();
+            let guard = check_launch(
+                &f.scope,
+                ordinary_key,
+                ordinary_order,
+                1,
+                Some(f.scope.lead),
+                &dummy_ask,
+                &spec,
+                None,
+                false,
+                true,
+                &BTreeMap::new(),
+            );
+            assert!(
+                matches!(
+                    guard,
+                    LaunchGuard::Refuse(
+                        "reserved native entry pin cannot run on the ordinary path"
+                    )
+                ),
+                "expected refusal on ordinary path for {spelling:?}"
+            );
+        }
+
+        // Unreserved ordinary entry still returns LaunchGuard::NotNative.
+        let mut unreserved_spec = f.req.spec.clone();
+        unreserved_spec.entry = "bin/unreserved_worker".into();
+        let guard = check_launch(
+            &f.scope,
+            ordinary_key,
+            ordinary_order,
+            1,
+            Some(f.scope.lead),
+            &dummy_ask,
+            &unreserved_spec,
+            None,
+            false,
+            true,
+            &BTreeMap::new(),
+        );
+        assert!(matches!(guard, LaunchGuard::NotNative));
+
+        // Legacy non-canonical stored pin key in state.pins is also matched via normalization.
+        let mut legacy = NativeState::default();
+        let legacy_pin = ContentHash::of(b"legacy");
+        legacy
+            .pins
+            .insert("bin//legacy_worker/.".into(), legacy_pin);
+        let legacy_canon = CanonicalEntry::parse("bin/legacy_worker").unwrap();
+        assert!(legacy.has_pin(&legacy_canon));
+        assert_eq!(legacy.pin_for(&legacy_canon), Some(legacy_pin));
+        assert!(legacy.has_pin_conflict(&legacy_canon, ContentHash::of(b"other")));
+        assert!(!legacy.has_pin_conflict(&legacy_canon, legacy_pin));
+    }
+
     proptest! {
         #[test]
         fn order_id_depends_only_on_place_lead_request_never_carrier(
@@ -1280,6 +1526,65 @@ mod tests {
             }
             let read_back = read_exchanges(&f.scope, bound.ordering_person, bound.key).unwrap();
             prop_assert_eq!(read_back, expected);
+        }
+
+        #[test]
+        fn canonical_entry_matches_is_plain_and_path_components(
+            raw in "[a-z0-9_./\\\\]{0,24}",
+        ) {
+            let parsed = CanonicalEntry::parse(&raw);
+            let plain = is_plain(Path::new(&raw));
+            prop_assert_eq!(parsed.is_some(), plain);
+            if let Some(canonical) = parsed {
+                prop_assert_eq!(CanonicalEntry::parse(canonical.as_str()), Some(canonical.clone()));
+                let raw_components: Vec<_> = Path::new(&raw).components().collect();
+                let canon_components: Vec<_> = Path::new(canonical.as_str()).components().collect();
+                prop_assert_eq!(raw_components, canon_components);
+
+                let mut state = NativeState::default();
+                let pin = ContentHash::of(canonical.as_str().as_bytes());
+                state.insert_pin(canonical.clone(), pin);
+                let lookup = CanonicalEntry::parse(&raw).unwrap();
+                prop_assert!(state.has_pin(&lookup));
+                prop_assert_eq!(state.pin_for(&lookup), Some(pin));
+            }
+        }
+
+        #[test]
+        fn non_canonical_plain_decorations_match_canonical_pin(
+            segments in proptest::collection::vec("[a-z][a-z0-9_]{0,6}", 1..=4),
+            extra_slashes in proptest::collection::vec(1usize..=3, 1..=4),
+            insert_dot in proptest::collection::vec(any::<bool>(), 1..=4),
+            trailing_slash in any::<bool>(),
+            trailing_dot in any::<bool>(),
+        ) {
+            let canonical_str = segments.join("/");
+            let mut decorated = String::new();
+            for (idx, seg) in segments.iter().enumerate() {
+                if idx > 0 {
+                    let slashes = extra_slashes[idx % extra_slashes.len()];
+                    for _ in 0..slashes {
+                        decorated.push('/');
+                    }
+                    if insert_dot[idx % insert_dot.len()] {
+                        decorated.push_str("./");
+                    }
+                }
+                decorated.push_str(seg);
+            }
+            if trailing_dot {
+                decorated.push_str("/.");
+            }
+            if trailing_slash {
+                decorated.push('/');
+            }
+
+            let parsed = CanonicalEntry::parse(&decorated);
+            prop_assert!(is_plain(Path::new(&decorated)));
+            prop_assert_eq!(parsed.as_ref().map(CanonicalEntry::as_str), Some(canonical_str.as_str()));
+            if decorated != canonical_str {
+                prop_assert!(!is_plain_rel(&decorated));
+            }
         }
     }
 }
