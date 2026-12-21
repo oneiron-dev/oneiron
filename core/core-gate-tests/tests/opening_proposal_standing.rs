@@ -621,10 +621,17 @@ fn assert_itself_power(power: &Power, expected_holder: Holder, expected_place: P
 }
 
 fn check_default_build_registers_no_callable_verb() {
-    let real_core = gate_core_declaration(&[]);
+    let core_verbs: Vec<VerbDecl> = core_gate::core_body::all()
+        .into_iter()
+        .map(|v| v.decl)
+        .collect();
+    let real_core = gate_core_declaration(&core_verbs);
     assert!(
-        !real_core.verbs.iter().any(|v| v.name == REQUEST_OPENING),
-        "default core declaration must register no callable checkin.request_opening"
+        real_core
+            .verbs
+            .iter()
+            .any(|v| v.name == REQUEST_OPENING && v.power == REQUEST_OPENING),
+        "default core declaration must register checkin.request_opening with its own power"
     );
 
     let env = Env::build(

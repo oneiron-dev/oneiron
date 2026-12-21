@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod handover;
-mod opening;
+pub(super) mod opening;
 mod settle_handover;
 
 /// What the Gate must hand the verb's step.
@@ -840,7 +840,7 @@ fn commit_offer_left(
     crate::commit::commit_at(gate, plan, times).map(|_| ())
 }
 
-fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
+pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
     BodyOut {
         output,
         exact_grants: None,
@@ -1289,7 +1289,27 @@ pub(super) fn run(
         Step::ListVerbs => {
             // What does not change from verb to verb (the chain, the role table in force, the pause) is read once.
             let judge = crate::judge::powers_at(read, &judged.actor, &f.place);
-            let granted = |verb: &core_pack_api::VerbDecl| judge.gives(verb);
+            let request_opening_granted = opening::can_request_opening(read, f, judged);
+            let is_core_request_opening = |verb: &core_pack_api::VerbDecl| {
+                verb.name == core_gate_read::opening::REQUEST_OPENING
+                    && verb.power == core_gate_read::opening::REQUEST_OPENING
+                    && read
+                        .verbs
+                        .get(&verb.name)
+                        .is_some_and(|row| row.owner == core_pack::CORE && row.entry.decl == *verb)
+                    && read
+                        .tables
+                        .verbs
+                        .declared(&verb.name)
+                        .is_some_and(|d| d.owner == core_pack::CORE && d.what.decl == *verb)
+            };
+            let granted = |verb: &core_pack_api::VerbDecl| {
+                if is_core_request_opening(verb) {
+                    request_opening_granted
+                } else {
+                    judge.gives(verb)
+                }
+            };
             let direct_owner =
                 opening::direct(f, judged) && crate::judge::proved_owner(read, &judged.actor);
             let self_person = opening::self_person(f, judged);

@@ -57,6 +57,8 @@ macro_rules! grant_group {
 // The notions' files sit beside this one in `core_body/`.
 #[path = "checkin.rs"]
 pub mod checkin;
+#[path = "opening_request.rs"]
+pub mod opening_request;
 #[path = "grant.rs"]
 pub mod grant;
 #[path = "grant_pact_resign.rs"]
@@ -95,6 +97,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     all.extend(secret::verbs());
     all.extend(line::verbs());
     all.extend(checkin::verbs());
+    all.extend(opening_request::verbs());
     all.extend(replica::verbs());
     all.extend(vault::verbs());
     all.extend(pack_tap::verbs());
@@ -137,7 +140,9 @@ pub mod words {
 }
 
 pub fn words() -> Vec<Name> {
-    words::ALL.to_vec()
+    let mut all = words::ALL.to_vec();
+    all.extend(opening_request::words::ALL.iter().cloned());
+    all
 }
 
 /// The effects part B's verbs reach that are no guarded act. Each write names at least one (a

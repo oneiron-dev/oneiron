@@ -1,0 +1,294 @@
+//! Real-door Owner decision for tagged opening asks (`checkin.answer` on both rooted and unrooted
+//! vaults).
+//!
+//! Dispatched ahead of generic `answer_proved` and handover settlement. Recomputes the binding
+//! from the stored ask, held act, and local `gate.opening` reservation, delegates to
+//! `core_gate_bodies::core_body::opening::decide` with Gate-verified [`Direct`] facts, signs any
+//! `grant.give` draft with normal device signing, extracts the actual produced [`GrantId`] (never
+//! predicted), and joins settlement, local approval/denial, sudo step-up, `Give`, and settled
+//! marker in ONE atomic commit.
+
+use super::run_lineage_and_forks;
+use crate::Gate;
+use crate::call::hands::{opening as hands_opening, plain};
+use crate::call::{BodyOut, Flight, HeldAct, last_uses_at_give, read_held, sign};
+use crate::core_body::part_b::checkin::AnswerArgs;
+use crate::judge::{Judged, ProvedActor};
+use crate::types::{
+    ActDraft, CoreAnswer, CoreFacts, HeldId, ReadState, ReceiptEnd, ReceiptId, Times,
+};
+use crate::view::NarrowedView;
+use core_base::register::Refusal;
+use core_checkin::{AskRow, AskState, AskTo, Reply};
+use core_decls::grant::GrantId;
+use core_gate_bodies::core_body::opening::{Direct, SudoUse, decide};
+use core_grant::fold::act_kinds;
+use core_grant::rows::{GrantRow, TABLE_GRANT};
+use core_pack_api::ActContext;
+use core_people::PersonId;
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Want};
+use std::collections::BTreeMap;
+
+/// Read-only preflight validation used by `call::body_would_answer` before Check-in holds an
+/// agent-Owner's world-widening `ApproveAlways` answer. Rejects invalid callers, bindings,
+/// non-Owners, demoted Owners, CK-2 exclusions, and lapsed sudo immediately instead of holding.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preflight(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    args: &AnswerArgs,
+    ask: &AskRow,
+) -> Result<(), Refusal> {
+    let _ = decide_checked(read, judged, f, cx, facts, args, ask)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn answer(
+    gate: &Gate,
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    cx: &ActContext,
+    view: &NarrowedView,
+    facts: &CoreFacts<'_>,
+    args: &AnswerArgs,
+    ask: &AskRow,
+    times: Times,
+) -> Result<BodyOut, Refusal> {
+    let (mut ans, sudo_use, slot) = decide_checked(read, judged, f, cx, facts, args, ask)?;
+    if ans.batch.is_empty() && ans.acts.is_empty() {
+        return Ok(plain(ans.output, Batch::new(), view));
+    }
+
+    if let Some((person, row, idle)) = sudo_use {
+        ans.batch = ans.batch.and(core_checkin::use_sudo(
+            &read.snapshot,
+            person,
+            times.authority,
+            idle,
+            core_vault::log::log_place(),
+        )?);
+        if read.folded.rooted && !ans.acts.is_empty() {
+            let mark = core_people::acts::SudoMark {
+                person,
+                opened_by_key: row.opened_by == core_checkin::ProofKind::HolderKey,
+                opened_at: row.opened_at,
+                last_use: row.last_use,
+            };
+            ans.acts.insert(
+                0,
+                ActDraft {
+                    kind: core_people::acts::KIND_SUDO_MARK,
+                    payload: postcard::to_allocvec(&mark).expect("SudoMark encodes"),
+                },
+            );
+        }
+    }
+
+    let acts = sign::sign_drafts(gate, read, &judged.actor, &ans.acts, times)?;
+
+    let actual_grant = if args.reply == Reply::ApproveAlways {
+        Some(extract_actual_grant(read.folded.rooted, &acts, &ans.batch)?)
+    } else {
+        None
+    };
+
+    let local_batch = match args.reply {
+        Reply::Deny => crate::kinds::opening::deny(&read.snapshot, &slot, times.authority)
+            .map_err(|_| {
+                Refusal::new(
+                    core_checkin::words::ALREADY_SETTLED,
+                    "the opening reservation could not be marked denied",
+                )
+            })?,
+        Reply::ApproveOnce | Reply::ApproveAlways => {
+            let receipt_id = ReceiptId(crate::commit::basis_of_next(
+                gate,
+                &f.call,
+                ReceiptEnd::Applied,
+            ));
+            crate::kinds::opening::approve(&read.snapshot, &slot, receipt_id, actual_grant)
+                .map_err(|_| {
+                    Refusal::new(
+                        core_checkin::words::ALREADY_SETTLED,
+                        "the opening reservation could not be marked approved",
+                    )
+                })?
+        }
+        Reply::StopAsking => {
+            return Err(Refusal::new(
+                core_checkin::words::PROOF_NOT_ACCEPTED,
+                "StopAsking is refused on an opening ask",
+            ));
+        }
+    };
+
+    let last_uses = last_uses_at_give(read, &acts, times);
+    let mut out = plain(ans.output, ans.batch.and(last_uses), view);
+    out.bound = local_batch;
+    out.acts = acts;
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decide_checked(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    args: &AnswerArgs,
+    ask: &AskRow,
+) -> Result<(CoreAnswer, Option<SudoUse>, crate::kinds::opening::Binding), Refusal> {
+    if ask.is_handover() {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_ACT,
+            "this ask is not a tagged opening ask",
+        ));
+    }
+    if ask.decides_on != read.machine {
+        return Err(Refusal::new(
+            core_checkin::words::WRONG_MACHINE,
+            "this opening ask is decided on another machine",
+        ));
+    }
+    if ask.settlement.is_some() || matches!(ask.state, AskState::Bound | AskState::Spent) {
+        return Err(Refusal::new(
+            core_checkin::words::ALREADY_SETTLED,
+            "this opening ask has already settled",
+        ));
+    }
+    if !ask.state.is_waiting() {
+        return Err(Refusal::new(
+            core_checkin::words::CLOSED,
+            "this opening ask is already closed",
+        ));
+    }
+
+    let ProvedActor::Person(proved) = &judged.actor else {
+        return Err(Refusal::new(
+            core_checkin::words::OWNER_ONLY,
+            "an opening answer requires a direct Owner person",
+        ));
+    };
+    let owner = proved.person;
+
+    // Live CK-2 exclusion: self, stored never_answers, and live Run lineage/forks cannot settle
+    // (even if promoted to Owner after the ask opened), except a verified sole-Owner program ask.
+    let program = matches!(ask.to, AskTo::OwnProof(p) if p == ask.asker);
+    if !program {
+        let (live_lineage, _, _) =
+            run_lineage_and_forks(&read.snapshot, &read.folded.people, ask.asker);
+        if owner == ask.asker
+            || ask.never_answers.contains(&owner.0)
+            || live_lineage.contains(&owner.0)
+        {
+            return Err(Refusal::new(
+                core_checkin::words::OWN_ASK,
+                "nobody settles their own opening ask: not the opener, its lineage, or its forks",
+            ));
+        }
+    }
+
+    let held = load_matching_held(read, ask)?;
+    let Some((binding, slot)) = hands_opening::binding_with_slot(read, owner, ask, &held) else {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "no live opening reservation matches this ask and held act",
+        ));
+    };
+    let local_write = hands_opening::local_write(read, &binding);
+    let direct = Direct {
+        call: f.call,
+        origin: &f.origin,
+        actor: &judged.actor,
+        binding: &binding,
+        local_write,
+    };
+    let (ans, sudo_use) = decide(read, cx, &read.snapshot, facts, args, &direct)?;
+    Ok((ans, sudo_use, slot))
+}
+
+fn load_matching_held(read: &ReadState, ask: &AskRow) -> Result<HeldAct, Refusal> {
+    let id = HeldId(ask.act.held_act);
+    let (held, _) = read_held(&read.snapshot, &id).ok_or_else(|| {
+        Refusal::new(
+            crate::words::HELD_ACT_GONE,
+            "the held act for this opening ask is gone",
+        )
+    })?;
+    let matches = held.id == id
+        && held.ask == ask.id
+        && held.effect == ask.act.effect
+        && held.place == ask.act.place
+        && matches!(&held.actor, crate::call::FrozenActor::Person(p) if p.person == ask.asker);
+    if !matches {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "the stored held act does not match this opening ask",
+        ));
+    }
+    Ok(held)
+}
+
+/// Extracts the actual GrantId produced by the `grant.give` draft/batch — never predicted.
+fn extract_actual_grant(
+    rooted: bool,
+    acts: &[core_vault::SignedAct],
+    batch: &Batch,
+) -> Result<GrantId, Refusal> {
+    if rooted {
+        let give_act = acts
+            .iter()
+            .find(|a| a.body.kind == act_kinds::GIVE)
+            .ok_or_else(|| {
+                Refusal::new(
+                    core_grant::words::UNKNOWN_GRANT,
+                    "rooted ApproveAlways produced no signed grant.give act",
+                )
+            })?;
+        return Ok(GrantId::of(&[&give_act.id().0.to_stored()]));
+    }
+    for want in &batch.wants {
+        if let Want::Put(draft) = want
+            && draft.key.table == TABLE_GRANT
+        {
+            let row = decode_grant_row(&draft.body)?;
+            if let GrantRow::Vault { grant, .. } = row {
+                return Ok(grant.id);
+            }
+        }
+    }
+    Err(Refusal::new(
+        core_grant::words::UNKNOWN_GRANT,
+        "one-machine ApproveAlways produced no Grant row",
+    ))
+}
+
+fn decode_grant_row(body: &[u8]) -> Result<GrantRow, Refusal> {
+    let invalid = || {
+        Refusal::new(
+            core_grant::words::PAYLOAD_UNREADABLE,
+            "one-machine ApproveAlways Grant row did not decode",
+        )
+    };
+    let (row, tail) = postcard::take_from_bytes::<GrantRow>(body).map_err(|_| invalid())?;
+    if !tail.is_empty() {
+        let (_, rest) =
+            postcard::take_from_bytes::<BTreeMap<core_base::register::Name, Moment>>(tail)
+                .map_err(|_| invalid())?;
+        if !rest.is_empty() {
+            return Err(invalid());
+        }
+    }
+    Ok(row)
+}
+
+/// Unused helper guard: kept private so `PersonId` stays imported only when needed.
+#[allow(dead_code)]
+fn _check_person_id(_: PersonId) {}

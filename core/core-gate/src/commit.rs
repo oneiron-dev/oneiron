@@ -602,6 +602,9 @@ fn land_with_outcomes(
     // What a redaction owes the acts that are held or wait on this machine (the packs' need TAG-N8).
     let swept = crate::call::owed_by_a_redaction(&before, &batch, &plan.arrived);
     batch = batch.and(swept);
+    // Scrub local opening requester_reason whenever a person is erased/removed or an opening ask closes.
+    let scrubbed = scrub_opening_reservations(&before, &plan.acts, &batch, &plan.arrived);
+    batch = batch.and(scrubbed);
 
     // e. The key of the call.
     if let Some(request) = request {
@@ -918,6 +921,141 @@ fn erased_work(
         return Ok(Batch::new());
     }
     core_run::pack_work_erased(before, here, &erased)
+}
+
+/// Scrubs local `gate.opening` reservations (clearing `requester_reason`) atomically in any commit
+/// that erases a person (`EraseMark` on `TABLE_ENTITY`), removes a person (`people.person_put_out`
+/// or `Standing::Out` person row), or closes a waiting opening ask without a go (withdrawal,
+/// silence/let-go, replacement). Skips any `gate.opening` key already touched by `batch`.
+fn scrub_opening_reservations(
+    before: &dyn View,
+    acts: &[SignedAct],
+    batch: &Batch,
+    arrived: &[Op],
+) -> Batch {
+    use core_people::PersonId;
+    use std::collections::BTreeSet;
+
+    let mut touched_opening: BTreeSet<RowKey> = batch
+        .wants
+        .iter()
+        .filter_map(|w| match w {
+            Want::Put(d) if d.key.table.as_str() == "gate.opening" => Some(d.key.clone()),
+            Want::Delete(k) if k.table.as_str() == "gate.opening" => Some(k.clone()),
+            _ => None,
+        })
+        .collect();
+    for exp in &batch.expects {
+        if exp.key.table.as_str() == "gate.opening" {
+            touched_opening.insert(exp.key.clone());
+        }
+    }
+
+    let mut people_to_erase: BTreeSet<PersonId> = BTreeSet::new();
+
+    // 1. Erased entities in batch or arrived ops.
+    let erased_entity_of = |key: &RowKey, body: &[u8]| {
+        matches!(
+            postcard::from_bytes::<core_memory::Mark>(body),
+            Ok(core_memory::Mark::Erased { .. })
+        )
+        .then(|| core_memory::row_of_mark_key(key))
+        .flatten()
+        .filter(|row_key| row_key.table == core_rows::memory::TABLE_ENTITY)
+        .and_then(|row_key| Id::from_stored(&row_key.key))
+        .map(PersonId)
+    };
+    for want in &batch.wants {
+        if let Want::Put(d) = want {
+            if let Some(person) = erased_entity_of(&d.key, &d.body) {
+                people_to_erase.insert(person);
+            }
+            if d.kind == core_people::person::KIND_PERSON
+                && d.key.table == core_rows::memory::TABLE_ENTITY
+                && let Ok(entity) = postcard::from_bytes::<core_rows::memory::EntityBody>(&d.body)
+                && entity.kind == core_people::person::KIND_PERSON
+                && entity.fields.get("standing").map(String::as_str) == Some("out")
+                && let Some(id) = Id::from_stored(&d.key.key)
+            {
+                people_to_erase.insert(PersonId(id));
+            }
+        }
+    }
+    for op in arrived {
+        if let Op::Put { key, row } = op
+            && let Some(person) = erased_entity_of(key, &row.body)
+        {
+            people_to_erase.insert(person);
+        }
+    }
+    // 2. Signed person put-out acts (local or arrived).
+    for act in acts {
+        if act.body.kind == core_people::acts::KIND_PERSON_PUT_OUT
+            && let Ok(put_out) =
+                postcard::from_bytes::<core_people::acts::PutOut>(&act.body.payload)
+        {
+            people_to_erase.insert(put_out.person);
+        }
+    }
+
+    let mut out = Batch::new();
+    let mut append_untouched = |candidate: Batch, out: &mut Batch| {
+        let mut keys_kept = BTreeSet::new();
+        for want in candidate.wants {
+            match want {
+                Want::Put(d) => {
+                    if touched_opening.insert(d.key.clone()) {
+                        keys_kept.insert(d.key.clone());
+                        out.wants.push(Want::Put(d));
+                    }
+                }
+                Want::Delete(k) => {
+                    if touched_opening.insert(k.clone()) {
+                        keys_kept.insert(k.clone());
+                        out.wants.push(Want::Delete(k));
+                    }
+                }
+                Want::Owe { work, key } => {
+                    out.wants.push(Want::Owe { work, key });
+                }
+            }
+        }
+        for exp in candidate.expects {
+            if keys_kept.contains(&exp.key) {
+                out.expects.push(exp);
+            }
+        }
+    };
+
+    for person in people_to_erase {
+        if let Ok(scrub) = crate::kinds::opening::erase(before, person) {
+            append_untouched(scrub, &mut out);
+        }
+    }
+
+    // 3. Opening asks transitioning directly to closed states without a go (withdraw / let-go / replaced).
+    for want in &batch.wants {
+        let Want::Put(d) = want else { continue };
+        if d.key.table != core_checkin::ask::TABLE_ASK {
+            continue;
+        }
+        let Ok(ask) = postcard::from_bytes::<core_checkin::AskRow>(&d.body) else {
+            continue;
+        };
+        if !core_checkin::ask::opening::is_opening(&ask)
+            || ask.state.is_waiting()
+            || matches!(ask.state, core_checkin::AskState::Answered)
+        {
+            continue;
+        }
+        let held_id = crate::types::HeldId(ask.act.held_act);
+        if let Some((held, _)) = crate::call::read_held(before, &held_id) {
+            let release = crate::call::opening::release_if_held(before, &held);
+            append_untouched(release, &mut out);
+        }
+    }
+
+    out
 }
 
 const TEXT_WITNESS_PREFIX: &[u8] = b"index.text_witness:";

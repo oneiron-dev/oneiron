@@ -63,6 +63,7 @@ pub(crate) mod measurement;
 pub mod nested;
 #[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) mod nested;
+pub(crate) mod opening;
 pub(crate) mod owner_access;
 mod plain_read;
 #[cfg(test)]
@@ -1779,7 +1780,9 @@ pub(crate) fn judge_flight(
             .any(|n| !judged.verb.effects.contains(n));
         // Need ADEF-NEW-6: an admission inside a person's act is judged before its ask too, so no ask shows a Grant
         // past the caller's.
-        if (beyond || judged.verb.name == core_pack_api::ADMIT_AGENT_OF_ACT)
+        if (beyond
+            || judged.verb.name == core_pack_api::ADMIT_AGENT_OF_ACT
+            || judged.verb.name == crate::core_body::part_b::checkin::ANSWER)
             && matches!(wait, Waits::Ask { .. })
         {
             body_would_answer(gate, read, f, &judged)?;
@@ -1916,9 +1919,10 @@ fn body_would_answer(
     };
     let route =
         hands::route_of(&judged.verb.name, read.folded.rooted).map(|route| route.step.clone());
+    let opening_answer_preflight = matches!(route, Some(hands::Step::Answer));
     if route
         .as_ref()
-        .is_some_and(|step| !matches!(step, hands::Step::AdmitAgentOfAct))
+        .is_some_and(|step| !matches!(step, hands::Step::AdmitAgentOfAct | hands::Step::Answer))
     {
         return Ok(());
     }
@@ -1946,6 +1950,25 @@ fn body_would_answer(
     let active_cut = run_cut::cut_for(read, f)?;
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     let exit = closed_write::Exit::open(read, &judged.verb);
+    if opening_answer_preflight {
+        if let Ok(args) = crate::core_body::part_b::args::<
+            crate::core_body::part_b::checkin::AnswerArgs,
+        >(&crate::core_body::part_b::checkin::ANSWER, &f.input)
+            && let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask)
+            && core_checkin::ask::opening::is_opening(&ask)
+        {
+            return opening::answer::preflight(
+                read,
+                judged,
+                f,
+                &judged.context(),
+                &core,
+                &args,
+                &ask,
+            );
+        }
+        return Ok(());
+    }
     if route.is_some() {
         // The admission's own check (its step signs nothing here): who may admit, the agent's name, the Grant.
         use core_gate_bodies::core_body::part_b::pack_tap::act_admission;
@@ -2317,6 +2340,12 @@ fn to_the_end(
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
     let read = gate.read_state(times);
+    if !f.went_on_before()
+        && f.row.owner == core_pack::CORE
+        && f.row.entry.decl.name == core_gate_read::opening::REQUEST_OPENING
+    {
+        return opening::request_opening(gate, &read, f, times);
+    }
     let (mut judged, notes) = match to_the_hold(gate, &read, &mut f) {
         Ok(reached) => reached,
         Err((r, judged, stage)) => return refuse(gate, &f, judged.as_deref(), r, stage, times),
@@ -2835,7 +2864,13 @@ fn run_body_with_input(
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
             let signer = sign::acting_key(gate, &read, &judged.actor);
-            let owner_tracker = owner_access::Tracker::new(owner_access::decide(&read, f, judged));
+            let owner_bound = owner_access::decide_bound(&read, f, judged);
+            let owner_decision = if owner_bound.once().is_some() {
+                core_decls::grant::OwnerAccess::SettingOpen
+            } else {
+                owner_bound.ordinary()
+            };
+            let owner_tracker = owner_access::Tracker::new(owner_decision);
             let owner_access_of = || owner_tracker.check();
             let parent_fields = crate::tables::parent_fields(gate, &read.tables);
             let facts = CoreFacts {
@@ -2943,7 +2978,11 @@ fn run_body_with_input(
                 ends_in: None,
                 named: Default::default(),
                 floor: view.served_floor(),
-                owner_access: owner_tracker.used(),
+                owner_access: if owner_bound.once().is_some() {
+                    None
+                } else {
+                    owner_tracker.used()
+                },
             }))
         }
         VerbBody::Pack(body) => {
@@ -3026,7 +3065,12 @@ fn run_body_with_input(
             };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let owner_decision = owner_access::decide(&read, f, judged);
+            let owner_bound = owner_access::decide_bound(&read, f, judged);
+            let owner_decision = if owner_bound.once().is_some() {
+                core_decls::grant::OwnerAccess::SettingOpen
+            } else {
+                owner_bound.ordinary()
+            };
             let waiting_inner =
                 waiting::verified_waiting_outer(&read, f, judged).and_then(|(waiting, version)| {
                     let args = postcard::from_bytes::<core_pack_api::ActInput>(input)
@@ -3201,7 +3245,11 @@ fn run_body_with_input(
                     kit: answer.handed_kit,
                 },
                 floor,
-                owner_access: owner_used,
+                owner_access: if owner_bound.once().is_some() {
+                    None
+                } else {
+                    owner_used
+                },
             }))
         }
     }
@@ -3554,16 +3602,18 @@ fn first_secret_pattern_of_put(
 
 /// GA-2 still decides authority. Compare its ordered Grants, not the receipt's `under`,
 /// which can also carry a separate Owner-access opening.
+#[allow(clippy::too_many_arguments)]
 fn grants_at_write(
     gate: &Gate,
     read: &ReadState,
     f: &Flight,
     judged: &Judged,
     opening: Option<core_decls::grant::OwnerAccess>,
+    used_once: Option<core_checkin::AskId>,
     batch: &Batch,
     expected: Option<ExactGrants>,
-) -> Result<(Allowed, Vec<Id>, Batch), Refusal> {
-    let checked = relay::judge_again_for_commit(gate, read, f, judged, opening, batch)?;
+) -> Result<(Allowed, Vec<Id>, Batch, Option<Batch>), Refusal> {
+    let checked = relay::judge_again_for_commit(gate, read, f, judged, opening, used_once, batch)?;
     if let Some(exact) = expected {
         let held = f.resumed.as_ref().map(|(act, _)| act.under.as_slice());
         let grants = checked.0.under.iter().filter_map(|u| u.basis.grant());
@@ -3599,10 +3649,11 @@ pub fn probe_grants(
         &f,
         &judged,
         out.owner_access,
+        None,
         &out.batch,
         Some(exact),
     )
-    .map(|(_, under, _)| under)
+    .map(|(_, under, _, _)| under)
 }
 
 /// Split an admitted local call at the same boundary as the Gate's GA-2 tests.
@@ -3780,12 +3831,19 @@ fn write(
     // GA-2: a NEW read state, judged again; nothing can land between it and the commit, because
     // every entry holds `&mut Gate` and the commit door is the one writer.
     let read = gate.read_state(times);
-    let (allowed, under, owner_pins) = match grants_at_write(
+    let opening_resume_meta = f
+        .resumed
+        .as_ref()
+        .and_then(|(held, _)| opening::resume::attached_opening_outcome_meta(&read, held));
+    let used_once = opening_resume_meta
+        .and_then(|(_, is_once)| is_once.then(|| f.resumed.as_ref().expect("resumed").0.ask));
+    let (allowed, under, owner_pins, once_spend) = match grants_at_write(
         gate,
         &read,
         f,
         judged,
         out.owner_access,
+        used_once,
         &out.batch,
         out.exact_grants,
     ) {
@@ -3968,7 +4026,9 @@ fn write(
     let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. })
         // The served floor, until run 3 stamps a kept answer (decision D6): an act served a held row lands and keeps no
         // answer, as an act that read large bytes keeps none; a repeat of its call is told the answer is not kept.
-        && floor.is_none();
+        && floor.is_none()
+        // ApproveOnce is single-use: repeating its CallId returns the terminal end only.
+        && !opening_resume_meta.is_some_and(|(_, is_once)| is_once);
     // Need SKILL-N4: a put a pack caused (the act's pack, or one that wrote its input) whose content holds a value of a
     // pattern of Secret's scan is refused, naming the pattern and the put, before any byte reaches the Store; the core's
     // own acts are not scanned. The answer is read when the act keeps it or an act waits on it (c-gate-18b's MED 3).
@@ -4074,11 +4134,16 @@ fn write(
         // held row goes with it. Of two resumes, one lands. For an effect that leaves the Store,
         // `effect::journal_with` binds it (under `Origin::HeldResume`) and the outcome spends it.
         if out.outside.is_empty() {
-            match core_checkin::spend(&read.snapshot, held.ask, held.id.0, held.effect, &here) {
-                Ok(b) => batch = batch.and(b),
-                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+            if let Some(spend_batch) = once_spend {
+                batch = batch.and(spend_batch);
+            } else {
+                match core_checkin::spend(&read.snapshot, held.ask, held.id.0, held.effect, &here) {
+                    Ok(b) => batch = batch.and(b),
+                    Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+                }
             }
         }
+        batch = batch.and(opening::release_if_held(&read.snapshot, held));
         batch = waiting::inner_decided(
             &read.snapshot,
             &held.id,
@@ -4221,6 +4286,18 @@ fn write(
     // `gate.call` keeps what it showed, and a repeat reads again. A read resumed from "held" ends its
     // open key with no answer.
     // TRIAL[gate-j7a-1]: a kept read answer held an erased note's words (notes-23); built: a read keeps no answer and, unless it was held, writes no `gate.call` row; it still leaves a receipt (the core does not yet list the kinds that leave none).
+    let output = match opening_resume_meta {
+        Some((grant, _)) => postcard::to_allocvec(
+            &crate::core_body::part_b::opening_request::OpeningOutcome::TargetDone {
+                verb: judged.verb.name.clone(),
+                output_form: judged.verb.output.clone(),
+                output,
+                grant,
+            },
+        )
+        .expect("OpeningOutcome encodes"),
+        None => output,
+    };
     let keep_answer = keeps.then(|| output.clone());
     let after = out.after;
     // Need G2: the told marks of the stretch, the marks of the entry's own writes and the cursor's move, in this commit.
@@ -4490,8 +4567,10 @@ fn end_awaited_inner(
     }
     let key = held_key(&held.id);
     let close = held::close_ask(&read, held, &here(gate, times)).unwrap_or_default();
+    let release_opening = opening::release_if_held(&read.snapshot, held);
     let ended = batch
         .and(close)
+        .and(release_opening)
         .expect(key.clone(), Expected::Version(*version))
         .delete(key);
     (
@@ -4793,6 +4872,14 @@ fn resume_held_asked(
             Err(r) => unstored(r),
         };
     }
+    if !row.origin.opening_meta().is_some_and(|m| m.reheld_ordinary)
+        && let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, row.ask)
+        && core_checkin::ask::opening::is_opening(&ask)
+    {
+        return opening::resume::resume_opening(
+            gate, &read, row, version, verb, ask, clear, times, asked,
+        );
+    }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return unstored(r);
     }
@@ -4928,12 +5015,16 @@ pub(crate) fn drop_acts_of_rows_gone(
     times: Times,
 ) -> Result<Vec<Receipt>, Refusal> {
     let word = crate::effect::words::ENVELOPE_CHANGED;
-    let view = gate.store.snapshot();
+    let read = gate.read_state(times);
+    let view = &read.snapshot;
     let held: Vec<HeldId> = view
         .scan(&crate::kinds::TABLE_HELD, &[])
         .into_iter()
         .filter_map(|(_, row)| row.read::<HeldAct>())
-        .filter(|act| !act.origin.rows_stand(&view))
+        .filter(|act| {
+            !act.origin.rows_stand(view)
+                || (act.origin.opening_meta().is_some() && !held_rows_stand(gate, &read, act))
+        })
         .map(|act| act.id)
         .collect();
     let all_waiting: Vec<(WaitingAct, Id)> = view
@@ -4943,7 +5034,7 @@ pub(crate) fn drop_acts_of_rows_gone(
         .collect();
     let waiting: Vec<HeldId> = all_waiting
         .iter()
-        .filter(|(act, _)| !act.origin.rows_stand(&view))
+        .filter(|(act, _)| !act.origin.rows_stand(view))
         .map(|(act, _)| act.inner)
         .collect();
     // An act that waits with an answer handed to it (its inner act ran): when that answer was made from a row which
@@ -4955,10 +5046,10 @@ pub(crate) fn drop_acts_of_rows_gone(
                 && act
                     .handed
                     .as_ref()
-                    .is_some_and(|handed| !handed.stands(&view))
+                    .is_some_and(|handed| !handed.stands(view))
         })
         .collect();
-    drop(view);
+    drop(read);
     let mut refused = None;
     let mut receipts = Vec::new();
     for (act, version) in handed_from_rows_gone {
@@ -5044,7 +5135,8 @@ pub(crate) fn drop_held_clearing(
         )
     })?;
     GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped)?;
-    let close = held::close_ask(&read, &row, &here(gate, times))?;
+    let close = held::close_ask(&read, &row, &here(gate, times))?
+        .and(opening::release_if_held(&read.snapshot, &row));
     let key = held_key(&row.id);
     let actor = row.actor.thaw().holder();
     let header = ActHeader {
@@ -5219,16 +5311,17 @@ mod relay {
         f: &Flight,
         judged: &Judged,
         owner_used: Option<OwnerAccess>,
+        used_once: Option<core_checkin::AskId>,
         body_batch: &Batch,
-    ) -> Result<(Allowed, Vec<Id>, Batch), Refusal> {
-        let (allowed, under, owner_pins) =
-            owner_access::judge_again_for_commit(read, f, judged, owner_used)?;
+    ) -> Result<(Allowed, Vec<Id>, Batch, Option<Batch>), Refusal> {
+        let (allowed, under, owner_pins, once_spend) =
+            owner_access::judge_again_for_commit_bound(read, f, judged, owner_used, used_once)?;
         if !is_relay_verb(judged) {
-            return Ok((allowed, under, owner_pins));
+            return Ok((allowed, under, owner_pins, once_spend));
         }
         let (allowed, under, relay_pins) =
             check_at_commit(gate, read, f, judged, allowed, under, body_batch)?;
-        Ok((allowed, under, owner_pins.and(relay_pins)))
+        Ok((allowed, under, owner_pins.and(relay_pins), once_spend))
     }
 
     pub(super) fn check_in_judge_flight(

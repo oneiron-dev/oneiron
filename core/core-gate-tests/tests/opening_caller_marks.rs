@@ -241,6 +241,7 @@ fn forward(gate: &mut Gate, person: PersonId, verb: Name, ms: u64) -> Vec<u8> {
         targets: vec![core_pack_api::VerbPattern::Exact(verb.clone())],
         reads_only: true,
         opened: times(ms).authority,
+        seat: None,
     };
     let draft = Draft::in_form(
         carry::session_key(work),
@@ -555,7 +556,7 @@ fn preview(shown: &Json, binding: &OpeningBinding, once: bool) {
     );
     assert_eq!(
         opening["warning"],
-        "Once permits just this action; Always remains until ended"
+        core_gate_read::opening::engine_warning(binding.request.target.is_some())
     );
     if let Some(target) = &binding.request.target {
         assert_eq!(opening["target"]["verb"], json!(target.verb));

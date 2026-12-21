@@ -23,9 +23,9 @@ pub(super) static ROUTE: HandRoute = route(
     "checkin.answer",
     Hands::CallerProof,
     Step::Answer,
-    true,
-    "checkin::answer_proved; settle_handover::answer",
-    "nothing: the enrolment and terminal settlement are one commit",
+    false,
+    "checkin::answer_proved; opening::answer; settle_handover::answer",
+    "nothing: the opening or enrolment and terminal settlement are one commit",
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -43,10 +43,15 @@ pub(super) fn answer(
     let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask) else {
         return ordinary(judged, cx, view, &f.input, facts);
     };
-    if !ask.is_handover() {
-        return ordinary(judged, cx, view, &f.input, facts);
+    if core_checkin::ask::opening::is_opening(&ask) {
+        return crate::call::opening::answer::answer(
+            gate, read, judged, f, cx, view, facts, &args, &ask, times,
+        );
     }
-    handover_answer(gate, read, judged, f, cx, view, facts, &args, &ask, times)
+    if ask.is_handover() && read.folded.rooted {
+        return handover_answer(gate, read, judged, f, cx, view, facts, &args, &ask, times);
+    }
+    ordinary(judged, cx, view, &f.input, facts)
 }
 
 fn ordinary(

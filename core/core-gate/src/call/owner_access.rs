@@ -9,12 +9,15 @@ use crate::judge::{Judged, ProvedActor};
 use crate::types::{Origin, ReadState, Receipt, ReceiptEnd};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_checkin::{AskId, Reply};
 use core_decls::grant::{
-    GrantId, Holder, HolderKind, OwnerAccess, owner_open_key, owner_open_setting_basis,
+    GrantId, Holder, HolderKind, OwnerAccess, OwnerAccessBound, owner_open_key,
+    owner_open_setting_basis,
 };
 use core_decls::setting::{
     CompareRule, KeyDecl, PlaceKind, SetBy, SlotStanding, Source, Value, ValueType,
 };
+use core_gate_read::opening::{REQUEST_OPENING, normalize_reach};
 use core_grant::judge::{OwnerAccessIn, is_owner, is_owner_grant, owner_access, setting_key_power};
 use core_grant::{Giver, Grant};
 use core_pack_api::AnswerNotAtHand;
@@ -215,6 +218,183 @@ pub(crate) fn decide(read: &ReadState, f: &Flight, judged: &Judged) -> OwnerAcce
     decide_detail(read, f, judged).access
 }
 
+/// True when `key` is already open for direct `person` at `(place, reach)` via Direct Owner,
+/// vault Setting `K == true` in force, or a live Named Owner Grant — without probing target data.
+pub(crate) fn is_already_open(
+    read: &ReadState,
+    person: PersonId,
+    key: &Name,
+    place: &core_rows::scope::Place,
+    reach: &core_decls::grant::Reach,
+) -> bool {
+    if is_owner(person, &read.folded.grant, &read.folded.people) {
+        return true;
+    }
+    if setting_is_open(read, key) {
+        return true;
+    }
+    let Some((first, rest)) = key.as_str().split_once(".owner_open.") else {
+        return false;
+    };
+    let Ok(verb) = Name::parse(&format!("{first}.{rest}")) else {
+        return false;
+    };
+    if owner_open_key(verb.as_str()).as_ref() != Some(key) {
+        return false;
+    }
+    decide_direct_for(read, person, &verb, place, reach).is_open()
+}
+
+/// Bound Owner-access decision for `(f, judged)`: evaluates ordinary policy for regular calls,
+/// and for a resumed opening-approved attached write enforces exact-Grant `Named` (for
+/// `ApproveAlways`, never falling back to `Once`) or `OwnerAccessBound::from_once` (for
+/// single-machine local `ApproveOnce`).
+pub(crate) fn decide_bound(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+) -> OwnerAccessBound<AskId> {
+    if let Some((held, _)) = &f.resumed
+        && !held
+            .origin
+            .opening_meta()
+            .is_some_and(|m| m.reheld_ordinary)
+        && held.verb != REQUEST_OPENING
+        && let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, held.ask)
+        && core_checkin::ask::opening::is_opening(&ask)
+    {
+        return decide_resumed_opening(read, f, judged, held, &ask);
+    }
+    OwnerAccessBound::from_ordinary(decide(read, f, judged))
+}
+
+fn decide_resumed_opening(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    held: &super::HeldAct,
+    ask: &core_checkin::AskRow,
+) -> OwnerAccessBound<AskId> {
+    let Some(person) = direct_person(read, f, judged) else {
+        return OwnerAccessBound::closed();
+    };
+    if person != ask.asker {
+        return OwnerAccessBound::closed();
+    }
+    let Some((_, slot, joined)) = super::hands::opening::local_slot(&read.snapshot, ask, held)
+    else {
+        return OwnerAccessBound::closed();
+    };
+    let Some((_, approved_grant)) = joined.approval else {
+        return OwnerAccessBound::closed();
+    };
+    let Some(settlement) = &ask.settlement else {
+        return OwnerAccessBound::closed();
+    };
+    let reach = normalize_reach(judged.power.reach);
+    if reach != normalize_reach(slot.reach) {
+        return OwnerAccessBound::closed();
+    }
+    let Ok(chain) = crate::judge::parent_chain_of(read, &judged.power.place) else {
+        return OwnerAccessBound::closed();
+    };
+    let pause_after = pause_after_in_force(read, &chain);
+    match settlement.reply {
+        Reply::ApproveAlways => {
+            let Some(expected_grant) = approved_grant else {
+                return OwnerAccessBound::closed();
+            };
+            let input = OwnerAccessIn {
+                caller: Some(person),
+                direct_eligible: false,
+                verb: &judged.verb.name,
+                at: &reach,
+                grants: &read.folded.grant,
+                people: &read.folded.people,
+                chain: &chain,
+                authority_now: read.times.authority,
+                recording_now: read.times.recording,
+                pause_after: &pause_after,
+                setting_open: false,
+            };
+            if !input.named_candidate(expected_grant, |id| {
+                core_grant::access::last_use_of(&read.snapshot, id)
+            }) {
+                return OwnerAccessBound::closed();
+            }
+            let Some((grant, _)) = read.folded.grant.grant(&expected_grant) else {
+                return OwnerAccessBound::closed();
+            };
+            let Giver::Person(giver) = grant.giver else {
+                return OwnerAccessBound::closed();
+            };
+            if !is_owner(giver, &read.folded.grant, &read.folded.people) {
+                return OwnerAccessBound::closed();
+            }
+            OwnerAccessBound::from_ordinary(OwnerAccess::Named {
+                grant: expected_grant,
+                giver,
+            })
+        }
+        Reply::ApproveOnce => {
+            if approved_grant.is_some() || !slot.attached {
+                return OwnerAccessBound::closed();
+            }
+            if !judged.verb.is_write()
+                || matches!(f.row.body, crate::verbs::VerbBody::NotHere)
+                || crate::core_body::part_a::pack::opening_control(&read.tables, &judged.verb)
+                    .as_ref()
+                    != Some(&slot.key)
+                || read.folded.machine.everyone_in() != [core_machine::MachineId(read.machine)]
+            {
+                return OwnerAccessBound::closed();
+            }
+            if settlement.by.is_empty()
+                || !settlement
+                    .by
+                    .iter()
+                    .all(|owner| is_owner(*owner, &read.folded.grant, &read.folded.people))
+            {
+                return OwnerAccessBound::closed();
+            }
+            let input = OwnerAccessIn {
+                caller: Some(person),
+                direct_eligible: false,
+                verb: &judged.verb.name,
+                at: &reach,
+                grants: &read.folded.grant,
+                people: &read.folded.people,
+                chain: &chain,
+                authority_now: read.times.authority,
+                recording_now: read.times.recording,
+                pause_after: &pause_after,
+                setting_open: false,
+            };
+            let here = core_checkin::Here {
+                machine: read.machine,
+                copy: read.copy.storage,
+                now: read.times.recording,
+            };
+            input.owner_access_bound(
+                |id| core_grant::access::last_use_of(&read.snapshot, id),
+                Some((held.ask, held.id.0, held.effect)),
+                Some((
+                    slot.ask,
+                    slot.requester,
+                    slot.key.clone(),
+                    reach,
+                    slot.held.0,
+                    held.effect,
+                )),
+                |ask_id, held_id, effect| {
+                    core_checkin::spend(&read.snapshot, ask_id, held_id, effect, &here).ok()
+                },
+            )
+        }
+        _ => OwnerAccessBound::closed(),
+    }
+}
+
 fn decide_detail(read: &ReadState, f: &Flight, judged: &Judged) -> Decided {
     if let Some(person) = direct_person(read, f, judged) {
         return Decided {
@@ -382,12 +562,13 @@ fn nested_setting_open(read: &ReadState, f: &Flight, judged: &Judged) -> bool {
 /// and returns store version expectations pinning the relied-on authority rows.
 /// Runs GA-2 `judge_again` and freshly revalidates any Owner-access opening used by the body on
 /// `read`, returning `(allowed, under, owner_pins)`.
-pub(crate) fn judge_again_for_commit(
+pub(crate) fn judge_again_for_commit_bound(
     read: &ReadState,
     f: &Flight,
     judged: &Judged,
     used: Option<OwnerAccess>,
-) -> Result<(core_grant::Allowed, Vec<Id>, Batch), Refusal> {
+    used_once: Option<AskId>,
+) -> Result<(core_grant::Allowed, Vec<Id>, Batch, Option<Batch>), Refusal> {
     let allowed = crate::judge::judge_again(read, judged)?;
     let mut under: Vec<Id> = allowed
         .under
@@ -395,8 +576,35 @@ pub(crate) fn judge_again_for_commit(
         .filter_map(|u| u.basis.grant())
         .map(|g| g.0)
         .collect();
+    if let Some(ask_id) = used_once {
+        let fresh = decide_bound(read, f, judged);
+        if fresh.once() != Some(ask_id) {
+            return Err(changed_refusal(
+                &judged.verb.name,
+                OwnerAccess::Closed,
+                fresh.ordinary(),
+            ));
+        }
+        let mut pins = Batch::new();
+        if let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, ask_id)
+            && let Some(settlement) = &ask.settlement
+        {
+            for owner in &settlement.by {
+                pins = pins.and(owner_grant_pin(read, *owner));
+            }
+        }
+        let spend = fresh.into_spend();
+        if spend.is_empty() {
+            return Err(changed_refusal(
+                &judged.verb.name,
+                OwnerAccess::Closed,
+                OwnerAccess::Closed,
+            ));
+        }
+        return Ok((allowed, under, pins, Some(spend)));
+    }
     let pins = revalidate_for_commit(read, f, judged, used, &mut under)?;
-    Ok((allowed, under, pins))
+    Ok((allowed, under, pins, None))
 }
 
 fn revalidate_for_commit(
@@ -409,7 +617,26 @@ fn revalidate_for_commit(
     let Some(used) = used else {
         return Ok(Batch::new());
     };
-    let now = decide_detail(read, f, judged);
+    let is_resumed_opening = f.resumed.as_ref().is_some_and(|(held, _)| {
+        !held
+            .origin
+            .opening_meta()
+            .is_some_and(|m| m.reheld_ordinary)
+            && held.verb != REQUEST_OPENING
+            && core_checkin::read_ask(&read.snapshot, held.ask)
+                .is_ok_and(|(ask, _)| core_checkin::ask::opening::is_opening(&ask))
+    });
+    let now = if is_resumed_opening {
+        let access = decide_bound(read, f, judged).ordinary();
+        Decided {
+            access,
+            policy_verb: judged.verb.name.clone(),
+            actor_person: direct_person(read, f, judged),
+            waiting_pin: None,
+        }
+    } else {
+        decide_detail(read, f, judged)
+    };
     if now.access != used {
         return Err(changed_refusal(&now.policy_verb, used, now.access));
     }
@@ -449,6 +676,20 @@ pub(crate) fn kept_opening_stands(
         return Err(AnswerNotAtHand::Withheld);
     };
     if !receipt_head_made_by_owner_access(&read.tables.keys, &read.folded.grant, &receipt) {
+        return Ok(());
+    }
+    if f.row.entry.decl.name == REQUEST_OPENING && receipt.verb != REQUEST_OPENING {
+        let ProvedActor::Person(proved) = &f.actor else {
+            return Err(AnswerNotAtHand::Withheld);
+        };
+        if !matches!(f.origin, Origin::Host) || !person_stands(read, proved) {
+            return Err(AnswerNotAtHand::Withheld);
+        }
+        let reach = normalize_reach(core_decls::grant::Reach::At(receipt.place));
+        if !decide_direct_for(read, proved.person, &receipt.verb, &receipt.place, &reach).is_open()
+        {
+            return Err(AnswerNotAtHand::Withheld);
+        }
         return Ok(());
     }
     let judged = judge_flight(gate, read, f, false).map_err(|_| AnswerNotAtHand::Withheld)?;
@@ -580,7 +821,7 @@ fn pause_after_in_force(read: &ReadState, chain: &core_scope::ParentChain) -> Va
     }
 }
 
-fn setting_is_open(read: &ReadState, key: &Name) -> bool {
+pub(crate) fn setting_is_open(read: &ReadState, key: &Name) -> bool {
     if crate::judge::mark_of_key(read, key).ok() != Some(SetBy::Risky) {
         return false;
     }

@@ -218,7 +218,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 "checkin.settlement",
                 classes::REVERSIBLE_WORK,
                 Undo::OneWay,
-                &asks,
+                &[effects::ASKS, effects::GRANTS],
                 &[],
                 ANSWER,
             ),
@@ -1017,4 +1017,5 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Vec<core_checkin::EraseEntry>>(Name::new("checkin.erase_entries"));
     w.form::<OpenSudoArgs>(Name::new("checkin.open_sudo_args"));
     w.form::<ModeChange>(Name::new("checkin.mode_change"));
+    super::opening_request::forms(w);
 }

@@ -10,8 +10,7 @@ use crate::types::{HeldId, Origin};
 use core_checkin::{AskRow, AskState, OpenAsk};
 use core_decls::grant::owner_open_key;
 use core_gate_read::opening::{
-    OpeningBinding, OpeningChoice, OpeningRequest, OpeningSource, OpeningTarget, REQUEST_OPENING,
-    normalize_reach,
+    OpeningBinding, OpeningChoice, OpeningRequest, OpeningTarget, REQUEST_OPENING, normalize_reach,
 };
 use core_pack_api::ActInput;
 use core_people::PersonId;
@@ -30,6 +29,53 @@ pub(super) fn self_person(f: &Flight, judged: &Judged) -> bool {
 
 pub(super) fn direct(f: &Flight, judged: &Judged) -> bool {
     matches!(f.origin, Origin::Host) && self_person(f, judged)
+}
+
+/// Exact standing predicate for `pack.list_verbs` marking `checkin.request_opening` (arguments
+/// left out): direct live human or agent acting for itself (with bound key when `ProofKind::Key`)
+/// at a valid place with a valid role table in force.
+pub(super) fn can_request_opening(read: &ReadState, f: &Flight, judged: &Judged) -> bool {
+    if !matches!(f.origin, Origin::Host) {
+        return false;
+    }
+    let ProvedActor::Person(proved) = &judged.actor else {
+        return false;
+    };
+    let people = &read.folded.people;
+    if !people.is_in(&proved.person)
+        || !matches!(
+            people.kind(&proved.person),
+            Some(core_people::PersonKind::Human | core_people::PersonKind::Agent)
+        )
+    {
+        return false;
+    }
+    if let core_people::ProofKind::Key { key, .. } = proved.kind
+        && people.person_of_key(&key) != Some(proved.person)
+    {
+        return false;
+    }
+    let holder = core_decls::grant::Holder::person(proved.person);
+    if judged.for_whom != holder || judged.power.holders != [holder] {
+        return false;
+    }
+    let Ok(chain) = crate::judge::parent_chain_of(read, &f.place) else {
+        return false;
+    };
+    let at = core_setting::ReadAt {
+        chain,
+        person: None,
+        machine: None,
+        item: None,
+        row: None,
+    };
+    core_setting::value_in_force(
+        &read.snapshot,
+        &read.tables.keys,
+        &core_grant::KEY_ROLE_TABLE,
+        &at,
+    )
+    .is_ok()
 }
 
 fn answerer(read: &ReadState, judged: &Judged, ask: &AskRow) -> Option<PersonId> {
@@ -60,7 +106,7 @@ fn matching_held(read: &ReadState, ask: &AskRow, open: &OpenAsk) -> Option<HeldA
     .then_some(held)
 }
 
-fn request_of(held: &HeldAct) -> Option<OpeningRequest> {
+pub(crate) fn request_of(held: &HeldAct) -> Option<OpeningRequest> {
     if held.verb != REQUEST_OPENING {
         return Some(OpeningRequest {
             key: owner_open_key(held.verb.as_str())?,
@@ -79,13 +125,12 @@ fn request_of(held: &HeldAct) -> Option<OpeningRequest> {
     rest.is_empty().then_some(request)
 }
 
-fn binding(
-    read: &ReadState,
-    owner: PersonId,
+pub(crate) fn local_slot(
+    view: &dyn core_rows::store::View,
     ask: &AskRow,
     held: &HeldAct,
-) -> Option<OpeningBinding> {
-    let mut request = request_of(held)?;
+) -> Option<(OpeningRequest, Binding, crate::kinds::opening::Joined)> {
+    let request = request_of(held)?;
     let reach = normalize_reach(ask.act.reach);
     let slot = Binding {
         requester: ask.asker,
@@ -98,18 +143,27 @@ fn binding(
     };
     // Reservations key the exact reach passed to reserve. At the log place
     // that can be the ask's At(place) or its equivalent Vault spelling.
-    let current = match join(&read.snapshot, &slot) {
-        Ok(joined) => joined,
-        Err(crate::kinds::opening::Error::Mismatch) if ask.act.reach != reach => join(
-            &read.snapshot,
-            &Binding {
+    match join(view, &slot) {
+        Ok(joined) => Some((request, slot, joined)),
+        Err(crate::kinds::opening::Error::Mismatch) if ask.act.reach != reach => {
+            let alt = Binding {
                 reach: ask.act.reach,
                 ..slot
-            },
-        )
-        .ok()?,
-        Err(_) => return None,
-    };
+            };
+            let joined = join(view, &alt).ok()?;
+            Some((request, alt, joined))
+        }
+        Err(_) => None,
+    }
+}
+
+pub(crate) fn binding_with_slot(
+    read: &ReadState,
+    owner: PersonId,
+    ask: &AskRow,
+    held: &HeldAct,
+) -> Option<(OpeningBinding, Binding)> {
+    let (mut request, slot, current) = local_slot(&read.snapshot, ask, held)?;
     if current.approval.is_some() {
         return None;
     }
@@ -121,7 +175,7 @@ fn binding(
         .into_iter()
         .filter_map(|(key, version)| Some((key, version?)))
         .collect();
-    Some(OpeningBinding {
+    let binding = OpeningBinding {
         vault: read.folded.vault.vault(),
         machine: read.machine,
         ask: ask.id,
@@ -130,16 +184,17 @@ fn binding(
         requester: ask.asker,
         fork: ask.fork,
         place: held.place,
-        reach,
-        source: OpeningSource::Direct,
+        reach: normalize_reach(ask.act.reach),
+        source: held.origin.opening_source(),
         proposal: held.call,
         request,
         effect: Some(held.effect),
         named,
-    })
+    };
+    Some((binding, slot))
 }
 
-fn local_write(read: &ReadState, binding: &OpeningBinding) -> bool {
+pub(crate) fn local_write(read: &ReadState, binding: &OpeningBinding) -> bool {
     let Some(target) = &binding.request.target else {
         return false;
     };
@@ -164,7 +219,7 @@ pub(super) fn seen(
     }
     let owner = answerer(read, judged, ask)?;
     let held = matching_held(read, ask, &open)?;
-    let binding = binding(read, owner, ask, &held)?;
+    let (binding, _) = binding_with_slot(read, owner, ask, &held)?;
     let mut preview = binding.preview().ok()?;
     let once = local_write(read, &binding);
     let always = preview.grant_terms.power.is_some()
@@ -177,7 +232,6 @@ pub(super) fn seen(
                 OpeningChoice::Deny => true,
             }
     });
-    preview.warning = "Once permits just this action; Always remains until ended".into();
     let mut seen = OpenAskSeen::from(open);
     show_held(&mut seen, &held);
     seen.opening = Some(preview);

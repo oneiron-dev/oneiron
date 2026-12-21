@@ -36,12 +36,31 @@ const CALL_NAME_PREFIX: &str = "checkin.opening.answer.v1:";
 /// Format version tag bound inside the canonical answer digest.
 const BINDING_FORMAT_VERSION: u64 = 1;
 
-/// Fixed engine-owned warning shown in every opening preview. Never interpolated with caller data.
-pub const ENGINE_WARNING: &str = concat!(
-    "Opening request from another caller. Review the key, reach, proposed Grant terms, ",
-    "and attached action below. The requester's note is unverified data and never sets any ",
-    "Setting key true."
+/// Fixed engine-owned warning for key-only opening requests (`target: None`).
+/// Never interpolated with caller data.
+pub const ENGINE_WARNING_KEY_ONLY: &str = concat!(
+    "Always opens every verb under this key to the requester, at the place shown, ",
+    "until you end it. The requester's note is not checked.",
 );
+
+/// Fixed engine-owned warning for opening requests with an attached act (`target: Some(_)`).
+/// Never interpolated with caller data.
+pub const ENGINE_WARNING_WITH_ACT: &str = concat!(
+    "Once permits only the action shown. Always opens every verb under this key to ",
+    "the requester, at the place shown, until you end it. The requester's note is not checked.",
+);
+
+/// Fixed engine-owned warning alias kept for existing callers (with-act text).
+pub const ENGINE_WARNING: &str = ENGINE_WARNING_WITH_ACT;
+
+/// Selects the fixed engine-owned warning text for an opening preview.
+pub fn engine_warning(has_target: bool) -> &'static str {
+    if has_target {
+        ENGINE_WARNING_WITH_ACT
+    } else {
+        ENGINE_WARNING_KEY_ONLY
+    }
+}
 
 /// Fixed engine-owned description of `ApproveAlways` Grant terms. Never interpolated with caller data.
 pub const GRANT_TERMS_SUMMARY: &str = concat!(
@@ -255,8 +274,8 @@ fn encode_named(fp: &mut Fingerprinter, named: &[(RowKey, Id)]) {
     }
 }
 
-fn encode_terms(fp: &mut Fingerprinter, key: &Name) {
-    fp.part(ENGINE_WARNING.as_bytes());
+fn encode_terms(fp: &mut Fingerprinter, key: &Name, has_target: bool) {
+    fp.part(engine_warning(has_target).as_bytes());
     fp.part(GRANT_TERMS_SUMMARY.as_bytes());
     fp.flag(false);
     let power = core_grant::judge::setting_key_power(key);
@@ -462,7 +481,7 @@ impl OpeningBinding {
         encode_target(&mut fp, self.request.target.as_ref());
         encode_optional_id(&mut fp, self.effect);
         encode_named(&mut fp, &self.named);
-        encode_terms(&mut fp, &self.request.key);
+        encode_terms(&mut fp, &self.request.key, self.request.target.is_some());
         encode_choice(&mut fp, choice);
         encode_proof(&mut fp, proof);
         format!("{CALL_NAME_PREFIX}{}", fp.finish().to_hex())
@@ -510,7 +529,7 @@ impl OpeningBinding {
             source: self.source.clone(),
             target,
             requester_reason: self.request.requester_reason.clone(),
-            warning: ENGINE_WARNING.to_string(),
+            warning: engine_warning(self.request.target.is_some()).to_string(),
             grant_terms,
             choices,
         })

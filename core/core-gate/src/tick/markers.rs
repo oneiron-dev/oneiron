@@ -313,6 +313,16 @@ fn retry_held(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// go, the window passed, gone ahead on silence; bound and spent are a go the Gate already used,
 /// and `resume_held` finds it spent, GA-4).
 fn is_go(ask: &AskRow) -> bool {
+    if core_checkin::ask::opening::is_opening(ask) {
+        return match ask.state {
+            AskState::Answered => ask
+                .settlement
+                .as_ref()
+                .is_some_and(|s| matches!(s.reply, Reply::ApproveOnce | Reply::ApproveAlways)),
+            AskState::Bound | AskState::Spent => true,
+            _ => false,
+        };
+    }
     match ask.state {
         AskState::Answered => ask.settlement.as_ref().is_some_and(|s| s.reply != Reply::Deny),
         AskState::WindowPassed | AskState::GoneAhead | AskState::Bound | AskState::Spent => true,

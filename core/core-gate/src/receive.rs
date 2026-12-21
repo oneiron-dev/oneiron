@@ -616,6 +616,9 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
         if let Some(id) = erased_entity(unit) {
             let gone = core_memory::holders_without(&*r, id);
             r.lay(Vec::new(), gone);
+            if let Ok(scrub) = crate::kinds::opening::erase(&*r, core_people::PersonId(id)) {
+                r.lay(Vec::new(), scrub);
+            }
         }
         report.taken += 1;
         if rebuild {
