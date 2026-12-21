@@ -2,32 +2,46 @@
 //! `program.land` (`program.owner_open.land`), with factual host-user provenance on every
 //! `ProcessRequest`.
 
+use core_gate::call::{closed_write, opening_key};
 use core_gate::commit::read_receipt;
 use core_gate::core_body::part_a::setting::SlotValue;
 use core_gate::core_body::part_b::{grant, machine};
+use core_gate::words::OPENING_REQUIRED;
 use core_gate::{CallAnswer, Receipt, ReceiptEnd};
 use core_grant::fold::{Give, TakeBack};
 use core_grant::{GrantId, GrantKind, GrantState, Holder, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{
-    owner_open_key, owner_open_setting_basis, pack_holder, powers, roles,
+    OwnerAccess, owner_open_key, owner_open_setting_basis, pack_holder, powers, roles,
 };
 use core_pack_api::decls::setting::{
     CompareRule, PlaceKind, SetBy, SettingPlace, Value, ValueType,
 };
-use core_pack_api::rows::scope::{Axis, Place};
+use core_pack_api::rows::memory::{
+    Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen as MemorySeen, TABLE_ENTITY,
+    WriteContext,
+};
+use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
+use core_pack_api::{
+    ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall,
+};
 use core_vault::log::log_place;
 use pack_program::forms::{
     HandInArgs, HandInReply, LandArgs, LandState, LandingSeen, ProcessAnswer, ProcessRequest,
-    RunArgs, Tree,
+    ReadingSeen, ReceiptRow, RunArgs, RunRow, State, Tree,
 };
-use pack_program::{HOST, LAND_SCRIPT, PATH, body, declaration, verbs, words};
-use pack_tasks::forms::{Brief, CreateArgs, Created, FinishArgs, Moved, TaskRef};
+use pack_program::{
+    HOST, LAND_SCRIPT, LANDING_ROW, PACK, PATH, RECEIPT_ROW, body, declaration, verbs, words,
+};
+use pack_tasks::forms::{Brief, CreateArgs, Created, FinishArgs, Moved, TaskRef, TaskSeen};
+use pack_tasks::state::TaskState;
+use pack_tasks::tree::Role;
 use pack_tasks::verbs as tasks;
 use proofs_host::{
     Answer, Build, LetIn, Route, Seen, Service, Vault, calling_pack, decode, done, refused,
-    setting_key_power,
+    refused_with_receipt, setting_key_power,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -424,7 +438,7 @@ fn check_hand_in_contract() {
             &hand_in_args(task.to_hex(), head),
             place,
         );
-        assert_eq!(refused(ans).word, words::NOT_THE_HOLDER);
+        assert_eq!(refused(ans).word, core_gate::words::OPENING_REQUIRED);
     }
     let after_closed: LandingSeen = v.owner(verbs::LANDING, &held_task.to_hex(), place);
     assert_eq!(after_closed.head, "head-owner");
@@ -439,7 +453,10 @@ fn check_hand_in_contract() {
         &hand_in_args(held_task.to_hex(), "head-limited-closed"),
         place,
     );
-    assert_eq!(refused(limited_closed).word, words::NOT_THE_HOLDER);
+    assert_eq!(
+        refused(limited_closed).word,
+        core_gate::words::OPENING_REQUIRED
+    );
 
     // 4. Wrong giver: distinct live non-Owner offering setting.key.program.owner_open.hand_in stays closed.
     let hand_in_power = setting_key_power(&hand_in_key()).expect("hand_in key power");
@@ -467,7 +484,7 @@ fn check_hand_in_contract() {
         &hand_in_args(held_task.to_hex(), "head-wrong-giver"),
         place,
     );
-    assert_eq!(refused(wrong_ans).word, words::NOT_THE_HOLDER);
+    assert_eq!(refused(wrong_ans).word, core_gate::words::OPENING_REQUIRED);
 
     // 7a. Sibling key separation: program.owner_open.land (both Grant and Setting) does NOT open program.hand_in.
     let land_power = setting_key_power(&land_key()).expect("land key power");
@@ -479,7 +496,10 @@ fn check_hand_in_contract() {
         &hand_in_args(held_task.to_hex(), "head-sibling"),
         place,
     );
-    assert_eq!(refused(sibling_ans).word, words::NOT_THE_HOLDER);
+    assert_eq!(
+        refused(sibling_ans).word,
+        core_gate::words::OPENING_REQUIRED
+    );
     set_vault_bool(&mut v, land_key(), false);
     take_back(&mut v, sibling_grant);
 
@@ -617,7 +637,10 @@ fn check_hand_in_contract() {
         &hand_in_args(held_task.to_hex(), "head-after-revoke"),
         place,
     );
-    assert_eq!(refused(after_revoke).word, words::NOT_THE_HOLDER);
+    assert_eq!(
+        refused(after_revoke).word,
+        core_gate::words::OPENING_REQUIRED
+    );
     let (still_holder_bytes, still_holder_rcpt) = done(
         v.call_as(
             &coord.key,
@@ -725,7 +748,7 @@ fn check_hand_in_contract() {
         &hand_in_args(held_task.to_hex(), "head-reclosed"),
         place,
     );
-    assert_eq!(refused(reclosed).word, words::NOT_THE_HOLDER);
+    assert_eq!(refused(reclosed).word, core_gate::words::OPENING_REQUIRED);
 
     // 7c. Eligible direct agent under its own direct Owner Grant succeeds; closed without it.
     let agent = register_agent(&mut v, "Helper");
@@ -736,7 +759,10 @@ fn check_hand_in_contract() {
         &hand_in_args(held_task.to_hex(), "head-agent-closed"),
         place,
     );
-    assert_eq!(refused(agent_closed).word, words::NOT_THE_HOLDER);
+    assert_eq!(
+        refused(agent_closed).word,
+        core_gate::words::OPENING_REQUIRED
+    );
 
     let g_agent = give(&mut v, agent, None, &[hand_in_power]);
     let agent_ans = v.call_as(
@@ -889,7 +915,10 @@ fn check_land_contract() {
         &land_args(w_unfenced.clone()),
         place,
     );
-    assert_eq!(refused(closed_land).word, words::RUN_NOT_FENCED);
+    assert_eq!(
+        refused(closed_land).word,
+        core_gate::words::OPENING_REQUIRED
+    );
     assert_eq!(port.lock().unwrap().requests.len(), ports_before);
     assert_eq!(
         v.owner::<_, LandingSeen>(verbs::LANDING, &w_unfenced, place)
@@ -923,7 +952,7 @@ fn check_land_contract() {
         &land_args(w_unfenced.clone()),
         place,
     );
-    assert_eq!(refused(wrong_land).word, words::RUN_NOT_FENCED);
+    assert_eq!(refused(wrong_land).word, core_gate::words::OPENING_REQUIRED);
     assert_eq!(port.lock().unwrap().requests.len(), ports_before);
 
     // 7a. Sibling key separation: program.owner_open.hand_in (Grant + Setting) does NOT open program.land.
@@ -936,7 +965,7 @@ fn check_land_contract() {
         &land_args(w_unfenced.clone()),
         place,
     );
-    assert_eq!(refused(sib_land).word, words::RUN_NOT_FENCED);
+    assert_eq!(refused(sib_land).word, core_gate::words::OPENING_REQUIRED);
     assert_eq!(port.lock().unwrap().requests.len(), ports_before);
     set_vault_bool(&mut v, hand_in_key(), false);
     take_back(&mut v, sib_grant);
@@ -1105,7 +1134,7 @@ fn check_land_contract() {
         &land_args(w_after_revoke.clone()),
         place,
     );
-    assert_eq!(refused(revoke_ans).word, words::RUN_NOT_FENCED);
+    assert_eq!(refused(revoke_ans).word, core_gate::words::OPENING_REQUIRED);
     assert_eq!(port.lock().unwrap().requests.len(), ports_before_revoke);
     verify_stored_receipt(
         &mut v,
@@ -1214,7 +1243,10 @@ fn check_land_contract() {
         &land_args(w_reclosed.clone()),
         place,
     );
-    assert_eq!(refused(reclosed_ans).word, words::RUN_NOT_FENCED);
+    assert_eq!(
+        refused(reclosed_ans).word,
+        core_gate::words::OPENING_REQUIRED
+    );
     assert_eq!(port.lock().unwrap().requests.len(), ports_before_reclosed);
 
     // 7c. Eligible direct agent under its own direct Owner Grant succeeds with owners == false.
@@ -1226,7 +1258,10 @@ fn check_land_contract() {
         &land_args(w_reclosed.clone()),
         place,
     );
-    assert_eq!(refused(agent_closed).word, words::RUN_NOT_FENCED);
+    assert_eq!(
+        refused(agent_closed).word,
+        core_gate::words::OPENING_REQUIRED
+    );
     assert_eq!(port.lock().unwrap().requests.len(), ports_before_reclosed);
 
     let g_agent = give(&mut v, agent, None, &[land_power]);
@@ -1289,4 +1324,872 @@ fn owner_key_program() {
     assert_declaration();
     check_hand_in_contract();
     check_land_contract();
+}
+
+fn open_vault_asking(service: &Service) -> Vault {
+    let program = declaration();
+    let tasks_decl = pack_tasks::declaration();
+    let build = Build::default()
+        .with_pack(tasks_decl.clone(), pack_tasks::body())
+        .with_pack(program.clone(), body())
+        .reaching(HOST, service);
+    let mut v = Vault::open(build);
+    v.install(&tasks_decl);
+    v.install(&program);
+    v
+}
+
+fn verify_stored_refused_receipt(
+    v: &mut Vault,
+    receipt: &Receipt,
+    expected_actor: Holder,
+    expected_verb: &Name,
+    expected_word: &Name,
+) {
+    v.close();
+    let snapshot = v.machine.closed_store().snapshot();
+    let stored = read_receipt(&snapshot, &receipt.id).expect("stored refused receipt");
+    v.reopen();
+    assert_eq!(stored.call, receipt.call);
+    assert_eq!(stored.actor, expected_actor);
+    assert_eq!(stored.for_whom, expected_actor);
+    assert_eq!(&stored.verb, expected_verb);
+    assert_eq!(stored.end, ReceiptEnd::Refused);
+    assert_eq!(stored.word.as_ref(), Some(expected_word));
+    assert!(stored.changed.iter().all(|k| !k.table.is_under(&PACK)));
+}
+
+fn assert_opening_refusal_shape(refusal: &Refusal, verb: &Name, key: &Name) {
+    assert_eq!(refusal.word, OPENING_REQUIRED);
+    assert_eq!(
+        refusal.why,
+        format!("An Owner opening is required for {key}.")
+    );
+    assert_eq!(opening_key(refusal, verb), Some(key.clone()));
+}
+
+fn assert_direct_opening_refusal(
+    v: &mut Vault,
+    answer: CallAnswer,
+    verb: &Name,
+    key: &Name,
+    expected_actor: Holder,
+) {
+    let (refusal, receipt) = refused_with_receipt(answer);
+    assert_opening_refusal_shape(&refusal, verb, key);
+    let receipt = receipt.expect("refused receipt recorded");
+    assert_eq!(receipt.end, ReceiptEnd::Refused);
+    assert_eq!(receipt.word, Some(OPENING_REQUIRED));
+    assert!(receipt.changed.iter().all(|k| !k.table.is_under(&PACK)));
+    verify_stored_refused_receipt(v, &receipt, expected_actor, verb, &OPENING_REQUIRED);
+}
+
+fn assert_held_then_opening_refusal(
+    v: &mut Vault,
+    answer: CallAnswer,
+    verb: &Name,
+    key: &Name,
+    expected_actor: Holder,
+) {
+    let CallAnswer::Held { held, receipt } = answer else {
+        panic!("expected held call under ask policy, got {answer:?}");
+    };
+    assert_eq!((&receipt.verb, receipt.end), (verb, ReceiptEnd::Held));
+    v.answer_the_ask_of(held);
+    let (receipts, refusals) = v.ticks_and_refusals(8);
+    let resumed_rcpt = receipts
+        .iter()
+        .find(|r| r.call == receipt.call && r.end == ReceiptEnd::Refused)
+        .expect("resumed held act recorded refused receipt");
+    assert_eq!(resumed_rcpt.word, Some(OPENING_REQUIRED));
+    assert!(
+        resumed_rcpt
+            .changed
+            .iter()
+            .all(|k| !k.table.is_under(&PACK))
+    );
+    verify_stored_refused_receipt(v, resumed_rcpt, expected_actor, verb, &OPENING_REQUIRED);
+    let resumed_refusal = refusals
+        .iter()
+        .find(|r| r.word == OPENING_REQUIRED)
+        .expect("resumed held act produced opening_required refusal");
+    assert_opening_refusal_shape(resumed_refusal, verb, key);
+}
+
+fn check_opening_signal_hand_in() {
+    let place = Place::whole_world(id(b"world-signal-hand-in"));
+    let inner = Place {
+        facet: Axis::One(id(b"facet-signal-hand-in")),
+        ..place
+    };
+    let (service, port) = start_process_service();
+    let mut v = open_vault(verbs::HAND_IN, &service);
+    let builder = v.let_in("Builder", Some(place));
+    let _builder_ord = ordinary_program_powers(&mut v, builder);
+    let coord = v.let_in("Coordinator", None);
+    let _coord_ord = ordinary_program_powers(&mut v, coord);
+    let limited = v.let_in("Limited", None);
+    let _limited_ord = give(&mut v, limited, None, &[verbs::HAND_IN, tasks::GET]);
+
+    let held_task = create_task(&mut v, place, "Held task", Vec::new());
+    let _held_attempt = take_task(&mut v, builder, place, held_task);
+    let unheld_task = create_task(&mut v, place, "Unheld task", Vec::new());
+    let closed_task = create_task(&mut v, place, "Closed task", Vec::new());
+    let closed_attempt = take_task(&mut v, builder, place, closed_task);
+    let _: Moved = decode(
+        &done(
+            v.call_signed(
+                &builder.key,
+                tasks::FINISH,
+                &FinishArgs {
+                    task: closed_task,
+                    attempt: Some(closed_attempt),
+                    result: "settled".to_string(),
+                    behind: None,
+                    judged: None,
+                },
+                place,
+            ),
+            &tasks::FINISH,
+        )
+        .0,
+    );
+    let _ = done(
+        v.owner_answer(
+            verbs::HAND_IN,
+            &hand_in_args(held_task.to_hex(), "head-initial"),
+            place,
+        ),
+        &verbs::HAND_IN,
+    );
+    let landing_before: LandingSeen = v.owner(verbs::LANDING, &held_task.to_hex(), place);
+    let reading_before: ReadingSeen = v.owner(verbs::READING, &held_task.to_hex(), place);
+    let ports_before = port.lock().unwrap().requests.len();
+
+    // 1a. Late form without wait: non-holder with tasks.task read reach (held, unheld, closed).
+    for (task, head) in [
+        (held_task, "head-closed-held"),
+        (unheld_task, "head-closed-unheld"),
+        (closed_task, "head-closed-done"),
+    ] {
+        let ans = v.call_as(
+            &coord.key,
+            verbs::HAND_IN,
+            &hand_in_args(task.to_hex(), head),
+            place,
+        );
+        assert_direct_opening_refusal(
+            &mut v,
+            ans,
+            &verbs::HAND_IN,
+            &hand_in_key(),
+            Holder::person(coord.person),
+        );
+    }
+    // Non-holder without tasks.task read reach on an existing task slot.
+    let limited_ans = v.call_as(
+        &limited.key,
+        verbs::HAND_IN,
+        &hand_in_args(held_task.to_hex(), "head-limited-closed"),
+        place,
+    );
+    assert_direct_opening_refusal(
+        &mut v,
+        limited_ans,
+        &verbs::HAND_IN,
+        &hand_in_key(),
+        Holder::person(limited.person),
+    );
+    assert_eq!(
+        v.owner::<_, LandingSeen>(verbs::LANDING, &held_task.to_hex(), place),
+        landing_before
+    );
+    assert_eq!(
+        v.owner::<_, ReadingSeen>(verbs::READING, &held_task.to_hex(), place),
+        reading_before
+    );
+    assert_eq!(port.lock().unwrap().requests.len(), ports_before);
+
+    // 2. Controls while K is closed: nested calls keep NOT_THE_HOLDER;
+    //    unrelated refusals keep their own words.
+    let nested_coord = call_nested(
+        &mut v,
+        Some(coord),
+        &hand_in_args(held_task.to_hex(), "head-nested-coord"),
+        place,
+    );
+    assert_eq!(
+        nested_coord.refused.as_deref(),
+        Some(words::NOT_THE_HOLDER.as_str())
+    );
+    let nested_owner = call_nested(
+        &mut v,
+        None,
+        &hand_in_args(held_task.to_hex(), "head-nested-owner"),
+        place,
+    );
+    assert_eq!(
+        nested_owner.refused.as_deref(),
+        Some(words::NOT_THE_HOLDER.as_str())
+    );
+    let inner_task = create_task(&mut v, inner, "Inner task", Vec::new());
+    let wrong_place = refused(v.call_as(
+        &coord.key,
+        verbs::HAND_IN,
+        &hand_in_args(inner_task.to_hex(), "head-wrong-place"),
+        place,
+    ));
+    assert_eq!(wrong_place.word, words::CLAIM_UNREAD);
+    assert_eq!(opening_key(&wrong_place, &verbs::HAND_IN), None);
+    let bad_input = refused(v.call(
+        Some(coord.key),
+        verbs::HAND_IN,
+        ActInput {
+            args: vec![0xff, 0xff, 0xff],
+            ..ActInput::default()
+        },
+        place,
+    ));
+    assert_eq!(bad_input.word, words::INPUT_UNREADABLE);
+    assert_eq!(opening_key(&bad_input, &verbs::HAND_IN), None);
+}
+
+fn check_opening_signal_land() {
+    let place = Place::whole_world(id(b"world-signal-land"));
+    let (service, port) = start_process_service();
+    let mut v = open_vault(verbs::LAND, &service);
+    let required = vec![REQ_CMD.to_string(), REQ_EXPECT.to_string()];
+    let coord = v.let_in("Coordinator", None);
+    let coord_ord = ordinary_program_powers(&mut v, coord);
+
+    // 1a. Late form without wait: unfenced-only passing receipt while K is closed.
+    let w_unfenced = prepare_work_with_run(
+        &mut v,
+        &port,
+        place,
+        "signal-unfenced",
+        "bbbb0001",
+        REQ_CMD,
+        REQ_EXPECT,
+        required.clone(),
+        None,
+    );
+    let landing_before: LandingSeen = v.owner(verbs::LANDING, &w_unfenced, place);
+    let ports_before = port.lock().unwrap().requests.len();
+    let ans = v.call_as(
+        &coord.key,
+        verbs::LAND,
+        &land_args(w_unfenced.clone()),
+        place,
+    );
+    assert_direct_opening_refusal(
+        &mut v,
+        ans,
+        &verbs::LAND,
+        &land_key(),
+        Holder::person(coord.person),
+    );
+    assert_eq!(port.lock().unwrap().requests.len(), ports_before);
+    assert_eq!(
+        v.owner::<_, LandingSeen>(verbs::LANDING, &w_unfenced, place),
+        landing_before
+    );
+
+    // 2. Controls while K is closed: nested calls keep RUN_NOT_FENCED;
+    //    unrelated refusals keep their own words.
+    let nested_coord = call_nested(&mut v, Some(coord), &land_args(w_unfenced.clone()), place);
+    assert_eq!(
+        nested_coord.refused.as_deref(),
+        Some(words::RUN_NOT_FENCED.as_str())
+    );
+    let nested_owner = call_nested(&mut v, None, &land_args(w_unfenced.clone()), place);
+    assert_eq!(
+        nested_owner.refused.as_deref(),
+        Some(words::RUN_NOT_FENCED.as_str())
+    );
+    assert_eq!(port.lock().unwrap().requests.len(), ports_before);
+
+    let not_handed_in = refused(v.call_as(
+        &coord.key,
+        verbs::LAND,
+        &land_args("never-handed-in".to_string()),
+        place,
+    ));
+    assert_eq!(not_handed_in.word, words::NOT_HANDED_IN);
+    assert_eq!(opening_key(&not_handed_in, &verbs::LAND), None);
+
+    let bad_input = refused(v.call(
+        Some(coord.key),
+        verbs::LAND,
+        ActInput {
+            args: vec![0xff, 0xff, 0xff],
+            ..ActInput::default()
+        },
+        place,
+    ));
+    assert_eq!(bad_input.word, words::INPUT_UNREADABLE);
+    assert_eq!(opening_key(&bad_input, &verbs::LAND), None);
+
+    let w_wrong_cmd = prepare_work_with_run(
+        &mut v,
+        &port,
+        place,
+        "signal-wrong-cmd",
+        "bbbb0002",
+        "other-command",
+        REQ_EXPECT,
+        required.clone(),
+        None,
+    );
+    let ports_before_wrong_cmd = port.lock().unwrap().requests.len();
+    let wrong_cmd = refused(v.call_as(&coord.key, verbs::LAND, &land_args(w_wrong_cmd), place));
+    assert_eq!(wrong_cmd.word, words::NOT_THE_REQUIRED_TEST);
+    assert_eq!(opening_key(&wrong_cmd, &verbs::LAND), None);
+    assert_eq!(port.lock().unwrap().requests.len(), ports_before_wrong_cmd);
+
+    let w_wrong_head = prepare_work_with_run(
+        &mut v,
+        &port,
+        place,
+        "signal-wrong-head",
+        "bbbb0003",
+        REQ_CMD,
+        REQ_EXPECT,
+        required.clone(),
+        None,
+    );
+    let _ = done(
+        v.owner_answer(
+            verbs::HAND_IN,
+            &hand_in_args(w_wrong_head.clone(), "cccc9999"),
+            place,
+        ),
+        &verbs::HAND_IN,
+    );
+    let ports_before_wrong_head = port.lock().unwrap().requests.len();
+    let wrong_head = refused(v.call_as(&coord.key, verbs::LAND, &land_args(w_wrong_head), place));
+    assert_eq!(wrong_head.word, words::NO_PASSED_RUN);
+    assert_eq!(opening_key(&wrong_head, &verbs::LAND), None);
+    assert_eq!(port.lock().unwrap().requests.len(), ports_before_wrong_head);
+
+    // Older fenced passing receipt alongside a newer unfenced passing receipt while K is closed:
+    // succeeds cleanly without signalling deny_opening.
+    let w_fallback = prepare_work_with_run(
+        &mut v,
+        &port,
+        place,
+        "signal-fallback",
+        "bbbb0004",
+        REQ_CMD,
+        REQ_EXPECT,
+        required,
+        Some(coord),
+    );
+    let wt_fallback = "/wt/signal-fallback";
+    let _ = done(
+        v.owner_answer(
+            verbs::RUN,
+            &run_args(w_fallback.clone(), wt_fallback, REQ_CMD, REQ_EXPECT),
+            place,
+        ),
+        &verbs::RUN,
+    );
+    drain_ticks(&mut v);
+    let (_, fallback_rcpt) = done(
+        v.call_as(
+            &coord.key,
+            verbs::LAND,
+            &land_args(w_fallback.clone()),
+            place,
+        ),
+        &verbs::LAND,
+    );
+    drain_ticks(&mut v);
+    let fallback_landed: LandingSeen = v.owner(verbs::LANDING, &w_fallback, place);
+    assert_eq!(fallback_landed.state, LandState::Landed);
+    verify_stored_receipt(
+        &mut v,
+        &fallback_rcpt,
+        Holder::person(coord.person),
+        verbs::LAND,
+        &[coord_ord],
+    );
+    let land_req = port
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .rev()
+        .find(|r| r.command == LAND_SCRIPT)
+        .cloned()
+        .expect("fallback land ProcessRequest");
+    assert!(!land_req.owners);
+    assert_eq!(land_req.actor, coord.person.0.to_hex());
+    assert!(
+        land_req
+            .env
+            .iter()
+            .any(|(k, v)| k == "LAND_FENCE" && v == "host.fence.linux_landlock_run"),
+        "fallback land must take the older fenced receipt"
+    );
+}
+
+fn check_opening_signal_under_ask_policy() {
+    let place = Place::whole_world(id(b"world-signal-ask"));
+    let (service, port) = start_process_service();
+    let mut v = open_vault_asking(&service);
+    let required = vec![REQ_CMD.to_string(), REQ_EXPECT.to_string()];
+
+    let builder = v.let_in("Builder", None);
+    let builder_take = give(
+        &mut v,
+        builder,
+        Some(roles::MEMBER),
+        &[powers::READ, tasks::GET, tasks::TAKE],
+    );
+    let asker = v.let_in("Asker", None);
+    let _asker_ord = give(
+        &mut v,
+        asker,
+        None,
+        &[
+            powers::READ,
+            tasks::GET,
+            verbs::HAND_IN,
+            verbs::LAND,
+            verbs::LANDING,
+        ],
+    );
+    let limited_asker = v.let_in("LimitedAsker", None);
+    let _lim_ord = give(&mut v, limited_asker, None, &[verbs::HAND_IN, tasks::GET]);
+
+    let held_task = create_task(&mut v, place, "Ask held task", Vec::new());
+    let _ = take_task(&mut v, builder, place, held_task);
+    take_back(&mut v, builder_take);
+    let _ = done(
+        v.owner_answer(
+            verbs::HAND_IN,
+            &hand_in_args(held_task.to_hex(), "head-ask-initial"),
+            place,
+        ),
+        &verbs::HAND_IN,
+    );
+    let hand_in_before: LandingSeen = v.owner(verbs::LANDING, &held_task.to_hex(), place);
+    let reading_before: ReadingSeen = v.owner(verbs::READING, &held_task.to_hex(), place);
+
+    // Closed non-holder program.hand_in under ask policy (with and without tasks.task read reach):
+    // first answer stays held; after the ask's go, resumed act ends in
+    // gate.opening_required + K with zero writes.
+    let held_hi = v.call_as(
+        &asker.key,
+        verbs::HAND_IN,
+        &hand_in_args(held_task.to_hex(), "head-ask-closed"),
+        place,
+    );
+    assert_held_then_opening_refusal(
+        &mut v,
+        held_hi,
+        &verbs::HAND_IN,
+        &hand_in_key(),
+        Holder::person(asker.person),
+    );
+    let held_lim = v.call_as(
+        &limited_asker.key,
+        verbs::HAND_IN,
+        &hand_in_args(held_task.to_hex(), "head-ask-limited-closed"),
+        place,
+    );
+    assert_held_then_opening_refusal(
+        &mut v,
+        held_lim,
+        &verbs::HAND_IN,
+        &hand_in_key(),
+        Holder::person(limited_asker.person),
+    );
+    assert_eq!(
+        v.owner::<_, LandingSeen>(verbs::LANDING, &held_task.to_hex(), place),
+        hand_in_before
+    );
+    assert_eq!(
+        v.owner::<_, ReadingSeen>(verbs::READING, &held_task.to_hex(), place),
+        reading_before
+    );
+
+    // Closed unfenced-only program.land under ask policy:
+    // first answer stays held; after the ask's go, resumed act ends in
+    // gate.opening_required + K with zero port request or landing write.
+    let w_ask_land = prepare_work_with_run(
+        &mut v, &port, place, "ask-land", "dddd0001", REQ_CMD, REQ_EXPECT, required, None,
+    );
+    let land_before: LandingSeen = v.owner(verbs::LANDING, &w_ask_land, place);
+    let ports_before = port.lock().unwrap().requests.len();
+    let held_land = v.call_as(
+        &asker.key,
+        verbs::LAND,
+        &land_args(w_ask_land.clone()),
+        place,
+    );
+    assert_held_then_opening_refusal(
+        &mut v,
+        held_land,
+        &verbs::LAND,
+        &land_key(),
+        Holder::person(asker.person),
+    );
+    assert_eq!(port.lock().unwrap().requests.len(), ports_before);
+    assert_eq!(
+        v.owner::<_, LandingSeen>(verbs::LANDING, &w_ask_land, place),
+        land_before
+    );
+
+    // 3a. Opened caller STILL waits under an ask policy, and succeeds after the ask's go.
+    let hand_in_power = setting_key_power(&hand_in_key()).expect("hand_in key power");
+    let land_power = setting_key_power(&land_key()).expect("land key power");
+    let _g_open = give(&mut v, asker, None, &[hand_in_power, land_power]);
+
+    let open_hi = v.call_as(
+        &asker.key,
+        verbs::HAND_IN,
+        &hand_in_args(held_task.to_hex(), "head-ask-opened"),
+        place,
+    );
+    let CallAnswer::Held {
+        held: open_hi_held,
+        receipt: open_hi_rcpt,
+    } = open_hi
+    else {
+        panic!("expected opened hand_in to wait under ask policy, got {open_hi:?}");
+    };
+    v.answer_the_ask_of(open_hi_held);
+    let resumed_hi = v.ticks(8);
+    assert!(
+        resumed_hi
+            .iter()
+            .any(|r| r.call == open_hi_rcpt.call && r.end == ReceiptEnd::Applied),
+        "opened hand_in should apply after ask's go"
+    );
+    assert_eq!(
+        v.owner::<_, LandingSeen>(verbs::LANDING, &held_task.to_hex(), place)
+            .head,
+        "head-ask-opened"
+    );
+
+    let open_land = v.call_as(
+        &asker.key,
+        verbs::LAND,
+        &land_args(w_ask_land.clone()),
+        place,
+    );
+    let CallAnswer::Held {
+        held: open_land_held,
+        receipt: open_land_rcpt,
+    } = open_land
+    else {
+        panic!("expected opened land to wait under ask policy, got {open_land:?}");
+    };
+    v.answer_the_ask_of(open_land_held);
+    let resumed_land = v.ticks(8);
+    assert!(
+        resumed_land
+            .iter()
+            .any(|r| r.call == open_land_rcpt.call && r.end == ReceiptEnd::IntentWritten),
+        "opened land should write intent after ask's go"
+    );
+    drain_ticks(&mut v);
+    assert_eq!(
+        v.owner::<_, LandingSeen>(verbs::LANDING, &w_ask_land, place)
+            .state,
+        LandState::Landed
+    );
+}
+
+struct NoMemoryBench;
+
+impl MemoryCalls for NoMemoryBench {
+    fn put_record(
+        &self,
+        _: &dyn View,
+        _: &KindDecl,
+        _: &WriteContext,
+        _: NewRecord,
+    ) -> Result<(RecordId, Batch), Refusal> {
+        Err(Refusal::new(words::CLAIM_UNREAD, "no memory in bench"))
+    }
+    fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
+        Err(Refusal::new(words::CLAIM_UNREAD, "no memory in bench"))
+    }
+    fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
+        None
+    }
+    fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<MemorySeen> {
+        Vec::new()
+    }
+    fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+        Vec::new()
+    }
+}
+
+struct NoGateBench {
+    rows: BTreeMap<RowKey, Row>,
+    task_seen: Option<TaskSeen>,
+}
+
+impl View for NoGateBench {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.rows.get(key).cloned()
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.rows
+            .iter()
+            .filter(|(k, _)| k.table == *table && k.key.starts_with(prefix))
+            .map(|(k, r)| (k.key.clone(), r.clone()))
+            .collect()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+impl CoreCalls for NoGateBench {
+    fn owners(&self) -> Result<Vec<Id>, Refusal> {
+        Ok(vec![id(b"bench-owner")])
+    }
+    fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+        if *verb == tasks::GET {
+            if let Some(seen) = &self.task_seen {
+                return InnerCall::Done(postcard::to_allocvec(seen).expect("TaskSeen bytes"));
+            }
+            return InnerCall::Refused(Refusal::new(pack_tasks::words::NO_SUCH_TASK, "absent"));
+        }
+        InnerCall::Refused(Refusal::new(words::CLAIM_UNREAD, "no verb in bench"))
+    }
+    fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+        PortAnswer::Refused(Refusal::new(words::CLAIM_UNREAD, "no port in bench"))
+    }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
+    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+        Err(Refusal::new(words::CLAIM_UNREAD, "no blob in bench"))
+    }
+    fn read_blob(
+        &self,
+        _: &dyn View,
+        _: &RowKey,
+        _: &BlobHash,
+        _: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(words::CLAIM_UNREAD, "no blob in bench"))
+    }
+    fn memory(&self) -> &dyn MemoryCalls {
+        &NoMemoryBench
+    }
+}
+
+fn check_no_gate_bench() {
+    let decl = declaration();
+    let hand_in_decl = decl
+        .verbs
+        .iter()
+        .find(|v| v.name == verbs::HAND_IN)
+        .expect("hand_in verb decl");
+    let land_decl = decl
+        .verbs
+        .iter()
+        .find(|v| v.name == verbs::LAND)
+        .expect("land verb decl");
+
+    let place = Place::whole_world(id(b"bench-world"));
+    let actor = Holder::person(id(b"bench-caller"));
+    let other_holder = id(b"bench-other-holder");
+    let task_id = id(b"bench-task");
+    let work = task_id.to_hex();
+    let at = Moment(1);
+    let cx = ActContext {
+        actor,
+        for_whom: actor,
+        place,
+        settings: Default::default(),
+        at,
+        act: id(b"bench-act"),
+        scope: ScopeValue::nothing(actor.id, at),
+    };
+    let stamp = Stamp {
+        who: other_holder,
+        when: at,
+        basis: id(b"bench-basis"),
+        machine: id(b"bench-machine"),
+    };
+
+    // 3b-1. No-Gate bench hand_in (visible non-holder task) -> program.not_the_holder verbatim.
+    let task_seen = TaskSeen {
+        task: task_id,
+        line: "Bench task".to_string(),
+        role: Role::Task,
+        state: TaskState::Taken,
+        ready: true,
+        parent: None,
+        waits_on: Vec::new(),
+        due: None,
+        type_ref: None,
+        owner: None,
+        assignee: Some(other_holder),
+        holder: Some(other_holder),
+        attempt: Some(id(b"bench-attempt")),
+        partner: None,
+        open_to_take: false,
+        watch: false,
+        blocked_on: Vec::new(),
+        fork: None,
+        brief: None,
+        result: None,
+        ask: None,
+        key: RowKey::by_id(TABLE_ENTITY, task_id),
+        done_at: None,
+    };
+    let bench_hi = NoGateBench {
+        rows: BTreeMap::new(),
+        task_seen: Some(task_seen),
+    };
+    let hi_input = ActInput {
+        args: postcard::to_allocvec(&hand_in_args(work.clone(), "eeee0001")).unwrap(),
+        ..ActInput::default()
+    };
+    let err_hi = body()
+        .call(
+            &verbs::HAND_IN,
+            &cx,
+            &bench_hi,
+            &hi_input.encode(),
+            &bench_hi,
+        )
+        .expect_err("no-Gate hand_in non-holder refuses");
+    assert_eq!(err_hi.word, words::NOT_THE_HOLDER);
+    assert_eq!(opening_key(&err_hi, &verbs::HAND_IN), None);
+    assert_eq!(
+        closed_write(hand_in_decl, OwnerAccess::Closed, &err_hi),
+        None
+    );
+
+    // 3b-2. No-Gate bench hand_in (hidden task slot without read reach) -> program.not_the_holder verbatim.
+    let existing_landing = LandingSeen {
+        work: work.clone(),
+        repo: "/repo/bench".to_string(),
+        branch: "row/bench".to_string(),
+        head: "eeee0000".to_string(),
+        handed_in_by: other_holder,
+        state: LandState::HandedIn,
+        reads: "handed in".to_string(),
+        target: None,
+        remote: None,
+        landed_by: None,
+        machine: None,
+        commit: None,
+        scan: None,
+        hits: Vec::new(),
+        files: Vec::new(),
+        why: None,
+        receipt: None,
+        after: None,
+        grade: None,
+        attempt: Some(id(b"bench-attempt")),
+    };
+    let mut rows = BTreeMap::new();
+    rows.insert(
+        RowKey::new(LANDING_ROW, work.as_bytes().to_vec()),
+        Row {
+            kind: LANDING_ROW,
+            place,
+            stamp: stamp.clone(),
+            body: postcard::to_allocvec(&existing_landing).unwrap(),
+            readers: None,
+        },
+    );
+    let bench_hidden = NoGateBench {
+        rows: rows.clone(),
+        task_seen: None,
+    };
+    let err_hidden = body()
+        .call(
+            &verbs::HAND_IN,
+            &cx,
+            &bench_hidden,
+            &hi_input.encode(),
+            &bench_hidden,
+        )
+        .expect_err("no-Gate hidden task slot refuses");
+    assert_eq!(err_hidden.word, words::NOT_THE_HOLDER);
+    assert_eq!(opening_key(&err_hidden, &verbs::HAND_IN), None);
+    assert_eq!(
+        closed_write(hand_in_decl, OwnerAccess::Closed, &err_hidden),
+        None
+    );
+
+    // 3b-3. No-Gate bench land (unfenced-only passing receipt) -> program.run_not_fenced verbatim.
+    let receipt_row = ReceiptRow {
+        receipt: id(b"bench-receipt").to_hex(),
+        number: 1,
+        run: RunRow {
+            asked: run_args(work.clone(), "/wt/bench", REQ_CMD, REQ_EXPECT),
+            who: id(b"bench-owner"),
+            machine: Some(id(b"bench-machine")),
+            state: State::Ended,
+            exit: Some(0),
+            millis: 1,
+            last_lines: vec![REQ_EXPECT.to_string()],
+            last_error_lines: Vec::new(),
+            not_started: None,
+        },
+        tree: Some(Tree {
+            commit: "eeee0000".to_string(),
+            changed: false,
+        }),
+        fence: None,
+        admitted: None,
+    };
+    let mut rcpt_key = work.as_bytes().to_vec();
+    rcpt_key.push(0);
+    rcpt_key.extend_from_slice(&1u32.to_be_bytes());
+    rcpt_key.extend_from_slice(&id(b"bench-receipt").to_stored());
+    rows.insert(
+        RowKey::new(RECEIPT_ROW, rcpt_key),
+        Row {
+            kind: RECEIPT_ROW,
+            place,
+            stamp,
+            body: postcard::to_allocvec(&receipt_row).unwrap(),
+            readers: None,
+        },
+    );
+    let bench_land = NoGateBench {
+        rows,
+        task_seen: None,
+    };
+    let land_input = ActInput {
+        args: postcard::to_allocvec(&land_args(work)).unwrap(),
+        ..ActInput::default()
+    };
+    let err_land = body()
+        .call(
+            &verbs::LAND,
+            &cx,
+            &bench_land,
+            &land_input.encode(),
+            &bench_land,
+        )
+        .expect_err("no-Gate land unfenced refuses");
+    assert_eq!(err_land.word, words::RUN_NOT_FENCED);
+    assert_eq!(opening_key(&err_land, &verbs::LAND), None);
+    assert_eq!(
+        closed_write(land_decl, OwnerAccess::Closed, &err_land),
+        None
+    );
+}
+
+#[test]
+fn opening_signal_program() {
+    check_opening_signal_hand_in();
+    check_opening_signal_land();
+    check_opening_signal_under_ask_policy();
+    check_no_gate_bench();
 }

@@ -544,32 +544,39 @@ impl ProgramBody {
             };
             return Ok((Some(accepted), Some(attempt), false));
         }
-        if core.owner_access().is_open() {
+        let nested = core.called_by_a_body();
+        if !nested && core.owner_access().is_open() {
             return Ok((Self::accepted_from(seen), None, true));
         }
         // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled: the
         // states 5 to 7 of `tasks`' TaskState) is handed in by nobody, its holder's try set aside by the close.
-        if (5..=7).contains(&seen.state) {
+        let refusal = if (5..=7).contains(&seen.state) {
             let state = ["done", "failed", "cancelled"][seen.state as usize - 5];
-            return Err(Refusal::new(
+            Refusal::new(
                 words::NOT_THE_HOLDER,
                 format!(
                     "the task {work} is closed (it reads as {state}): nobody holds it to hand in; nothing was handed in"
                 ),
-            ));
+            )
+        } else {
+            Refusal::new(
+                words::NOT_THE_HOLDER,
+                match seen.holder {
+                    Some(holder) => format!(
+                        "the task {work} is held by {}: only its holder hands it in; nothing was handed in",
+                        holder.to_hex()
+                    ),
+                    None => format!(
+                        "nobody holds the task {work}: take it first (tasks.take), then hand it in; nothing was handed in"
+                    ),
+                },
+            )
+        };
+        if nested {
+            Err(refusal)
+        } else {
+            Err(core.deny_opening(refusal))
         }
-        Err(Refusal::new(
-            words::NOT_THE_HOLDER,
-            match seen.holder {
-                Some(holder) => format!(
-                    "the task {work} is held by {}: only its holder hands it in; nothing was handed in",
-                    holder.to_hex()
-                ),
-                None => format!(
-                    "nobody holds the task {work}: take it first (tasks.take), then hand it in; nothing was handed in"
-                ),
-            },
-        ))
     }
 
     fn hand_in(
@@ -625,13 +632,15 @@ impl ProgramBody {
         };
         match crate::hand_ins::accept(cx, view, claim, owners_open, landing.clone(), make_batch()) {
             Ok(answer) => Ok(answer),
-            Err(refusal)
-                if !owners_open
-                    && refusal.word == words::NOT_THE_HOLDER
-                    && core.owner_access().is_open() =>
-            {
-                let retry_batch = make_batch();
-                crate::hand_ins::accept(cx, view, None, true, landing, retry_batch)
+            Err(refusal) if !owners_open && refusal.word == words::NOT_THE_HOLDER => {
+                if core.called_by_a_body() {
+                    Err(refusal)
+                } else if core.owner_access().is_open() {
+                    let retry_batch = make_batch();
+                    crate::hand_ins::accept(cx, view, None, true, landing, retry_batch)
+                } else {
+                    Err(core.deny_opening(refusal))
+                }
             }
             Err(refusal) => Err(refusal),
         }
@@ -1004,19 +1013,28 @@ impl ProgramBody {
             .filter(|r| required.is_none_or(|test| test.is_run_of(&r.run)))
             .collect();
         if let Some(newest) = of_test.last() {
-            if newest.fence.is_some() || core.owner_access().is_open() {
+            if newest.fence.is_some() {
+                return Ok((***newest).clone());
+            }
+            let nested = core.called_by_a_body();
+            if !nested && core.owner_access().is_open() {
                 return Ok((***newest).clone());
             }
             if let Some(fenced) = of_test.iter().rev().find(|r| r.fence.is_some()) {
                 return Ok((***fenced).clone());
             }
-            return Err(Refusal::new(
+            let refusal = Refusal::new(
                 words::RUN_NOT_FENCED,
                 format!(
                     "the passed run {} of the handed-in head {} under the work id {} names no fence: it ran outside the sandbox runner; run the done command again (program.run runs it behind host.fence.linux_landlock_run), then land; nothing was merged or pushed",
                     newest.number, landing.head, landing.work
                 ),
-            ));
+            );
+            return if nested {
+                Err(refusal)
+            } else {
+                Err(core.deny_opening(refusal))
+            };
         }
         if let (Some(test), true, false) = (required, of_test.is_empty(), passing.is_empty()) {
             let ran: Vec<String> = passing
