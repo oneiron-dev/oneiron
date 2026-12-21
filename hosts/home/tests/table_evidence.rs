@@ -321,6 +321,7 @@ fn populate(v: &mut Vault, forms: &Forms) -> Id {
             ask,
             option: "yes".into(),
             evidence: vec![],
+            text: None,
         },
         place(),
     );
