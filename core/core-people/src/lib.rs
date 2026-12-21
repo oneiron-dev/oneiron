@@ -159,6 +159,9 @@ pub struct PeoplePart {
     /// Card T23-FIRST-KEY: every sudo mark folded ([`acts::KIND_SUDO_MARK`]), with the key that signed it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sudo_marks: BTreeMap<ActId, (acts::SudoMark, PublicKey)>,
+    /// Whose power to add people was judged at each person's first admission. Never authority.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    brought_by: BTreeMap<PersonId, PersonId>,
 }
 
 impl PeoplePart {
@@ -180,6 +183,16 @@ impl PeoplePart {
     }
     pub fn is_in(&self, person: &PersonId) -> bool {
         self.standing(person) == Some(Standing::In)
+    }
+    /// Who brought this person in, even if the one who brought them in is now out.
+    pub fn brought_by(&self, person: &PersonId) -> Option<PersonId> {
+        self.brought_by.get(person).copied()
+    }
+    fn admit_by(&mut self, person: PersonId, kind: PersonKind, by: Option<PersonId>) {
+        if !self.persons.contains_key(&person) && let Some(by) = by {
+            self.brought_by.entry(person).or_insert(by);
+        }
+        self.admit(person, kind);
     }
     /// A person comes in (or comes back in).
     pub fn admit(&mut self, person: PersonId, kind: PersonKind) {

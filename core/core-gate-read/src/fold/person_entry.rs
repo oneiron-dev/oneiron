@@ -50,6 +50,7 @@ pub(super) fn fold_people(
         // (whose signer is a key nobody knew before it).
         let judged_for =
             core_people::acts::power_judged_for(&s.people, act).or_else(|| signer_person(s, act));
+        h.judged_for = judged_for;
         h.power = match (power, judged_for) {
             (Some(p), Some(person)) => person_holds(s, act, person, &p),
             _ => Power::Lacks,

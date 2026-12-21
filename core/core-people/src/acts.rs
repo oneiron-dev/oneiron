@@ -230,6 +230,8 @@ pub struct Handed {
     /// key vouched for another person, to add people. Read only by those.
     // TRIAL[people-11]: the frame names the actor since card T23 (`ActBody::actor`); the Gate fills this for the person People's answer proves once its sign step names the actor.
     pub power: Power,
+    /// The person the Gate judged `power` for, to record who brought a person in.
+    pub judged_for: Option<PersonId>,
     /// Grant's: is the person the act is about an Owner, at the act's parents.
     pub person_is_owner: bool,
     /// Grant's: was the person whose power is judged ([`power_judged_for`]; else the person the signer
@@ -281,6 +283,7 @@ impl Handed {
         Handed {
             rooting,
             power: Power::Lacks,
+            judged_for: None,
             person_is_owner: false,
             signer_is_owner: None,
             person_is_last_owner: false,
@@ -821,7 +824,7 @@ fn admitted(p: &mut PeoplePart, act: &SignedAct, a: Admitted, h: &Handed) -> Res
     if from == PersonState::In {
         return refuse(words::ALREADY_ON_ROSTER, "the person is already in: one record per person");
     }
-    if a.rooting {
+    let by = if a.rooting {
         // The rows the first commit wrote, signed by the root in the rooting commit: only by the
         // root, and only before any key is on the roster, so our host cannot admit anyone later
         // by this path (VA-7).
@@ -838,6 +841,7 @@ fn admitted(p: &mut PeoplePart, act: &SignedAct, a: Admitted, h: &Handed) -> Res
         if a.first && p.first.is_some_and(|f| f != a.person) {
             return refuse(words::NOT_THE_ROOTING, "the vault has another first person");
         }
+        None
     } else {
         if a.first {
             return refuse(words::NOT_THE_ROOTING, "only the rooting admits the first person");
@@ -848,8 +852,9 @@ fn admitted(p: &mut PeoplePart, act: &SignedAct, a: Admitted, h: &Handed) -> Res
         // The accept move has closed the invitation in this same commit (Invited -> In).
         let from = if from == PersonState::Outside { PersonState::Invited } else { from };
         PERSON_LIFE.go(from, PersonMove::Accept, PersonState::In)?;
-    }
-    p.admit(a.person, a.kind);
+        h.judged_for.or_else(|| power_judged_for(p, act))
+    };
+    p.admit_by(a.person, a.kind, by);
     if a.first {
         p.first = Some(a.person);
         p.first_admission.get_or_insert(FirstAdmission { act: act.id(), root: act.body.signer, person: a.person });
@@ -1373,7 +1378,7 @@ fn invitee_accepted(p: &mut PeoplePart, act: &SignedAct, a: InviteeAccepted, h: 
     // The invitation's own row closed in the commit of the accept (Invited -> In).
     PERSON_LIFE.go(PersonState::Invited, PersonMove::Accept, PersonState::In)?;
     OWNER_KEY_LIFE.go(KeyState::None, KeyMove::Enrol, KeyState::With)?;
-    p.admit(t.person, t.kind);
+    p.admit_by(t.person, t.kind, h.judged_for.or(Some(t.inviter)));
     p.roster.insert(
         a.key,
         KeyRecord {
@@ -1471,7 +1476,7 @@ fn invitee_accepted_by_account(p: &mut PeoplePart, act: &SignedAct, a: InviteeAc
         return refuse(words::NOT_AN_OWNER_KEY, "an invitation to be an Owner asks for a key");
     }
     PERSON_LIFE.go(PersonState::Invited, PersonMove::Accept, PersonState::In)?;
-    p.admit(t.person, t.kind);
+    p.admit_by(t.person, t.kind, h.judged_for.or(Some(t.inviter)));
     p.accounts.insert(t.person, crate::AccountBound { machine: t.machine, subject: a.subject, by: Some(act.id()) });
     p.accepted.insert(t.invitation);
     Ok(())

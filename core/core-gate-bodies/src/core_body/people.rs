@@ -145,12 +145,14 @@ pub struct HoldArgs {
     pub hold: ActId,
 }
 
-/// `people.read`: who is in, with their kind.
+/// `people.read`: who is in, with their kind, label and who brought them in when known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoIsIn {
     pub people: Vec<(PersonId, PersonKind)>,
     #[serde(default)]
     pub labels: Vec<(PersonId, String)>,
+    #[serde(default)]
+    pub brought_by: Vec<(PersonId, PersonId)>,
 }
 
 // --- Declarations -----------------------------------------------------------------------------
@@ -516,7 +518,15 @@ fn read_who_is_in(
             (*p, label)
         })
         .collect();
-    let answer = WhoIsIn { people, labels };
+    let brought_by = people
+        .iter()
+        .filter_map(|(p, _)| part.brought_by(p).map(|by| (*p, by)))
+        .collect();
+    let answer = WhoIsIn {
+        people,
+        labels,
+        brought_by,
+    };
     Ok(CoreAnswer {
         output: output(&answer),
         batch: Batch::new(),
