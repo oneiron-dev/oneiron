@@ -46,6 +46,7 @@ use std::cell::{Cell, RefCell};
 
 mod home_reads;
 mod model_reads;
+pub(crate) mod opening;
 pub(crate) mod runner;
 mod seat;
 
@@ -256,6 +257,8 @@ pub(crate) struct GateCalls<'g> {
     plain_carry_work: Option<core_run::WorkId>,
     /// Gate-proved active agent run exposed by `CoreCalls::agent_run`.
     agent_run: Option<core_pack_api::body::AgentRun>,
+    /// Trusted Gate-only provenance when this outer act is a direct sole-Owner caller program.
+    outer_program_owner: Option<opening::OuterProgramOwner>,
     /// Marks the live execution span of a pack body for forwarded run-cut provenance.
     _cut_body_scope: super::run_cut::PackBodyScope,
 }
@@ -326,6 +329,7 @@ impl<'g> GateCalls<'g> {
             run_cut: None,
             plain_carry_work: None,
             agent_run: None,
+            outer_program_owner: None,
             _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
         }
     }
@@ -353,6 +357,16 @@ impl<'g> GateCalls<'g> {
             random: (random, Cell::new(0)),
             calling,
             run,
+            ..self
+        }
+    }
+    /// Trusted sole-Owner caller-program provenance for `InnerCaller::Program` opening holds.
+    pub(crate) fn with_outer_program_owner(
+        self,
+        outer_program_owner: Option<opening::OuterProgramOwner>,
+    ) -> GateCalls<'g> {
+        GateCalls {
+            outer_program_owner,
             ..self
         }
     }
@@ -900,7 +914,9 @@ impl<'g> GateCalls<'g> {
         at: Option<Place>,
         forward: Option<(crate::types::CarriedBy, CallId)>,
     ) -> InnerCall {
-        let (chain, of_first) = caller.into().with_proof(self.of_first);
+        let caller = caller.into();
+        let is_program = matches!(&caller, InnerCaller::Program(_));
+        let (chain, of_first) = caller.with_proof(self.of_first);
         let (fills, slot) = fills.unzip();
         let (forward, forward_call) = forward.unzip();
         let forwarded = forward.is_some();
@@ -940,10 +956,17 @@ impl<'g> GateCalls<'g> {
             body_began: body_began.clone(),
             ..Default::default()
         };
+        let program_opening = if is_program && !forwarded {
+            self.outer_program_owner
+                .map(opening::OuterProgramOwner::to_program_opening)
+        } else {
+            None
+        };
         let from_outer = super::FromOuter {
             scope: self.scope,
             run_cut: self.run_cut,
             plain_carry_work: self.plain_carry_work,
+            program_opening,
             ..from_outer
         };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
@@ -1823,12 +1846,25 @@ impl CoreCalls for GateCalls<'_> {
     fn call_as_caller(&self, verb: &Name, input: &[u8]) -> InnerCall {
         let caller = match self.program_caller(verb) {
             Ok(caller) => caller,
+            Err(refusal) if refusal.word == carry::words::DIRECT_ONLY => {
+                return opening::call_direct_only(self, verb, input);
+            }
             Err(refusal) => return InnerCall::Refused(refusal),
         };
-        match self.placed(verb, input) {
-            Ok((input, at)) => self.inner_act(verb, input, caller, None, None, at, None),
-            Err(refusal) => InnerCall::Refused(refusal),
+        let (input, at) = match self.placed(verb, input) {
+            Ok(pair) => pair,
+            Err(refusal) => return InnerCall::Refused(refusal),
+        };
+        if self.outer_program_owner.is_some()
+            && !opening::is_replaying_inner(self, verb, &input)
+            && self
+                .gate
+                .try_borrow()
+                .is_ok_and(|gate| opening::has_outstanding_hold(&gate.store.snapshot(), self.outer))
+        {
+            return InnerCall::Refused(opening::concurrent_hold_refusal());
         }
+        self.inner_act(verb, input, caller, None, None, at, None)
     }
 
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {

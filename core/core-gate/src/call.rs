@@ -763,6 +763,8 @@ pub(crate) struct FromOuter {
     pub(crate) original_launch_place: Option<Place>,
     /// Request digest computed on unwrapped input bytes so unwrapping never looks like a rewrite.
     pub(crate) unwrapped_request: Option<Id>,
+    /// Trusted sole-Owner caller-program opening provenance (`InnerCaller::Program` only).
+    pub(crate) program_opening: Option<nested::opening::ProgramOpeningOrigin>,
 }
 
 impl FromOuter {
@@ -2381,6 +2383,17 @@ fn to_the_end(
     }
     let (mut judged, notes) = match to_the_hold(gate, &read, &mut f) {
         Ok(reached) => reached,
+        Err((r, Some(judged), Stage::Judging))
+            if f.from_outer.program_opening.is_some()
+                && closed_write::opening_key(&r, &judged.verb.name).is_some() =>
+        {
+            if let Some(held) =
+                nested::opening::try_hold_closed_program_write(gate, &f, &judged, &r, times)
+            {
+                return held;
+            }
+            return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+        }
         Err((r, judged, stage)) => return refuse(gate, &f, judged.as_deref(), r, stage, times),
     };
     if !f.went_on_before()
@@ -2469,6 +2482,17 @@ fn to_the_end(
         // The encryption switch: a seal that must wait for the policy parks its act; it is never refused for good.
         Err(r) if waiting::parks_for_policy(&f, &judged, &r) => {
             return waiting::park_for_policy(gate, &f, &judged, times);
+        }
+        Err(r)
+            if f.from_outer.program_opening.is_some()
+                && closed_write::opening_key(&r, &judged.verb.name).is_some() =>
+        {
+            if let Some(held) =
+                nested::opening::try_hold_closed_program_write(gate, &f, &judged, &r, times)
+            {
+                return held;
+            }
+            return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
@@ -2894,10 +2918,14 @@ fn run_body_with_input(
                 crate::budget::check_reply(&read, &cx, &f.input)?;
             }
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
-                return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
+                let mut out = hands::run(gate, route, *body, &read, judged, f, times)?;
+                if *verb == crate::core_body::part_b::checkin::OPEN_ASKS {
+                    opening::include_program_open_asks(&read, judged, f, &mut out);
+                }
+                return Ok(Ran::Answered(out));
             }
             let signer = sign::acting_key(gate, &read, &judged.actor);
-            let owner_bound = owner_access::decide_bound(&read, f, judged);
+            let owner_bound = opening::resume::decide_bound(&read, f, judged);
             let owner_decision = if owner_bound.once().is_some() {
                 core_decls::grant::OwnerAccess::SettingOpen
             } else {
@@ -3097,7 +3125,7 @@ fn run_body_with_input(
             };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let owner_bound = owner_access::decide_bound(&read, f, judged);
+            let owner_bound = opening::resume::decide_bound(&read, f, judged);
             let owner_decision = if owner_bound.once().is_some() {
                 core_decls::grant::OwnerAccess::SettingOpen
             } else {
@@ -3130,6 +3158,8 @@ fn run_body_with_input(
             } else {
                 None
             };
+            let outer_program_owner =
+                nested::opening::OuterProgramOwner::from_outer(&read, f, judged);
             let calls = nested::GateCalls::new(
                 gate,
                 judged.owner.clone(),
@@ -3154,7 +3184,8 @@ fn run_body_with_input(
                 agent_run,
             )
             .with_owner_access(owner_decision)
-            .with_waiting_inner(waiting_inner);
+            .with_waiting_inner(waiting_inner)
+            .with_outer_program_owner(outer_program_owner);
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, input, &calls);
             let answer = body_span(steps.as_ref(), owner, called);
@@ -3867,8 +3898,13 @@ fn write(
         .resumed
         .as_ref()
         .and_then(|(held, _)| opening::resume::attached_opening_outcome_meta(&read, held));
-    let used_once = opening_resume_meta
-        .and_then(|(_, is_once)| is_once.then(|| f.resumed.as_ref().expect("resumed").0.ask));
+    let program_opening_meta = f
+        .resumed
+        .as_ref()
+        .and_then(|(held, _)| opening::resume::program_opening_meta(&read, held));
+    let is_once_opening =
+        opening_resume_meta.is_some_and(|(_, is_once)| is_once) || program_opening_meta.is_some();
+    let used_once = is_once_opening.then(|| f.resumed.as_ref().expect("resumed").0.ask);
     let (allowed, under, owner_pins, once_spend) = match grants_at_write(
         gate,
         &read,
@@ -4060,7 +4096,14 @@ fn write(
         // answer, as an act that read large bytes keeps none; a repeat of its call is told the answer is not kept.
         && floor.is_none()
         // ApproveOnce is single-use: repeating its CallId returns the terminal end only.
-        && !opening_resume_meta.is_some_and(|(_, is_once)| is_once);
+        && !is_once_opening;
+    let direct_only_program = program_opening_meta.is_some_and(|meta| meta.direct_only);
+    let hands_answer = !direct_only_program
+        && (judged.verb.answer_not_kept
+            || (program_opening_meta.is_some()
+                && !read_only
+                && !out.read_bytes
+                && floor.is_none()));
     // Need SKILL-N4: a put a pack caused (the act's pack, or one that wrote its input) whose content holds a value of a
     // pattern of Secret's scan is refused, naming the pattern and the put, before any byte reaches the Store; the core's
     // own acts are not scanned. The answer is read when the act keeps it or an act waits on it (c-gate-18b's MED 3).
@@ -4077,7 +4120,7 @@ fn write(
             &used,
             &out.work,
             left,
-            (keeps || (judged.verb.answer_not_kept && f.answer_waited_on(&read.snapshot)))
+            (keeps || (hands_answer && f.answer_waited_on(&read.snapshot)))
                 .then_some(output.as_slice()),
         )
     {
@@ -4124,7 +4167,7 @@ fn write(
     // The packs' needs SUM-HELD-UNKEPT, MR-6 and H2D: an answer its verb says is not kept is handed ONCE to the act
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
-    let handed = judged.verb.answer_not_kept.then(|| {
+    let handed = hands_answer.then(|| {
         waiting::Handed::of(
             output.clone(),
             &f.origin,
@@ -5210,7 +5253,7 @@ pub(crate) fn drop_held_clearing(
 }
 
 mod relay {
-    use super::{Flight, Judged, Ran, Times, inward, owner_access};
+    use super::{Flight, Judged, Ran, Times, inward, opening};
     use crate::Gate;
     use crate::judge::{self, ProvedActor};
     use crate::types::{Origin, ReadState};
@@ -5347,7 +5390,7 @@ mod relay {
         body_batch: &Batch,
     ) -> Result<(Allowed, Vec<Id>, Batch, Option<Batch>), Refusal> {
         let (allowed, under, owner_pins, once_spend) =
-            owner_access::judge_again_for_commit_bound(read, f, judged, owner_used, used_once)?;
+            opening::resume::judge_again_for_commit_bound(read, f, judged, owner_used, used_once)?;
         if !is_relay_verb(judged) {
             return Ok((allowed, under, owner_pins, once_spend));
         }

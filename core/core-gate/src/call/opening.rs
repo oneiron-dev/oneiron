@@ -33,6 +33,16 @@ use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, Expected, View};
 use std::collections::BTreeSet;
 
+/// Private Check-in reach tag marking a verified sole-Owner caller-program opening ask.
+pub(crate) const PROGRAM_TAG: Name = Name::new("checkin.opening_program");
+
+/// Extra trusted provenance frozen on a sole-Owner caller-program opening hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProgramHoldMeta {
+    pub(crate) owner_key: core_secret::PublicKey,
+    pub(crate) direct_only: bool,
+}
+
 /// Trusted Gate-level parameters for [`hold_opening`].
 ///
 /// `program` MUST ONLY be `true` when constructed by a verified sole-Owner caller-program path;
@@ -46,6 +56,7 @@ pub(crate) struct OpeningHold {
     pub(crate) program: bool,
     pub(crate) attached: bool,
     pub(crate) independent_wait: bool,
+    pub(crate) program_meta: Option<ProgramHoldMeta>,
 }
 
 /// Computes a deterministic declaration identity digest for `row` (combining owner, verb
@@ -254,6 +265,7 @@ fn request_key_only(
         program: false,
         attached: false,
         independent_wait: false,
+        program_meta: None,
     };
     hold_opening(gate, read, &held_flight, &outer_judged, &hold, times)
 }
@@ -441,6 +453,7 @@ fn request_attached(
         program: false,
         attached: true,
         independent_wait: matches!(target_wait, Waits::Ask { .. }),
+        program_meta: None,
     };
     hold_opening(gate, read, &target_flight, &target_judged, &hold, times)
 }
@@ -506,6 +519,19 @@ pub(crate) fn hold_opening(
         ),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
+    let origin = match (program_outer, hold.program_meta) {
+        (Some(outer), Some(meta)) if hold.program => {
+            origin.with_program_opening(outer, meta.owner_key, meta.direct_only)
+        }
+        (None, None) if !hold.program => origin,
+        _ => {
+            let r = Refusal::new(
+                core_checkin::words::OWNER_ONLY,
+                "program opening metadata disagrees with program provenance",
+            );
+            return refuse(gate, f, Some(judged), r, Stage::Judging, times);
+        }
+    };
     if let Some(r) = super::refused_for_a_packs_input(read, f) {
         return refuse(gate, f, Some(judged), r, Stage::Judging, times);
     }
@@ -553,7 +579,11 @@ pub(crate) fn hold_opening(
         request: f.request,
         attached: hold.attached,
     };
-    let reask_ms = reask_ms_in_force(read);
+    let reask_ms = if hold.program {
+        Some(0)
+    } else {
+        reask_ms_in_force(read)
+    };
     let reserve_batch = match crate::kinds::opening::reserve(
         &read.snapshot,
         &slot,
@@ -601,13 +631,21 @@ pub(crate) fn hold_opening(
         }
     };
 
+    let actor = match (program_outer, hold.program_meta) {
+        // Never freeze owner_grade on a caller-program opening hold.
+        (Some(outer), Some(_)) => FrozenActor::Carried {
+            outer,
+            chain: vec![Holder::person(hold.requester)],
+        },
+        _ => FrozenActor::freeze(&f.actor),
+    };
     let row = HeldAct {
         id: facts.held,
         call: f.call,
         verb: judged.verb.name.clone(),
         input: f.input.clone(),
         place: judged.input.place,
-        actor: FrozenActor::freeze(&f.actor),
+        actor,
         for_whom: f.for_whom,
         origin,
         request: f.request,
@@ -618,7 +656,8 @@ pub(crate) fn hold_opening(
         seq: judged.seq,
     };
     let key = held_key(&row.id);
-    let batch = reserve_batch
+    let batch = super::give_back(gate, f, times)
+        .and(reserve_batch)
         .and(ask_batch)
         .expect(key.clone(), Expected::Absent)
         .put(Draft::of(key, KIND_HELD, judged.input.place, &row));
@@ -650,7 +689,7 @@ pub(crate) fn hold_opening(
     }
 }
 
-fn independent_wait_of(
+pub(crate) fn independent_wait_of(
     gate: &Gate,
     read: &ReadState,
     f: &Flight,
@@ -700,7 +739,7 @@ fn direct_self_person(read: &ReadState, f: &Flight) -> Result<PersonId, Refusal>
     Ok(proved.person)
 }
 
-fn decode_canonical_act_input(bytes: &[u8]) -> Result<ActInput, Refusal> {
+pub(crate) fn decode_canonical_act_input(bytes: &[u8]) -> Result<ActInput, Refusal> {
     let invalid = || {
         Refusal::new(
             core_gate_read::words::INPUT_UNREADABLE,
@@ -784,4 +823,127 @@ fn next_ask_moment_after_denial(
         }
     }
     lo.checked_add(delay).map(Moment)
+}
+
+/// Appends pending sole-Owner caller-program `OwnProof` opening asks to a direct `checkin.open_asks`
+/// response for that same sole live Owner (which `hands::opening::seen` omits because `ask.asker == owner`).
+pub(crate) fn include_program_open_asks(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    out: &mut super::BodyOut,
+) {
+    use crate::core_body::part_b::checkin::{NamedRowShown, OpenAskSeen};
+    use core_checkin::{AskState, AskTo, ProofKind as CheckinProof};
+    use core_gate_read::opening::OpeningChoice;
+
+    if !matches!(f.origin, Origin::Host) {
+        return;
+    }
+    let ProvedActor::Person(proved) = &judged.actor else {
+        return;
+    };
+    let owner = proved.person;
+    let holder = Holder::person(owner);
+    if judged.for_whom != holder
+        || judged.power.holders.as_slice() != [holder]
+        || !judge::proved_owner(read, &judged.actor)
+    {
+        return;
+    }
+    let owners = core_grant::owners(&read.folded.grant, &read.folded.people);
+    if owners.as_slice() != [owner] {
+        return;
+    }
+    let Ok(mut seen) = postcard::from_bytes::<Vec<OpenAskSeen>>(&out.output) else {
+        return;
+    };
+    let view = judged.view(read);
+    let mut added = false;
+    for open in core_checkin::open_asks(&view, owner) {
+        if seen.iter().any(|existing| existing.ask == open.id) || open.handover {
+            continue;
+        }
+        let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, open.id) else {
+            continue;
+        };
+        if !core_checkin::ask::opening::is_opening(&ask)
+            || ask.is_handover()
+            || !ask.act.reaches.contains(&PROGRAM_TAG)
+            || ask.to != AskTo::OwnProof(owner)
+            || ask.asker != owner
+            || ask.decides_on != read.machine
+            || ask.state == AskState::HeldByObjection
+            || !ask.reached().contains(&owner)
+        {
+            continue;
+        }
+        let held_id = crate::types::HeldId(open.held_act);
+        let Some((held, _)) = held::read_held(&read.snapshot, &held_id) else {
+            continue;
+        };
+        let Some(meta) = held.origin.program_opening_meta() else {
+            continue;
+        };
+        let matches = held.id == held_id
+            && held.ask == open.id
+            && held.effect == open.effect
+            && held.place == ask.act.place
+            && ask.id == open.id
+            && held
+                .origin
+                .opening_meta()
+                .is_some_and(|m| m.program_outer == Some(meta.outer) && !m.reheld_ordinary)
+            && matches!(
+                &held.actor,
+                FrozenActor::Carried { outer, chain }
+                    if *outer == meta.outer && chain.as_slice() == [holder]
+            )
+            && !held.actor.thaw().carries_owner_grade();
+        if !matches {
+            continue;
+        }
+        let Some((binding, _)) = hands::opening::binding_with_slot(read, owner, &ask, &held) else {
+            continue;
+        };
+        let Ok(mut preview) = binding.preview() else {
+            continue;
+        };
+        let once = hands::opening::local_write(read, &binding);
+        preview.choices.retain(|answer| {
+            open.answer_kinds.contains(&answer.proof)
+                && answer.proof == CheckinProof::HolderKey
+                && match answer.choice {
+                    OpeningChoice::ApproveOnce => once,
+                    OpeningChoice::ApproveAlways => false,
+                    OpeningChoice::Deny => true,
+                }
+        });
+        let mut item = OpenAskSeen::from(open);
+        item.verb = Some(held.verb.clone());
+        item.place = Some(held.place);
+        item.named.extend(
+            held.origin
+                .named_rows()
+                .into_iter()
+                .map(|(key, shown)| NamedRowShown {
+                    key,
+                    shown,
+                    through: None,
+                }),
+        );
+        if let Some((pack, rows)) = held.origin.callee_rows() {
+            item.named.extend(rows.iter().map(|(key, _)| NamedRowShown {
+                key: key.clone(),
+                shown: None,
+                through: Some(pack.clone()),
+            }));
+        }
+        item.opening = Some(preview);
+        seen.push(item);
+        added = true;
+    }
+    if added {
+        out.output = postcard::to_allocvec(&seen).expect("OpenAskSeen list encodes");
+    }
 }

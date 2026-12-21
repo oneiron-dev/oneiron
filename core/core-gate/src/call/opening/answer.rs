@@ -8,10 +8,11 @@
 //! predicted), and joins settlement, local approval/denial, sudo step-up, `Give`, and settled
 //! marker in ONE atomic commit.
 
-use super::run_lineage_and_forks;
+use super::{PROGRAM_TAG, decl_digest, is_registered_owner_access_key, run_lineage_and_forks};
 use crate::Gate;
 use crate::call::hands::{opening as hands_opening, plain};
-use crate::call::{BodyOut, Flight, HeldAct, last_uses_at_give, read_held, sign};
+use crate::call::nested::opening as nested_opening;
+use crate::call::{BodyOut, Flight, FromOuter, HeldAct, last_uses_at_give, read_held, sign};
 use crate::core_body::part_b::checkin::AnswerArgs;
 use crate::judge::{Judged, ProvedActor};
 use crate::types::{
@@ -20,7 +21,7 @@ use crate::types::{
 use crate::view::NarrowedView;
 use core_base::register::Refusal;
 use core_checkin::{AskRow, AskState, AskTo, Reply};
-use core_decls::grant::GrantId;
+use core_decls::grant::{GrantId, Holder};
 use core_gate_bodies::core_body::opening::{Direct, SudoUse, decide};
 use core_grant::fold::act_kinds;
 use core_grant::rows::{GrantRow, TABLE_GRANT};
@@ -43,7 +44,7 @@ pub(crate) fn preflight(
     args: &AnswerArgs,
     ask: &AskRow,
 ) -> Result<(), Refusal> {
-    let _ = decide_checked(read, judged, f, cx, facts, args, ask)?;
+    let _ = decide_checked(None, read, judged, f, cx, facts, args, ask)?;
     Ok(())
 }
 
@@ -60,7 +61,7 @@ pub(crate) fn answer(
     ask: &AskRow,
     times: Times,
 ) -> Result<BodyOut, Refusal> {
-    let (mut ans, sudo_use, slot) = decide_checked(read, judged, f, cx, facts, args, ask)?;
+    let (mut ans, sudo_use, slot) = decide_checked(Some(gate), read, judged, f, cx, facts, args, ask)?;
     if ans.batch.is_empty() && ans.acts.is_empty() {
         return Ok(plain(ans.output, Batch::new(), view));
     }
@@ -137,6 +138,7 @@ pub(crate) fn answer(
 
 #[allow(clippy::too_many_arguments)]
 fn decide_checked(
+    gate: Option<&Gate>,
     read: &ReadState,
     judged: &Judged,
     f: &Flight,
@@ -180,7 +182,15 @@ fn decide_checked(
 
     // Live CK-2 exclusion: self, stored never_answers, and live Run lineage/forks cannot settle
     // (even if promoted to Owner after the ask opened), except a verified sole-Owner program ask.
-    let program = matches!(ask.to, AskTo::OwnProof(p) if p == ask.asker);
+    let has_program_tag = ask.act.reaches.contains(&PROGRAM_TAG);
+    let own_proof = matches!(ask.to, AskTo::OwnProof(p) if p == ask.asker);
+    if has_program_tag != own_proof {
+        return Err(Refusal::new(
+            core_checkin::words::PROOF_NOT_ACCEPTED,
+            "the opening ask program tag disagrees with its OwnProof target",
+        ));
+    }
+    let program = has_program_tag && own_proof;
     if !program {
         let (live_lineage, _, _) =
             run_lineage_and_forks(&read.snapshot, &read.folded.people, ask.asker);
@@ -195,13 +205,16 @@ fn decide_checked(
         }
     }
 
-    let held = load_matching_held(read, ask)?;
+    let held = load_matching_held(read, ask, program)?;
     let Some((binding, slot)) = hands_opening::binding_with_slot(read, owner, ask, &held) else {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
             "no live opening reservation matches this ask and held act",
         ));
     };
+    if program {
+        verify_program_answer(gate, read, proved, args, &held, &slot)?;
+    }
     let local_write = hands_opening::local_write(read, &binding);
     let direct = Direct {
         call: f.call,
@@ -214,7 +227,7 @@ fn decide_checked(
     Ok((ans, sudo_use, slot))
 }
 
-fn load_matching_held(read: &ReadState, ask: &AskRow) -> Result<HeldAct, Refusal> {
+fn load_matching_held(read: &ReadState, ask: &AskRow, program: bool) -> Result<HeldAct, Refusal> {
     let id = HeldId(ask.act.held_act);
     let (held, _) = read_held(&read.snapshot, &id).ok_or_else(|| {
         Refusal::new(
@@ -222,11 +235,32 @@ fn load_matching_held(read: &ReadState, ask: &AskRow) -> Result<HeldAct, Refusal
             "the held act for this opening ask is gone",
         )
     })?;
+    let actor_matches = if program {
+        let holder = Holder::person(ask.asker);
+        held.origin.program_opening_meta().is_some_and(|meta| {
+            held.origin
+                .opening_meta()
+                .is_some_and(|open| open.program_outer == Some(meta.outer) && !open.reheld_ordinary)
+                && matches!(
+                    &held.actor,
+                    crate::call::FrozenActor::Carried { outer, chain }
+                        if *outer == meta.outer && chain.as_slice() == [holder]
+                )
+                && !held.actor.thaw().carries_owner_grade()
+        })
+    } else {
+        held.origin.program_opening_meta().is_none()
+            && held
+                .origin
+                .opening_meta()
+                .is_none_or(|open| open.program_outer.is_none())
+            && matches!(&held.actor, crate::call::FrozenActor::Person(p) if p.person == ask.asker)
+    };
     let matches = held.id == id
         && held.ask == ask.id
         && held.effect == ask.act.effect
         && held.place == ask.act.place
-        && matches!(&held.actor, crate::call::FrozenActor::Person(p) if p.person == ask.asker);
+        && actor_matches;
     if !matches {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
@@ -234,6 +268,166 @@ fn load_matching_held(read: &ReadState, ask: &AskRow) -> Result<HeldAct, Refusal
         ));
     }
     Ok(held)
+}
+
+/// Rechecks every sole-Owner caller-program invariant at answer time: sole live Owner, exact same
+/// active holder key that authenticated the outer program call, declaration/row versions, and all
+/// direct/nested constraints.
+fn verify_program_answer(
+    gate: Option<&Gate>,
+    read: &ReadState,
+    proved: &core_people::Proved,
+    args: &AnswerArgs,
+    held: &HeldAct,
+    slot: &crate::kinds::opening::Binding,
+) -> Result<(), Refusal> {
+    let Some(meta) = held.origin.program_opening_meta() else {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "missing sole-Owner program metadata on held act",
+        ));
+    };
+    let Some(open_meta) = held.origin.opening_meta() else {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "missing opening metadata on held act",
+        ));
+    };
+    if proved.person != slot.requester {
+        return Err(Refusal::new(
+            core_checkin::words::OWNER_ONLY,
+            "only the sole live Owner who started the program may confirm it",
+        ));
+    }
+    if args.proof != core_checkin::ProofKind::HolderKey
+        || !matches!(args.reply, Reply::ApproveOnce | Reply::Deny)
+    {
+        return Err(Refusal::new(
+            core_checkin::words::PROOF_NOT_ACCEPTED,
+            "a sole-Owner program ask accepts only ApproveOnce or Deny with HolderKey proof",
+        ));
+    }
+    let Some(ans_key) = nested_opening::extract_proved_owner_key(proved) else {
+        return Err(Refusal::new(
+            core_checkin::words::PROOF_NOT_ACCEPTED,
+            "a sole-Owner program confirmation requires an active owner-grade holder key",
+        ));
+    };
+    if ans_key != meta.owner_key {
+        return Err(Refusal::new(
+            core_checkin::words::PROOF_NOT_ACCEPTED,
+            "a sole-Owner program confirmation must be signed by the same active key that started the program",
+        ));
+    }
+    let live_proved = nested_opening::verify_sole_live_owner(read, proved.person, meta.owner_key)?;
+
+    if args.reply != Reply::ApproveOnce {
+        return Ok(());
+    }
+
+    let Some(verb) = read.verbs.get(&held.verb) else {
+        return Err(Refusal::new(
+            crate::words::NO_SUCH_VERB,
+            format!("the held verb {} is no longer registered", held.verb),
+        ));
+    };
+    if verb.owner != open_meta.owner || decl_digest(read, verb) != open_meta.decl_digest {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "the target verb declaration changed while the program act was held",
+        ));
+    }
+    if !verb.entry.decl.is_write()
+        || matches!(verb.body, crate::verbs::VerbBody::NotHere)
+        || crate::core_body::part_a::pack::opening_control(&read.tables, &verb.entry.decl).as_ref()
+            != Some(&slot.key)
+        || !is_registered_owner_access_key(read, &slot.key)
+    {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "the program target no longer pairs with its approved opening key",
+        ));
+    }
+    if !held.origin.rows_stand(&read.snapshot) {
+        return Err(Refusal::new(
+            crate::effect::words::ENVELOPE_CHANGED,
+            "a row bound or read by the program act changed before confirmation",
+        ));
+    }
+    crate::judge::parent_chain_of(read, &held.place)?;
+    let thawed_origin = held.origin.thaw();
+    if meta.direct_only {
+        if !matches!(thawed_origin, crate::types::Origin::Host)
+            || !verb.entry.decl.callers.is_holders_of_power()
+        {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "direct-only program target origin or callers constraint no longer holds",
+            ));
+        }
+    } else {
+        if !matches!(
+            thawed_origin,
+            crate::types::Origin::Nested {
+                outer,
+                carried: None,
+                ..
+            } if outer == meta.outer
+        ) || read
+            .tables
+            .verbs
+            .get(&held.verb)
+            .is_some_and(|entry| entry.direct_only_in_program)
+        {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "nested program target origin or direct-only constraint changed before confirmation",
+            ));
+        }
+    }
+    crate::call::callers_admit(&verb.entry.decl, &verb.owner, &thawed_origin)?;
+    if let Some(gate) = gate {
+        if !crate::call::held_rows_stand(gate, read, held) {
+            return Err(Refusal::new(
+                crate::effect::words::ENVELOPE_CHANGED,
+                "a named row of the program act changed before confirmation",
+            ));
+        }
+        let check_actor = if meta.direct_only {
+            ProvedActor::Person(live_proved)
+        } else {
+            held.actor.thaw()
+        };
+        let check_flight = Flight {
+            call: held.call,
+            row: verb.clone(),
+            origin: thawed_origin,
+            actor: check_actor,
+            request: held.request,
+            input: held.input.clone(),
+            place: held.place,
+            for_whom: held.for_whom,
+            resumed: None,
+            hold: None,
+            clear: Vec::new(),
+            waited: None,
+            notes: Vec::new(),
+            from_outer: FromOuter::of_row(&held.origin),
+            heard: None,
+            hooks_floor: None,
+        };
+        let checked = crate::call::judge_flight(gate, read, &check_flight, false)?;
+        if checked.input.place != held.place
+            || core_gate_read::opening::normalize_reach(checked.power.reach)
+                != core_gate_read::opening::normalize_reach(slot.reach)
+        {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "the program target effective place no longer matches its opening",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Extracts the actual GrantId produced by the `grant.give` draft/batch — never predicted.

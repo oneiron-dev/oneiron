@@ -196,6 +196,16 @@ pub enum FrozenOrigin {
         program_outer: Option<CallId>,
         reheld_ordinary: bool,
     },
+    /// Trusted sole-Owner caller-program confirmation metadata frozen alongside an opening hold:
+    /// the outer program call id, the exact active holder key that authenticated the outer program
+    /// call, and whether the hold represents a proposed direct act for a `direct_only_in_program`
+    /// write. Trailing positional variant: rows written before read unchanged.
+    ProgramOpening {
+        act: Box<FrozenOrigin>,
+        outer: CallId,
+        owner_key: core_secret::PublicKey,
+        direct_only: bool,
+    },
 }
 
 /// Frozen opening-hold metadata extracted from [`FrozenOrigin::Opening`].
@@ -206,6 +216,14 @@ pub(crate) struct OpeningFrozenMeta {
     pub(crate) independent_wait: bool,
     pub(crate) program_outer: Option<CallId>,
     pub(crate) reheld_ordinary: bool,
+}
+
+/// Frozen sole-Owner caller-program metadata extracted from [`FrozenOrigin::ProgramOpening`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProgramOpeningMeta {
+    pub(crate) outer: CallId,
+    pub(crate) owner_key: core_secret::PublicKey,
+    pub(crate) direct_only: bool,
 }
 
 /// The called pack's side of a held call's named rows (need MR-11): the pack, the tables of its kinds it declares
@@ -293,7 +311,9 @@ impl FrozenOrigin {
                 other => other,
             },
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => act.thaw(),
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.thaw(),
         }
     }
     }
@@ -316,7 +336,9 @@ impl FrozenOrigin {
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } => {
                 act.called_by()
             }
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => act.called_by(),
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.called_by(),
             _ => None,
         }
     }
@@ -422,9 +444,9 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::NamedRows { rows, .. } => rows.clone(),
             FrozenOrigin::CalleeRows { act, .. } => act.named_rows(),
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => {
-                act.named_rows()
-            }
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.named_rows(),
             _ => Vec::new(),
         }
     }
@@ -435,9 +457,9 @@ impl FrozenOrigin {
     pub(crate) fn callee_rows(&self) -> Option<(&Name, &[(RowKey, Option<Id>)])> {
         match self {
             FrozenOrigin::CalleeRows { pack, rows, .. } => Some((pack, rows)),
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => {
-                act.callee_rows()
-            }
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.callee_rows(),
             _ => None,
         }
     }
@@ -472,6 +494,7 @@ impl FrozenOrigin {
             | FrozenOrigin::CalledBy { act, .. }
             | FrozenOrigin::CalleeRows { act, .. } => act.outer(),
             FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => act.outer(),
+            FrozenOrigin::ProgramOpening { act, outer, .. } => act.outer().or(Some(*outer)),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
     }
@@ -497,9 +520,9 @@ impl FrozenOrigin {
                 act.rows_stand(view)
             }
             FrozenOrigin::CalledBy { act, .. } => act.rows_stand(view),
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => {
-                act.rows_stand(view)
-            }
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.rows_stand(view),
             _ => true,
         }
     }
@@ -515,9 +538,9 @@ impl FrozenOrigin {
                 rows.iter().any(|(row, _)| row == key) || act.names_row(key)
             }
             FrozenOrigin::CalledBy { act, .. } => act.names_row(key),
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => {
-                act.names_row(key)
-            }
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.names_row(key),
             _ => false,
         }
     }
@@ -545,7 +568,8 @@ impl FrozenOrigin {
             | FrozenOrigin::NamedRows { act, .. }
             | FrozenOrigin::CalledBy { act, .. }
             | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Opening { act, .. } => act.scope(),
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.scope(),
             _ => None,
         }
     }
@@ -562,9 +586,9 @@ impl FrozenOrigin {
             | FrozenOrigin::NamedRows { act, .. }
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::CalledBy { act, .. } => act.bound_rows(out),
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => {
-                act.bound_rows(out)
-            }
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.bound_rows(out),
             _ => {}
         }
     }
@@ -607,7 +631,8 @@ impl FrozenOrigin {
             | FrozenOrigin::NamedRows { act, .. }
             | FrozenOrigin::CalledBy { act, .. }
             | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. } => act.opening_meta(),
+            | FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.opening_meta(),
             _ => None,
         }
     }
@@ -616,6 +641,43 @@ impl FrozenOrigin {
         match self.opening_meta().and_then(|meta| meta.program_outer) {
             Some(outer) => core_gate_read::opening::OpeningSource::Program { outer },
             None => core_gate_read::opening::OpeningSource::Direct,
+        }
+    }
+
+    pub(crate) fn with_program_opening(
+        self,
+        outer: CallId,
+        owner_key: core_secret::PublicKey,
+        direct_only: bool,
+    ) -> FrozenOrigin {
+        FrozenOrigin::ProgramOpening {
+            act: Box::new(self),
+            outer,
+            owner_key,
+            direct_only,
+        }
+    }
+
+    pub(crate) fn program_opening_meta(&self) -> Option<ProgramOpeningMeta> {
+        match self {
+            FrozenOrigin::ProgramOpening {
+                outer,
+                owner_key,
+                direct_only,
+                ..
+            } => Some(ProgramOpeningMeta {
+                outer: *outer,
+                owner_key: *owner_key,
+                direct_only: *direct_only,
+            }),
+            FrozenOrigin::BoundFill { fill, .. } => fill.program_opening_meta(),
+            FrozenOrigin::ReadRows { act, .. }
+            | FrozenOrigin::NamedRows { act, .. }
+            | FrozenOrigin::CalledBy { act, .. }
+            | FrozenOrigin::CalleeRows { act, .. }
+            | FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. } => act.program_opening_meta(),
+            _ => None,
         }
     }
 }

@@ -339,7 +339,12 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
         Some((held, version)) => match core_checkin::spend(&view, held.ask, held.id.0, held.effect, &super::here(gate, times)) {
             Ok(spent) => {
                 let own_row = super::held_key(&held.id);
-                before.and(spent).expect(own_row.clone(), Expected::Version(*version)).delete(own_row)
+                let release_opening = super::opening::release_if_held(&view, held);
+                before
+                    .and(spent)
+                    .and(release_opening)
+                    .expect(own_row.clone(), Expected::Version(*version))
+                    .delete(own_row)
             }
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
         },
@@ -376,6 +381,14 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
 /// named by the held id of its own call, as `keep` answers it).
 fn waits_under(view: &dyn View, inner: &HeldId, outer: &CallId) -> bool {
     view.scan(&TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).any(|act| judge::held_of(act.call) == *inner && act.origin.outer() == Some(*outer))
+}
+
+/// True when any inner act started by `outer` is currently parked waiting in `gate.waiting`.
+pub(super) fn has_waiting_under(view: &dyn View, outer: CallId) -> bool {
+    view.scan(&TABLE_WAITING, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<WaitingAct>())
+        .any(|act| act.origin.outer() == Some(outer))
 }
 
 /// For the commit that ends the held act `inner` (its row leaves in `batch`): when an outer act waits
