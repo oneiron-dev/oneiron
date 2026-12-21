@@ -6,6 +6,7 @@
 
 pub mod declaration;
 pub mod forms;
+pub mod vault_bytes;
 
 // The rules of the weights, one module per rule (each names its old file and lines).
 pub mod weights_difference;

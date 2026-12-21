@@ -91,6 +91,7 @@ fn slot_port() -> PortDecl {
     PortDecl::new(port::SLOT, form::SLOT_REQUEST, form::SLOT_ANSWER)
         .with(PortOperation::new(port::SERVE, Reach::Inside, form::SLOT_REQUEST, form::SLOT_ANSWER))
         .with(PortOperation::new(port::DESCRIBE, Reach::Inside, form::NOTHING, form::SLOT_DESCRIBED))
+        .with(PortOperation::new(port::CONTINUE, Reach::Inside, form::CONTINUATION, form::CONTINUATIONS).host_filled())
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

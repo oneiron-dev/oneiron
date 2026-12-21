@@ -13,6 +13,8 @@ use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub use crate::continuation::{ContinuationReply, ContinuationRequest};
+
 /// The names of the forms, as the declaration gives them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -58,6 +60,10 @@ pub mod names {
     pub const HEAL_REPORT: Name = Name::new("model.form.heal_report");
     /// [`super::HealCount`].
     pub const HEAL_COUNT: Name = Name::new("model.form.heal_count");
+    /// [`super::ContinuationRequest`].
+    pub const CONTINUATION: Name = Name::new("model.form.continuation");
+    /// [`super::ContinuationReply`].
+    pub const CONTINUATIONS: Name = Name::new("model.form.continuations");
 }
 
 /// The ceilings on what a caller, a filler or a catalogue row can choose. No Setting lifts them.
@@ -857,6 +863,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RowsChanged>(names::ROWS_CHANGED);
     w.form::<HealReport>(names::HEAL_REPORT);
     w.form::<HealCount>(names::HEAL_COUNT);
+    w.form::<ContinuationRequest>(names::CONTINUATION);
+    w.form::<ContinuationReply>(names::CONTINUATIONS);
 }
 
 #[cfg(test)]

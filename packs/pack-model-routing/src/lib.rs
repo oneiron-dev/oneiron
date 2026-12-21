@@ -17,6 +17,7 @@ pub mod forms;
 pub mod cache_usage;
 pub mod cache_warmth;
 pub mod call_deadline;
+pub mod continuation;
 pub mod cooldown;
 pub mod job_offer;
 pub mod model_facts;
@@ -138,7 +139,7 @@ pub mod verbs {
     };
 }
 
-/// The port other packs fill, and its two operations. Both answer inside the vault, while the caller's body runs.
+/// The slot's inside operations. Packs fill `serve` and `describe`; the host alone fills `continue`.
 pub mod port {
     use core_pack_api::base::register::Name;
     pub const SLOT: Name = Name::new("model.slot");
@@ -146,6 +147,8 @@ pub mod port {
     pub const SERVE: Name = Name::new("model.slot.serve");
     /// What the filler serves on this machine: request `()`, answer [`crate::forms::SlotDescribed`].
     pub const DESCRIBE: Name = Name::new("model.slot.describe");
+    /// Continue text from a file supplied by value. Only the host fills this operation.
+    pub const CONTINUE: Name = Name::new("model.slot.continue");
 }
 
 /// Its Setting keys. Every key is NORMAL.
