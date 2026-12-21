@@ -16,6 +16,8 @@
 //! media worker's activity read.
 //! Digests and epochs are plain text here: the spine checks their form where it reads them.
 
+use crate::exl3_frame::{self, CHAT_JSON, IncomingFrame, OutgoingFrame, SCHEMA_VERSION, TEXT_JSON};
+use crate::launch_identity::neon;
 use serde_json::{Value as JsonValue, json};
 
 /// The fixed prompt of the qualification.
@@ -31,6 +33,35 @@ pub fn qualification_request(wire_model: &str) -> JsonValue {
         "stream": false,
         "chat_template_kwargs": {"enable_thinking": false},
     })
+}
+
+/// Select by encoding, not by worker kind. A required launch encoding cannot fall back to another.
+pub fn qualification_frame<'a>(
+    hello: &'a JsonValue,
+    required_encoding: Option<&str>,
+    request_id: u64,
+    buffer_id: u64,
+) -> Option<(OutgoingFrame<'a>, Vec<u8>)> {
+    let epoch = hello["epoch"].as_str()?;
+    let model = hello["model"].as_str()?;
+    let capabilities = &hello["capabilities"];
+    let encodings = capabilities["input_encodings"].as_array()?;
+    if hello["v"] != SCHEMA_VERSION || epoch.is_empty() || !encodings.iter().all(JsonValue::is_string) {
+        return None;
+    }
+    let (region, body) = if neon::text_only(capabilities) && matches!(required_encoding, None | Some(TEXT_JSON)) {
+        let probe = br#"{"text":"","temperature":0,"max_tokens":1}"#;
+        exl3_frame::text_generate(probe, model, buffer_id, None)?
+    } else if encodings.iter().any(|value| value == CHAT_JSON) && matches!(required_encoding, None | Some(CHAT_JSON)) {
+        let (conversation, params) = exl3_frame::split_chat_request(&qualification_request(model));
+        let region = serde_json::to_vec(&conversation).ok()?;
+        let body = exl3_frame::generate_body(buffer_id, region.len() as u64, params, false, None);
+        (region, body)
+    } else {
+        return None;
+    };
+    let frame = OutgoingFrame { v: SCHEMA_VERSION, op: "generate", request_id, epoch: Some(epoch), body };
+    Some((frame, region))
 }
 
 /// The reranker's qualification input: one query over one document, naming no model, so the reply names the
@@ -131,6 +162,56 @@ pub enum Readiness {
 /// A chat runtime's judgement: model, runtime and template required.
 pub fn judge_chat(observed: &Observed, config: &RuntimeIdentity, launch: Option<&RuntimeIdentity>) -> Readiness {
     judge_pins(observed, config, launch, &[IdentityField::Model, IdentityField::Runtime, IdentityField::Template])
+}
+
+/// EOS has no displayed content. Its receipt, like any other, must account for one output token.
+fn text_worker(body: &JsonValue) -> Option<&JsonValue> {
+    let [call] = body["usage"]["inference_calls"].as_array()?.as_slice() else { return None };
+    let success = body["error"].is_null()
+        && body["message"]["role"] == "assistant"
+        && body["message"]["content"].is_string()
+        && matches!(body["finish_reason"].as_str(), Some("stop" | "length"))
+        && call["end_reason"] == body["finish_reason"]
+        && call["prompt_tokens"].is_u64()
+        && call["output_tokens"] == 1;
+    success.then_some(&call["worker"])
+}
+
+fn text_identity(identity: &JsonValue) -> RuntimeIdentity {
+    let field = |key: &str| identity[key].as_str().map(str::to_owned);
+    RuntimeIdentity {
+        model: field("model"),
+        tokenizer: field("tokenizer"),
+        runtime: field("runtime"),
+        template: field("template"),
+        backend_epoch: field("backend_epoch"),
+        ..Default::default()
+    }
+}
+
+/// Judge the common pins, then bind the full release identity and process to this one answer.
+pub fn judge_text(
+    hello: &JsonValue,
+    pins: &JsonValue,
+    artifacts_verified: bool,
+    request_id: u64,
+    reply: &IncomingFrame,
+) -> Readiness {
+    let Some(epoch) = reply.epoch.as_deref() else { return Readiness::Unverified };
+    if reply.v != SCHEMA_VERSION || reply.op != "final" || reply.request_id != request_id {
+        return Readiness::Unverified;
+    }
+    let Some(worker) = text_worker(&reply.body) else { return Readiness::Unverified };
+    let observed = Observed { identity: text_identity(&worker["identity"]), artifacts_verified };
+    let required = [IdentityField::Model, IdentityField::Tokenizer, IdentityField::Runtime, IdentityField::Template];
+    let readiness = judge_pins(&observed, &text_identity(pins), None, &required);
+    if readiness != Readiness::Ready {
+        return readiness;
+    }
+    if worker != &hello["worker"] || !neon::hello_agrees(hello, Some(epoch), pins, artifacts_verified) {
+        return Readiness::Unverified;
+    }
+    Readiness::Ready
 }
 
 /// A speech runtime's judgement: model and runtime required, no template.

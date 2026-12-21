@@ -10,6 +10,8 @@
 //! of the bytes (the spine's hashing), the file written for the worker and the removal of older ones, the socket and
 //! peer checks (the organ host starts and watches the process).
 
+pub mod neon;
+
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 

@@ -10,7 +10,8 @@
 //! inside the organ, the spine's), and the reading of the clock for a deadline (the caller hands the scheduling
 //! fields already made, from its moment).
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as JsonValue, json};
 
 /// The codec both sides speak.
@@ -22,6 +23,8 @@ pub const RELEASE_FAILED: &str = "release_failed";
 pub const HEADER_BYTES: usize = 8;
 /// The input encoding of a conversation: `{messages, tools?}` as UTF-8 JSON, which the worker renders itself.
 pub const CHAT_JSON: &str = "chat_json";
+/// A continuation's input: just the text, without a chat template.
+pub const TEXT_JSON: &str = "text_json";
 /// The encoding of a sealed snapshot region (codec v1.2).
 pub const SNAPSHOT_V1: &str = "snapshot_v1";
 /// Ceiling on one frame's payload. The old reader took any length the worker wrote; a frame carries an envelope
@@ -55,6 +58,8 @@ pub struct IncomingFrame {
     pub epoch: Option<String>,
     #[serde(default)]
     pub body: JsonValue,
+    #[serde(default)]
+    pub seq: Option<u64>,
 }
 
 /// Why bytes from the worker are not a frame.
@@ -135,9 +140,80 @@ pub fn generate_body(
     body
 }
 
+#[derive(Serialize)]
+struct TextInput {
+    text: String,
+}
+
+// Read the original object: deserializing into a JSON value first would lose repeated keys.
+struct TextRequest<'a> {
+    wire_model: &'a str,
+}
+
+impl<'de> Visitor<'de> for TextRequest<'_> {
+    type Value = (TextInput, Map<String, JsonValue>);
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("one text request object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut fields = Map::new();
+        while let Some((key, value)) = map.next_entry::<String, JsonValue>()? {
+            let valid = match key.as_str() {
+                "text" => value.as_str().is_some_and(|text| !text.contains('▁')),
+                "model" => value.as_str() == Some(self.wire_model),
+                "temperature" => value.as_f64().is_some_and(|t| t.is_finite() && t >= 0.0),
+                "top_k" => value.as_u64().is_some_and(|k| u32::try_from(k).is_ok()),
+                "top_p" => value.as_f64().is_some_and(|p| p > 0.0 && p <= 1.0),
+                "max_tokens" => value.as_u64().is_some_and(|n| n >= 1),
+                "seed" => value.is_u64(),
+                "return_token_ids" => value.is_boolean(),
+                "min_p" => value.as_f64() == Some(0.0),
+                _ => false,
+            };
+            if !valid || fields.insert(key, value).is_some() {
+                return Err(A::Error::custom("invalid or repeated text request field"));
+            }
+        }
+        let Some(JsonValue::String(text)) = fields.remove("text") else {
+            return Err(A::Error::missing_field("text"));
+        };
+        // A zero min_p disables this filter; it is not a wire parameter.
+        fields.remove("min_p");
+        Ok((TextInput { text }, fields))
+    }
+}
+
+/// Split a flat text request into the exact input bytes and a non-streaming `generate` body.
+pub fn text_generate(
+    request: &[u8],
+    wire_model: &str,
+    buffer_id: u64,
+    schedule_fields: Option<Map<String, JsonValue>>,
+) -> Option<(Vec<u8>, JsonValue)> {
+    let mut decoder = serde_json::Deserializer::from_slice(request);
+    let (input, params) = decoder.deserialize_map(TextRequest { wire_model }).ok()?;
+    decoder.end().ok()?;
+    let bytes = serde_json::to_vec(&input).ok()?;
+    let mut body = schedule_fields.unwrap_or_default();
+    if body.contains_key("n") {
+        return None;
+    }
+    body.insert("input".into(), text_input_region(buffer_id, bytes.len() as u64));
+    body.insert("params".into(), JsonValue::Object(params));
+    body.insert("stream".into(), JsonValue::Bool(false));
+    Some((bytes, JsonValue::Object(body)))
+}
+
 /// An input region's description: one `chat_json` region, the first descriptor of its frame, whole.
 pub fn chat_input_region(buffer_id: u64, length: u64) -> JsonValue {
     region(buffer_id, length, CHAT_JSON)
+}
+
+/// The whole first descriptor holds one `text_json` region.
+pub fn text_input_region(buffer_id: u64, length: u64) -> JsonValue {
+    region(buffer_id, length, TEXT_JSON)
 }
 
 /// A region's description: one region in `encoding`, the first descriptor of its frame, whole. `buffer_id` names it
