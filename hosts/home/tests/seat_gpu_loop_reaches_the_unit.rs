@@ -5,17 +5,18 @@
 
 use core_gate::core_body::part_a::scope as core_scope;
 use core_gate::core_body::part_b::line::{LineArgs, LineSeen};
-use core_gate::meter::Stage as MeterStage;
+use core_gate::effect::{LookUp, OutsidePort, RequestFrame, SendOutcome};
+use core_gate::meter::{Quote, Scope as MeterScope, Stage as MeterStage};
 use core_gate::tick::TickBudget;
-use core_gate::types::Times;
+use core_gate::types::{CallId, ReadState, Times};
 use core_line::{LineId, LineSpec, Unit, UnitClass};
 use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
 use core_pack_api::base::hex;
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::{SettingPlace, SlotValue, Value as SettingValue};
 use core_pack_api::rows::memory::Source;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::{ContentHash, FormWalker, WorkTry};
 use host_job_unit::{Backend, Cause, End as UnitEnd, Error as UnitError, Observation, Plan};
 use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};
@@ -23,7 +24,7 @@ use host_node::program::Linked;
 use host_node::{Host, Opening, door};
 use pack_budget_presets::policy::{
     Change as PolicyChange, Class as PolicyClass, Kind as PolicyKind, Limit as PolicyLimit,
-    LineKey, Scope as PolicyScope,
+    LineKey, Scope as PolicyScope, Window as PolicyWindow,
 };
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys as gpu_keys, verbs as gpu_verbs, words as gpu_words};
@@ -56,12 +57,23 @@ fn make_protected_dir(path: &Path) {
 
 /// Deterministic test backend standing in for systemd while exercising the real `JobControl`,
 /// `Journal`, `LocalScopePort`, issuer metering, and `gpu.loop.place`/`gpu.loop.serve` loops.
+#[derive(Clone)]
+enum ExecBehavior {
+    UncertainUnknown,
+    UncertainFinishedWithOutput {
+        rel_path: String,
+        bytes: Vec<u8>,
+        measured_ms: u64,
+    },
+}
+
 #[derive(Default)]
 struct ControlledBackend {
     events: Mutex<Vec<(Id, &'static str)>>,
     plans: Mutex<BTreeMap<Id, Vec<Plan>>>,
     observations: Mutex<BTreeMap<Id, Observation>>,
     stops: Mutex<Vec<Id>>,
+    exec_behaviors: Mutex<BTreeMap<Id, ExecBehavior>>,
 }
 
 impl ControlledBackend {
@@ -161,6 +173,40 @@ impl ControlledBackend {
             .insert(key, Observation::Empty(end.clone()));
         end
     }
+
+    fn set_uncertain_unknown(&self, key: Id) {
+        self.exec_behaviors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, ExecBehavior::UncertainUnknown);
+    }
+
+    fn set_uncertain_finished_with_output(
+        &self,
+        key: Id,
+        rel_path: &str,
+        bytes: &[u8],
+        measured_ms: u64,
+    ) {
+        self.exec_behaviors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                key,
+                ExecBehavior::UncertainFinishedWithOutput {
+                    rel_path: rel_path.to_string(),
+                    bytes: bytes.to_vec(),
+                    measured_ms,
+                },
+            );
+    }
+
+    fn set_observation(&self, key: Id, obs: Observation) {
+        self.observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, obs);
+    }
 }
 
 impl Backend for ControlledBackend {
@@ -191,6 +237,50 @@ impl Backend for ControlledBackend {
             .entry(plan.request.key)
             .or_default()
             .push(plan.clone());
+        let behavior = self
+            .exec_behaviors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&plan.request.key);
+        match behavior {
+            Some(ExecBehavior::UncertainUnknown) => {
+                self.observations
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(plan.request.key, Observation::Unknown);
+                return Err(UnitError::Unknown);
+            }
+            Some(ExecBehavior::UncertainFinishedWithOutput {
+                rel_path,
+                bytes,
+                measured_ms,
+            }) => {
+                let out_path = plan.request.scratch.join(&rel_path);
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent).expect("create output parent");
+                }
+                fs::write(&out_path, &bytes).expect("write immediate output");
+                let empty = Moment(plan.start.0.saturating_add(measured_ms));
+                let end = UnitEnd {
+                    key: plan.request.key,
+                    unit: plan.unit.clone(),
+                    cause: Cause::Exited,
+                    exit: Some(0),
+                    start: plan.start,
+                    empty,
+                    release: Id::of(
+                        Purpose::new("test.unit.immediate_end"),
+                        &[plan.request.key.as_bytes(), &empty.0.to_be_bytes()],
+                    ),
+                };
+                self.observations
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(plan.request.key, Observation::Empty(end));
+                return Err(UnitError::Unknown);
+            }
+            None => {}
+        }
         self.observations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -943,6 +1033,36 @@ impl HomeEnv {
         proofs_host::open(self.build_opening(Some(self.scope())))
     }
 
+    fn open_bound_with_spy(&self) -> (Host, Arc<SpyOutsidePort>) {
+        let mut opening = self.build_opening(Some(self.scope()));
+        let inner = opening
+            .ports
+            .outside
+            .remove(&Name::new("linux-scope.host"))
+            .expect("linux-scope.host outside port installed");
+        let spy = Arc::new(SpyOutsidePort::new(inner));
+        opening
+            .ports
+            .outside
+            .insert(Name::new("linux-scope.host"), spy.clone());
+        let host = proofs_host::open(opening);
+        (host, spy)
+    }
+
+    fn read_room_turn_count(&self, door: &DoorClient<'_>) -> usize {
+        let page: Value = door.owner_done(
+            "talk.read.room",
+            Some(self.place),
+            json!({
+                "room": self.room,
+                "after": null,
+                "rows": 32,
+                "order": "NewestFirst",
+            }),
+        );
+        page["turns"].as_array().expect("turns array").len()
+    }
+
     fn authority_limit(&self, person: Option<Id>, cap: u64) -> PolicyLimit {
         PolicyLimit {
             scope: PolicyScope {
@@ -1171,6 +1291,176 @@ impl HomeEnv {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn submit_bound_order_custom(
+        &self,
+        door: &DoorClient<'_>,
+        lead: &Seat,
+        lead_grant: Id,
+        tag: &str,
+        cutoff_ms: u64,
+        grace_ms: u64,
+        mutate_pin: impl FnOnce(&mut WorkloadPin),
+        mutate_args: impl FnOnce(&mut PlaceArgs),
+    ) -> (Id, CallerKey, Id) {
+        let title = format!("Bound job {tag}");
+        let mut create = task_forms::CreateArgs::line(&title);
+        create.brief.objective = format!("Run local bounded job {tag}");
+        let created_task: task_forms::Created = door.owner_done(
+            pack_tasks::verbs::CREATE.as_str(),
+            Some(self.place),
+            json!(create),
+        );
+
+        let _: Value = lead.done(
+            door.seats,
+            self.place,
+            pack_tasks::verbs::DISPATCH.as_str(),
+            json!(task_forms::DispatchArgs {
+                gives: vec![task_forms::AssignArgs {
+                    task: created_task.task,
+                    to: self.carrier.person,
+                }],
+            }),
+        );
+
+        let query = task_forms::DispatchQuery {
+            task: created_task.task,
+            dispatch_view: true,
+        };
+        let raw_query = hex::encode(&postcard::to_allocvec(&query).unwrap());
+        let get_req = json!({
+            "verb": pack_tasks::verbs::GET.as_str(),
+            "place": self.place,
+            "args_raw": raw_query,
+        });
+        let (get_reply, _) = door::call_as(door.seats, &lead.key, &get_req.to_string()).unwrap();
+        assert_eq!(
+            get_reply["result"]["answer"], "done",
+            "tasks.get: {get_reply}"
+        );
+        let raw_get = hex::decode_vec(get_reply["result"]["output_raw"].as_str().unwrap()).unwrap();
+        let (prefix, len_bytes) = raw_get.split_last_chunk::<4>().unwrap();
+        let (_, tail) = prefix.split_at(prefix.len() - u32::from_le_bytes(*len_bytes) as usize);
+        let assignment: DispatchSeen = postcard::from_bytes::<Option<DispatchSeen>>(tail)
+            .unwrap()
+            .expect("dispatch view present");
+
+        let ticket_id = test_id(&format!("ticket-{tag}"));
+        let note_text = format!("ticket:{}", ticket_id.to_hex());
+        let note_created: note_forms::Created = lead.done(
+            door.seats,
+            self.place,
+            pack_notes::verbs::CREATE.as_str(),
+            json!(note_forms::CreateArgs {
+                kind: "observation".into(),
+                title: format!("request job: ticket:{}", ticket_id.to_hex()),
+                text: note_text,
+                tags: vec!["request".into(), "request-job".into()],
+                about: vec![],
+                overrides: Default::default(),
+                source: Source::Generated,
+                written_from: vec![],
+                origin: None,
+            }),
+        );
+
+        let mut pin = self.fixture.workload_pin(grace_ms);
+        mutate_pin(&mut pin);
+        let workload: WorkloadRef = lead.done(
+            door.seats,
+            self.place,
+            gpu_verbs::WORKLOAD_PIN.as_str(),
+            json!(pin),
+        );
+
+        let mut place_args = PlaceArgs {
+            workload: workload.workload,
+            request: None,
+            cutoff_ms: Some(cutoff_ms),
+            limits: Limits {
+                machines: vec![self.machine_id],
+                ..Limits::default()
+            },
+            wishes: Wishes::default(),
+            class: OrderClass::Normal,
+            wait: Wait::Until(Moment(
+                self.machine
+                    .now()
+                    .saturating_add(cutoff_ms)
+                    .saturating_add(60_000),
+            )),
+            retry_on: vec![],
+            rent_from: None,
+            after: None,
+            output_to: Some(note_created.note),
+        };
+        mutate_args(&mut place_args);
+
+        let ticket = JobTicket {
+            ticket: ticket_id,
+            target: ReturnPath {
+                place: self.place,
+                lead: lead.person,
+                carrier: self.carrier.person,
+                room: self.room,
+                request: note_created.note,
+                task: assignment.task,
+                dispatch: assignment.given,
+                attempt: assignment.attempt,
+                grant: lead_grant,
+            },
+            assignment,
+            need: format!("Bounded job {tag}"),
+            prompt: format!("run-{tag}"),
+            difficulty: Difficulty::Easy,
+            deliverable: "out/result.txt".into(),
+            budget: cutoff_ms.div_ceil(1_000),
+            unit: "second".into(),
+            deadline: Moment(
+                self.machine
+                    .now()
+                    .saturating_add(cutoff_ms)
+                    .saturating_add(120_000),
+            ),
+            entry: self.fixture.entry_rel.clone(),
+            inputs: vec![(self.fixture.input_rel.clone(), self.fixture.input_file_hash)],
+            model: "local-unit".into(),
+            revision: "1".into(),
+            rule: "exact".into(),
+            verdict_file: "out/result.txt".into(),
+            recipient: lead.person,
+            order: place_args,
+        };
+
+        let authorized_ticket: Id = lead.done(
+            door.seats,
+            self.place,
+            gpu_verbs::ORDER_AUTHORIZE.as_str(),
+            json!(ticket),
+        );
+        assert_eq!(authorized_ticket, ticket_id);
+
+        let redeemed: OrderOutcome = self.carrier.done(
+            door.seats,
+            self.place,
+            gpu_verbs::ORDER_PLACE_BOUND.as_str(),
+            json!(Redemption {
+                ticket: ticket_id,
+                request: note_created.note,
+                expected: None,
+            }),
+        );
+        let authorized_order = redeemed.order;
+
+        let caller_key = note_created.note.to_stored().to_vec();
+        let attempt_key = Id::of(
+            pack_gpu_jobs::purposes::ATTEMPT_KEY,
+            &[authorized_order.as_bytes(), &1u16.to_be_bytes()],
+        );
+        (authorized_order, caller_key, attempt_key)
+    }
+
     fn read_order_as_owner(&self, door: &DoorClient<'_>, order: Id) -> OrderSeen {
         let listed: Vec<OrderListed> = door.owner_done(
             gpu_verbs::ORDER_LIST.as_str(),
@@ -1281,6 +1571,9 @@ fn local_order_reaches_unit_through_normal_loop_passes() {
             let line = door.read_line(env.line);
             assert_eq!((line.held, line.spent), (0, 0));
 
+            let room_turns_before = env.read_room_turn_count(door);
+            assert_eq!(room_turns_before, 0, "bound room starts with zero turns");
+
             // Owner enables local scope filling and execution.
             door.set_setting(
                 gpu_keys::SCOPE_FILLED_BY,
@@ -1310,6 +1603,11 @@ fn local_order_reaches_unit_through_normal_loop_passes() {
             assert!(
                 running,
                 "order must reach Running through normal loop passes"
+            );
+            assert_eq!(
+                env.read_room_turn_count(door),
+                room_turns_before,
+                "launching an attempt must write zero room posts"
             );
 
             // Check Backend sequence and exact Plan invariants.
@@ -1554,7 +1852,14 @@ fn placed_without_attempt_is_not_running_in_reads() {
                     break;
                 }
             }
-            assert!(saw_stopping || env.backend.stop_count(attempt_key) >= 1);
+            assert!(
+                saw_stopping,
+                "cancelled running attempt must expose AttemptPhase::Stopping on gpu.order.read"
+            );
+            assert!(
+                env.backend.stop_count(attempt_key) >= 1,
+                "cancelled running attempt must trigger Backend::stop"
+            );
 
             let end = env.backend.finish_stopped(attempt_key, 1_100);
             env.machine.at(end.empty.0.saturating_add(100));
@@ -2215,6 +2520,74 @@ fn payer_permission_and_grant_revocation_before_send_refuse_and_return_hold() {
         .expect("meter reading retained after return");
     assert_eq!(reading_b.stage, MeterStage::Returned);
     host_b.close();
+
+    // Part C: Grant taken back AFTER placing the bound order and BEFORE the serve/booking pass ->
+    // zero meter hold is booked (`read_metered` is `None`) and zero `Backend::exec` send happens.
+    let env_c = HomeEnv::setup(false, 100, true);
+    let mut host_c = env_c.open_bound();
+    let attempt_c = run_serving(
+        &mut host_c,
+        &env_c.owner_sock,
+        &env_c.seats_sock,
+        &env_c.machine,
+        |door| {
+            door.post_limits(
+                env_c.place,
+                "home-policy",
+                1,
+                vec![
+                    env_c.authority_limit(None, 50),
+                    env_c.authority_limit(Some(env_c.alice.person), 50),
+                ],
+            );
+            let (_order_c, _key_c, attempt_key) = env_c.submit_bound_order(
+                door,
+                &env_c.alice,
+                env_c.alice_grant,
+                "revoke-before-booking",
+                6_000,
+                1_000,
+            );
+            // Revoke lead's Line Grant BEFORE enabling execution / running the booking & serve pass.
+            let _: Value = door.owner_done(
+                "grant.take_back",
+                Some(env_c.place),
+                json!({"grant": env_c.alice_grant}),
+            );
+            door.set_setting(
+                gpu_keys::SCOPE_FILLED_BY,
+                SettingPlace::Machine(env_c.machine_id),
+                SettingValue::Text("linux-scope".into()),
+            );
+            door.set_setting(
+                gpu_keys::MACHINE_EXECUTION,
+                SettingPlace::Machine(env_c.machine_id),
+                SettingValue::Name(Name::new("on")),
+            );
+            door.step_loops(12, 100);
+            assert_eq!(
+                env_c.backend.total_execs(),
+                0,
+                "pre-booking revoked Grant must prevent Backend::exec"
+            );
+            let line = door.read_line(env_c.line);
+            assert_eq!(
+                (line.held, line.spent),
+                (0, 0),
+                "pre-booking revoked Grant must book zero hold"
+            );
+            attempt_key
+        },
+    );
+    assert_eq!(
+        host_c
+            .gate()
+            .read_metered(attempt_c, now_times(&env_c.machine))
+            .unwrap(),
+        None,
+        "pre-booking revoked Grant must leave zero meter reading"
+    );
+    host_c.close();
 }
 
 #[test]
@@ -2396,4 +2769,1103 @@ fn oneiron_cli_local_scope_flags_validation_and_linked() {
         true
     );
     assert!(child2.wait().unwrap().success());
+}
+
+struct QuoteProbe {
+    label: String,
+    person: Id,
+    place: Place,
+    request: Vec<u8>,
+}
+
+struct SpyOutsidePort {
+    inner: Arc<dyn OutsidePort + Send + Sync>,
+    pending_probes: Mutex<Vec<QuoteProbe>>,
+    probe_results: Mutex<BTreeMap<String, Result<Quote, Refusal>>>,
+}
+
+impl SpyOutsidePort {
+    fn new(inner: Arc<dyn OutsidePort + Send + Sync>) -> Self {
+        Self {
+            inner,
+            pending_probes: Mutex::new(Vec::new()),
+            probe_results: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn queue_probe(&self, label: &str, person: Id, place: Place, request: Vec<u8>) {
+        self.pending_probes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(QuoteProbe {
+                label: label.to_string(),
+                person,
+                place,
+                request,
+            });
+    }
+
+    fn take_probe(&self, label: &str) -> Result<Quote, Refusal> {
+        self.probe_results
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(label)
+            .unwrap_or_else(|| panic!("missing meter_quote probe result for {label}"))
+    }
+}
+
+impl OutsidePort for SpyOutsidePort {
+    fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        self.inner.send(act, request)
+    }
+
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
+        self.inner.look_up(act, request)
+    }
+
+    fn on_open(&self, read: &ReadState) -> Result<(), Refusal> {
+        self.inner.on_open(read)
+    }
+
+    fn observes_vault(&self) -> bool {
+        self.inner.observes_vault()
+    }
+
+    fn observe_vault(&self, read: &ReadState) {
+        self.inner.observe_vault(read);
+    }
+
+    fn on_tick(&self, read: &ReadState) {
+        self.inner.on_tick(read);
+        let probes: Vec<QuoteProbe> = std::mem::take(
+            &mut *self
+                .pending_probes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for probe in probes {
+            let res = self.inner.meter_quote(
+                read,
+                CallId(test_id(&format!("spy-probe-{}", probe.label))),
+                probe.person,
+                probe.place,
+                Some(&Name::new("linux-scope.host.launch")),
+                &probe.request,
+                read.times.authority,
+            );
+            self.probe_results
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(probe.label, res);
+        }
+    }
+
+    fn reconcile_tick(&self, gate: &mut core_gate::Gate) {
+        self.inner.reconcile_tick(gate);
+    }
+
+    fn has_live_work(&self) -> bool {
+        self.inner.has_live_work()
+    }
+
+    fn meters_operation(&self, operation: Option<&Name>) -> bool {
+        self.inner.meters_operation(operation)
+    }
+
+    fn meter_quote(
+        &self,
+        read: &ReadState,
+        call: CallId,
+        person: Id,
+        place: Place,
+        operation: Option<&Name>,
+        request: &[u8],
+        now: Moment,
+    ) -> Result<Quote, Refusal> {
+        self.inner
+            .meter_quote(read, call, person, place, operation, request, now)
+    }
+}
+
+fn read_order_direct(host: &mut Host, place: Place, order: Id, tag: &str) -> OrderSeen {
+    let args = postcard::to_allocvec(&OrderRef { order }).expect("encode OrderRef");
+    let input = core_pack_api::ActInput {
+        args,
+        ..Default::default()
+    }
+    .encode();
+    let ans = host
+        .call_with_this_machines_key(CallId(test_id(tag)), gpu_verbs::ORDER_READ, input, place)
+        .expect("owner signing key present");
+    match ans {
+        core_gate::types::CallAnswer::Done { output, .. } => {
+            postcard::from_bytes(&output).expect("decode OrderSeen")
+        }
+        other => panic!("expected Done from gpu.order.read, got {other:?}"),
+    }
+}
+
+fn build_launch_frame(
+    fixture: &MirrorFixture,
+    attempt_key: Id,
+    cutoff_at: Moment,
+    grace_ms: u64,
+    tools: Vec<Tool>,
+) -> Vec<u8> {
+    let spec = fixture.unit_spec(grace_ms);
+    let ask = ScopeLaunch {
+        key: attempt_key,
+        scope_form: UNIT,
+        spec: postcard::to_allocvec(&spec).unwrap(),
+        args: vec![],
+        request: Request {
+            threads: 2,
+            memory_mib: 64,
+            disk_mib: 128,
+            devices: vec![],
+            tools,
+            whole_machine: false,
+        },
+        devices: vec![],
+        cutoff_at: Some(cutoff_at),
+        require: vec![],
+        network: NETWORK_NONE,
+        outputs: vec!["out/result.txt".into()],
+    };
+    RequestFrame {
+        host: "linux-scope.host".into(),
+        method: "POST".into(),
+        path: "/scope/launch".into(),
+        query: vec![],
+        headers: vec![],
+        body: postcard::to_allocvec(&ask).unwrap(),
+        login: None,
+        look_up: None,
+    }
+    .encode()
+}
+
+#[test]
+fn seat_gpu_loop_hold_fixes() {
+    // -------------------------------------------------------------------------
+    // Finding 1 (+ Finding 7 no-launch-post): Real active usage passed to
+    // `policy::show` enforces `slots: Some(1)` across concurrent attempts.
+    // -------------------------------------------------------------------------
+    {
+        let env = HomeEnv::setup(true, 100, true);
+        let mut host = env.open_bound();
+        let (winner_attempt, loser_order, loser_attempt) = run_serving(
+            &mut host,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                let mut home_limit = env.authority_limit(None, 100);
+                home_limit.slots = Some(1);
+                door.post_limits(
+                    env.place,
+                    "slot-policy",
+                    1,
+                    vec![
+                        home_limit,
+                        env.authority_limit(Some(env.alice.person), 100),
+                        env.authority_limit(Some(env.bob.person), 100),
+                    ],
+                );
+                let turns_before = env.read_room_turn_count(door);
+                assert_eq!(turns_before, 0);
+
+                let (alice_order, alice_key, alice_attempt) = env.submit_bound_order(
+                    door,
+                    &env.alice,
+                    env.alice_grant,
+                    "slots-alice",
+                    6_000,
+                    1_000,
+                );
+                let (bob_order, bob_key, bob_attempt) = env.submit_bound_order(
+                    door,
+                    &env.bob,
+                    env.bob_grant,
+                    "slots-bob",
+                    6_000,
+                    1_000,
+                );
+
+                let mut one_running = false;
+                for _ in 0..25 {
+                    door.step_loops(1, 100);
+                    let a = env.read_order_as_lead(door, &env.alice, &alice_key);
+                    let b = env.read_order_as_lead(door, &env.bob, &bob_key);
+                    if a.attempts
+                        .iter()
+                        .any(|(_, x)| x.phase == AttemptPhase::Running)
+                        || b.attempts
+                            .iter()
+                            .any(|(_, x)| x.phase == AttemptPhase::Running)
+                    {
+                        one_running = true;
+                        break;
+                    }
+                }
+                assert!(
+                    one_running,
+                    "first attempt must launch under slots: Some(1)"
+                );
+                assert_eq!(
+                    env.read_room_turn_count(door),
+                    turns_before,
+                    "no launch room posts"
+                );
+
+                // Drive additional passes: second concurrent attempt must stay blocked on CAP_FULL.
+                let mut loser_cap_full = false;
+                for _ in 0..15 {
+                    door.step_loops(1, 100);
+                    let ab = env.read_bound_as_lead(door, &env.alice, alice_order);
+                    let bb = env.read_bound_as_lead(door, &env.bob, bob_order);
+                    if [&ab, &bb].iter().any(|b| {
+                        matches!(
+                            &b.order.state.state,
+                            OrderState::Open { blocked, .. }
+                                if blocked.iter().any(|bl| bl.word == gpu_words::CAP_FULL)
+                        )
+                    }) {
+                        loser_cap_full = true;
+                        break;
+                    }
+                }
+                assert!(
+                    loser_cap_full,
+                    "second concurrent attempt must surface CAP_FULL under slots: Some(1)"
+                );
+                assert_eq!(
+                    env.backend.total_execs(),
+                    1,
+                    "slots: Some(1) must refuse a second concurrent launch"
+                );
+
+                if env.backend.exec_count(alice_attempt) == 1 {
+                    (alice_attempt, bob_order, bob_attempt)
+                } else {
+                    assert_eq!(env.backend.exec_count(bob_attempt), 1);
+                    (bob_attempt, alice_order, alice_attempt)
+                }
+            },
+        );
+        assert_eq!(
+            host.gate()
+                .read_metered(loser_attempt, now_times(&env.machine))
+                .unwrap(),
+            None,
+            "slot-blocked second attempt must hold no meter lease"
+        );
+        // Once the first unit finishes and settles, the slot frees and the second launches.
+        run_serving(
+            &mut host,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                let end = env.backend.finish_exited(winner_attempt, 1_500);
+                env.machine.at(end.empty.0.saturating_add(100));
+                let mut loser_running = false;
+                for _ in 0..30 {
+                    door.step_loops(1, 100);
+                    let seen = env.read_order_as_owner(door, loser_order);
+                    if seen
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Running)
+                    {
+                        loser_running = true;
+                        break;
+                    }
+                }
+                assert!(
+                    loser_running,
+                    "once the first unit settles, the freed slot lets the second run"
+                );
+                assert_eq!(env.backend.exec_count(loser_attempt), 1);
+            },
+        );
+        host.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Finding 2: Multi-limit `PolicyChange` scope & active window filtering.
+    // -------------------------------------------------------------------------
+    {
+        let env = HomeEnv::setup(true, 100, true);
+        let (mut host, spy) = env.open_bound_with_spy();
+        let other_place = Place {
+            facet: Axis::One(test_id("other-facet")),
+            ..env.place
+        };
+        let (alice_attempt, bob_attempt) = run_serving(
+            &mut host,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                // Single PolicyChange containing matching + non-matching limits.
+                let mut alice_auth = env.authority_limit(Some(env.alice.person), 50);
+                alice_auth.windows = vec![
+                    PolicyWindow {
+                        label: "expired-tight".into(),
+                        from: Moment(0),
+                        until: Moment(100),
+                        cap: 1,
+                    },
+                    PolicyWindow {
+                        label: "active-window".into(),
+                        from: Moment(0),
+                        until: Moment(1_000_000_000),
+                        cap: 40,
+                    },
+                ];
+
+                let mut pause_bob = env.authority_limit(Some(env.bob.person), 50);
+                pause_bob.kind = PolicyKind::Pause;
+
+                let mut pause_expired = env.authority_limit(None, 50);
+                pause_expired.kind = PolicyKind::Pause;
+                pause_expired.from = Moment(0);
+                pause_expired.until = Moment(100);
+
+                let mut pause_other_place = env.authority_limit(None, 50);
+                pause_other_place.kind = PolicyKind::Pause;
+                pause_other_place.scope.place = other_place;
+
+                let mut pause_other_line = env.authority_limit(None, 50);
+                pause_other_line.kind = PolicyKind::Pause;
+                pause_other_line.scope.line.provider = "other-provider".into();
+
+                let mut ceiling_account = env.authority_limit(None, 1);
+                ceiling_account.kind = PolicyKind::Ceiling;
+                ceiling_account.scope.account = Some("other-account".into());
+
+                let mut ceiling_other_place = env.authority_limit(None, 1);
+                ceiling_other_place.kind = PolicyKind::Ceiling;
+                ceiling_other_place.scope.place = other_place;
+
+                let mut ceiling_expired = env.authority_limit(None, 1);
+                ceiling_expired.kind = PolicyKind::Ceiling;
+                ceiling_expired.from = Moment(0);
+                ceiling_expired.until = Moment(100);
+
+                let mut bob_wrong_place_auth = env.authority_limit(Some(env.bob.person), 50);
+                bob_wrong_place_auth.scope.place = other_place;
+
+                door.post_limits(
+                    env.place,
+                    "multi-limit-policy",
+                    1,
+                    vec![
+                        alice_auth,
+                        pause_bob,
+                        pause_expired,
+                        pause_other_place,
+                        pause_other_line,
+                        ceiling_account,
+                        ceiling_other_place,
+                        ceiling_expired,
+                        bob_wrong_place_auth,
+                    ],
+                );
+
+                let (_alice_order, alice_key, alice_attempt) = env.submit_bound_order(
+                    door,
+                    &env.alice,
+                    env.alice_grant,
+                    "multi-alice",
+                    6_000,
+                    1_000,
+                );
+                let (_bob_order, _bob_key, bob_attempt) = env.submit_bound_order(
+                    door,
+                    &env.bob,
+                    env.bob_grant,
+                    "multi-bob",
+                    6_000,
+                    1_000,
+                );
+
+                let mut alice_running = false;
+                for _ in 0..25 {
+                    door.step_loops(1, 100);
+                    let seen = env.read_order_as_lead(door, &env.alice, &alice_key);
+                    if seen
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Running)
+                    {
+                        alice_running = true;
+                        break;
+                    }
+                }
+                assert!(
+                    alice_running,
+                    "non-matching pauses/ceilings/expired windows must not block alice"
+                );
+                assert_eq!(env.backend.exec_count(alice_attempt), 1);
+                assert_eq!(
+                    env.backend.exec_count(bob_attempt),
+                    0,
+                    "bob must not be authorized by other-place/alice limits or pass bob pause"
+                );
+                (alice_attempt, bob_attempt)
+            },
+        );
+
+        // Verify directly through `meter_quote` (via real `Gate::tick` ReadState) that ONLY
+        // matching active limits enter `restrictions` (and bob is refused with `gate.meter_unavailable`).
+        let cutoff = Moment(env.machine.now() + 6_000);
+        let alice_frame = build_launch_frame(&env.fixture, alice_attempt, cutoff, 1_000, vec![]);
+        let bob_frame = build_launch_frame(&env.fixture, bob_attempt, cutoff, 1_000, vec![]);
+        spy.queue_probe("multi-alice", env.alice.person, env.place, alice_frame);
+        spy.queue_probe("multi-bob", env.bob.person, env.place, bob_frame);
+        env.machine.later(100);
+        host.tick(TickBudget::default());
+
+        let quote = spy
+            .take_probe("multi-alice")
+            .expect("alice quote succeeds under multi-limit policy");
+        assert_eq!(
+            quote.restrictions.len(),
+            1,
+            "expired, other-place, other-line, and account:Some limits must not enter restrictions"
+        );
+        assert_eq!(
+            quote.restrictions[0].scope,
+            MeterScope::Person(env.alice.person)
+        );
+        assert_eq!(
+            quote.restrictions[0].cap, 40,
+            "only active window cap (40) applies, never expired window cap (1)"
+        );
+
+        let bob_err = spy
+            .take_probe("multi-bob")
+            .expect_err("bob must be refused");
+        assert_eq!(bob_err.word, Name::new("gate.meter_unavailable"));
+        host.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Finding 3: Cancelled order after `NoRoom` stays `Cancelled` in `gpu.order.bound`.
+    // -------------------------------------------------------------------------
+    {
+        let env = HomeEnv::setup(true, 100, true);
+        let mut host = env.open_bound();
+        run_serving(
+            &mut host,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                door.post_limits(
+                    env.place,
+                    "tight-cancel-policy",
+                    1,
+                    vec![
+                        env.authority_limit(None, 100),
+                        env.authority_limit(Some(env.alice.person), 3),
+                    ],
+                );
+                let (order, caller_key, _attempt_key) = env.submit_bound_order(
+                    door,
+                    &env.alice,
+                    env.alice_grant,
+                    "cancel-after-no-room",
+                    6_000,
+                    1_000,
+                );
+                let mut saw_cap_full = false;
+                for _ in 0..25 {
+                    door.step_loops(1, 100);
+                    let bound = env.read_bound_as_lead(door, &env.alice, order);
+                    if matches!(
+                        &bound.order.state.state,
+                        OrderState::Open { blocked, .. }
+                            if blocked.iter().any(|b| b.word == gpu_words::CAP_FULL)
+                    ) {
+                        saw_cap_full = true;
+                        break;
+                    }
+                }
+                assert!(saw_cap_full, "order must first suspend with CAP_FULL");
+
+                let _: Value = env.alice.done(
+                    door.seats,
+                    env.place,
+                    gpu_verbs::ORDER_CANCEL.as_str(),
+                    json!(CancelArgs {
+                        order,
+                        why: gpu_words::CANCELLED,
+                        key: None,
+                    }),
+                );
+
+                // Even immediately after cancel (before loops clear suspension), `bound()` must
+                // NOT overwrite state with `Open { blocked: [CAP_FULL] }`.
+                let bound_imm = env.read_bound_as_lead(door, &env.alice, order);
+                assert!(
+                    bound_imm.order.cancelled.is_some(),
+                    "cancel row recorded immediately"
+                );
+                assert!(
+                    !matches!(bound_imm.order.state.state, OrderState::Open { .. }),
+                    "cancelled order must not project stale NoRoom as Open(CAP_FULL), got {:?}",
+                    bound_imm.order.state.state
+                );
+
+                let mut reached_cancelled = false;
+                for _ in 0..25 {
+                    door.step_loops(1, 100);
+                    let seen = env.read_order_as_lead(door, &env.alice, &caller_key);
+                    if seen.state.state == OrderState::Cancelled {
+                        reached_cancelled = true;
+                        break;
+                    }
+                }
+                assert!(
+                    reached_cancelled,
+                    "order must close to OrderState::Cancelled"
+                );
+
+                let bound_final = env.read_bound_as_lead(door, &env.alice, order);
+                assert_eq!(
+                    bound_final.order.state.state,
+                    OrderState::Cancelled,
+                    "gpu.order.bound must preserve OrderState::Cancelled after NoRoom"
+                );
+                assert_eq!(env.backend.total_execs(), 0);
+            },
+        );
+        host.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Finding 4: Crash between `Journal::start` and `DurableState::save` recovery
+    // for K1 pause stop, order cancel stop, and meter settlement.
+    // -------------------------------------------------------------------------
+    {
+        let env = HomeEnv::setup(true, 100, true);
+        let mut host = env.open_bound();
+        let (_order1, caller_key1, attempt1) = run_serving(
+            &mut host,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                door.post_limits(
+                    env.place,
+                    "crash-policy",
+                    1,
+                    vec![
+                        env.authority_limit(None, 100),
+                        env.authority_limit(Some(env.alice.person), 100),
+                    ],
+                );
+                let (order, caller_key, attempt_key) = env.submit_bound_order(
+                    door,
+                    &env.alice,
+                    env.alice_grant,
+                    "crash-k1",
+                    6_000,
+                    1_000,
+                );
+                let mut running = false;
+                for _ in 0..25 {
+                    door.step_loops(1, 100);
+                    if env
+                        .read_order_as_lead(door, &env.alice, &caller_key)
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Running)
+                    {
+                        running = true;
+                        break;
+                    }
+                }
+                assert!(running, "crash-k1 attempt must reach Running");
+                (order, caller_key, attempt_key)
+            },
+        );
+        host.close();
+
+        // Simulate crash between `Journal::start` and `DurableState::save`: delete `receipts.bin`.
+        let receipts_path = env.fixture.state.join("receipts.bin");
+        assert!(receipts_path.exists());
+        fs::remove_file(&receipts_path).expect("remove receipts.bin to simulate crash");
+
+        // Reopen: K1 pause must stop the recovered unit even though `receipts.bin` was missing.
+        let mut host2 = env.open_bound();
+        run_serving(
+            &mut host2,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                door.wake_pause_note(env.place, "paused");
+                let mut saw_stopping = false;
+                for _ in 0..15 {
+                    door.step_loops(1, 100);
+                    let seen = env.read_order_as_lead(door, &env.alice, &caller_key1);
+                    if seen
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Stopping)
+                    {
+                        saw_stopping = true;
+                        break;
+                    }
+                }
+                assert!(
+                    env.backend.stop_count(attempt1) >= 1,
+                    "recovered unit must obey K1 pause stop after receipts.bin loss"
+                );
+                assert!(saw_stopping, "recovered stopping unit must expose Stopping");
+            },
+        );
+        host2.close();
+
+        // Simulate a second receipts.bin loss right before the unit finishes: `reconcile_meters`
+        // must poll the recovered placement key and settle via `finish_metered` (never stranded on Accepted).
+        let _ = fs::remove_file(&receipts_path);
+        let end1 = env.backend.finish_stopped(attempt1, 1_400);
+        env.machine.at(end1.empty.0.saturating_add(100));
+        let mut host3 = env.open_bound();
+        run_serving(
+            &mut host3,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                let mut ended = false;
+                for _ in 0..20 {
+                    door.step_loops(1, 100);
+                    let seen = env.read_order_as_lead(door, &env.alice, &caller_key1);
+                    if seen
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Ended)
+                    {
+                        ended = true;
+                        break;
+                    }
+                }
+                assert!(ended, "recovered unit must reach Ended");
+                let line = door.read_line(env.line);
+                assert_eq!(line.held, 0, "recovered unit hold must not strand");
+                assert_eq!(line.spent, 2, "recovered unit measured 1400ms -> 2s");
+            },
+        );
+        let r1 = host3
+            .gate()
+            .read_metered(attempt1, now_times(&env.machine))
+            .unwrap()
+            .expect("meter reading present");
+        assert_eq!(
+            r1.stage,
+            MeterStage::Settled,
+            "recovered unit meter hold must settle instead of stranding on Accepted"
+        );
+
+        // Also test order cancellation stop on a recovered running unit after receipts.bin loss.
+        let (order2, caller_key2, attempt2) = run_serving(
+            &mut host3,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                door.wake_pause_note(env.place, "resumed");
+                let (order, caller_key, attempt_key) = env.submit_bound_order(
+                    door,
+                    &env.alice,
+                    env.alice_grant,
+                    "crash-cancel",
+                    6_000,
+                    1_000,
+                );
+                let mut running = false;
+                for _ in 0..25 {
+                    door.step_loops(1, 100);
+                    if env
+                        .read_order_as_lead(door, &env.alice, &caller_key)
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Running)
+                    {
+                        running = true;
+                        break;
+                    }
+                }
+                assert!(running, "crash-cancel attempt must reach Running");
+                (order, caller_key, attempt_key)
+            },
+        );
+        host3.close();
+        fs::remove_file(&receipts_path).expect("remove receipts.bin before cancel");
+
+        let mut host4 = env.open_bound();
+        run_serving(
+            &mut host4,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                let _: Value = env.alice.done(
+                    door.seats,
+                    env.place,
+                    gpu_verbs::ORDER_CANCEL.as_str(),
+                    json!(CancelArgs {
+                        order: order2,
+                        why: gpu_words::CANCELLED,
+                        key: None,
+                    }),
+                );
+                let mut saw_stopping = false;
+                for _ in 0..15 {
+                    door.step_loops(1, 100);
+                    let seen = env.read_order_as_lead(door, &env.alice, &caller_key2);
+                    if seen
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Stopping)
+                    {
+                        saw_stopping = true;
+                        break;
+                    }
+                }
+                assert!(
+                    env.backend.stop_count(attempt2) >= 1,
+                    "recovered unit must obey order cancel stop after receipts.bin loss"
+                );
+                assert!(
+                    saw_stopping,
+                    "recovered cancelled unit must expose Stopping"
+                );
+                let end2 = env.backend.finish_stopped(attempt2, 1_100);
+                env.machine.at(end2.empty.0.saturating_add(100));
+                let mut ended = false;
+                for _ in 0..20 {
+                    door.step_loops(1, 100);
+                    if env
+                        .read_order_as_lead(door, &env.alice, &caller_key2)
+                        .attempts
+                        .iter()
+                        .any(|(_, a)| a.phase == AttemptPhase::Ended)
+                    {
+                        ended = true;
+                        break;
+                    }
+                }
+                assert!(ended);
+            },
+        );
+        let r2 = host4
+            .gate()
+            .read_metered(attempt2, now_times(&env.machine))
+            .unwrap()
+            .expect("meter reading present");
+        assert_eq!(r2.stage, MeterStage::Settled);
+        host4.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Finding 5: Local bound-launch validation refuses `gpu.invalid_binding` on
+    // `Wait::No`, empty/multi `limits.machines`, and non-empty `ask.request.tools`
+    // (and `rent_from: Some(_)` / `Wait::Open` cannot pass authorization).
+    // -------------------------------------------------------------------------
+    {
+        let env = HomeEnv::setup(true, 100, true);
+        let (mut host, spy) = env.open_bound_with_spy();
+        let (wait_no_attempt, empty_machines_attempt, multi_machines_attempt, valid_attempt) =
+            run_serving(
+                &mut host,
+                &env.owner_sock,
+                &env.seats_sock,
+                &env.machine,
+                |door| {
+                    // Keep policy absent during placement so `gpu.loop.place` commits placements
+                    // without launching, then test `meter_quote` directly after posting policy.
+                    let (_o1, _k1, a_wait_no) = env.submit_bound_order_custom(
+                        door,
+                        &env.alice,
+                        env.alice_grant,
+                        "bad-wait-no",
+                        6_000,
+                        1_000,
+                        |_| {},
+                        |args| args.wait = Wait::No,
+                    );
+                    let (_o2, _k2, a_empty_m) = env.submit_bound_order_custom(
+                        door,
+                        &env.alice,
+                        env.alice_grant,
+                        "bad-empty-machines",
+                        6_000,
+                        1_000,
+                        |_| {},
+                        |args| args.limits.machines.clear(),
+                    );
+                    let (_o3, _k3, a_multi_m) = env.submit_bound_order_custom(
+                        door,
+                        &env.alice,
+                        env.alice_grant,
+                        "bad-multi-machines",
+                        6_000,
+                        1_000,
+                        |_| {},
+                        |args| args.limits.machines.push(test_id("second-machine")),
+                    );
+                    let (o_ok, k_ok, a_ok) = env.submit_bound_order(
+                        door,
+                        &env.alice,
+                        env.alice_grant,
+                        "valid-for-tools-check",
+                        6_000,
+                        1_000,
+                    );
+                    // Wait until placements commit while policy is absent.
+                    let mut all_placed = false;
+                    for _ in 0..20 {
+                        door.step_loops(1, 100);
+                        let seen = env.read_order_as_lead(door, &env.alice, &k_ok);
+                        if matches!(seen.state.state, OrderState::Placed { .. }) {
+                            all_placed = true;
+                            break;
+                        }
+                    }
+                    assert!(
+                        all_placed,
+                        "orders must be placed before meter_quote checks"
+                    );
+                    let _ = o_ok;
+                    assert_eq!(env.backend.total_execs(), 0);
+                    door.post_limits(
+                        env.place,
+                        "binding-check-policy",
+                        1,
+                        vec![
+                            env.authority_limit(None, 100),
+                            env.authority_limit(Some(env.alice.person), 100),
+                        ],
+                    );
+                    (a_wait_no, a_empty_m, a_multi_m, a_ok)
+                },
+            );
+
+        let cutoff = Moment(env.machine.now() + 6_000);
+        for (label, key, tools) in [
+            ("wait-no", wait_no_attempt, vec![]),
+            ("empty-machines", empty_machines_attempt, vec![]),
+            ("multi-machines", multi_machines_attempt, vec![]),
+            (
+                "non-empty-tools",
+                valid_attempt,
+                vec![Tool {
+                    name: "shell".into(),
+                    version: "1".into(),
+                }],
+            ),
+        ] {
+            let frame = build_launch_frame(&env.fixture, key, cutoff, 1_000, tools);
+            spy.queue_probe(label, env.alice.person, env.place, frame);
+        }
+        env.machine.later(100);
+        host.tick(TickBudget::default());
+        for label in [
+            "wait-no",
+            "empty-machines",
+            "multi-machines",
+            "non-empty-tools",
+        ] {
+            let err = spy.take_probe(label).unwrap_err();
+            assert_eq!(
+                err.word,
+                gpu_words::INVALID_BINDING,
+                "violation {label} must refuse with gpu.invalid_binding, got {err:?}"
+            );
+        }
+        assert_eq!(env.backend.total_execs(), 0);
+        host.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // Finding 7.2: Real `gpu.order.read` observations of `AttemptPhase::Asked`
+    // and `AttemptPhase::Unconfirmed` (on `SendOutcome::Unknown` / uncertain start).
+    // -------------------------------------------------------------------------
+    {
+        let env = HomeEnv::setup(false, 100, true);
+        let mut host = env.open_bound();
+        let (order_asked, attempt_asked, order_unconf, attempt_unconf) = run_serving(
+            &mut host,
+            &env.owner_sock,
+            &env.seats_sock,
+            &env.machine,
+            |door| {
+                door.post_limits(
+                    env.place,
+                    "phases-policy",
+                    1,
+                    vec![
+                        env.authority_limit(None, 100),
+                        env.authority_limit(Some(env.alice.person), 100),
+                    ],
+                );
+                let (order_asked, _k1, attempt_asked) = env.submit_bound_order(
+                    door,
+                    &env.alice,
+                    env.alice_grant,
+                    "phase-asked",
+                    6_000,
+                    1_000,
+                );
+                let (order_unconf, _k2, attempt_unconf) = env.submit_bound_order(
+                    door,
+                    &env.alice,
+                    env.alice_grant,
+                    "phase-unconfirmed",
+                    6_000,
+                    1_000,
+                );
+                env.backend.set_uncertain_finished_with_output(
+                    attempt_asked,
+                    "out/result.txt",
+                    b"asked-output\n",
+                    1_200,
+                );
+                env.backend.set_uncertain_unknown(attempt_unconf);
+                door.set_setting(
+                    gpu_keys::SCOPE_FILLED_BY,
+                    SettingPlace::Machine(env.machine_id),
+                    SettingValue::Text("linux-scope".into()),
+                );
+                door.set_setting(
+                    gpu_keys::MACHINE_EXECUTION,
+                    SettingPlace::Machine(env.machine_id),
+                    SettingValue::Name(Name::new("on")),
+                );
+                (order_asked, attempt_asked, order_unconf, attempt_unconf)
+            },
+        );
+
+        let mut saw_asked = false;
+        let mut saw_unconfirmed = false;
+        for step in 0..80 {
+            env.machine.later(100);
+            host.tick(TickBudget::default());
+            let seen_a =
+                read_order_direct(&mut host, env.place, order_asked, &format!("read-a-{step}"));
+            if seen_a
+                .attempts
+                .iter()
+                .any(|(_, a)| a.phase == AttemptPhase::Asked)
+            {
+                saw_asked = true;
+            }
+            let seen_u = read_order_direct(
+                &mut host,
+                env.place,
+                order_unconf,
+                &format!("read-u-{step}"),
+            );
+            if seen_u
+                .attempts
+                .iter()
+                .any(|(_, a)| a.phase == AttemptPhase::Unconfirmed)
+            {
+                saw_unconfirmed = true;
+            }
+            if saw_asked && saw_unconfirmed {
+                break;
+            }
+        }
+        assert!(
+            saw_asked,
+            "gpu.order.read must expose AttemptPhase::Asked before output collection ends it"
+        );
+        assert!(
+            saw_unconfirmed,
+            "gpu.order.read must expose AttemptPhase::Unconfirmed on uncertain launch"
+        );
+
+        // Reconcile the uncertain attempt back to Running -> Ended and settle both.
+        env.backend
+            .set_observation(attempt_unconf, Observation::Live);
+        let mut unconf_running = false;
+        for step in 0..40 {
+            env.machine.later(100);
+            host.tick(TickBudget::default());
+            let seen_u = read_order_direct(
+                &mut host,
+                env.place,
+                order_unconf,
+                &format!("read-ur-{step}"),
+            );
+            if seen_u
+                .attempts
+                .iter()
+                .any(|(_, a)| a.phase == AttemptPhase::Running)
+            {
+                unconf_running = true;
+                break;
+            }
+        }
+        assert!(
+            unconf_running,
+            "uncertain attempt must reconcile to Running once backend reports Live"
+        );
+        let end_u = env.backend.finish_exited(attempt_unconf, 1_300);
+        env.machine.at(end_u.empty.0.saturating_add(2_000));
+        let mut both_ended = false;
+        for step in 0..40 {
+            env.machine.later(100);
+            host.tick(TickBudget::default());
+            let seen_a = read_order_direct(
+                &mut host,
+                env.place,
+                order_asked,
+                &format!("read-ae-{step}"),
+            );
+            let seen_u = read_order_direct(
+                &mut host,
+                env.place,
+                order_unconf,
+                &format!("read-ue-{step}"),
+            );
+            if seen_a
+                .attempts
+                .iter()
+                .any(|(_, a)| a.phase == AttemptPhase::Ended)
+                && seen_u
+                    .attempts
+                    .iter()
+                    .any(|(_, a)| a.phase == AttemptPhase::Ended)
+            {
+                both_ended = true;
+                break;
+            }
+        }
+        assert!(
+            both_ended,
+            "both Asked and Unconfirmed attempts must end cleanly"
+        );
+        let ra = host
+            .gate()
+            .read_metered(attempt_asked, now_times(&env.machine))
+            .unwrap()
+            .expect("asked meter reading");
+        let ru = host
+            .gate()
+            .read_metered(attempt_unconf, now_times(&env.machine))
+            .unwrap()
+            .expect("unconfirmed meter reading");
+        assert_eq!(ra.stage, MeterStage::Settled);
+        assert_eq!(ru.stage, MeterStage::Settled);
+        host.close();
+    }
 }

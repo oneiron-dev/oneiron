@@ -859,7 +859,9 @@ fn bound(call: &Call) -> Result<Answer, Refusal> {
         return Err(invalid());
     }
     let mut seen = order_seen(call, id)?;
-    if let Some((n, placement)) = seen.placements.last()
+    if matches!(seen.state.state, OrderState::Placed { .. })
+        && seen.cancelled.is_none()
+        && let Some((n, placement)) = seen.placements.last()
         && !seen.attempts.iter().any(|(m, _)| m == n)
         && let Some(super::serving::MeterSuspension::NoRoom { machine }) =
             call.row(&super::serving::meter_suspension_key(id, *n))

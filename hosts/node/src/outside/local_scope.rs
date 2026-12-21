@@ -15,11 +15,13 @@ use core_gate::effect::{
     WireRequest,
 };
 use core_gate::meter::{
-    End as MeterEnd, Mode, Quote, Restriction, Scope as MeterScope, Stage as MeterStage,
+    Admission, End as MeterEnd, Mode, Quote, Restriction, Scope as MeterScope, Stage as MeterStage,
 };
 use core_gate::types::{CallId, Clock, ReadState, ReceiptId};
 use core_gate::{Gate, commit, judge};
-use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, UnitClass};
+use core_line::{
+    HeldFor, HoldRequest, HoldRow, HoldStage, IssuerRequest, LineId, LineRow, UnitClass,
+};
 use core_machine::MachineId;
 use core_memory::Body as _;
 use core_memory::shapes::{TABLE_ARCHIVED, TABLE_MARK};
@@ -39,10 +41,10 @@ use host_job_unit::{
 };
 use pack_budget_presets::{kinds as budget_kinds, limits_snapshot, policy};
 use pack_gpu_jobs::forms::{
-    AttemptPhase, AttemptRef, AttemptRow, ChargeRef, End as GpuEnd, EndEvidence, Finish,
-    JobTicket, NETWORK_NONE, OrderState, OrderStateRow, OutputStored, PlacementRow,
-    RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk,
-    ScopeSignal, ScopeState,
+    AttemptPhase, AttemptRef, AttemptRow, ChargeRef, End as GpuEnd, EndEvidence, Finish, JobTicket,
+    NETWORK_NONE, OrderRow, OrderState, OrderStateRow, OutputStored, PlacementRow, RunningHere,
+    ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Wait,
+    WorkloadRow,
 };
 use pack_gpu_jobs::{
     keys as gpu_keys, kinds as gpu_kinds, scope_bounds, verbs as gpu_verbs, words as gpu_words,
@@ -65,6 +67,7 @@ const PURPOSE_SIGNER_KEY: Purpose = Purpose::new("host.local_scope.signer");
 const LOCAL_SCOPE_INVALID: Name = Name::new("host.local_scope_invalid");
 const METER_UNAVAILABLE: Name = Name::new("gate.meter_unavailable");
 const METER_NO_ROOM: Name = Name::new("gate.meter_no_room");
+const TABLE_GATE_METER: Name = Name::new("gate.meter");
 const RECEIPTS_VERSION_V1: u32 = 1;
 const RECEIPTS_VERSION: u32 = 2;
 const MIB: u64 = 1_048_576;
@@ -474,6 +477,12 @@ struct VaultFacts {
     cancelled_orders: BTreeSet<Id>,
     /// Keyed by `attempt_key` -> `(order_id, attempt_n, ticket_deadline)`
     placements: BTreeMap<Id, (Id, u16, Option<Moment>)>,
+    /// Local placement keys whose bound `JobTicket` satisfies all local-scope constraints.
+    valid_bindings: BTreeSet<Id>,
+    /// Declared workload outputs per local placement `attempt_key` (used during crash recovery).
+    placement_outputs: BTreeMap<Id, Vec<String>>,
+    /// Decoded `UnitSpec` per local placement `attempt_key` (used during detached crash recovery).
+    placement_specs: BTreeMap<Id, UnitSpec>,
     /// Frozen `plan-v1:` tickets for local placements, keyed by `attempt_key`.
     detached_tickets: BTreeMap<Id, JobTicket>,
     /// Attempt keys whose `plan-v1:` selection still validates live.
@@ -556,7 +565,7 @@ impl LocalScopePort {
         let durable = DurableState::load(&self.scope.state)?;
         let facts = collect_vault_facts(read, &self.scope, actual_machine);
 
-        *self.lock_runtime() = Some(Runtime {
+        let mut rt = Runtime {
             machine,
             journal_dir,
             journal,
@@ -565,7 +574,11 @@ impl LocalScopePort {
             stop_signer,
             durable,
             facts,
-        });
+        };
+        if recover_missing_attempts(&mut rt) {
+            let _ = rt.durable.save(&self.scope.state);
+        }
+        *self.lock_runtime() = Some(rt);
         Ok(())
     }
 
@@ -573,6 +586,9 @@ impl LocalScopePort {
         let facts = collect_vault_facts(read, &self.scope, read.machine);
         if let Some(rt) = self.lock_runtime().as_mut() {
             rt.facts = facts;
+            if recover_missing_attempts(rt) {
+                let _ = rt.durable.save(&self.scope.state);
+            }
         }
     }
 
@@ -582,10 +598,16 @@ impl LocalScopePort {
         let Some(rt) = guard.as_ref() else {
             return false;
         };
-        rt.durable.attempts.iter().any(|(key, meta)| {
-            meta.observed_end.is_none()
-                && !meta.forgotten
-                && job_journal::committed(&rt.journal_dir, *key)
+        let mut keys: BTreeSet<Id> = rt.durable.attempts.keys().copied().collect();
+        keys.extend(rt.facts.placements.keys().copied());
+        keys.into_iter().any(|key| {
+            let meta_allows = rt
+                .durable
+                .attempts
+                .get(&key)
+                .is_none_or(|meta| meta.observed_end.is_none() && !meta.forgotten);
+            meta_allows
+                && job_journal::committed(&rt.journal_dir, key)
                     .ok()
                     .flatten()
                     .is_some_and(|r| r.state != JournalState::Closed)
@@ -602,9 +624,9 @@ impl LocalScopePort {
             return;
         };
         rt.facts = facts;
+        let mut dirty = recover_missing_attempts(rt);
         let keys: Vec<Id> = rt.durable.attempts.keys().copied().collect();
         let paused = !rt.facts.k1_resumed;
-        let mut dirty = false;
         for key in keys {
             let Some(meta) = rt.durable.attempts.get(&key).cloned() else {
                 continue;
@@ -644,20 +666,26 @@ impl LocalScopePort {
             let Some(rt) = guard.as_mut() else {
                 return;
             };
-            let keys: Vec<Id> = rt.durable.attempts.keys().copied().collect();
-            let mut dirty = false;
+            let mut dirty = recover_missing_attempts(rt);
+            let mut keys: BTreeSet<Id> = rt.durable.attempts.keys().copied().collect();
+            keys.extend(rt.facts.placements.keys().copied());
             for key in keys {
-                let needs_poll = rt
-                    .durable
-                    .attempts
-                    .get(&key)
-                    .is_some_and(|m| !m.forgotten && m.observed_end.is_none());
-                if needs_poll
-                    && let Ok(Some(end)) = poll_unit_end(rt, self.backend.as_ref(), key)
-                    && let Some(entry) = rt.durable.attempts.get_mut(&key)
-                {
-                    entry.observed_end = Some(ObservedEnd::from(&end));
-                    dirty = true;
+                let needs_poll = match rt.durable.attempts.get(&key) {
+                    Some(m) => !m.forgotten && m.observed_end.is_none(),
+                    None => {
+                        job_journal::committed(&rt.journal_dir, key)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                            || rt.job_control.end(key).ok().flatten().is_some()
+                    }
+                };
+                if needs_poll && let Ok(Some(end)) = poll_unit_end(rt, self.backend.as_ref(), key) {
+                    dirty |= recover_missing_attempt(rt, key);
+                    if let Some(entry) = rt.durable.attempts.get_mut(&key) {
+                        entry.observed_end = Some(ObservedEnd::from(&end));
+                        dirty = true;
+                    }
                 }
             }
             if dirty {
@@ -672,7 +700,13 @@ impl LocalScopePort {
                 .collect();
             for &placement_key in rt.facts.placements.keys() {
                 if !cands.iter().any(|(k, _)| *k == placement_key) {
-                    cands.push((placement_key, None));
+                    let end = rt
+                        .job_control
+                        .end(placement_key)
+                        .ok()
+                        .flatten()
+                        .map(|e| ObservedEnd::from(&e));
+                    cands.push((placement_key, end));
                 }
             }
             (cands, rt.facts.before_send_failed.clone())
@@ -927,12 +961,15 @@ impl LocalScopePort {
                 why: "describe expects unit payload".into(),
             };
         }
-        let guard = self.lock_runtime();
-        let Some(rt) = guard.as_ref() else {
+        let mut guard = self.lock_runtime();
+        let Some(rt) = guard.as_mut() else {
             return SendOutcome::Failed {
                 why: "local scope is not bound".into(),
             };
         };
+        if recover_missing_attempts(rt) {
+            let _ = rt.durable.save(&self.scope.state);
+        }
         let (threads_total, memory_total_mib, disk_total_mib) = host_capacity(&self.scope.scratch);
         let mut threads_used: u32 = 0;
         let mut mem_used_mib: u64 = 0;
@@ -1016,6 +1053,7 @@ impl LocalScopePort {
         // Idempotency: if this attempt key already exists in the durable journal, never start a
         // second unit; observe and answer its real state.
         if let Ok(Some(existing)) = job_journal::committed(&rt.journal_dir, ask.key) {
+            let _ = recover_missing_attempt(rt, ask.key);
             let state = observe_scope_state(
                 rt,
                 self.backend.as_ref(),
@@ -1034,6 +1072,11 @@ impl LocalScopePort {
         }
 
         let now = self.clock.now().authority;
+        if !rt.facts.valid_bindings.contains(&ask.key) {
+            return SendOutcome::Failed {
+                why: "launch binding does not satisfy local constraints".into(),
+            };
+        }
         let Ok(validated) =
             validate_launch_inputs(&self.scope, &ask, now, rt.facts.placements.get(&ask.key))
         else {
@@ -1217,6 +1260,7 @@ impl LocalScopePort {
                 why: "local scope is not bound".into(),
             };
         };
+        let _ = recover_missing_attempt(rt, key);
         let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None);
         let _ = rt.durable.save(&self.scope.state);
         SendOutcome::Sent {
@@ -1246,6 +1290,7 @@ impl LocalScopePort {
                 answer: saved.clone(),
             };
         }
+        let _ = recover_missing_attempt(rt, key);
         let state = match job_journal::committed(&rt.journal_dir, key) {
             Ok(Some(record)) if record.state == JournalState::Closed => observe_scope_state(
                 rt,
@@ -1289,6 +1334,7 @@ impl LocalScopePort {
                 why: "local scope is not bound".into(),
             };
         };
+        let _ = recover_missing_attempt(rt, key);
         let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None);
         let ans = far_answer(200, encode(&state));
         rt.durable
@@ -1317,6 +1363,7 @@ impl LocalScopePort {
                 why: "local scope is not bound".into(),
             };
         };
+        let _ = recover_missing_attempt(rt, key);
         let state = if let Some(meta) = rt.durable.attempts.get_mut(&key) {
             if meta.observed_end.is_some() {
                 meta.forgotten = true;
@@ -1439,6 +1486,7 @@ impl OutsidePort for LocalScopePort {
             if op == "launch"
                 && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
             {
+                let _ = recover_missing_attempt(rt, key);
                 let state = observe_scope_state(
                     rt,
                     self.backend.as_ref(),
@@ -1614,8 +1662,23 @@ impl OutsidePort for LocalScopePort {
             project: None,
             purpose: None,
         };
+        let mut filtered_snapshot = snapshot;
+        for entry in &mut filtered_snapshot.history {
+            entry
+                .change
+                .limits
+                .retain(|limit| limit_applies(&policy_scope, limit, now));
+        }
+        let usage = collect_policy_usage(
+            view,
+            &self.scope,
+            &line,
+            &policy_scope.line,
+            &self.runtime,
+            ask.key,
+        );
         let query = policy::Query {
-            scope: policy_scope,
+            scope: policy_scope.clone(),
             ancestors: Vec::new(),
             at: now,
             line_cap: None,
@@ -1624,15 +1687,15 @@ impl OutsidePort for LocalScopePort {
                 quantum_ms: 1_000,
                 units: 1,
             },
-            usage: Vec::new(),
+            usage,
         };
-        let shown = policy::show(&snapshot, &query)
+        let shown = policy::show(&filtered_snapshot, &query)
             .map_err(|_| meter_unavailable("signed budget limits failed evaluation"))?;
         let has_authority = shown
             .effective
             .iter()
             .flat_map(|e| &e.change.limits)
-            .any(|l| l.kind == policy::Kind::Authority);
+            .any(|l| limit_applies(&policy_scope, l, now) && l.kind == policy::Kind::Authority);
         if !has_authority {
             return Err(meter_unavailable(
                 "no signed authority limit covers this local scope launch",
@@ -1642,14 +1705,17 @@ impl OutsidePort for LocalScopePort {
             .effective
             .iter()
             .flat_map(|e| &e.change.limits)
-            .any(|l| l.kind == policy::Kind::Pause);
+            .any(|l| limit_applies(&policy_scope, l, now) && l.kind == policy::Kind::Pause);
         if has_pause {
             return Err(meter_unavailable("a signed pause limit blocks this launch"));
         }
         if shown.slots_left == Some(0) {
             return Err(meter_no_room("signed slot limit leaves no room"));
         }
-        if !shown.allowed && shown.room.is_none_or(|r| shown.quote <= r) {
+        if !shown.allowed {
+            if shown.room.is_some_and(|r| shown.quote > r) {
+                return Err(meter_no_room("signed budget limit leaves no room"));
+            }
             return Err(meter_unavailable(
                 "signed price ceiling rejects this tariff",
             ));
@@ -1675,18 +1741,18 @@ impl OutsidePort for LocalScopePort {
                     "effective limit row missing from snapshot",
                 ));
             };
-            for limit in &entry.change.limits {
+            for limit in entry
+                .change
+                .limits
+                .iter()
+                .filter(|l| limit_applies(&policy_scope, l, now))
+            {
                 if !matches!(limit.kind, policy::Kind::Authority | policy::Kind::Ceiling) {
                     continue;
                 }
-                let scope = if let Some(p) = limit.scope.person {
-                    MeterScope::Person(p)
-                } else if let Some(t) = limit.scope.tree {
-                    MeterScope::Tree(t)
-                } else if limit.scope.account.is_some() {
-                    MeterScope::Account
-                } else {
-                    MeterScope::Provider
+                let scope = match limit.scope.person {
+                    Some(p) => MeterScope::Person(p),
+                    None => MeterScope::Provider,
                 };
                 let mut cap = limit.cap;
                 for w in &limit.windows {
@@ -1752,9 +1818,10 @@ fn validate_launch_inputs(
         || ask.network != NETWORK_NONE
         || !ask.devices.is_empty()
         || !ask.request.devices.is_empty()
+        || !ask.request.tools.is_empty()
     {
         return Err(invalid(
-            "local launch must use UNIT form, NETWORK_NONE, and no devices",
+            "local launch must use UNIT form, NETWORK_NONE, no devices, and no tools",
         ));
     }
     let Some(cutoff_at) = ask.cutoff_at else {
@@ -1879,15 +1946,373 @@ fn find_bound_placement(
         let binding: StoredBinding = bind_row
             .read_in_form()
             .map_err(|_| invalid("binding row unreadable"))?;
-        if !binding.placed
-            || binding.ticket.target.place != place
-            || binding.ticket.target.room != room
-        {
-            return Err(invalid("binding place, room or placed state mismatch"));
+        if !valid_local_binding(&binding, machine, place, room) {
+            return Err(invalid(
+                "binding place, room, placed state, rent_from, machine pin, or wait bound mismatch",
+            ));
         }
         return Ok((order_id, n, binding.ticket));
     }
     Err(invalid("no bound placement found for attempt key"))
+}
+
+fn valid_local_binding(binding: &StoredBinding, machine: Id, place: Place, room: Id) -> bool {
+    binding.placed
+        && binding.ticket.target.place == place
+        && binding.ticket.target.room == room
+        && binding.ticket.order.rent_from.is_none()
+        && binding.ticket.order.limits.machines == vec![machine]
+        && matches!(binding.ticket.order.wait, Wait::Until(_))
+}
+
+fn limit_applies(policy_scope: &policy::Scope, limit: &policy::Limit, now: Moment) -> bool {
+    (limit.from..limit.until).contains(&now)
+        && limit.scope.line == policy_scope.line
+        && limit.scope.place == policy_scope.place
+        && limit
+            .scope
+            .person
+            .is_none_or(|p| Some(p) == policy_scope.person)
+        && limit.scope.account.is_none()
+        && limit.scope.tree.is_none()
+        && limit.scope.project.is_none()
+        && limit.scope.purpose.is_none()
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredMeterBooking {
+    under: Vec<Id>,
+    policy: Id,
+    revision: u64,
+    label: String,
+    from: Moment,
+    until: Moment,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredMeterDispute {
+    evidence: Id,
+    reported: u64,
+    difference: u64,
+    settlement: ReceiptId,
+    capped: Option<HoldRow>,
+    adjustment: Option<ReceiptId>,
+    resolution: Option<(Id, ReceiptId)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredMeter {
+    admission: Admission,
+    quote: Quote,
+    call: CallId,
+    request: Id,
+    explicit_beneficiary: bool,
+    cash: Option<u64>,
+    bill: Option<CallId>,
+    payer: Id,
+    place: Place,
+    reserved: Moment,
+    started: Option<Moment>,
+    intent: Option<IntentKey>,
+    closed: Option<(MeterEnd, HoldRow)>,
+    receipts: Vec<ReceiptId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    booking: Option<StoredMeterBooking>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dispute: Option<StoredMeterDispute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authorizer_verb: Option<Name>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound_row: Option<(RowKey, Id)>,
+}
+
+impl StoredMeter {
+    fn terminal(&self) -> Option<&HoldRow> {
+        self.closed
+            .as_ref()
+            .map(|(_, h)| h)
+            .or_else(|| self.dispute.as_ref()?.capped.as_ref())
+    }
+}
+
+#[derive(Deserialize)]
+struct StoredJournalJob {
+    #[allow(dead_code)]
+    request: JournalRequest,
+    #[allow(dead_code)]
+    state: JournalState,
+}
+
+#[derive(Deserialize)]
+struct StoredJournalSnapshot {
+    #[allow(dead_code)]
+    machine: MachineId,
+    jobs: BTreeMap<Id, StoredJournalJob>,
+}
+
+fn committed_journal_keys(journal_dir: &Path) -> Vec<Id> {
+    let Ok(bytes) = fs::read(journal_dir.join("jobs")) else {
+        return Vec::new();
+    };
+    let Some((digest, body)) = bytes.split_first_chunk::<32>() else {
+        return Vec::new();
+    };
+    if ContentHash::of(body).0 != *digest {
+        return Vec::new();
+    }
+    let Ok(snapshot) = postcard::from_bytes::<StoredJournalSnapshot>(body) else {
+        return Vec::new();
+    };
+    snapshot.jobs.into_keys().collect()
+}
+
+fn recover_missing_attempt(rt: &mut Runtime, key: Id) -> bool {
+    if rt.durable.attempts.contains_key(&key) {
+        return false;
+    }
+    let committed = job_journal::committed(&rt.journal_dir, key).ok().flatten();
+    let unit_end = rt.job_control.end(key).ok().flatten();
+    if committed.is_none() && unit_end.is_none() {
+        return false;
+    }
+    let (order, attempt, cutoff_at) = match (&committed, rt.facts.placements.get(&key)) {
+        (Some(rec), _) => (rec.request.order, rec.request.attempt, rec.request.cutoff),
+        (None, Some(&(order, attempt, deadline))) => {
+            (order, attempt, deadline.unwrap_or(Moment(0)))
+        }
+        (None, None) => return false,
+    };
+    let outputs = rt
+        .facts
+        .placement_outputs
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let detached = rt.facts.detached_tickets.get(&key).and_then(|ticket| {
+        let product = crate::detached::product_from_filename(&ticket.deliverable)?;
+        let spec = rt.facts.placement_specs.get(&key);
+        let entry_pin = committed
+            .as_ref()
+            .map(|r| r.request.pin)
+            .or_else(|| spec.map(|s| s.pin))?;
+        let inputs = spec.map(|s| s.inputs.clone()).unwrap_or_else(|| {
+            ticket
+                .inputs
+                .iter()
+                .map(|(name, hash)| (name.clone(), ContentHash(*hash)))
+                .collect()
+        });
+        Some(DetachedExpectation {
+            ticket: ticket.ticket,
+            product,
+            deliverable: ticket.deliverable.clone(),
+            entry: ticket.entry.clone(),
+            entry_pin,
+            inputs,
+        })
+    });
+    rt.durable.attempts.insert(
+        key,
+        AttemptMeta {
+            order,
+            attempt,
+            cutoff_at,
+            outputs,
+            observed_end: unit_end.as_ref().map(ObservedEnd::from),
+            settlement_receipt: None,
+            forgotten: false,
+            detached,
+            verified_outcome: None,
+        },
+    );
+    true
+}
+
+fn recover_missing_attempts(rt: &mut Runtime) -> bool {
+    let mut keys: BTreeSet<Id> = rt.facts.placements.keys().copied().collect();
+    keys.extend(committed_journal_keys(&rt.journal_dir));
+    let mut dirty = false;
+    for key in keys {
+        if recover_missing_attempt(rt, key) {
+            dirty = true;
+        }
+    }
+    dirty
+}
+
+fn collect_policy_usage(
+    view: &dyn View,
+    scope: &LocalScope,
+    line: &LineRow,
+    policy_line: &policy::LineKey,
+    runtime: &Mutex<Option<Runtime>>,
+    current_key: Id,
+) -> Vec<policy::Use> {
+    let mut usage = Vec::new();
+    let mut seen_effects = BTreeSet::new();
+    let mut seen_holds = BTreeSet::new();
+
+    for (_, row) in view.scan(&TABLE_GATE_METER, b"e") {
+        let Ok(meter) = row.read_in_form::<StoredMeter>() else {
+            continue;
+        };
+        if meter.quote.request.hold.line != line.line
+            || meter.payer != line.payer
+            || meter.quote.request.hold.unit != line.unit
+        {
+            continue;
+        }
+        seen_effects.insert(meter.quote.effect);
+        seen_holds.insert(meter.admission.lease.hold);
+
+        let (held, spent, occupied) = if let Some(term) = meter.terminal() {
+            let spent = if let Some(d) = &meter.dispute
+                && d.adjustment.is_some()
+            {
+                d.reported
+            } else {
+                term.charged
+            };
+            (0, spent, false)
+        } else {
+            match core_line::read_hold_row(view, &meter.admission.lease.hold) {
+                Some(h) if h.stage == HoldStage::Spent => (0, h.charged, false),
+                Some(h) if matches!(h.stage, HoldStage::GivenBack | HoldStage::WrittenOff) => {
+                    (0, 0, false)
+                }
+                Some(h) => (h.amount, 0, true),
+                None => (meter.quote.request.hold.amount, 0, true),
+            }
+        };
+
+        if !occupied && held == 0 && spent == 0 {
+            continue;
+        }
+
+        usage.push(policy::Use {
+            key: meter.quote.effect,
+            scope: policy::Scope {
+                line: policy::LineKey {
+                    provider: meter.quote.provider.clone(),
+                    payer: meter.payer,
+                    class: policy::Class::ComputeSeconds,
+                    unit: meter.quote.request.hold.unit.name.clone(),
+                },
+                place: meter.place,
+                account: None,
+                person: Some(meter.quote.person),
+                tree: None,
+                project: None,
+                purpose: None,
+            },
+            ancestors: meter.quote.parents.clone(),
+            at: meter.reserved,
+            held,
+            spent,
+            occupied,
+        });
+    }
+
+    for (_, row) in view.scan(&core_line::TABLE_HOLD, &[]) {
+        let Some(hold) = core_line::hold_row_of(&row) else {
+            continue;
+        };
+        if hold.line != line.line
+            || seen_holds.contains(&hold.hold)
+            || seen_effects.contains(&hold.hold.0)
+        {
+            continue;
+        }
+        let (held, spent, occupied) = match hold.stage {
+            HoldStage::Held | HoldStage::HeldOutcomeUnknown | HoldStage::NoHold => {
+                (hold.amount, 0, true)
+            }
+            HoldStage::Spent => (0, hold.charged, false),
+            HoldStage::GivenBack | HoldStage::WrittenOff => continue,
+        };
+        if !occupied && held == 0 && spent == 0 {
+            continue;
+        }
+        seen_effects.insert(hold.hold.0);
+        let hold_person = commit::read_receipt(view, &ReceiptId(row.stamp.basis))
+            .and_then(|r| r.for_whom.person_id())
+            .or(Some(row.stamp.who));
+        let hold_place = if row.place.is_inside(&scope.place) {
+            row.place
+        } else {
+            scope.place
+        };
+        usage.push(policy::Use {
+            key: hold.hold.0,
+            scope: policy::Scope {
+                line: policy_line.clone(),
+                place: hold_place,
+                account: None,
+                person: hold_person,
+                tree: None,
+                project: None,
+                purpose: None,
+            },
+            ancestors: Vec::new(),
+            at: row.stamp.when,
+            held,
+            spent,
+            occupied,
+        });
+    }
+
+    let guard = runtime.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(rt) = guard.as_ref() {
+        let mut local_keys: BTreeSet<Id> = rt.durable.attempts.keys().copied().collect();
+        local_keys.extend(rt.facts.placements.keys().copied());
+        local_keys.extend(committed_journal_keys(&rt.journal_dir));
+        for key in local_keys {
+            if key == current_key || seen_effects.contains(&key) {
+                continue;
+            }
+            if rt
+                .durable
+                .attempts
+                .get(&key)
+                .is_some_and(|m| m.forgotten || m.observed_end.is_some())
+            {
+                continue;
+            }
+            if rt.job_control.end(key).ok().flatten().is_some() {
+                continue;
+            }
+            let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key) else {
+                continue;
+            };
+            if record.state == JournalState::Closed {
+                continue;
+            }
+            seen_effects.insert(key);
+            let person = view
+                .get(&gpu_part(gpu_kinds::BINDING, record.request.order, &[]))
+                .and_then(|r| r.read_in_form::<StoredBinding>().ok())
+                .map(|b| b.ticket.target.lead);
+            usage.push(policy::Use {
+                key,
+                scope: policy::Scope {
+                    line: policy_line.clone(),
+                    place: scope.place,
+                    account: None,
+                    person,
+                    tree: None,
+                    project: None,
+                    purpose: None,
+                },
+                ancestors: Vec::new(),
+                at: record.request.valid_from,
+                held: 0,
+                spent: 0,
+                occupied: true,
+            });
+        }
+    }
+
+    usage
 }
 
 struct LocalEnv<'a> {
@@ -2394,6 +2819,9 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
     }
 
     let mut placements = BTreeMap::new();
+    let mut valid_bindings = BTreeSet::new();
+    let mut placement_outputs = BTreeMap::new();
+    let mut placement_specs = BTreeMap::new();
     let mut detached_tickets = BTreeMap::new();
     let mut detached_valid = BTreeSet::new();
     for (raw_key, row) in view.scan(&gpu_kinds::PLACEMENT, &[]) {
@@ -2413,22 +2841,31 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         if placement.machine != machine {
             continue;
         }
+        if let Some(order_row) = view
+            .get(&RowKey::by_id(gpu_kinds::ORDER, order_id))
+            .and_then(|r| r.read_in_form::<OrderRow>().ok())
+            && let Some(workload) = view
+                .get(&RowKey::by_id(gpu_kinds::WORKLOAD, order_row.workload))
+                .and_then(|r| r.read_in_form::<WorkloadRow>().ok())
+        {
+            placement_outputs.insert(placement.key, workload.pin.outputs);
+            if let Some(spec) = decode_exact::<UnitSpec>(&workload.pin.spec) {
+                placement_specs.insert(placement.key, spec);
+            }
+        }
         let binding = view
             .get(&gpu_part(gpu_kinds::BINDING, order_id, &[]))
             .and_then(|r| r.read_in_form::<StoredBinding>().ok())
-            .filter(|b| {
-                b.placed
-                    && b.ticket.target.place == scope.place
-                    && b.ticket.target.room == scope.room
-            });
+            .filter(|b| valid_local_binding(b, machine, scope.place, scope.room));
         let deadline = binding.as_ref().map(|b| b.ticket.deadline);
-        if let Some(b) = binding
-            && b.ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX)
-        {
-            if crate::detached::validate_live_selection(read, &b.ticket, read.times.authority) {
-                detached_valid.insert(placement.key);
+        if let Some(b) = binding {
+            valid_bindings.insert(placement.key);
+            if b.ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX) {
+                if crate::detached::validate_live_selection(read, &b.ticket, read.times.authority) {
+                    detached_valid.insert(placement.key);
+                }
+                detached_tickets.insert(placement.key, b.ticket);
             }
-            detached_tickets.insert(placement.key, b.ticket);
         }
         placements.insert(placement.key, (order_id, n, deadline));
     }
@@ -2458,6 +2895,9 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         line_generation,
         cancelled_orders,
         placements,
+        valid_bindings,
+        placement_outputs,
+        placement_specs,
         detached_tickets,
         detached_valid,
         before_send_failed,
@@ -3127,5 +3567,268 @@ mod tests {
             expected_nine.version = RECEIPTS_VERSION;
             prop_assert_eq!(loaded_nine, expected_nine);
         }
+
+        #[test]
+        fn limit_applies_matches_exact_scope_and_active_window(
+            from in 0u64..10_000,
+            span in 1u64..10_000,
+            now in 0u64..20_000,
+            same_provider in any::<bool>(),
+            same_payer in any::<bool>(),
+            same_place in any::<bool>(),
+            person_mode in 0u8..3,
+            has_account in any::<bool>(),
+            has_tree in any::<bool>(),
+            has_project in any::<bool>(),
+            has_purpose in any::<bool>(),
+        ) {
+            let alice = tid("prop-alice");
+            let bob = tid("prop-bob");
+            let payer = tid("prop-payer");
+            let other_payer = tid("prop-other-payer");
+            let place = Place::whole_world(tid("prop-place"));
+            let other_place = Place::whole_world(tid("prop-other-place"));
+            let policy_scope = policy::Scope {
+                line: policy::LineKey {
+                    provider: PROVIDER_NAME.to_string(),
+                    payer,
+                    class: policy::Class::ComputeSeconds,
+                    unit: Name::new("second"),
+                },
+                place,
+                account: None,
+                person: Some(alice),
+                tree: None,
+                project: None,
+                purpose: None,
+            };
+            let limit = policy::Limit {
+                scope: policy::Scope {
+                    line: policy::LineKey {
+                        provider: if same_provider {
+                            PROVIDER_NAME.to_string()
+                        } else {
+                            "other-scope".to_string()
+                        },
+                        payer: if same_payer { payer } else { other_payer },
+                        class: policy::Class::ComputeSeconds,
+                        unit: Name::new("second"),
+                    },
+                    place: if same_place { place } else { other_place },
+                    account: has_account.then(|| "worker".to_string()),
+                    person: match person_mode {
+                        0 => None,
+                        1 => Some(alice),
+                        _ => Some(bob),
+                    },
+                    tree: has_tree.then(|| tid("prop-tree")),
+                    project: has_project.then(|| "proj".to_string()),
+                    purpose: has_purpose.then(|| "purp".to_string()),
+                },
+                aliases: Vec::new(),
+                owner: payer,
+                kind: policy::Kind::Authority,
+                from: Moment(from),
+                until: Moment(from + span),
+                zone: "UTC".to_string(),
+                windows: Vec::new(),
+                cap: 50,
+                max_price: None,
+                slots: None,
+                permission: tid("prop-perm"),
+            };
+            let expected = (from..(from + span)).contains(&now)
+                && same_provider
+                && same_payer
+                && same_place
+                && person_mode != 2
+                && !has_account
+                && !has_tree
+                && !has_project
+                && !has_purpose;
+            prop_assert_eq!(limit_applies(&policy_scope, &limit, Moment(now)), expected);
+        }
+    }
+
+    #[test]
+    fn local_binding_and_tools_validation_refuse_every_violation() {
+        use pack_gpu_jobs::forms::{
+            Difficulty, DispatchSeen, Limits, OrderClass, PlaceArgs, Request, ReturnPath, Tool,
+            Wishes,
+        };
+
+        let machine = tid("bind-machine");
+        let other_machine = tid("bind-other-machine");
+        let place = Place::whole_world(tid("bind-place"));
+        let room = tid("bind-room");
+        let lead = tid("bind-lead");
+        let base_ticket = JobTicket {
+            ticket: tid("bind-ticket"),
+            need: "need".into(),
+            prompt: "prompt".into(),
+            difficulty: Difficulty::Easy,
+            deliverable: "out.txt".into(),
+            unit: "second".into(),
+            budget: 10,
+            deadline: Moment(50_000),
+            entry: "run.sh".into(),
+            inputs: vec![],
+            model: "m".into(),
+            revision: "r1".into(),
+            rule: "local".into(),
+            verdict_file: "verdict".into(),
+            recipient: lead,
+            target: ReturnPath {
+                place,
+                room,
+                task: tid("bind-task"),
+                dispatch: tid("bind-dispatch"),
+                request: tid("bind-req"),
+                lead,
+                carrier: tid("bind-carrier"),
+                grant: tid("bind-grant"),
+                attempt: None,
+            },
+            assignment: DispatchSeen {
+                task: tid("bind-task"),
+                place,
+                given: tid("bind-dispatch"),
+                by: lead,
+                to: tid("bind-carrier"),
+                attempt: None,
+                revision: 1,
+                digest: [0u8; 32],
+                versions: vec![],
+            },
+            order: PlaceArgs {
+                workload: tid("bind-workload"),
+                request: None,
+                cutoff_ms: Some(5_000),
+                limits: Limits {
+                    machines: vec![machine],
+                    ..Limits::default()
+                },
+                wishes: Wishes::default(),
+                class: OrderClass::Normal,
+                wait: Wait::Until(Moment(20_000)),
+                retry_on: vec![],
+                rent_from: None,
+                after: None,
+                output_to: Some(tid("bind-req")),
+            },
+        };
+
+        let mk_binding = |mutate: &dyn Fn(&mut JobTicket)| {
+            let mut ticket = base_ticket.clone();
+            mutate(&mut ticket);
+            StoredBinding {
+                ticket,
+                authorised_by: tid("bind-auth"),
+                placed: true,
+            }
+        };
+
+        assert!(valid_local_binding(
+            &mk_binding(&|_| {}),
+            machine,
+            place,
+            room
+        ));
+        assert!(!valid_local_binding(
+            &mk_binding(&|t| t.order.rent_from = Some(tid("rent-prov"))),
+            machine,
+            place,
+            room
+        ));
+        assert!(!valid_local_binding(
+            &mk_binding(&|t| t.order.limits.machines = vec![]),
+            machine,
+            place,
+            room
+        ));
+        assert!(!valid_local_binding(
+            &mk_binding(&|t| t.order.limits.machines = vec![other_machine]),
+            machine,
+            place,
+            room
+        ));
+        assert!(!valid_local_binding(
+            &mk_binding(&|t| t.order.limits.machines = vec![machine, other_machine]),
+            machine,
+            place,
+            room
+        ));
+        assert!(!valid_local_binding(
+            &mk_binding(&|t| t.order.wait = Wait::No),
+            machine,
+            place,
+            room
+        ));
+        assert!(!valid_local_binding(
+            &mk_binding(&|t| t.order.wait = Wait::Open),
+            machine,
+            place,
+            room
+        ));
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mirror = tmp.path().join("mirror");
+        let state = tmp.path().join("state");
+        let scratch = tmp.path().join("scratch");
+        fs::create_dir_all(&mirror).expect("mirror");
+        fs::create_dir_all(&state).expect("state");
+        fs::create_dir_all(&scratch).expect("scratch");
+        fs::write(mirror.join("run.sh"), b"#!/bin/sh\n").expect("entry");
+        let pin = ContentHash::of(b"#!/bin/sh\n");
+        let spec = UnitSpec {
+            entry: "run.sh".into(),
+            pin,
+            inputs: vec![],
+            tasks: 4,
+            grace_ms: 500,
+        };
+        let scope = LocalScope {
+            machine,
+            place,
+            room,
+            lead,
+            mirror,
+            state,
+            scratch,
+            account: "worker".into(),
+            line: tid("bind-line"),
+            unit: Name::new("second"),
+        };
+        let ask_with_tool = ScopeLaunch {
+            key: tid("bind-attempt"),
+            scope_form: UNIT,
+            spec: encode(&spec),
+            args: vec![],
+            request: Request {
+                threads: 1,
+                memory_mib: 64,
+                disk_mib: 64,
+                devices: vec![],
+                tools: vec![Tool {
+                    name: "forbidden-tool".into(),
+                    version: "1.0".into(),
+                }],
+                whole_machine: false,
+            },
+            devices: vec![],
+            cutoff_at: Some(Moment(20_000)),
+            require: offered_bounds(),
+            network: NETWORK_NONE,
+            outputs: vec![],
+        };
+        let err = validate_launch_inputs(
+            &scope,
+            &ask_with_tool,
+            Moment(10_000),
+            Some(&(tid("bind-order"), 1, Some(Moment(50_000)))),
+        )
+        .err()
+        .expect("non-empty tools must be refused");
+        assert_eq!(err.word, gpu_words::INVALID_BINDING);
     }
 }
