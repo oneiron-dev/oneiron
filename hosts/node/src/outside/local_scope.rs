@@ -111,7 +111,7 @@ pub fn install(
 }
 
 /// Exact structural and filesystem checks on `LocalScope` before opening the vault.
-fn validate_descriptor(scope: &LocalScope) -> Result<(), String> {
+pub(crate) fn validate_descriptor(scope: &LocalScope) -> Result<(), String> {
     let roots = [
         ("mirror", scope.mirror.as_path()),
         ("state", scope.state.as_path()),
@@ -165,7 +165,7 @@ fn validate_descriptor(scope: &LocalScope) -> Result<(), String> {
     Ok(())
 }
 
-fn is_plain(path: &Path) -> bool {
+pub(crate) fn is_plain(path: &Path) -> bool {
     let mut parts = path.components().peekable();
     parts.peek().is_some() && parts.all(|p| matches!(p, Component::Normal(_)))
 }
@@ -487,6 +487,10 @@ struct VaultFacts {
     detached_tickets: BTreeMap<Id, JobTicket>,
     /// Attempt keys whose `plan-v1:` selection still validates live.
     detached_valid: BTreeSet<Id>,
+    /// Attempt keys whose live return path and brief revisions stand for native launch.
+    native_vault_valid: BTreeSet<Id>,
+    /// Standing Owner `"resumed"` wake-pause note id per place.
+    resumed_notes: BTreeMap<Place, Id>,
     /// Intent keys proved to have failed before send (`before_send: true`).
     before_send_failed: BTreeSet<IntentKey>,
 }
@@ -627,6 +631,7 @@ impl LocalScopePort {
         let mut dirty = recover_missing_attempts(rt);
         let keys: Vec<Id> = rt.durable.attempts.keys().copied().collect();
         let paused = !rt.facts.k1_resumed;
+        let native_state = crate::native_job::load_for_scope(&self.scope.state);
         for key in keys {
             let Some(meta) = rt.durable.attempts.get(&key).cloned() else {
                 continue;
@@ -635,7 +640,11 @@ impl LocalScopePort {
                 continue;
             }
             let cancelled = rt.facts.cancelled_orders.contains(&meta.order);
-            if (paused || cancelled)
+            let native_paused = match &native_state {
+                Ok(state) => state.must_stop_on_tick(key, &rt.facts.resumed_notes),
+                Err(_) => true,
+            };
+            if (paused || cancelled || native_paused)
                 && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
                 && matches!(record.state, JournalState::Intent | JournalState::Running)
             {
@@ -1057,6 +1066,7 @@ impl LocalScopePort {
             let state = observe_scope_state(
                 rt,
                 self.backend.as_ref(),
+                &self.scope.state,
                 &self.scope.mirror,
                 &self.scope.scratch,
                 ask.key,
@@ -1099,6 +1109,25 @@ impl LocalScopePort {
             return SendOutcome::Failed {
                 why: "local scope authority or order state no longer permits start".into(),
             };
+        }
+        match crate::native_job::check_launch(
+            &self.scope,
+            ask.key,
+            validated.order,
+            validated.attempt,
+            None,
+            &ask,
+            &validated.spec,
+            rt.facts.detached_tickets.get(&ask.key),
+            rt.facts.detached_valid.contains(&ask.key),
+            rt.facts.native_vault_valid.contains(&ask.key),
+            &rt.facts.resumed_notes,
+        ) {
+            crate::native_job::LaunchGuard::NotNative | crate::native_job::LaunchGuard::Allow => {}
+            crate::native_job::LaunchGuard::Hold(why)
+            | crate::native_job::LaunchGuard::Refuse(why) => {
+                return SendOutcome::Failed { why: why.into() };
+            }
         }
         let detached_exp = if let Some(ticket) = rt.facts.detached_tickets.get(&ask.key) {
             if !rt.facts.detached_valid.contains(&ask.key) {
@@ -1261,7 +1290,15 @@ impl LocalScopePort {
             };
         };
         let _ = recover_missing_attempt(rt, key);
-        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None);
+        let state = observe_scope_state(
+            rt,
+            self.backend.as_ref(),
+            &self.scope.state,
+            &self.scope.mirror,
+            &self.scope.scratch,
+            key,
+            None,
+        );
         let _ = rt.durable.save(&self.scope.state);
         SendOutcome::Sent {
             answer: far_answer(200, encode(&state)),
@@ -1295,6 +1332,7 @@ impl LocalScopePort {
             Ok(Some(record)) if record.state == JournalState::Closed => observe_scope_state(
                 rt,
                 self.backend.as_ref(),
+                &self.scope.state,
                 &self.scope.mirror,
                 &self.scope.scratch,
                 key,
@@ -1335,7 +1373,15 @@ impl LocalScopePort {
             };
         };
         let _ = recover_missing_attempt(rt, key);
-        let state = observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None);
+        let state = observe_scope_state(
+            rt,
+            self.backend.as_ref(),
+            &self.scope.state,
+            &self.scope.mirror,
+            &self.scope.scratch,
+            key,
+            None,
+        );
         let ans = far_answer(200, encode(&state));
         rt.durable
             .receipts
@@ -1371,7 +1417,15 @@ impl LocalScopePort {
                 let _ = fs::remove_dir_all(&scratch);
                 ScopeState::NotKnown
             } else {
-                observe_scope_state(rt, self.backend.as_ref(), &self.scope.mirror, &self.scope.scratch, key, None)
+                observe_scope_state(
+                    rt,
+                    self.backend.as_ref(),
+                    &self.scope.state,
+                    &self.scope.mirror,
+                    &self.scope.scratch,
+                    key,
+                    None,
+                )
             }
         } else {
             ScopeState::NotKnown
@@ -1490,6 +1544,7 @@ impl OutsidePort for LocalScopePort {
                 let state = observe_scope_state(
                     rt,
                     self.backend.as_ref(),
+                    &self.scope.state,
                     &self.scope.mirror,
                     &self.scope.scratch,
                     key,
@@ -1587,10 +1642,21 @@ impl OutsidePort for LocalScopePort {
         }
         let owners = read.folded.owners();
         let room_valid = room_has_lead(read, self.scope.room, self.scope.place, self.scope.lead);
+        let resumed_notes = collect_resumed_wake_pause_notes(&read.snapshot, owners);
         if !owner_settings_active(view, owners, self.scope.machine, self.scope.place)
-            || !room_valid
-            || !k1_wake_pause_resumed_in_view(view, owners, self.scope.place)
+            || !resumed_notes.contains_key(&self.scope.place)
         {
+            return Err(meter_unavailable(
+                "local scope execution, K1 wake clock, or room authority does not stand",
+            ));
+        }
+        if !room_valid {
+            if crate::native_job::is_bound_job(&self.scope.state, ask.key).unwrap_or(false) {
+                return Err(Refusal::new(
+                    gpu_words::INVALID_BINDING,
+                    "native job return room authority no longer stands",
+                ));
+            }
             return Err(meter_unavailable(
                 "local scope execution, K1 wake clock, or room authority does not stand",
             ));
@@ -1618,10 +1684,31 @@ impl OutsidePort for LocalScopePort {
             now,
             Some(&(order_id, attempt_n, Some(bound_ticket.deadline))),
         )?;
-        if bound_ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX)
-            && (!detached_launch_matches_ticket(&ask, &validated.spec, &bound_ticket)
-                || !crate::detached::validate_live_selection(read, &bound_ticket, now))
-        {
+        let selection_stands = bound_ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX)
+            && detached_launch_matches_ticket(&ask, &validated.spec, &bound_ticket)
+            && crate::detached::validate_live_selection(read, &bound_ticket, now);
+        let vault_authority_stands = request_note_stands(view, &bound_ticket)
+            && task_versions_still_stand(view, &bound_ticket.assignment);
+        match crate::native_job::check_launch(
+            &self.scope,
+            ask.key,
+            order_id,
+            attempt_n,
+            Some(person),
+            &ask,
+            &validated.spec,
+            Some(&bound_ticket),
+            selection_stands,
+            vault_authority_stands,
+            &resumed_notes,
+        ) {
+            crate::native_job::LaunchGuard::NotNative | crate::native_job::LaunchGuard::Allow => {}
+            crate::native_job::LaunchGuard::Hold(why) => return Err(meter_unavailable(why)),
+            crate::native_job::LaunchGuard::Refuse(why) => {
+                return Err(Refusal::new(gpu_words::INVALID_BINDING, why));
+            }
+        }
+        if bound_ticket.rule.starts_with(crate::detached::PLAN_V1_PREFIX) && !selection_stands {
             return Err(Refusal::new(
                 gpu_words::INVALID_BINDING,
                 "detached worker selection or manifest no longer stands",
@@ -2477,6 +2564,7 @@ fn scan_detached_outputs(
     scratch_root: &Path,
     key: Id,
     exp: &DetachedExpectation,
+    expected_model: Option<&str>,
 ) -> Option<(Vec<ScopeOutput>, String, String)> {
     // Verify pinned mirror entry and inputs are still intact (not stale).
     if read_regular_hash(mirror_root, Path::new(&exp.entry)) != Some(exp.entry_pin) {
@@ -2512,6 +2600,7 @@ fn scan_detached_outputs(
         || completion.product != exp.product
         || completion.digest != prod_digest
         || completion.reported_model.trim().is_empty()
+        || expected_model.is_some_and(|want| completion.reported_model != want)
     {
         return None;
     }
@@ -2543,6 +2632,7 @@ fn scan_detached_outputs(
 fn observe_scope_state(
     rt: &mut Runtime,
     backend: &dyn Backend,
+    state_root: &Path,
     mirror_root: &Path,
     scratch_root: &Path,
     key: Id,
@@ -2580,7 +2670,30 @@ fn observe_scope_state(
         }
         if let Some(exp) = detached {
             if end.cause == StoredCause::Exited && end.exit == Some(0) {
-                return match scan_detached_outputs(mirror_root, scratch_root, key, &exp) {
+                let expected_model = match crate::native_job::expected_model_for(state_root, key) {
+                    Ok(model) => model,
+                    Err(_) => {
+                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
+                            meta.verified_outcome = None;
+                        }
+                        return ScopeState::Ended {
+                            end: GpuEnd {
+                                cause: gpu_words::OUTPUT_MISMATCH,
+                                occupied_ms: end.empty.0.saturating_sub(end.start.0),
+                                exit: end.exit,
+                                checkpoint: None,
+                            },
+                            outputs: Vec::new(),
+                        };
+                    }
+                };
+                return match scan_detached_outputs(
+                    mirror_root,
+                    scratch_root,
+                    key,
+                    &exp,
+                    expected_model.as_deref(),
+                ) {
                     Some((outputs, verdict_line, reported_model)) => {
                         if let Some(meta) = rt.durable.attempts.get_mut(&key) {
                             meta.verified_outcome = Some((verdict_line, reported_model));
@@ -2590,15 +2703,20 @@ fn observe_scope_state(
                             outputs,
                         }
                     }
-                    None => ScopeState::Ended {
-                        end: GpuEnd {
-                            cause: gpu_words::OUTPUT_MISMATCH,
-                            occupied_ms: end.empty.0.saturating_sub(end.start.0),
-                            exit: end.exit,
-                            checkpoint: None,
-                        },
-                        outputs: Vec::new(),
-                    },
+                    None => {
+                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
+                            meta.verified_outcome = None;
+                        }
+                        ScopeState::Ended {
+                            end: GpuEnd {
+                                cause: gpu_words::OUTPUT_MISMATCH,
+                                occupied_ms: end.empty.0.saturating_sub(end.start.0),
+                                exit: end.exit,
+                                checkpoint: None,
+                            },
+                            outputs: Vec::new(),
+                        }
+                    }
                 };
             }
             return ScopeState::Ended {
@@ -2805,7 +2923,8 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         .is_none_or(|list| list.is_empty());
 
     let k1_clock_ok = k1_wake_clock_setting_ok(read, &owners, scope.place);
-    let k1_resumed = k1_clock_ok && k1_wake_pause_resumed_in_view(view, &owners, scope.place);
+    let resumed_notes = collect_resumed_wake_pause_notes(&read.snapshot, &owners);
+    let k1_resumed = k1_clock_ok && resumed_notes.contains_key(&scope.place);
     let room_valid = room_has_lead(read, scope.room, scope.place, scope.lead);
     let line_generation = core_line::read_line(view, &LineId(scope.line))
         .filter(|l| l.issuer == MachineId(machine) && l.unit.class == UnitClass::ComputeSeconds)
@@ -2824,6 +2943,7 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
     let mut placement_specs = BTreeMap::new();
     let mut detached_tickets = BTreeMap::new();
     let mut detached_valid = BTreeSet::new();
+    let mut native_vault_valid = BTreeSet::new();
     for (raw_key, row) in view.scan(&gpu_kinds::PLACEMENT, &[]) {
         if row.place != scope.place {
             continue;
@@ -2864,6 +2984,11 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
                 if crate::detached::validate_live_selection(read, &b.ticket, read.times.authority) {
                     detached_valid.insert(placement.key);
                 }
+                if request_note_stands(view, &b.ticket)
+                    && task_versions_still_stand(view, &b.ticket.assignment)
+                {
+                    native_vault_valid.insert(placement.key);
+                }
                 detached_tickets.insert(placement.key, b.ticket);
             }
         }
@@ -2900,6 +3025,8 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         placement_specs,
         detached_tickets,
         detached_valid,
+        native_vault_valid,
+        resumed_notes,
         before_send_failed,
     }
 }
@@ -3064,28 +3191,31 @@ fn has_wake_pause_tag(row: &Row) -> bool {
         .is_some_and(|s| s.lines().any(|t| t == "wake-pause"))
 }
 
-fn k1_wake_pause_resumed_in_view(view: &dyn View, owners: &[PersonId], place: Place) -> bool {
-    let mut latest: Option<(Moment, RowKey, Row)> = None;
+fn k1_wake_pause_resumed_note_id(
+    snapshot: &core_store::Snapshot,
+    owners: &[PersonId],
+    place: Place,
+) -> Option<Id> {
+    use core_rows::store::WholeView as _;
+    let view: &dyn View = snapshot;
+    let mut latest: Option<(Moment, u64, RowKey, Row)> = None;
     for (raw, row) in view.scan(&TABLE_ENTITY, &[]) {
         if row.place != place || !has_wake_pause_tag(&row) {
             continue;
         }
         let key = RowKey::new(TABLE_ENTITY, raw);
+        let commit = snapshot.written_at(&key).unwrap_or(0);
         if latest
             .as_ref()
-            .is_none_or(|(when, k, _)| (row.stamp.when, &key) > (*when, k))
+            .is_none_or(|(when, c, k, _)| (row.stamp.when, commit, &key) > (*when, *c, k))
         {
-            latest = Some((row.stamp.when, key, row));
+            latest = Some((row.stamp.when, commit, key, row));
         }
     }
-    let Some((resumed_at, resumed_key, row)) = latest else {
-        return false;
-    };
-    let Some(body) = row.body::<EntityBody>() else {
-        return false;
-    };
+    let (resumed_at, resumed_commit, resumed_key, row) = latest?;
+    let body = row.body::<EntityBody>()?;
     if body.label != "resumed" || !owners.contains(&PersonId(row.stamp.who)) {
-        return false;
+        return None;
     }
     // Ensure no newer archived or removed wake-pause note supersedes this resume decision.
     for (bytes, archive) in view.scan(&TABLE_ARCHIVED, &[]) {
@@ -3097,27 +3227,128 @@ fn k1_wake_pause_resumed_in_view(view: &dyn View, owners: &[PersonId], place: Pl
             continue;
         };
         if other == resumed_key {
-            return false;
+            return None;
         }
         if other.table == TABLE_ENTITY
             && let Some(r) = view.get(&other)
             && has_wake_pause_tag(&r)
-            && r.stamp.when >= resumed_at
         {
-            return false;
+            let other_commit = snapshot.written_at(&other).unwrap_or(0);
+            if (r.stamp.when, other_commit) >= (resumed_at, resumed_commit) {
+                return None;
+            }
         }
     }
     for (bytes, mark) in view.scan(&TABLE_MARK, &[]) {
-        if mark.place.world != place.world || mark.stamp.when <= resumed_at {
+        if mark.place.world != place.world {
             continue;
         }
         let key = RowKey::new(TABLE_MARK, bytes);
+        let mark_commit = snapshot.written_at(&key).unwrap_or(0);
+        if (mark.stamp.when, mark_commit) <= (resumed_at, resumed_commit) {
+            continue;
+        }
         if let Some(other) = core_memory::row_of_mark_key(&key)
             && other.table == TABLE_ENTITY
             && mark
                 .body::<core_memory::Mark>()
                 .is_none_or(|m| m.kept_kind().is_none_or(note_kind))
         {
+            return None;
+        }
+    }
+    Id::from_stored(&resumed_key.key)
+}
+
+fn collect_resumed_wake_pause_notes(
+    snapshot: &core_store::Snapshot,
+    owners: &[PersonId],
+) -> BTreeMap<Place, Id> {
+    let view: &dyn View = snapshot;
+    let mut places = BTreeSet::new();
+    for (_, row) in view.scan(&TABLE_ENTITY, &[]) {
+        if has_wake_pause_tag(&row) {
+            places.insert(row.place);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for place in places {
+        if let Some(note_id) = k1_wake_pause_resumed_note_id(snapshot, owners, place) {
+            out.insert(place, note_id);
+        }
+    }
+    out
+}
+
+fn request_note_stands(view: &dyn View, ticket: &JobTicket) -> bool {
+    let path = &ticket.target;
+    let key = RowKey::by_id(TABLE_ENTITY, path.request);
+    let Some(note) = core_memory::narrowed::read_row(view, &key) else {
+        return false;
+    };
+    if note.kind.as_str() != "notes.note"
+        || note.place != path.place
+        || note.stamp.who != path.lead
+    {
+        return false;
+    }
+    let Some(body) = note.body::<EntityBody>() else {
+        return false;
+    };
+    let reference = format!("ticket:{}", ticket.ticket.to_hex());
+    let Some(text) =
+        core_memory::narrowed::read_document(view, core_rows::memory::EntityId(path.request))
+    else {
+        return false;
+    };
+    let Some(tags) = body.fields.get("tags") else {
+        return false;
+    };
+    text == reference
+        && body.label == format!("request job: {reference}")
+        && body
+            .fields
+            .get("kind")
+            .is_some_and(|kind| kind == "observation")
+        && ["request", "request-job"]
+            .iter()
+            .all(|want| tags.lines().any(|tag| tag == *want))
+}
+
+fn task_versions_still_stand(
+    view: &dyn View,
+    seen: &pack_gpu_jobs::forms::DispatchSeen,
+) -> bool {
+    let task_key = RowKey::by_id(TABLE_ENTITY, seen.task);
+    if seen.versions.is_empty() {
+        return view.get(&task_key).is_none();
+    }
+    if core_memory::narrowed::read_row(view, &task_key).is_none() {
+        return false;
+    }
+    let mut keys = BTreeSet::from([task_key]);
+    for table in [
+        "tasks.fact",
+        "tasks.result",
+        "tasks.report",
+        "memory.document",
+    ]
+    .map(Name::new)
+    {
+        let rows = view.scan(&table, &seen.task.to_stored());
+        keys.extend(
+            rows.into_iter()
+                .map(|(key, _)| RowKey::new(table.clone(), key)),
+        );
+    }
+    if keys.iter().ne(seen.versions.iter().map(|(key, _)| key)) {
+        return false;
+    }
+    for (key, version) in &seen.versions {
+        let Some(row) = view.get(key) else {
+            return false;
+        };
+        if row.version() != *version {
             return false;
         }
     }
@@ -3219,7 +3450,7 @@ fn read_regular_bytes(base: &Path, rel: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn read_regular_hash(base: &Path, rel: &Path) -> Option<ContentHash> {
+pub(crate) fn read_regular_hash(base: &Path, rel: &Path) -> Option<ContentHash> {
     read_regular_bytes(base, rel).map(|b| ContentHash::of(&b))
 }
 

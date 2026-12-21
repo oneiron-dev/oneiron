@@ -33,6 +33,7 @@ mod host_install;
 mod init_fish_path;
 mod init_zsh_path;
 mod launchd;
+pub mod native_job;
 mod report_intake;
 pub mod outside;
 pub mod pool_io;
