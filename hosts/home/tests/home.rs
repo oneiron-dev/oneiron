@@ -183,7 +183,10 @@ fn declared_hosts(f: &Folders) -> BTreeSet<String> {
     for pack in &packs {
         let raw = hex::decode_vec_any_case(pack["declaration_raw"].as_str().expect("the declaration in hex")).expect("hex");
         let declaration = core_pack_api::Declaration::decode(&raw).unwrap_or_else(|refusal| panic!("a linked declaration reads: {refusal}"));
-        hosts.extend(declaration.requests.shapes.iter().map(|shape| shape.host.clone()).filter(|host| !host.starts_with('@')));
+        hosts.extend(
+            declaration.requests.shapes.iter().map(|shape| shape.host.clone())
+                .filter(|host| !host.starts_with('@') && host != "linux-scope.host"),
+        );
     }
     hosts
 }
@@ -206,6 +209,10 @@ fn the_network_table_holds_the_hosts_the_linked_packs_declare() {
     }
     assert!(reaches.contains(&"reaches model.home at 127.0.0.1:9, in the clear"), "the Owner's own server is in the table: {reaches:?}");
     assert_eq!(reaches.len(), declared.len() + 1, "nothing else is reached, and a marker is no host: {reaches:?}");
+    assert!(
+        !reaches.iter().any(|line| line.contains("linux-scope.host")),
+        "linux-scope.host is not in the table: {reaches:?}"
+    );
 }
 
 /// Every file under `folder`, read whole.
