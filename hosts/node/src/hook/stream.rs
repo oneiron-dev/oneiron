@@ -1,0 +1,422 @@
+//! One optional, words-only read and blend. No unranked fallback under Board policy.
+use super::*;
+use host_door_client::Deadline;
+use serde::{Deserialize, Serialize};
+use std::sync::{OnceLock, mpsc};
+use std::time::{Duration, Instant, SystemTime};
+
+pub type Profile = Value;
+
+pub struct Evidence {
+    pub raw: f64,
+    pub at: u64,
+    pub turn: bool,
+}
+
+pub type Blend = fn(&str, &[Evidence], &Value, u64) -> Result<Option<Vec<f32>>, &'static str>;
+static BLEND: OnceLock<Blend> = OnceLock::new();
+
+pub fn install(blend: Blend) {
+    BLEND.set(blend).expect("one start policy per host");
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RankedLine {
+    pub kind: String,
+    pub id: String,
+    pub at: u64,
+    pub raw: f64,
+    pub blend: f64,
+    pub score_milli: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StartReceipt {
+    pub turn: String,
+    pub session: Option<String>,
+    pub scope: Value,
+    pub epoch: String,
+    pub frame: String,
+    pub sequence: u64,
+    pub base: Option<u64>,
+    pub bytes: usize,
+    pub blake3: String,
+    pub bar: u64,
+    pub count: usize,
+    pub byte_limit: usize,
+    pub sources: Value,
+    pub deadline_ms: u64,
+    pub rank_ms: u64,
+    pub outcome: String,
+    pub rank: String,
+    pub cuts: Value,
+    pub model_calls: u32,
+    pub recall: Vec<RankedLine>,
+    pub state: Vec<String>,
+    pub recovery: Vec<String>,
+}
+
+const FLOOR: &str = "board.recall.push_floor";
+const COUNT: &str = "board.start.count";
+const BYTES: &str = "board.start.bytes";
+const LIMIT: &str = "board.start.deadline_ms";
+const RANK: &str = "board.start.rank_ms";
+const PROFILE: &str = "board.start.ranking";
+const BOARD: [&str; 6] = [FLOOR, COUNT, BYTES, LIMIT, RANK, PROFILE];
+const RECALL: [&str; 3] = [
+    "recall.fusion.list_depth",
+    "recall.decay.half_life",
+    "recall.blend.w",
+];
+pub(super) const DEFAULT_MS: u64 = 10_000;
+
+pub(super) fn calls() -> impl Iterator<Item = (&'static str, &'static str, String)> {
+    std::iter::once(("pack.list_catalogue", "pack.list_catalogue", "null".into())).chain(
+        BOARD
+            .into_iter()
+            .chain(RECALL)
+            .map(|key| (key, "setting.read", json!(key).to_string())),
+    )
+}
+
+type Answers<'a> = BTreeMap<&'a str, Result<Value, String>>;
+pub(super) struct Policy {
+    pub bar: u64,
+    pub count: usize,
+    pub bytes: usize,
+    pub deadline_ms: u64,
+    pub rank_ms: u64,
+    pub sources: Value,
+    pub deadline: Instant,
+    profile: Value,
+}
+
+impl Policy {
+    pub fn read(hook: &Hook, answers: &Answers, count: usize) -> Option<Self> {
+        let read = |key: &str| answers.get(key)?.as_ref().ok()?.get("output");
+        // Linked declarations supply setting defaults even to a vault which
+        // never installed the pack. Only the live catalogue selects this path.
+        let packs = read("pack.list_catalogue")?["packs"].as_array()?;
+        let active = |name: &str| {
+            packs
+                .iter()
+                .any(|p| p["name"] == name && p["state"] == "Active")
+        };
+        if !active("board") {
+            return None;
+        }
+        let mut sources = json!({});
+        let installed = active("recall");
+        for key in BOARD
+            .into_iter()
+            .chain(RECALL.into_iter().filter(|_| installed))
+        {
+            if let Some(setting) = read(key) {
+                sources[key] = setting["source"].clone();
+            }
+        }
+        let mut profile = read(PROFILE)
+            .map(|s| s["value"]["Map"].clone())
+            .unwrap_or_default();
+        if installed && profile.is_object() {
+            for key in RECALL {
+                if let Some(setting) = read(key) {
+                    profile[key] = setting["value"].clone();
+                }
+            }
+        }
+        let int = |key| read(key).and_then(|s| s["value"]["Int"].as_u64());
+        let positive = |key, default| int(key).filter(|n| *n > 0).unwrap_or(default);
+        let deadline_ms = positive(LIMIT, DEFAULT_MS);
+        let deadline = hook
+            .started
+            .checked_add(Duration::from_millis(deadline_ms))
+            .unwrap_or(hook.started);
+        let count = if hook.count_set {
+            sources[COUNT] = json!("--count");
+            count
+        } else {
+            int(COUNT).unwrap_or(3) as usize
+        };
+        Some(Self {
+            bar: int(FLOOR).unwrap_or(1000),
+            count,
+            bytes: positive(BYTES, 327680) as usize,
+            deadline_ms,
+            rank_ms: positive(RANK, 250),
+            deadline,
+            profile,
+            sources,
+        })
+    }
+}
+
+/// Both paths use the same request shape. In particular, do not replace an
+/// out-of-range count with an unbounded search: the door's refusal matters.
+pub(super) fn find_args(words: &str, count: usize) -> String {
+    let requested = count
+        .saturating_mul(2)
+        .saturating_add(1 + NEWEST_KINDS.len());
+    format!(
+        "{{\"words\":{},\"kind\":null,\"count\":{requested}}}",
+        json!(words)
+    )
+}
+
+pub(super) struct Hit {
+    pub reference: RankedLine,
+    pub text: String,
+    pub read: String,
+}
+
+pub fn score_milli(raw: f64, blend: f64) -> u32 {
+    if raw.is_finite() && raw > 0. && blend.is_finite() && blend > 0. {
+        (1000. * raw.min(1.) * blend / (1. + blend)).round() as u32
+    } else {
+        0
+    }
+}
+
+const TIMEOUT: &str = "ranking timeout";
+const MALFORMED: &str = "malformed ranking reply";
+const REFUSED: &str = "candidate read refused or unavailable";
+
+type Pool = BTreeMap<(&'static str, String), Hit>;
+
+fn notes(pool: &mut Pool, found: &Value, reserved: &BTreeSet<String>) -> Result<(), &'static str> {
+    for hit in found["output"].as_array().ok_or(MALFORMED)? {
+        let n = &hit["note"];
+        let id = n["note"].as_str().ok_or(MALFORMED)?;
+        let raw = hit["score"].as_f64().ok_or(MALFORMED)?;
+        if id.is_empty()
+            || !n["title"].is_string()
+            || !n["kind"].is_string()
+            || !n["writer"].is_string()
+        {
+            return Err(MALFORMED);
+        }
+        if raw <= 0. || standing::tagged(n) || reserved.contains(id) {
+            continue;
+        }
+        let at = n["written"].as_u64().ok_or(MALFORMED)?;
+        let args = json!({"document":{"entity":id,"fork":null},"at":n["version"]});
+        pool.entry(("note", id.into())).or_insert_with(|| Hit {
+            reference: RankedLine {
+                kind: "note".into(),
+                id: id.into(),
+                at,
+                raw,
+                blend: 0.,
+                score_milli: 0,
+            },
+            text: note_line(n),
+            read: format!("memory.read_document_at {args}"),
+        });
+    }
+    Ok(())
+}
+
+fn turns(
+    hook: &Hook,
+    room: &str,
+    page: &Value,
+    terms: &BTreeSet<String>,
+    pool: &mut Pool,
+    batched: bool,
+) -> Result<(), &'static str> {
+    let mut cut = Vec::new();
+    let mut candidates = Vec::new();
+    for t in page["turns"].as_array().ok_or(MALFORMED)? {
+        if !t["turn"].is_string() || !t["messages"].is_array() || !t["end"].is_string() {
+            return Err(MALFORMED);
+        }
+        if t["end"] != "Complete" || begins_as_answer(t) || !t["answered"].is_null() {
+            continue;
+        }
+        if shown_whole(t) {
+            candidates.push(t);
+        } else if !batched && held_of(terms, &scored_text(t)) > 0 {
+            cut.push(t["turn"].clone());
+        }
+    }
+    let whole = hook.whole_turns(room, &cut).map_err(|_| REFUSED)?;
+    if whole.len() != cut.len() {
+        return Err(MALFORMED);
+    }
+    candidates.extend(&whole);
+    let outside = outside_turns(page);
+    for t in candidates {
+        if Deadline::remaining() == Some(Duration::ZERO) {
+            return Err(TIMEOUT);
+        }
+        if outside.iter().any(|o| o.turn == t["turn"]) {
+            continue;
+        }
+        let text = scored_text(t);
+        let raw = held_of(terms, &text) as f64 / terms.len() as f64;
+        if raw <= 0. {
+            continue;
+        }
+        let id = t["turn"].as_str().ok_or(MALFORMED)?;
+        let at = t["row"]["at"].as_u64().ok_or(MALFORMED)?;
+        pool.entry(("turn", id.into())).or_insert_with(|| Hit {
+            reference: RankedLine {
+                kind: "turn".into(),
+                id: id.into(),
+                at,
+                raw,
+                blend: 0.,
+                score_milli: 0,
+            },
+            text: format!(
+                "- turn {id} in room {room}, kept by {} at {at}: {}",
+                text_of(&t["row"]["author"]),
+                one_line(&text, 400)
+            ),
+            read: format!("talk.read.turn {}", turn_args(room, &t["turn"])),
+        });
+    }
+    Ok(())
+}
+
+/// In a sessionless start the read was made before we knew the budget. Only
+/// charge that batch and the ranking itself, not the intervening state reads.
+pub(super) struct Batch {
+    pub elapsed: Duration,
+    pub notes: Option<Result<Value, String>>,
+    pub page: Option<Value>,
+}
+
+impl Policy {
+    pub fn rank(
+        &self,
+        hook: &Hook,
+        query: &str,
+        words: &[String],
+        reserved: &BTreeSet<String>,
+        batch: Option<Batch>,
+    ) -> Result<Vec<Hit>, &'static str> {
+        if self.count == 0 || words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let spent = batch.as_ref().map_or(Duration::ZERO, |b| b.elapsed);
+        let left = Duration::from_millis(self.rank_ms).saturating_sub(spent);
+        let until = Instant::now()
+            .checked_add(left)
+            .unwrap_or(self.deadline)
+            .min(self.deadline);
+        let _guard = Deadline::enter(until);
+        if Instant::now() >= until {
+            return Err(TIMEOUT);
+        }
+        let result = self.rank_before(hook, query, &words.join(" "), reserved, batch, until);
+        if Instant::now() >= until {
+            Err(TIMEOUT)
+        } else {
+            result
+        }
+    }
+
+    fn rank_before(
+        &self,
+        hook: &Hook,
+        query: &str,
+        words: &str,
+        reserved: &BTreeSet<String>,
+        batch: Option<Batch>,
+        until: Instant,
+    ) -> Result<Vec<Hit>, &'static str> {
+        let terms = terms_of(words);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut pool = Pool::new();
+        let batched = batch.is_some();
+        let (found, page) = if let Some(batch) = batch {
+            (
+                batch.notes.ok_or(REFUSED)?.map_err(|_| REFUSED)?,
+                batch.page,
+            )
+        } else {
+            let found = hook
+                .call("notes.find", &find_args(words, self.count))
+                .map_err(|_| "notes.find candidate read refused or unavailable")?;
+            let page = hook
+                .room
+                .as_deref()
+                .map(|room| {
+                    let mut read = hook
+                        .call(
+                            "talk.read.room",
+                            &newest_cut_args(room, ROOM_TURNS, SCORE_BYTES),
+                        )
+                        .map_err(|_| REFUSED)?;
+                    Ok::<_, &str>(headed(read["output"].take()))
+                })
+                .transpose()?;
+            (found, page)
+        };
+        notes(&mut pool, &found, reserved)?;
+        if let Some(room) = hook.room.as_deref() {
+            turns(
+                hook,
+                room,
+                &page.ok_or(REFUSED)?,
+                &terms,
+                &mut pool,
+                batched,
+            )?;
+        }
+        let blend = *BLEND.get().ok_or("ranking unavailable")?;
+        let rows: Vec<_> = pool
+            .values()
+            .map(|hit| Evidence {
+                raw: hit.reference.raw,
+                at: hit.reference.at,
+                turn: hit.reference.kind == "turn",
+            })
+            .collect();
+        let query = query.to_owned();
+        let profile = self.profile.clone();
+        let now = seconds_of(SystemTime::now());
+        let (send, recv) = mpsc::channel();
+        if Instant::now() >= until {
+            return Err(TIMEOUT);
+        }
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = send.send(blend(&query, &rows, &profile, now));
+            })
+            .map_err(|_| "ranking unavailable")?;
+        let answer = recv
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => TIMEOUT,
+                mpsc::RecvTimeoutError::Disconnected => "ranking failed",
+            })??;
+        let Some(scores) = answer else {
+            return Ok(Vec::new());
+        };
+        if scores.len() != pool.len() || scores.iter().any(|b| !b.is_finite() || *b <= 0.) {
+            return Err(MALFORMED);
+        }
+        let mut ranked = Vec::new();
+        for (mut hit, b) in pool.into_values().zip(scores) {
+            let r = &mut hit.reference;
+            r.blend = f64::from(b);
+            r.score_milli = score_milli(r.raw, r.blend);
+            if u64::from(r.score_milli) > self.bar {
+                ranked.push(hit);
+            }
+        }
+        ranked.sort_by(|a, b| {
+            let (a, b) = (&a.reference, &b.reference);
+            b.score_milli
+                .cmp(&a.score_milli)
+                .then(b.at.cmp(&a.at))
+                .then(a.kind.cmp(&b.kind))
+                .then(a.id.cmp(&b.id))
+        });
+        Ok(ranked)
+    }
+}

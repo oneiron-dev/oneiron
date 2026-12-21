@@ -154,19 +154,25 @@
 
 mod end_notice;
 mod exchange;
+mod frame;
 mod linked_answers;
 mod resumed;
 mod standing;
+pub mod stream;
 pub use resumed::INTERRUPTED_TURNS;
 
 use crate::door::{self, OwnKey};
 use core_memory::index::channel_terms;
 use end_notice::EndPost;
+use frame::Unit;
+use host_door_client::Deadline;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 /// The variables a harness may set in place of the flags.
 pub const PLACE_VAR: &str = "ONEIRON_PLACE";
@@ -332,6 +338,7 @@ pub const START_MAP_TITLE: &str = "the whole map of your newest long start";
 
 /// A part of a start that one call at the door reads again: the first line of its block as the start prints it, how many
 /// lines the block has, what it is and its call, as it is run.
+#[derive(Clone)]
 struct Part {
     first: String,
     lines: usize,
@@ -676,6 +683,10 @@ const SMALL_WORDS: &[&str] = &[
 ];
 
 struct Hook {
+    started: Instant,
+    count_set: bool,
+    initial_limit: RefCell<Option<Deadline>>,
+    notice: RefCell<Option<String>>,
     door: PathBuf,
     key: Option<OwnKey>,
     /// The key folder, where `call` noted the notes each session of the key wrote.
@@ -690,6 +701,9 @@ struct Hook {
 
 /// `hook <event> ...`, with the key folder `--as` named before it (or `ONEIRON_AS`).
 pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
+    let started = Instant::now();
+    let initial_limit = (event == "start")
+        .then(|| Deadline::enter(started + Duration::from_millis(stream::DEFAULT_MS)));
     let (mut query, mut place, mut room, mut count) = (None, std::env::var(PLACE_VAR).ok(), std::env::var(ROOM_VAR).ok(), 3usize);
     let mut session = None;
     let mut compact = false;
@@ -742,6 +756,10 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         Some(Err(e)) => return said(&e),
     };
     let hook = Hook {
+        started,
+        count_set: rest.chunks(2).any(|pair| pair[0] == "--count"),
+        initial_limit: RefCell::new(initial_limit),
+        notice: RefCell::new(None),
         door: at,
         key,
         folder,
@@ -1490,7 +1508,12 @@ fn close_killed_starts(hook: &Hook, folder: &std::path::Path, session: Option<&s
     if !failed.is_empty() {
         line.push_str(&format!("{}{}", if closed.is_empty() { "" } else { "; " }, failed.join("; ")));
     }
-    Some(line)
+    // Include the closing notice in the frame's byte limit and stdout digest.
+    if resumed::find_adoptable_door(folder, session, room).is_some() {
+        return Some(line);
+    }
+    hook.notice.replace(Some(line));
+    None
 }
 
 /// THE MARK ALONE (row hole-orphan-start-mark-closed-quietly): the tag of the note a start keeps, at the seat's own
@@ -1557,6 +1580,19 @@ fn end_session(folder: &std::path::Path, session: &str, place: Option<&str>, roo
     let mut child = end.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("hook end did not run ({e})"))?;
     if let Some(mut input) = child.stdin.take() {
         let _ = input.write_all(said.as_bytes());
+    }
+    // A start which closes a dead harness must not wait forever on its
+    // child either. The end writes just its single receipt or refusal.
+    while let Some(left) = Deadline::remaining() {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            break;
+        }
+        if left.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("start deadline exceeded closing an earlier turn".into());
+        }
+        std::thread::sleep(left.min(Duration::from_millis(5)));
     }
     let out = child.wait_with_output().map_err(|e| format!("hook end did not run ({e})"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2175,7 +2211,8 @@ fn raced(answer: &Value) -> bool {
 /// The pause before the `n`th post again (from 1): a few tens of milliseconds, apart for each process, never 200.
 fn pause_before(n: usize) {
     let spread = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::from(d.subsec_nanos())) ^ u64::from(std::process::id());
-    std::thread::sleep(std::time::Duration::from_millis((10 * n as u64 + spread % 40).min(150)));
+    let delay = Duration::from_millis((10 * n as u64 + spread % 40).min(150));
+    std::thread::sleep(Deadline::remaining().map_or(delay, |left| left.min(delay)));
 }
 
 /// A post's answer: done, or what it said instead.
@@ -3112,6 +3149,8 @@ impl Hook {
         count: usize,
         found_any: bool,
         arrived_asked: Option<Value>,
+        board: Option<&mut frame::Frame>,
+        cut_page: bool,
     ) -> RoomRecall {
         let mut recalled = Vec::new();
         let mut parts = Vec::new();
@@ -3180,7 +3219,18 @@ impl Hook {
         // match): a turn the page gives whole is scored there; a cut turn is read whole only
         // when its cut text holds one of the words. A page that could not be read leaves every
         // one of them to be read whole, as before.
-        let (cut_whole, to_read) = self.scored_on_a_cut_page(room, &may_show, &terms);
+        let (cut_whole, to_read) = if cut_page {
+            let (whole, cut): (Vec<_>, Vec<_>) = may_show.iter().partition(|t| shown_whole(t));
+            (
+                whole.into_iter().map(|t: &&Value| (*t).clone()).collect(),
+                cut.into_iter()
+                    .filter(|t| held_of(&terms, &scored_text(t)) > 0)
+                    .map(|t| t["turn"].clone())
+                    .collect(),
+            )
+        } else {
+            self.scored_on_a_cut_page(room, &may_show, &terms)
+        };
         // The answers to the person's asks and requests since its newest Complete turn: from
         // their headers (link or first line), read whole with the turns above, and shown when
         // addressed to the person. Only a page that does not hold that turn of the person reads
@@ -3198,6 +3248,10 @@ impl Hook {
         // shown once.
         let arrived = self.arrived_answers(room, headers, me, &mut unread, arrived_asked);
         answer_ids.extend(arrived);
+        if let Some(board) = board {
+            board.pending = frame::Pending::load(self, me, room, headers);
+            answer_ids.extend(board.pending.ids());
+        }
         linked_answers::distinct(&mut answer_ids);
         let mut ids: Vec<Value> = not_kept
             .iter()
@@ -3317,7 +3371,7 @@ impl Hook {
         // the place's newest plans (the person's own newest is the recall's first line), one page of the room's
         // newest turns as headers, and the person's open asks. Before it, one request gives the key's proofs for these calls, for
         // the read of the plan's text and for the post that opens the turn; those two are the third and last.
-        let slots = 2 * count;
+        let slots = count.saturating_mul(2);
         // The room is read and the turn opened in it whenever the start has words OR names its session: a harness's
         // `SessionStart` gives a session and no prompt, and its turn is opened all the same (an end of that session
         // finds it). A start with neither opens no turn, for no end could tell that turn as its own.
@@ -3326,8 +3380,11 @@ impl Hook {
         // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
         let list_of = |kind: &str| format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{PLANS}}}", json!(kind));
         let mut calls: Vec<(&str, &str, String)> = Vec::new();
-        let find_args = format!("{{\"words\":{},\"kind\":null,\"count\":{}}}", json!(words.join(" ")), slots + 1 + NEWEST_KINDS.len());
-        if !words.is_empty() {
+        let find_args = stream::find_args(&words.join(" "), count);
+        // A named start can isolate optional reads after learning the rank budget.
+        // A sessionless start must share the batch, including the original bare count.
+        let shared = session.is_none() && !words.is_empty();
+        if shared {
             calls.push(("notes.find", "notes.find", find_args.clone()));
         }
         if self.place.is_some() {
@@ -3337,7 +3394,12 @@ impl Hook {
             }
         }
         if let Some(read_room) = read_room {
-            calls.push(("talk.read.room", "talk.read.room", newest_headers_args(read_room, ROOM_TURNS)));
+            let args = if shared {
+                newest_cut_args(read_room, ROOM_TURNS, SCORE_BYTES)
+            } else {
+                newest_headers_args(read_room, ROOM_TURNS)
+            };
+            calls.push(("talk.read.room", "talk.read.room", args));
         }
         calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
         // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, its direction note, the newest note there
@@ -3348,6 +3410,7 @@ impl Hook {
         // Read the charter metadata, policy, and owed job reports with the recall.
         if self.place.is_some() {
             calls.extend(standing::calls());
+            calls.extend(stream::calls());
             calls.push((
                 "gpu.report.page",
                 "gpu.report.page",
@@ -3375,7 +3438,14 @@ impl Hook {
         // lines at the door: the challenge, the calls and the last request.
         let arrived_kept = room.and_then(|room| self.arrived_kept(room));
         let arrived_n = if self.key.is_some() && arrived_kept.flatten().is_some() { ARRIVED_PROOFS } else { 0 };
-        let told_n = sign_slot + usize::from(room.is_some() && session.is_some()) + if maybe_first { 3 + FIRST_TURNS } else { 0 };
+        let told_n = sign_slot
+            + usize::from(room.is_some() && session.is_some())
+            + if maybe_first { 3 + FIRST_TURNS } else { 0 };
+        let told_n = if session.is_some() {
+            told_n.max(outside_slot + 1)
+        } else {
+            told_n
+        };
         let mut told = match self.told(told_n + arrived_n) {
             Ok(told) => told,
             Err(e) => return said(&e),
@@ -3390,6 +3460,7 @@ impl Hook {
             .zip(&told)
             .map(|((label, verb, args), told)| self.params_at(if *label == DIRECTION_TAG { self.table.as_deref() } else { self.place.as_deref() }, verb, args, Some(told)))
             .collect();
+        let reading = Instant::now();
         let reply = door::ask_calls_with(&self.door, &params, arrived_args.as_ref());
         let (answers, arrived_asked) = match reply {
             Ok(answers) => answers,
@@ -3397,10 +3468,31 @@ impl Hook {
         };
         let mut answered: BTreeMap<&str, Result<Value, String>> =
             calls.iter().zip(&told).zip(answers).map(|(((label, verb, args), told), answer)| (*label, self.answered(verb, args, told, answer))).collect();
+        let elapsed = reading.elapsed();
+        self.initial_limit.take();
+        let mut board = stream::Policy::read(self, &answered, count)
+            .map(|policy| frame::Frame::new(policy, &answered));
+        let _limit = board.as_ref().map(|b| Deadline::enter(b.policy.deadline));
+        let notice = self.notice.take();
+        if board.is_none() {
+            if let Some(line) = &notice {
+                println!("{line}");
+            }
+            if !shared && !words.is_empty() {
+                answered.insert("notes.find", self.call("notes.find", &find_args));
+            }
+        }
         // Every read refused (a key the door does not take, a vault that answers nothing): the start fails as ever, one
         // line on the standard error. One read refused, or some: the parts the vault gave, and the ONE line first.
-        if let Some(Err(first)) = calls.iter().map(|(label, ..)| &answered[label]).find(|a| a.is_err())
-            && answered.values().all(Result::is_err)
+        let reads = || {
+            calls
+                .iter()
+                .filter(|(_, verb, _)| !matches!(*verb, "setting.read" | "pack.list_catalogue"))
+                .map(|(label, ..)| &answered[label])
+        };
+        if let Some(Err(first)) = reads().next()
+            && reads().all(Result::is_err)
+            && !answered.get("notes.find").is_some_and(Result::is_ok)
         {
             return said(first);
         }
@@ -3416,6 +3508,18 @@ impl Hook {
         let room_page = room_read.map(|page| page.map(|mut p| {
             headed(p.get_mut("output").map(Value::take).unwrap_or_default())
         }));
+        if let Some(b) = &mut board {
+            if let Some(line) = notice {
+                b.add(Unit::new("notice", "ended", &[line], String::new()));
+            }
+            if shared {
+                b.batch = Some(stream::Batch {
+                    elapsed,
+                    notes: answered.remove("notes.find"),
+                    page: room_page.as_ref().and_then(|r| r.as_ref().ok()).cloned(),
+                });
+            }
+        }
         // The person's own notes of a kind, newest first, as `notes.list` gives the place's newest of it.
         let mut own_of = |kind: &str, person: &mut Value| -> Vec<Value> {
             match answered.remove(kind) {
@@ -3442,7 +3546,15 @@ impl Hook {
             }
         };
         let plans = own_of(PLAN_KIND, &mut person);
-        let plan = plans.first().cloned();
+        let handover = plans
+            .iter()
+            .find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)))
+            .cloned();
+        let carrying = board.is_some() && session.is_some();
+        let plan = plans
+            .iter()
+            .find(|p| !carrying || Some(*p) != handover.as_ref())
+            .cloned();
         // After the plan, where the person stands, whatever the words: of each kind its own newest note, and with it
         // every other note of the kind it wrote in the same turn of its room (since the start that opened that turn).
         let mut standing: Vec<(&str, Value)> = Vec::new();
@@ -3466,6 +3578,9 @@ impl Hook {
         // head with the ONE call that gives its lines again, the call the start read them by.
         let projects_at = lines.len();
         for note in &plans {
+            if carrying && Some(note) == handover.as_ref() {
+                continue;
+            }
             let tags: Vec<&str> = note["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let Some(name) = tags.iter().find(|t| **t != PROJECT_TAG).filter(|_| tags.contains(&PROJECT_TAG)) else { continue };
             if named.iter().any(|n| n == name) || plan_id.as_ref() == Some(&note["note"]) {
@@ -3475,6 +3590,9 @@ impl Hook {
             shown.push(note["note"].clone());
             recalled.push(format!("note {}", text_of(&note["note"])));
             lines.push(format!("- project {name}: {}", note_line(note).trim_start_matches("- ")));
+            if let Some(b) = &mut board {
+                b.add(Unit::note("project", note, &lines[lines.len() - 1..]));
+            }
         }
         if lines.len() > projects_at {
             parts.push(Part::of(&lines[projects_at], lines.len() - projects_at, format!("the plans of your {} projects", lines.len() - projects_at), "notes.list", &list_of(PLAN_KIND), None));
@@ -3486,6 +3604,9 @@ impl Hook {
                 recalled.push(format!("note {}", text_of(&note["note"])));
                 let line = note_line(note);
                 lines.push(format!("{}; your newest {kind})", line.strip_suffix(')').unwrap_or(&line)));
+                if let Some(b) = &mut board {
+                    b.add(Unit::note(kind, note, &lines[lines.len() - 1..]));
+                }
             }
             if lines.len() > kind_at {
                 parts.push(Part::of(&lines[kind_at], lines.len() - kind_at, format!("your newest notes of kind {kind}"), "notes.list", &list_of(kind), None));
@@ -3521,8 +3642,16 @@ impl Hook {
         let me = if person.is_null() { &room_actor } else { &person };
         let turns = match read_room.zip(room_page) {
             Some((room, Ok(page))) => self.room_recall(
-                room, page, me, session.is_some() && opened != Some(true),
-                &words, count, found_any, arrived_asked,
+                room,
+                page,
+                me,
+                session.is_some() && opened != Some(true),
+                if board.is_some() { &[] } else { &words },
+                count,
+                found_any,
+                arrived_asked,
+                board.as_mut(),
+                shared,
             ),
             Some((_, Err(e))) => {
                 unread.push(Unread::of("the room's turns", &e));
@@ -3546,6 +3675,34 @@ impl Hook {
         // Owed job reports from `gpu.report.page` (non-mutating, descending page order, reachable beyond wake cursor).
         let owed_reports = self.owed_job_reports(answered.remove("gpu.report.page"));
         // The answers' block, and the turns/reports it shows among what the opening names as recalled.
+        if let Some(b) = &mut board {
+            b.answers(&answers, read_room);
+            if !owed_reports.is_empty() {
+                let reports = answer_block_with_reports(&[], None, &owed_reports);
+                let refs = owed_reports
+                    .iter()
+                    .map(|r| format!("report {}", r.report.to_hex()))
+                    .collect();
+                let read = r#"gpu.report.page {"after":null,"limit":64}"#;
+                b.add(Unit::new("reports", "owed", &reports, read.into()).with_refs(refs));
+            }
+            if !unkept_lines.is_empty() {
+                let call = read_room
+                    .map(|room| {
+                        format!(
+                            "talk.read.room {}",
+                            newest_room_args(room, &Value::Null, Some(ROOM_TURNS))
+                        )
+                    })
+                    .unwrap_or_default();
+                let ids = recalled
+                    .iter()
+                    .filter(|s| s.starts_with("turn "))
+                    .cloned()
+                    .collect();
+                b.add(Unit::new("notice", "unkept", &unkept_lines, call).with_refs(ids));
+            }
+        }
         let answer_lines_shown = answer_block_with_reports(&answers, read_room, &owed_reports);
         if let Some(first) = answer_lines_shown.first() {
             let (verb, args) = match (read_room, answers.is_empty()) {
@@ -3573,6 +3730,17 @@ impl Hook {
                         text_of(&ask["rung"]),
                         text_of(&ask["effect"])
                     ));
+                    if let Some(b) = &mut board {
+                        b.add(
+                            Unit::new(
+                                "ask",
+                                &text_of(&ask["ask"]),
+                                &lines[lines.len() - 1..],
+                                "checkin.open_asks null".into(),
+                            )
+                            .state(ask),
+                        );
+                    }
                 }
                 if lines.len() > asks_at {
                     let n = lines.len() - asks_at;
@@ -3600,7 +3768,21 @@ impl Hook {
                 })
                 .cloned(),
         };
-        let charter = standing::select(self, &answered, epoch, &mut recalled);
+        let generation = session
+            .zip(self.folder.as_ref())
+            .filter(|_| epoch.is_some())
+            .map(|(id, folder)| {
+                let file = folder
+                    .join("start-epochs")
+                    .join(core_base::hex::encode(id.as_bytes()));
+                std::fs::read_to_string(file).unwrap_or_default()
+            });
+        let mut charter = standing::select(self, &answered, epoch, &mut recalled);
+        let charter_id = charter
+            .as_ref()
+            .and_then(|_| recalled.last())
+            .and_then(|s| s.strip_prefix("note "))
+            .map(str::to_owned);
         let total = lines.len()
             + unkept_lines.len()
             + usize::from(plan.is_some())
@@ -3609,26 +3791,58 @@ impl Hook {
             + owed_reports.len();
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
-        let read_args = plan_id.as_ref().map(|id| plan_slice(id, &Value::Null, 0));
+        let mut late = Vec::new();
+        let mut read_args = plan.as_ref().map(|note| {
+            let pin = if board.is_some() {
+                &note["version"]
+            } else {
+                &Value::Null
+            };
+            plan_slice(&note["note"], pin, 0)
+        });
+        if board.is_some()
+            && shared
+            && let Some(args) = read_args.take()
+        {
+            late.push(frame::Late {
+                group: "plan",
+                args,
+                told: read_told,
+                charter: None,
+            });
+        }
         // Rebuild the same opening with what was carried, keeping the asks whole both times.
         let seat = current_seat();
         let opening_text =
             |named: &str| opening_text(total, &recalled, session, &seat, named, asked);
-        let mut opening = match (room, head) {
+        let mut opening = match (room.filter(|_| board.is_none()), head.clone()) {
             (Some(room), Some(head)) => Some((room, head, opening_text(""))),
             _ => None,
         };
         let post = opening.as_ref().map(|(room, head, text)| post_args(room, head, &Value::Null, text, "Incomplete"));
         // THE OPENING NAMES WHAT WAS CARRIED: a start that may be its session's first reads what was carried in this
         // request, and opens its turn after it, in one request of its own.
-        let handover = plans.iter().find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED))).cloned();
         // NO QUERY IS NO NO-MATCH (row door-start-no-query-shows-old-turns): a first start carries the person's last
         // turns when a handover was carried for it, or when it names no query at all (the door's start for a session
         // no hook started, a hook start with no words): there are no words to recall by. A start whose words match
         // nothing shows no earlier turn (TEAM3-09).
         let kept_turns: &[Value] = if handover.is_some() || asked.trim().is_empty() { &last_turns } else { &[] };
         let to_carry: Vec<Value> = if maybe_first && !matches!(sign, Sign::Later) { carried_turns(room, kept_turns, &recalled) } else { Vec::new() };
-        let carry_calls: Vec<(&str, String)> = if maybe_first && !matches!(sign, Sign::Later) { carried_calls(room, handover.as_ref(), &to_carry) } else { Vec::new() };
+        let carry_calls: Vec<(&str, String)> = if carrying {
+            handover
+                .iter()
+                .map(|n| {
+                    (
+                        "memory.read_document_at",
+                        document_slice(&n["note"], &n["version"], 0, DIRECTION_SHOWN as u64),
+                    )
+                })
+                .collect()
+        } else if board.is_none() && maybe_first && !matches!(sign, Sign::Later) {
+            carried_calls(room, handover.as_ref(), &to_carry)
+        } else {
+            Vec::new()
+        };
         // The tasks given to the person at the table, read with them once the person is known.
         let whom = [&person, &room_actor, &asker].into_iter().find(|p| !p.is_null()).cloned().unwrap_or(Value::Null);
         let given_args = match (&self.table, told.get(calls.len() + 2)) {
@@ -3645,7 +3859,24 @@ impl Hook {
         // The direction note's text, whole, at the table's place (row m3-look-cycle-inside), in the same request.
         let direction_told = told.get(calls.len() + 4);
         let charter_told = told.get(calls.len() + 2 + 3 * usize::from(self.table.is_some()));
-        let charter_args = charter.as_ref().and_then(standing::Charter::first_slice);
+        let mut charter_args = charter.as_ref().and_then(standing::Charter::first_slice);
+        if let (Some(b), true, Some(told), Some(id)) =
+            (&mut board, shared, charter_told, &charter_id)
+            && let Some(args) = charter_args.take()
+        {
+            let mut args: Value = serde_json::from_str(&args).expect("a charter document slice");
+            args["count"] = json!(CHARTER_SHOWN);
+            let args = args.to_string();
+            let read = format!("memory.read_document_at {args}");
+            let lines = [format!("- the charter at this place: {read}")];
+            b.add(Unit::new("charter", id, &lines, read).with_refs(vec![format!("note {id}")]));
+            late.push(frame::Late {
+                group: "charter",
+                args,
+                told,
+                charter: charter.take(),
+            });
+        }
         let direction_args = direction.as_ref().map(|note| format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"]));
         // THE FIRST START OF A SESSION: the person's newest opened turn, its messages cut, read FIRST in the last request
         // (before this start's own post): one turn, before the one newer than it on the page.
@@ -3668,8 +3899,14 @@ impl Hook {
         let carried_from = last.len();
         last.extend(carry_calls.iter().zip(told.get(carried_slot..).unwrap_or_default()).map(|((verb, args), t)| (CARRIED_READ, *verb, args, t, self.place.as_deref())));
         // THE CARRIED ASKS FROM OUTSIDE THE VAULT: the room's oldest turns, cut, last in the same request (no request more).
-        let outside_args = match (room, maybe_first && !matches!(sign, Sign::Later)) {
-            (Some(room), true) => Some(format!("{{\"room\":{},\"after\":null,\"rows\":{READ_ROOM_ROWS},\"order\":\"OldestFirst\",\"limit\":{OUTSIDE_CUT}}}", json!(room))),
+        let outside_args = match (
+            room,
+            carrying || (maybe_first && !matches!(sign, Sign::Later)),
+        ) {
+            (Some(room), true) => Some(format!(
+                "{{\"room\":{},\"after\":null,\"rows\":{READ_ROOM_ROWS},\"order\":\"OldestFirst\",\"limit\":{OUTSIDE_CUT}}}",
+                json!(room)
+            )),
             _ => None,
         };
         let outside_read = outside_args.as_ref().zip(told.get(outside_slot)).map(|(args, t)| ("talk.read.room", args, t));
@@ -3721,6 +3958,9 @@ impl Hook {
             let line = format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line));
             // The plan's list gives its id, title, kind and writer again.
             parts.push(Part::of(&line, 1, format!("your newest plan, note {}", text_of(&plan["note"])), "notes.list", &list_of(PLAN_KIND), None));
+            if let Some(b) = &mut board {
+                b.add(Unit::note("plan", plan, std::slice::from_ref(&line)));
+            }
             lines.insert(0, line);
         }
         // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): one line that names the note, who wrote it and who last
@@ -3740,13 +3980,25 @@ impl Hook {
                         text.lines().count()
                     );
                     parts.push(Part::document(&first, 1 + text.lines().count(), format!("the direction at the table, note {}", text_of(&note["note"])), &note["note"], self.table.as_deref()));
+                    let start = lines.len();
                     lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
+                    if let Some(b) = &mut board {
+                        if !b.reserved.contains(&text_of(&note["note"])) {
+                            b.add(Unit::note(DIRECTION_TAG, note, &lines[start..]));
+                        }
+                    }
                 }
-                Some(Err(e)) => unread.push(Unread::of("the direction's text", &e)),
+                Some(Err(e)) => {
+                    if let Some(b) = &mut board {
+                        b.complete.remove(DIRECTION_TAG);
+                    }
+                    unread.push(Unread::of("the direction's text", &e));
+                }
                 None => {}
             }
         }
+        let charter_at = lines.len();
         let delivery = charter.and_then(|page| {
             page.render(
                 self,
@@ -3756,10 +4008,27 @@ impl Hook {
                 &mut parts,
             )
         });
+        if let (Some(b), Some(id), Some(part)) = (&mut board, &charter_id, parts.last())
+            && lines.len() > charter_at
+        {
+            let read = part.call.trim_start_matches(READ_AGAIN).to_owned();
+            b.add(
+                Unit::new("charter", id, &lines[charter_at..], read)
+                    .with_refs(vec![format!("note {id}")]),
+            );
+        }
         // The tasks given to the person by name at the table, each with its state and its line.
         let mut given: Vec<(Value, String)> = Vec::new();
         match last_answers.remove(GIVEN_VERB).map(|listed| listed.and_then(|listed| result_of(GIVEN_VERB, &listed))) {
             Some(Ok(listed)) => {
+                if let Some(b) = &mut board
+                    && listed["output"]["tasks"].is_array()
+                    && listed["output"]["more"] == false
+                    && listed["output"]["next"].is_null()
+                    && listed["output"]["unreadable"] == 0
+                {
+                    b.complete.insert("task");
+                }
                 for seen in listed.pointer("/output/tasks").and_then(Value::as_array).into_iter().flatten() {
                     // A page's item is the task as it is seen, or a pair of a number and it.
                     let task = seen.as_array().and_then(|pair| pair.last()).unwrap_or(seen);
@@ -3792,6 +4061,7 @@ impl Hook {
         let mut run_at = lines.len();
         for ((task, line), left) in given.into_iter().zip(left) {
             // A closed task's line says why already: the try the close set aside left nothing of its own.
+            let start = lines.len();
             let closed = line.contains(" given to you by name at the table, closed (");
             lines.push(line);
             if !closed && !left.is_empty() {
@@ -3800,6 +4070,10 @@ impl Hook {
                 lines.extend(left);
                 parts.push(Part::of(&lines[left_at], lines.len() - left_at, format!("the state an earlier try left on task {}", text_of(&task)), TRIES_VERB, &json!({ "task": task }).to_string(), self.table.as_deref()));
                 run_at = lines.len();
+            }
+            if let Some(b) = &mut board {
+                let read = format!("{GIVEN_VERB} {}", given_args.as_deref().unwrap_or("null"));
+                b.add(Unit::new("task", &text_of(&task), &lines[start..], read).state(&task));
             }
         }
         parts.extend(tasks_part(&lines, run_at));
@@ -3814,10 +4088,17 @@ impl Hook {
                     if question["answer"].is_null() || question["asker"] != whom || self.folder.as_deref().is_some_and(|folder| answer_shown(folder, &ask)) {
                         continue;
                     }
-                    lines.extend(answer_lines(question));
-                    if let Some(folder) = self.folder.as_deref() {
+                    let block = answer_lines(question);
+                    if let Some(b) = &mut board {
+                        let read = format!(
+                            "{QUESTIONS_VERB} {}",
+                            questions_args.as_deref().unwrap_or("null")
+                        );
+                        b.add(Unit::new("question", &ask, &block, read));
+                    } else if let Some(folder) = self.folder.as_deref() {
                         mark_answer_shown(folder, &ask);
                     }
+                    lines.extend(block);
                 }
                 if lines.len() > questions_at {
                     parts.push(Part::of(&lines[questions_at], lines.len() - questions_at, "the answers to your questions at the table".into(), QUESTIONS_VERB, questions_args.as_deref().unwrap_or("null"), self.table.as_deref()));
@@ -3827,6 +4108,55 @@ impl Hook {
             None => {}
         }
         // THE FIRST START OF A SESSION: what was carried for the person, after its newest plan, whatever the words.
+        if let Some(mut b) = board {
+            if let Some(line) = swap {
+                b.add(Unit::new("notice", "swap", &[line], String::new()));
+            }
+            if let (Some(note), Some(read)) = (&handover, carried_answers.pop()) {
+                match read {
+                    Ok(value) => {
+                        let data = &value["output"];
+                        let (text, stopped) = self.charter_whole(&note["note"], data, &mut unread);
+                        let id = text_of(&note["note"]);
+                        let title = one_line(&text_of(&note["title"]), 200);
+                        let mut block = vec![format!(
+                            "- note {id}: {title} (the handover carried for you, at its version {}):",
+                            text_of(&data["pin"])
+                        )];
+                        block.extend(text.lines().map(|line| format!("  | {line}")));
+                        if let Some(at) = stopped {
+                            let rest = json!({ "document": { "entity": id, "fork": null }, "at": data["version"], "offset": at });
+                            block.push(format!("- the rest: memory.read_document_at {rest}"));
+                        }
+                        let named = format!(
+                            "the handover {title} (note {id}, {} lines)",
+                            text.lines().count()
+                        );
+                        b.add(Unit::note("handover", note, &block).carried(named));
+                    }
+                    Err(e) => {
+                        b.complete.remove("handover");
+                        b.reserved.insert(text_of(&note["note"]));
+                        unread.push(Unread::of("the handover carried for you", &e));
+                    }
+                }
+            }
+            match (outside_answer, room) {
+                (Some(Ok(read)), Some(room)) => {
+                    let page = headed(read["output"].clone());
+                    b.outside(room, &page);
+                }
+                (Some(Err(e)), _) => unread.push(Unread::of(
+                    "the asks and letters carried from outside the vault",
+                    &e,
+                )),
+                _ => {}
+            }
+            return b.finish(
+                self, session, mark, room, head, asked, &words, &whom, post_told, unread, delivery,
+                generation, late,
+            );
+        }
         let carried_at = unkept_lines.len() + usize::from(plan.is_some());
         lines.splice(0..0, unkept_lines);
         let mut outside_lines: Vec<String> = Vec::new();

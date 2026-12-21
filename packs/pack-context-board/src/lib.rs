@@ -73,6 +73,12 @@ pub mod port {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    pub const RECALL_PUSH_FLOOR: Name = Name::new("board.recall.push_floor");
+    pub const START_COUNT: Name = Name::new("board.start.count");
+    pub const START_BYTES: Name = Name::new("board.start.bytes");
+    pub const START_DEADLINE_MS: Name = Name::new("board.start.deadline_ms");
+    pub const START_RANK_MS: Name = Name::new("board.start.rank_ms");
+    pub const START_RANKING: Name = Name::new("board.start.ranking");
     /// The total cap of a frame, in tokens.
     pub const BUDGET_TOTAL: Name = Name::new("board.budget.total");
     /// The share of the cap each section may take, by section key, in percent.

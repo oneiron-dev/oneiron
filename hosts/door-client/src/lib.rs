@@ -13,7 +13,8 @@ pub mod ws;
 pub use answers::{call_as, fresh_proofs_as, proofs_as};
 pub use arrivals::{arrived, calls_with_arrivals};
 pub use connection::{
-    BEAT, DOOR_VAR, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask, ask_calls, ask_calls_with,
-    ask_raw, ask_waiting, door_in, found_door, fresh_bytes, fresh_name, plain_bytes,
+    BEAT, DOOR_VAR, Deadline, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask, ask_calls,
+    ask_calls_with, ask_raw, ask_waiting, door_in, found_door, fresh_bytes, fresh_name,
+    plain_bytes,
 };
 pub use keys::{Caller, OWN_KEY_FILE, OwnKey, RECOVERY_KIT_HEAD};

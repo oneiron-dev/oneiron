@@ -1,0 +1,667 @@
+//! A cursor is evidence of delivery, never an alternative source of readable text.
+use super::stream::{Hit, Policy, RankedLine, StartReceipt};
+use super::*;
+use core_base::{fingerprint::file_hash, hex};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::time::Instant;
+
+fn digest(bytes: &[u8]) -> String {
+    hex::encode(&file_hash(bytes))
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().unwrap();
+    if !dir.is_dir() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let tmp = dir.join(format!(".{}.{}", std::process::id(), door::fresh_name()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = file.write_all(bytes).and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+fn save(path: &Path, data: &impl Serialize) {
+    if let Err(e) = serde_json::to_vec(data)
+        .map_err(io::Error::from)
+        .and_then(|bytes| replace(path, &bytes))
+    {
+        eprintln!("oneiron hook: start record not kept: {e}");
+    }
+}
+
+// A clipped answer survives a later end. Track the IDs separately from the
+// session cursor: even a new session/epoch must retry it, under today's grant.
+#[derive(Default)]
+pub(super) struct Pending {
+    path: Option<PathBuf>,
+    turns: BTreeMap<String, Option<String>>,
+}
+impl Pending {
+    pub fn load(hook: &Hook, me: &Value, room: &str, headers: &[Value]) -> Self {
+        let Some(folder) = &hook.folder else {
+            return Self::default();
+        };
+        let key = digest(json!([me, hook.place, room]).to_string().as_bytes());
+        let path = folder.join("start-pending").join(key);
+        let mut turns: BTreeMap<String, Option<String>> = fs::read(&path)
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_default();
+        turns.retain(|_, seen| {
+            !headers.iter().any(|t| {
+                seen.is_some()
+                    && t["turn"].as_str() == seen.as_deref()
+                    && t["end"] == "Complete"
+                    && t["row"]["author"] == *me
+            })
+        });
+        Self {
+            path: Some(path),
+            turns,
+        }
+    }
+    pub fn ids(&self) -> impl Iterator<Item = Value> + '_ {
+        self.turns.keys().cloned().map(Value::String)
+    }
+    fn commit(&mut self, units: &[Unit], turn: Option<&str>) {
+        let Some(path) = &self.path else { return };
+        for u in units.iter().filter(|u| u.group == "answer") {
+            self.turns
+                .insert(u.id.clone(), turn.filter(|_| u.shown).map(str::to_owned));
+        }
+        if self.turns.is_empty() {
+            let _ = fs::remove_file(path);
+        } else {
+            save(path, &self.turns);
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cursor {
+    epoch: String,
+    scope: String,
+    sequence: u64,
+    delivered: BTreeMap<String, String>,
+}
+
+pub(super) struct Unit {
+    group: &'static str,
+    id: String,
+    revision: Option<String>,
+    lines: Vec<String>,
+    part: Part,
+    refs: Vec<String>,
+    carried: Option<String>,
+    rank: Option<RankedLine>,
+    shown: bool,
+}
+
+impl Unit {
+    pub fn new(group: &'static str, id: &str, lines: &[String], read: String) -> Self {
+        let part = Part {
+            first: lines[0].clone(),
+            lines: lines.len(),
+            name: format!("{group} {id}"),
+            call: if read.is_empty() {
+                String::new()
+            } else {
+                format!("{READ_AGAIN}{read}")
+            },
+        };
+        Self {
+            group,
+            id: id.into(),
+            revision: None,
+            lines: lines.to_vec(),
+            part,
+            refs: vec![],
+            carried: None,
+            rank: None,
+            shown: false,
+        }
+    }
+    pub fn state(mut self, version: &Value) -> Self {
+        self.revision = Some(digest(json!([version, self.lines]).to_string().as_bytes()));
+        self
+    }
+    pub fn note(group: &'static str, n: &Value, lines: &[String]) -> Self {
+        let id = text_of(&n["note"]);
+        let args = json!({"document":{"entity":id,"fork":null},"at":n["version"]});
+        let mut unit = Self::new(group, &id, lines, format!("memory.read_document_at {args}"))
+            .state(&n["version"]);
+        unit.refs.push(format!("note {id}"));
+        unit
+    }
+    pub fn carried(mut self, named: String) -> Self {
+        self.carried = Some(named);
+        self
+    }
+    pub fn with_refs(mut self, refs: Vec<String>) -> Self {
+        self.refs = refs;
+        self
+    }
+    fn key(&self) -> String {
+        format!("{}:{}", self.group, self.id)
+    }
+    fn priority(&self) -> usize {
+        match self.group {
+            "charter" => 0,
+            "notice" => 1,
+            "answer" => 2,
+            "outside" => 3,
+            "handover" => 4,
+            "plan" => 5,
+            "removed" => 6,
+            "recall" => 9,
+            _ => 7,
+        }
+    }
+}
+
+pub(super) struct Frame {
+    pub policy: Policy,
+    pub units: Vec<Unit>,
+    pub complete: BTreeSet<&'static str>,
+    pub pending: Pending,
+    pub reserved: BTreeSet<String>,
+    pub batch: Option<stream::Batch>,
+}
+
+impl Frame {
+    pub fn new(policy: Policy, answers: &BTreeMap<&str, Result<Value, String>>) -> Self {
+        let mut complete = BTreeSet::new();
+        let listed = |key: &str| answers.get(key)?.as_ref().ok()?["output"].as_array();
+        for kind in [PLAN_KIND, "decision", "result"] {
+            if listed(kind).is_some_and(|list| list.len() < PLANS) {
+                complete.insert(kind);
+                if kind == PLAN_KIND {
+                    complete.insert("project");
+                    complete.insert("handover");
+                }
+            }
+        }
+        if !answers.get("talk.read.room").is_some_and(Result::is_ok) {
+            for kind in NEWEST_KINDS {
+                complete.remove(kind);
+            }
+        }
+        if listed(DIRECTION_TAG).is_some_and(|list| list.len() < 4) {
+            complete.insert(DIRECTION_TAG);
+        }
+        if listed("checkin.open_asks").is_some() {
+            complete.insert("ask");
+        }
+        Self {
+            policy,
+            units: Vec::new(),
+            complete,
+            pending: Pending::default(),
+            reserved: BTreeSet::new(),
+            batch: None,
+        }
+    }
+    pub fn add(&mut self, unit: Unit) {
+        for reference in &unit.refs {
+            if let Some(id) = reference.strip_prefix("note ") {
+                self.reserved.insert(id.into());
+            }
+        }
+        self.units.push(unit);
+    }
+    /// The move ledger can grow after the first start. A new letter must not
+    /// change the fingerprint (or recovery read) of an older ask in the room.
+    pub fn outside(&mut self, room: &str, page: &Value) {
+        for item in outside_turns(page) {
+            let id = text_of(&item.turn);
+            let file = one_line(&item.file, 120);
+            let relation = match item.kind {
+                0 => "an ask to you from",
+                1 => "your letter to",
+                _ => "your ask to",
+            };
+            let line = format!(
+                "- {OUTSIDE_NAMED}{file}, {relation} {}, dated {} (turn {id})",
+                one_line(&item.who, 60),
+                one_line(&item.date, 40),
+            );
+            let read = format!("{READ_TURN} {}", turn_args(room, &item.turn));
+            self.add(
+                Unit::new("outside", &id, &[line], read)
+                    .state(&item.turn)
+                    .with_refs(vec![format!("turn {id}")])
+                    .carried(format!("{OUTSIDE_NAMED}{file}")),
+            );
+        }
+        if page["turns"].is_array() && page["more"] == false && page["next_after"].is_null() {
+            self.complete.insert("outside");
+        }
+    }
+
+    pub fn answers(&mut self, answers: &[Value], room: Option<&str>) {
+        if let Some(room) = room {
+            for answer in answers {
+                let lines =
+                    answer_block_with_reports(std::slice::from_ref(answer), Some(room), &[]);
+                let id = text_of(&answer["turn"]);
+                let read = format!("{READ_TURN} {}", turn_args(room, &answer["turn"]));
+                self.add(
+                    Unit::new("answer", &id, &lines, read).with_refs(vec![format!("turn {id}")]),
+                );
+            }
+        }
+    }
+
+    fn changes(&mut self, cursor: &Cursor) {
+        let mut current = BTreeSet::new();
+        self.units.retain(|u| {
+            if u.revision.is_none() {
+                return true;
+            }
+            let key = u.key();
+            current.insert(key.clone()) && cursor.delivered.get(&key) != u.revision.as_ref()
+        });
+        for key in cursor.delivered.keys() {
+            let Some((group, id)) = key.split_once(':') else {
+                continue;
+            };
+            if !current.contains(key) && self.complete.contains(group) {
+                if matches!(
+                    group,
+                    "plan" | "project" | "decision" | "result" | "direction" | "handover"
+                ) {
+                    self.reserved.insert(id.into());
+                }
+                let line = format!("- removed {group} {id}");
+                self.add(Unit::new("removed", key, &[line], String::new()));
+            }
+        }
+    }
+
+    fn recall(&mut self, hits: Vec<Hit>) -> usize {
+        let (mut notes, mut turns) = (self.policy.count.saturating_mul(2), self.policy.count);
+        let mut cut = 0;
+        for hit in hits {
+            let r = hit.reference;
+            let left = if r.kind == "note" {
+                &mut notes
+            } else {
+                &mut turns
+            };
+            if *left == 0 {
+                cut += 1;
+                continue;
+            }
+            *left -= 1;
+            let mut unit = Unit::new("recall", &r.id, &[hit.text], hit.read);
+            unit.refs.push(format!("{} {}", r.kind, r.id));
+            unit.part.name = format!("recalled {}", r.kind);
+            unit.rank = Some(r);
+            self.add(unit);
+        }
+        cut
+    }
+
+    /// Reserve complete blocks. Include the diagnostic, recovery line, LF and
+    /// the settled clipping map in the same byte count as the payload.
+    fn fit(&mut self, unread: &[Unread], mode: &str) -> Output {
+        self.units.sort_by_key(Unit::priority);
+        let cap = self.policy.bytes;
+        let mut prefix = Vec::new();
+        if !unread.is_empty() {
+            let full = partial_line(unread);
+            let brief = format!("partial: {}", unread[0].part);
+            let charter = self
+                .units
+                .first()
+                .filter(|u| u.group == "charter")
+                .map_or(0, |u| bytes(&u.lines));
+            if full.len() + 1 + charter <= cap {
+                prefix.push(full);
+            } else if brief.len() + 1 + charter <= cap || (charter > cap && brief.len() < cap) {
+                prefix.push(brief);
+            }
+        }
+        let mut left = cap.saturating_sub(bytes(&prefix));
+        for u in &mut self.units {
+            let size = bytes(&u.lines);
+            if size <= left {
+                u.shown = true;
+                left -= size;
+            }
+        }
+        loop {
+            let mut lines = prefix.clone();
+            let mut parts = Vec::new();
+            let mut recovery = Vec::new();
+            let mut calls = Vec::new();
+            for u in &self.units {
+                if u.shown {
+                    lines.extend_from_slice(&u.lines);
+                    parts.push(u.part.clone());
+                } else if u.rank.is_none() && !u.part.call.is_empty() {
+                    recovery.push(u.key());
+                    calls.push(u.part.call.trim_start_matches(READ_AGAIN).to_string());
+                }
+            }
+            let mut omitted = Vec::new();
+            if !calls.is_empty() {
+                let direct = calls.join("\n");
+                if direct.len() + 1 + bytes(&lines) <= cap {
+                    lines.extend(calls);
+                } else if bytes(&lines) + MAP_TOOL.len() + 4 > cap
+                    && self
+                        .units
+                        .iter()
+                        .filter(|u| u.shown)
+                        .all(|u| u.group == "charter")
+                {
+                    // Never evict a fitting charter for a notice that cannot fit beside it.
+                    omitted = calls;
+                } else {
+                    lines.push(format!("{MAP_TOOL} {{}}"));
+                    omitted = calls;
+                }
+            }
+            if lines.is_empty() && self.units.is_empty() {
+                lines.push(format!("the vault: {mode}, no changes"));
+            }
+            let (lines, mut map) = with_map(
+                lines,
+                &parts,
+                !prefix.is_empty(),
+                &format!("{MAP_TOOL} {{}}"),
+            );
+            if bytes(&lines) <= cap {
+                map.extend(omitted);
+                return Output {
+                    lines,
+                    map,
+                    recovery,
+                };
+            }
+            let Some(last) = self.units.iter_mut().rev().find(|u| u.shown) else {
+                return Output {
+                    lines: prefix,
+                    map: Vec::new(),
+                    recovery,
+                };
+            };
+            last.shown = false;
+        }
+    }
+
+    pub fn finish(
+        mut self,
+        hook: &Hook,
+        session: Option<&str>,
+        mark: Option<&str>,
+        room: Option<&str>,
+        head: Option<Value>,
+        asked: &str,
+        words: &[String],
+        whom: &Value,
+        post_told: &Told,
+        mut unread: Vec<Unread>,
+        delivery: Option<standing::Stamp>,
+        epoch: Option<String>,
+        late: Vec<Late<'_>>,
+    ) -> ExitCode {
+        let scope = json!({"session":session,"place":hook.place,"room":hook.room,"table":hook.table,"person":whom});
+        let name = digest(scope.to_string().as_bytes());
+        let path = hook
+            .folder
+            .as_ref()
+            .filter(|_| epoch.is_some())
+            .map(|f| f.join("start-cursors").join(&name));
+        let epoch = epoch.unwrap_or_default();
+        let mut cursor = path
+            .as_ref()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|data| serde_json::from_slice::<Cursor>(&data).ok())
+            .filter(|c| {
+                c.scope == name
+                    && c.epoch == epoch
+                    && c.sequence < u64::MAX
+                    && c.delivered.values().all(|d| hex::decode::<32>(d).is_some())
+            })
+            .unwrap_or_else(|| Cursor {
+                epoch: epoch.clone(),
+                scope: name,
+                sequence: 0,
+                delivered: BTreeMap::new(),
+            });
+        let base = (cursor.sequence > 0).then_some(cursor.sequence);
+        let mode = if base.is_some() { "delta" } else { "keyframe" };
+        self.changes(&cursor);
+        let (rank, count_cut) =
+            match self
+                .policy
+                .rank(hook, asked, words, &self.reserved, self.batch.take())
+            {
+                Ok(hits) => (
+                    if hits.is_empty() {
+                        "abstained"
+                    } else {
+                        "ranked"
+                    }
+                    .to_string(),
+                    self.recall(hits),
+                ),
+                Err(reason) => {
+                    unread.insert(
+                        0,
+                        Unread::of(format!("ranking failed: {reason}"), "no recall"),
+                    );
+                    (format!("failed: {reason}"), 0)
+                }
+            };
+        let mut output = self.fit(&unread, mode);
+        let shown = || self.units.iter().filter(|u| u.shown);
+        let refs: Vec<_> = shown().flat_map(|u| u.refs.iter().cloned()).collect();
+        let names: Vec<_> = shown().filter_map(|u| u.carried.as_deref()).collect();
+        let named = if names.is_empty() {
+            String::new()
+        } else {
+            format!("{CARRIED_SHOWN}{}\n", names.join("; "))
+        };
+        let mut turn = None;
+        if let (Some(room), Some(head)) = (room, head) {
+            let text = opening_text(
+                output.lines.len(),
+                &refs,
+                session,
+                &current_seat(),
+                &named,
+                asked,
+            );
+            let args = post_args(room, &head, &Value::Null, &text, "Incomplete");
+            let mut params = vec![hook.params(POST, &args, Some(post_told))];
+            let reads: Vec<_> = late
+                .into_iter()
+                .filter(|r| shown().any(|u| u.group == r.group))
+                .collect();
+            for read in &reads {
+                params.push(hook.params("memory.read_document_at", &read.args, Some(read.told)));
+            }
+            let first = match door::ask_calls(&hook.door, &params) {
+                Ok(answers) => {
+                    let mut answers = answers.into_iter();
+                    let first = answers
+                        .next()
+                        .ok_or("post not answered".to_string())
+                        .and_then(|a| hook.answered_raw(POST, &args, post_told, a));
+                    for (read, answer) in reads.into_iter().zip(answers) {
+                        read.expand(hook, &mut output, &self.units, answer, self.policy.bytes);
+                    }
+                    first
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            let (posted, tries) = hook.post_after_head(room, first, |h| {
+                post_args(room, h, &Value::Null, &text, "Incomplete")
+            });
+            match posted {
+                Ok(p) => turn = p["output"]["turn"].as_str().map(str::to_owned),
+                Err(e) => eprintln!(
+                    "oneiron hook: the turn is not opened in the room: {e} (told {tries} times)"
+                ),
+            }
+            if let (Some(folder), Some(mark), Some(turn)) = (&hook.folder, mark, turn.as_deref()) {
+                resumed::bind_open_mark(folder, mark, hook.place.as_deref(), room, turn, asked);
+            }
+        } else if room.is_none() {
+            resumed::finish_opening(hook, session, mark, room, asked, &None, None);
+        }
+        if !output.map.is_empty()
+            && let Some(folder) = &hook.folder
+        {
+            let map = output.map.join("\n") + "\n";
+            if let Err(e) = fs::write(folder.join(START_MAP), map) {
+                eprintln!("oneiron hook: start map not kept: {e}");
+            }
+        }
+        if let Err(e) = standing::emit(
+            &output.lines,
+            delivery.filter(|_| shown().any(|u| u.group == "charter")),
+        ) {
+            return said(&format!("the start was not written: {e}"));
+        }
+        let Some(folder) = &hook.folder else {
+            return ExitCode::SUCCESS;
+        };
+        self.pending.commit(&self.units, turn.as_deref());
+        let mut state = Vec::new();
+        for unit in shown() {
+            if let Some(rev) = &unit.revision {
+                cursor.delivered.insert(unit.key(), rev.clone());
+            } else if unit.group == "removed" {
+                cursor.delivered.remove(&unit.id);
+            } else if unit.group == "question" {
+                mark_answer_shown(folder, &unit.id);
+            }
+            if unit.rank.is_none() {
+                state.push(unit.key());
+            }
+        }
+        cursor.sequence += 1;
+        if let Some(path) = path {
+            save(&path, &cursor);
+        }
+        if let Some(turn) =
+            turn.filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            if let (Some(session), Some(room)) = (session, room) {
+                mark_opened(folder, session, room);
+            }
+            let path = folder.join("start-receipts").join(format!("{turn}.json"));
+            let stdout: String = output.lines.iter().map(|s| format!("{s}\n")).collect();
+            let cut = self.units.iter().filter(|u| !u.shown).count();
+            let outcome = if Instant::now() >= self.policy.deadline {
+                "deadline"
+            } else if !unread.is_empty() {
+                "partial"
+            } else if cut > 0 {
+                "cut"
+            } else {
+                "complete"
+            };
+            save(
+                &path,
+                &StartReceipt {
+                    turn,
+                    session: session.map(str::to_owned),
+                    scope,
+                    epoch,
+                    frame: mode.into(),
+                    sequence: cursor.sequence,
+                    base,
+                    bytes: stdout.len(),
+                    blake3: digest(stdout.as_bytes()),
+                    bar: self.policy.bar,
+                    count: self.policy.count,
+                    byte_limit: self.policy.bytes,
+                    sources: self.policy.sources,
+                    deadline_ms: self.policy.deadline_ms,
+                    rank_ms: self.policy.rank_ms,
+                    outcome: outcome.into(),
+                    rank,
+                    cuts: json!({"count":count_cut,"bytes":cut}),
+                    model_calls: 0,
+                    recall: shown().filter_map(|u| u.rank.clone()).collect(),
+                    state,
+                    recovery: output.recovery,
+                },
+            );
+        }
+        ExitCode::SUCCESS
+    }
+}
+
+fn bytes(lines: &[String]) -> usize {
+    lines.iter().map(|l| l.len() + 1).sum()
+}
+struct Output {
+    lines: Vec<String>,
+    map: Vec<String>,
+    recovery: Vec<String>,
+}
+
+/// On a sessionless start the first batch discovers document IDs. Fit their
+/// pinned references before the post; its batch can also fill the reserved
+/// units with text, but can never add, remove or displace an ID.
+pub(super) struct Late<'a> {
+    pub group: &'static str,
+    pub args: String,
+    pub told: &'a Told,
+    pub charter: Option<standing::Charter>,
+}
+impl Late<'_> {
+    fn expand(self, hook: &Hook, out: &mut Output, units: &[Unit], answer: Value, cap: usize) {
+        if !out.map.is_empty() || chars_of(&out.lines) > START_WHOLE {
+            return;
+        }
+        let Some(unit) = units.iter().find(|u| u.group == self.group && u.shown) else {
+            return;
+        };
+        let Some(at) = out.lines.iter().position(|l| *l == unit.lines[0]) else {
+            return;
+        };
+        let Ok(read) = result_of("memory.read_document_at", &answer) else {
+            return;
+        };
+        let mut lines = Vec::new();
+        if let Some(charter) = self.charter {
+            charter.render(
+                hook,
+                Some(Ok(answer)),
+                &mut Vec::new(),
+                &mut lines,
+                &mut Vec::new(),
+            );
+        } else if let Some(text) = read["output"]["text"].as_str() {
+            lines.push(format!("{}: {}", unit.lines[0], one_line(text, PLAN_SHOWN)));
+        }
+        if !lines.is_empty()
+            && bytes(&out.lines) + bytes(&lines) - bytes(&unit.lines) <= cap
+            && chars_of(&out.lines) + chars_of(&lines) - chars_of(&unit.lines) <= START_WHOLE
+        {
+            out.lines.splice(at..at + 1, lines);
+        }
+    }
+}

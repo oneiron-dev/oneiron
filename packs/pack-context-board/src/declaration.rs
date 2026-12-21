@@ -119,9 +119,62 @@ fn declared_verbs() -> Vec<VerbDecl> {
 fn declared_keys() -> Vec<KeyDecl> {
     let people_places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
     let map = |pairs: &[(&str, i64)]| Value::Map(pairs.iter().map(|(key, value)| ((*key).to_owned(), Value::Int(*value))).collect::<BTreeMap<_, _>>());
+    // The words-only profile when Recall is not installed. Values have the same
+    // units as Recall's list depth, half-lives (days) and weights (thousandths).
+    let ranking = Value::Map(BTreeMap::from([
+        ("anomalous_repeat_run".into(), Value::Int(32)),
+        ("recall.fusion.list_depth".into(), Value::Int(80)),
+        (
+            "recall.decay.half_life".into(),
+            map(&[
+                ("default", 28),
+                ("memory.claim", 28),
+                ("memory.contact", 365),
+                ("talk.turn", 28),
+                ("talk.message", 28),
+            ]),
+        ),
+        (
+            "recall.blend.w".into(),
+            map(&[
+                ("relevance", 500),
+                ("recency", 175),
+                ("salience", 150),
+                ("confidence", 100),
+                ("gravity", 75),
+            ]),
+        ),
+    ]));
+    let smaller = |name, default, strictest| {
+        KeyDecl::new(
+            name,
+            Value::Int(default),
+            Value::Int(strictest),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&people_places)
+    };
     let none = || Value::Map(BTreeMap::new());
     let order = Value::List(crate::frame::COLLAPSE_ORDER.iter().map(|rank| Value::Text(rank.as_str().to_owned())).collect());
     vec![
+        KeyDecl::new(
+            keys::RECALL_PUSH_FLOOR,
+            Value::Int(250),
+            Value::Int(1000),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&people_places),
+        smaller(keys::START_COUNT, 3, 0),
+        smaller(keys::START_BYTES, 327680, 1),
+        smaller(keys::START_DEADLINE_MS, 10000, 1),
+        smaller(keys::START_RANK_MS, 250, 1),
+        KeyDecl::new(
+            keys::START_RANKING,
+            ranking.clone(),
+            ranking,
+            CompareRule::NotComparable,
+        )
+        .at(&people_places),
         KeyDecl::new(keys::BUDGET_TOTAL, Value::Int(BUDGET_TOTAL_TOKENS), Value::Int(BUDGET_TOTAL_TOKENS), CompareRule::SmallerIsStricter).at(&people_places),
         KeyDecl::new(keys::BUDGET_SECTION, none(), none(), CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::ROWS_SECTION, map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), CompareRule::NotComparable).at(&people_places),

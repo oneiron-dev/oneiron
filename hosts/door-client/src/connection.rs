@@ -77,6 +77,74 @@ fn heard_lately(door: &Path) -> bool {
         .unwrap_or(false)
 }
 
+thread_local! {
+    static UNTIL: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Bound all one-shot requests on this thread, including proofs and retries.
+/// A nested operation may shorten the deadline but cannot extend its caller's.
+pub struct Deadline(Option<Instant>, std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl Deadline {
+    pub fn enter(end: Instant) -> Self {
+        let prior = UNTIL.get();
+        UNTIL.set(Some(prior.map_or(end, |outer| outer.min(end))));
+        Self(prior, std::marker::PhantomData)
+    }
+
+    pub fn remaining() -> Option<Duration> {
+        UNTIL
+            .get()
+            .map(|end| end.saturating_duration_since(Instant::now()))
+    }
+}
+
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        UNTIL.set(self.0);
+    }
+}
+
+fn expired() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "door request deadline exceeded")
+}
+
+// A socket timeout alone restarts with each fragment. Instead a timer owns a
+// duplicate of the socket until the caller drops its sender. Connect here too:
+// a full accept queue must not block the requesting thread past the same end.
+fn open_request(door: &Path) -> io::Result<(UnixStream, Option<mpsc::Sender<()>>)> {
+    let Some(end) = UNTIL.get() else {
+        return UnixStream::connect(door).map(|stream| (stream, None));
+    };
+    if Instant::now() >= end {
+        return Err(expired());
+    }
+    let path = door.to_owned();
+    let (send, opened) = mpsc::channel();
+    let (stop, done) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let socket = UnixStream::connect(path);
+        let copy = socket
+            .as_ref()
+            .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+            .and_then(UnixStream::try_clone);
+        if send.send(copy).is_ok()
+            && let Ok(socket) = socket
+            && let Err(mpsc::RecvTimeoutError::Timeout) =
+                done.recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    })?;
+    let stream = opened
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+        .map_err(|_| expired())??;
+    if Instant::now() >= end {
+        return Err(expired());
+    }
+    Ok((stream, Some(stop)))
+}
+
 /// One request through the door; `fresh`: a challenge for names no call was told under before,
 /// which needs no beat before it (nothing it does can be applied twice, and its names are never
 /// told again), and whose silent path says its calls were `not sent`.
@@ -97,7 +165,7 @@ pub(crate) fn ask_line(door: &Path, method: &str, params: &str, fresh: bool) -> 
     if !fresh && !heard_lately(door) && !beat_answered(door)? {
         return Err(path_silent(door, false));
     }
-    let mut stream = UnixStream::connect(door).map_err(|e| {
+    let (mut stream, _stop) = open_request(door).map_err(|e| {
         io::Error::new(
             e.kind(),
             format!("no host answers at the door {}: {e}", door.display()),
@@ -114,6 +182,9 @@ pub(crate) fn ask_line(door: &Path, method: &str, params: &str, fresh: bool) -> 
     let mut line = Vec::new();
     let read = written.and_then(|()| answers.read_until(b'\n', &mut line));
     let silent = watch.end();
+    if Deadline::remaining() == Some(Duration::ZERO) {
+        return Err(expired());
+    }
     // An answer that came whole stands, even when the watch spoke at the same moment.
     if !line.ends_with(b"\n") || read.is_err() {
         if silent {
@@ -156,7 +227,7 @@ fn path_silent(door: &Path, left: bool) -> io::Error {
 /// [`SILENT_AFTER`] (a door older than the beat answers it too, with its error for a method it
 /// does not know).
 fn beat_answered(door: &Path) -> io::Result<bool> {
-    let mut stream = UnixStream::connect(door).map_err(|e| {
+    let (mut stream, _stop) = open_request(door).map_err(|e| {
         io::Error::new(
             e.kind(),
             format!("no host answers at the door {}: {e}", door.display()),
@@ -208,6 +279,9 @@ fn beat_answered(door: &Path) -> io::Result<bool> {
             }
         },
     };
+    if Deadline::remaining() == Some(Duration::ZERO) {
+        return Err(expired());
+    }
     heard
 }
 
