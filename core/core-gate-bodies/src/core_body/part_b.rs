@@ -253,6 +253,27 @@ fn pact_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
     }
 }
 
+/// Direct-self Owner check for pact write verbs (`grant.pact_disconnect`, `grant.pact_resign`):
+/// signals its terminal `Closed` branch via `facts.deny_opening` only for a live person acting
+/// directly for themself outside any nested pack call.
+fn pact_owner_write(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
+    let _ = person_of(cx)?;
+    if cx.actor != cx.for_whom || facts.called_by.is_some() {
+        return Err(Refusal::new(
+            words::OWNERS_ONLY,
+            "only a vault Owner acting directly for themself may decide a pact or guest change",
+        ));
+    }
+    if facts.owner_access().is_open() {
+        Ok(())
+    } else {
+        Err(facts.deny_opening(Refusal::new(
+            words::OWNERS_ONLY,
+            "only a vault Owner acting directly for themself may decide a pact or guest change",
+        )))
+    }
+}
+
 /// Refuses an act that is only a signed act when the vault has no root (step 2, 4.5 start C: with
 /// no root nothing is signed and the parts are made from rows).
 pub(crate) fn needs_root(verb: &Name, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
@@ -515,6 +536,134 @@ mod pact_owner_tests {
         let setting_open = || core_decls::grant::OwnerAccess::SettingOpen;
         facts.owner_access_of = &setting_open;
         assert_eq!(word(pact_owner(&cx, &facts)), words::OWNERS_ONLY);
+    }
+
+    struct SpyAccess {
+        decision: core_decls::grant::OwnerAccess,
+        checks: std::cell::Cell<usize>,
+        denials: std::cell::Cell<usize>,
+        last_denied: std::cell::RefCell<Option<core_base::register::Refusal>>,
+    }
+
+    impl SpyAccess {
+        fn new(decision: core_decls::grant::OwnerAccess) -> Self {
+            Self {
+                decision,
+                checks: std::cell::Cell::new(0),
+                denials: std::cell::Cell::new(0),
+                last_denied: std::cell::RefCell::new(None),
+            }
+        }
+    }
+
+    impl crate::types::OwnerAccessHandle for SpyAccess {
+        fn check(&self) -> core_decls::grant::OwnerAccess {
+            self.checks.set(self.checks.get() + 1);
+            self.decision
+        }
+
+        fn deny_opening(
+            &self,
+            family: core_base::register::Refusal,
+        ) -> core_base::register::Refusal {
+            self.denials.set(self.denials.get() + 1);
+            *self.last_denied.borrow_mut() = Some(family.clone());
+            family
+        }
+    }
+
+    #[test]
+    fn pact_owner_write_signals_only_direct_self_closed_person_and_read_never_signals() {
+        use super::pact_owner_write;
+        use core_base::register::Refusal;
+        use core_decls::grant::{GrantId, OwnerAccess, pack_holder};
+
+        let bed = Bed::with_owner("ann");
+        let pack = Name::new("test.pack");
+        let actors = [
+            ("person", Holder::person(person("bob")), true),
+            ("machine", Holder::machine(id("m1")), false),
+            ("pack", pack_holder(&pack), false),
+        ];
+        let decisions = [
+            OwnerAccess::Closed,
+            OwnerAccess::Direct,
+            OwnerAccess::Named {
+                grant: GrantId(id("g1")),
+                giver: person("ann"),
+            },
+            OwnerAccess::SettingOpen,
+        ];
+        let expected_owners_only = Refusal::new(
+            words::OWNERS_ONLY,
+            "only a vault Owner acting directly for themself may decide a pact or guest change",
+        );
+
+        for (actor_kind, actor, is_person) in actors {
+            for same_for_whom in [true, false] {
+                for nested in [false, true] {
+                    for decision in decisions {
+                        let mut cx = bed.cx(person("ann"), "pact");
+                        cx.actor = actor;
+                        cx.for_whom = if same_for_whom {
+                            actor
+                        } else {
+                            Holder::person(person("carol"))
+                        };
+
+                        // Masked-read helper `pact_owner` never signals `deny_opening`.
+                        let read_spy = SpyAccess::new(decision);
+                        let mut read_facts = bed.facts();
+                        read_facts.called_by = nested.then_some(&pack);
+                        read_facts.owner_access_of = &read_spy;
+                        let read_res = pact_owner(&cx, &read_facts);
+                        assert_eq!(
+                            read_spy.denials.get(),
+                            0,
+                            "pact_owner must never signal ({actor_kind}, {same_for_whom}, {nested})"
+                        );
+                        if !is_person {
+                            assert_eq!(word(read_res), words::ACTOR_NOT_A_PERSON);
+                        } else if same_for_whom && !nested && decision.is_open() {
+                            read_res.expect("direct self open pact_owner");
+                        } else {
+                            assert_eq!(read_res.unwrap_err(), expected_owners_only);
+                        }
+
+                        // `pact_owner_write` signals ONLY on direct-self person Closed.
+                        let write_spy = SpyAccess::new(decision);
+                        let mut write_facts = bed.facts();
+                        write_facts.called_by = nested.then_some(&pack);
+                        write_facts.owner_access_of = &write_spy;
+                        let write_res = pact_owner_write(&cx, &write_facts);
+                        if !is_person {
+                            assert_eq!(word(write_res), words::ACTOR_NOT_A_PERSON);
+                            assert_eq!(write_spy.checks.get(), 0);
+                            assert_eq!(write_spy.denials.get(), 0);
+                        } else if !same_for_whom || nested {
+                            assert_eq!(write_res.unwrap_err(), expected_owners_only);
+                            assert_eq!(write_spy.checks.get(), 0);
+                            assert_eq!(write_spy.denials.get(), 0);
+                        } else if decision.is_open() {
+                            write_res.expect("direct self open pact_owner_write");
+                            assert_eq!(write_spy.checks.get(), 1);
+                            assert_eq!(write_spy.denials.get(), 0);
+                        } else {
+                            let err = write_res.unwrap_err();
+                            assert_eq!(err, expected_owners_only);
+                            assert_eq!(write_spy.checks.get(), 1);
+                            assert_eq!(write_spy.denials.get(), 1);
+                            assert_eq!(write_spy.last_denied.borrow().as_ref(), Some(&err));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Closure bench without a Gate returns `gate.owners_only` verbatim.
+        let bob = bed.cx(person("bob"), "pact");
+        let err = pact_owner_write(&bob, &bed.facts()).unwrap_err();
+        assert_eq!(err, expected_owners_only);
     }
 }
 

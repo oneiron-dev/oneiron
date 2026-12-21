@@ -357,7 +357,7 @@ fn check_callers(gate: &mut Gate, peer: &Gate, widened: &PactSignedTerms) -> Gue
         RESIGN,
         widened,
         Some(peer),
-        part_b::words::OWNERS_ONLY,
+        core_gate::words::OPENING_REQUIRED,
     );
     guest
 }

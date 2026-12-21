@@ -4,16 +4,20 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_checkin::{ProofKind, Reply, classes};
+use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
 use core_decls::grant::{
     GrantId, GrantKind, GuestPower, Holder, OwnerAccess, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS,
     PactEndKind, PactEnding, PactId, PactParty, PactProof, PactShare, PactState, PactTerms,
-    PactView, Reach, owner_open_key, owner_open_setting_basis, powers, roles,
+    PactView, Reach, owner_open_key, owner_open_setting_basis, pack_holder, powers, roles,
 };
 use core_decls::setting::{CompareRule, PlaceKind, SetBy, SlotValue, Value, ValueType};
-use core_gate::call::{HandedValue, invitee::accept_on_own_proof};
+use core_gate::call::{
+    HandedValue, closed_write, invitee::accept_on_own_proof, opening_key, read_held,
+};
 use core_gate::commit::{commit_at, read_receipt};
-use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, OPEN_ASKS, OpenAskSeen};
+use core_gate::core_body::part_b::checkin::{
+    ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, WRITE_MODE_ROW,
+};
 use core_gate::core_body::part_b::grant::{GIVE, TAKE_BACK};
 use core_gate::core_body::part_b::grant_hosted_guests::{HOSTED_GUESTS, HostedGuestRow};
 use core_gate::core_body::part_b::grant_pact_disconnect::PACT_DISCONNECT;
@@ -21,11 +25,12 @@ use core_gate::core_body::part_b::grant_pact_resign::PACT_RESIGN;
 use core_gate::core_body::part_b::grant_pact_scoped::PACT_SCOPED;
 use core_gate::core_body::part_b::machine::NAME_AGENT;
 use core_gate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
-use core_gate::core_body::part_b::words::OWNERS_ONLY;
+use core_gate::core_body::part_b::words::{ACTOR_NOT_A_PERSON, OWNERS_ONLY};
 use core_gate::fold::refold;
 use core_gate::open::{OpenArgs, Start, StoreAt, plan_of, vault_place};
 use core_gate::tick::TickBudget;
-use core_gate::{CallAnswer, CallId, CallReq, Gate, Origin, Receipt, ReceiptEnd, Times};
+use core_gate::{CallAnswer, CallId, CallReq, CoreFacts, Gate, Origin, Receipt, ReceiptEnd, Times};
+use core_gate_read::types::OwnerAccessHandle;
 use core_grant::fold::{self, Give, GuestGive, GuestTakeBack, PactEnd, TakeBack};
 use core_grant::judge::{OwnerAccessIn, owner_access, setting_key_power};
 use core_grant::pact::{PactEndProof, PactEndV2, PactNarrow, PactOffer, PactSignedTerms};
@@ -36,13 +41,14 @@ use core_pack_api::{
     HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
 };
 use core_people::{PersonId, PersonKind, Presented};
-use core_rows::scope::Moment;
+use core_rows::scope::{Moment, ScopeValue};
 use core_rows::store::{Batch, View};
 use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use core_vault::{ActBody, ActId, SignedAct, log};
 use serde::Serialize;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -557,6 +563,87 @@ impl Env {
     fn vault_id(&self) -> Id {
         self.gate.folded.vault.vault().expect("vault id").0
     }
+
+    fn set_class_mode(&mut self, person: PersonId, class: Name, mode: Mode) {
+        let about = Subject::Class(class);
+        let whom = Whom::Person(person);
+        let author = Author::PolicyHolder(self.owner);
+        let row = ModeRow {
+            id: mode_row_id(&about, &Reach::Vault, &whom, &author),
+            about,
+            at: Reach::Vault,
+            whom,
+            mode,
+            author,
+        };
+        self.owner_done(WRITE_MODE_ROW, &ModeChange::Put(row));
+    }
+
+    fn open_asks(&mut self) -> Vec<OpenAskSeen> {
+        let (raw, _) = self.owner_done(OPEN_ASKS, &());
+        postcard::from_bytes(&raw).expect("open asks decode")
+    }
+
+    fn deny_all_open_asks(&mut self) {
+        let asks = self.open_asks();
+        assert!(!asks.is_empty(), "expected at least one open ask to deny");
+        for ask in asks {
+            let ans = AnswerArgs {
+                ask: ask.ask,
+                reply: Reply::Deny,
+                proof: ProofKind::HolderKey,
+                effect: ask.effect,
+            };
+            self.owner_done(ANSWER, &ans);
+        }
+    }
+
+    fn device_call_with_id<T: Serialize>(
+        &mut self,
+        dev: &Device,
+        call: CallId,
+        verb: Name,
+        args: &T,
+        for_whom: Option<Holder>,
+    ) -> CallAnswer {
+        let t = self.next_time();
+        let presented = self.device_present(dev, call, t);
+        let req = CallReq {
+            call,
+            verb,
+            input: ActInput {
+                args: encode_args(args),
+                ..ActInput::default()
+            }
+            .encode(),
+            presented,
+            for_whom,
+            place: vault_place(),
+        };
+        self.gate.call(req, t)
+    }
+
+    fn machine_call<T: Serialize>(&mut self, verb: Name, args: &T) -> CallAnswer {
+        let t = self.next_time();
+        let call = self.next_call(verb.as_str());
+        let presented = self
+            .gate
+            .present_machine_key(call, t)
+            .expect("machine proof");
+        let req = CallReq {
+            call,
+            verb,
+            input: ActInput {
+                args: encode_args(args),
+                ..ActInput::default()
+            }
+            .encode(),
+            presented,
+            for_whom: None,
+            place: vault_place(),
+        };
+        self.gate.call(req, t)
+    }
 }
 
 fn ts(ms: u64) -> Times {
@@ -651,9 +738,21 @@ fn assert_closed_write_refusal(ans: CallAnswer) -> Refusal {
     let CallAnswer::Refused { refusal, .. } = ans else {
         panic!("expected refused closed write, got {ans:?}");
     };
-    assert!(
-        refusal.word == OWNERS_ONLY || refusal.word == core_gate::words::OPENING_REQUIRED,
+    assert_eq!(
+        refusal.word,
+        core_gate::words::OPENING_REQUIRED,
         "unexpected closed write word: {refusal:?}"
+    );
+    refusal
+}
+
+fn assert_nested_write_refusal(ans: CallAnswer) -> Refusal {
+    let CallAnswer::Refused { refusal, .. } = ans else {
+        panic!("expected refused nested write, got {ans:?}");
+    };
+    assert_eq!(
+        refusal.word, OWNERS_ONLY,
+        "unexpected nested write word: {refusal:?}"
     );
     refusal
 }
@@ -1214,8 +1313,8 @@ fn owner_key_pacts() {
 
     // Nested pack call for grant.pact_disconnect stays closed for both Owner and Named delegate,
     // leaving the live target untouched before the successful direct control below.
-    assert_closed_write_refusal(home.owner_call(VIA_PACT_DISCONNECT, &named_disc_pact));
-    assert_closed_write_refusal(home.device_call(
+    assert_nested_write_refusal(home.owner_call(VIA_PACT_DISCONNECT, &named_disc_pact));
+    assert_nested_write_refusal(home.device_call(
         &lina,
         VIA_PACT_DISCONNECT,
         &named_disc_pact,
@@ -1304,8 +1403,8 @@ fn owner_key_pacts() {
 
     // Nested pack call for grant.pact_resign stays closed for both Owner and Named delegate,
     // leaving the live pact at epoch 1 before the successful direct control below.
-    assert_closed_write_refusal(home.owner_call(VIA_PACT_RESIGN, &named_e2));
-    assert_closed_write_refusal(home.device_call(&lina, VIA_PACT_RESIGN, &named_e2, None));
+    assert_nested_write_refusal(home.owner_call(VIA_PACT_RESIGN, &named_e2));
+    assert_nested_write_refusal(home.device_call(&lina, VIA_PACT_RESIGN, &named_e2, None));
     assert_eq!(
         home.gate
             .folded
@@ -1626,7 +1725,7 @@ fn owner_key_pacts() {
     let k_disc = key_for(&PACT_DISCONNECT);
     home.owner_set_key(k_disc.clone(), Value::Bool(true));
     // Nested pack call for grant.pact_disconnect stays closed even under K = true.
-    assert_closed_write_refusal(home.device_call(
+    assert_nested_write_refusal(home.device_call(
         &lina,
         VIA_PACT_DISCONNECT,
         &setting_disc_pact,
@@ -1698,7 +1797,7 @@ fn owner_key_pacts() {
     let k_resign = key_for(&PACT_RESIGN);
     home.owner_set_key(k_resign.clone(), Value::Bool(true));
     // Nested pack call for grant.pact_resign stays closed even under K = true.
-    assert_closed_write_refusal(home.device_call(&lina, VIA_PACT_RESIGN, &setting_e2, None));
+    assert_nested_write_refusal(home.device_call(&lina, VIA_PACT_RESIGN, &setting_e2, None));
     assert_eq!(
         home.gate
             .folded
@@ -2169,4 +2268,749 @@ fn owner_key_pacts() {
         .expect("refolded late-match view");
     assert_eq!(late_view.state, PactState::Live);
     assert_eq!(late_view.epoch, 1);
+}
+
+struct SpyOwnerAccess {
+    decision: OwnerAccess,
+    checks: Cell<usize>,
+    denials: Cell<usize>,
+    last_denied: RefCell<Option<Refusal>>,
+}
+
+impl SpyOwnerAccess {
+    fn new(decision: OwnerAccess) -> Self {
+        Self {
+            decision,
+            checks: Cell::new(0),
+            denials: Cell::new(0),
+            last_denied: RefCell::new(None),
+        }
+    }
+}
+
+impl OwnerAccessHandle for SpyOwnerAccess {
+    fn check(&self) -> OwnerAccess {
+        self.checks.set(self.checks.get() + 1);
+        self.decision
+    }
+
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        self.denials.set(self.denials.get() + 1);
+        *self.last_denied.borrow_mut() = Some(family.clone());
+        family
+    }
+}
+
+fn assert_opening_required_refusal(
+    home: &Env,
+    verb: &Name,
+    expected_key: &Name,
+    ans: CallAnswer,
+) -> Refusal {
+    let CallAnswer::Refused { refusal, receipt } = ans else {
+        panic!("expected Refused({verb}), got {ans:?}");
+    };
+    let expected_why = format!("An Owner opening is required for {expected_key}.");
+    assert_eq!(refusal.word, core_gate::words::OPENING_REQUIRED, "{verb}");
+    assert_eq!(refusal.why, expected_why, "{verb}");
+    assert_eq!(
+        opening_key(&refusal, verb),
+        Some(expected_key.clone()),
+        "{verb}"
+    );
+    let receipt = receipt.expect("refused receipt must be returned");
+    assert_eq!(receipt.verb, *verb);
+    assert_eq!(receipt.end, ReceiptEnd::Refused);
+    assert_eq!(receipt.word, Some(core_gate::words::OPENING_REQUIRED));
+    assert!(receipt.acts.is_empty(), "refused write must log zero acts");
+    let stored = read_receipt(&home.gate.store.snapshot(), &receipt.id)
+        .expect("refused receipt must be stored");
+    assert_eq!(stored, receipt);
+    refusal
+}
+
+fn assert_closed_after_ask_go<T: Serialize>(
+    home: &mut Env,
+    dev: &Device,
+    verb: &Name,
+    expected_key: &Name,
+    args: &T,
+    live_pact: PactId,
+) -> Refusal {
+    let heads_before = log::heads(&home.gate.store.snapshot());
+    let pact_before = home.gate.folded.grant.pact_view(&live_pact);
+    let call_id = home.next_call(&format!("ask-go-{}", verb.as_str()));
+
+    let CallAnswer::Held { held, receipt } =
+        home.device_call_with_id(dev, call_id, verb.clone(), args, None)
+    else {
+        panic!("expected Held under AlwaysAsk for {verb}");
+    };
+    assert_eq!(receipt.end, ReceiptEnd::Held);
+    assert!(
+        read_held(&home.gate.store.snapshot(), &held).is_some(),
+        "held row must exist before ask answer"
+    );
+
+    home.approve_all_open_asks();
+    let report = home.tick();
+    assert!(
+        read_held(&home.gate.store.snapshot(), &held).is_none(),
+        "held row must clear after ask go"
+    );
+    assert_eq!(
+        report.refused.len(),
+        1,
+        "expected one refused resume for {verb}: {:?}",
+        report.refused
+    );
+    let expected_why = format!("An Owner opening is required for {expected_key}.");
+    let resumed_refusal = &report.refused[0];
+    assert_eq!(resumed_refusal.word, core_gate::words::OPENING_REQUIRED);
+    assert_eq!(resumed_refusal.why, expected_why);
+    assert_eq!(
+        opening_key(resumed_refusal, verb),
+        Some(expected_key.clone())
+    );
+    let refused_receipt = report
+        .receipts
+        .iter()
+        .find(|r| r.verb == *verb && r.end == ReceiptEnd::Refused)
+        .expect("resumed refusal receipt must be in tick report");
+    assert_eq!(
+        refused_receipt.word,
+        Some(core_gate::words::OPENING_REQUIRED)
+    );
+    assert!(refused_receipt.acts.is_empty());
+    let stored = read_receipt(&home.gate.store.snapshot(), &refused_receipt.id)
+        .expect("resumed refused receipt must be stored");
+    assert_eq!(&stored, refused_receipt);
+
+    // Retelling the exact same CallId yields the exact same gate.opening_required refusal.
+    let retold_ans = home.device_call_with_id(dev, call_id, verb.clone(), args, None);
+    let retold = assert_opening_required_refusal(home, verb, expected_key, retold_ans);
+    assert_eq!(&retold, resumed_refusal);
+    assert_eq!(
+        log::heads(&home.gate.store.snapshot()),
+        heads_before,
+        "closed write after ask go must mutate zero log heads"
+    );
+    assert_eq!(
+        home.gate.folded.grant.pact_view(&live_pact),
+        pact_before,
+        "closed write after ask go must mutate zero pact state"
+    );
+    retold
+}
+
+#[test]
+fn opening_signal_pacts() {
+    let mut home = Env::open_home();
+    let mut peer = Env::open_peer();
+
+    let empty_guests_bytes = encode_args(&Vec::<HostedGuestRow>::new());
+    let none_pact_bytes = encode_args(&None::<PactView>);
+    let unknown_pact = PactId::of(&[b"opening-signal-no-such-pact"]);
+
+    let (live_pact, _live_guest, _live_gg) = create_live_pact(&mut home, &mut peer, "sig-live");
+    let (dead_pact, _dead_guest, _dead_gg) = create_live_pact(&mut home, &mut peer, "sig-dead");
+    home.owner_done(PACT_DISCONNECT, &dead_pact);
+
+    let live_e1 = signed_terms(&home, &peer, "sig-live", 1, &[GuestPower::Read]);
+    let live_e2 = signed_terms(
+        &home,
+        &peer,
+        "sig-live",
+        2,
+        &[GuestPower::Read, GuestPower::Propose],
+    );
+    let unknown_e2 = signed_terms(
+        &home,
+        &peer,
+        "sig-unknown",
+        2,
+        &[GuestPower::Read, GuestPower::Propose],
+    );
+    let dead_e2 = signed_terms(
+        &home,
+        &peer,
+        "sig-dead",
+        2,
+        &[GuestPower::Read, GuestPower::Propose],
+    );
+
+    let lina = home.invite_person("Lina", PersonKind::Human);
+    let niko = home.invite_person("Niko", PersonKind::Human);
+    let unbound = {
+        let mut keys = Keystore::in_memory();
+        let key = keys.generate();
+        Device {
+            id: niko.id,
+            keys,
+            key,
+        }
+    };
+
+    home.give_role(
+        Holder::person(lina.id),
+        Some(roles::MEMBER),
+        &[
+            HOSTED_GUESTS,
+            powers::READ,
+            PACT_DISCONNECT,
+            PACT_RESIGN,
+            VIA_HOSTED_GUESTS,
+            VIA_PACT_SCOPED,
+            VIA_PACT_DISCONNECT,
+            VIA_PACT_RESIGN,
+        ],
+    );
+    home.give(
+        Holder::machine(home.gate.machine),
+        &[HOSTED_GUESTS, powers::READ, PACT_DISCONNECT, PACT_RESIGN],
+    );
+
+    let k_disc = key_for(&PACT_DISCONNECT);
+    let k_resign = key_for(&PACT_RESIGN);
+    assert_eq!(k_disc, Name::new("grant.owner_open.pact_disconnect"));
+    assert_eq!(k_resign, Name::new("grant.owner_open.pact_resign"));
+
+    // -------------------------------------------------------------------------
+    // 1a. Closed direct-self writes with NO ask wait: exact gate.opening_required,
+    //     why, opening_key, stored refused receipt, retell, no existence oracle,
+    //     zero log/pact mutation, and zero open asks.
+    // -------------------------------------------------------------------------
+    let heads_0 = log::heads(&home.gate.store.snapshot());
+    let pact_0 = home.gate.folded.grant.pact_view(&live_pact);
+    let asks_0 = home.open_asks().len();
+
+    let disc_present_id = home.next_call("disc-present");
+    let ans_r_disc_present =
+        home.device_call_with_id(&lina, disc_present_id, PACT_DISCONNECT, &live_pact, None);
+    let r_disc_present =
+        assert_opening_required_refusal(&home, &PACT_DISCONNECT, &k_disc, ans_r_disc_present);
+    let ans_r_disc_retell =
+        home.device_call_with_id(&lina, disc_present_id, PACT_DISCONNECT, &live_pact, None);
+    let r_disc_retell =
+        assert_opening_required_refusal(&home, &PACT_DISCONNECT, &k_disc, ans_r_disc_retell);
+    assert_eq!(r_disc_retell, r_disc_present);
+
+    let disc_absent_id = home.next_call("disc-absent");
+    let ans_r_disc_absent =
+        home.device_call_with_id(&lina, disc_absent_id, PACT_DISCONNECT, &unknown_pact, None);
+    let r_disc_absent =
+        assert_opening_required_refusal(&home, &PACT_DISCONNECT, &k_disc, ans_r_disc_absent);
+    assert_eq!(
+        r_disc_present, r_disc_absent,
+        "closed disconnect must not reveal whether pact exists"
+    );
+
+    let resign_present_id = home.next_call("resign-present");
+    let ans_r_resign_present =
+        home.device_call_with_id(&lina, resign_present_id, PACT_RESIGN, &live_e2, None);
+    let r_resign_present =
+        assert_opening_required_refusal(&home, &PACT_RESIGN, &k_resign, ans_r_resign_present);
+    let ans_r_resign_retell =
+        home.device_call_with_id(&lina, resign_present_id, PACT_RESIGN, &live_e2, None);
+    let r_resign_retell =
+        assert_opening_required_refusal(&home, &PACT_RESIGN, &k_resign, ans_r_resign_retell);
+    assert_eq!(r_resign_retell, r_resign_present);
+
+    let resign_absent_id = home.next_call("resign-absent");
+    let ans_r_resign_absent =
+        home.device_call_with_id(&lina, resign_absent_id, PACT_RESIGN, &unknown_e2, None);
+    let r_resign_absent =
+        assert_opening_required_refusal(&home, &PACT_RESIGN, &k_resign, ans_r_resign_absent);
+    assert_eq!(
+        r_resign_present, r_resign_absent,
+        "closed resign must not reveal whether pact exists"
+    );
+
+    assert_eq!(log::heads(&home.gate.store.snapshot()), heads_0);
+    assert_eq!(home.gate.folded.grant.pact_view(&live_pact), pact_0);
+    assert_eq!(home.open_asks().len(), asks_0, "no ask filed without wait");
+
+    // -------------------------------------------------------------------------
+    // 1b. Closed direct-self writes AFTER an ask's go (AlwaysAsk policy),
+    //     plus opened callers (Named Grant and SettingOpen) still wait!
+    // -------------------------------------------------------------------------
+    home.set_class_mode(lina.id, classes::REVERSIBLE_WORK, Mode::AlwaysAsk);
+    home.set_class_mode(lina.id, classes::WIDEN_OTHERS_GRANT, Mode::AlwaysAsk);
+
+    let r_disc_ask_present = assert_closed_after_ask_go(
+        &mut home,
+        &lina,
+        &PACT_DISCONNECT,
+        &k_disc,
+        &live_pact,
+        live_pact,
+    );
+    let r_disc_ask_absent = assert_closed_after_ask_go(
+        &mut home,
+        &lina,
+        &PACT_DISCONNECT,
+        &k_disc,
+        &unknown_pact,
+        live_pact,
+    );
+    assert_eq!(r_disc_ask_present, r_disc_ask_absent);
+    assert_eq!(r_disc_ask_present, r_disc_present);
+
+    let r_resign_ask_present = assert_closed_after_ask_go(
+        &mut home,
+        &lina,
+        &PACT_RESIGN,
+        &k_resign,
+        &live_e2,
+        live_pact,
+    );
+    let r_resign_ask_absent = assert_closed_after_ask_go(
+        &mut home,
+        &lina,
+        &PACT_RESIGN,
+        &k_resign,
+        &unknown_e2,
+        live_pact,
+    );
+    assert_eq!(r_resign_ask_present, r_resign_ask_absent);
+    assert_eq!(r_resign_ask_present, r_resign_present);
+
+    // Under AlwaysAsk, a Named-opened caller still yields Held (does not bypass Check-in).
+    let g_named_both = home.give(
+        Holder::person(lina.id),
+        &[key_power_for(&PACT_DISCONNECT), key_power_for(&PACT_RESIGN)],
+    );
+    let heads_named = log::heads(&home.gate.store.snapshot());
+    for (verb, ans) in [
+        (
+            PACT_DISCONNECT,
+            home.device_call(&lina, PACT_DISCONNECT, &live_pact, None),
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &live_e2, None),
+        ),
+    ] {
+        let CallAnswer::Held { held, receipt } = ans else {
+            panic!("Named-opened caller under AlwaysAsk must still wait for {verb}: {ans:?}");
+        };
+        assert_eq!(receipt.end, ReceiptEnd::Held);
+        assert!(read_held(&home.gate.store.snapshot(), &held).is_some());
+    }
+    assert_eq!(log::heads(&home.gate.store.snapshot()), heads_named);
+    home.deny_all_open_asks();
+    let _ = home.tick();
+    home.take_back(g_named_both);
+
+    // Under AlwaysAsk, a SettingOpen caller (K = true) still yields Held too.
+    home.owner_set_key(k_disc.clone(), Value::Bool(true));
+    home.owner_set_key(k_resign.clone(), Value::Bool(true));
+    let heads_setting = log::heads(&home.gate.store.snapshot());
+    for (verb, ans) in [
+        (
+            PACT_DISCONNECT,
+            home.device_call(&lina, PACT_DISCONNECT, &live_pact, None),
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &live_e2, None),
+        ),
+    ] {
+        let CallAnswer::Held { held, receipt } = ans else {
+            panic!("SettingOpen caller under AlwaysAsk must still wait for {verb}: {ans:?}");
+        };
+        assert_eq!(receipt.end, ReceiptEnd::Held);
+        assert!(read_held(&home.gate.store.snapshot(), &held).is_some());
+    }
+    assert_eq!(log::heads(&home.gate.store.snapshot()), heads_setting);
+    home.deny_all_open_asks();
+    let _ = home.tick();
+    home.owner_set_key(k_disc.clone(), Value::Bool(false));
+    home.owner_set_key(k_resign.clone(), Value::Bool(false));
+
+    // Switch AlwaysAsk off for the negative & validation controls below.
+    home.set_class_mode(lina.id, classes::REVERSIBLE_WORK, Mode::NeverAsk);
+    home.set_class_mode(lina.id, classes::WIDEN_OTHERS_GRANT, Mode::NeverAsk);
+
+    // -------------------------------------------------------------------------
+    // 2. Independent refusal & masked-read controls: NEVER gate.opening_required.
+    // -------------------------------------------------------------------------
+    // 2a. Nested pack calls (`called_by.is_some()`): OWNERS_ONLY.
+    for (verb, ans) in [
+        (
+            VIA_PACT_DISCONNECT,
+            home.device_call(&lina, VIA_PACT_DISCONNECT, &live_pact, None),
+        ),
+        (
+            VIA_PACT_DISCONNECT,
+            home.owner_call(VIA_PACT_DISCONNECT, &live_pact),
+        ),
+        (
+            VIA_PACT_RESIGN,
+            home.device_call(&lina, VIA_PACT_RESIGN, &live_e2, None),
+        ),
+        (VIA_PACT_RESIGN, home.owner_call(VIA_PACT_RESIGN, &live_e2)),
+    ] {
+        let r = assert_nested_write_refusal(ans);
+        assert_eq!(opening_key(&r, &verb), None);
+    }
+
+    // 2b. Acting-for-another (`actor != for_whom`): OWNERS_ONLY.
+    let g_niko = home.give_role(
+        Holder::person(niko.id),
+        Some(roles::MEMBER),
+        &[HOSTED_GUESTS, powers::READ, PACT_DISCONNECT, PACT_RESIGN],
+    );
+    let for_niko = Some(Holder::person(niko.id));
+    for (verb, ans) in [
+        (
+            PACT_DISCONNECT,
+            home.device_call(&lina, PACT_DISCONNECT, &live_pact, for_niko),
+        ),
+        (
+            PACT_DISCONNECT,
+            home.owner_call_raw(PACT_DISCONNECT, encode_args(&live_pact), for_niko),
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &live_e2, for_niko),
+        ),
+        (
+            PACT_RESIGN,
+            home.owner_call_raw(PACT_RESIGN, encode_args(&live_e2), for_niko),
+        ),
+    ] {
+        let CallAnswer::Refused { refusal, receipt } = ans else {
+            panic!("acting-for-another {verb} must refuse: {ans:?}");
+        };
+        assert_eq!(refusal.word, OWNERS_ONLY, "{verb}");
+        assert_eq!(opening_key(&refusal, &verb), None);
+        if let Some(rec) = receipt {
+            assert_eq!(rec.word, Some(OWNERS_ONLY));
+        }
+    }
+    home.take_back(g_niko);
+
+    // 2c. Non-person caller (Machine): ACTOR_NOT_A_PERSON (direct on pact_disconnect
+    //     with NeverAsk for Everyone, and Held under WORLD_WIDENING on pact_resign ->
+    //     ACTOR_NOT_A_PERSON after ask go).
+    {
+        let about = Subject::Class(classes::REVERSIBLE_WORK);
+        let author = Author::PolicyHolder(home.owner);
+        let row = ModeRow {
+            id: mode_row_id(&about, &Reach::Vault, &Whom::Everyone, &author),
+            about,
+            at: Reach::Vault,
+            whom: Whom::Everyone,
+            mode: Mode::NeverAsk,
+            author,
+        };
+        home.owner_done(WRITE_MODE_ROW, &ModeChange::Put(row));
+    }
+    let mach_disc_ans = home.machine_call(PACT_DISCONNECT, &live_pact);
+    let CallAnswer::Refused {
+        refusal: r_mach_disc,
+        ..
+    } = mach_disc_ans
+    else {
+        panic!("machine calling pact_disconnect must refuse, got {mach_disc_ans:?}");
+    };
+    assert_eq!(r_mach_disc.word, ACTOR_NOT_A_PERSON);
+    assert_eq!(opening_key(&r_mach_disc, &PACT_DISCONNECT), None);
+
+    match home.machine_call(PACT_RESIGN, &live_e2) {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, ACTOR_NOT_A_PERSON);
+            assert_eq!(opening_key(&refusal, &PACT_RESIGN), None);
+        }
+        CallAnswer::Held { held, receipt } => {
+            assert_eq!(receipt.end, ReceiptEnd::Held);
+            assert_eq!(receipt.word, None);
+            assert!(read_held(&home.gate.store.snapshot(), &held).is_some());
+        }
+        other => panic!("unexpected machine pact_resign answer: {other:?}"),
+    }
+
+    // 2d. Unbound key: KEY_NOT_BOUND.
+    for (verb, ans) in [
+        (
+            PACT_DISCONNECT,
+            home.device_call(&unbound, PACT_DISCONNECT, &live_pact, None),
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&unbound, PACT_RESIGN, &live_e2, None),
+        ),
+    ] {
+        let CallAnswer::Refused { refusal, .. } = ans else {
+            panic!("unbound key {verb} must refuse: {ans:?}");
+        };
+        assert_eq!(refusal.word, core_people::words::KEY_NOT_BOUND, "{verb}");
+        assert_eq!(opening_key(&refusal, &verb), None);
+    }
+
+    // 2e. Opened caller validation failures: exact grant.* words, never gate.opening_required.
+    let g_val = home.give(
+        Holder::person(lina.id),
+        &[key_power_for(&PACT_DISCONNECT), key_power_for(&PACT_RESIGN)],
+    );
+    let mut wrong_peer_e2 = live_e2.clone();
+    wrong_peer_e2.peer_vault = home.vault_id();
+    let mut forged_e2 = live_e2.clone();
+    forged_e2.proofs[0] = PactProof {
+        vault: home.vault_id(),
+        signature: lina
+            .keys
+            .sign(
+                &lina.key,
+                PURPOSE_PACT_TERMS,
+                &forged_e2.terms.signed_bytes(),
+            )
+            .expect("sign forged")
+            .to_stored(),
+    };
+    let val_cases = [
+        (
+            PACT_DISCONNECT,
+            home.device_call(&lina, PACT_DISCONNECT, &unknown_pact, None),
+            grant_words::UNKNOWN_PACT,
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &unknown_e2, None),
+            grant_words::UNKNOWN_PACT,
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &dead_e2, None),
+            grant_words::PACT_NOT_STANDING,
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &wrong_peer_e2, None),
+            grant_words::PACT_TERMS_MALFORMED,
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &live_e1, None),
+            grant_words::PACT_TERMS_MALFORMED,
+        ),
+        (
+            PACT_RESIGN,
+            home.device_call(&lina, PACT_RESIGN, &forged_e2, None),
+            grant_words::PACT_PROOF_INVALID,
+        ),
+    ];
+    for (verb, ans, expected_word) in val_cases {
+        let CallAnswer::Refused { refusal, .. } = ans else {
+            panic!("expected validation refusal {expected_word} for {verb}, got {ans:?}");
+        };
+        assert_eq!(refusal.word, expected_word, "{verb}");
+        assert_eq!(opening_key(&refusal, &verb), None);
+    }
+    home.take_back(g_val);
+
+    // 2f. Masked reads (`grant.hosted_guests`, `grant.pact_scoped`): Done empty, Applied, word None.
+    for (verb, ans, expected_bytes) in [
+        (
+            HOSTED_GUESTS,
+            home.device_call(&lina, HOSTED_GUESTS, &(), None),
+            &empty_guests_bytes,
+        ),
+        (
+            PACT_SCOPED,
+            home.device_call(&lina, PACT_SCOPED, &live_pact, None),
+            &none_pact_bytes,
+        ),
+        (
+            PACT_SCOPED,
+            home.device_call(&lina, PACT_SCOPED, &unknown_pact, None),
+            &none_pact_bytes,
+        ),
+    ] {
+        let CallAnswer::Done { output, receipt } = ans else {
+            panic!("masked read {verb} must answer Done: {ans:?}");
+        };
+        assert_eq!(&output, expected_bytes, "{verb}");
+        assert_eq!(receipt.end, ReceiptEnd::Applied, "{verb}");
+        assert_eq!(receipt.word, None, "{verb}");
+        let stored = read_receipt(&home.gate.store.snapshot(), &receipt.id)
+            .expect("masked read receipt stored");
+        assert_eq!(stored.end, ReceiptEnd::Applied);
+        assert_eq!(stored.word, None);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. No-Gate core body bench: closure and custom OwnerAccessHandle spy.
+    // -------------------------------------------------------------------------
+    let verbs = core_gate::core_body::all();
+    let find_verb = |name: &Name| {
+        verbs
+            .iter()
+            .find(|v| v.decl.name == *name)
+            .unwrap_or_else(|| panic!("missing core verb {name}"))
+    };
+    let v_disc = find_verb(&PACT_DISCONNECT);
+    let v_resign = find_verb(&PACT_RESIGN);
+    let v_guests = find_verb(&HOSTED_GUESTS);
+    let v_scoped = find_verb(&PACT_SCOPED);
+
+    let snap = home.gate.store.snapshot();
+    let disc_input = ActInput {
+        args: encode_args(&live_pact),
+        ..ActInput::default()
+    }
+    .encode();
+    let resign_input = ActInput {
+        args: encode_args(&live_e2),
+        ..ActInput::default()
+    }
+    .encode();
+    let guests_input = ActInput::default().encode();
+    let scoped_input = ActInput {
+        args: encode_args(&live_pact),
+        ..ActInput::default()
+    }
+    .encode();
+
+    let make_cx = |actor: Holder, for_whom: Holder| ActContext {
+        actor,
+        for_whom,
+        place: vault_place(),
+        settings: Default::default(),
+        at: ts(9_000).recording,
+        act: Id::of(TEST_P, &[b"bench-act"]),
+        scope: ScopeValue::nothing(actor.id, ts(9_000).recording),
+    };
+    let no_blobs = |_key: &core_rows::store::RowKey| Vec::new();
+    let no_children = |_key: &core_rows::store::RowKey, _field: &str| Vec::new();
+    // 3a. Closure handle (`|| OwnerAccess::Closed`) returns gate.owners_only verbatim
+    //     and arms nothing (`closed_write == None`).
+    let closed_closure = || OwnerAccess::Closed;
+    let lina_cx = make_cx(Holder::person(lina.id), Holder::person(lina.id));
+    let closure_facts = CoreFacts {
+        folded: &home.gate.folded,
+        tables: &home.gate.tables,
+        machine: home.gate.machine,
+        copy: home.gate.copy,
+        times: ts(9_000),
+        signer: None,
+        large_bytes_of: &no_blobs,
+        called_by: None,
+        parent_fields: &[],
+        children_in_vault: &no_children,
+        owner_access_of: &closed_closure,
+    };
+    for (verb, input) in [(v_disc, &disc_input), (v_resign, &resign_input)] {
+        let err = (verb.run)(&lina_cx, &snap, input, &closure_facts)
+            .expect_err("no-Gate closed write must return Refusal");
+        assert_eq!(err.word, OWNERS_ONLY, "{}", verb.decl.name);
+        assert_eq!(opening_key(&err, &verb.decl.name), None);
+        assert_eq!(
+            closed_write(&verb.decl, OwnerAccess::Closed, &err),
+            None,
+            "closure handle must arm nothing for {}",
+            verb.decl.name
+        );
+    }
+
+    // 3b. Custom OwnerAccessHandle spy: verify check/deny_opening counts across
+    //     direct-self Closed, acting-for-another, nested pack, non-person, and masked reads.
+    let run_spy = |verb: &core_gate::CoreVerb,
+                   cx: &ActContext,
+                   input: &[u8],
+                   called_by: Option<&Name>,
+                   decision: OwnerAccess| {
+        let spy = SpyOwnerAccess::new(decision);
+        let facts = CoreFacts {
+            folded: &home.gate.folded,
+            tables: &home.gate.tables,
+            machine: home.gate.machine,
+            copy: home.gate.copy,
+            times: ts(9_000),
+            signer: None,
+            large_bytes_of: &no_blobs,
+            called_by,
+            parent_fields: &[],
+            children_in_vault: &no_children,
+            owner_access_of: &spy,
+        };
+        let res = (verb.run)(cx, &snap, input, &facts);
+        (
+            res,
+            spy.checks.get(),
+            spy.denials.get(),
+            spy.last_denied.into_inner(),
+        )
+    };
+
+    for (verb, input) in [(v_disc, &disc_input), (v_resign, &resign_input)] {
+        // Direct-self Closed: check == 1, deny_opening == 1, returns OWNERS_ONLY verbatim.
+        let (res, checks, denials, denied) =
+            run_spy(verb, &lina_cx, input, None, OwnerAccess::Closed);
+        let err = res.expect_err("direct-self closed write refuses");
+        assert_eq!(err.word, OWNERS_ONLY);
+        assert_eq!(checks, 1);
+        assert_eq!(denials, 1);
+        assert_eq!(denied, Some(err));
+
+        // Acting-for-another: check == 0, deny_opening == 0, returns OWNERS_ONLY.
+        let other_cx = make_cx(Holder::person(lina.id), Holder::person(niko.id));
+        let (res, checks, denials, _) = run_spy(verb, &other_cx, input, None, OwnerAccess::Closed);
+        assert_eq!(res.unwrap_err().word, OWNERS_ONLY);
+        assert_eq!((checks, denials), (0, 0));
+
+        // Nested pack call: check == 0, deny_opening == 0, returns OWNERS_ONLY.
+        let (res, checks, denials, _) = run_spy(
+            verb,
+            &lina_cx,
+            input,
+            Some(&PROBE_PACK),
+            OwnerAccess::Closed,
+        );
+        assert_eq!(res.unwrap_err().word, OWNERS_ONLY);
+        assert_eq!((checks, denials), (0, 0));
+
+        // Non-person (Machine & Pack): check == 0, deny_opening == 0, ACTOR_NOT_A_PERSON.
+        for actor in [Holder::machine(home.gate.machine), pack_holder(&PROBE_PACK)] {
+            let np_cx = make_cx(actor, actor);
+            let (res, checks, denials, _) = run_spy(verb, &np_cx, input, None, OwnerAccess::Closed);
+            assert_eq!(res.unwrap_err().word, ACTOR_NOT_A_PERSON);
+            assert_eq!((checks, denials), (0, 0));
+        }
+    }
+
+    // Masked reads never invoke deny_opening under OwnerAccess::Closed.
+    for (verb, input, expected) in [
+        (v_guests, &guests_input, &empty_guests_bytes),
+        (v_scoped, &scoped_input, &none_pact_bytes),
+    ] {
+        let (res, checks, denials, denied) =
+            run_spy(verb, &lina_cx, input, None, OwnerAccess::Closed);
+        let ans = res.expect("masked read returns Ok");
+        assert_eq!(&ans.output, expected);
+        assert_eq!(checks, 1);
+        assert_eq!(denials, 0);
+        assert_eq!(denied, None);
+    }
+
+    // Live pact remained completely untouched throughout the entire negative/closed suite.
+    assert_eq!(
+        home.gate
+            .folded
+            .grant
+            .pact_view(&live_pact)
+            .expect("live pact intact")
+            .state,
+        PactState::Live
+    );
+    assert_eq!(
+        home.gate
+            .folded
+            .grant
+            .pact_view(&live_pact)
+            .expect("live pact intact")
+            .epoch,
+        1
+    );
 }

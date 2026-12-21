@@ -349,11 +349,11 @@ fn grant_pact_disconnect() {
     assert!(gate.folded.grant.pact(&unknown).is_none());
     refused(
         disconnect(&mut gate, 1800, pact, Some((&keys, key))),
-        OWNERS_ONLY,
+        core_gate::words::OPENING_REQUIRED,
     );
     refused(
         disconnect(&mut gate, 1850, unknown, Some((&keys, key))),
-        OWNERS_ONLY,
+        core_gate::words::OPENING_REQUIRED,
     );
     let guest_key = (&peer.keystore, peer.signing_key.unwrap());
     refused(

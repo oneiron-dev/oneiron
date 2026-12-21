@@ -1,6 +1,6 @@
 //! Only a direct Owner call can submit a new signed ceiling for a live pact.
 
-use super::{args, effects, grant::grant_act, needs_root, pact_owner, write};
+use super::{args, effects, grant::grant_act, needs_root, pact_owner_write, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::register::{Name, Refusal};
 use core_checkin::{classes, effects as guarded};
@@ -34,7 +34,7 @@ fn resign(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    pact_owner(cx, facts)?;
+    pact_owner_write(cx, facts)?;
     needs_root(&PACT_RESIGN, facts)?;
     let signed: PactSignedTerms = args(&PACT_RESIGN, input)?;
     let current = facts

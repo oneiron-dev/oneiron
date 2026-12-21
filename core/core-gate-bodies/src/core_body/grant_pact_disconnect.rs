@@ -1,6 +1,6 @@
 //! An Owner disconnects a known pact by signing its end, not by removing a link.
 
-use super::{args, effects, grant::grant_act, needs_root, pact_owner, write};
+use super::{args, effects, grant::grant_act, needs_root, pact_owner_write, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::register::{Name, Refusal};
 use core_checkin::classes;
@@ -35,7 +35,7 @@ fn disconnect(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    pact_owner(cx, facts)?;
+    pact_owner_write(cx, facts)?;
     needs_root(&PACT_DISCONNECT, facts)?;
     let id: PactId = args(&PACT_DISCONNECT, input)?;
     let pact = facts
