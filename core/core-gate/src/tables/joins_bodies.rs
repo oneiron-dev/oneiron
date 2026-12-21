@@ -1269,7 +1269,7 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
             thread_place,
             2_400
         )),
-        core_scope::words::FULL_HISTORY_FROM_OUTSIDE
+        crate::words::OPENING_REQUIRED
     );
     let seen: ThreadSeen = done_as(b.call_signing(
         admin_key,
@@ -1384,7 +1384,7 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
             thread_place,
             2_510
         )),
-        core_scope::words::NOT_A_MEMBER
+        crate::words::OPENING_REQUIRED
     );
     let delegate = Give {
         holder: Holder::person(helper),
@@ -1459,7 +1459,7 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
             thread_place,
             2_610
         )),
-        core_scope::words::NOT_A_MEMBER
+        crate::words::OPENING_REQUIRED
     );
     assert_eq!(
         word(b.call_signing(
