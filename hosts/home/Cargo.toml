@@ -21,12 +21,14 @@ core-pack-api = { workspace = true }
 host-mcp = { path = "../mcp" }
 host-node = { workspace = true }
 pack-agent-definitions = { path = "../../packs/pack-agent-definitions" }
+pack-agent-dispatch = { path = "../../packs/pack-agent-dispatch" }
 pack-agent-loop = { path = "../../packs/pack-agent-loop" }
 pack-artifacts = { path = "../../packs/pack-artifacts" }
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-code-history = { path = "../../packs/pack-code-history" }
 pack-code-workspace = { path = "../../packs/pack-code-workspace" }
 pack-context-board = { path = "../../packs/pack-context-board" }
+pack-context-folding = { path = "../../packs/pack-context-folding" }
 pack-claim-extraction = { path = "../../packs/pack-claim-extraction" }
 pack-code-mode = { path = "../../packs/pack-code-mode" }
 pack-dreamer = { path = "../../packs/pack-dreamer" }

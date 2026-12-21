@@ -1,11 +1,15 @@
-//! Compiled body of the `dispatch` pack (`dispatch.spawn` and CoreOnly `dispatch.step`).
+//! Compiled body of the `dispatch` pack (`dispatch.spawn`, CoreOnly `dispatch.step`,
+//! `dispatch.wake`, `dispatch.advance`, and internal self-only `dispatch.cursor.move`).
 
+pub mod advance;
+pub mod seat;
 pub mod spawn;
 pub mod step;
+pub mod wake;
 
-use crate::{verbs, words};
+use crate::{kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{KindDecl, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     Pin, WorkTry, read_input,
@@ -20,6 +24,16 @@ pub struct AgentDispatch {
 pub fn body() -> AgentDispatch {
     AgentDispatch {
         declaration: crate::declaration(),
+    }
+}
+
+impl AgentDispatch {
+    fn cursor_kind(&self) -> &KindDecl {
+        self.declaration
+            .kinds
+            .iter()
+            .find(|k| k.name == kinds::CURSOR)
+            .expect("dispatch declares dispatch.cursor")
     }
 }
 
@@ -72,6 +86,15 @@ impl CompiledBody for AgentDispatch {
         if name == &verbs::SPAWN {
             return spawn::run_spawn(cx, view, core, &args);
         }
+        if name == &verbs::WAKE {
+            return wake::run_wake(cx, view, core, self.cursor_kind(), &args);
+        }
+        if name == &verbs::ADVANCE {
+            return advance::run_advance(cx, view, core, self.cursor_kind(), &args);
+        }
+        if name == &verbs::CURSOR_MOVE {
+            return advance::run_cursor_move(cx, view, core, self.cursor_kind(), &args);
+        }
         Err(Refusal::new(
             words::UNREADABLE,
             format!("{name} has no entry in this body"),
@@ -89,14 +112,30 @@ impl CompiledBody for AgentDispatch {
     }
 
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
-        if verb == &verbs::SPAWN {
-            let Ok((frame, rest)) = postcard::take_from_bytes::<ActInput>(input) else {
-                return false;
-            };
+        let decode_frame = || {
+            let (frame, rest) = postcard::take_from_bytes::<ActInput>(input).ok()?;
             if !rest.is_empty() || frame.place.is_some() {
-                return false;
+                return None;
             }
-            return decode_exact::<crate::forms::SpawnArgs>(&frame.args, "spawn").is_ok();
+            Some(frame.args)
+        };
+        if verb == &verbs::SPAWN {
+            return decode_frame()
+                .is_some_and(|args| decode_exact::<crate::forms::SpawnArgs>(&args, "spawn").is_ok());
+        }
+        if verb == &verbs::WAKE {
+            return decode_frame()
+                .is_some_and(|args| decode_exact::<crate::forms::WakeArgs>(&args, "wake").is_ok());
+        }
+        if verb == &verbs::ADVANCE {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::Advance>(&args, "advance").is_ok()
+            });
+        }
+        if verb == &verbs::CURSOR_MOVE {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::CursorMove>(&args, "cursor_move").is_ok()
+            });
         }
         true
     }

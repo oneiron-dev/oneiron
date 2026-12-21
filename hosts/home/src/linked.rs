@@ -150,6 +150,16 @@ pub fn linked() -> Linked {
             pack_linux_scope::declaration(),
             pack_linux_scope::body(),
             pack_linux_scope::forms,
+        )
+        .pack(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+            pack_agent_dispatch::forms,
+        )
+        .pack(
+            pack_context_folding::declaration(),
+            pack_context_folding::body(),
+            pack_context_folding::forms,
         );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's

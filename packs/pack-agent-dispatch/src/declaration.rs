@@ -5,7 +5,7 @@ use crate::{PACK, effects, kinds, outside, ports, purposes, verbs, words};
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles;
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
     Reach, RolePreset, Undo, VerbDecl, Version, Words, WorkDecl,
@@ -18,7 +18,12 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(kinds::CHILD, kinds::CHILD, Shape::Table)];
+    d.kinds = vec![
+        KindDecl::new(kinds::CHILD, kinds::CHILD, Shape::Table),
+        KindDecl::new(kinds::CURSOR, kinds::CURSOR, Shape::Table)
+            .read_by(ReaderRule::ReadersOfSources),
+    ];
+    d.hears = vec![outside::TASKS_FACT];
     d.effects = vec![EffectDecl {
         name: effects::RUN_ROWS,
         guarded: false,
@@ -50,18 +55,32 @@ pub fn declaration() -> Declaration {
         purposes: purposes::ALL.to_vec(),
         receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
-        role_presets: vec![RolePreset {
-            role: roles::ADMIN,
-            powers: vec![verbs::SPAWN],
-        }],
+        role_presets: vec![
+            RolePreset {
+                role: roles::ADMIN,
+                powers: vec![verbs::SPAWN],
+            },
+            RolePreset {
+                role: roles::MEMBER,
+                powers: vec![verbs::CURSOR_MOVE],
+            },
+        ],
     };
-    // Requests only its own work entry power, the `agentdef` read powers it calls, and `memory.read`
-    // for those reads — never `memory.write` or any power over the targets a child forwards.
+    // Requests only its own work/cursor powers, the exact read powers it calls (`agentdef`, `tasks`,
+    // `memory.read`), and the exact unkept/free/read seat onward powers — never wildcards, `WORK`,
+    // paid attempts, program carry, `memory.write`, or grant-giving powers.
     d.grant_asked = GrantAsked {
         powers: [
             verbs::STEP,
+            verbs::CURSOR_MOVE,
             outside::AGENTDEF_GET,
             outside::AGENTDEF_SEAT_OF,
+            outside::TASKS_GET,
+            outside::MODEL_GENERATE_UNKEPT,
+            outside::MODEL_BIND,
+            outside::MODEL_ATTEMPT_FREE_UNKEPT,
+            outside::BOARD_FRAME_PEEK,
+            outside::RECALL_ASK,
             READ,
         ]
         .into_iter()
@@ -93,5 +112,30 @@ fn declared_verbs() -> Vec<VerbDecl> {
         )
         .calling(ports::SEAT, ports::SEAT_RUN)
     };
-    vec![spawn, step]
+    let wake = VerbDecl::write(
+        verbs::WAKE,
+        form::WAKE,
+        form::WOKEN,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    );
+    let advance = VerbDecl::write(
+        verbs::ADVANCE,
+        form::ADVANCE,
+        form::ADVANCED,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    )
+    .calling(ports::SEAT, ports::SEAT_RUN);
+    let cursor_move = VerbDecl::write(
+        verbs::CURSOR_MOVE,
+        form::CURSOR_MOVE,
+        form::CURSOR_MOVED,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    );
+    vec![spawn, step, wake, advance, cursor_move]
 }

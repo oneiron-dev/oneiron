@@ -47,8 +47,15 @@ fn declaration_validates_and_matches_body_pin() {
     // never `memory.write` or any power over the targets a child forwards.
     let expected_powers: std::collections::BTreeSet<Name> = [
         verbs::STEP,
+        verbs::CURSOR_MOVE,
         crate::outside::AGENTDEF_GET,
         crate::outside::AGENTDEF_SEAT_OF,
+        crate::outside::TASKS_GET,
+        crate::outside::MODEL_GENERATE_UNKEPT,
+        crate::outside::MODEL_BIND,
+        crate::outside::MODEL_ATTEMPT_FREE_UNKEPT,
+        crate::outside::BOARD_FRAME_PEEK,
+        crate::outside::RECALL_ASK,
         core_pack_api::decls::grant::powers::READ,
     ]
     .into_iter()
@@ -126,6 +133,217 @@ fn wire_forms_match_agent_loop_seat_bytes() {
             after_ms: 0,
             left: b"next".to_vec(),
         }
+    );
+}
+
+#[test]
+fn wake_and_advance_forms_and_ids_match_contract() {
+    let p = Purpose::new("dispatch.tests");
+    let agent = Id::of(p, &[b"agent"]);
+    let task = Id::of(p, &[b"task"]);
+    let fact = Id::of(p, &[b"fact"]);
+    let attempt = Id::of(p, &[b"attempt"]);
+    let place = Place::whole_world(Id::of(p, &[b"world"]));
+    let cause = Cause {
+        kind: crate::outside::TASKS_FACT,
+        row: RowKey::new(
+            crate::outside::TASKS_FACT,
+            [task.to_stored().as_slice(), b"/", fact.to_stored().as_slice()].concat(),
+        ),
+    };
+
+    assert_eq!(crate::wake_id(&agent, &cause), crate::wake_id(&agent, &cause));
+    assert_ne!(
+        crate::wake_id(&agent, &cause),
+        crate::wake_id(&Id::of(p, &[b"other-agent"]), &cause)
+    );
+    assert_eq!(
+        crate::holder_run_id(&agent, &place, &attempt),
+        crate::holder_run_id(&agent, &place, &attempt)
+    );
+    assert_ne!(
+        crate::holder_run_id(&agent, &place, &attempt),
+        crate::holder_run_id(&agent, &place, &Id::of(p, &[b"attempt-2"]))
+    );
+
+    let wake_args = WakeArgs {
+        agent,
+        cause: cause.clone(),
+        line: None,
+        class: None,
+        job: None,
+        from: None,
+    };
+    let wake_bytes = postcard::to_allocvec(&wake_args).expect("encodes");
+    let decoded_wake: WakeArgs = postcard::from_bytes(&wake_bytes).expect("decodes");
+    assert_eq!(decoded_wake, wake_args);
+
+    let woken = Woken {
+        wake: crate::wake_id(&agent, &cause),
+    };
+    let woken_bytes = postcard::to_allocvec(&woken).expect("encodes");
+    assert_eq!(
+        postcard::from_bytes::<Woken>(&woken_bytes).expect("decodes"),
+        woken
+    );
+
+    let adv = Advance {
+        cause: cause.clone(),
+        expected: 0,
+    };
+    let adv_bytes = postcard::to_allocvec(&adv).expect("encodes");
+    assert_eq!(
+        postcard::from_bytes::<Advance>(&adv_bytes).expect("decodes"),
+        adv
+    );
+
+    let out = Advanced {
+        run: crate::holder_run_id(&agent, &place, &attempt),
+        landed: 1,
+        seat: SeatEnded {
+            end: SeatEnd::Parked {
+                after_ms: 250,
+                left: vec![1, 2, 3],
+            },
+            undone: Vec::new(),
+            streams: Vec::new(),
+        },
+    };
+    let out_bytes = postcard::to_allocvec(&out).expect("encodes");
+    assert_eq!(
+        postcard::from_bytes::<Advanced>(&out_bytes).expect("decodes"),
+        out
+    );
+}
+
+#[test]
+fn cursor_state_machine_enforces_single_use_fence_due_and_unknown() {
+    use crate::body::advance::{
+        PrepareParams, prepare_cursor, settle_cursor_ended, settle_cursor_failed,
+        settle_cursor_unknown,
+    };
+    use core_pack_api::rows::scope::Moment;
+
+    let p = Purpose::new("dispatch.tests.sm");
+    let agent = Id::of(p, &[b"agent"]);
+    let place = Place::whole_world(Id::of(p, &[b"world"]));
+    let task = Id::of(p, &[b"task"]);
+    let fact = Id::of(p, &[b"fact"]);
+    let attempt = Id::of(p, &[b"attempt"]);
+    let cause = Cause {
+        kind: crate::outside::TASKS_FACT,
+        row: RowKey::new(
+            crate::outside::TASKS_FACT,
+            [task.to_stored().as_slice(), b"/", fact.to_stored().as_slice()].concat(),
+        ),
+    };
+    let wake = crate::wake_id(&agent, &cause);
+    let run = crate::holder_run_id(&agent, &place, &attempt);
+    let act1 = Id::of(p, &[b"act1"]);
+    let act2 = Id::of(p, &[b"act2"]);
+    let act3 = Id::of(p, &[b"act3"]);
+
+    let params = |expected: u64, owner_act: Id| PrepareParams {
+        run,
+        agent,
+        place,
+        wake,
+        cause: cause.clone(),
+        task,
+        attempt,
+        expected,
+        owner_act,
+    };
+
+    // First visit must expect 0.
+    assert_eq!(
+        prepare_cursor(None, &params(1, act1), Moment(100))
+            .unwrap_err()
+            .word,
+        crate::words::EXPECTED_MISMATCH
+    );
+    let reserved0 = prepare_cursor(None, &params(0, act1), Moment(100)).expect("reserves try 0");
+    assert_eq!(reserved0.generation, 1);
+    assert_eq!(reserved0.landed, 0);
+    assert_eq!(reserved0.sequence_fence, 1);
+
+    // Concurrent or replayed caller while reserved is refused.
+    assert_eq!(
+        prepare_cursor(Some(&reserved0), &params(0, act2), Moment(100))
+            .unwrap_err()
+            .word,
+        crate::words::RUN_BUSY
+    );
+
+    // Wrong generation or wrong owner_act cannot settle.
+    assert_eq!(
+        settle_cursor_ended(&reserved0, 99, act1, SeatEnd::Ended, Moment(100))
+            .unwrap_err()
+            .word,
+        crate::words::RUN_BUSY
+    );
+    assert_eq!(
+        settle_cursor_ended(&reserved0, 1, act2, SeatEnd::Ended, Moment(100))
+            .unwrap_err()
+            .word,
+        crate::words::RUN_BUSY
+    );
+
+    // Park with wait 250ms advances landed to 1 and fence stays at 1.
+    let idle1 = settle_cursor_ended(
+        &reserved0,
+        1,
+        act1,
+        SeatEnd::Parked {
+            after_ms: 250,
+            left: vec![7],
+        },
+        Moment(100),
+    )
+    .expect("settles park");
+    assert_eq!(idle1.generation, 2);
+    assert_eq!(idle1.landed, 1);
+    assert_eq!(idle1.sequence_fence, 1);
+
+    // Replay of expected 0 is refused; before due moment (350) is refused.
+    assert_eq!(
+        prepare_cursor(Some(&idle1), &params(0, act2), Moment(400))
+            .unwrap_err()
+            .word,
+        crate::words::EXPECTED_MISMATCH
+    );
+    assert_eq!(
+        prepare_cursor(Some(&idle1), &params(1, act2), Moment(349))
+            .unwrap_err()
+            .word,
+        crate::words::NOT_DUE
+    );
+
+    // At due moment 350, expected 1 reserves and bumps sequence_fence to 2.
+    let reserved1 =
+        prepare_cursor(Some(&idle1), &params(1, act2), Moment(350)).expect("reserves try 1");
+    assert_eq!(reserved1.generation, 3);
+    assert_eq!(reserved1.landed, 1);
+    assert_eq!(reserved1.sequence_fence, 2);
+
+    // Unknown outcome permanently blocks auto-resend.
+    let unknown = settle_cursor_unknown(&reserved1, 3, act2).expect("settles unknown");
+    assert_eq!(unknown.phase, RunPhase::Unknown);
+    assert_eq!(
+        prepare_cursor(Some(&unknown), &params(1, act3), Moment(1000))
+            .unwrap_err()
+            .word,
+        crate::words::OUTCOME_UNKNOWN
+    );
+
+    // Failed outcome permanently ends the run.
+    let failed =
+        settle_cursor_failed(&reserved1, 3, act2, crate::words::SEAT_GAVE_BACK).expect("failed");
+    assert_eq!(
+        prepare_cursor(Some(&failed), &params(1, act3), Moment(1000))
+            .unwrap_err()
+            .word,
+        crate::words::RUN_ENDED
     );
 }
 

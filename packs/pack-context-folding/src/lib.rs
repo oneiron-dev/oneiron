@@ -185,3 +185,8 @@ pub mod words {
 pub fn body() -> FoldBody {
     FoldBody::new()
 }
+
+/// Walks every form the declaration names, once each, with its Rust type.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w);
+}

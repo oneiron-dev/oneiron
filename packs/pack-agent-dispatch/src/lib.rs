@@ -1,6 +1,7 @@
 //! The **agent-dispatch** pack (`dispatch`): starts one bound child run for an already admitted
-//! agent definition (`dispatch.spawn`) and drives its queued tries (`dispatch.step`) through the
-//! `dispatch.seat` port.
+//! agent definition (`dispatch.spawn`), drives its queued tries (`dispatch.step`), records
+//! idempotent wakes (`dispatch.wake`), and advances a held task's current holder through its own
+//! inside seat (`dispatch.advance`) over the `dispatch.seat` port.
 
 mod body;
 mod declaration;
@@ -14,23 +15,30 @@ pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
 
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("dispatch");
 
-/// Its kinds of row (private plain table holding references only).
+/// Its kinds of row (private plain tables holding references and content-free cursor state only).
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// Repeat record per child run, keyed by the child id. Holds references only, never
     /// instruction or prompt text.
     pub const CHILD: Name = Name::new("dispatch.child");
+    /// Content-free durable wakes and holder run cursors, read by the readers of their sources.
+    pub const CURSOR: Name = Name::new("dispatch.cursor");
 }
 
-/// Its verbs: `dispatch.spawn` (caller-facing) and `dispatch.step` (CoreOnly work entry).
+/// Its verbs: `dispatch.spawn`, `dispatch.step` (CoreOnly work entry), `dispatch.wake`,
+/// `dispatch.advance`, and the internal self-only cursor transition helper.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const SPAWN: Name = Name::new("dispatch.spawn");
     pub const STEP: Name = Name::new("dispatch.step");
+    pub const WAKE: Name = Name::new("dispatch.wake");
+    pub const ADVANCE: Name = Name::new("dispatch.advance");
+    pub(crate) const CURSOR_MOVE: Name = Name::new("dispatch.cursor.move");
 }
 
 /// The port this pack offers to seat fillers.
@@ -53,7 +61,13 @@ pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
     use core_pack_api::base::register::Name;
     pub const RUN_ID: Purpose = Purpose::new("dispatch.run.id");
-    pub const ALL: [Name; 1] = [Name::new("dispatch.run.id")];
+    pub const WAKE_ID: Purpose = Purpose::new("dispatch.wake.id");
+    pub const HOLDER_RUN_ID: Purpose = Purpose::new("dispatch.holder_run.id");
+    pub const ALL: [Name; 3] = [
+        Name::new("dispatch.run.id"),
+        Name::new("dispatch.wake.id"),
+        Name::new("dispatch.holder_run.id"),
+    ];
 }
 
 /// Error words declared by this pack.
@@ -66,7 +80,18 @@ pub mod words {
     pub const SEAT_GAVE_BACK: Name = Name::new("dispatch.seat_gave_back");
     pub const SEAT_HELD: Name = Name::new("dispatch.seat_held");
     pub const SEAT_UNREADABLE: Name = Name::new("dispatch.seat_unreadable");
-    pub const ERRORS: [Name; 7] = [
+    pub const NOT_ALLOWED: Name = Name::new("dispatch.not_allowed");
+    pub const CUT_RUN_REFUSED: Name = Name::new("dispatch.cut_run_refused");
+    pub const NOT_WOKEN: Name = Name::new("dispatch.not_woken");
+    pub const NOT_HOLDER: Name = Name::new("dispatch.not_holder");
+    pub const STALE_ATTEMPT: Name = Name::new("dispatch.stale_attempt");
+    pub const AMBIGUOUS_FACT: Name = Name::new("dispatch.ambiguous_fact");
+    pub const EXPECTED_MISMATCH: Name = Name::new("dispatch.expected_mismatch");
+    pub const NOT_DUE: Name = Name::new("dispatch.not_due");
+    pub const RUN_BUSY: Name = Name::new("dispatch.run_busy");
+    pub const RUN_ENDED: Name = Name::new("dispatch.run_ended");
+    pub const OUTCOME_UNKNOWN: Name = Name::new("dispatch.outcome_unknown");
+    pub const ERRORS: [Name; 18] = [
         UNREADABLE,
         NO_SUCH_AGENT,
         SPAWN_CONFLICT,
@@ -74,10 +99,21 @@ pub mod words {
         SEAT_GAVE_BACK,
         SEAT_HELD,
         SEAT_UNREADABLE,
+        NOT_ALLOWED,
+        CUT_RUN_REFUSED,
+        NOT_WOKEN,
+        NOT_HOLDER,
+        STALE_ATTEMPT,
+        AMBIGUOUS_FACT,
+        EXPECTED_MISMATCH,
+        NOT_DUE,
+        RUN_BUSY,
+        RUN_ENDED,
+        OUTCOME_UNKNOWN,
     ];
 }
 
-/// Published names of `agentdef` verbs and error words this pack calls or propagates.
+/// Published names of outside verbs, kinds, packs, and error words this pack calls or hears.
 pub mod outside {
     use core_pack_api::base::register::Name;
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
@@ -86,6 +122,14 @@ pub mod outside {
     pub const AGENTDEF_OFF: Name = Name::new("agentdef.off");
     pub const AGENTDEF_RETIRED: Name = Name::new("agentdef.retired");
     pub const AGENTDEF_NO_SUCH_DEFINITION: Name = Name::new("agentdef.no_such_definition");
+    pub const TASKS_GET: Name = Name::new("tasks.get");
+    pub const TASKS_FACT: Name = Name::new("tasks.fact");
+    pub const LOOP_PACK: Name = Name::new("loop");
+    pub const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
+    pub const MODEL_BIND: Name = Name::new("model.bind");
+    pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    pub const BOARD_FRAME_PEEK: Name = Name::new("board.frame.peek");
+    pub const RECALL_ASK: Name = Name::new("recall.ask");
 }
 
 /// Published deterministic child id function: derived from the proved asker and the explicit
@@ -94,6 +138,28 @@ pub fn child_id(asker: &Id, id_or_act: &Id) -> Id {
     Id::of(
         purposes::RUN_ID,
         &[&asker.to_stored(), &id_or_act.to_stored()],
+    )
+}
+
+/// Published deterministic wake id function: derived solely from `(agent, cause)`.
+pub fn wake_id(agent: &Id, cause: &forms::Cause) -> Id {
+    Id::of(
+        purposes::WAKE_ID,
+        &[
+            &agent.to_stored(),
+            cause.kind.as_str().as_bytes(),
+            cause.row.table.as_str().as_bytes(),
+            &cause.row.key,
+        ],
+    )
+}
+
+/// Published deterministic holder run id: stable for the proved actor, place, and accepted attempt.
+pub fn holder_run_id(agent: &Id, place: &Place, attempt: &Id) -> Id {
+    let place_bytes = postcard::to_allocvec(place).expect("place encodes");
+    Id::of(
+        purposes::HOLDER_RUN_ID,
+        &[&agent.to_stored(), &place_bytes, &attempt.to_stored()],
     )
 }
 

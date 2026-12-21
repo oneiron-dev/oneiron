@@ -1,7 +1,9 @@
-//! Wire forms of `dispatch.spawn`, `dispatch.step`, and the `dispatch.seat` port.
+//! Wire forms of `dispatch.spawn`, `dispatch.step`, `dispatch.wake`, `dispatch.advance`, and the
+//! `dispatch.seat` port.
 //!
 //! Field names, types, and order match the published client copies in `pack-critic-review`,
-//! `pack-work-planning`, and `pack-agent-loop` byte for byte under postcard encoding.
+//! `pack-work-planning`, `pack-room-participation`, and `pack-agent-loop` byte for byte under
+//! postcard encoding.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -15,6 +17,12 @@ pub mod names {
     pub const SPAWNED: Name = Name::new("dispatch.form.spawned");
     pub const STEP: Name = Name::new("dispatch.form.step");
     pub const NOTHING: Name = Name::new("dispatch.form.nothing");
+    pub const WAKE: Name = Name::new("dispatch.form.wake");
+    pub const WOKEN: Name = Name::new("dispatch.form.woken");
+    pub const ADVANCE: Name = Name::new("dispatch.form.advance");
+    pub const ADVANCED: Name = Name::new("dispatch.form.advanced");
+    pub const CURSOR_MOVE: Name = Name::new("dispatch.form.cursor_move");
+    pub const CURSOR_MOVED: Name = Name::new("dispatch.form.cursor_moved");
     pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
     pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
     pub const SEAT_RUN: Name = Name::new("dispatch.form.seat_run");
@@ -179,11 +187,150 @@ pub struct SeatNoted {
     pub taken: bool,
 }
 
+// ---- dispatch.wake & dispatch.advance ----
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeArgs {
+    pub agent: Id,
+    pub cause: Cause,
+    pub line: Option<RowKey>,
+    pub class: Option<u8>,
+    pub job: Option<u8>,
+    pub from: Option<RowKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Woken {
+    pub wake: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Advance {
+    pub cause: Cause,
+    pub expected: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Advanced {
+    pub run: Id,
+    pub landed: u64,
+    pub seat: SeatEnded,
+}
+
+// ---- Content-free durable cursor records and internal cursor transition forms ----
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WakeRecord {
+    pub wake: Id,
+    pub agent: Id,
+    pub cause: Cause,
+    pub line: Option<RowKey>,
+    pub class: Option<u8>,
+    pub job: Option<u8>,
+    pub from: Option<RowKey>,
+    pub woken_by: Id,
+    pub woken_at: Moment,
+    pub place: Place,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum RunPhase {
+    Idle {
+        due_at: Moment,
+        left: Option<Vec<u8>>,
+    },
+    Reserved {
+        owner_act: Id,
+        left: Option<Vec<u8>>,
+    },
+    Terminal {
+        end: SeatEnd,
+    },
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RunCursor {
+    pub run: Id,
+    pub agent: Id,
+    pub place: Place,
+    pub wake: Id,
+    pub cause: Cause,
+    pub task: Id,
+    pub attempt: Id,
+    pub generation: u64,
+    pub landed: u64,
+    pub sequence_fence: u64,
+    pub phase: RunPhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum CursorRow {
+    Wake(WakeRecord),
+    Run(RunCursor),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum CursorMove {
+    Prepare {
+        run: Id,
+        agent: Id,
+        wake: Id,
+        cause: Cause,
+        task: Id,
+        attempt: Id,
+        expected: u64,
+        owner_act: Id,
+        source: RowKey,
+    },
+    SettleEnded {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        end: SeatEnd,
+        source: RowKey,
+    },
+    SettleFailed {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        word: Name,
+        source: RowKey,
+    },
+    SettleUnknown {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        source: RowKey,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum CursorMoved {
+    Prepared {
+        generation: u64,
+        landed: u64,
+        left: Option<Vec<u8>>,
+    },
+    Settled {
+        landed: u64,
+    },
+}
+
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SpawnArgs>(names::SPAWN);
     w.form::<Spawned>(names::SPAWNED);
     w.form::<StepWork>(names::STEP);
     w.form::<()>(names::NOTHING);
+    w.form::<WakeArgs>(names::WAKE);
+    w.form::<Woken>(names::WOKEN);
+    w.form::<Advance>(names::ADVANCE);
+    w.form::<Advanced>(names::ADVANCED);
+    w.form::<CursorMove>(names::CURSOR_MOVE);
+    w.form::<CursorMoved>(names::CURSOR_MOVED);
     w.form::<()>(names::SEAT_NOTHING);
     w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
     w.form::<SeatRun>(names::SEAT_RUN);

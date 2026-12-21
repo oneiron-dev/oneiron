@@ -496,3 +496,37 @@ pub mod board_forms {
         pub frames: u32,
     }
 }
+
+/// Walks every form `pack-context-folding` declares, once each, with its Rust type.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<WindowArgs>(names::WINDOW_ARGS);
+    w.form::<Window>(names::WINDOW);
+    w.form::<MarkArgs>(names::MARK_ARGS);
+    w.form::<Marked>(names::MARKED);
+    w.form::<FoldRef>(names::FOLD_REF);
+    w.form::<Unmarked>(names::UNMARKED);
+    w.form::<PacketArgs>(names::PACKET_ARGS);
+    w.form::<PacketPut>(names::PACKET_PUT);
+    w.form::<CompactArgs>(names::COMPACT_ARGS);
+    w.form::<CompactAsked>(names::COMPACT_ASKED);
+    w.form::<WriteOrder>(names::WRITE_ORDER);
+    w.form::<Written>(names::WRITTEN);
+    w.form::<StubArgs>(names::STUB_ARGS);
+    w.form::<StubPut>(names::STUB_PUT);
+    w.form::<UnfoldArgs>(names::UNFOLD_ARGS);
+    w.form::<Unfolded>(names::UNFOLDED);
+    w.form::<IdleNoteArgs>(names::IDLE_NOTE_ARGS);
+    w.form::<IdleNoted>(names::IDLE_NOTED);
+    w.form::<RowKey>(names::ARMED_ROW);
+    w.form::<IdleChecked>(names::IDLE_CHECKED);
+    w.form::<IdleRebuilt>(names::IDLE_REBUILT);
+    w.form::<ListArgs>(names::LIST_ARGS);
+    w.form::<FoldList>(names::FOLD_LIST);
+    w.form::<FoldDescription>(names::FOLD_DESCRIPTION);
+    w.form::<OutputReadArgs>(names::OUTPUT_READ_ARGS);
+    w.form::<OutputBytes>(names::OUTPUT_BYTES);
+    w.form::<board_forms::SectionRequest>(names::SECTION_REQUEST);
+    w.form::<board_forms::SectionAnswer>(names::SECTION_ANSWER);
+    w.form::<LandOrder>(names::LAND_ORDER);
+    w.form::<Landing>(names::LANDING);
+}

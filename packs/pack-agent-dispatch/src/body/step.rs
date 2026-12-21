@@ -1,11 +1,12 @@
 //! `dispatch.step`: CoreOnly work entry that hands one child try to the resolved seat filler
-//! through `dispatch.seat.run` and advances, parks, or ends the work from `SeatEnded`.
+//! through the shared `seat` hand-over and advances, parks, or ends the work from `SeatEnded`.
 
+use super::seat::{self, SeatHandover};
 use super::{decode_exact, encode};
-use crate::forms::{ChildStart, RunRef, SeatEnd, SeatEnded, SeatRun, StepLeft, StepWork};
-use crate::{ports, words};
+use crate::forms::{ChildStart, RunRef, SeatEnd, SeatRun, StepLeft, StepWork};
+use crate::words;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::{Answer, CoreCalls, NextMove, PortAnswer, PortCall, WorkTry};
+use core_pack_api::{Answer, CoreCalls, NextMove, WorkTry};
 
 pub(crate) fn run_step(tried: &WorkTry, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let work: StepWork = decode_exact(&tried.bytes, "the queued bytes of dispatch.step")?;
@@ -38,18 +39,15 @@ pub(crate) fn run_step(tried: &WorkTry, core: &dyn CoreCalls) -> Result<Answer, 
         }),
         left: seat_left,
     };
-    let call = PortCall::new(ports::SEAT, ports::SEAT_RUN).filled_by(work.seat);
-    let ended = match core.call_port(&call, &encode(&request), None) {
-        PortAnswer::Answered(bytes) => {
-            decode_exact::<SeatEnded>(&bytes, "the answer of dispatch.seat.run")?
-        }
-        PortAnswer::Refused(refusal) => {
+    let ended = match seat::run_seat(core, work.seat, &request)? {
+        SeatHandover::Ended(ended) => ended,
+        SeatHandover::Refused(refusal) => {
             return Ok(Answer {
                 next: NextMove::GiveUp { word: refusal.word },
                 ..Answer::default()
             });
         }
-        PortAnswer::Held(_) => {
+        SeatHandover::Held(_) => {
             return Ok(Answer {
                 next: NextMove::GiveUp {
                     word: words::SEAT_HELD,
@@ -57,7 +55,7 @@ pub(crate) fn run_step(tried: &WorkTry, core: &dyn CoreCalls) -> Result<Answer, 
                 ..Answer::default()
             });
         }
-        PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => {
+        SeatHandover::Unrecoverable => {
             return Ok(Answer {
                 next: NextMove::GiveUp {
                     word: words::SEAT_UNREADABLE,
