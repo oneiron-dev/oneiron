@@ -53,9 +53,15 @@ fn surface(bytes: &[u8]) -> CallerSurface {
             decoded.opening,
             listed.opening.as_ref().map(|o| (o.key.clone(), o.opened))
         );
+        assert_eq!(decoded.class, listed.class);
+        assert_eq!(decoded.spends, listed.spends);
     }
     assert!(mirror.iter().any(|v| v.opening.is_some()));
     assert!(mirror.iter().any(|v| v.opening.is_none()));
+    assert!(mirror.iter().any(|v| v.class.is_some()));
+    assert!(mirror.iter().any(|v| v.class.is_none()));
+    assert!(mirror.iter().any(|v| v.spends));
+    assert!(mirror.iter().any(|v| !v.spends));
     let mut expected: Vec<_> = catalogue
         .into_iter()
         .filter(|v| v.granted && v.not_here.is_none())

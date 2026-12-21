@@ -22,6 +22,8 @@ pub struct CatalogVerb {
     pub granted: bool,
     pub not_here: Option<NotHereListed>,
     pub opening: Option<(Name, bool)>,
+    pub class: Option<Name>,
+    pub spends: bool,
 }
 
 /// Even when all three fields are absent, the enclosing `Some` means no local body.
@@ -256,6 +258,8 @@ mod tests {
                 waits_on: None,
             }),
             opening: None,
+            class: None,
+            spends: false,
         }
     }
 

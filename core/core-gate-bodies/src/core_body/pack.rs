@@ -355,6 +355,8 @@ pub struct VerbListed {
     pub not_here: Option<NotHereListed>,
     /// The separate Owner branch, not a Grant of the ordinary verb power.
     pub opening: Option<OpeningListed>,
+    pub class: Option<Name>,
+    pub spends: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1323,6 +1325,11 @@ pub fn verbs_here(
             power: row.entry.decl.power.clone(),
             effects: row.entry.decl.effects.clone(),
             holds_on_silence: row.entry.holds_on_silence,
+            class: match &row.entry.decl.access {
+                core_pack_api::Access::Write { class, .. } => Some(class.clone()),
+                core_pack_api::Access::Read => None,
+            },
+            spends: row.entry.decl.money.is_some(),
         })
         .collect()
 }
@@ -1388,6 +1395,11 @@ fn list_verbs(
             holds_on_silence: d.what.holds_on_silence,
             not_here: None,
             opening: openings.listed(&d.what.decl),
+            class: match &d.what.decl.access {
+                core_pack_api::Access::Write { class, .. } => Some(class.clone()),
+                core_pack_api::Access::Read => None,
+            },
+            spends: d.what.decl.money.is_some(),
         })
         .collect();
     Ok(read_answer(&verbs))
