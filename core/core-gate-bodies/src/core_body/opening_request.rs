@@ -36,22 +36,13 @@ pub enum OpeningOutcome {
     },
 }
 
-/// Typed refusal words returned by `checkin.request_opening` (joined into `part_b::words()`).
+/// Typed refusal words returned by `checkin.request_opening`, declared in `core_checkin::words`.
 pub mod words {
     use core_base::register::Name;
-
-    /// A request of this person for this key and reach is already waiting.
-    pub const OPENING_REQUEST_WAITS: Name = Name::new("checkin.opening_request_waits");
-    /// A new request arrived before `checkin.opening_reask_ms` elapsed since the last denial.
-    pub const OPENING_ASKED_TOO_SOON: Name = Name::new("checkin.opening_asked_too_soon");
-    /// The requested Owner-access key is already open for this caller at this reach.
-    pub const OPENING_ALREADY_OPEN: Name = Name::new("checkin.opening_already_open");
-    /// The attached target act is absent, incompatible, or invalid.
-    pub const OPENING_INVALID_TARGET: Name = Name::new("checkin.opening_invalid_target");
-    /// The named key is not a registered vault-level risky Owner-access Setting key.
-    pub const OPENING_KEY_INVALID: Name = Name::new("checkin.opening_key_invalid");
-    /// The caller is not a direct live person acting for itself.
-    pub const OPENING_CALLER_INELIGIBLE: Name = Name::new("checkin.opening_caller_ineligible");
+    pub use core_checkin::words::{
+        OPENING_ALREADY_OPEN, OPENING_ASKED_TOO_SOON, OPENING_CALLER_INELIGIBLE,
+        OPENING_INVALID_TARGET, OPENING_KEY_INVALID, OPENING_REQUEST_WAITS,
+    };
 
     pub const ALL: &[Name] = &[
         OPENING_REQUEST_WAITS,

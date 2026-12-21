@@ -140,9 +140,7 @@ pub mod words {
 }
 
 pub fn words() -> Vec<Name> {
-    let mut all = words::ALL.to_vec();
-    all.extend(opening_request::words::ALL.iter().cloned());
-    all
+    words::ALL.to_vec()
 }
 
 /// The effects part B's verbs reach that are no guarded act. Each write names at least one (a

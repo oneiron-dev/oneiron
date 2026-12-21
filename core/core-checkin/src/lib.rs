@@ -132,6 +132,18 @@ pub mod words {
     pub const SUDO_LAPSED: Name = Name::new("checkin.sudo_lapsed");
     /// Card T23-FIRST-KEY: a sudo mode is opened by a fresh login or a key of the person's own, by no other proof.
     pub const NOT_A_SUDO_PROOF: Name = Name::new("checkin.not_a_sudo_proof");
+    /// A request of this person for this key and reach is already waiting.
+    pub const OPENING_REQUEST_WAITS: Name = Name::new("checkin.opening_request_waits");
+    /// A new request arrived before `checkin.opening_reask_ms` elapsed since the last denial.
+    pub const OPENING_ASKED_TOO_SOON: Name = Name::new("checkin.opening_asked_too_soon");
+    /// The requested Owner-access key is already open for this caller at this reach.
+    pub const OPENING_ALREADY_OPEN: Name = Name::new("checkin.opening_already_open");
+    /// The attached target act is absent, incompatible, or invalid.
+    pub const OPENING_INVALID_TARGET: Name = Name::new("checkin.opening_invalid_target");
+    /// The named key is not a registered vault-level risky Owner-access Setting key.
+    pub const OPENING_KEY_INVALID: Name = Name::new("checkin.opening_key_invalid");
+    /// The caller is not a direct live person acting for itself.
+    pub const OPENING_CALLER_INELIGIBLE: Name = Name::new("checkin.opening_caller_ineligible");
 }
 
 /// Every word of [`words`], for the build's check that no word is declared twice.
@@ -145,6 +157,8 @@ pub fn words() -> Vec<Name> {
         WIDENING_NEVER_LOOSENED, OWNER_ONLY, NOT_A_POLICY_HOLDER, NOT_YOUR_ROW, NOT_THE_SAME_ROW, STOP_ASKING_BY_ANSWER,
         LOOSENING_OWN_ROW, AGENT_LOOSENING_ASKS, LET_GO, REPLACED, WITHDRAWN_RUN_CANCELLED, WITHDRAWN_FORK_ENDED,
         WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED, PAYER_PERMITS_ON_THE_LINE, SUDO_LAPSED, NOT_A_SUDO_PROOF,
+        OPENING_REQUEST_WAITS, OPENING_ASKED_TOO_SOON, OPENING_ALREADY_OPEN, OPENING_INVALID_TARGET,
+        OPENING_KEY_INVALID, OPENING_CALLER_INELIGIBLE,
     ]
 }
 
