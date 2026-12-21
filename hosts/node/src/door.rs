@@ -28,6 +28,8 @@
 //! - `linked`: the packs this program links (`packs`: each one's `name`, `version` and `declaration_raw`, the
 //!   declaration's canonical bytes in hex, which are the arguments of the Owner's `pack.install`). Linked is not
 //!   installed: a linked pack's verb is no verb of the vault until that install.
+//! - `form_schema` (`form`: a form's name): the name and its JSON Schema, or `null` for the schema if this host
+//!   walked no such form.
 //! - `beat`: the door's heartbeat, answered on the door's own thread beside the host's loop (`{"beat": true}`), so a
 //!   slow call never makes the path look silent. The client beats once before each request and beside it while it
 //!   waits ([`ask_raw`]; row hole-call-is-told-the-path-is-down): a path that answers no beat for [`SILENT_AFTER`]
@@ -442,6 +444,7 @@ impl Host {
             "detached_facts" => self.door_detached_facts(&params, side),
             "report_intake_for" => self.door_report_intake_for(&params, side),
             "linked" => Ok(self.door_linked()),
+            "form_schema" => self.door_form_schema(&params),
             "call" => self.door_call_stepped(params, side, steps),
             "calls" => self.door_calls(&params, side),
             "acts_to_sign" => self.door_acts_to_sign(&params),
@@ -1051,6 +1054,14 @@ impl Host {
         json!({"packs": packs})
     }
 
+    fn door_form_schema(&self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let Some(form) = params.form.as_deref() else {
+            return Err((-32602, "form_schema names no form".into(), None));
+        };
+        let schema = crate::forms::form_name(form).and_then(|name| self.forms.schema(&name));
+        Ok(json!({"form": form, "schema": schema}))
+    }
+
     fn door_answer_pairing(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
         let bad = |message: String| (-32602, message, None);
         let offer: core_machine::pairing::ChallengeBoundPin = match (&params.offer_raw, &params.offer) {
@@ -1404,6 +1415,8 @@ struct Params {
     offer_raw: Option<String>,
     /// The field of `args` the caller filled from its standard input, as a text.
     stdin: Option<String>,
+    /// The form's name (`form_schema`).
+    form: Option<String>,
     /// A row's key as JSON (`seal_row`, `open_sealed_row`).
     row: Option<Value>,
     /// A machine of the vault, in hex (`seal_row`).

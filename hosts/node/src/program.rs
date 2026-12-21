@@ -61,6 +61,7 @@
 //!   confined as a seat's program is (`run --hide <folder>` hides one more folder from them too): each hidden folder
 //!   neither read nor written, no process or unit of the host signalled, each kept path (the seats' socket) reachable.
 //! - `<program> status` and `<program> stop`: through the door.
+//! - `<program> form-schema <form name>`: asks the door for the form's name and JSON Schema.
 //! - `<program> id`: prints a new world's place as the JSON that `--place` takes.
 //! - `<program> <data> <keys> <turns>`: opens the vault, runs that many turns of the loop, and closes.
 //!
@@ -201,6 +202,7 @@ pub fn main_with_ports(
         },
         ["open"] => open_sealed(),
         ["status"] => through_door("status", json!({})),
+        ["form-schema", form] => through_door("form_schema", json!({"form": form})),
         ["stop"] => through_door("stop", json!({})),
         ["id"] => {
             println!("{}", door::new_world_place());
@@ -210,7 +212,7 @@ pub fn main_with_ports(
         ["sandbox-run", rest @ ..] => crate::sandbox_run::main(rest),
         ["sandbox-guest", run] => crate::sandbox_run::guest(run, false),
         ["sandbox-guest", run, "--sh"] => crate::sandbox_run::guest(run, true),
-        [data, keys, turns] if turns.parse::<u32>().is_ok() => program.turns_of(data, keys, turns.parse().unwrap_or(0)),
+        [data, keys, turns] if *data != "form-schema" && turns.parse::<u32>().is_ok() => program.turns_of(data, keys, turns.parse().unwrap_or(0)),
         _ => program.usage(),
     }
 }
@@ -271,7 +273,7 @@ impl Program {
         let p = self.name;
         eprintln!("usage: {p} host clock PROFILE");
         eprintln!(
-            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | stop | id | <data folder> <keys folder> <turns>"
+            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
         );
         eprintln!("usage: {p} run --unit <data> <keys> [--seats <path>]");
         eprintln!(
