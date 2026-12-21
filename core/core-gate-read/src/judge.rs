@@ -46,6 +46,7 @@ use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge
 use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force, judge_payer, line_of_place, needs_hold, read_line};
 use core_machine::{AgentReach, MachineId, agent_reach};
 use core_pack_api::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
+use core_people::person::SET_OWN_FACE;
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
 use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
@@ -485,19 +486,38 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
     judge_power_under(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place)
 }
 
-/// [`judge_power`] for one call, its input read. The one call it judges otherwise is a holder giving up its own
+/// [`judge_power`] for one call, its input read. A holder may stand on itself to give up its own
 /// Grant (DEC-0006 invariant 9, P-GATE-010; M2-20): the core's `grant.take_back` of a Grant whose holder is the
 /// person calling, for itself alone, stands on the holder itself (Grant's `Basis::Itself`, no Grant cited) and asks
 /// no power over anyone else's. [`judge_again`] asks the same at the write, and Grant's fold judges the act again
-/// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is. Any other
-/// take-back, a call through a pack or for someone else, and every other verb are judged by [`judge_power`].
+/// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is.
+/// An opening proposal may also stand on its holder. Setting a face *must* stand on the caller alone:
+/// neither a Grant nor ownership can substitute for a direct call by that person.
 pub fn judge_power_of_call(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, input: &InputRead) -> Result<Power, Refusal> {
+    if verb.name == SET_OWN_FACE {
+        let holder = own_person_face_standing(read, verb, actor, for_whom).ok_or_else(|| {
+            Refusal::new(core_grant::words::MISSING_POWER, "people.set_own_face is only for an in-vault person acting directly for themself")
+        })?;
+        return own_grant_given_up(read, verb, holder, &input.place);
+    }
     let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
         Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,
         None => judge_power(read, verb, actor, for_whom, &input.place)?,
     };
     proposal_grant::forbid_proposal_pass_on(read, verb, input, &power)?;
     Ok(power)
+}
+
+fn own_person_face_standing(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+) -> Option<Holder> {
+    if !proposal::is_core_verb(read, verb, SET_OWN_FACE) {
+        return None;
+    }
+    proposal::direct_self_person(read, actor, for_whom)
 }
 
 fn holder_itself_standing(
@@ -527,17 +547,21 @@ fn renounced_by_its_holder(read: &ReadState, verb: &VerbDecl, actor: &ProvedActo
     read.folded.grant.grant(&taken.grant).filter(|(g, _)| g.holder == holder).map(|_| holder)
 }
 
-/// A yes that stands on its one holder itself and on no Grant: a holder's own give-up ([`judge_power_of_call`]).
+/// A yes that stands on its one holder itself and on no Grant ([`judge_power_of_call`]).
 fn stands_on_its_holder(power: &Power) -> bool {
     power.on_the_way.is_none() && matches!(power.allowed.under.as_slice(), [core_grant::Under { basis: core_grant::Basis::Itself, .. }])
 }
 
-/// The judgement of a holder's own give-up: the act runs under the holder alone, on the holder itself.
+fn holder_itself_allowed(holder: Holder) -> Allowed {
+    Allowed { under: vec![core_grant::Under { holder, basis: core_grant::Basis::Itself }], line_maxima: BTreeMap::new() }
+}
+
+/// The act runs under the holder alone, on the holder itself.
 fn own_grant_given_up(read: &ReadState, verb: &VerbDecl, holder: Holder, place: &Place) -> Result<Power, Refusal> {
     let chain = parent_chain_of(read, place)?;
     let role_table = role_table_in_force(read, &chain)?;
     let holders = vec![holder];
-    let allowed = Allowed { under: vec![core_grant::Under { holder, basis: core_grant::Basis::Itself }], line_maxima: BTreeMap::new() };
+    let allowed = holder_itself_allowed(holder);
     let agent = agent_reach_of(read, &holders);
     Ok(Power {
         power: verb.power.clone(),
@@ -554,11 +578,31 @@ fn own_grant_given_up(read: &ReadState, verb: &VerbDecl, holder: Holder, place: 
     })
 }
 
+/// Compare every part of the direct person's standing with the power recorded at the call.
+fn recheck_direct_power(judged: &Judged, holder: Holder) -> Option<Allowed> {
+    let expected_allowed = holder_itself_allowed(holder);
+    let power = &judged.power;
+    let power_matches = judged.owner == core_pack::CORE
+        && power.on_the_way.is_none()
+        && power.power == judged.verb.name
+        && power.holders == [holder]
+        && power.asked == [holder]
+        && power.place == judged.input.place
+        && power.reach == Reach::At(power.place)
+        && power.allowed == expected_allowed;
+    power_matches.then_some(expected_allowed)
+}
+
 fn recheck_holder_itself(
     read: &ReadState,
     judged: &Judged,
     ended: &dyn Fn(String) -> Refusal,
 ) -> Result<Allowed, Refusal> {
+    if judged.verb.name == SET_OWN_FACE {
+        return own_person_face_standing(read, &judged.verb, &judged.actor, Some(judged.for_whom))
+            .and_then(|holder| recheck_direct_power(judged, holder))
+            .ok_or_else(|| ended("the caller no longer stands directly for their own face at the write".into()));
+    }
     if judged.verb.name == crate::opening::REQUEST_OPENING {
         return proposal::recheck_at_write(read, judged).ok_or_else(|| {
             ended("the opening proposal standing no longer holds at the write".into())
@@ -2233,8 +2277,8 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     }
     let chain = parent_chain_of(read, &judged.power.place)?;
     let role_table = role_table_in_force(read, &chain)?;
-    // A holder-itself standing (own give-up or opening proposal) is rechecked at the write too.
-    let allowed = if stands_on_its_holder(&judged.power) {
+    // A face write can never fall back to Grants, even if the recorded power is inconsistent.
+    let allowed = if judged.verb.name == SET_OWN_FACE || stands_on_its_holder(&judged.power) {
         recheck_holder_itself(read, judged, &ended)?
     } else {
         let verdict = judge_all(

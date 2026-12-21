@@ -244,7 +244,7 @@ fn bench() -> Gate {
         .expect("the first Grants");
     apply(&mut w, grants);
     // A second person, admitted, with no Grant.
-    let bob_row = PersonRow { person: bob(), kind: PersonKind::Human, standing: Standing::In, label: "bob".into(), first: false };
+    let bob_row = PersonRow { person: bob(), kind: PersonKind::Human, standing: Standing::In, label: "bob".into(), first: false, face: None };
     apply(&mut w, Batch::new().put(person_draft(&bob_row, world())));
     install_active(&store, &mut w, &notes());
     install_active(&store, &mut w, &other());

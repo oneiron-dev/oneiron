@@ -2,10 +2,10 @@
 //! and the life of a person in or out (step 3, 1.6).
 //!
 //! The row holds only what People needs to know who someone is in the vault: the kind (human or
-//! agent), the standing, the name shown and whether this is the first person. What a person is
-//! like (persona, profile, diary) is a pack's, in rows of its own (DESIGN.md 3.2). In a rooted
-//! vault the row is a view of People's signed acts, written in the commit that folds them
-//! (VA-10); with no root it is the record itself (VA-12).
+//! agent), the standing, the name shown and whether this is the first person. It also carries
+//! the person's optional face number, which has no bearing on standing. In a rooted vault the
+//! standing follows People's signed acts (VA-10); with no root the row is the record itself
+//! (VA-12). Profiles and diaries are a pack's, in rows of their own (DESIGN.md 3.2).
 
 use crate::acts::{ActDraft, KIND_PERSON_ADMITTED, KIND_PERSON_LET_BACK_IN, KIND_PERSON_PUT_OUT, LetBackIn, PutOut, PutOutHow};
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
@@ -17,10 +17,13 @@ use core_rows::store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View}
 
 /// The declared kind of a person's entity row.
 pub const KIND_PERSON: Name = Name::new("people.person");
+/// A person sets or clears their own face number.
+pub const SET_OWN_FACE: Name = Name::new("people.set_own_face");
 
 const FIELD_KIND: &str = "kind";
 const FIELD_STANDING: &str = "standing";
 const FIELD_FIRST: &str = "first";
+const FIELD_FACE: &str = "face";
 /// With no root: the key an invitee's accept bound, in its stored form as hex.
 const FIELD_KEY: &str = "key";
 /// With no root: the account an invitee's accept bound, the machine's id and the account's opaque name.
@@ -102,6 +105,7 @@ pub struct PersonRow {
     pub standing: Standing,
     pub label: String,
     pub first: bool,
+    pub face: Option<u32>,
 }
 
 impl PersonRow {
@@ -115,7 +119,11 @@ impl PersonRow {
             Standing::Out => "out",
         };
         let body = EntityBody::new(KIND_PERSON, self.label.clone()).with(FIELD_KIND, kind).with(FIELD_STANDING, standing);
-        if self.first { body.with(FIELD_FIRST, "yes") } else { body }
+        let body = if self.first { body.with(FIELD_FIRST, "yes") } else { body };
+        match self.face {
+            Some(n) => body.with(FIELD_FACE, n.to_string()),
+            None => body,
+        }
     }
 
     fn from_body(person: PersonId, body: &EntityBody) -> Option<PersonRow> {
@@ -133,7 +141,8 @@ impl PersonRow {
             _ => return None,
         };
         let first = body.fields.get(FIELD_FIRST).is_some_and(|v| v == "yes");
-        Some(PersonRow { person, kind, standing, label: body.label.clone(), first })
+        let face = body.fields.get(FIELD_FACE).and_then(|v| v.parse::<u32>().ok());
+        Some(PersonRow { person, kind, standing, label: body.label.clone(), first, face })
     }
 }
 
@@ -167,12 +176,30 @@ pub fn read_person(view: &dyn View, person: &PersonId) -> Option<PersonRow> {
     PersonRow::from_body(*person, &body)
 }
 
+/// Change just the face at the row's stored place. Keep the original body, including any
+/// proof binding in a vault with no root, rather than rebuilding it from `PersonRow`.
+pub fn set_face(view: &dyn View, part: &PeoplePart, person: PersonId, face: Option<u32>, _place: Place) -> Result<Batch, Refusal> {
+    if !part.is_in(&person) {
+        return Err(Refusal::new(words::PERSON_NOT_IN, "only a person who is in may set their own face"));
+    }
+    let key = row_key(&person);
+    let (found, mut body) = read_entity(view, &entity_of(&person))
+        .filter(|(_, body)| PersonRow::from_body(person, body).is_some())
+        .ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row is missing or does not read"))?;
+    if let Some(n) = face {
+        body.fields.insert(FIELD_FACE.to_string(), n.to_string());
+    } else {
+        body.fields.remove(FIELD_FACE);
+    }
+    Ok(Batch::new().expect(key, Expected::Version(found.version())).put(entity_draft(entity_of(&person), found.place, &body)))
+}
+
 /// The first commit's share of People, the same in all three starts (step 2, 4.5): the first
 /// person, written as a row and signed by nobody.
 // OPEN[C-06]: a shared vault made with no Owner named: whether its maker is the Owner is Grant's row of this commit; the person is written either way.
 pub fn first_person(person: PersonId, kind: PersonKind, label: &str, place: Place) -> Batch {
     PERSON_LIFE.go(PersonState::Outside, PersonMove::FirstCommit, PersonState::In).expect("the table has the first commit's row");
-    let row = PersonRow { person, kind, standing: Standing::In, label: label.to_string(), first: true };
+    let row = PersonRow { person, kind, standing: Standing::In, label: label.to_string(), first: true, face: None };
     Batch::new().expect(row_key(&person), Expected::Absent).put(person_draft(&row, place))
 }
 

@@ -12,11 +12,10 @@ use crate::types::ReadState;
 use core_base::register::Name;
 use core_decls::grant::{Holder, owner_open_key};
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueType};
-use core_grant::{Allowed, Basis, Reach, Under};
+use core_grant::Allowed;
 use core_pack::CORE;
 use core_pack_api::VerbDecl;
 use core_people::{PersonKind, ProofKind};
-use std::collections::BTreeMap;
 
 /// Validated witness that one call satisfies every opening-proposal standing precondition.
 /// Constructible only through [`OpeningProposalStanding::check`], binding the single direct
@@ -31,16 +30,6 @@ impl OpeningProposalStanding {
         self.holder
     }
 
-    pub(super) fn allowed(self) -> Allowed {
-        Allowed {
-            under: vec![Under {
-                holder: self.holder,
-                basis: Basis::Itself,
-            }],
-            line_maxima: BTreeMap::new(),
-        }
-    }
-
     /// Validates all non-place standing facts for a `checkin.request_opening` call.
     ///
     /// Place and role-table validity are checked by the caller via `parent_chain_of` and
@@ -52,7 +41,7 @@ impl OpeningProposalStanding {
         for_whom: Option<Holder>,
         args: &[u8],
     ) -> Option<Self> {
-        if !is_core_request_opening(read, verb) {
+        if !is_core_verb(read, verb, REQUEST_OPENING) {
             return None;
         }
         let holder = direct_self_person(read, actor, for_whom)?;
@@ -81,9 +70,6 @@ pub(super) fn standing_holder(
 /// `checkin.request_opening`. Revalidates every standing fact against `read` and rejects any
 /// mismatched `Judged` or `Power` fields.
 pub(super) fn recheck_at_write(read: &ReadState, judged: &Judged) -> Option<Allowed> {
-    if judged.owner != CORE {
-        return None;
-    }
     let standing = OpeningProposalStanding::check(
         read,
         &judged.verb,
@@ -91,21 +77,12 @@ pub(super) fn recheck_at_write(read: &ReadState, judged: &Judged) -> Option<Allo
         Some(judged.for_whom),
         &judged.input.args,
     )?;
-    let holder = standing.holder();
-    let expected_allowed = standing.allowed();
-    let power = &judged.power;
-    let power_matches = power.on_the_way.is_none()
-        && power.power == REQUEST_OPENING
-        && power.holders == [holder]
-        && power.asked == [holder]
-        && power.place == judged.input.place
-        && power.reach == Reach::At(power.place)
-        && power.allowed == expected_allowed;
-    power_matches.then_some(expected_allowed)
+    super::recheck_direct_power(judged, standing.holder())
 }
 
-fn is_core_request_opening(read: &ReadState, verb: &VerbDecl) -> bool {
-    if verb.name != REQUEST_OPENING || verb.power != REQUEST_OPENING {
+/// A direct call must match both registrations of the core verb and use its own power.
+pub(super) fn is_core_verb(read: &ReadState, verb: &VerbDecl, name: Name) -> bool {
+    if verb.name != name || verb.power != name {
         return false;
     }
     let in_verbs = read
@@ -120,7 +97,7 @@ fn is_core_request_opening(read: &ReadState, verb: &VerbDecl) -> bool {
     in_verbs && in_tables
 }
 
-fn direct_self_person(
+pub(super) fn direct_self_person(
     read: &ReadState,
     actor: &ProvedActor,
     for_whom: Option<Holder>,

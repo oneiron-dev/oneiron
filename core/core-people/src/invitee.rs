@@ -620,7 +620,7 @@ fn accept_rows(
         }
     }
     PERSON_LIFE.go(inv.state.person_state(), PersonMove::Accept, PersonState::In)?;
-    let row = PersonRow { person: inv.person, kind: inv.kind, standing: Standing::In, label: inv.label.clone(), first: false };
+    let row = PersonRow { person: inv.person, kind: inv.kind, standing: Standing::In, label: inv.label.clone(), first: false, face: None };
     let closed = Invitation { state: InvitationState::Accepted, ..inv.clone() };
     // With no root the person's row keeps the proof the accept binds; in a rooted vault the signed accept does.
     let person_row = if act.is_none() { crate::person::person_draft_bound(&row, &bound, place) } else { person_draft(&row, place) };

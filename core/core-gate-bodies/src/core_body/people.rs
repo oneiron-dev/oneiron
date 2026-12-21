@@ -45,6 +45,7 @@ pub const CANCEL_WAY_BACK: Name = Name::new("people.cancel_way_back");
 pub const READ: Name = Name::new("people.read");
 /// The caller's own person, as the Gate proved it for this call (`read_own_person`).
 pub const READ_OWN: Name = Name::new("people.read_own");
+pub use core_people::person::SET_OWN_FACE;
 
 /// The recovery wait when no Setting is handed in: 24 hours, the identity hub's default.
 // TRIAL[verbs-b-4]: no notion declares the owner Setting of the recovery wait (0, 1 h, 24 h, 72 h) that `start_way_back_by_sign_in` is handed; read from `people.recovery_wait_ms` when the Gate hands it, else 24 h.
@@ -145,7 +146,12 @@ pub struct HoldArgs {
     pub hold: ActId,
 }
 
-/// `people.read`: who is in, with their kind, label and who brought them in when known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetOwnFaceArgs {
+    pub face: Option<u32>,
+}
+
+/// `people.read`: who is in, with their kind, label, known inviter and optional face.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoIsIn {
     pub people: Vec<(PersonId, PersonKind)>,
@@ -153,6 +159,8 @@ pub struct WhoIsIn {
     pub labels: Vec<(PersonId, String)>,
     #[serde(default)]
     pub brought_by: Vec<(PersonId, PersonId)>,
+    #[serde(default)]
+    pub faces: Vec<(PersonId, u32)>,
 }
 
 // --- Declarations -----------------------------------------------------------------------------
@@ -213,6 +221,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: read(READ_OWN, "people.nothing", "people.person", powers::READ),
             run: read_own_person,
+        },
+        CoreVerb {
+            decl: write(SET_OWN_FACE, "people.set_own_face_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_OWN_FACE }, &roster, &[], SET_OWN_FACE),
+            run: set_own_face,
         },
     ]
 }
@@ -500,6 +512,16 @@ fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &Cor
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
 }
 
+fn set_own_face(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: SetOwnFaceArgs = args(&SET_OWN_FACE, input)?;
+    let me = person_of(cx)?;
+    if cx.actor != cx.for_whom || facts.called_by.is_some() {
+        return Err(Refusal::new(words::ACTOR_NOT_A_PERSON, "people.set_own_face is only for a person acting directly for themself"));
+    }
+    let batch = core_people::person::set_face(view, &facts.folded.people, me, a.face, cx.place)?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
 fn read_who_is_in(
     _cx: &ActContext,
     view: &dyn View,
@@ -509,15 +531,15 @@ fn read_who_is_in(
     let part = &facts.folded.people;
     let people: Vec<(PersonId, PersonKind)> =
         part.everyone_in().into_iter().filter_map(|p| part.kind(&p).map(|k| (p, k))).collect();
-    let labels = people
-        .iter()
-        .map(|(p, _)| {
-            let label = core_people::person::read_person(view, p)
-                .map(|row| row.label)
-                .unwrap_or_default();
-            (*p, label)
-        })
-        .collect();
+    let mut labels = Vec::with_capacity(people.len());
+    let mut faces = Vec::new();
+    for (p, _) in &people {
+        let row = core_people::person::read_person(view, p);
+        if let Some(face) = row.as_ref().and_then(|row| row.face) {
+            faces.push((*p, face));
+        }
+        labels.push((*p, row.map(|row| row.label).unwrap_or_default()));
+    }
     let brought_by = people
         .iter()
         .filter_map(|(p, _)| part.brought_by(p).map(|by| (*p, by)))
@@ -526,6 +548,7 @@ fn read_who_is_in(
         people,
         labels,
         brought_by,
+        faces,
     };
     Ok(CoreAnswer {
         output: output(&answer),
@@ -756,4 +779,5 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<WayBackStarted>(Name::new("people.way_back_started"));
     w.form::<HoldArgs>(Name::new("people.hold_args"));
     w.form::<WhoIsIn>(Name::new("people.who_is_in"));
+    w.form::<SetOwnFaceArgs>(Name::new("people.set_own_face_args"));
 }

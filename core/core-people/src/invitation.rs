@@ -230,7 +230,7 @@ pub fn accept(view: &dyn View, id: &InvitationId, this_machine: Id, now: Moment,
         return Err(Refusal::new(words::NOT_THE_INVITEE, "this invitation is accepted by its invitee, on the proof it asks for"));
     }
     PERSON_LIFE.go(inv.state.person_state(), PersonMove::Accept, PersonState::In)?;
-    let row = PersonRow { person: inv.person, kind: inv.kind, standing: Standing::In, label: inv.label.clone(), first: false };
+    let row = PersonRow { person: inv.person, kind: inv.kind, standing: Standing::In, label: inv.label.clone(), first: false, face: None };
     let closed = Invitation { state: InvitationState::Accepted, ..inv.clone() };
     let batch = Batch::new()
         .expect(row_key(id), Expected::Version(version))
@@ -258,7 +258,7 @@ pub fn admit_brought(part: &PeoplePart, by: PersonId, label: &str, seed: &[&[u8]
     }
     PERSON_LIFE.go(PersonState::Invited, PersonMove::Accept, PersonState::In)?;
     let person = PersonId::of(seed);
-    let row = PersonRow { person, kind: PersonKind::Agent, standing: Standing::In, label: label.to_string(), first: false };
+    let row = PersonRow { person, kind: PersonKind::Agent, standing: Standing::In, label: label.to_string(), first: false, face: None };
     let batch = Batch::new().expect(RowKey::by_id(core_rows::memory::TABLE_ENTITY, person.0), Expected::Absent).put(person_draft(&row, place));
     let admission = rooted.then(|| ActDraft::of(KIND_PERSON_ADMITTED, &Admitted { person, kind: PersonKind::Agent, invitation: None, rooting: false, first: false }));
     Ok(AdmittedBrought { person, batch, admission })
