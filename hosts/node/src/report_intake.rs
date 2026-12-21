@@ -191,10 +191,19 @@ pub(crate) fn journal_path(data_dir: &Path) -> PathBuf {
     data_dir.join(JOURNAL_FILE)
 }
 
-pub(crate) fn intake_act_for(view: &dyn View, order: Id, report: Id) -> Option<Id> {
+fn progress_for(view: &dyn View, order: Id, report: Id) -> Option<StoredProgress> {
     let row = view.get(&progress_key(order, report))?;
-    let progress = row.read_in_form::<StoredProgress>().ok()?;
-    progress.intake_act()
+    row.read_in_form::<StoredProgress>().ok()
+}
+
+pub(crate) fn intake_act_for(view: &dyn View, order: Id, report: Id) -> Option<Id> {
+    progress_for(view, order, report).and_then(|p| p.intake_act())
+}
+
+fn should_prune_superseded(progress: &StoredProgress, entry_lead: Id) -> bool {
+    progress.intake_act().is_none()
+        && progress.successor.is_some()
+        && progress.effective_lead(entry_lead) != entry_lead
 }
 
 fn load_journal(path: &Path) -> Journal {
@@ -435,12 +444,19 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
             continue;
         };
         let snapshot = gate.store_snapshot();
-        if let Some(act) = intake_act_for(&snapshot, entry.order, entry.report) {
-            if let Some(slot) = journal.entries.get_mut(&key_hex) {
-                slot.intake_act = Some(act);
-                updated = true;
+        if let Some(progress) = progress_for(&snapshot, entry.order, entry.report) {
+            if let Some(act) = progress.intake_act() {
+                if let Some(slot) = journal.entries.get_mut(&key_hex) {
+                    slot.intake_act = Some(act);
+                    updated = true;
+                }
+                continue;
             }
-            continue;
+            if should_prune_superseded(&progress, entry.lead) {
+                journal.entries.remove(&key_hex);
+                updated = true;
+                continue;
+            }
         }
         let req = ReportIntake {
             report: entry.report,
@@ -489,5 +505,55 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
     }
     if updated {
         let _ = save_journal(path, &journal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn tid(seed: u64) -> Id {
+        Id::of(Purpose::new("test.report_intake"), &[&seed.to_be_bytes()])
+    }
+
+    proptest! {
+        #[test]
+        fn superseded_prune_matches_handover_without_intake(
+            entry_seed in 1u64..8,
+            from_seed in 1u64..8,
+            to_seed in 1u64..8,
+            has_successor in any::<bool>(),
+            stage_kind in 0u8..3,
+        ) {
+            let entry_lead = tid(entry_seed);
+            let successor = has_successor.then(|| StoredHandover {
+                from: tid(from_seed),
+                to: tid(to_seed),
+                revision: tid(90),
+                act: tid(91),
+            });
+            let intake = StoredIntake {
+                act: tid(92),
+                lead: tid(to_seed),
+                opening: tid(93),
+                receipt: tid(94),
+            };
+            let stage = match stage_kind {
+                0 => StoredStage::Unread,
+                1 => StoredStage::Received(intake),
+                _ => StoredStage::Acked {
+                    intake,
+                    ack: StoredAck {
+                        act: tid(95),
+                        lead: tid(to_seed),
+                        at: Moment(100),
+                    },
+                },
+            };
+            let progress = StoredProgress { successor, stage };
+            let want_prune = stage_kind == 0 && has_successor && to_seed != entry_seed;
+            prop_assert_eq!(should_prune_superseded(&progress, entry_lead), want_prune);
+        }
     }
 }

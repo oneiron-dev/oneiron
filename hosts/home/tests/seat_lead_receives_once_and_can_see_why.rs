@@ -4302,3 +4302,665 @@ fn placed_shortage_blocker_visible_before_serve_and_clear_when_ample() {
     assert_eq!(st_short_policy.maximum, None);
     assert_eq!(lab.backend.total_execs(), 0);
 }
+
+#[test]
+fn handover_after_completed_intake_before_tick_refuses_conflict() {
+    let mut lab = Lab::new(false, 60);
+    let base = now_epoch_ms();
+    lab.clock.pin(base);
+
+    // Enroll qualified successor into room with consuming-lead and talk powers before the race.
+    Lab::owner_call_on(
+        &lab.owner_sock,
+        "scope.add_to_room",
+        json!({"room": lab.room.to_hex(), "who": lab.successor.person.to_hex(), "history": "Full", "role": null}),
+        json!(lab.place),
+    );
+    Lab::owner_call_on(
+        &lab.owner_sock,
+        "grant.give_role",
+        json!({"holder": lab.successor.holder, "role": roles::MEMBER.as_str(), "reach": {"At": lab.place}}),
+        json!(lab.place),
+    );
+    Lab::give_grant(
+        &lab.owner_sock,
+        lab.successor.holder.clone(),
+        lab.place,
+        &[
+            powers::READ.as_str(),
+            gpu_verbs::ORDER_STATUS.as_str(),
+            gpu_verbs::RESULT_READ.as_str(),
+            gpu_verbs::REPORT_PAGE.as_str(),
+            gpu_verbs::REPORT_ACK.as_str(),
+            talk_verbs::TURN_POST.as_str(),
+            talk_verbs::READ_ROOM.as_str(),
+            talk_verbs::READ_TURN.as_str(),
+            "setting.read",
+        ],
+        json!({}),
+    );
+
+    let (order1, rec1) = lab.publish_cancelled_report("handover-before-tick");
+    let report1 = rec1.report;
+    let line1 = format!(
+        "job report {} order {} result {}",
+        report1.to_hex(),
+        order1.to_hex(),
+        rec1.handle.to_hex()
+    );
+
+    // 1. Lead opens a real kit session presenting unread report1 and opens an Incomplete turn.
+    lab.clock.pin(base + 1_000);
+    let ctx1 = lab.lead.hook_start_with_session(
+        &lab.seats_sock,
+        lab.place,
+        lab.room,
+        Some("handover-race-sess-1"),
+        Some("review unread job report"),
+    );
+    assert!(
+        ctx1.contains(&line1),
+        "first opening must present unread report1:\n{ctx1}"
+    );
+    let open_turn = lab
+        .room_page()
+        .turns
+        .into_iter()
+        .rev()
+        .find(|t| t.row.author == lab.lead.person && t.end == TalkEnd::Incomplete)
+        .expect("hook start opened an Incomplete turn")
+        .turn;
+
+    // 2. Immediately (inside ONE batched `calls` RPC so NO Host::tick() can run in between):
+    //    - lead completes the opening turn (`talk.turn.post(..., end: Complete)`),
+    //    - Owner rotates `talk.carry` to successor (`setting.set`),
+    //    - Owner removes former lead from room (`scope.remove_from_room`).
+    lab.clock.pin(base + 2_000);
+    let lead_key = door::OwnKey::open(&lab.lead.folder).unwrap();
+    let (post_call, post_proof) = door::fresh_proofs_as(&lab.owner_sock, &lead_key, 1)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let post_args = PostArgs {
+        placing: TurnPlacing {
+            room: lab.room,
+            thread: None,
+            head: None,
+            answers: None,
+            addressed: vec![],
+            once_for: None,
+            continues: Some(open_turn),
+            regenerates: None,
+            started_session: None,
+        },
+        parts: vec![PartArgs {
+            text: "completed opening intake".to_string(),
+            quote: None,
+        }],
+        end: TalkEnd::Complete,
+        level: None,
+    };
+    let post_raw = postcard::to_allocvec(&post_args).unwrap();
+    let carry_key = format!("{}:*:*:*", lab.place.world.to_hex());
+    let carry_entry = json!({
+        "room": {"Text": lab.room.to_hex()},
+        "lead": {"Text": lab.successor.person.to_hex()},
+        "handlers": {"Map": {
+            "ask": {"Map": {"via": {"Text": "relay"}, "accepts": {"List": [{"Text": "ask"}]}}},
+            "job": {"Map": {"via": {"Text": "ticket"}, "accepts": {"List": [{"Text": "job"}]}}},
+        }}
+    });
+    let batch_reply = door::ask(
+        &lab.owner_sock,
+        "calls",
+        &json!({
+            "calls": [
+                {
+                    "verb": talk_verbs::TURN_POST.as_str(),
+                    "place": lab.place,
+                    "args_raw": hex::encode(&post_raw),
+                    "call": post_call,
+                    "as": post_proof,
+                },
+                {
+                    "verb": "setting.set",
+                    "place": lab.place,
+                    "args": {
+                        "key": "talk.carry",
+                        "place": "Vault",
+                        "value": {"Map": {(carry_key): {"Map": carry_entry}}},
+                    },
+                    "call": door::fresh_name(),
+                },
+                {
+                    "verb": "scope.remove_from_room",
+                    "place": lab.place,
+                    "args": {
+                        "room": lab.room.to_hex(),
+                        "who": lab.lead.person.to_hex(),
+                    },
+                    "call": door::fresh_name(),
+                },
+            ]
+        }),
+    )
+    .expect("batched post + carry rotation + room removal");
+    let answers = batch_reply["result"]["answers"]
+        .as_array()
+        .expect("batched answers array");
+    assert_eq!(
+        answers.len(),
+        3,
+        "expected 3 batched answers: {batch_reply}"
+    );
+    for (idx, ans) in answers.iter().enumerate() {
+        assert_eq!(
+            ans["result"]["answer"], "done",
+            "batched call {idx} did not finish done: {ans}"
+        );
+    }
+    assert_eq!(answers[1]["result"]["output"]["signed"], true);
+    let rev2 = decode_hex_id(
+        &answers[1]["result"]["receipt"]["acts"]
+            .as_array()
+            .expect("carry acts")[0],
+    );
+
+    // 3. Handover MUST refuse with gpu.report_conflict because durable intake won before rotation.
+    assert_eq!(
+        lab.owner_cli_refusal_word(
+            gpu_verbs::REPORT_HANDOVER.as_str(),
+            &ReportHandover {
+                report: report1,
+                from: lab.lead.person,
+                to: lab.successor.person,
+                revision: rev2,
+            },
+        ),
+        gpu_words::REPORT_CONFLICT.as_str(),
+        "durable intake must win over post-completion rotation/handover"
+    );
+    let owner_status: OrderStatusSeen = lab.owner_cli_done(
+        gpu_verbs::ORDER_STATUS.as_str(),
+        &OrderRef { order: order1 },
+    );
+    assert_eq!(
+        owner_status.report,
+        ReportState::Received(report1),
+        "gpu.report.intake must be recorded in gpu.report_progress before rotation"
+    );
+
+    // Verify durable intake journal recorded intake_act for report1.
+    let journal_path = lab.keys.join("report-intake.json");
+    let journal_val: Value =
+        serde_json::from_slice(&fs::read(&journal_path).expect("read report-intake.json"))
+            .expect("parse report-intake.json");
+    assert!(
+        journal_val["entries"][report1.to_hex()]["intake_act"]
+            .as_str()
+            .is_some(),
+        "report-intake.json must record intake_act for report1: {journal_val}"
+    );
+
+    // 4. Successor sees zero unread reports and never receives report1 a second time on open.
+    let succ_page: ReportPageSeen = lab.successor.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::REPORT_PAGE.as_str(),
+        &ReportPageAsk {
+            after: None,
+            limit: 16,
+        },
+        None,
+    );
+    assert!(
+        succ_page.items.is_empty(),
+        "successor must not inherit already-intaked report1: {succ_page:?}"
+    );
+    assert_eq!(succ_page.unread_total, 0);
+
+    lab.clock.pin(base + 3_000);
+    let ctx_succ = lab.successor.hook_start_with_session(
+        &lab.seats_sock,
+        lab.place,
+        lab.room,
+        Some("handover-race-succ-1"),
+        Some("check reports as successor"),
+    );
+    assert!(
+        !ctx_succ.contains(&line1) && !ctx_succ.contains(&report1.to_hex()),
+        "successor opening must never receive report1 a second time:\n{ctx_succ}"
+    );
+
+    // 5. Superseded pending entry in report-intake.json after a real handover is pruned on replay.
+    Lab::owner_call_on(
+        &lab.owner_sock,
+        "scope.add_to_room",
+        json!({"room": lab.room.to_hex(), "who": lab.lead.person.to_hex(), "history": "Full", "role": null}),
+        json!(lab.place),
+    );
+    let _ = Lab::set_carry_on(&lab.owner_sock, lab.place, lab.room, lab.lead.person);
+    let (order2, rec2) = lab.publish_cancelled_report("handover-prune-stale");
+    let report2 = rec2.report;
+    let rev3 = Lab::set_carry_on(&lab.owner_sock, lab.place, lab.room, lab.successor.person);
+    let ho_out: Id = lab.owner_cli_done(
+        gpu_verbs::REPORT_HANDOVER.as_str(),
+        &ReportHandover {
+            report: report2,
+            from: lab.lead.person,
+            to: lab.successor.person,
+            revision: rev3,
+        },
+    );
+    assert_eq!(ho_out, report2);
+
+    lab.stop_door();
+    let mut injected: Value =
+        serde_json::from_slice(&fs::read(&journal_path).expect("read journal before inject"))
+            .expect("parse journal before inject");
+    injected["entries"]
+        .as_object_mut()
+        .expect("entries object")
+        .insert(
+            report2.to_hex(),
+            json!({
+                "report": report2,
+                "order": order2,
+                "place": lab.place,
+                "lead": lab.lead.person,
+                "opening": open_turn,
+                "receipt": test_id("stale-superseded-receipt"),
+                "intake_act": null,
+            }),
+        );
+    fs::write(&journal_path, serde_json::to_vec(&injected).unwrap())
+        .expect("write injected journal");
+    lab.start_door();
+
+    let succ_page2: ReportPageSeen = lab.successor.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::REPORT_PAGE.as_str(),
+        &ReportPageAsk {
+            after: None,
+            limit: 16,
+        },
+        None,
+    );
+    assert_eq!(succ_page2.unread_total, 1);
+    assert_eq!(succ_page2.items.len(), 1);
+    assert_eq!(succ_page2.items[0].state, ReportState::Unread(report2));
+
+    let after_prune: Value =
+        serde_json::from_slice(&fs::read(&journal_path).expect("read pruned journal"))
+            .expect("parse pruned journal");
+    assert!(
+        after_prune["entries"].get(report2.to_hex()).is_none(),
+        "superseded pending entry for handed-over report2 must be pruned from report-intake.json: {after_prune}"
+    );
+    assert!(
+        after_prune["entries"][report1.to_hex()]["intake_act"]
+            .as_str()
+            .is_some(),
+        "completed entry for report1 must remain intact: {after_prune}"
+    );
+}
+
+#[test]
+fn retry_placement_reports_cap_full_despite_prior_settled_booking() {
+    let lab = Lab::new(true, 60);
+
+    // Wait for initial machine offer with execution=on to be published.
+    lab.wait_until("machine offer online", || {
+        let machines: Vec<MachineSeen> = lab.owner_cli_done(gpu_verbs::MACHINE_LIST.as_str(), &());
+        machines
+            .iter()
+            .any(|m| m.machine == lab.machine_id && m.offer.execution.as_str() == "on")
+    });
+
+    // Build a retryable bound order (retry_safe=true, retry_on=[gpu.exited]) with cutoff 8s.
+    let label = "retry-cap-shortage";
+    let ticket_id = test_id(&format!("ticket-{label}"));
+    let mut create = task_forms::CreateArgs::line(&format!("job {label}"));
+    create.brief.objective = format!("Run retryable CPU fixture {label}");
+    let task_out = Lab::owner_call_on(
+        &lab.owner_sock,
+        "tasks.create",
+        json!(create),
+        json!(lab.place),
+    )["output"]
+        .take();
+    let task = decode_hex_id(&task_out["task"]);
+
+    let lead_key = door::OwnKey::open(&lab.lead.folder).unwrap();
+    let (disp_reply, _) = door::call_as(
+        &lab.seats_sock,
+        &lead_key,
+        &json!({
+            "verb": "tasks.dispatch",
+            "place": lab.place,
+            "args": {"gives": [{"task": task, "to": lab.carrier.person}]},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(disp_reply["result"]["answer"], "done", "tasks.dispatch");
+
+    let get_out = lab.lead.cli_call_raw(
+        &lab.seats_sock,
+        lab.place,
+        "tasks.get",
+        &postcard::to_allocvec(&DispatchQuery {
+            task,
+            dispatch_view: true,
+        })
+        .unwrap(),
+        None,
+    );
+    assert!(get_out.status.success());
+    let get_reply: Value = serde_json::from_slice(&get_out.stdout).unwrap();
+    let raw = hex::decode_vec(get_reply["output_raw"].as_str().unwrap()).unwrap();
+    let (body, len) = raw.split_last_chunk::<4>().unwrap();
+    let tail = &body[body.len() - u32::from_le_bytes(*len) as usize..];
+    let assignment: DispatchSeen = postcard::from_bytes::<Option<DispatchSeen>>(tail)
+        .unwrap()
+        .expect("DispatchSeen");
+
+    let model = "local-cpu".to_string();
+    let revision = "rev-1".to_string();
+    let rule = "retry-rule-v1".to_string();
+    let mut pin = lab.fixture.workload_pin("RESULT", 1_000);
+    pin.retry_safe = true;
+    pin.args.push(model.clone());
+    pin.args.push(revision.clone());
+    pin.args.push(rule.clone());
+    let pinned: WorkloadRef = lab.lead.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::WORKLOAD_PIN.as_str(),
+        &pin,
+        None,
+    );
+
+    let ref_text = format!("ticket:{}", ticket_id.to_hex());
+    let note_args = note_forms::CreateArgs {
+        kind: "observation".into(),
+        title: format!("request job: {ref_text}"),
+        text: ref_text,
+        tags: vec!["request".into(), "request-job".into()],
+        about: vec![],
+        overrides: Default::default(),
+        source: Source::Generated,
+        written_from: vec![],
+        origin: None,
+    };
+    let (note_reply, _) = door::call_as(
+        &lab.seats_sock,
+        &lead_key,
+        &json!({
+            "verb": "notes.create",
+            "place": lab.place,
+            "args": note_args,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(note_reply["result"]["answer"], "done", "notes.create");
+    let request = decode_hex_id(&note_reply["result"]["output"]["note"]);
+
+    let now_ms = lab.clock.now().authority.0;
+    let ticket = JobTicket {
+        ticket: ticket_id,
+        target: ReturnPath {
+            place: lab.place,
+            room: lab.room,
+            request,
+            task: assignment.task,
+            dispatch: assignment.given,
+            lead: lab.lead.person,
+            carrier: lab.carrier.person,
+            grant: lab.lead_grant,
+            attempt: assignment.attempt,
+        },
+        assignment,
+        need: format!("Compute retryable CPU result for {label}"),
+        prompt: format!("Run retryable CPU fixture for {label} with retry on exit"),
+        difficulty: Difficulty::Hard,
+        deliverable: "RESULT".into(),
+        budget: 60,
+        unit: "second".into(),
+        deadline: Moment(now_ms.saturating_add(600_000)),
+        entry: lab.fixture.entry_rel.clone(),
+        inputs: vec![(lab.fixture.input_rel.clone(), lab.fixture.input_file_hash)],
+        model,
+        revision,
+        rule,
+        verdict_file: "VERDICT".into(),
+        recipient: lab.lead.person,
+        order: PlaceArgs {
+            workload: pinned.workload,
+            request: None,
+            cutoff_ms: Some(8_000),
+            limits: Limits {
+                machines: vec![lab.machine_id],
+                ..Limits::default()
+            },
+            wishes: Wishes::default(),
+            class: OrderClass::Normal,
+            wait: Wait::Until(Moment(now_ms.saturating_add(120_000))),
+            retry_on: vec![gpu_words::EXITED],
+            rent_from: None,
+            after: None,
+            output_to: Some(request),
+        },
+    };
+
+    lab.backend.set_hold_exit(true);
+    let auth_id: Id = lab.lead.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::ORDER_AUTHORIZE.as_str(),
+        &ticket,
+        None,
+    );
+    assert_eq!(auth_id, ticket.ticket);
+    let placed: OrderOutcome = lab.carrier.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::ORDER_PLACE_BOUND.as_str(),
+        &Redemption {
+            ticket: ticket.ticket,
+            request,
+            expected: Some(ticket),
+        },
+        None,
+    );
+    let order = placed.order;
+    let attempt1_key = Id::of(
+        pack_gpu_jobs::purposes::ATTEMPT_KEY,
+        &[order.as_bytes(), &1u16.to_be_bytes()],
+    );
+
+    // 1. Wait for attempt 1 to obtain a home ComputeSeconds booking and start Running.
+    lab.wait_until("attempt 1 running with ComputeSeconds booking", || {
+        let st: OrderStatusSeen = lab.lead.cli_done(
+            &lab.seats_sock,
+            lab.place,
+            gpu_verbs::ORDER_STATUS.as_str(),
+            &OrderRef { order },
+            None,
+        );
+        st.phase == StatusPhase::Running && st.reservation.is_some()
+    });
+    let running: OrderStatusSeen = lab.lead.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::ORDER_STATUS.as_str(),
+        &OrderRef { order },
+        None,
+    );
+    let hold_1 = running.reservation.expect("attempt 1 meter booking hold");
+    assert_eq!(running.maximum, Some(8));
+    assert_eq!(lab.backend.total_execs(), 1);
+
+    // 2. Fail attempt 1 retryably (non-zero exit) and settle its meter hold (200ms -> 1s).
+    lab.backend.finish_exited(attempt1_key, 1, 200);
+    lab.clock.add_offset(500);
+    lab.wait_until("retry backoff Waiting after attempt 1 exit", || {
+        let st: OrderStatusSeen = lab.lead.cli_done(
+            &lab.seats_sock,
+            lab.place,
+            gpu_verbs::ORDER_STATUS.as_str(),
+            &OrderRef { order },
+            None,
+        );
+        st.phase == StatusPhase::Waiting && st.reason == Some(gpu_words::RETRY_NOT_BEFORE)
+    });
+
+    // 3. Keep offer fresh and pause gpu.loop.serve so retry placement n=2 commits BEFORE serve runs.
+    Lab::owner_set_setting(
+        &lab.owner_sock,
+        &gpu_keys::OFFER_STALE_AFTER_MS,
+        SettingValue::Int(600_000),
+    );
+    let slow_serve = Trigger::Every {
+        period_ms: 300_000,
+        first: None,
+    }
+    .to_value();
+    Lab::owner_set_setting(&lab.owner_sock, &gpu_keys::LOOP_SERVE_EVERY, slow_serve);
+    // Drain any already-due 200ms serve firing while order is still in retry backoff.
+    thread::sleep(Duration::from_millis(300));
+
+    // Lower line.cap below the 8s job quote and advance past the 30s retry_not_before backoff.
+    lab.set_line_cap(1);
+    lab.clock.add_offset(35_000);
+
+    let mut second_placed: Option<OrderStatusSeen> = None;
+    lab.wait_until("retry PlacedNoAttempt n=2 before serve", || {
+        let st: OrderStatusSeen = lab.lead.cli_done(
+            &lab.seats_sock,
+            lab.place,
+            gpu_verbs::ORDER_STATUS.as_str(),
+            &OrderRef { order },
+            None,
+        );
+        if st.phase == StatusPhase::PlacedNoAttempt {
+            second_placed = Some(st);
+            true
+        } else {
+            false
+        }
+    });
+    let st_short_line = second_placed.expect("captured retry PlacedNoAttempt status");
+    assert_eq!(st_short_line.phase, StatusPhase::PlacedNoAttempt);
+    assert_eq!(st_short_line.machine, Some(lab.machine_id));
+    assert_eq!(st_short_line.latest, None);
+    assert_eq!(
+        st_short_line.blocker,
+        Some(Blocker {
+            word: gpu_words::CAP_FULL,
+            machine: Some(lab.machine_id),
+            key: None,
+            clears_at: None,
+        }),
+        "unbooked retry placement n=2 must project CAP_FULL despite attempt 1 settled booking"
+    );
+    assert_eq!(st_short_line.reason, Some(gpu_words::CAP_FULL));
+    assert_eq!(
+        st_short_line.reservation,
+        Some(hold_1),
+        "attempt 1 settled reservation must be preserved"
+    );
+    assert_eq!(
+        st_short_line.maximum,
+        Some(8),
+        "attempt 1 settled maximum must be preserved"
+    );
+    assert_eq!(lab.backend.total_execs(), 1);
+
+    // 4. Raising line.cap to 9s (1s settled + 8s quote <= 9s; proves attempt 1 hold settled)
+    //    clears the projected CAP_FULL blocker while retaining attempt 1's settled booking.
+    lab.set_line_cap(9);
+    let st_ample: OrderStatusSeen = lab.lead.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::ORDER_STATUS.as_str(),
+        &OrderRef { order },
+        None,
+    );
+    assert_eq!(st_ample.phase, StatusPhase::PlacedNoAttempt);
+    assert_eq!(st_ample.blocker, None);
+    assert_eq!(st_ample.reason, None);
+    assert_eq!(st_ample.reservation, Some(hold_1));
+    assert_eq!(st_ample.maximum, Some(8));
+    assert_eq!(lab.backend.total_execs(), 1);
+
+    // 5. Short signed budget.limits person policy cap (3s < 8s) with ample line.cap (60s)
+    //    also projects CAP_FULL on retry placement n=2 while retaining attempt 1's settled booking.
+    lab.set_line_cap(60);
+    let short_person_limit = PolicyLimit {
+        scope: PolicyScope {
+            line: LineKey {
+                provider: "linux-scope".into(),
+                payer: lab.owner_person,
+                class: PolicyClass::ComputeSeconds,
+                unit: Name::new("second"),
+            },
+            place: lab.place,
+            account: None,
+            person: Some(lab.lead.person),
+            tree: None,
+            project: None,
+            purpose: None,
+        },
+        aliases: vec![],
+        owner: lab.owner_person,
+        kind: PolicyKind::Authority,
+        from: Moment(0),
+        until: Moment(u64::MAX / 2),
+        zone: "UTC".into(),
+        windows: vec![],
+        cap: 3,
+        max_price: None,
+        slots: None,
+        permission: test_id("retry-limit-perm-short"),
+    };
+    let _: Value = Lab::owner_call_on(
+        &lab.owner_sock,
+        pack_budget_presets::verbs::LIMITS_CHANGE.as_str(),
+        json!(PolicyChange {
+            source: "retry-person-policy".into(),
+            place: lab.place,
+            revision: 1,
+            replaces: None,
+            words: "Signed short person policy on retry placement".into(),
+            spoken_at: lab.clock.now().authority,
+            limits: vec![short_person_limit],
+        }),
+        json!(lab.place),
+    );
+    let st_short_policy: OrderStatusSeen = lab.lead.cli_done(
+        &lab.seats_sock,
+        lab.place,
+        gpu_verbs::ORDER_STATUS.as_str(),
+        &OrderRef { order },
+        None,
+    );
+    assert_eq!(st_short_policy.phase, StatusPhase::PlacedNoAttempt);
+    assert_eq!(
+        st_short_policy.blocker,
+        Some(Blocker {
+            word: gpu_words::CAP_FULL,
+            machine: Some(lab.machine_id),
+            key: None,
+            clears_at: None,
+        }),
+        "short signed person cap must project CAP_FULL on retry placement n=2"
+    );
+    assert_eq!(st_short_policy.reason, Some(gpu_words::CAP_FULL));
+    assert_eq!(st_short_policy.reservation, Some(hold_1));
+    assert_eq!(st_short_policy.maximum, Some(8));
+    assert_eq!(lab.backend.total_execs(), 1);
+}

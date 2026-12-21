@@ -254,20 +254,42 @@ fn report_state_of(
     (state, progress)
 }
 
+fn meter_booking_for_placement(call: &Call, key: Id) -> Option<(Id, u64)> {
+    results::call_gate::<_, Option<(Id, u64)>>(call, &ORDER_METER_BOOKING, &(key, call.cx.place))
+        .ok()
+        .flatten()
+}
+
 fn meter_booking_for_order(
     call: &Call,
     placements: &[(u16, PlacementRow)],
 ) -> (Option<Id>, Option<u64>) {
     for (_, placement) in placements.iter().rev() {
-        if let Ok(Some((hold, booked_seconds))) = results::call_gate::<_, Option<(Id, u64)>>(
-            call,
-            &ORDER_METER_BOOKING,
-            &(placement.key, call.cx.place),
-        ) {
+        if let Some((hold, booked_seconds)) = meter_booking_for_placement(call, placement.key) {
             return (Some(hold), Some(booked_seconds));
         }
     }
     (None, None)
+}
+
+fn active_placement_for<'a>(
+    state: &OrderState,
+    placements: &'a [(u16, PlacementRow)],
+) -> Option<&'a (u16, PlacementRow)> {
+    match state {
+        OrderState::Placed { n } => placements.iter().find(|(m, _)| *m == *n),
+        OrderState::Open { .. } => placements.last(),
+        _ => None,
+    }
+}
+
+fn should_probe_meter_shortage(
+    suspension_present: bool,
+    active_has_booking: bool,
+    cancelled: bool,
+    active_has_attempt: bool,
+) -> bool {
+    !suspension_present && !active_has_booking && !cancelled && !active_has_attempt
 }
 
 fn order_observed_moment(
@@ -469,11 +491,7 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
     let attempts = call.attempts(id);
     let cancel_row = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[]));
     let (reservation, maximum) = meter_booking_for_order(call, &placements);
-    let active_placement = match &state_row.state {
-        OrderState::Placed { n } => placements.iter().find(|(m, _)| *m == *n),
-        OrderState::Open { .. } => placements.last(),
-        _ => None,
-    };
+    let active_placement = active_placement_for(&state_row.state, &placements);
     let active_has_attempt =
         active_placement.is_some_and(|(n, _)| attempts.iter().any(|(m, _)| m == n));
     let mut suspension = match active_placement {
@@ -482,11 +500,15 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
         }
         _ => None,
     };
-    if suspension.is_none()
-        && reservation.is_none()
-        && cancel_row.is_none()
-        && !active_has_attempt
-        && let Some((_, placement)) = active_placement
+    let active_has_booking = active_placement
+        .filter(|_| suspension.is_none() && cancel_row.is_none() && !active_has_attempt)
+        .is_some_and(|(_, placement)| meter_booking_for_placement(call, placement.key).is_some());
+    if should_probe_meter_shortage(
+        suspension.is_some(),
+        active_has_booking,
+        cancel_row.is_some(),
+        active_has_attempt,
+    ) && let Some((_, placement)) = active_placement
     {
         let launch_body = call
             .row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order_row.workload))
@@ -1157,6 +1179,110 @@ mod tests {
             );
             prop_assert_eq!(end_phase, StatusPhase::Ended);
             prop_assert_eq!(end_rem, Some(0));
+        }
+
+        #[test]
+        fn retry_placement_shortage_probe_depends_only_on_active_placement_booking(
+            retry_n in 2u16..=6,
+            prior_booked in any::<bool>(),
+            active_booked in any::<bool>(),
+            has_suspension in any::<bool>(),
+            cancelled in any::<bool>(),
+            active_has_attempt in any::<bool>(),
+        ) {
+            let decision = crate::forms::Decision {
+                options: Vec::new(),
+                pick: String::new(),
+                by: Name::new("gpu.decide.default"),
+                why: String::new(),
+            };
+            let mk_placement = |n: u16| PlacementRow {
+                machine: test_id(100 + u64::from(n)),
+                devices: Vec::new(),
+                box_id: None,
+                hold: None,
+                key: test_id(200 + u64::from(n)),
+                ranked: decision.clone(),
+                placed: decision.clone(),
+                at: Moment(100 * u64::from(n)),
+            };
+            let placements: Vec<(u16, PlacementRow)> = (1..=retry_n)
+                .map(|n| (n, mk_placement(n)))
+                .collect();
+            let state = OrderState::Placed { n: retry_n };
+            let active = active_placement_for(&state, &placements).expect("active retry placement");
+            prop_assert_eq!(active.0, retry_n);
+
+            // Prior placement's retained settled booking must NOT suppress probing active placement.
+            let reservation_present = prior_booked || active_booked;
+            if prior_booked && !active_booked {
+                prop_assert!(reservation_present);
+            }
+            let probe = should_probe_meter_shortage(
+                has_suspension,
+                active_booked,
+                cancelled,
+                active_has_attempt,
+            );
+            prop_assert_eq!(
+                probe,
+                !has_suspension && !active_booked && !cancelled && !active_has_attempt
+            );
+
+            // When unbooked retry placement n >= 2 hits shortage before serve, status projects CAP_FULL.
+            if probe {
+                let order = sample_order(Wait::Until(Moment(20_000)));
+                let state_row = OrderStateRow {
+                    state,
+                    tries_by_cause: BTreeMap::new(),
+                    retry_not_before: None,
+                };
+                let prior_attempt = AttemptRow {
+                    key: placements[0].1.key,
+                    machine: placements[0].1.machine,
+                    try_number: 1,
+                    started_at: Moment(100),
+                    cutoff_at: Some(Moment(8_100)),
+                    phase: AttemptPhase::Ended,
+                    end: Some(crate::forms::End {
+                        cause: words::EXITED,
+                        occupied_ms: 200,
+                        exit: Some(1),
+                        checkpoint: None,
+                    }),
+                    unconfirmed_since: None,
+                    output_owed_since: None,
+                    launch_not_asked: false,
+                    lookup_erred_since: None,
+                };
+                let susp = Some(MeterSuspension::NoRoom {
+                    machine: active.1.machine,
+                });
+                let (phase, machine, latest, blocker, reason, _) = project_status_fields(
+                    &order,
+                    &state_row,
+                    &placements,
+                    &[(1, prior_attempt)],
+                    susp,
+                    None,
+                    false,
+                    Moment(50_000),
+                    Moment(1_000),
+                );
+                prop_assert_eq!(phase, StatusPhase::PlacedNoAttempt);
+                prop_assert_eq!(machine, Some(active.1.machine));
+                prop_assert!(latest.is_none());
+                prop_assert_eq!(
+                    blocker,
+                    Some(Blocker {
+                        word: words::CAP_FULL,
+                        machine: Some(active.1.machine),
+                        key: None,
+                        clears_at: None,
+                    })
+                );
+                prop_assert_eq!(reason, Some(words::CAP_FULL));
+            }
         }
     }
 }

@@ -1330,6 +1330,9 @@ impl Host {
                 None => return Err((-32001, "this machine keeps no key it signs with".into(), None)),
             },
         };
+        if called.as_str() == "talk.turn.post" && matches!(answer, CallAnswer::Done { .. }) {
+            self.reconcile_report_intake();
+        }
         self.call_answer(called, answer)
     }
 
@@ -2165,6 +2168,28 @@ mod tests {
             .expect_err("refused");
         assert_eq!(data.expect("data").get("opening_key"), None);
     }
+
+    #[test]
+    fn needs_report_reconcile_covers_read_and_authority_mutation_verbs() {
+        for verb in [
+            "gpu.report.page",
+            "gpu.report.ack",
+            "gpu.report.handover",
+            "gpu.order.status",
+            "gpu.result.read",
+            "setting.set",
+            "scope.remove_from_room",
+            "grant.take_back",
+            "checkin.answer",
+        ] {
+            assert!(
+                super::needs_report_reconcile(&Name::new(verb)),
+                "{verb} must reconcile pending report intake before running"
+            );
+        }
+        assert!(!super::needs_report_reconcile(&Name::new("notes.find")));
+        assert!(!super::needs_report_reconcile(&Name::new("talk.turn.post")));
+    }
 }
 
 fn needs_report_reconcile(verb: &Name) -> bool {
@@ -2175,5 +2200,9 @@ fn needs_report_reconcile(verb: &Name) -> bool {
             | "gpu.report.handover"
             | "gpu.order.status"
             | "gpu.result.read"
+            | "setting.set"
+            | "scope.remove_from_room"
+            | "grant.take_back"
+            | "checkin.answer"
     )
 }
