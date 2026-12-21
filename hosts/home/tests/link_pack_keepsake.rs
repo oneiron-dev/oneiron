@@ -10,10 +10,11 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::BlobHash;
 use host_node::door;
-use pack_keepsake::custody::{FIXED_YES_SENTENCE, MODEL_FILE_NAME};
+use pack_keepsake::custody::MODEL_FILE_NAME;
 use pack_keepsake::verbs;
 use proofs_host::{Machine, output_of};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -180,7 +181,7 @@ fn home_links_keepsake_once_at_tail_with_no_matching_hook_patterns() {
         "keepsake must appear exactly once"
     );
 
-    let probe_verbs = [
+    let mut probe_verbs = BTreeSet::from([
         verbs::LIST,
         verbs::READ,
         verbs::PROPOSE,
@@ -188,7 +189,13 @@ fn home_links_keepsake_once_at_tail_with_no_matching_hook_patterns() {
         verbs::NO,
         Name::new("keepsake.talk"),
         Name::new("keepsake.probe"),
-    ];
+    ]);
+    probe_verbs.extend(
+        pack_keepsake::declaration()
+            .verbs
+            .into_iter()
+            .map(|v| v.name),
+    );
     let core = core_gate::tables::core_decl().expect("core declaration");
     for decl in std::iter::once(&core).chain(home.compiled.iter()) {
         for hook in &decl.hooks {
@@ -254,14 +261,14 @@ fn keepsake_is_inert_until_installed_and_round_trips_in_vault_a_alone() {
     })
     .to_string();
     let which_json = json!({"id": owner_a.to_hex()}).to_string();
-    let yes_json = json!({"id": owner_a.to_hex(), "words": FIXED_YES_SENTENCE}).to_string();
+    let vote_json = json!({"id": owner_a.to_hex(), "words": ""}).to_string();
 
     for (verb, args) in [
         ("keepsake.list", "{}"),
         ("keepsake.read", which_json.as_str()),
         ("keepsake.propose", propose_json.as_str()),
-        ("keepsake.yes", yes_json.as_str()),
-        ("keepsake.no", which_json.as_str()),
+        ("keepsake.yes", vote_json.as_str()),
+        ("keepsake.no", vote_json.as_str()),
     ] {
         let refused = host_a.client(&["call", verb, args, "--place", &place], 1);
         assert_eq!(
@@ -294,7 +301,7 @@ fn keepsake_is_inert_until_installed_and_round_trips_in_vault_a_alone() {
     // 4. Real propose -> read -> yes -> read/list round-trip in vault A.
     let host_a = Host::run(&vault_a);
     let proposed = host_a.done(&["call", "keepsake.propose", &propose_json, "--place", &place]);
-    assert_eq!(proposed["output"]["state"], "proposed");
+    assert_eq!(proposed["output"]["state"], "kept");
     let keepsake_id = proposed["output"]["id"]
         .as_str()
         .expect("keepsake id")
@@ -302,24 +309,28 @@ fn keepsake_is_inert_until_installed_and_round_trips_in_vault_a_alone() {
 
     let id_json = json!({"id": keepsake_id}).to_string();
     let read_proposed = host_a.done(&["call", "keepsake.read", &id_json, "--place", &place]);
-    assert_eq!(read_proposed["output"]["summary"]["state"], "proposed");
+    assert_eq!(read_proposed["output"]["summary"]["state"], "kept");
     assert_eq!(
         read_proposed["output"]["summary"]["made"],
         json!({"outside": owner_a.to_hex()})
     );
     assert_eq!(read_proposed["output"]["keeper"], owner_a.to_hex());
-    assert_eq!(read_proposed["output"]["kept_at"], Value::Null);
+    let kept_at = &read_proposed["output"]["kept_at"];
+    assert!(kept_at.is_u64());
+    assert_eq!(*kept_at, read_proposed["output"]["proposed_at"]);
+    assert_eq!(read_proposed["output"]["decisions"], json!([]));
     assert_eq!(read_proposed["output"]["agreed"], json!([]));
-    assert_eq!(read_proposed["output"]["words"], FIXED_YES_SENTENCE);
+    assert_eq!(read_proposed["output"]["words"], "");
     assert!(read_proposed["output"]["file"].get("bytes").is_none());
     assert_eq!(
         read_proposed["output"]["file"]["hash"],
         sample_hash.to_hex()
     );
 
+    let words = "  Yes, keep this one.\n";
     let decision_json = json!({
         "id": keepsake_id,
-        "words": FIXED_YES_SENTENCE,
+        "words": words,
     })
     .to_string();
     let kept = host_a.done(&["call", "keepsake.yes", &decision_json, "--place", &place]);
@@ -329,7 +340,14 @@ fn keepsake_is_inert_until_installed_and_round_trips_in_vault_a_alone() {
     let read_kept = host_a.done(&["call", "keepsake.read", &id_json, "--place", &place]);
     assert_eq!(read_kept["output"]["summary"]["state"], "kept");
     assert_eq!(read_kept["output"]["agreed"], json!([owner_a.to_hex()]));
-    assert!(!read_kept["output"]["kept_at"].is_null());
+    assert_eq!(read_kept["output"]["kept_at"], *kept_at);
+    assert_eq!(read_kept["output"]["words"], words);
+    let decisions = read_kept["output"]["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["parent"], owner_a.to_hex());
+    assert_eq!(decisions[0]["yes"], true);
+    assert_eq!(decisions[0]["words"], words);
+    assert!(decisions[0]["at"].is_u64());
     assert_eq!(
         read_kept["output"]["summary"]["date"],
         read_kept["output"]["kept_at"]

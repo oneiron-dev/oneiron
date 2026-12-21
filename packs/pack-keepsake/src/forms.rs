@@ -1,9 +1,9 @@
 //! Wire forms for `pack-keepsake`: exact postcard field order and strict JSON representation.
 
-use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::BlobHash;
+use core_pack_api::{FormWalker, SettingsInForce};
 use serde::{Deserialize, Serialize};
 
 /// Declared wire form names for all keepsake verbs.
@@ -88,7 +88,7 @@ pub mod plain_hash {
 #[serde(deny_unknown_fields)]
 pub struct PlaceArgs {}
 
-/// Input of `keepsake.read` and `keepsake.no`.
+/// Input of `keepsake.read`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhichArgs {
@@ -119,7 +119,7 @@ pub struct ProposalArgs {
     pub file: ProposalFile,
 }
 
-/// Input of `keepsake.yes`.
+/// Input of `keepsake.yes` and `keepsake.no`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionArgs {
@@ -190,6 +190,16 @@ pub struct FileMeta {
     pub size: u64,
 }
 
+/// One parent's decision, in the parent's own words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub parent: Id,
+    pub at: Moment,
+    pub yes: bool,
+    pub words: String,
+}
+
 /// Output of `keepsake.read`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +214,8 @@ pub struct ReadReply {
     pub file: FileMeta,
     pub agreed: Vec<Id>,
     pub words: String,
+    pub settings_at_keep: Option<SettingsInForce>,
+    pub decisions: Vec<Decision>,
 }
 
 /// Walks every verb input/output form declared by `keepsake`, once each.

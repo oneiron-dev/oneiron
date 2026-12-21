@@ -1,4 +1,4 @@
-//! The `keepsake` pack: custody and unanimous parent consent for keeping one copy of a personal
+//! The `keepsake` pack: custody and parent decisions for keeping one copy of a personal
 //! model at a vault place.
 
 pub mod custody;
@@ -17,7 +17,10 @@ pub const PACK: Name = Name::new("keepsake");
 /// Purpose for deriving opaque keepsake request identifiers.
 pub const REQUEST_ID_PURPOSE: Purpose = Purpose::new("keepsake.request_id");
 
-/// Declared table kinds (both private `Shape::Table`).
+/// Risky vault setting controlling new proposals and decisions after keep.
+pub const PARENTS_YES_REQUIRED: Name = Name::new("keepsake.parents_yes_required");
+
+/// Declared table kinds (private `Shape::Table`).
 pub mod kinds {
     use core_pack_api::base::register::Name;
 
@@ -25,6 +28,8 @@ pub mod kinds {
     pub const DRAFT: Name = Name::new("keepsake.draft");
     /// Travelling immutable kept records written once at an absent id.
     pub const KEPT: Name = Name::new("keepsake.kept");
+    /// Travelling post-keep decisions, one per act.
+    pub const DECISION: Name = Name::new("keepsake.decision");
     /// Core person entity kind bound via lineage and `goes_with`.
     pub const PERSON: Name = Name::new("people.person");
 }
@@ -73,8 +78,8 @@ mod tests;
 mod unit_tests {
     use super::*;
     use crate::custody::{
-        FIXED_YES_SENTENCE, MODEL_FILE_NAME, canonical_parents, derive_request_id,
-        is_valid_gguf_v3, validate_file_bytes, validate_proposal,
+        MODEL_FILE_NAME, canonical_parents, derive_request_id, is_valid_gguf_v3,
+        validate_file_bytes, validate_proposal,
     };
     use crate::forms::{
         DecisionArgs, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, ProposalFile, ReadReply,
@@ -84,7 +89,7 @@ mod unit_tests {
     use core_pack_api::decls::grant::roles;
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{BlobHash, Shape};
-    use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom, Version};
+    use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom};
     use host_node::forms::Forms;
     use proptest::prelude::*;
     use serde_json::{Value, json};
@@ -106,7 +111,7 @@ mod unit_tests {
     fn declaration_contract_and_form_walk() {
         let decl = declaration();
         assert_eq!(decl.name, Name::new("keepsake"));
-        assert_eq!(decl.version, Version::new(0, 1, 0));
+        assert_eq!(decl.version, VERSION);
         assert_eq!(decl.body, BodyForm::Compiled);
         assert_eq!(decl.content_hash(), declaration().content_hash());
         assert!(decl.hooks.is_empty());
@@ -178,6 +183,15 @@ mod unit_tests {
             .expect("keepsake.kept");
         assert_eq!(kept.shape, Shape::Table);
         assert!(kept.travels());
+        assert!(kept.erased_with.contains(&kinds::DECISION));
+        let decision = decl
+            .kinds
+            .iter()
+            .find(|k| k.name == kinds::DECISION)
+            .unwrap();
+        assert_eq!(decision.shape, Shape::Table);
+        assert_eq!(decision.table, kinds::DECISION);
+        assert!(decision.travels());
 
         assert_eq!(
             decl.words.error_words,
@@ -274,25 +288,32 @@ mod unit_tests {
         assert!(serde_json::from_str::<WhichArgs>(&dup_raw).is_err());
 
         // keepsake.yes & keepsake.no & outputs
-        let yes_bytes = forms
-            .rpc_request_bytes(
-                &verbs::YES,
-                json!({"id": id.to_hex(), "words": FIXED_YES_SENTENCE}),
-            )
-            .expect("binding")
-            .expect("valid decision");
-        assert_eq!(
-            postcard::from_bytes::<DecisionArgs>(&yes_bytes)
-                .unwrap()
-                .words,
-            FIXED_YES_SENTENCE
-        );
-
-        let no_bytes = forms
-            .rpc_request_bytes(&verbs::NO, json!({"id": id.to_hex()}))
-            .expect("binding")
-            .expect("valid which");
-        assert_eq!(postcard::from_bytes::<WhichArgs>(&no_bytes).unwrap().id, id);
+        for verb in [verbs::YES, verbs::NO] {
+            for words in ["  freely written\n", ""] {
+                let bytes = forms
+                    .rpc_request_bytes(&verb, json!({"id": id.to_hex(), "words": words}))
+                    .expect("binding")
+                    .expect("valid decision");
+                assert_eq!(
+                    postcard::from_bytes::<DecisionArgs>(&bytes).unwrap(),
+                    DecisionArgs {
+                        id,
+                        words: words.into()
+                    }
+                );
+            }
+            for bad in [
+                json!({"id": id.to_hex()}),
+                json!({"id": id.to_hex(), "words": "", "parent": p1.to_hex()}),
+            ] {
+                assert!(
+                    forms
+                        .rpc_request_bytes(&verb, bad)
+                        .expect("binding")
+                        .is_err()
+                );
+            }
+        }
 
         let summary = Summary {
             id,
@@ -332,7 +353,9 @@ mod unit_tests {
                 size: 15,
             },
             agreed: vec![],
-            words: FIXED_YES_SENTENCE.into(),
+            words: String::new(),
+            settings_at_keep: None,
+            decisions: vec![],
         };
         let read_out = forms
             .rpc_result_value(&verbs::READ, &postcard::to_allocvec(&read_reply).unwrap())
@@ -341,7 +364,9 @@ mod unit_tests {
         assert_eq!(read_out["file"]["hash"], hash.to_hex());
         assert!(read_out["file"].get("bytes").is_none());
         assert_eq!(read_out["kept_at"], Value::Null);
-        assert_eq!(read_out["words"], FIXED_YES_SENTENCE);
+        assert_eq!(read_out["words"], "");
+        assert_eq!(read_out.get("settings_at_keep"), Some(&Value::Null));
+        assert_eq!(read_out["decisions"], json!([]));
 
         for (state, expected) in [
             (ReplyState::Proposed, "proposed"),
@@ -360,7 +385,7 @@ mod unit_tests {
 
     #[derive(Clone, Debug)]
     enum Op {
-        Yes { who: usize, exact_words: bool },
+        Yes { who: usize, words: String },
         No { who: usize },
     }
 
@@ -494,7 +519,7 @@ mod unit_tests {
             parent_count in 1usize..=5,
             steps in proptest::collection::vec(
                 prop_oneof![
-                    (0usize..7, any::<bool>()).prop_map(|(who, exact_words)| Op::Yes { who, exact_words }),
+                    (0usize..7, any::<String>()).prop_map(|(who, words)| Op::Yes { who, words }),
                     (0usize..7).prop_map(|who| Op::No { who }),
                 ],
                 1..20,
@@ -503,17 +528,16 @@ mod unit_tests {
             let mut state = ModelState::Proposed;
             let mut agreed: BTreeSet<usize> = BTreeSet::new();
 
-            // Always starts Proposed with zero implicit agreements (even when parent_count == 1).
+            // With unanimity required, a draft always starts Proposed with zero implicit agreements (even when parent_count == 1).
             prop_assert_eq!(state, ModelState::Proposed);
             prop_assert!(agreed.is_empty());
 
             for op in steps {
                 match op {
-                    Op::Yes { who, exact_words } => {
-                        if !exact_words {
-                            // Wrong words never change state.
-                            continue;
-                        }
+                    Op::Yes { who, words } => {
+                        let args = DecisionArgs { id: sample_id("draft"), words };
+                        let encoded = postcard::to_allocvec(&args).unwrap();
+                        prop_assert_eq!(postcard::from_bytes::<DecisionArgs>(&encoded).unwrap(), args);
                         if state != ModelState::Proposed {
                             // Kept or Ended rejects further yes without changing state.
                             continue;

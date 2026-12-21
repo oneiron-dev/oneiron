@@ -1,10 +1,11 @@
 //! Pack declaration for `keepsake`.
 
 use crate::forms::names as form_names;
-use crate::{PACK, REQUEST_ID_PURPOSE, effects, kinds, verbs, words};
+use crate::{PACK, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, effects, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
@@ -22,14 +23,30 @@ pub(crate) fn kind_draft() -> KindDecl {
 }
 
 pub(crate) fn kind_kept() -> KindDecl {
-    KindDecl::new(kinds::KEPT, kinds::KEPT, Shape::Table).goes_with(&[kinds::PERSON])
+    let mut kept =
+        KindDecl::new(kinds::KEPT, kinds::KEPT, Shape::Table).goes_with(&[kinds::PERSON]);
+    kept.erased_with = vec![kinds::DECISION];
+    kept
+}
+
+pub(crate) fn kind_decision() -> KindDecl {
+    KindDecl::new(kinds::DECISION, kinds::DECISION, Shape::Table)
 }
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.files = vec![FileDecl::of("PACK.md", include_bytes!("../PACK.md"))];
-    d.kinds = vec![kind_draft(), kind_kept()];
+    d.kinds = vec![kind_draft(), kind_kept(), kind_decision()];
+    d.keys = vec![
+        KeyDecl::new(
+            PARENTS_YES_REQUIRED,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+    ];
     d.effects = vec![EffectDecl {
         name: effects::ROWS,
         guarded: false,
@@ -63,7 +80,7 @@ pub fn declaration() -> Declaration {
             power: verbs::READ,
             ..VerbDecl::write(
                 verbs::NO,
-                form_names::WHICH,
+                form_names::DECISION,
                 form_names::REPLY,
                 REVERSIBLE_WORK,
                 Undo::Unstated,

@@ -9,16 +9,16 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::rows::store::BlobHash;
 use core_pack_api::{ActInput, Declaration, HookAt};
-use pack_keepsake::custody::{FIXED_YES_SENTENCE, MODEL_FILE_NAME};
 use pack_keepsake::forms::{
-    DecisionArgs, ListReply, PlaceArgs, ProposalArgs, ProposalFile, ReadReply, Reply, ReplyState,
-    SummaryState, WhichArgs,
+    DecisionArgs, ListReply, PlaceArgs, ReadReply, Reply, ReplyState, SummaryState, WhichArgs,
 };
 use pack_keepsake::{body, declaration, verbs, words};
 use proofs_host::{Build, Vault, decode, done};
 use serde::Serialize;
+
+mod support;
+use support::{decision, gguf_v3, proposal, require_yes};
 
 fn test_id(label: &str) -> Id {
     Id::of(Purpose::new("keepsake.place_test"), &[label.as_bytes()])
@@ -36,30 +36,6 @@ fn room_place() -> Place {
     Place {
         relationship: Axis::One(test_id("dedicated-room")),
         ..home()
-    }
-}
-
-fn gguf_v3(tag: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(8 + tag.len());
-    bytes.extend_from_slice(b"GGUF");
-    bytes.extend_from_slice(&3u32.to_le_bytes());
-    bytes.extend_from_slice(tag);
-    bytes
-}
-
-fn proposal(name: &str, parents: Vec<Id>, bytes: Vec<u8>) -> ProposalArgs {
-    let hash = BlobHash::of(&bytes);
-    ProposalArgs {
-        name: name.into(),
-        parents,
-        corpus_hash: BlobHash::of(b"place-corpus"),
-        items: 5,
-        file: ProposalFile {
-            name: MODEL_FILE_NAME.into(),
-            hash,
-            size: bytes.len() as u64,
-            bytes,
-        },
     }
 }
 
@@ -83,6 +59,7 @@ fn open_vault() -> (Vault, Place, Place, Id) {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
     vault.install(&declaration());
     vault.never_ask_for_reversible_work();
+    require_yes(&mut vault);
 
     let project = vault.start_project("Studio", world_id());
     let room_at = room_place();
@@ -123,7 +100,7 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
         verbs::YES,
         &DecisionArgs {
             id: home_kept_prop.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: " Here is my answer. ".into(),
         },
         home(),
     );
@@ -152,7 +129,7 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
         verbs::YES,
         &DecisionArgs {
             id: room_kept_prop.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: " Here is my answer. ".into(),
         },
         room_at,
     );
@@ -211,7 +188,7 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
             verbs::YES,
             &DecisionArgs {
                 id: proj_draft.id,
-                words: FIXED_YES_SENTENCE.into(),
+                words: " Here is my answer. ".into(),
             },
             home(),
         ))
@@ -219,13 +196,8 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
         words::UNAVAILABLE
     );
     assert_eq!(
-        refusal_of(vault.call_as(
-            &alice.key,
-            verbs::NO,
-            &WhichArgs { id: proj_draft.id },
-            room_at,
-        ))
-        .word,
+        refusal_of(vault.call_as(&alice.key, verbs::NO, &decision(proj_draft.id, ""), room_at,))
+            .word,
         words::UNAVAILABLE
     );
 
@@ -257,7 +229,7 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
         .0,
     );
     assert_eq!(member_room_read.summary.id, room_kept_prop.id);
-    assert_eq!(member_room_read.words, FIXED_YES_SENTENCE);
+    assert_eq!(member_room_read.words, " Here is my answer. ");
 
     // Narrower Grant refused outside its place: `room_only` cannot read or list at `home` or `project`.
     for outside_place in [home(), project] {
@@ -317,7 +289,7 @@ fn roster_without_grant_refused_and_member_preset_grants_read_not_propose() {
             verbs::YES,
             &DecisionArgs {
                 id: room_draft.id,
-                words: FIXED_YES_SENTENCE.into(),
+                words: " Here is my answer. ".into(),
             },
             room_at
         ),
@@ -327,7 +299,7 @@ fn roster_without_grant_refused_and_member_preset_grants_read_not_propose() {
         vault.call_as(
             &roster_only.key,
             verbs::NO,
-            &WhichArgs { id: room_draft.id },
+            &decision(room_draft.id, ""),
             room_at
         ),
         CallAnswer::Refused { .. }
@@ -383,12 +355,7 @@ fn roster_without_grant_refused_and_member_preset_grants_read_not_propose() {
     // Member CAN vote `keepsake.no` (covered by `keepsake.read`) on their own draft.
     let ended: Reply = decode(
         &done(
-            vault.call_as(
-                &member.key,
-                verbs::NO,
-                &WhichArgs { id: home_draft.id },
-                home(),
-            ),
+            vault.call_as(&member.key, verbs::NO, &decision(home_draft.id, ""), home()),
             &verbs::NO,
         )
         .0,

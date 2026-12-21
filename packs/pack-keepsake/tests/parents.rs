@@ -2,6 +2,7 @@
 //! departure vs parent-erase blob cleanup, and replica travel tests for `pack-keepsake`.
 
 use core_gate::core_body::part_b::{
+    checkin::{OPEN_SUDO, OpenSudoArgs},
     machine,
     people::{self as people_verbs, PutOutArgs},
 };
@@ -10,6 +11,7 @@ use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
     MemoryCalls, SourcesSeen, TABLE_ENTITY, WriteContext, Writer, WriterClass,
 };
@@ -21,17 +23,18 @@ use core_pack_api::{
     ActContext, ActInput, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall,
 };
 use core_people::acts::PutOutHow;
-use pack_keepsake::custody::{
-    FIXED_YES_SENTENCE, MODEL_FILE_NAME, draft_key, kept_key, read_kept_bytes,
-};
+use pack_keepsake::custody::{MODEL_FILE_NAME, draft_key, kept_key, read_kept_bytes};
 use pack_keepsake::forms::{
     DecisionArgs, ListReply, Made, PlaceArgs, ProposalArgs, ProposalFile, ReadReply, Reply,
     ReplyState, SummaryState, WhichArgs,
 };
-use pack_keepsake::{body, declaration, kinds, verbs, words};
+use pack_keepsake::{PARENTS_YES_REQUIRED, body, declaration, kinds, verbs, words};
 use proofs_host::{Build, Vault, calling_pack, decode, done, host_account};
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+mod support;
+use support::{decision, gguf_v3, proposal, require_yes};
 
 fn test_id(label: &str) -> Id {
     Id::of(Purpose::new("keepsake.parents_test"), &[label.as_bytes()])
@@ -39,30 +42,6 @@ fn test_id(label: &str) -> Id {
 
 fn home() -> Place {
     core_vault::log::log_place()
-}
-
-fn gguf_v3(tag: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(8 + tag.len());
-    bytes.extend_from_slice(b"GGUF");
-    bytes.extend_from_slice(&3u32.to_le_bytes());
-    bytes.extend_from_slice(tag);
-    bytes
-}
-
-fn proposal(name: &str, parents: Vec<Id>, bytes: Vec<u8>) -> ProposalArgs {
-    let hash = BlobHash::of(&bytes);
-    ProposalArgs {
-        name: name.into(),
-        parents,
-        corpus_hash: BlobHash::of(b"keepsake-corpus-v1"),
-        items: 12,
-        file: ProposalFile {
-            name: MODEL_FILE_NAME.into(),
-            hash,
-            size: bytes.len() as u64,
-            bytes,
-        },
-    }
 }
 
 fn refusal_of(answer: CallAnswer) -> Refusal {
@@ -83,6 +62,7 @@ fn open_vault() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
     vault.install(&declaration());
     vault.never_ask_for_reversible_work();
+    require_yes(&mut vault);
     vault
 }
 
@@ -126,7 +106,9 @@ fn sole_parent_requires_explicit_yes_and_reopen_preserves_kept_model() {
     assert_eq!(read_before.keeper, owner);
     assert_eq!(read_before.kept_at, None);
     assert!(read_before.agreed.is_empty());
-    assert_eq!(read_before.words, FIXED_YES_SENTENCE);
+    assert_eq!(read_before.words, "");
+    assert!(read_before.decisions.is_empty());
+    assert_eq!(read_before.settings_at_keep, None);
     assert_eq!(read_before.file.name, MODEL_FILE_NAME);
     assert_eq!(read_before.file.hash, expected_hash);
     assert_eq!(read_before.file.size, bytes.len() as u64);
@@ -141,7 +123,7 @@ fn sole_parent_requires_explicit_yes_and_reopen_preserves_kept_model() {
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     );
@@ -152,18 +134,23 @@ fn sole_parent_requires_explicit_yes_and_reopen_preserves_kept_model() {
     assert_eq!(read_after.summary.state, SummaryState::Kept);
     assert_eq!(read_after.kept_at, Some(read_after.summary.date));
     assert_eq!(read_after.agreed, vec![owner]);
+    assert_eq!(read_after.words, "Keep it.");
+    assert_eq!(
+        read_after.settings_at_keep,
+        Some(BTreeMap::from([(PARENTS_YES_REQUIRED, Value::Bool(true))]))
+    );
 
     // Voting yes or no on an already-kept model fails `keepsake.unavailable`.
     let vote_kept = refusal_of(vault.owner_answer(
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     ));
     assert_eq!(vote_kept.word, words::UNAVAILABLE);
-    let no_kept = refusal_of(vault.owner_answer(verbs::NO, &WhichArgs { id: proposed.id }, home()));
+    let no_kept = refusal_of(vault.owner_answer(verbs::NO, &decision(proposed.id, ""), home()));
     assert_eq!(no_kept.word, words::UNAVAILABLE);
 
     // Reopen persistence: kept record and its blob survive close + reopen.
@@ -233,24 +220,37 @@ fn multi_parent_human_and_agent_consent_rejections_and_no_owner_on_behalf() {
     assert_eq!(initial.summary.parents, expected_parents);
     assert!(initial.agreed.is_empty());
 
-    // Wrong consent words rejected (`keepsake.invalid`).
-    for bad_words in [
-        "",
-        "I agree.",
-        &format!("{FIXED_YES_SENTENCE}\n"),
-        &format!("\"{FIXED_YES_SENTENCE}\""),
-        &FIXED_YES_SENTENCE.replace("stays.", "leaves."),
-    ] {
-        let r = refusal_of(vault.call_as(
-            &alice.key,
-            verbs::YES,
-            &DecisionArgs {
-                id: proposed.id,
-                words: bad_words.to_string(),
-            },
+    // Each of these is now a valid agreement, preserved exactly, even on a draft.
+    for words in ["", "I agree.", "  yes\n", "\"my words\"", "別の言葉"] {
+        let draft: Reply = vault.owner(
+            verbs::PROPOSE,
+            &proposal("Own words", expected_parents.clone(), bytes.clone()),
             home(),
-        ));
-        assert_eq!(r.word, words::INVALID);
+        );
+        let vote: Reply = decode(
+            &done(
+                vault.call_as(&alice.key, verbs::YES, &decision(draft.id, words), home()),
+                &verbs::YES,
+            )
+            .0,
+        );
+        assert_eq!(vote.state, ReplyState::Proposed);
+        let read: ReadReply = vault.owner(verbs::READ, &WhichArgs { id: draft.id }, home());
+        assert_eq!(read.words, words);
+        assert_eq!(read.decisions[0].words, words);
+        let ended: Reply = decode(
+            &done(
+                vault.call_as(
+                    &alice.key,
+                    verbs::NO,
+                    &decision(draft.id, "not now"),
+                    home(),
+                ),
+                &verbs::NO,
+            )
+            .0,
+        );
+        assert_eq!(ended.state, ReplyState::Ended);
     }
 
     // Bystander and Owner (not a named parent) cannot vote on behalf of any parent.
@@ -259,7 +259,7 @@ fn multi_parent_human_and_agent_consent_rejections_and_no_owner_on_behalf() {
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     ));
@@ -269,14 +269,13 @@ fn multi_parent_human_and_agent_consent_rejections_and_no_owner_on_behalf() {
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     ));
     assert_eq!(owner_yes.word, words::NOT_PARENT);
 
-    let owner_no =
-        refusal_of(vault.owner_answer(verbs::NO, &WhichArgs { id: proposed.id }, home()));
+    let owner_no = refusal_of(vault.owner_answer(verbs::NO, &decision(proposed.id, ""), home()));
     assert_eq!(owner_no.word, words::NOT_PARENT);
 
     // Human parent agrees -> stays Proposed, preserves single blob use.
@@ -287,7 +286,7 @@ fn multi_parent_human_and_agent_consent_rejections_and_no_owner_on_behalf() {
                 verbs::YES,
                 &DecisionArgs {
                     id: proposed.id,
-                    words: FIXED_YES_SENTENCE.into(),
+                    words: "Keep it.".into(),
                 },
                 home(),
             ),
@@ -304,7 +303,7 @@ fn multi_parent_human_and_agent_consent_rejections_and_no_owner_on_behalf() {
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     ));
@@ -321,7 +320,7 @@ fn multi_parent_human_and_agent_consent_rejections_and_no_owner_on_behalf() {
                 verbs::YES,
                 &DecisionArgs {
                     id: proposed.id,
-                    words: FIXED_YES_SENTENCE.into(),
+                    words: "Keep it.".into(),
                 },
                 home(),
             ),
@@ -372,7 +371,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
                 verbs::YES,
                 &DecisionArgs {
                     id: proposed.id,
-                    words: FIXED_YES_SENTENCE.into(),
+                    words: "Keep it.".into(),
                 },
                 home(),
             ),
@@ -391,7 +390,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
         actor: Holder::person(bob.person),
         for_whom: Holder::person(bob.person),
         place: home(),
-        settings: Default::default(),
+        settings: BTreeMap::from([(PARENTS_YES_REQUIRED, Value::Bool(true))]),
         at: Moment(vault.now() + 10),
         act: test_id("stale-bob-act"),
         scope: ScopeValue::nothing(bob.person.0, Moment(vault.now() + 10)),
@@ -415,7 +414,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
             &stale_snapshot,
             &frame_of(&DecisionArgs {
                 id: proposed.id,
-                words: FIXED_YES_SENTENCE.into(),
+                words: "Keep it.".into(),
             })
             .encode(),
             &stale_core,
@@ -435,7 +434,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
             vault.call_as(
                 &alice.key,
                 verbs::NO,
-                &WhichArgs { id: proposed.id },
+                &decision(proposed.id, "I changed my mind."),
                 home(),
             ),
             &verbs::NO,
@@ -458,7 +457,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
             verbs::YES,
             &DecisionArgs {
                 id: proposed.id,
-                words: FIXED_YES_SENTENCE.into(),
+                words: "Keep it.".into(),
             },
             home(),
         ))
@@ -503,6 +502,17 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
     vault.install(&caller_decl);
     vault.never_ask_for_reversible_work();
 
+    // A hosted Owner needs a fresh login to change a risky setting.
+    let (owner, at) = (vault.owner_person(), Moment(vault.now()));
+    let login = vault.host().gate().attest_fresh_login(owner, at).unwrap();
+    let args = OpenSudoArgs {
+        by: serde_json::from_value(serde_json::json!("FreshLogin")).unwrap(),
+        login: Some(login),
+    };
+    let opened = vault.owner_answer(OPEN_SUDO, &args, home());
+    vault.done_or_confirmed(opened, &OPEN_SUDO);
+    require_yes(&mut vault);
+
     let alice = vault.let_in_by_account("Alice", Some(home()));
     let proxy = vault.let_in_by_account("ProxyCaller", Some(home()));
     vault.give(
@@ -533,7 +543,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
                 calling_pack::CALL,
                 &DecisionArgs {
                     id: proposed.id,
-                    words: FIXED_YES_SENTENCE.into(),
+                    words: "Keep it.".into(),
                 },
                 home(),
             ),
@@ -561,7 +571,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
         verb: verbs::YES,
         input: frame_of(&DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         })
         .encode(),
         presented,
@@ -580,7 +590,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
         actor: Holder::person(proxy),
         for_whom: Holder::person(alice),
         place: home(),
-        settings: Default::default(),
+        settings: BTreeMap::from([(PARENTS_YES_REQUIRED, Value::Bool(true))]),
         at: Moment(vault.now()),
         act: test_id("direct-proxy-check"),
         scope: ScopeValue::nothing(proxy.0, Moment(vault.now())),
@@ -604,7 +614,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
             &snap,
             &frame_of(&DecisionArgs {
                 id: proposed.id,
-                words: FIXED_YES_SENTENCE.into(),
+                words: "Keep it.".into(),
             })
             .encode(),
             &proxy_core,
@@ -745,7 +755,7 @@ fn missing_hidden_or_departed_parent_fails_closed_without_leaking_which_parent()
                 verbs::YES,
                 &DecisionArgs {
                     id: proposed.id,
-                    words: FIXED_YES_SENTENCE.into(),
+                    words: "Keep it.".into(),
                 },
                 home(),
             ),
@@ -770,7 +780,7 @@ fn missing_hidden_or_departed_parent_fails_closed_without_leaking_which_parent()
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     ));
@@ -811,7 +821,7 @@ fn departure_keeps_model_while_parent_erase_with_pack_off_purges_and_preserves_s
                 verbs::YES,
                 &DecisionArgs {
                     id: k_unshared.id,
-                    words: FIXED_YES_SENTENCE.into(),
+                    words: "Keep it.".into(),
                 },
                 home(),
             ),
@@ -838,7 +848,7 @@ fn departure_keeps_model_while_parent_erase_with_pack_off_purges_and_preserves_s
                     verbs::YES,
                     &DecisionArgs {
                         id: k_shared_1.id,
-                        words: FIXED_YES_SENTENCE.into(),
+                        words: "Keep it.".into(),
                     },
                     home(),
                 ),
@@ -865,7 +875,7 @@ fn departure_keeps_model_while_parent_erase_with_pack_off_purges_and_preserves_s
                     verbs::YES,
                     &DecisionArgs {
                         id: k_shared_2.id,
-                        words: FIXED_YES_SENTENCE.into(),
+                        words: "Keep it.".into(),
                     },
                     home(),
                 ),
@@ -1016,7 +1026,7 @@ fn replica_keeps_draft_local_and_carries_kept_with_blob() {
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     );
@@ -1079,7 +1089,7 @@ fn custody_read_kept_bytes_enforces_place_sources_and_integrity() {
         verbs::YES,
         &DecisionArgs {
             id: proposed.id,
-            words: FIXED_YES_SENTENCE.into(),
+            words: "Keep it.".into(),
         },
         home(),
     );
@@ -1092,7 +1102,7 @@ fn custody_read_kept_bytes_enforces_place_sources_and_integrity() {
         actor: Holder::person(owner_person),
         for_whom: Holder::person(owner_person),
         place,
-        settings: Default::default(),
+        settings: BTreeMap::from([(PARENTS_YES_REQUIRED, Value::Bool(true))]),
         at: Moment(now),
         act: test_id("helper-read"),
         scope: ScopeValue::nothing(owner, Moment(now)),
