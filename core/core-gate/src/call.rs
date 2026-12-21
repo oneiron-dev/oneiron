@@ -1932,7 +1932,6 @@ fn body_would_answer(
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
     // The preflight's Owner check is a bound check too: a denial here is bound at its exit (0015).
     let owner_tracker = owner_access::Tracker::new(owner_access::decide(read, f, judged));
-    let owner_access_of = || owner_tracker.check();
     let parent_fields = crate::tables::parent_fields(gate, &read.tables);
     let core = CoreFacts {
         folded: &read.folded,
@@ -1945,7 +1944,7 @@ fn body_would_answer(
         children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
-        owner_access_of: &owner_access_of,
+        owner_access_of: &owner_tracker,
     };
     let active_cut = run_cut::cut_for(read, f)?;
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
@@ -2871,7 +2870,6 @@ fn run_body_with_input(
                 owner_bound.ordinary()
             };
             let owner_tracker = owner_access::Tracker::new(owner_decision);
-            let owner_access_of = || owner_tracker.check();
             let parent_fields = crate::tables::parent_fields(gate, &read.tables);
             let facts = CoreFacts {
                 folded: &read.folded,
@@ -2886,7 +2884,7 @@ fn run_body_with_input(
                 },
                 called_by: f.from_outer.by_pack.as_ref(),
                 parent_fields: &parent_fields,
-                owner_access_of: &owner_access_of,
+                owner_access_of: &owner_tracker,
             };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the

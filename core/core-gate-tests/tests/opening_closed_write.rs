@@ -20,18 +20,24 @@ use core_gate::core_body::part_b::checkin::{AnswerArgs, ModeChange, OpenAskSeen}
 use core_gate::core_body::part_b::people::{InviteArgs, Invited};
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::tick::TickBudget;
+use core_gate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, ReceiptEnd, Times};
 use core_grant::fold::Give;
 use core_grant::judge::setting_key_power;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
+    ActContext, ActInput, Answer, BodyForm, BoundEnvelope, CompiledBody, CoreCalls, Declaration,
+    EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, Undo, VerbDecl,
+    Version,
 };
 use core_people::{PersonId, PersonKind, Presented};
+use core_rows::memory::{
+    Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
+};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Shape, View};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -53,8 +59,17 @@ const VERB_UNKEYED: Name = Name::new("opening_probe.unkeyed");
 const VERB_NESTED: Name = Name::new("opening_probe.nested");
 /// A read whose family masks: the empty answer.
 const VERB_READ: Name = Name::new("opening_probe.read");
+/// A write whose family signals its denial through `CoreCalls::deny_opening`.
+const VERB_BODY_DENY: Name = Name::new("opening_probe.body_deny");
+/// A write whose body triggers a stopped call and then calls `CoreCalls::deny_opening`.
+const VERB_STOPPED_DENY: Name = Name::new("opening_probe.stopped_deny");
+/// A keyed outer write that invokes a core verb to test nested-vs-outer isolation.
+const VERB_OUTER_CORE: Name = Name::new("opening_probe.outer_core");
 /// A read whose family signals the denial: it keeps its own word.
 const VERB_READ_DENIES: Name = Name::new("opening_probe.read_denies");
+/// Test-only core verb exercising bound `CoreFacts::deny_opening` with `Tracker` inside `Exit`.
+const CORE_DENY: Name = Name::new("gate.opening_body_denial_probe");
+const CORE_WORD_CLOSED: Name = Name::new("gate.opening_body_denial_closed");
 const KIND_MARKER: Name = Name::new("opening_probe.marker");
 const EFFECT_MARK: Name = Name::new("opening_probe.mark");
 const WORD_CLOSED: Name = Name::new("opening_probe.closed");
@@ -62,7 +77,7 @@ const WORD_OTHER: Name = Name::new("opening_probe.other_reason");
 const WORD_FRAME: Name = Name::new("opening_probe.frame");
 const TEST_P: Purpose = Purpose::new("test.opening_closed_write");
 
-const WRITES: [Name; 7] = [
+const WRITES: [Name; 10] = [
     VERB_WRITE,
     VERB_HOOK,
     VERB_OWN_WORD,
@@ -70,14 +85,20 @@ const WRITES: [Name; 7] = [
     VERB_OTHER,
     VERB_UNKEYED,
     VERB_NESTED,
+    VERB_BODY_DENY,
+    VERB_STOPPED_DENY,
+    VERB_OUTER_CORE,
 ];
 const READS: [Name; 2] = [VERB_READ, VERB_READ_DENIES];
-const KEYED: [Name; 7] = [
+const KEYED: [Name; 10] = [
     VERB_WRITE,
     VERB_HOOK,
     VERB_OWN_WORD,
     VERB_NARROW,
     VERB_OTHER,
+    VERB_BODY_DENY,
+    VERB_STOPPED_DENY,
+    VERB_OUTER_CORE,
     VERB_READ,
     VERB_READ_DENIES,
 ];
@@ -161,11 +182,14 @@ impl CompiledBody for Probe {
         if *name == VERB_NESTED {
             return Ok(nested(core, &frame));
         }
+        if *name == VERB_OUTER_CORE {
+            return outer_core(core, &tag);
+        }
         let access = core.owner_access();
         if access.is_open() {
             return Ok(open_branch(name, cx, &tag));
         }
-        closed_branch(name, access)
+        closed_branch(name, access, core)
     }
 
     fn hook(
@@ -195,11 +219,36 @@ fn open_branch(name: &Name, cx: &ActContext, tag: &str) -> Answer {
 }
 
 /// Each family's end of its Closed branch.
-fn closed_branch(name: &Name, access: OwnerAccess) -> Result<Answer, Refusal> {
+fn closed_branch(
+    name: &Name,
+    access: OwnerAccess,
+    core: &dyn CoreCalls,
+) -> Result<Answer, Refusal> {
     let family = Refusal::new(
         WORD_CLOSED,
         "the probe's Owner branch is closed for this caller",
     );
+    if *name == VERB_BODY_DENY {
+        let returned = core.deny_opening(family.clone());
+        assert_eq!(
+            returned, family,
+            "core.deny_opening must return the family refusal verbatim"
+        );
+        return Err(returned);
+    }
+    if *name == VERB_STOPPED_DENY {
+        let port = PortCall::new(Name::new("opening_probe.no_port"), Name::new("nope"));
+        let PortAnswer::Refused(stop) = core.call_port(&port, &[], None) else {
+            panic!("undeclared port call must refuse and stop the act");
+        };
+        assert_eq!(stop.word, core_gate::effect::words::OPERATION_NOT_DECLARED);
+        let returned = core.deny_opening(stop.clone());
+        assert_eq!(
+            returned, stop,
+            "stopped core.deny_opening must return refusal unchanged"
+        );
+        return Err(returned);
+    }
     if [VERB_WRITE, VERB_UNKEYED, VERB_READ_DENIES].contains(name) {
         return Err(deny_opening(family));
     }
@@ -222,6 +271,68 @@ fn closed_branch(name: &Name, access: OwnerAccess) -> Result<Answer, Refusal> {
         return Ok(Answer::default());
     }
     Err(family)
+}
+
+fn outer_core(core: &dyn CoreCalls, tag: &str) -> Result<Answer, Refusal> {
+    let mode = tag.split(':').next().unwrap_or("");
+    let access = core.owner_access();
+    assert!(!access.is_open(), "outer_core runs in Closed state");
+    let core_key = owner_open_key(CORE_DENY.as_str()).expect("core deny key");
+    let inner_input = |inner_tag: &str| {
+        ActInput {
+            args: args(inner_tag),
+            ..ActInput::default()
+        }
+        .encode()
+    };
+    match mode {
+        "inner_binds_outer_silent" => {
+            let InnerCall::Refused(inner_refusal) =
+                core.call_verb(&CORE_DENY, &inner_input("bind:nested-silent"))
+            else {
+                panic!("inner core bind must refuse");
+            };
+            assert_eq!(inner_refusal, required(&core_key));
+            Err(Refusal::new(
+                WORD_CLOSED,
+                "outer silent after inner core bind",
+            ))
+        }
+        "inner_no_check_outer_same_refusal" => {
+            let InnerCall::Refused(inner_refusal) =
+                core.call_verb(&CORE_DENY, &inner_input("no_check:nested-same"))
+            else {
+                panic!("inner core no_check must refuse");
+            };
+            assert_eq!(
+                inner_refusal,
+                Refusal::new(CORE_WORD_CLOSED, "core body closed")
+            );
+            Err(inner_refusal)
+        }
+        "inner_binds_outer_propagates" => {
+            let InnerCall::Refused(inner_refusal) =
+                core.call_verb(&CORE_DENY, &inner_input("bind:nested-propagate"))
+            else {
+                panic!("inner core bind must refuse");
+            };
+            assert_eq!(inner_refusal, required(&core_key));
+            Err(inner_refusal)
+        }
+        "inner_binds_outer_denies" => {
+            let InnerCall::Refused(inner_refusal) =
+                core.call_verb(&CORE_DENY, &inner_input("bind:nested-outer-deny"))
+            else {
+                panic!("inner core bind must refuse");
+            };
+            assert_eq!(inner_refusal, required(&core_key));
+            let outer_family = Refusal::new(WORD_CLOSED, "outer closed after inner core bind");
+            let returned = core.deny_opening(outer_family.clone());
+            assert_eq!(returned, outer_family);
+            Err(returned)
+        }
+        other => panic!("unexpected outer_core mode: {other}"),
+    }
 }
 
 /// The nested call of `VERB_WRITE`, answered with the refusal the body was handed (`None`: done).
@@ -951,4 +1062,443 @@ fn standalone_denial_does_not_leak_past_ineligible_call() {
     );
     let after = Refusal::new(WORD_CLOSED, "closed");
     assert_eq!(closed_write(&hook, OwnerAccess::Closed, &after), None);
+}
+
+struct NoMemoryBench;
+
+impl MemoryCalls for NoMemoryBench {
+    fn put_record(
+        &self,
+        _: &dyn View,
+        _: &KindDecl,
+        _: &WriteContext,
+        _: NewRecord,
+    ) -> Result<(RecordId, Batch), Refusal> {
+        Err(Refusal::new(WORD_OTHER, "no memory in bench"))
+    }
+
+    fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
+        Err(Refusal::new(WORD_OTHER, "no memory in bench"))
+    }
+
+    fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
+        None
+    }
+
+    fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
+        Vec::new()
+    }
+
+    fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+        Vec::new()
+    }
+}
+
+/// Minimal no-Gate `CoreCalls` bench inheriting default `owner_access` and `deny_opening`.
+struct NoGateCalls;
+
+impl CoreCalls for NoGateCalls {
+    fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
+        InnerCall::Refused(Refusal::new(WORD_OTHER, "no verb in bench"))
+    }
+
+    fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+        PortAnswer::Refused(Refusal::new(WORD_OTHER, "no port in bench"))
+    }
+
+    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+        Err(Refusal::new(WORD_OTHER, "no blob in bench"))
+    }
+
+    fn read_blob(
+        &self,
+        _: &dyn View,
+        _: &RowKey,
+        _: &BlobHash,
+        _: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(WORD_OTHER, "no blob in bench"))
+    }
+
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
+
+    fn memory(&self) -> &dyn MemoryCalls {
+        &NoMemoryBench
+    }
+}
+
+fn core_deny_decl() -> VerbDecl {
+    VerbDecl::write(
+        CORE_DENY,
+        Name::new("gate.opening_body_denial_mode"),
+        Name::new("gate.opening_body_denial_out"),
+        REVERSIBLE_WORK,
+        Undo::ByVerb { verb: CORE_DENY },
+        &[core_gate::tables::effects::GATE],
+    )
+}
+
+fn core_deny_body(
+    _cx: &ActContext,
+    _view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let frame: ActInput = postcard::from_bytes(input)
+        .map_err(|_| Refusal::new(CORE_WORD_CLOSED, "unreadable core probe frame"))?;
+    let tag: String = postcard::from_bytes(&frame.args).unwrap_or_default();
+    let mode = tag.split(':').next().unwrap_or("");
+    let family = Refusal::new(CORE_WORD_CLOSED, "core body closed");
+    match mode {
+        "bind" => {
+            let access = facts.owner_access();
+            if access.is_open() {
+                return Ok(CoreAnswer {
+                    output: b"core-open".to_vec(),
+                    ..CoreAnswer::default()
+                });
+            }
+            let returned = facts.deny_opening(family.clone());
+            assert_eq!(
+                returned, family,
+                "facts.deny_opening must return the family refusal verbatim"
+            );
+            Err(returned)
+        }
+        "no_check" => {
+            let returned = facts.deny_opening(family.clone());
+            assert_eq!(
+                returned, family,
+                "facts.deny_opening must return the family refusal verbatim"
+            );
+            Err(returned)
+        }
+        "check_only" => {
+            let access = facts.owner_access();
+            assert!(!access.is_open(), "check_only runs in Closed state");
+            Err(family)
+        }
+        "diff_why" => {
+            let access = facts.owner_access();
+            assert!(!access.is_open(), "diff_why runs in Closed state");
+            let signalled = Refusal::new(CORE_WORD_CLOSED, "signalled why");
+            let returned = facts.deny_opening(signalled.clone());
+            assert_eq!(returned, signalled);
+            Err(Refusal::new(CORE_WORD_CLOSED, "different why"))
+        }
+        "open_still_denies" => {
+            let access = facts.owner_access();
+            assert!(access.is_open(), "open_still_denies runs in Open state");
+            let open_family = Refusal::new(CORE_WORD_CLOSED, "core open still denies");
+            let returned = facts.deny_opening(open_family.clone());
+            assert_eq!(returned, open_family);
+            Err(returned)
+        }
+        other => panic!("unexpected core_deny_body mode: {other}"),
+    }
+}
+
+fn install_core_probe(env: &mut Env) {
+    let probe_decl = fixture_decl();
+    let probe_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(Probe(probe_decl.pin()));
+    let mut core_d = core_gate::tables::core_decl().expect("core decl");
+    let verb_decl = core_deny_decl();
+    core_d.verbs.push(verb_decl.clone());
+    core_d.keys.push(owner_open_decl(&CORE_DENY));
+    core_d.words.error_words.push(CORE_WORD_CLOSED);
+    let mut core_verbs = core_gate::core_body::all();
+    core_verbs.push(CoreVerb {
+        decl: verb_decl,
+        run: core_deny_body,
+    });
+    let snap = env.gate.store.snapshot();
+    let tables = core_gate::tables::build_tables(&core_d, &[probe_decl], &snap)
+        .expect("tables with core probe");
+    let verbs = core_gate::verbs::build_verb_table(&tables, &core_verbs, &[probe_body], &snap)
+        .expect("verb table with core probe");
+    env.gate.tables = Arc::new(tables);
+    env.gate.verbs = Arc::new(verbs);
+}
+
+#[test]
+fn opening_body_denial() {
+    let mut env = Env::open();
+    install_core_probe(&mut env);
+    let place = world("world-body-denial");
+
+    // 1. No-Gate benches: minimal CoreCalls bench and CoreFacts closure bench.
+    let no_gate_calls: &dyn CoreCalls = &NoGateCalls;
+    assert_eq!(no_gate_calls.owner_access(), OwnerAccess::Closed);
+    let bench_refusal = Refusal::new(WORD_CLOSED, "no-gate core calls bench");
+    let calls_out = no_gate_calls.deny_opening(bench_refusal.clone());
+    assert_eq!(calls_out, bench_refusal);
+    assert_eq!(
+        closed_write(&decl_of(&VERB_WRITE), OwnerAccess::Closed, &calls_out),
+        None,
+        "default CoreCalls::deny_opening must arm nothing"
+    );
+
+    let checks = Cell::new(0usize);
+    let closure_access = || {
+        checks.set(checks.get() + 1);
+        OwnerAccess::Closed
+    };
+    let no_blobs = |_: &RowKey| Vec::new();
+    let no_children = |_: &RowKey, _: &str| Vec::new();
+    let closure_facts = CoreFacts {
+        folded: &env.gate.folded,
+        tables: &env.gate.tables,
+        machine: env.gate.machine,
+        copy: env.gate.copy,
+        times: at(2_000),
+        signer: None,
+        large_bytes_of: &no_blobs,
+        called_by: None,
+        parent_fields: &[],
+        children_in_vault: &no_children,
+        owner_access_of: &closure_access,
+    };
+    let facts_refusal = Refusal::new(WORD_CLOSED, "no-gate core facts bench");
+    let facts_out = closure_facts.deny_opening(facts_refusal.clone());
+    assert_eq!(facts_out, facts_refusal);
+    assert_eq!(
+        checks.get(),
+        0,
+        "CoreFacts::deny_opening must not call owner_access()"
+    );
+    assert_eq!(
+        closed_write(&decl_of(&VERB_WRITE), OwnerAccess::Closed, &facts_out),
+        None,
+        "closure CoreFacts::deny_opening must arm nothing"
+    );
+    assert_eq!(closure_facts.owner_access(), OwnerAccess::Closed);
+    assert_eq!(checks.get(), 1);
+    let facts_out_after = closure_facts.deny_opening(facts_refusal.clone());
+    assert_eq!(facts_out_after, facts_refusal);
+    assert_eq!(checks.get(), 1);
+    assert_eq!(
+        closed_write(&decl_of(&VERB_WRITE), OwnerAccess::Closed, &facts_out_after),
+        None
+    );
+
+    let literal_facts = CoreFacts {
+        owner_access_of: &|| OwnerAccess::Direct,
+        ..closure_facts
+    };
+    assert_eq!(literal_facts.owner_access(), OwnerAccess::Direct);
+    let literal_out = literal_facts.deny_opening(facts_refusal.clone());
+    assert_eq!(literal_out, facts_refusal);
+    assert_eq!(
+        closed_write(&decl_of(&VERB_WRITE), OwnerAccess::Closed, &literal_out),
+        None
+    );
+
+    // 2. Real Gate pack path (`core.deny_opening(r)` on Probe with waits off).
+    let bob = env.invite("Bob");
+    env.never_ask(bob.id);
+    let mut bobs = WRITES.to_vec();
+    bobs.extend(READS);
+    bobs.push(CORE_DENY);
+    bobs.push(powers::READ);
+    env.give(Holder::person(bob.id), &bobs);
+    env.give(pack_holder(&PACK), &[VERB_WRITE, CORE_DENY]);
+
+    let body_deny_key = owner_open_key(VERB_BODY_DENY.as_str()).expect("body_deny key");
+    let (_, answer) = env.device_call(&bob, VERB_BODY_DENY, "body-deny-1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, required(&body_deny_key));
+    assert_eq!(
+        opening_key(&refusal, &VERB_BODY_DENY),
+        Some(body_deny_key.clone())
+    );
+    assert_eq!(
+        (receipt.verb.clone(), receipt.word.clone(), receipt.end),
+        (VERB_BODY_DENY, Some(OPENING), ReceiptEnd::Refused)
+    );
+    let stored = read_receipt(&env.gate.store.snapshot(), &receipt.id).expect("stored");
+    assert_eq!(
+        (stored.word, stored.end),
+        (Some(OPENING), ReceiptEnd::Refused)
+    );
+    assert!(
+        !env.marked("body-deny-1"),
+        "refused pack write must leave no effect"
+    );
+    assert_eq!(
+        closed_write(
+            &decl_of(&VERB_BODY_DENY),
+            OwnerAccess::Closed,
+            &Refusal::new(
+                WORD_CLOSED,
+                "the probe's Owner branch is closed for this caller",
+            ),
+        ),
+        None,
+        "pack Gate exit must leave no stale standalone denial"
+    );
+
+    // Silent Closed verb without deny_opening keeps its family refusal word.
+    let (_, answer) = env.device_call(&bob, VERB_OWN_WORD, "silent-closed-1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(
+        (refusal.word.clone(), receipt.word.clone()),
+        (WORD_CLOSED, Some(WORD_CLOSED))
+    );
+    assert_eq!(opening_key(&refusal, &VERB_OWN_WORD), None);
+    assert!(!env.marked("silent-closed-1"));
+
+    // Stopped GateCalls must not signal or override the stopped call's error.
+    let (_, answer) = env.device_call(&bob, VERB_STOPPED_DENY, "stopped-deny-1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(
+        refusal.word,
+        core_gate::effect::words::OPERATION_NOT_DECLARED
+    );
+    assert_eq!(
+        receipt.word,
+        Some(core_gate::effect::words::OPERATION_NOT_DECLARED)
+    );
+    assert_eq!(opening_key(&refusal, &VERB_STOPPED_DENY), None);
+    assert_eq!(
+        closed_write(&decl_of(&VERB_STOPPED_DENY), OwnerAccess::Closed, &refusal),
+        None
+    );
+
+    // Owner call on the body-interface probe still runs the open branch.
+    let (_, receipt) = env.owner_done(VERB_BODY_DENY, args("owner-body-deny"), place);
+    assert_eq!(receipt.end, ReceiptEnd::Applied);
+    assert!(env.marked("owner-body-deny"));
+
+    // 3. Real bound CoreFacts with Tracker inside closed_write::Exit.
+    let core_key = owner_open_key(CORE_DENY.as_str()).expect("core_deny key");
+    let core_family = Refusal::new(CORE_WORD_CLOSED, "core body closed");
+    let core_decl_v = core_deny_decl();
+
+    // 3a. Bound check + facts.deny_opening(r) -> internal return exact r, outer Exit binds.
+    let (_, answer) = env.device_call(&bob, CORE_DENY, "bind:closed-1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, required(&core_key));
+    assert_eq!(opening_key(&refusal, &CORE_DENY), Some(core_key.clone()));
+    assert_eq!(
+        (receipt.verb.clone(), receipt.word.clone(), receipt.end),
+        (CORE_DENY, Some(OPENING), ReceiptEnd::Refused)
+    );
+    let stored = read_receipt(&env.gate.store.snapshot(), &receipt.id).expect("stored");
+    assert_eq!(
+        (stored.word, stored.end),
+        (Some(OPENING), ReceiptEnd::Refused)
+    );
+    assert_eq!(
+        closed_write(&core_decl_v, OwnerAccess::Closed, &core_family),
+        None,
+        "core Gate exit must leave no stale standalone denial"
+    );
+
+    // 3b. No-check: facts.deny_opening without facts.owner_access stays ordinary.
+    let (_, answer) = env.device_call(&bob, CORE_DENY, "no_check:1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, core_family);
+    assert_eq!(receipt.word, Some(CORE_WORD_CLOSED));
+    assert_eq!(opening_key(&refusal, &CORE_DENY), None);
+
+    // 3c. Check-alone right after bind and no-check: ordinary with zero stale/cross-run binding.
+    let (_, answer) = env.device_call(&bob, CORE_DENY, "check_only:1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, core_family);
+    assert_eq!(receipt.word, Some(CORE_WORD_CLOSED));
+    assert_eq!(opening_key(&refusal, &CORE_DENY), None);
+
+    // 3d. Different-why-same-word stays ordinary.
+    let (_, answer) = env.device_call(&bob, CORE_DENY, "diff_why:1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, Refusal::new(CORE_WORD_CLOSED, "different why"));
+    assert_eq!(receipt.word, Some(CORE_WORD_CLOSED));
+    assert_eq!(opening_key(&refusal, &CORE_DENY), None);
+
+    // 3e. Open decision (Direct via Owner): denial does not bind, normal open branch succeeds.
+    let answer = env.owner_call(CORE_DENY, args("open_still_denies:direct"), place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(
+        refusal,
+        Refusal::new(CORE_WORD_CLOSED, "core open still denies")
+    );
+    assert_eq!(receipt.word, Some(CORE_WORD_CLOSED));
+    assert_eq!(opening_key(&refusal, &CORE_DENY), None);
+
+    let (output, receipt) = env.owner_done(CORE_DENY, args("bind:direct-open"), place);
+    assert_eq!(output, b"core-open".to_vec());
+    assert_eq!(receipt.end, ReceiptEnd::Applied);
+
+    // 3f. Nested-vs-outer isolation between outer Pack verb and inner CoreFacts verb.
+    let outer_key = owner_open_key(VERB_OUTER_CORE.as_str()).expect("outer_core key");
+
+    let (_, answer) = env.device_call(&bob, VERB_OUTER_CORE, "inner_binds_outer_silent:1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(
+        (refusal.word.clone(), receipt.word.clone()),
+        (WORD_CLOSED, Some(WORD_CLOSED))
+    );
+    assert_eq!(opening_key(&refusal, &VERB_OUTER_CORE), None);
+
+    let (_, answer) = env.device_call(
+        &bob,
+        VERB_OUTER_CORE,
+        "inner_no_check_outer_same_refusal:1",
+        place,
+    );
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, core_family);
+    assert_eq!(receipt.word, Some(CORE_WORD_CLOSED));
+    assert_eq!(opening_key(&refusal, &VERB_OUTER_CORE), None);
+
+    let (_, answer) = env.device_call(
+        &bob,
+        VERB_OUTER_CORE,
+        "inner_binds_outer_propagates:1",
+        place,
+    );
+    let (refusal, receipt) = refused(answer);
+    assert_ne!(refusal.word, OPENING);
+    assert_ne!(receipt.word, Some(OPENING));
+    assert_eq!(opening_key(&refusal, &VERB_OUTER_CORE), None);
+
+    let (_, answer) = env.device_call(&bob, VERB_OUTER_CORE, "inner_binds_outer_denies:1", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, required(&outer_key));
+    assert_eq!(
+        opening_key(&refusal, &VERB_OUTER_CORE),
+        Some(outer_key.clone())
+    );
+    assert_eq!(receipt.word, Some(OPENING));
+
+    // Zero stale/cross-run binding after nested runs.
+    let (_, answer) = env.device_call(&bob, CORE_DENY, "check_only:2", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(refusal, core_family);
+    assert_eq!(receipt.word, Some(CORE_WORD_CLOSED));
+    assert_eq!(opening_key(&refusal, &CORE_DENY), None);
+    assert_eq!(
+        closed_write(&core_decl_v, OwnerAccess::Closed, &core_family),
+        None
+    );
+
+    // 3g. Open decision (SettingOpen via K = true): denial does not bind, normal open succeeds.
+    env.set_key(core_key.clone(), Value::Bool(true));
+    let (_, answer) = env.device_call(&bob, CORE_DENY, "open_still_denies:setting", place);
+    let (refusal, receipt) = refused(answer);
+    assert_eq!(
+        refusal,
+        Refusal::new(CORE_WORD_CLOSED, "core open still denies")
+    );
+    assert_eq!(receipt.word, Some(CORE_WORD_CLOSED));
+    assert_eq!(opening_key(&refusal, &CORE_DENY), None);
+
+    let (_, answer) = env.device_call(&bob, CORE_DENY, "bind:setting-open", place);
+    let CallAnswer::Done { output, receipt } = answer else {
+        panic!("expected setting-open core verb to succeed, got {answer:?}");
+    };
+    assert_eq!(output, b"core-open".to_vec());
+    assert_eq!(receipt.end, ReceiptEnd::Applied);
 }

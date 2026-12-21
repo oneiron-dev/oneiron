@@ -2262,6 +2262,13 @@ impl CoreCalls for GateCalls<'_> {
         self.owner_access.check()
     }
 
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        if self.stopped.borrow().is_some() {
+            return family;
+        }
+        super::deny_opening(family)
+    }
+
     fn version_made_by_owner_access(
         &self,
         _view: &dyn View,

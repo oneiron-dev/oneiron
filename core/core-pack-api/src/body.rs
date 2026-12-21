@@ -941,6 +941,12 @@ pub trait CoreCalls {
     fn owner_access(&self) -> core_decls::grant::OwnerAccess {
         core_decls::grant::OwnerAccess::Closed
     }
+    /// Terminal refusal signal when a body refuses an Owner-gated action at its own `Closed` end
+    /// after calling [`CoreCalls::owner_access`]. Returns `family` verbatim for the body to
+    /// propagate; the default body arms nothing and never checks `owner_access()`.
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        family
+    }
     /// Narrow read-back yes/no for a shown row version's making receipt: true ONLY when `row` is
     /// given by this act's own narrowed view at `version` (serving the row into what the act was
     /// shown) AND its making receipt (`Row::stamp.basis`) recorded an Owner-opened act (`Direct`,

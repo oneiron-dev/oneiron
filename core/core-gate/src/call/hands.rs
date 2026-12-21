@@ -902,7 +902,6 @@ pub(super) fn run(
     let signer = super::sign::acting_key(gate, read, &judged.actor);
     let owner_decision = super::owner_access::decide(read, f, judged);
     let owner_tracker = super::owner_access::Tracker::new(owner_decision);
-    let owner_access_of = || owner_tracker.check();
     let parent_fields = crate::tables::parent_fields(gate, &read.tables);
     let facts = CoreFacts {
         folded: &read.folded,
@@ -915,7 +914,7 @@ pub(super) fn run(
         children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
-        owner_access_of: &owner_access_of,
+        owner_access_of: &owner_tracker,
     };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.

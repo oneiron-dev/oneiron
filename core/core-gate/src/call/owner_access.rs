@@ -55,6 +55,16 @@ impl Tracker {
     }
 }
 
+impl core_gate_read::types::OwnerAccessHandle for Tracker {
+    fn check(&self) -> OwnerAccess {
+        Tracker::check(self)
+    }
+
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        super::deny_opening(family)
+    }
+}
+
 /// What one body run told the call-bound transport: the decision its family's bound check
 /// answered, and the refusal the family signalled after it as its terminal missing-opening
 /// branch ([`signal_denial`]). A probe (a read-back, a masking, a fallback) signals nothing.

@@ -27,7 +27,7 @@ use core_gate_read::judge::{self, ProvedActor};
 use core_gate_read::opening::{
     OpeningBinding, OpeningChoice, OpeningRequest, OpeningSource, OpeningTarget,
 };
-use core_gate_read::types::{CoreAnswer, CoreFacts, ReadState};
+use core_gate_read::types::{CoreAnswer, CoreFacts, OwnerAccessHandle, ReadState};
 use core_grant::access::{is_app_or_agent, last_use_row};
 use core_grant::fold::{Give, TakeBack, act_kinds};
 use core_grant::judge::{OwnerAccessIn, owner_access, setting_key_power};
@@ -577,7 +577,7 @@ fn call_ctx(owner: PersonId, place: Place, t: Times, act: Id) -> ActContext {
 fn make_facts<'a>(
     read: &'a ReadState,
     signer: Option<PublicKey>,
-    owner_access_of: &'a dyn Fn() -> OwnerAccess,
+    owner_access_of: &'a dyn OwnerAccessHandle,
 ) -> CoreFacts<'a> {
     CoreFacts {
         folded: &read.folded,

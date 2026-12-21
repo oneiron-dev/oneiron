@@ -155,6 +155,29 @@ pub struct CoreAnswer {
     pub acts: Vec<ActDraft>,
 }
 
+/// Call-bound Owner-access check and terminal denial handle carried on [`CoreFacts`].
+///
+/// Every `F: Fn() -> core_decls::grant::OwnerAccess` implements this trait with a no-op
+/// [`deny_opening`](Self::deny_opening) that returns `family` verbatim and arms nothing, so
+/// closure benches and non-recording callers pass closures directly without a Gate dependency.
+pub trait OwnerAccessHandle {
+    /// Evaluates the call-bound Owner-access decision for this act.
+    fn check(&self) -> core_decls::grant::OwnerAccess;
+
+    /// Terminal refusal signal when a body refuses an Owner-gated action at its own `Closed` end
+    /// after calling `owner_access()`. Returns `family` verbatim; default and closure benches arm
+    /// nothing and never call `check`.
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        family
+    }
+}
+
+impl<F: Fn() -> core_decls::grant::OwnerAccess> OwnerAccessHandle for F {
+    fn check(&self) -> core_decls::grant::OwnerAccess {
+        self()
+    }
+}
+
 /// The values a core verb is handed besides its context and its view (step 2, 4.1 rule 2).
 pub struct CoreFacts<'a> {
     pub folded: &'a crate::folded::Folded,
@@ -178,16 +201,24 @@ pub struct CoreFacts<'a> {
     /// `children_of` on the act's snapshot), so a child the act's view does not give still makes the entity a parent.
     /// Keys only: it can NOT read a child's body, and a pack's body is never handed it.
     pub children_in_vault: &'a dyn Fn(&core_rows::store::RowKey, &str) -> Vec<core_rows::store::RowKey>,
-    /// Call-bound Owner-access decision for this act. In a body run this records an actual opening
-    /// (`Named` or `SettingOpen`) once for the act. Preflight, reaches, and tests stay closed or
-    /// non-recording.
-    pub owner_access_of: &'a dyn Fn() -> core_decls::grant::OwnerAccess,
+    /// Call-bound Owner-access decision and terminal denial handle for this act. In a body run
+    /// this records an actual opening (`Named` or `SettingOpen`) once for the act and forwards
+    /// terminal `Closed` denials on the call-bound transport. Reaches and closure benches stay
+    /// non-recording and arm nothing.
+    pub owner_access_of: &'a dyn OwnerAccessHandle,
 }
 
 impl CoreFacts<'_> {
     /// Evaluates the call-bound Owner-access decision for this act.
     pub fn owner_access(&self) -> core_decls::grant::OwnerAccess {
-        (self.owner_access_of)()
+        self.owner_access_of.check()
+    }
+
+    /// Terminal refusal signal when a body refuses an Owner-gated action at its own `Closed` end
+    /// after calling [`CoreFacts::owner_access`]. Returns `family` verbatim; closure benches arm
+    /// nothing and never call `owner_access()`.
+    pub fn deny_opening(&self, family: Refusal) -> Refusal {
+        self.owner_access_of.deny_opening(family)
     }
 }
 
