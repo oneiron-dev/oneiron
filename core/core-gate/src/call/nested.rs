@@ -198,6 +198,8 @@ pub(crate) struct GateCalls<'g> {
     next: Cell<u32>,
     /// The number of the next fill of each port operation called from this body ([`GateCalls::fill_slot`]).
     fill_slots: RefCell<std::collections::BTreeMap<PortCall, u32>>,
+    named_taken: Cell<bool>,
+    walk_stopped: Cell<bool>,
     outside: RefCell<Vec<OutsideRequest>>,
     /// The held inner act this outer act waited on, when it was dropped: the same call is refused with its word.
     dropped: Option<(HeldId, Refusal)>,
@@ -301,6 +303,8 @@ impl<'g> GateCalls<'g> {
             times,
             next: Cell::new(0),
             fill_slots: RefCell::new(Default::default()),
+            named_taken: Cell::new(false),
+            walk_stopped: Cell::new(false),
             outside: RefCell::new(Vec::new()),
             dropped,
             handed,
@@ -739,7 +743,10 @@ impl<'g> GateCalls<'g> {
         // As on a run again of `call_port`: the route through the filler must still be open (PK6, PK7), and this act is
         // bound to it from here, since it is handed the fill's outcome. A slot where no fill stands binds nothing.
         self.route_through(&gate, &call.port, call.filler.as_ref())?;
-        if kept.end == crate::types::ReceiptEnd::Held {
+        let key = crate::effect::IntentKey { call: slot, number: 0 };
+        if kept.end == crate::types::ReceiptEnd::Held
+            || (kept.end == crate::types::ReceiptEnd::IntentWritten && gate.has_named_attempt(key))
+        {
             return Ok(Some(PortAnswer::Held(HeldAct(held.0))));
         }
         let (answer, read) = match (&self.handed, kept.answer) {
@@ -773,6 +780,9 @@ impl<'g> GateCalls<'g> {
                 Err(why) => return Ok(Some(PortAnswer::DoneNotAtHand(why))),
             },
         };
+        if gate.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown) {
+            self.walk_stopped.set(true);
+        }
         // What the answer was made from goes to this act's bind and kept answer, as for a fill run in this run.
         self.read_bytes
             .set(self.read_bytes.get() || read.read_bytes);
@@ -936,6 +946,12 @@ impl<'g> GateCalls<'g> {
             && inner_held == *held
         {
             // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
+            let key = crate::effect::IntentKey { call: req.call, number: 0 };
+            if refusal.word == crate::budget::unavailable().word
+                || self.gate.try_borrow().is_ok_and(|g| g.named_answer(key, None).is_some())
+            {
+                self.walk_stopped.set(true);
+            }
             return self.inner_refused(refusal.clone());
         }
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
@@ -1006,7 +1022,16 @@ impl<'g> GateCalls<'g> {
             (Err(refusal), _) => return InnerCall::Refused(refusal),
         };
         let cut_scope = super::run_cut::ForwardCutScope::enter_if(forwarded, req.call);
+        let key = crate::effect::IntentKey { call: req.call, number: 0 };
         let ran = run_nested(&mut gate, req, origin, of_first, from_outer, self.times);
+        if slot.is_some() {
+            let stop = match &ran.0 {
+                CallAnswer::Held { receipt, .. } => receipt.word.is_some()
+                    || gate.has_named_attempt(key),
+                _ => gate.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown),
+            };
+            if stop { self.walk_stopped.set(true); }
+        }
         let gate_cut_refused = cut_scope.into_gate_cut_refused();
         // Needs BOOK-N2 and EXP-N1: the inner act committed, so this act's view reads the store as that commit left it
         // and the body is shown the rows its own inner act just wrote, through the same narrowing.
@@ -1756,6 +1781,24 @@ impl CoreCalls for GateCalls<'_> {
                 self.header.clock_enrolled,
                 &(self.header.owners)(),
             )
+    }
+
+    fn named_outcome(&self) -> Option<core_pack_api::outside::named::Outcome> {
+        let key = crate::effect::IntentKey { call: self.outer, number: 0 };
+        let held = key.awaited();
+        let answer = self.handed.as_ref().filter(|(id, _)| *id == held);
+        if self.named_taken.get() || (answer.is_none() && !self.dropped.as_ref().is_some_and(|(id, _)| *id == held)) {
+            return None;
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        let outcome = gate.named_answer(key, answer.map(|(_, h)| h.answer.as_slice()))?;
+        self.named_taken.set(true);
+        self.walk_stopped.set(true);
+        if let Some((_, handed)) = answer {
+            self.read_bytes.set(self.read_bytes.get() || handed.read_bytes);
+            self.read_inside.borrow_mut().push(handed.inner_read());
+        }
+        Some(outcome)
     }
 
     fn called_by_a_body(&self) -> bool {
@@ -2511,6 +2554,17 @@ impl GateCalls<'_> {
         bound: Option<&BoundEnvelope>,
     ) -> Result<PortAnswer, Refusal> {
         self.check_port_line(call)?;
+        if self.walk_stopped.get() {
+            return Err(crate::meter::conflict());
+        }
+        let key = crate::effect::IntentKey { call: self.outer, number: 0 };
+        if (self.handed.as_ref().is_some_and(|(h, _)| *h == key.awaited())
+            || self.dropped.as_ref().is_some_and(|(h, _)| *h == key.awaited()))
+            && self.gate.try_borrow().is_ok_and(|g| g.has_named_attempt(key))
+        {
+            // A named reply belongs to named_outcome, not another port slot.
+            return Err(crate::meter::conflict());
+        }
         // Every call of a declared operation takes its number here, whether or not it is refused below: a call
         // refused at the door (its filler off, not a filler, none named) must not move the numbers of the calls
         // after it between two runs of one body, or a fill that landed would be done again under a new number.
@@ -2616,6 +2670,12 @@ impl GateCalls<'_> {
                 })?;
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
+                if core_pack_api::outside::named::Frame::read(request).is_ok() {
+                    if number != 0 || !operation.is_some_and(|op| op.is_awaited_send()) {
+                        return Err(crate::meter::conflict());
+                    }
+                    self.walk_stopped.set(true);
+                }
                 // MW-1 run 2: the act run again after its awaited send's outcome was recorded. The same call answers
                 // with the far side's answer handed over (`waiting::send_decided`), or is refused with the word the
                 // send ended with; nothing is journalled or sent again.

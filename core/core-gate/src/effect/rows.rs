@@ -44,6 +44,23 @@ pub struct IntentKey {
     pub number: u16,
 }
 
+/// Only released events cross from the broker's job to the live reader. The
+/// broker retains its login placement and strip state until the last drain.
+#[derive(Default, Clone)]
+pub(crate) struct Released(pub std::sync::Arc<std::sync::Mutex<Vec<crate::host::named::Event>>>);
+
+impl crate::host::named::Job for Released {
+    fn drain(&mut self) -> Vec<crate::host::named::Event> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+pub(crate) struct Pending {
+    pub started: super::broker::named::Started,
+    pub released: Released,
+    pub stream: crate::live::Stream,
+}
+
 impl IntentKey {
     /// The stored key: the act's stored id (33 bytes), then the number (2 bytes, big-endian), so
     /// that the intents of one act are one prefix, in order.
@@ -310,7 +327,9 @@ impl Bound {
         if row.version() != self.revision && !sending.is_some_and(written_by) {
             return changed("the outgoing row is no longer at the admitted revision");
         }
-        match RequestFrame::read(request).and_then(|frame| frame.login) {
+        let frame = RequestFrame::read(request)
+            .or_else(|| core_pack_api::outside::named::Frame::read(request).ok().map(|f| f.request));
+        match frame.and_then(|frame| frame.login) {
             Some(login) if login.account != self.account => changed("the request leaves from another account"),
             _ => Ok(()),
         }

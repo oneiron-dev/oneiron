@@ -77,6 +77,27 @@ pub struct Handed {
     pub read_bytes: bool,
 }
 
+/// A named job has no answer yet. Carry the source proof until it is
+/// handed over; the revisions themselves already travel with the intent.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SendProof {
+    sources: Option<Vec<(Id, Place, core_rows::scope::Moment, u8)>>,
+    read_bytes: bool,
+}
+
+impl SendProof {
+    pub(super) fn of(sources: core_scope::reader::Sources, read_bytes: bool) -> Self {
+        let sources = match sources {
+            core_scope::reader::Sources::Proved(all) => Some(all.into_iter().map(|source| {
+                let s = source.shown;
+                (s.row, s.place, s.written, s.level)
+            }).collect()),
+            core_scope::reader::Sources::Unproved => None,
+        };
+        Self { sources, read_bytes }
+    }
+}
+
 impl Handed {
     /// The hand-over of the answer of an inner act that ends now. A row an act inside it read is taken at the
     /// version that stands now; the version its own view served, and the one its caller's body was served, stand
@@ -232,6 +253,7 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
 pub(crate) struct Awaited {
     pub(super) outside: Vec<crate::effect::OutsideRequest>,
     pub(super) facts: crate::effect::JournalFacts,
+    pub(super) proof: Option<SendProof>,
 }
 
 impl Awaited {
@@ -240,7 +262,7 @@ impl Awaited {
     pub(super) fn of(call: CallId, inner: &HeldId, outside: Vec<crate::effect::OutsideRequest>, facts: impl FnOnce() -> crate::effect::JournalFacts) -> Option<Awaited> {
         let count = u16::try_from(outside.len()).unwrap_or(u16::MAX);
         let waits_on_its_send = (0..count).any(|number| crate::effect::IntentKey { call, number }.awaited() == *inner);
-        waits_on_its_send.then(|| Awaited { outside, facts: facts() })
+        waits_on_its_send.then(|| Awaited { outside, facts: facts(), proof: None })
     }
 }
 
@@ -248,13 +270,16 @@ impl Awaited {
 /// send, the same commit owes that act's next run. A send the far side took hands its answer over once (as an
 /// answer that is not kept is, [`WaitingAct::handed`]), with the rows the request was made from; any other end
 /// writes its word on the row, and the same call of the next run is refused with it. True when an act waits on it.
-pub(crate) fn send_decided(view: &dyn View, key: &crate::effect::IntentKey, outcome: &crate::effect::IntentOutcome, read: &[(RowKey, Id)], batch: Batch) -> (Batch, bool) {
+pub(crate) fn send_decided(view: &dyn View, key: &crate::effect::IntentKey, outcome: &crate::effect::IntentOutcome, read: &[(RowKey, Id)], proof: Option<SendProof>, batch: Batch) -> (Batch, bool) {
     let inner = key.awaited();
     if view.get(&waiting_key(&inner)).is_none() {
         return (batch, false);
     }
     let (dropped, handed) = match outcome {
-        crate::effect::IntentOutcome::Sent { answer } => (None, Some(Handed { answer: answer.clone(), read: read.to_vec(), sources: None, read_bytes: false })),
+        crate::effect::IntentOutcome::Sent { answer } => {
+            let (sources, read_bytes) = proof.map(|p| (p.sources, p.read_bytes)).unwrap_or_default();
+            (None, Some(Handed { answer: answer.clone(), read: read.to_vec(), sources, read_bytes }))
+        }
         crate::effect::IntentOutcome::Failed { word, .. } => (Some(word.clone()), None),
         crate::effect::IntentOutcome::NotConfirmed => (Some(crate::effect::words::SEND_NOT_CONFIRMED), None),
     };
@@ -353,16 +378,27 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
     // MW-1: the awaited send is journalled in this, the commit that keeps the act waiting on it ("bind and journal"),
     // with the act's one hold; `tick` sends it after this commit (`effect::work`).
     // TRIAL[mw1-resumed-bind]: an act resumed from its own ask spends its answer above, before the send leaves, where an act that is not kept waiting binds it in the journal (C29); the journal is handed the act's own origin, so it binds nothing.
-    let journalled = match &awaited {
+    let mut journalled = match &awaited {
         Some(awaited) => match crate::effect::journal_with(&view, &header, &awaited.outside, f.hold, &awaited.facts, times) {
             Ok(batch) => batch,
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
         },
         None => Batch::new(),
     };
+    let proof = awaited.and_then(|a| a.proof);
+    let named = proof.is_some();
+    if let Some(proof) = proof {
+        let intent = crate::effect::IntentKey { call: f.call, number: 0 };
+        if f.hold.is_some() || gate.metered.is_some() || inner != intent.awaited() {
+            return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Body, times);
+        }
+        if let Err(r) = gate.prepare_named(judged, intent, &mut journalled, proof) {
+            return super::held::policy_hold(gate, f, judged, r.word, times);
+        }
+    }
     let plan = CommitPlan {
         header,
-        end: ReceiptEnd::Held,
+        end: if named { ReceiptEnd::IntentWritten } else { ReceiptEnd::Held },
         word: None,
         batch: before.put(Draft::of(key, KIND_WAITING, row.at, &row)).and(super::seed_spent(&view, &f.call)).and(journalled),
         arrived: Vec::new(),

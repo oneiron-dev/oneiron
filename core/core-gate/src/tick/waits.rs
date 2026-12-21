@@ -33,6 +33,17 @@ pub(super) const FEED_PAGE: usize = 4096;
 /// receipt, which the next tick would read, and the tick would feed itself.
 // CHOICE[C60]: the Gate's reader takes each change at least once, or is told of a gap and resyncs.
 pub(super) fn wake_waits(gate: &mut Gate, pass: &mut Pass<'_>) {
+    if !gate.sessions.recovered || !gate.sessions.named.is_empty() {
+        if pass.take() {
+            for result in gate.pump_named(pass.times) {
+                match result {
+                    Ok(receipt) => pass.receipt(receipt),
+                    Err(r) => pass.refuse(r),
+                }
+            }
+        }
+        pass.report.more |= !gate.sessions.named.is_empty();
+    }
     let page = match gate.store.read_feed(FEED_READER, FEED_PAGE) {
         Ok(page) => page,
         Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass),

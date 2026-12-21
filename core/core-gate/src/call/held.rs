@@ -1046,6 +1046,31 @@ pub(super) fn hold_act(
     ladder: Ladder,
     times: Times,
 ) -> CallAnswer {
+    open_hold(gate, read, f, judged, plan, ladder, times, None)
+}
+
+/// An issuer refusal is an ask, not a failed offer. A yes resumes the same
+/// flight through admission; it never supplies a Line permit.
+pub(super) fn policy_hold(gate: &mut Gate, f: &Flight, judged: &Judged, reason: Name, times: Times) -> CallAnswer {
+    use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
+    if f.resumed.is_some() {
+        return refuse(gate, f, Some(judged), crate::budget::unavailable(), Stage::Judging, times);
+    }
+    let read = gate.read_state(times);
+    let plan = AskPlan {
+        to: AskTo::Ladder,
+        proof: ProofWanted { answer: Some([ProofKind::ConfirmByHand].into_iter().collect()), quorum: None, window_ms: None },
+        silence: Silence::Hold,
+        mode: Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    };
+    let rung = Rung { kind: RungKind::Owners, people: read.folded.owners().to_vec(), waits_ms: None };
+    let ladder = Ladder { rungs: vec![rung], skipped: Vec::new() };
+    open_hold(gate, &read, f, judged, &plan, ladder, times, Some(reason))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, plan: &AskPlan, ladder: Ladder, times: Times, word: Option<Name>) -> CallAnswer {
     if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
         return CallAnswer::Refused {
             refusal: r,
@@ -1081,9 +1106,16 @@ pub(super) fn hold_act(
         _ => None,
     };
     // TRIAL[gate-g6-11]: the asker's lineage and forks (CK-2) are Run's; no run is named for a call, so only the asker itself never answers.
+    // A policy notice is the issuer's question (as for an unknown send),
+    // not the person's own ask. The frozen act still names its proved actor.
+    let (person, kind) = if word.is_some() {
+        (core_people::PersonId(gate.machine), core_people::PersonKind::Agent)
+    } else {
+        (facts.actor.person, facts.actor.kind)
+    };
     let asker = Asker {
-        person: facts.actor.person,
-        kind: facts.actor.kind,
+        person,
+        kind,
         lineage: BTreeSet::new(),
         run: None,
         fork: None,
@@ -1126,14 +1158,20 @@ pub(super) fn hold_act(
     let batch = ask_batch
         .expect(key.clone(), Expected::Absent)
         .put(Draft::of(key, KIND_HELD, judged.input.place, &row));
+    // A policy change at dispatch moves the sender from waiting to held.
+    // Leave the outer wait intact: nothing has been offered to the caller.
+    let batch = match &f.waited {
+        Some(wait) => batch.and(wait.ends()),
+        None => batch,
+    };
     let plan = CommitPlan {
         header: f.header(judged.input.place, judged.under()),
         end: ReceiptEnd::Held,
-        word: None,
+        word,
         batch,
         arrived: Vec::new(),
         acts: Vec::new(),
-        clear: Vec::new(),
+        clear: f.clear.clone(),
         keep_answer: None,
     };
     // Need N4: the receipt of the hold says what made the words the ask is about, as the try keeps it at the hold.

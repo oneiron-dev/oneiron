@@ -15,6 +15,8 @@
 //!
 //! At most one send of one intent in one tick.
 
+mod named;
+
 use super::broker;
 use super::rows::{
     AskRef, IntentKey, IntentOutcome, IntentRow, IntentState, KIND_SEND_WORK, PURPOSE_ASKED_EFFECT, PURPOSE_SENDER, intent_draft,
@@ -187,6 +189,9 @@ pub(super) fn step(gate: &mut Gate, key: IntentKey, times: Times, report: &mut E
         let t = now(gate, times);
         let view = gate.store.snapshot();
         let row = read_intent(&view, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "an open marker names no intent"))?;
+        if row.state != IntentState::Closed && core_pack_api::outside::named::Frame::read(&row.request).is_ok() {
+            return named::launch(gate, row, t, report);
+        }
         let next = match row.state {
             IntentState::IntentWritten => match written(gate, row, t, &mut sent_now, report) {
                 // GA-2 and RN-10: every commit before the send looks the act's Grants up again; a
@@ -807,6 +812,11 @@ pub(super) fn record(
         IntentOutcome::NotConfirmed => None,
     };
     let mut batch = extra;
+    let proof_is_named = core_pack_api::outside::named::Frame::read(&row.request).is_ok();
+    let proof = if proof_is_named {
+        batch = batch.and(named::release_call(&view, &row)?);
+        named::handover(gate, &view, row.key, &mut batch)?
+    } else { None };
     if let Some(how) = how {
         batch = batch.and(close_try(&view, &here, at, how)?);
     }
@@ -849,10 +859,10 @@ pub(super) fn record(
     }
     // MW-1 run 2: an act kept waiting on this, its awaited send, is owed its next run in this same commit, and is
     // handed the far side's answer (or the word the send ended with) there, before the intent drops its content.
-    let (handed_over, awaited) = crate::call::send_decided(&view, &row.key, &outcome, &row.read, Batch::new());
+    let (handed_over, awaited) = crate::call::send_decided(&view, &row.key, &outcome, &row.read, proof, Batch::new());
     batch = batch.and(handed_over);
     row.outcome = Some(outcome);
-    if !mark_open && !super::keeps_what_was_sent(gate) {
+    if (proof_is_named && !answer_kept(gate, &row.verb)) || (!mark_open && !super::keeps_what_was_sent(gate)) {
         row = row.without_content();
     }
     batch = batch.and(put_intent(gate, &row)?);

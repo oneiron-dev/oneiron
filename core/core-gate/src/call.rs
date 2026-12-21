@@ -73,7 +73,33 @@ mod recall;
 #[cfg(test)]
 mod receipt_words_tests;
 pub(crate) mod run_cut;
-pub(crate) mod session;
+// Both the reusable connections and the named reply streams belong to this open
+// Gate. A new book on reopen has neither the old readers nor permission to resend.
+#[path = "call"]
+pub(crate) mod session {
+    use super::{Flight, FrozenOrigin, read_held, read_waiting};
+    mod session;
+    pub use session::RunScope;
+    pub(crate) use session::*;
+
+    #[derive(Default)]
+    pub(crate) struct SessionBook {
+        lanes: session::SessionBook,
+        pub(crate) named: std::collections::BTreeMap<crate::effect::IntentKey, crate::effect::rows::Pending>,
+        // The meter calls back into proved_unsent synchronously. Keep the
+        // issuer's word for that exact return, not a transport failure.
+        pub(crate) denied: Option<(crate::effect::IntentKey, core_base::register::Name)>,
+        pub(crate) recovered: bool,
+    }
+
+    impl std::ops::Deref for SessionBook {
+        type Target = session::SessionBook;
+        fn deref(&self) -> &Self::Target { &self.lanes }
+    }
+    impl std::ops::DerefMut for SessionBook {
+        fn deref_mut(&mut self) -> &mut Self::Target { &mut self.lanes }
+    }
+}
 pub(crate) mod sign;
 #[cfg(test)]
 mod tests;
@@ -1494,6 +1520,9 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
         };
     }
     match kept.end {
+        ReceiptEnd::IntentWritten if read_waiting(&read.snapshot, &crate::effect::IntentKey { call: kept.call, number: 0 }.awaited()).is_some() => {
+            CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into()
+        }
         ReceiptEnd::Held => CallAnswer::Held {
             held: judge::held_of(kept.call),
             receipt,
@@ -2396,6 +2425,12 @@ fn to_the_end(
         }
         Err((r, judged, stage)) => return refuse(gate, &f, judged.as_deref(), r, stage, times),
     };
+    let key = crate::effect::IntentKey { call: f.call, number: 0 };
+    if (f.resumed.is_some() || f.waited.as_ref().is_some_and(|w| w.inner == key.awaited()))
+        && let Some(word) = gate.named_denial(key)
+    {
+        return held::policy_hold(gate, &f, &judged, word, times);
+    }
     if !f.went_on_before()
         && let Waits::Ask { plan, ladder } = &judged.wait
     {
@@ -3232,11 +3267,18 @@ fn run_body_with_input(
             if answer.waits_on.is_some() && floor.is_some() {
                 return Err(commit::held_floor_not_carried("wait on an inner act"));
             }
+            let named = outside.iter().any(|r| core_pack_api::outside::named::Frame::read(&r.request).is_ok());
+            if named {
+                let key = crate::effect::IntentKey { call: f.call, number: 0 };
+                if outside.len() != 1 || answer.waits_on.as_ref().map(|h| h.0) != Some(key.awaited().0) {
+                    return Err(crate::meter::conflict());
+                }
+            }
             if let Some(held) = answer.waits_on {
                 let held = HeldId(held.0);
                 // MW-1: a body that waits on its own awaited send hands the requests on, to be journalled with the
                 // commit that keeps it waiting, with what the journal records of them (as `write` does).
-                let awaited = waiting::Awaited::of(f.call, &held, outside, || {
+                let mut awaited = waiting::Awaited::of(f.call, &held, outside, || {
                     let above: &[(RowKey, Id)] = if let Origin::Nested { read, .. } = &f.origin {
                         read
                     } else {
@@ -3276,6 +3318,9 @@ fn run_body_with_input(
                             .collect(),
                     }
                 });
+                if named && let Some(send) = &mut awaited {
+                    send.proof = Some(waiting::SendProof::of(InnerRead::joined(view.sources(), &inside), read_bytes));
+                }
                 return Ok(Ran::WaitsOn(held, random, awaited));
             }
             let read_inside = inside
@@ -5027,6 +5072,11 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
     let Some((row, version)) = read_waiting(&read.snapshot, &inner) else {
         return (unstored(Refusal::new(crate::words::HELD_ACT_GONE, "no act waits on that inner act, or it was run again already")), asked);
     };
+    // A still-denied policy after an approval is not a failed offer. Propagate
+    // the stop up the waiting chain without asking a caller to choose again.
+    if row.inner_dropped.as_ref() == Some(&crate::budget::unavailable().word) {
+        return (drop_waiting(gate, inner, row, version, clear, Some(crate::budget::unavailable()), times), asked);
+    }
     let Some(verb) = read.verbs.get(&row.verb).cloned() else {
         return (drop_waiting(gate, inner, row, version, clear, None, times), asked);
     };
