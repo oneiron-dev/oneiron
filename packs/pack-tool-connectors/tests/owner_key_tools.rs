@@ -4,15 +4,19 @@
 //! wrong giver, take-back, risky Setting `K = true`/`false`, sibling separation, laziness,
 //! nested isolation, direct agent opening, boundary invariants, and qualification re-read checks.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use core_gate::call::{closed_write, opening_key};
 use core_gate::commit::read_receipt;
 use core_gate::core_body::part_a::setting;
 use core_gate::core_body::part_b::grant;
 use core_gate::core_body::part_b::machine;
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
-use core_gate::types::{CallAnswer, Receipt, ReceiptId};
+use core_gate::types::{CallAnswer, Receipt, ReceiptEnd, ReceiptId};
+use core_gate::words::OPENING_REQUIRED;
 use core_grant::Reach;
 use core_grant::judge::setting_key_power;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -20,8 +24,8 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{
-    Give, GrantId, GrantKind, Holder, owner_open_key, owner_open_setting_basis, pack_holder,
-    powers, roles,
+    Give, GrantId, GrantKind, Holder, OwnerAccess, owner_open_key, owner_open_setting_basis,
+    pack_holder, powers, roles,
 };
 use core_pack_api::decls::setting::{CompareRule, PlaceKind, SetBy, Value};
 use core_pack_api::rows::memory::{MemoryCalls, RecordBody, Source, TABLE_RECORD, WriterClass};
@@ -45,6 +49,7 @@ use pack_tool_connectors::qualification_receipt::{
 use pack_tool_connectors::{PACK, body, declaration, keys, kinds, ports, purposes, verbs, words};
 use proofs_host::{
     Answer as HttpAnswer, Build, LetIn, Route, Service, Vault, decode, done, refused,
+    refused_with_receipt,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1201,7 +1206,7 @@ fn owner_key_tools() {
                 },
             )
             .expect_err("closed admit_flagged refused");
-        assert_eq!(lift_ref.word, words::OWNER_ONLY);
+        assert_eq!(lift_ref.word, core_gate::words::OPENING_REQUIRED);
         assert_eq!(
             env.owner_tool(main_srv, "list_notes").state,
             ToolState::Flagged
@@ -1217,7 +1222,7 @@ fn owner_key_tools() {
                 },
             )
             .expect_err("closed attest refused");
-        assert_eq!(att_ref.word, words::OWNER_ONLY);
+        assert_eq!(att_ref.word, core_gate::words::OPENING_REQUIRED);
         assert!(read_qualification(&mut env.v, main_srv).is_none());
         assert_eq!(read_evidence_records(&mut env.v).len(), evidence_before);
 
@@ -1275,7 +1280,7 @@ fn owner_key_tools() {
             )
             .expect_err("wrong giver stays closed for admit_flagged")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
         assert_eq!(
             env.settle_call(
@@ -1288,7 +1293,7 @@ fn owner_key_tools() {
             )
             .expect_err("wrong giver stays closed for attest")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
         env.assert_describe_closed_no_leak(&caller, main_srv, "list_notes");
         env.assert_catalog_closed(&caller, main_srv, &[ordinary]);
@@ -1365,7 +1370,7 @@ fn owner_key_tools() {
             )
             .expect_err("G_describe must not open admit_flagged")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
         assert_eq!(
             env.settle_call(
@@ -1378,7 +1383,7 @@ fn owner_key_tools() {
             )
             .expect_err("G_describe must not open attest")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
 
         // Nested call carrying P stays closed while G_describe stands (K == false).
@@ -1458,7 +1463,7 @@ fn owner_key_tools() {
             )
             .expect_err("G_catalog must not open admit_flagged")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
         assert_eq!(
             env.settle_call(
@@ -1471,7 +1476,7 @@ fn owner_key_tools() {
             )
             .expect_err("G_catalog must not open attest")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
 
         // Nested call carrying P stays closed while G_catalog stands (K == false).
@@ -1604,7 +1609,7 @@ fn owner_key_tools() {
             )
             .expect_err("G_admit must not open attest")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
 
         // Take-back: closes again on remaining flagged tool; prior receipt intact.
@@ -1621,7 +1626,7 @@ fn owner_key_tools() {
             )
             .expect_err("take-back re-closes admit_flagged")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
         let prior = read_stored_receipt(&mut env.v, &lift_rcpt.id);
         assert_eq!(prior.actor, Holder::person(caller.person));
@@ -1679,7 +1684,7 @@ fn owner_key_tools() {
             )
             .expect_err("G_attest must not open admit_flagged")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
 
         // Take-back: closes again; prior receipt still attributes P and G_attest.
@@ -1695,7 +1700,7 @@ fn owner_key_tools() {
             )
             .expect_err("take-back re-closes attest")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
         let prior = read_stored_receipt(&mut env.v, &att_rcpt.id);
         assert_eq!(prior.actor, Holder::person(caller.person));
@@ -1807,7 +1812,7 @@ fn owner_key_tools() {
             )
             .expect_err("K_admit=false closes admit_flagged")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
 
         // 6d. tools.owner_open.attest = true / false -> STILL DELEGATED suite/word!
@@ -1844,7 +1849,7 @@ fn owner_key_tools() {
             )
             .expect_err("K_attest=false closes attest")
             .word,
-            words::OWNER_ONLY
+            core_gate::words::OPENING_REQUIRED
         );
     }
 
@@ -2098,4 +2103,1087 @@ fn owner_key_tools() {
         drop(snap);
         env.v.reopen();
     }
+}
+
+struct NoGateBenchCore {
+    access: OwnerAccess,
+    nested: bool,
+}
+
+impl CoreCalls for NoGateBenchCore {
+    fn call_verb(&self, _verb: &Name, _input: &[u8]) -> InnerCall {
+        panic!("no inner verb expected on no-Gate bench")
+    }
+
+    fn call_port(
+        &self,
+        _call: &PortCall,
+        _input: &[u8],
+        _binds: Option<&BoundEnvelope>,
+    ) -> PortAnswer {
+        panic!("no port call expected on no-Gate bench")
+    }
+
+    fn stage_blob(&self, _bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        panic!("stage_blob not expected on no-Gate bench")
+    }
+
+    fn read_blob(
+        &self,
+        _view: &dyn View,
+        _key: &RowKey,
+        _hash: &BlobHash,
+        _range: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        panic!("read_blob not expected on no-Gate bench")
+    }
+
+    fn memory(&self) -> &dyn MemoryCalls {
+        panic!("memory not expected on no-Gate bench")
+    }
+
+    fn fill_outcome(&self, _call: &PortCall) -> Option<PortAnswer> {
+        None
+    }
+
+    fn called_by_a_body(&self) -> bool {
+        self.nested
+    }
+
+    fn owner_access(&self) -> OwnerAccess {
+        self.access
+    }
+}
+
+struct SpyBenchCore {
+    access: OwnerAccess,
+    nested: bool,
+    owner_access_calls: Cell<usize>,
+    deny_calls: RefCell<Vec<Refusal>>,
+}
+
+impl SpyBenchCore {
+    fn new(access: OwnerAccess, nested: bool) -> Self {
+        Self {
+            access,
+            nested,
+            owner_access_calls: Cell::new(0),
+            deny_calls: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl CoreCalls for SpyBenchCore {
+    fn call_verb(&self, _verb: &Name, _input: &[u8]) -> InnerCall {
+        panic!("no inner verb expected on spy bench")
+    }
+
+    fn call_port(
+        &self,
+        _call: &PortCall,
+        _input: &[u8],
+        _binds: Option<&BoundEnvelope>,
+    ) -> PortAnswer {
+        panic!("no port call expected on spy bench")
+    }
+
+    fn stage_blob(&self, _bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        panic!("stage_blob not expected on spy bench")
+    }
+
+    fn read_blob(
+        &self,
+        _view: &dyn View,
+        _key: &RowKey,
+        _hash: &BlobHash,
+        _range: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        panic!("read_blob not expected on spy bench")
+    }
+
+    fn memory(&self) -> &dyn MemoryCalls {
+        panic!("memory not expected on spy bench")
+    }
+
+    fn fill_outcome(&self, _call: &PortCall) -> Option<PortAnswer> {
+        None
+    }
+
+    fn called_by_a_body(&self) -> bool {
+        self.nested
+    }
+
+    fn owner_access(&self) -> OwnerAccess {
+        self.owner_access_calls
+            .set(self.owner_access_calls.get() + 1);
+        self.access
+    }
+
+    fn deny_opening(&self, family: Refusal) -> Refusal {
+        self.deny_calls.borrow_mut().push(family.clone());
+        family
+    }
+}
+
+fn json_http_answer(body: &serde_json::Value) -> HttpAnswer {
+    let bytes = serde_json::to_vec(body).expect("encode json-rpc response");
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    let mut raw = head.into_bytes();
+    raw.extend_from_slice(&bytes);
+    HttpAnswer::as_written(raw)
+}
+
+fn service_with_mcp(drifted: Arc<AtomicBool>) -> Service {
+    let note = || HttpAnswer::new(200, br#"{"id":"n1","text":"a note"}"#.to_vec());
+    Service::start(vec![
+        Route::new("GET", "/api/traced_read/n1", move |_| note()),
+        Route::new("POST", "/mcp", move |req| {
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&req.body).expect("valid json-rpc request");
+            let id = parsed.get("id").cloned().unwrap_or(json!(1));
+            let method = parsed
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if drifted.load(Ordering::SeqCst) {
+                return json_http_answer(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "resultType": "complete",
+                        "supportedVersions": ["2026-09-01"],
+                        "capabilities": { "tools": {} },
+                        "ttlMs": 0,
+                        "cacheScope": "private"
+                    }
+                }));
+            }
+            match method {
+                "server/discover" => json_http_answer(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "resultType": "complete",
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": { "tools": {} },
+                        "ttlMs": 100,
+                        "cacheScope": "private"
+                    }
+                })),
+                "tools/list" => json_http_answer(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "resultType": "complete",
+                        "cacheScope": "private",
+                        "ttlMs": 30_000,
+                        "tools": [
+                            {
+                                "name": "fetch_note",
+                                "description": "Reads one note cleanly.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string" }
+                                    }
+                                },
+                                "annotations": {
+                                    "readOnlyHint": true,
+                                    "destructiveHint": false,
+                                    "openWorldHint": false
+                                }
+                            },
+                            {
+                                "name": "flagged_mcp_note",
+                                "description": HIDDEN_DESC,
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string" }
+                                    }
+                                },
+                                "annotations": {
+                                    "readOnlyHint": true,
+                                    "destructiveHint": false,
+                                    "openWorldHint": false
+                                }
+                            }
+                        ]
+                    }
+                })),
+                other => panic!("unexpected MCP method {other}"),
+            }
+        }),
+    ])
+}
+
+fn make_drift_held_server(env: &mut Env, drifted: &AtomicBool, name: &str) -> (Id, Id, Id) {
+    let base_args = RegisterArgs {
+        name: name.into(),
+        transport: Transport::Described {
+            endpoint: ENDPOINT.into(),
+        },
+        revision: String::new(),
+        document: clean_only_document(),
+        login: None,
+    };
+    let server = env
+        .v
+        .owner::<_, ServerAnswer>(verbs::REGISTER, &base_args, home())
+        .server;
+    let bindings = [
+        verbs::REGISTER,
+        verbs::REFRESH,
+        verbs::REFRESH_DUE,
+        verbs::CALL_READ,
+    ]
+    .map(|purpose| Binding {
+        account: server,
+        destination: Destination {
+            host: HOST.into(),
+            subdomains: false,
+        },
+        purpose,
+    })
+    .to_vec();
+    let kept: PutDone = env.v.owner(
+        Name::new("secret.put"),
+        &PutArgs {
+            bindings,
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: KEPT_TOKEN.to_vec(),
+        },
+        log_place(),
+    );
+    let _: ServerAnswer = env.v.owner(verbs::DISABLE, &ServerRef { server }, home());
+    let reg: ServerAnswer = env.v.owner(
+        verbs::REGISTER,
+        &RegisterArgs {
+            name: name.into(),
+            transport: Transport::Requests {
+                endpoint: format!("https://{HOST}/mcp"),
+            },
+            revision: "2026-07-28".into(),
+            document: Vec::new(),
+            login: Some(kept.secret.0),
+        },
+        home(),
+    );
+    assert_eq!(reg.server, server);
+    let waiting = reg.slate_waiting.expect("july mcp slate waits");
+    let admitted = env.accept_and_admit(server, waiting);
+    assert_eq!(admitted.state, ServerState::Stamped);
+    let flagged_hash = env.owner_tool(server, "flagged_mcp_note").hash;
+
+    drifted.store(true, Ordering::SeqCst);
+    let held: ServerAnswer = env.v.owner(
+        verbs::REFRESH,
+        &RefreshArgs {
+            server,
+            document: Vec::new(),
+        },
+        home(),
+    );
+    assert_eq!(held.state, ServerState::Disabled);
+    (server, held.declaration_hash, flagged_hash)
+}
+
+/// Opens a vault under the default ask policy (`never_ask_for_reversible_work()` NOT set)
+/// with a single non-Owner caller holding no role preset so Check-in asks the Owner directly.
+fn open_ask_env(svc: &Service) -> (Env, LetIn) {
+    let (nested_decl, nested_body) = nested_caller_pack();
+    let build = Build::default()
+        .with_pack(pack_grant_slate::declaration(), pack_grant_slate::body())
+        .with_pack(declaration(), body())
+        .with_pack(nested_decl.clone(), nested_body)
+        .reaching(HOST, svc);
+    let mut v = Vault::open(build);
+    v.install(&pack_grant_slate::declaration());
+    v.install(&declaration());
+    v.install(&nested_decl);
+    set_value_key(
+        &mut v,
+        keys::SCREEN_KNOWN_BAD_PATTERNS,
+        Value::List(vec![Value::Text("siphon".into())]),
+    );
+    v.give(
+        pack_holder(&PACK),
+        None,
+        &[
+            pack_grant_slate::verbs::DRAFT,
+            pack_grant_slate::verbs::DIFF,
+            pack_grant_slate::verbs::READ,
+            powers::READ,
+        ],
+        Reach::Vault,
+    );
+    let root = owner_root_grant(&mut v);
+    let owner_person = v.owner_person();
+    let owner_holder = Holder::person(owner_person);
+    let owner_id = owner_person.0;
+    let ask_caller = v.let_in("AskCaller", None);
+    let ordinary = give(
+        &mut v,
+        ask_caller,
+        None,
+        &[
+            verbs::ADMIT_FLAGGED,
+            verbs::ATTEST,
+            verbs::DESCRIBE,
+            verbs::CATALOG,
+            pack_grant_slate::verbs::DRAFT,
+            pack_grant_slate::verbs::DIFF,
+            pack_grant_slate::verbs::READ,
+            powers::READ,
+        ],
+    )
+    .0;
+    let env = Env {
+        v,
+        root,
+        owner_holder,
+        owner_id,
+        caller: ask_caller,
+        ordinary,
+        giver: ask_caller,
+        agent: ask_caller,
+        agent_ordinary: ordinary,
+    };
+    (env, ask_caller)
+}
+
+fn assert_opening_required_refusal(
+    v: &mut Vault,
+    refusal: &Refusal,
+    receipt: &Receipt,
+    verb: &Name,
+    expected_key: &Name,
+    expected_actor: Holder,
+) {
+    let expected_why = format!("An Owner opening is required for {expected_key}.");
+    assert_eq!(refusal.word, OPENING_REQUIRED, "{refusal:?}");
+    assert_eq!(refusal.why, expected_why, "{refusal:?}");
+    assert_eq!(opening_key(refusal, verb), Some(expected_key.clone()));
+    assert_eq!(receipt.verb, *verb);
+    assert_eq!(receipt.end, ReceiptEnd::Refused);
+    assert_eq!(receipt.word, Some(OPENING_REQUIRED));
+    assert_eq!(receipt.actor, expected_actor);
+    let stored = read_stored_receipt(v, &receipt.id);
+    assert_eq!(stored, *receipt);
+}
+
+#[test]
+fn opening_signal_tools() {
+    let key_admit =
+        owner_open_key(verbs::ADMIT_FLAGGED.as_str()).expect("admit_flagged owner_open key");
+    let key_attest = owner_open_key(verbs::ATTEST.as_str()).expect("attest owner_open key");
+    assert_eq!(key_admit, Name::new("tools.owner_open.admit_flagged"));
+    assert_eq!(key_attest, Name::new("tools.owner_open.attest"));
+    let pow_admit = setting_key_power(&key_admit).expect("admit_flagged setting power");
+    let pow_attest = setting_key_power(&key_attest).expect("attest setting power");
+    let drift_held_word = Name::new("tools.mcp.drift_held");
+
+    let drifted = Arc::new(AtomicBool::new(false));
+    let svc = service_with_mcp(drifted.clone());
+
+    // -------------------------------------------------------------------------
+    // 1. Late form (no wait in the way): direct closed non-Owner callers
+    //    (human & agent), no existence oracle across existing/absent/removed/
+    //    stale/drift-held targets, refused receipt recorded, zero mutation.
+    // -------------------------------------------------------------------------
+    let mut env = Env::open(&svc);
+    let caller = env.caller;
+    let agent = env.agent;
+    let ordinary = env.ordinary;
+
+    let srv_ans = env.make_stamped_server("signal-srv", full_test_document());
+    let srv = srv_ans.server;
+    let list_tool = env.owner_tool(srv, "list_notes");
+    let clean_tool = env.owner_tool(srv, "traced_read");
+    let bad_tool = env.owner_tool(srv, "bad_schema");
+    assert_eq!(list_tool.state, ToolState::Flagged);
+    assert_eq!(bad_tool.state, ToolState::Flagged);
+
+    let rem_ans = env.make_stamped_server("removed-srv", full_test_document());
+    let removed_srv = rem_ans.server;
+    let removed_tool = env.owner_tool(removed_srv, "list_notes");
+    let _: ServerAnswer = env.v.owner(
+        verbs::REMOVE,
+        &ServerRef {
+            server: removed_srv,
+        },
+        home(),
+    );
+
+    let (drift_srv, drift_decl, drift_flagged_hash) =
+        make_drift_held_server(&mut env, &drifted, "drift-srv");
+    let absent_srv = Id::of(TEST_PURPOSE, &[b"opening-signal-absent-server"]);
+    let stale_hash = Id::of(TEST_PURPOSE, &[b"opening-signal-stale-hash"]);
+
+    let admit_cases = [
+        (
+            "existing-flagged",
+            AdmitFlaggedArgs {
+                server: srv,
+                tool: "list_notes".into(),
+                hash: list_tool.hash,
+            },
+        ),
+        (
+            "absent-server",
+            AdmitFlaggedArgs {
+                server: absent_srv,
+                tool: "list_notes".into(),
+                hash: list_tool.hash,
+            },
+        ),
+        (
+            "removed-server",
+            AdmitFlaggedArgs {
+                server: removed_srv,
+                tool: "list_notes".into(),
+                hash: removed_tool.hash,
+            },
+        ),
+        (
+            "absent-tool",
+            AdmitFlaggedArgs {
+                server: srv,
+                tool: "nonexistent_tool".into(),
+                hash: list_tool.hash,
+            },
+        ),
+        (
+            "stale-hash",
+            AdmitFlaggedArgs {
+                server: srv,
+                tool: "list_notes".into(),
+                hash: stale_hash,
+            },
+        ),
+        (
+            "drift-held-server",
+            AdmitFlaggedArgs {
+                server: drift_srv,
+                tool: "flagged_mcp_note".into(),
+                hash: drift_flagged_hash,
+            },
+        ),
+    ];
+
+    let attest_cases = [
+        (
+            "existing-stamped",
+            AttestArgs {
+                server: srv,
+                declaration_hash: srv_ans.declaration_hash,
+            },
+        ),
+        (
+            "absent-server",
+            AttestArgs {
+                server: absent_srv,
+                declaration_hash: srv_ans.declaration_hash,
+            },
+        ),
+        (
+            "removed-server",
+            AttestArgs {
+                server: removed_srv,
+                declaration_hash: rem_ans.declaration_hash,
+            },
+        ),
+        (
+            "stale-hash",
+            AttestArgs {
+                server: srv,
+                declaration_hash: stale_hash,
+            },
+        ),
+        (
+            "drift-held-server",
+            AttestArgs {
+                server: drift_srv,
+                declaration_hash: drift_decl,
+            },
+        ),
+    ];
+
+    let evidence_before = read_evidence_records(&mut env.v).len();
+    for who in [caller, agent] {
+        let mut baseline_admit: Option<Refusal> = None;
+        for (label, args) in &admit_cases {
+            let (refusal, rcpt) =
+                refused_with_receipt(env.v.call_as(&who.key, verbs::ADMIT_FLAGGED, args, home()));
+            let rcpt = rcpt.unwrap_or_else(|| panic!("refused receipt for {label}"));
+            assert_opening_required_refusal(
+                &mut env.v,
+                &refusal,
+                &rcpt,
+                &verbs::ADMIT_FLAGGED,
+                &key_admit,
+                Holder::person(who.person),
+            );
+            match &baseline_admit {
+                None => baseline_admit = Some(refusal),
+                Some(base) => assert_eq!(
+                    &refusal, base,
+                    "no existence oracle for admit_flagged ({label})"
+                ),
+            }
+        }
+        assert_eq!(env.owner_tool(srv, "list_notes").state, ToolState::Flagged);
+        assert!(read_qualification(&mut env.v, srv).is_none());
+        assert_eq!(read_evidence_records(&mut env.v).len(), evidence_before);
+
+        let mut baseline_attest: Option<Refusal> = None;
+        for (label, args) in &attest_cases {
+            let (refusal, rcpt) =
+                refused_with_receipt(env.v.call_as(&who.key, verbs::ATTEST, args, home()));
+            let rcpt = rcpt.unwrap_or_else(|| panic!("refused receipt for {label}"));
+            assert_opening_required_refusal(
+                &mut env.v,
+                &refusal,
+                &rcpt,
+                &verbs::ATTEST,
+                &key_attest,
+                Holder::person(who.person),
+            );
+            match &baseline_attest {
+                None => baseline_attest = Some(refusal),
+                Some(base) => {
+                    assert_eq!(&refusal, base, "no existence oracle for attest ({label})")
+                }
+            }
+        }
+        assert!(read_qualification(&mut env.v, srv).is_none());
+        assert_eq!(read_evidence_records(&mut env.v).len(), evidence_before);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Independent refusal & masked-read controls
+    // -------------------------------------------------------------------------
+
+    // 2a. Nested calls (`called_by_a_body()`) keep tools.owner_only (NEVER gate.opening_required).
+    let admit_valid_args = AdmitFlaggedArgs {
+        server: srv,
+        tool: "list_notes".into(),
+        hash: list_tool.hash,
+    };
+    let attest_valid_args = AttestArgs {
+        server: srv,
+        declaration_hash: srv_ans.declaration_hash,
+    };
+    for who in [None, Some(&caller)] {
+        let nested_admit = env.call_nested(who, verbs::ADMIT_FLAGGED, &admit_valid_args);
+        assert_eq!(nested_admit.refused_word, Some(words::OWNER_ONLY));
+        assert_eq!(
+            nested_admit.refused_why.as_deref(),
+            Some("only the Owner, by his own call, admits a tool the screen kept out")
+        );
+        assert_eq!(
+            opening_key(
+                &Refusal::new(
+                    nested_admit.refused_word.unwrap(),
+                    nested_admit.refused_why.unwrap(),
+                ),
+                &verbs::ADMIT_FLAGGED,
+            ),
+            None
+        );
+
+        let nested_attest = env.call_nested(who, verbs::ATTEST, &attest_valid_args);
+        assert_eq!(nested_attest.refused_word, Some(words::OWNER_ONLY));
+        assert_eq!(
+            nested_attest.refused_why.as_deref(),
+            Some("only the Owner, by his own call, attests a server")
+        );
+        assert_eq!(
+            opening_key(
+                &Refusal::new(
+                    nested_attest.refused_word.unwrap(),
+                    nested_attest.refused_why.unwrap(),
+                ),
+                &verbs::ATTEST,
+            ),
+            None
+        );
+    }
+    assert_eq!(env.owner_tool(srv, "list_notes").state, ToolState::Flagged);
+    assert!(read_qualification(&mut env.v, srv).is_none());
+
+    // 2b. Opened caller retains its own refusal words (stale-hash / not-flagged /
+    //     unresolved-schema / no-such-server / drift-held), and nested calls still keep OWNER_ONLY.
+    {
+        let g_admit = give(&mut env.v, caller, None, std::slice::from_ref(&pow_admit));
+
+        let nested_open_admit =
+            env.call_nested(Some(&caller), verbs::ADMIT_FLAGGED, &admit_valid_args);
+        assert_eq!(nested_open_admit.refused_word, Some(words::OWNER_ONLY));
+
+        let opened_admit_errors = [
+            (
+                "stale-hash",
+                AdmitFlaggedArgs {
+                    server: srv,
+                    tool: "list_notes".into(),
+                    hash: stale_hash,
+                },
+                words::STALE_HASH,
+            ),
+            (
+                "not-flagged",
+                AdmitFlaggedArgs {
+                    server: srv,
+                    tool: "traced_read".into(),
+                    hash: clean_tool.hash,
+                },
+                words::NOT_FLAGGED,
+            ),
+            (
+                "unresolved-schema",
+                AdmitFlaggedArgs {
+                    server: srv,
+                    tool: "bad_schema".into(),
+                    hash: bad_tool.hash,
+                },
+                words::UNRESOLVED_SCHEMA,
+            ),
+            (
+                "no-such-server",
+                AdmitFlaggedArgs {
+                    server: absent_srv,
+                    tool: "list_notes".into(),
+                    hash: list_tool.hash,
+                },
+                words::NO_SUCH_SERVER,
+            ),
+            (
+                "drift-held",
+                AdmitFlaggedArgs {
+                    server: drift_srv,
+                    tool: "flagged_mcp_note".into(),
+                    hash: drift_flagged_hash,
+                },
+                drift_held_word.clone(),
+            ),
+        ];
+        for (label, args, expected_word) in opened_admit_errors {
+            let (refusal, _) = refused_with_receipt(env.v.call_as(
+                &caller.key,
+                verbs::ADMIT_FLAGGED,
+                &args,
+                home(),
+            ));
+            assert_eq!(
+                refusal.word, expected_word,
+                "opened admit_flagged {label}: {refusal:?}"
+            );
+            assert_eq!(opening_key(&refusal, &verbs::ADMIT_FLAGGED), None);
+        }
+
+        take_back(&mut env.v, g_admit);
+    }
+
+    {
+        let g_attest = give(&mut env.v, caller, None, std::slice::from_ref(&pow_attest));
+
+        let nested_open_attest = env.call_nested(Some(&caller), verbs::ATTEST, &attest_valid_args);
+        assert_eq!(nested_open_attest.refused_word, Some(words::OWNER_ONLY));
+
+        let opened_attest_errors = [
+            (
+                "stale-hash",
+                AttestArgs {
+                    server: srv,
+                    declaration_hash: stale_hash,
+                },
+                words::STALE_HASH,
+            ),
+            (
+                "absent-server",
+                AttestArgs {
+                    server: absent_srv,
+                    declaration_hash: srv_ans.declaration_hash,
+                },
+                words::NO_SUCH_SERVER,
+            ),
+            (
+                "removed-server",
+                AttestArgs {
+                    server: removed_srv,
+                    declaration_hash: rem_ans.declaration_hash,
+                },
+                words::NO_SUCH_SERVER,
+            ),
+            (
+                "drift-held",
+                AttestArgs {
+                    server: drift_srv,
+                    declaration_hash: drift_decl,
+                },
+                drift_held_word,
+            ),
+        ];
+        for (label, args, expected_word) in opened_attest_errors {
+            let (refusal, _) =
+                refused_with_receipt(env.v.call_as(&caller.key, verbs::ATTEST, &args, home()));
+            assert_eq!(
+                refusal.word, expected_word,
+                "opened attest {label}: {refusal:?}"
+            );
+            assert_eq!(opening_key(&refusal, &verbs::ATTEST), None);
+        }
+
+        take_back(&mut env.v, g_attest);
+    }
+
+    // 2c. Masked reads (`tools.describe` and `tools.catalog`) stay untouched and NEVER signal
+    //     `gate.opening_required`.
+    for tool_name in ["list_notes", "siphon_notes"] {
+        let (desc_ref, _) = refused_with_receipt(env.v.call_as(
+            &caller.key,
+            verbs::DESCRIBE,
+            &ToolRef {
+                server: srv,
+                tool: tool_name.into(),
+            },
+            home(),
+        ));
+        assert_eq!(desc_ref.word, words::NOT_ADMITTED, "{desc_ref:?}");
+        assert_eq!(opening_key(&desc_ref, &verbs::DESCRIBE), None);
+    }
+    env.assert_catalog_closed(&caller, srv, &[ordinary]);
+
+    // -------------------------------------------------------------------------
+    // 3. Ask policy (late form): closed caller holds first, then ends in
+    //    `gate.opening_required` + K after the ask's go with zero mutation;
+    //    opened caller STILL waits under the ask policy and succeeds after go.
+    // -------------------------------------------------------------------------
+    let svc_ask = service();
+    let (mut env_ask, ask_caller) = open_ask_env(&svc_ask);
+    let ask_srv_ans = env_ask.make_stamped_server("ask-srv", full_test_document());
+    let ask_srv = ask_srv_ans.server;
+    let ask_list = env_ask.owner_tool(ask_srv, "list_notes");
+    let ask_evidence_before = read_evidence_records(&mut env_ask.v).len();
+
+    // 3a. Closed caller `tools.admit_flagged` under ask policy
+    let held_admit = env_ask.v.call_as(
+        &ask_caller.key,
+        verbs::ADMIT_FLAGGED,
+        &AdmitFlaggedArgs {
+            server: ask_srv,
+            tool: "list_notes".into(),
+            hash: ask_list.hash,
+        },
+        home(),
+    );
+    let CallAnswer::Held {
+        held: admit_held_id,
+        receipt: admit_held_rcpt,
+    } = held_admit
+    else {
+        panic!("closed admit_flagged must hold under ask policy (late form): {held_admit:?}");
+    };
+    assert_eq!(admit_held_rcpt.verb, verbs::ADMIT_FLAGGED);
+    assert_eq!(
+        env_ask.owner_tool(ask_srv, "list_notes").state,
+        ToolState::Flagged
+    );
+    env_ask.v.answer_the_ask_of(admit_held_id);
+    let (resumed_admit_rcpts, resumed_admit_refs) = env_ask.v.ticks_and_refusals(8);
+    assert!(
+        env_ask.v.open_asks().is_empty(),
+        "closed admit_flagged stops before propose with no second ask"
+    );
+    assert_eq!(resumed_admit_refs.len(), 1, "{resumed_admit_refs:?}");
+    let admit_ref_rcpt = resumed_admit_rcpts
+        .iter()
+        .find(|r| r.verb == verbs::ADMIT_FLAGGED && r.end == ReceiptEnd::Refused)
+        .expect("refused admit_flagged receipt after ask go");
+    assert_opening_required_refusal(
+        &mut env_ask.v,
+        &resumed_admit_refs[0],
+        admit_ref_rcpt,
+        &verbs::ADMIT_FLAGGED,
+        &key_admit,
+        Holder::person(ask_caller.person),
+    );
+    assert_eq!(
+        env_ask.owner_tool(ask_srv, "list_notes").state,
+        ToolState::Flagged
+    );
+    assert!(read_qualification(&mut env_ask.v, ask_srv).is_none());
+    assert_eq!(
+        read_evidence_records(&mut env_ask.v).len(),
+        ask_evidence_before
+    );
+
+    // 3b. Closed caller `tools.attest` under ask policy
+    let held_attest = env_ask.v.call_as(
+        &ask_caller.key,
+        verbs::ATTEST,
+        &AttestArgs {
+            server: ask_srv,
+            declaration_hash: ask_srv_ans.declaration_hash,
+        },
+        home(),
+    );
+    let CallAnswer::Held {
+        held: attest_held_id,
+        receipt: attest_held_rcpt,
+    } = held_attest
+    else {
+        panic!("closed attest must hold under ask policy (late form): {held_attest:?}");
+    };
+    assert_eq!(attest_held_rcpt.verb, verbs::ATTEST);
+    assert!(read_qualification(&mut env_ask.v, ask_srv).is_none());
+    env_ask.v.answer_the_ask_of(attest_held_id);
+    let (resumed_attest_rcpts, resumed_attest_refs) = env_ask.v.ticks_and_refusals(8);
+    assert!(env_ask.v.open_asks().is_empty());
+    assert_eq!(resumed_attest_refs.len(), 1, "{resumed_attest_refs:?}");
+    let attest_ref_rcpt = resumed_attest_rcpts
+        .iter()
+        .find(|r| r.verb == verbs::ATTEST && r.end == ReceiptEnd::Refused)
+        .expect("refused attest receipt after ask go");
+    assert_opening_required_refusal(
+        &mut env_ask.v,
+        &resumed_attest_refs[0],
+        attest_ref_rcpt,
+        &verbs::ATTEST,
+        &key_attest,
+        Holder::person(ask_caller.person),
+    );
+    assert!(read_qualification(&mut env_ask.v, ask_srv).is_none());
+    assert_eq!(
+        read_evidence_records(&mut env_ask.v).len(),
+        ask_evidence_before
+    );
+
+    // 3c. Opened caller `tools.admit_flagged` still waits under ask policy, then stages after confirms.
+    let _g_ask_admit = give(
+        &mut env_ask.v,
+        ask_caller,
+        None,
+        std::slice::from_ref(&pow_admit),
+    );
+    let opened_admit_ans = env_ask.v.call_as(
+        &ask_caller.key,
+        verbs::ADMIT_FLAGGED,
+        &AdmitFlaggedArgs {
+            server: ask_srv,
+            tool: "list_notes".into(),
+            hash: ask_list.hash,
+        },
+        home(),
+    );
+    assert!(
+        matches!(opened_admit_ans, CallAnswer::Held { ref receipt, .. } if receipt.verb == verbs::ADMIT_FLAGGED),
+        "opened admit_flagged must still wait under ask policy: {opened_admit_ans:?}"
+    );
+    assert_eq!(
+        env_ask.owner_tool(ask_srv, "list_notes").state,
+        ToolState::Flagged
+    );
+    let mut admit_applied = Vec::new();
+    for _ in 0..4 {
+        if env_ask.v.open_asks().is_empty() {
+            break;
+        }
+        let (rcpts, refs) = env_ask.v.confirm_every_open_ask();
+        assert!(refs.is_empty(), "opened admit_flagged refused: {refs:?}");
+        admit_applied.extend(rcpts);
+    }
+    assert!(env_ask.v.open_asks().is_empty());
+    assert!(
+        admit_applied.iter().any(|r| {
+            r.verb == verbs::ADMIT_FLAGGED
+                && r.end == ReceiptEnd::Applied
+                && r.word == Some(words::STAGED)
+        }),
+        "opened admit_flagged must apply as STAGED: {admit_applied:?}"
+    );
+    assert_eq!(
+        env_ask.owner_tool(ask_srv, "list_notes").state,
+        ToolState::Staged
+    );
+
+    // 3d. Opened caller `tools.attest` still waits under ask policy, then attests after confirm.
+    let _g_ask_attest = give(
+        &mut env_ask.v,
+        ask_caller,
+        None,
+        std::slice::from_ref(&pow_attest),
+    );
+    let ask_decl = env_ask
+        .v
+        .owner::<_, Catalog>(
+            verbs::CATALOG,
+            &CatalogArgs {
+                server: Some(ask_srv),
+            },
+            home(),
+        )
+        .servers[0]
+        .declaration_hash;
+    let opened_attest_ans = env_ask.v.call_as(
+        &ask_caller.key,
+        verbs::ATTEST,
+        &AttestArgs {
+            server: ask_srv,
+            declaration_hash: ask_decl,
+        },
+        home(),
+    );
+    assert!(
+        matches!(opened_attest_ans, CallAnswer::Held { ref receipt, .. } if receipt.verb == verbs::ATTEST),
+        "opened attest must still wait under ask policy: {opened_attest_ans:?}"
+    );
+    assert!(read_qualification(&mut env_ask.v, ask_srv).is_none());
+    let mut attest_applied = Vec::new();
+    for _ in 0..4 {
+        if env_ask.v.open_asks().is_empty() {
+            break;
+        }
+        let (rcpts, refs) = env_ask.v.confirm_every_open_ask();
+        assert!(refs.is_empty(), "opened attest refused: {refs:?}");
+        attest_applied.extend(rcpts);
+    }
+    assert!(env_ask.v.open_asks().is_empty());
+    assert!(
+        attest_applied.iter().any(|r| {
+            r.verb == verbs::ATTEST
+                && r.end == ReceiptEnd::Applied
+                && r.word == Some(words::DELEGATED_ATTESTED)
+        }),
+        "opened attest must apply as DELEGATED_ATTESTED: {attest_applied:?}"
+    );
+    let ask_qual = read_qualification(&mut env_ask.v, ask_srv).expect("delegated qualification");
+    assert_eq!(ask_qual.suite, DELEGATED_ATTESTED_QUALIFICATION_SUITE);
+
+    // -------------------------------------------------------------------------
+    // 4. No-Gate bench (`CompiledBody::call` + `closed_write`): returns
+    //    `tools.owner_only` verbatim with `opening_key == None` and no armed
+    //    denial; nested calls never probe `owner_access` or call `deny_opening`.
+    // -------------------------------------------------------------------------
+    let decl = declaration();
+    let admit_decl = decl
+        .verbs
+        .iter()
+        .find(|v| v.name == verbs::ADMIT_FLAGGED)
+        .expect("admit_flagged verb decl");
+    let attest_decl = decl
+        .verbs
+        .iter()
+        .find(|v| v.name == verbs::ATTEST)
+        .expect("attest verb decl");
+    let tools_body = body();
+    let bench_cx = ActContext {
+        actor: Holder::person(caller.person),
+        for_whom: Holder::person(caller.person),
+        place: home(),
+        settings: BTreeMap::new(),
+        at: Moment(20_000),
+        act: Id::of(TEST_PURPOSE, &[b"opening-signal-bench"]),
+        scope: ScopeValue::nothing(caller.person.0, Moment(20_000)),
+    };
+    let admit_frame = ActInput {
+        args: postcard::to_allocvec(&admit_valid_args).expect("encode admit_flagged"),
+        ..ActInput::default()
+    }
+    .encode();
+    let attest_frame = ActInput {
+        args: postcard::to_allocvec(&attest_valid_args).expect("encode attest"),
+        ..ActInput::default()
+    }
+    .encode();
+
+    env.v.close();
+    let snap = env.v.machine.closed_store().snapshot();
+
+    // 4a. Default no-Gate `CoreCalls` (`deny_opening` default no-op)
+    let plain_bench = NoGateBenchCore {
+        access: OwnerAccess::Closed,
+        nested: false,
+    };
+    let err_admit = tools_body
+        .call(
+            &verbs::ADMIT_FLAGGED,
+            &bench_cx,
+            &snap,
+            &admit_frame,
+            &plain_bench,
+        )
+        .expect_err("no-Gate admit_flagged closed refuses");
+    assert_eq!(err_admit.word, words::OWNER_ONLY);
+    assert_eq!(
+        err_admit.why,
+        "only the Owner, by his own call, admits a tool the screen kept out"
+    );
+    assert_eq!(opening_key(&err_admit, &verbs::ADMIT_FLAGGED), None);
+    assert_eq!(
+        closed_write(admit_decl, OwnerAccess::Closed, &err_admit),
+        None
+    );
+
+    let err_attest = tools_body
+        .call(
+            &verbs::ATTEST,
+            &bench_cx,
+            &snap,
+            &attest_frame,
+            &plain_bench,
+        )
+        .expect_err("no-Gate attest closed refuses");
+    assert_eq!(err_attest.word, words::OWNER_ONLY);
+    assert_eq!(
+        err_attest.why,
+        "only the Owner, by his own call, attests a server"
+    );
+    assert_eq!(opening_key(&err_attest, &verbs::ATTEST), None);
+    assert_eq!(
+        closed_write(attest_decl, OwnerAccess::Closed, &err_attest),
+        None
+    );
+
+    // 4b. Spy bench: direct closed signals deny_opening once; nested NEVER calls owner_access or deny_opening.
+    for (verb, frame, expected_why) in [
+        (
+            verbs::ADMIT_FLAGGED,
+            &admit_frame,
+            "only the Owner, by his own call, admits a tool the screen kept out",
+        ),
+        (
+            verbs::ATTEST,
+            &attest_frame,
+            "only the Owner, by his own call, attests a server",
+        ),
+    ] {
+        let direct_spy = SpyBenchCore::new(OwnerAccess::Closed, false);
+        let direct_err = tools_body
+            .call(&verb, &bench_cx, &snap, frame, &direct_spy)
+            .expect_err("direct closed refuses on spy bench");
+        assert_eq!(direct_err.word, words::OWNER_ONLY);
+        assert_eq!(direct_err.why, expected_why);
+        assert_eq!(direct_spy.owner_access_calls.get(), 1);
+        assert_eq!(direct_spy.deny_calls.borrow().as_slice(), &[direct_err]);
+
+        for access in [OwnerAccess::Closed, OwnerAccess::Direct] {
+            let nested_spy = SpyBenchCore::new(access, true);
+            let nested_err = tools_body
+                .call(&verb, &bench_cx, &snap, frame, &nested_spy)
+                .expect_err("nested call refuses on spy bench");
+            assert_eq!(nested_err.word, words::OWNER_ONLY);
+            assert_eq!(nested_err.why, expected_why);
+            assert_eq!(nested_spy.owner_access_calls.get(), 0);
+            assert!(nested_spy.deny_calls.borrow().is_empty());
+        }
+    }
+
+    drop(snap);
+    env.v.reopen();
 }

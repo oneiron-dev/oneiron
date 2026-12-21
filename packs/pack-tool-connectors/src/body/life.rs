@@ -727,12 +727,20 @@ impl ToolsBody {
         core: &dyn CoreCalls,
         args: AdmitFlaggedArgs,
     ) -> Result<Answer, Stop> {
-        if !core.owner_access().is_open() {
+        if core.called_by_a_body() {
             return Err(refuse(
                 words::OWNER_ONLY,
                 "only the Owner, by his own call, admits a tool the screen kept out",
             )
             .into());
+        }
+        if !core.owner_access().is_open() {
+            return Err(core
+                .deny_opening(refuse(
+                    words::OWNER_ONLY,
+                    "only the Owner, by his own call, admits a tool the screen kept out",
+                ))
+                .into());
         }
         let (at, mut row) = server_row(cx, view, args.server)?;
         super::modern::guard_live_server(cx, view, args.server, &at, &row)?;
@@ -793,12 +801,18 @@ impl ToolsBody {
         core: &dyn CoreCalls,
         args: AttestArgs,
     ) -> Result<Answer, Refusal> {
+        if core.called_by_a_body() {
+            return Err(refuse(
+                words::OWNER_ONLY,
+                "only the Owner, by his own call, attests a server",
+            ));
+        }
         let delegated = match core.owner_access() {
             OwnerAccess::Closed => {
-                return Err(refuse(
+                return Err(core.deny_opening(refuse(
                     words::OWNER_ONLY,
                     "only the Owner, by his own call, attests a server",
-                ));
+                )));
             }
             OwnerAccess::Direct => false,
             OwnerAccess::Named { .. } | OwnerAccess::SettingOpen => true,

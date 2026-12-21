@@ -394,7 +394,13 @@ fn a_person_who_holds_the_powers_of_attest_and_admit_flagged_is_still_refused_ow
     let attest = word_of(&mut vault, attest);
     let lift = vault.call_as(&member.key, verbs::ADMIT_FLAGGED, &AdmitFlaggedArgs { server, tool: "list_notes".into(), hash: flagged.hash }, home());
     let lift = word_of(&mut vault, lift);
-    assert_eq!((attest, lift), (words::OWNER_ONLY, words::OWNER_ONLY));
+    assert_eq!(
+        (attest, lift),
+        (
+            core_gate::words::OPENING_REQUIRED,
+            core_gate::words::OPENING_REQUIRED
+        )
+    );
     assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged, "the tool is still kept out");
     assert!(!catalog(&mut vault, server).servers[0].qualified, "and nobody vouched for the server");
 }
