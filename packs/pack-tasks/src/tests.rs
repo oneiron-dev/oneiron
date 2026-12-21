@@ -636,7 +636,7 @@ fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.6.0 3e2c6c4e63b94386669efb7d397ec76a20d5ac4c84eca31c1f4c007ab601a5ed",
+        "0.7.0 8710cabeed6bab1a8586b802fad6a612e21c8a092c9f1dd112737148d49f1bbb",
     );
 }
 
