@@ -65,6 +65,7 @@
 
 mod board;
 mod current;
+pub mod http;
 mod projection;
 
 use host_door_client::{self as door, OwnKey};
@@ -73,7 +74,7 @@ use host_node::hook::{AS_VAR, DOOR_SESSION, MAP_TOOL, PLACE_VAR, SESSION_VAR, ST
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -200,6 +201,58 @@ pub struct Server {
     pub folder: Option<PathBuf>,
     pub place: Option<String>,
     pub forms: Forms,
+}
+
+thread_local! {
+    static HTTP_DISPATCH: Cell<bool> = const { Cell::new(false) };
+}
+
+struct HttpDispatchGuard(bool);
+
+impl HttpDispatchGuard {
+    fn enter() -> Self {
+        Self(HTTP_DISPATCH.with(|flag| flag.replace(true)))
+    }
+}
+
+impl Drop for HttpDispatchGuard {
+    fn drop(&mut self) {
+        HTTP_DISPATCH.with(|flag| flag.set(self.0));
+    }
+}
+
+fn in_http_dispatch() -> bool {
+    HTTP_DISPATCH.with(Cell::get)
+}
+
+fn effective_door_start(replies: &Replies) -> DoorStart {
+    if in_http_dispatch() {
+        DoorStart::Off
+    } else {
+        replies.door_start()
+    }
+}
+
+/// A [`Server`] verified to hold an enrolled seat key (never implicit-machine `ask_raw`)
+/// and a bound non-empty JSON object place. Only [`Server::keyed`] constructs one.
+pub(crate) struct KeyedServer<'a> {
+    server: &'a Server,
+    _key: &'a OwnKey,
+    place: Value,
+}
+
+impl KeyedServer<'_> {
+    pub(crate) fn place_matches(&self, requested: &Value) -> bool {
+        requested == &self.place
+    }
+
+    pub(crate) fn answer(&self, replies: &Replies, line: &str, value: &Value) -> Option<String> {
+        let _guard = HttpDispatchGuard::enter();
+        if let Some(answer) = current::answered(self.server, replies, line, value) {
+            return answer;
+        }
+        self.server.answer_legacy(replies, line, value)
+    }
 }
 
 /// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`; and the start at
@@ -643,12 +696,53 @@ impl Server {
         if let Some(answer) = current::answered(self, replies, line, &value) {
             return answer;
         }
-        if let Err(why) = request_shape(&value) {
-            return Some(error(id_of(&value), (-32600, why)));
+        self.answer_legacy(replies, line, &value)
+    }
+
+    pub(crate) fn keyed(&self) -> Option<KeyedServer<'_>> {
+        let key = self.key.as_ref()?;
+        let place_raw = self.place.as_deref()?;
+        let place = http::parse_json_unique(place_raw).ok()?;
+        if !place.as_object().is_some_and(|fields| !fields.is_empty()) {
+            return None;
+        }
+        Some(KeyedServer {
+            server: self,
+            _key: key,
+            place,
+        })
+    }
+
+    /// Validate and answer one static `server/discover` request via the single current parser
+    /// without resolving a seat or touching any door, key folder, or vault state.
+    pub(crate) fn answer_discover_static(line: &str, value: &Value) -> Option<String> {
+        let obj = value.as_object()?;
+        if obj.get("method").and_then(Value::as_str) != Some("server/discover")
+            || !obj.contains_key("id")
+        {
+            return None;
+        }
+        let server = Server {
+            door: PathBuf::new(),
+            key: None,
+            folder: None,
+            place: None,
+            forms: Forms::walked(&[]),
+        };
+        let replies = Replies::new(0);
+        current::answered(&server, &replies, line, value).flatten()
+    }
+
+    fn answer_legacy(&self, replies: &Replies, line: &str, value: &Value) -> Option<String> {
+        if let Err(why) = request_shape(value) {
+            return Some(error(id_of(value), (-32600, why)));
         }
         let message: Message = match serde_json::from_str(line) {
             Ok(message) => message,
-            Err(e) => return Some(error(id_of(&value), (-32600, format!("the message is no JSON-RPC request: {e}")))),
+            Err(e) => {
+                let why = format!("the message is no JSON-RPC request: {e}");
+                return Some(error(id_of(value), (-32600, why)));
+            }
         };
         let id = message.id?;
         let params = message.params.as_deref().map(RawValue::get).unwrap_or("{}");
@@ -726,10 +820,18 @@ impl Server {
         reply
     }
 
+    /// Local key folder for stdio/harness helpers; always `None` during HTTP dispatch so
+    /// local key-folder files (`start-map`, hook marks, write notes) are never touched over HTTP.
+    fn local_folder(&self) -> Option<&Path> {
+        (!in_http_dispatch())
+            .then_some(self.folder.as_deref())
+            .flatten()
+    }
+
     /// THE START AT THE DOOR for `initialize`'s instructions: the start as the door gives it when this session gives one
     /// and no hook gave it; it is then owed to the first tool reply.
     fn start_for_instructions(&self, replies: &Replies) -> Option<String> {
-        if replies.door_start() != DoorStart::Unasked || !replies.at_initialize {
+        if effective_door_start(replies) != DoorStart::Unasked || !replies.at_initialize {
             return None;
         }
         if self.hook_gave_start() {
@@ -755,7 +857,7 @@ impl Server {
     /// wrapper above it, started beside that session, must not join that turn by the room in between: it asks at its
     /// first call, when the wrapped session's live server holds the mark, and then gives the door's own start.
     fn take_hook_start(&self, replies: &Replies) {
-        if replies.door_start() == DoorStart::Unasked && self.hook_gave_start_by(false) {
+        if effective_door_start(replies) == DoorStart::Unasked && self.hook_gave_start_by(false) {
             *replies.start.borrow_mut() = DoorStart::Done;
         }
     }
@@ -764,7 +866,7 @@ impl Server {
     /// since (or before: a session with no `initialize` asks here first); never again. With it, whether the
     /// instructions gave it too.
     fn start_for_reply(&self, replies: &Replies) -> Option<(String, bool)> {
-        let owed = match replies.door_start() {
+        let owed = match effective_door_start(replies) {
             DoorStart::Off | DoorStart::Done => return None,
             DoorStart::Unasked => (!self.hook_gave_start()).then(|| (self.start_shown(&replies.door_session(), false), false)),
             DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some((shown, true)),
@@ -784,7 +886,9 @@ impl Server {
         // THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a server told the seat's room joins
         // the hook start whose turn stands open there, whatever the processes' kinship
         let room = std::env::var(host_node::hook::ROOM_VAR).ok().filter(|r| by_room && !r.trim().is_empty());
-        self.folder.as_deref().is_some_and(|folder| host_node::hook::start_given_in(folder, session.as_deref(), room.as_deref()))
+        self.local_folder().is_some_and(|folder| {
+            host_node::hook::start_given_in(folder, session.as_deref(), room.as_deref())
+        })
     }
 
     /// The start as the door gives it: `hook start` run by this program as this server's seat (its key folder, door,
@@ -796,7 +900,7 @@ impl Server {
             Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: this program is not found ({e})"),
         };
         run.args(["hook", "start", "--query", "", "--session", session]).env(door::DOOR_VAR, &self.door).env_remove(SESSION_VAR);
-        match &self.folder {
+        match self.local_folder() {
             Some(folder) => run.env(AS_VAR, folder),
             None => run.env_remove(AS_VAR),
         };
@@ -832,7 +936,12 @@ impl Server {
     /// why when there is none.
     fn start_map(&self) -> Value {
         let refused = |why: String| refused_result(&why, json!({"word": "start_map.refused", "message": why}));
-        let Some(folder) = &self.folder else { return refused("start_map.refused: this server holds no key folder, where a start leaves its map".into()) };
+        let Some(folder) = self.local_folder() else {
+            return refused(
+                "start_map.refused: this server holds no key folder, where a start leaves its map"
+                    .into(),
+            );
+        };
         match std::fs::read_to_string(folder.join(START_MAP)) {
             Ok(map) => json!({"content": [{"type": "text", "text": map}], "isError": false}),
             Err(e) => refused(format!("start_map.refused: no start of this key left a whole map in its key folder ({e}): a start whose head shows every call leaves none")),
@@ -843,6 +952,10 @@ impl Server {
     fn ask(&self, request: &str) -> io::Result<Value> {
         match &self.key {
             Some(key) => door::call_as(&self.door, key, request).map(|(answer, _signed)| answer),
+            None if in_http_dispatch() => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "http dispatch requires an enrolled seat key",
+            )),
             None => door::ask_raw(&self.door, "call", request),
         }
     }
@@ -881,7 +994,7 @@ impl Server {
         let mut tools = projection::tools(&verbs, &self.forms, replies.full);
         tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
         // Listed while the key folder holds a whole map to print: a start that showed every call leaves none.
-        if self.folder.as_deref().is_some_and(|folder| folder.join(START_MAP).is_file()) {
+        if self.local_folder().is_some_and(|folder| folder.join(START_MAP).is_file()) {
             tools.insert(MAP_TOOL.to_string(), map_tool());
         }
         Ok(tools.into_values().collect())
@@ -903,7 +1016,8 @@ impl Server {
         };
         let mut arguments: CallArguments = match call.arguments.as_deref() {
             Some(raw) if raw.get().trim() != "null" => {
-                let text = projection::arguments(&call.name, arguments_text(raw.get()))?;
+                let raw_args = strip_untrusted_as(&call.name, arguments_text(raw.get()));
+                let text = projection::arguments(&call.name, raw_args)?;
                 serde_json::from_str(&text).map_err(|e| {
                     (-32602, format!("the arguments of {} do not read: {e}", call.name))
                 })?
@@ -936,7 +1050,7 @@ impl Server {
             Ok(answer) => {
                 // In a harness session, the note the call wrote is noted as that session's, the path `call` takes; a
                 // server started from the kit's config (no session) notes it under its harness's open turn.
-                if let Some(folder) = &self.folder {
+                if let Some(folder) = self.local_folder() {
                     let written = arguments.args.as_deref().map(|args| args_text(args.get()));
                     host_node::hook::note_server_write(folder, &verb, written.as_deref(), &answer);
                 }
@@ -1052,6 +1166,21 @@ fn arguments_text(raw: &str) -> String {
         Ok(Value::String(inner)) if serde_json::from_str::<Value>(&inner).is_ok_and(|v| v.is_object()) => inner,
         _ => raw.to_string(),
     }
+}
+
+/// Strip any untrusted top-level `"as"` field from projected short-tool arguments so it is never
+/// folded into verb arguments; only the server seat key signs door calls.
+fn strip_untrusted_as(tool: &str, raw: String) -> String {
+    if projection::target(tool).is_none() {
+        return raw;
+    }
+    let Ok(mut fields) = serde_json::from_str::<serde_json::Map<String, Value>>(&raw) else {
+        return raw;
+    };
+    if fields.remove("as").is_none() {
+        return raw;
+    }
+    Value::Object(fields).to_string()
 }
 
 /// The cursor `reply_more` was given: `{"cursor": ...}`, or the same in `args` as a verb's tool takes it.
