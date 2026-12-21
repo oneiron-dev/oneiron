@@ -891,7 +891,7 @@ fn check_public_matrix_and_setting_open(env: &mut Env) {
             env.device_call(caller, RESUME, &closed_agent_grant, vault_place(), None);
         let (ref_a, rec_a) = expect_refused(
             ans_a,
-            &core_people::words::NOT_AN_OWNER_KEY,
+            &core_gate::words::OPENING_REQUIRED,
             &format!("{label} closed on agent target"),
         );
         assert!(!ref_a.why.contains("setting.key."));
@@ -903,7 +903,7 @@ fn check_public_matrix_and_setting_open(env: &mut Env) {
             env.device_call(caller, RESUME, &closed_pack_grant, vault_place(), None);
         let (ref_p, _) = expect_refused(
             ans_p,
-            &core_people::words::NOT_AN_OWNER_KEY,
+            &core_gate::words::OPENING_REQUIRED,
             &format!("{label} closed on pack target"),
         );
         assert_eq!(ref_p.word, ref_a.word);
@@ -914,7 +914,7 @@ fn check_public_matrix_and_setting_open(env: &mut Env) {
         let (_, _, ans_u) = env.device_call(caller, RESUME, &unknown, vault_place(), None);
         let (ref_u, _) = expect_refused(
             ans_u,
-            &core_people::words::NOT_AN_OWNER_KEY,
+            &core_gate::words::OPENING_REQUIRED,
             &format!("{label} closed on unknown target"),
         );
         assert_eq!(ref_u.word, ref_a.word);
@@ -1124,7 +1124,7 @@ fn check_public_matrix_and_setting_open(env: &mut Env) {
     let (_, _, pipa_ans) = env.device_call(&pipa, RESUME, &paused_for_pipa, vault_place(), None);
     expect_refused(
         pipa_ans,
-        &core_people::words::NOT_AN_OWNER_KEY,
+        &core_gate::words::OPENING_REQUIRED,
         "non-owner-granted opening key must stay closed",
     );
     assert_eq!(env.last_use(paused_for_pipa), before_pipa);
@@ -1143,7 +1143,7 @@ fn check_public_matrix_and_setting_open(env: &mut Env) {
         let (_, _, ans_tb) = env.device_call(caller, RESUME, &paused_after_tb, vault_place(), None);
         expect_refused(
             ans_tb,
-            &core_people::words::NOT_AN_OWNER_KEY,
+            &core_gate::words::OPENING_REQUIRED,
             &format!("{label} closed after take_back"),
         );
         assert_eq!(env.last_use(paused_after_tb), before_tb);
@@ -1207,7 +1207,7 @@ fn check_public_matrix_and_setting_open(env: &mut Env) {
         env.device_call(&bram, RESUME, &paused_after_close, vault_place(), None);
     expect_refused(
         ans_closed_again,
-        &core_people::words::NOT_AN_OWNER_KEY,
+        &core_gate::words::OPENING_REQUIRED,
         "setting K = false closes grant.resume again",
     );
     assert_eq!(env.last_use(paused_after_close), before_close);
@@ -1288,7 +1288,7 @@ fn check_self_authority_and_live_opening_boundaries(env: &mut Env) {
         env.device_call(&quin, RESUME, &other_paused, vault_place(), None);
     expect_refused(
         ans_paused_open_other,
-        &core_people::words::NOT_AN_OWNER_KEY,
+        &core_gate::words::OPENING_REQUIRED,
         "paused opening grant must close grant.resume for other target",
     );
     assert_eq!(env.last_use(other_paused), before_other);
@@ -1297,7 +1297,7 @@ fn check_self_authority_and_live_opening_boundaries(env: &mut Env) {
         env.device_call(&quin, RESUME, &quin_open, vault_place(), None);
     expect_refused(
         ans_paused_open_self,
-        &core_people::words::NOT_AN_OWNER_KEY,
+        &core_gate::words::OPENING_REQUIRED,
         "paused opening grant cannot resume itself",
     );
     assert_eq!(env.last_use(quin_open), before_quin_open);
@@ -1434,7 +1434,7 @@ fn check_sibling_nested_for_whom_and_held_revocation(env: &mut Env) {
     let (_, _, ans_sib) = env.device_call(&toby, RESUME, &paused_sib, vault_place(), None);
     expect_refused(
         ans_sib,
-        &core_people::words::NOT_AN_OWNER_KEY,
+        &core_gate::words::OPENING_REQUIRED,
         "sibling grant.owner_open.hosted_guests must not open grant.resume",
     );
     assert_eq!(env.last_use(paused_sib), before_sib);
@@ -1465,7 +1465,7 @@ fn check_sibling_nested_for_whom_and_held_revocation(env: &mut Env) {
     let (_, owner_nested) = env.owner_call(VERB_NESTED_RESUME, &nested_target_grant, vault_place());
     expect_refused(
         owner_nested,
-        &core_people::words::NOT_AN_OWNER_KEY,
+        &core_grant::words::OWNER_ONLY,
         "nested Owner call stays closed when K = false",
     );
     assert_eq!(env.last_use(nested_target_grant), before_nested);
@@ -1479,7 +1479,7 @@ fn check_sibling_nested_for_whom_and_held_revocation(env: &mut Env) {
     );
     expect_refused(
         toby_nested,
-        &core_people::words::NOT_AN_OWNER_KEY,
+        &core_grant::words::OWNER_ONLY,
         "nested Named Grant call stays closed when K = false",
     );
     assert_eq!(env.last_use(nested_target_grant), before_nested);
@@ -1583,7 +1583,7 @@ fn check_held_revocation() {
         report
             .refused
             .iter()
-            .any(|refusal| refusal.word == core_people::words::NOT_AN_OWNER_KEY),
+            .any(|refusal| refusal.word == core_gate::words::OPENING_REQUIRED),
         "revoked opening while held must refuse on tick resume: {:?}",
         report.refused
     );
@@ -1600,4 +1600,818 @@ fn owner_key_resume() {
     check_ended_and_expired_grants_not_revived(&mut env);
     check_sibling_nested_for_whom_and_held_revocation(&mut env);
     check_held_revocation();
+}
+
+mod opening_signal {
+    use super::*;
+    use core_checkin::{TABLE_ASK, WORK_NOTICE};
+    use core_gate::CoreFacts;
+    use core_gate::call::{closed_write, opening_key};
+    use core_gate::core_body::part_b::{grant::SHOW, words::ACTOR_NOT_A_PERSON};
+    use core_gate::kinds::{TABLE_HELD, TABLE_RUN_CUT_PENDING};
+    use core_gate_read::types::OwnerAccessHandle;
+    use core_line::TABLE_HOLD;
+    use core_rows::store::RowKey;
+    use core_scope::ScopeValue;
+    use std::cell::{Cell, RefCell};
+
+    const EXPECTED_WHY: &str = "An Owner opening is required for grant.owner_open.resume.";
+    const FAMILY_WHY: &str = "a paused Grant is resumed by an Owner";
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct WaitCounts {
+        asks: usize,
+        held: usize,
+        run_cut_pending: usize,
+        line_holds: usize,
+        notices: usize,
+    }
+
+    fn wait_counts(env: &Env) -> WaitCounts {
+        let snap = env.gate.store.snapshot();
+        WaitCounts {
+            asks: snap.scan(&TABLE_ASK, b"").len(),
+            held: snap.scan(&TABLE_HELD, b"").len(),
+            run_cut_pending: snap.scan(&TABLE_RUN_CUT_PENDING, b"").len(),
+            line_holds: snap.scan(&TABLE_HOLD, b"").len(),
+            notices: snap.markers(&WORK_NOTICE).len(),
+        }
+    }
+
+    fn assert_zero_wait_delta(before: &WaitCounts, after: &WaitCounts, ctx: &str) {
+        assert_eq!(after.asks, before.asks, "{ctx}: zero AskRow");
+        assert_eq!(after.held, before.held, "{ctx}: zero HeldAct");
+        assert_eq!(
+            after.run_cut_pending, before.run_cut_pending,
+            "{ctx}: zero run_cut_pending"
+        );
+        assert_eq!(after.line_holds, before.line_holds, "{ctx}: zero line.hold");
+        assert_eq!(after.notices, before.notices, "{ctx}: zero checkin.notice");
+    }
+
+    fn assert_opening_refusal(
+        env: &Env,
+        ans: CallAnswer,
+        before_waits: &WaitCounts,
+        target: GrantId,
+        before_last_use: Option<Moment>,
+        expected_actor: Holder,
+        ctx: &str,
+    ) -> Refusal {
+        let CallAnswer::Refused { refusal, receipt } = ans else {
+            panic!("{ctx}: expected FIRST answer Refused, got {ans:?}");
+        };
+        assert_eq!(refusal.word, core_gate::words::OPENING_REQUIRED, "{ctx}");
+        assert_eq!(refusal.why, EXPECTED_WHY, "{ctx}");
+        assert_eq!(opening_key(&refusal, &RESUME), Some(resume_key()), "{ctx}");
+        let receipt = receipt.expect("refused receipt must be recorded");
+        assert_eq!(receipt.end, ReceiptEnd::Refused, "{ctx}");
+        assert_eq!(receipt.verb, RESUME, "{ctx}");
+        assert_eq!(receipt.actor, expected_actor, "{ctx}");
+        assert_eq!(
+            receipt.word,
+            Some(core_gate::words::OPENING_REQUIRED),
+            "{ctx}"
+        );
+        assert!(receipt.acts.is_empty(), "{ctx}: zero logged acts");
+        let snap = env.gate.store.snapshot();
+        assert_eq!(read_receipt(&snap, &receipt.id), Some(receipt), "{ctx}");
+        assert_zero_wait_delta(before_waits, &wait_counts(env), ctx);
+        assert_eq!(env.last_use(target), before_last_use, "{ctx}: last_use");
+        refusal
+    }
+
+    fn device_call_raw_input(
+        env: &mut Env,
+        who: &Device,
+        verb: Name,
+        raw_input: Vec<u8>,
+    ) -> CallAnswer {
+        let t = env.next_time();
+        let call = CallId::of(&[
+            who.id.0.as_bytes(),
+            b"raw-input",
+            verb.as_str().as_bytes(),
+            &t.recording.0.to_le_bytes(),
+        ]);
+        let presented = who.present(&env.gate, call, t);
+        let req = CallReq {
+            call,
+            verb,
+            input: raw_input,
+            presented,
+            for_whom: None,
+            place: vault_place(),
+        };
+        env.gate.call(req, t)
+    }
+
+    fn set_everyone_reversible_mode(env: &mut Env, mode: Mode) {
+        let about = Subject::Class(REVERSIBLE_WORK);
+        let whom = Whom::Everyone;
+        let author = Author::PolicyHolder(env.owner_id);
+        let row = ModeRow {
+            id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author),
+            about,
+            at: Reach::Vault,
+            whom,
+            mode,
+            author,
+        };
+        env.owner_done(
+            Name::new("checkin.write_mode_row"),
+            &ModeChange::Put(row),
+            vault_place(),
+        );
+    }
+
+    fn machine_call_resume(env: &mut Env, target: &GrantId) -> CallAnswer {
+        let t = env.next_time();
+        let call = CallId::of(&[b"machine-resume", &t.recording.0.to_le_bytes()]);
+        let presented = env
+            .gate
+            .present_machine_key(call, t)
+            .expect("machine proof");
+        let req = env.req(
+            call,
+            RESUME,
+            postcard::to_allocvec(target).expect("encodes"),
+            vault_place(),
+            None,
+            presented,
+        );
+        env.gate.call(req, t)
+    }
+
+    struct SpyOwnerAccess {
+        decision: OwnerAccess,
+        checks: Cell<usize>,
+        denials: Cell<usize>,
+        last_denied: RefCell<Option<Refusal>>,
+    }
+
+    impl SpyOwnerAccess {
+        fn new(decision: OwnerAccess) -> Self {
+            Self {
+                decision,
+                checks: Cell::new(0),
+                denials: Cell::new(0),
+                last_denied: RefCell::new(None),
+            }
+        }
+    }
+
+    impl OwnerAccessHandle for SpyOwnerAccess {
+        fn check(&self) -> OwnerAccess {
+            self.checks.set(self.checks.get() + 1);
+            self.decision
+        }
+
+        fn deny_opening(&self, family: Refusal) -> Refusal {
+            self.denials.set(self.denials.get() + 1);
+            *self.last_denied.borrow_mut() = Some(family.clone());
+            family
+        }
+    }
+
+    fn check_closed_under_always_ask_and_go(
+        env: &mut Env,
+        milo: &Device,
+        sera: &Device,
+        sera_ord: GrantId,
+        target_agent: &Device,
+        paused_grant: GrantId,
+    ) {
+        let absent = unknown_grant_id(b"opening-signal-absent");
+
+        // 1a. Closed eligible callers under AlwaysAsk receive FIRST answer Refused (never Held).
+        env.set_reversible_mode(milo.id, Mode::AlwaysAsk);
+        env.set_reversible_mode(sera.id, Mode::AlwaysAsk);
+        env.owner_done(RESUME, &sera_ord, vault_place());
+
+        for (label, caller) in [("human-always-ask", milo), ("agent-always-ask", sera)] {
+            let before_waits = wait_counts(env);
+            let before_lu = env.last_use(paused_grant);
+            let (t_real, call_real, ans_real) =
+                env.device_call(caller, RESUME, &paused_grant, vault_place(), None);
+            let ref_real = assert_opening_refusal(
+                env,
+                ans_real,
+                &before_waits,
+                paused_grant,
+                before_lu,
+                Holder::person(caller.id),
+                &format!("{label} real paused grant"),
+            );
+
+            // Retelling the exact same CallId yields the exact same gate.opening_required refusal.
+            let retell_waits = wait_counts(env);
+            let retold_ans = env.device_call_with_id(
+                caller,
+                call_real,
+                RESUME,
+                postcard::to_allocvec(&paused_grant).expect("encodes"),
+                vault_place(),
+                None,
+                t_real,
+            );
+            let ref_retold = assert_opening_refusal(
+                env,
+                retold_ans,
+                &retell_waits,
+                paused_grant,
+                before_lu,
+                Holder::person(caller.id),
+                &format!("{label} retold same call"),
+            );
+            assert_eq!(ref_retold, ref_real);
+
+            // Absent Grant id yields the exact same refusal (zero existence oracle).
+            let absent_waits = wait_counts(env);
+            let (_, _, ans_absent) = env.device_call(caller, RESUME, &absent, vault_place(), None);
+            let ref_absent = assert_opening_refusal(
+                env,
+                ans_absent,
+                &absent_waits,
+                absent,
+                None,
+                Holder::person(caller.id),
+                &format!("{label} absent grant"),
+            );
+            assert_eq!(ref_absent, ref_real, "{label}: zero existence oracle");
+        }
+
+        // Real target Grant remains paused after closed AlwaysAsk attempts.
+        let (_, _, still_paused) =
+            env.device_call(target_agent, VERB_PING, &(), vault_place(), None);
+        expect_refused(
+            still_paused,
+            &core_grant::words::PAUSED,
+            "target still paused after closed AlwaysAsk",
+        );
+
+        // 1b. Closed eligible callers under Go (NeverAsk) receive exact same refusal & zero wait rows.
+        env.set_reversible_mode(milo.id, Mode::NeverAsk);
+        env.set_reversible_mode(sera.id, Mode::NeverAsk);
+        for (label, caller) in [("human-go", milo), ("agent-go", sera)] {
+            let before_waits = wait_counts(env);
+            let before_lu = env.last_use(paused_grant);
+            let (_, _, ans_real) =
+                env.device_call(caller, RESUME, &paused_grant, vault_place(), None);
+            let ref_real = assert_opening_refusal(
+                env,
+                ans_real,
+                &before_waits,
+                paused_grant,
+                before_lu,
+                Holder::person(caller.id),
+                &format!("{label} real paused grant"),
+            );
+
+            let absent_waits = wait_counts(env);
+            let (_, _, ans_absent) = env.device_call(caller, RESUME, &absent, vault_place(), None);
+            let ref_absent = assert_opening_refusal(
+                env,
+                ans_absent,
+                &absent_waits,
+                absent,
+                None,
+                Holder::person(caller.id),
+                &format!("{label} absent grant"),
+            );
+            assert_eq!(ref_absent, ref_real, "{label}: zero existence oracle");
+        }
+
+        // Read verb control while K is closed: grant.show still answers Done.
+        let (_, _, show_ans) = env.device_call(milo, SHOW, &(), vault_place(), None);
+        let (show_bytes, _) = expect_done(show_ans, "grant.show control while closed");
+        let _: Shown = postcard::from_bytes(&show_bytes).expect("grant.show decodes");
+    }
+
+    fn check_independent_refusals_while_closed(
+        env: &mut Env,
+        milo: &Device,
+        sera: &Device,
+        paused_grant: GrantId,
+    ) {
+        // 2a. Missing ordinary power keeps MISSING_POWER under both AlwaysAsk and Go.
+        let taro = env.invite_person("Taro", PersonKind::Human);
+        for (label, mode) in [
+            ("missing-power-always-ask", Mode::AlwaysAsk),
+            ("missing-power-go", Mode::NeverAsk),
+        ] {
+            env.set_reversible_mode(taro.id, mode);
+            let before_waits = wait_counts(env);
+            let before_lu = env.last_use(paused_grant);
+            let (_, _, ans) = env.device_call(&taro, RESUME, &paused_grant, vault_place(), None);
+            let (r, _) = expect_refused(ans, &core_grant::words::MISSING_POWER, label);
+            assert_eq!(opening_key(&r, &RESUME), None, "{label}");
+            assert_zero_wait_delta(&before_waits, &wait_counts(env), label);
+            assert_eq!(env.last_use(paused_grant), before_lu, "{label}");
+        }
+
+        // 2b. Malformed ActInput frame keeps INPUT_FRAME under both AlwaysAsk and Go.
+        env.set_reversible_mode(milo.id, Mode::AlwaysAsk);
+        env.set_reversible_mode(sera.id, Mode::NeverAsk);
+        for (label, caller) in [("bad-frame-always-ask", milo), ("bad-frame-go", sera)] {
+            let before_waits = wait_counts(env);
+            let ans = device_call_raw_input(env, caller, RESUME, vec![0xff, 0xff, 0xff]);
+            let (r, _) = expect_refused(ans, &core_pack_api::words::INPUT_FRAME, label);
+            assert_eq!(opening_key(&r, &RESUME), None, "{label}");
+            assert_zero_wait_delta(&before_waits, &wait_counts(env), label);
+        }
+
+        // 2c. Unreadable GrantId args inside valid ActInput keeps INPUT_UNREADABLE (never opening_required).
+        let before_unreadable = wait_counts(env);
+        let t_bad = env.next_time();
+        let bad_call = CallId::of(&[b"bad-args-go", &t_bad.recording.0.to_le_bytes()]);
+        let bad_args_go = env.device_call_with_id(
+            sera,
+            bad_call,
+            RESUME,
+            vec![0xff, 0xff],
+            vault_place(),
+            None,
+            t_bad,
+        );
+        let (r_bad_go, _) = expect_refused(
+            bad_args_go,
+            &core_gate::judge::words::INPUT_UNREADABLE,
+            "unreadable args under Go",
+        );
+        assert_eq!(opening_key(&r_bad_go, &RESUME), None);
+        assert_zero_wait_delta(&before_unreadable, &wait_counts(env), "unreadable args Go");
+
+        env.set_reversible_mode(sera.id, Mode::AlwaysAsk);
+        let t_bad_ask = env.next_time();
+        let bad_ask_call = CallId::of(&[b"bad-args-ask", &t_bad_ask.recording.0.to_le_bytes()]);
+        let bad_args_ask = env.device_call_with_id(
+            milo,
+            bad_ask_call,
+            RESUME,
+            vec![0xff, 0xff],
+            vault_place(),
+            None,
+            t_bad_ask,
+        );
+        assert!(
+            matches!(bad_args_ask, CallAnswer::Held { .. }),
+            "unreadable args under AlwaysAsk must not be misclassified as opening_required: {bad_args_ask:?}"
+        );
+        env.approve_one_open_ask_no_tick();
+        let bad_report = env.tick();
+        assert_eq!(bad_report.refused.len(), 1, "{:?}", bad_report.refused);
+        assert_eq!(
+            bad_report.refused[0].word,
+            core_gate::judge::words::INPUT_UNREADABLE
+        );
+        assert_eq!(opening_key(&bad_report.refused[0], &RESUME), None);
+
+        // 2d. Paused ordinary grant.resume Grant keeps PAUSED while K is closed.
+        let yuna = env.invite_person("Yuna", PersonKind::Agent);
+        env.name_agent_here(yuna.id);
+        env.set_reversible_mode(yuna.id, Mode::AlwaysAsk);
+        let _yuna_ord = env.give(
+            None,
+            Holder::person(yuna.id),
+            &[RESUME],
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        env.advance_ms(PAUSE_MS + 5_000);
+        let before_paused_ord = wait_counts(env);
+        let before_lu = env.last_use(paused_grant);
+        let (_, _, ans_paused_ord) =
+            env.device_call(&yuna, RESUME, &paused_grant, vault_place(), None);
+        let (r_paused_ord, _) = expect_refused(
+            ans_paused_ord,
+            &core_grant::words::PAUSED,
+            "paused ordinary grant.resume keeps PAUSED",
+        );
+        assert_eq!(opening_key(&r_paused_ord, &RESUME), None);
+        assert_zero_wait_delta(&before_paused_ord, &wait_counts(env), "paused ord");
+        assert_eq!(env.last_use(paused_grant), before_lu);
+
+        // 2e. Non-person machine actor keeps ACTOR_NOT_A_PERSON while K is closed.
+        let mut machine_env = Env::new();
+        let (_, m_paused) = machine_env.new_paused_agent_target("MachineActorTarget");
+        machine_env.give(
+            None,
+            Holder::machine(machine_env.gate.machine()),
+            &[RESUME],
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        set_everyone_reversible_mode(&mut machine_env, Mode::NeverAsk);
+        let before_mach = wait_counts(&machine_env);
+        let before_mach_lu = machine_env.last_use(m_paused);
+        let mach_ans = machine_call_resume(&mut machine_env, &m_paused);
+        let (r_mach, _) = expect_refused(
+            mach_ans,
+            &ACTOR_NOT_A_PERSON,
+            "machine actor keeps ACTOR_NOT_A_PERSON",
+        );
+        assert_eq!(opening_key(&r_mach, &RESUME), None);
+        assert_zero_wait_delta(&before_mach, &wait_counts(&machine_env), "machine actor");
+        assert_eq!(machine_env.last_use(m_paused), before_mach_lu);
+    }
+
+    fn check_opened_under_always_ask_and_open_controls(
+        env: &mut Env,
+        milo: &Device,
+        milo_ord: GrantId,
+        sera: &Device,
+        sera_ord: GrantId,
+        target_agent: &Device,
+        paused_grant: GrantId,
+    ) {
+        let key = resume_key();
+        env.set_reversible_mode(milo.id, Mode::AlwaysAsk);
+        env.set_reversible_mode(sera.id, Mode::NeverAsk);
+
+        // 3a. Named Owner opening Grant: open controls keep UNKNOWN_GRANT & OWN_WIDENING,
+        //     and opened caller under AlwaysAsk still waits (Held), then completes on approval.
+        let milo_open = env.give(
+            None,
+            Holder::person(milo.id),
+            &[resume_open_power()],
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        let sera_open = env.give(
+            None,
+            Holder::person(sera.id),
+            &[resume_open_power()],
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        env.owner_done(RESUME, &sera_ord, vault_place());
+        env.owner_done(RESUME, &sera_open, vault_place());
+
+        let (_, _, unk_named) = env.device_call(
+            sera,
+            RESUME,
+            &unknown_grant_id(b"open-named-unknown"),
+            vault_place(),
+            None,
+        );
+        let (r_unk_named, _) = expect_refused(
+            unk_named,
+            &core_grant::words::UNKNOWN_GRANT,
+            "open Named unknown target keeps UNKNOWN_GRANT",
+        );
+        assert_eq!(opening_key(&r_unk_named, &RESUME), None);
+
+        let before_sera_lu = env.last_use(sera_ord);
+        let (_, _, self_named) = env.device_call(sera, RESUME, &sera_ord, vault_place(), None);
+        let (r_self_named, _) = expect_refused(
+            self_named,
+            &core_grant::words::OWN_WIDENING,
+            "open Named self-resume keeps OWN_WIDENING",
+        );
+        assert_eq!(opening_key(&r_self_named, &RESUME), None);
+        assert_eq!(env.last_use(sera_ord), before_sera_lu);
+
+        env.set_reversible_mode(sera.id, Mode::AlwaysAsk);
+        let before_waits = wait_counts(env);
+        let before_lu = env.last_use(paused_grant);
+        let (_, _, held_named) = env.device_call(milo, RESUME, &paused_grant, vault_place(), None);
+        let CallAnswer::Held {
+            receipt: held_rcpt, ..
+        } = held_named
+        else {
+            panic!("opened caller under AlwaysAsk must wait (Held), got {held_named:?}");
+        };
+        assert_eq!(held_rcpt.end, ReceiptEnd::Held);
+        let after_hold = wait_counts(env);
+        assert_eq!(after_hold.asks, before_waits.asks + 1);
+        assert_eq!(after_hold.held, before_waits.held + 1);
+        assert_eq!(env.last_use(paused_grant), before_lu);
+
+        env.approve_one_open_ask_no_tick();
+        let report_named = env.tick();
+        assert!(
+            report_named.refused.is_empty(),
+            "{:?}",
+            report_named.refused
+        );
+        let applied_named = report_named
+            .receipts
+            .iter()
+            .find(|r| r.verb == RESUME && r.end == ReceiptEnd::Applied)
+            .expect("applied Named resume receipt");
+        assert_eq!(applied_named.actor, Holder::person(milo.id));
+        assert_eq!(applied_named.under, vec![milo_ord.0, milo_open.0]);
+        assert_eq!(env.stored_receipt(applied_named.id), *applied_named);
+        assert_ne!(env.last_use(paused_grant), before_lu);
+        let (_, _, ok_ping) = env.device_call(target_agent, VERB_PING, &(), vault_place(), None);
+        expect_done(ok_ping, "target agent works after Named AlwaysAsk resume");
+
+        // Taking back opening Grants re-closes immediately under AlwaysAsk.
+        env.take_back(milo_open);
+        env.take_back(sera_open);
+        let (target_agent_2, paused_grant_2) =
+            env.new_paused_agent_target("SignalPausedAfterTakeBack");
+        let reclosed_waits = wait_counts(env);
+        let reclosed_lu = env.last_use(paused_grant_2);
+        let (_, _, reclosed_ans) =
+            env.device_call(milo, RESUME, &paused_grant_2, vault_place(), None);
+        assert_opening_refusal(
+            env,
+            reclosed_ans,
+            &reclosed_waits,
+            paused_grant_2,
+            reclosed_lu,
+            Holder::person(milo.id),
+            "re-closed after take_back under AlwaysAsk",
+        );
+
+        // 3b. SettingOpen (K = true): open controls keep UNKNOWN_GRANT & OWN_WIDENING,
+        //     and opened caller under AlwaysAsk still waits (Held), then completes with setting basis.
+        env.owner_set_key(key.clone(), Value::Bool(true));
+        env.set_reversible_mode(sera.id, Mode::NeverAsk);
+        env.owner_done(RESUME, &sera_ord, vault_place());
+
+        let (_, _, unk_set) = env.device_call(
+            sera,
+            RESUME,
+            &unknown_grant_id(b"open-setting-unknown"),
+            vault_place(),
+            None,
+        );
+        let (r_unk_set, _) = expect_refused(
+            unk_set,
+            &core_grant::words::UNKNOWN_GRANT,
+            "SettingOpen unknown target keeps UNKNOWN_GRANT",
+        );
+        assert_eq!(opening_key(&r_unk_set, &RESUME), None);
+
+        let before_sera_lu_2 = env.last_use(sera_ord);
+        let (_, _, self_set) = env.device_call(sera, RESUME, &sera_ord, vault_place(), None);
+        let (r_self_set, _) = expect_refused(
+            self_set,
+            &core_grant::words::OWN_WIDENING,
+            "SettingOpen self-resume keeps OWN_WIDENING",
+        );
+        assert_eq!(opening_key(&r_self_set, &RESUME), None);
+        assert_eq!(env.last_use(sera_ord), before_sera_lu_2);
+
+        env.set_reversible_mode(sera.id, Mode::AlwaysAsk);
+        let before_set_waits = wait_counts(env);
+        let before_set_lu = env.last_use(paused_grant_2);
+        let (_, _, held_set) = env.device_call(milo, RESUME, &paused_grant_2, vault_place(), None);
+        assert!(
+            matches!(held_set, CallAnswer::Held { .. }),
+            "SettingOpen caller under AlwaysAsk must wait (Held), got {held_set:?}"
+        );
+        let after_set_hold = wait_counts(env);
+        assert_eq!(after_set_hold.asks, before_set_waits.asks + 1);
+        assert_eq!(after_set_hold.held, before_set_waits.held + 1);
+        assert_eq!(env.last_use(paused_grant_2), before_set_lu);
+
+        env.approve_one_open_ask_no_tick();
+        let report_set = env.tick();
+        assert!(report_set.refused.is_empty(), "{:?}", report_set.refused);
+        let applied_set = report_set
+            .receipts
+            .iter()
+            .find(|r| r.verb == RESUME && r.end == ReceiptEnd::Applied)
+            .expect("applied SettingOpen resume receipt");
+        assert_eq!(applied_set.actor, Holder::person(milo.id));
+        assert_eq!(
+            applied_set.under,
+            vec![milo_ord.0, owner_open_setting_basis(&key)]
+        );
+        assert_eq!(env.stored_receipt(applied_set.id), *applied_set);
+        assert_ne!(env.last_use(paused_grant_2), before_set_lu);
+        let (_, _, ok_ping_2) =
+            env.device_call(&target_agent_2, VERB_PING, &(), vault_place(), None);
+        expect_done(
+            ok_ping_2,
+            "target agent works after SettingOpen AlwaysAsk resume",
+        );
+
+        // Setting K back to false re-closes immediately under AlwaysAsk.
+        env.owner_set_key(key, Value::Bool(false));
+        let (_, paused_grant_3) = env.new_paused_agent_target("SignalPausedAfterSettingFalse");
+        let after_false_waits = wait_counts(env);
+        let after_false_lu = env.last_use(paused_grant_3);
+        let (_, _, ans_false) = env.device_call(milo, RESUME, &paused_grant_3, vault_place(), None);
+        assert_opening_refusal(
+            env,
+            ans_false,
+            &after_false_waits,
+            paused_grant_3,
+            after_false_lu,
+            Holder::person(milo.id),
+            "re-closed after K = false under AlwaysAsk",
+        );
+    }
+
+    fn check_no_gate_bench(env: &mut Env, milo: &Device, milo_ord: GrantId) {
+        let (_, bench_paused) = env.new_paused_agent_target("BenchPausedTarget");
+        let absent = unknown_grant_id(b"bench-absent");
+        let resume_verb = core_gate::core_body::all()
+            .into_iter()
+            .find(|v| v.decl.name == RESUME)
+            .expect("grant.resume registered in core_body::all");
+
+        let no_blobs = |_: &RowKey| Vec::new();
+        let no_children = |_: &RowKey, _: &str| Vec::new();
+        let snap = env.gate.store.snapshot();
+        let moment = Moment(env.clock + 500);
+        let make_cx = |actor: Holder, tag: &[u8]| ActContext {
+            actor,
+            for_whom: actor,
+            place: vault_place(),
+            settings: BTreeMap::new(),
+            at: moment,
+            act: Id::of(TEST_P, &[b"bench", tag]),
+            scope: ScopeValue::nothing(milo.id.0, moment),
+        };
+        let encode_grant_input = |gid: GrantId| {
+            ActInput {
+                args: postcard::to_allocvec(&gid).expect("encodes"),
+                ..ActInput::default()
+            }
+            .encode()
+        };
+        fn make_facts<'a>(
+            env: &'a Env,
+            moment: Moment,
+            no_blobs: &'a dyn Fn(&RowKey) -> Vec<core_rows::store::BlobHash>,
+            no_children: &'a dyn Fn(&RowKey, &str) -> Vec<RowKey>,
+            handle: &'a dyn OwnerAccessHandle,
+        ) -> CoreFacts<'a> {
+            CoreFacts {
+                folded: &env.gate.folded,
+                tables: &env.gate.tables,
+                machine: env.gate.machine(),
+                copy: env.gate.copy,
+                times: at(moment.0),
+                signer: None,
+                large_bytes_of: no_blobs,
+                called_by: None,
+                parent_fields: &[],
+                children_in_vault: no_children,
+                owner_access_of: handle,
+            }
+        }
+
+        // 4a. Closed bench with SpyOwnerAccess on real paused Grant and absent Grant id.
+        for (tag, target) in [("real", bench_paused), ("absent", absent)] {
+            let spy = SpyOwnerAccess::new(OwnerAccess::Closed);
+            let cx = make_cx(Holder::person(milo.id), tag.as_bytes());
+            let input = encode_grant_input(target);
+            let facts = make_facts(env, moment, &no_blobs, &no_children, &spy);
+            let err = (resume_verb.run)(&cx, &snap, &input, &facts)
+                .expect_err("closed bench must refuse");
+            assert_eq!(err.word, core_people::words::NOT_AN_OWNER_KEY);
+            assert_eq!(err.why, FAMILY_WHY);
+            assert_eq!(opening_key(&err, &RESUME), None);
+            assert_eq!(spy.checks.get(), 1);
+            assert_eq!(spy.denials.get(), 1);
+            assert_eq!(*spy.last_denied.borrow(), Some(err.clone()));
+            assert_eq!(
+                closed_write(&resume_verb.decl, OwnerAccess::Closed, &err),
+                None,
+                "no-Gate bench must arm nothing"
+            );
+        }
+
+        // 4b. Closed bench with plain closure handle returns old family word and arms nothing.
+        let closed_fn = || OwnerAccess::Closed;
+        let cx_closure = make_cx(Holder::person(milo.id), b"closure");
+        let input_real = encode_grant_input(bench_paused);
+        let facts_closure = make_facts(env, moment, &no_blobs, &no_children, &closed_fn);
+        let err_closure = (resume_verb.run)(&cx_closure, &snap, &input_real, &facts_closure)
+            .expect_err("closure closed bench must refuse");
+        assert_eq!(err_closure.word, core_people::words::NOT_AN_OWNER_KEY);
+        assert_eq!(err_closure.why, FAMILY_WHY);
+        assert_eq!(
+            closed_write(&resume_verb.decl, OwnerAccess::Closed, &err_closure),
+            None
+        );
+
+        // 4c. Args and person_of run BEFORE owner_access() on Closed bench (zero checks/denials).
+        let spy_args = SpyOwnerAccess::new(OwnerAccess::Closed);
+        let bad_input = ActInput {
+            args: vec![0xff, 0xff],
+            ..ActInput::default()
+        }
+        .encode();
+        let err_args = (resume_verb.run)(
+            &make_cx(Holder::person(milo.id), b"bad-args"),
+            &snap,
+            &bad_input,
+            &make_facts(env, moment, &no_blobs, &no_children, &spy_args),
+        )
+        .expect_err("bad args refuses before owner_access");
+        assert_eq!(err_args.word, core_gate::judge::words::INPUT_UNREADABLE);
+        assert_eq!(spy_args.checks.get(), 0);
+        assert_eq!(spy_args.denials.get(), 0);
+
+        let spy_actor = SpyOwnerAccess::new(OwnerAccess::Closed);
+        let err_actor = (resume_verb.run)(
+            &make_cx(Holder::machine(env.gate.machine()), b"machine-actor"),
+            &snap,
+            &input_real,
+            &make_facts(env, moment, &no_blobs, &no_children, &spy_actor),
+        )
+        .expect_err("non-person actor refuses before owner_access");
+        assert_eq!(err_actor.word, ACTOR_NOT_A_PERSON);
+        assert_eq!(spy_actor.checks.get(), 0);
+        assert_eq!(spy_actor.denials.get(), 0);
+
+        // 4d. Open bench: UNKNOWN_GRANT, OWN_WIDENING, and Ok never signal deny_opening.
+        let spy_unk = SpyOwnerAccess::new(OwnerAccess::Direct);
+        let err_unk = (resume_verb.run)(
+            &make_cx(Holder::person(milo.id), b"open-unk"),
+            &snap,
+            &encode_grant_input(absent),
+            &make_facts(env, moment, &no_blobs, &no_children, &spy_unk),
+        )
+        .expect_err("open unknown grant refuses");
+        assert_eq!(err_unk.word, core_grant::words::UNKNOWN_GRANT);
+        assert_eq!(spy_unk.checks.get(), 1);
+        assert_eq!(spy_unk.denials.get(), 0);
+
+        let spy_self = SpyOwnerAccess::new(OwnerAccess::Direct);
+        let err_self = (resume_verb.run)(
+            &make_cx(Holder::person(milo.id), b"open-self"),
+            &snap,
+            &encode_grant_input(milo_ord),
+            &make_facts(env, moment, &no_blobs, &no_children, &spy_self),
+        )
+        .expect_err("open self-resume refuses");
+        assert_eq!(err_self.word, core_grant::words::OWN_WIDENING);
+        assert_eq!(spy_self.checks.get(), 1);
+        assert_eq!(spy_self.denials.get(), 0);
+
+        let spy_ok = SpyOwnerAccess::new(OwnerAccess::Direct);
+        let ok_ans = (resume_verb.run)(
+            &make_cx(Holder::person(milo.id), b"open-ok"),
+            &snap,
+            &input_real,
+            &make_facts(env, moment, &no_blobs, &no_children, &spy_ok),
+        )
+        .expect("open other-holder grant succeeds");
+        assert!(ok_ans.output.is_empty());
+        assert!(ok_ans.acts.is_empty());
+        assert_eq!(spy_ok.checks.get(), 1);
+        assert_eq!(spy_ok.denials.get(), 0);
+    }
+
+    pub(super) fn run() {
+        let mut env = Env::new();
+        let key = resume_key();
+        assert_eq!(key, Name::new("grant.owner_open.resume"));
+        assert_eq!(env.setting_read(&key).value, Value::Bool(false));
+
+        let milo = env.invite_person("Milo", PersonKind::Human);
+        let milo_ord = env.give(
+            None,
+            Holder::person(milo.id),
+            &[RESUME, powers::READ],
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+
+        let sera = env.invite_person("Sera", PersonKind::Agent);
+        env.name_agent_here(sera.id);
+        let sera_ord = env.give(
+            None,
+            Holder::person(sera.id),
+            &[RESUME, powers::READ],
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+
+        let (target_agent, paused_grant) = env.new_paused_agent_target("SignalPausedAgent");
+
+        check_closed_under_always_ask_and_go(
+            &mut env,
+            &milo,
+            &sera,
+            sera_ord,
+            &target_agent,
+            paused_grant,
+        );
+        check_independent_refusals_while_closed(&mut env, &milo, &sera, paused_grant);
+        check_opened_under_always_ask_and_open_controls(
+            &mut env,
+            &milo,
+            milo_ord,
+            &sera,
+            sera_ord,
+            &target_agent,
+            paused_grant,
+        );
+        check_no_gate_bench(&mut env, &milo, milo_ord);
+    }
+}
+
+#[test]
+fn opening_signal_resume() {
+    opening_signal::run();
 }

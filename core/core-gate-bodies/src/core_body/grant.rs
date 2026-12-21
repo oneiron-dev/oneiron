@@ -348,7 +348,10 @@ fn resume(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     let grant: core_grant::GrantId = args(&RESUME, input)?;
     let _ = person_of(cx)?;
     if !facts.owner_access().is_open() {
-        return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a paused Grant is resumed by an Owner"));
+        return Err(facts.deny_opening(Refusal::new(
+            core_people::words::NOT_AN_OWNER_KEY,
+            "a paused Grant is resumed by an Owner",
+        )));
     }
     let (target, _) = facts.folded.grant.grant(&grant).ok_or_else(|| Refusal::new(core_grant::words::UNKNOWN_GRANT, "no such Grant in this vault"))?;
     reject_self_resume(cx, facts, target.holder)?;
