@@ -15,9 +15,13 @@ use core_checkin::{
 use core_decls::grant::{GrantId, GrantKind, Holder, Reach, owner_open_key, pack_holder, powers};
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SlotValue, Value};
 use core_gate::call::invitee::accept_on_own_proof;
-use core_gate::call::{HandedValue, deny_opening, opening_key, read_held, resume_held};
+use core_gate::call::{
+    HandedValue, deny_opening, opening_key, read_held, read_measurement, resume_held,
+};
 use core_gate::commit::{commit_at, find_call};
+use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput};
 use core_gate::core_body::part_a::pack::{LIST_VERBS, Nothing, VerbListed};
+use core_gate::core_body::part_a::scope::MAKE_ROOM;
 use core_gate::core_body::part_b::checkin::{
     ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, OpenSudoArgs, WITHDRAW, WithdrawArgs,
 };
@@ -33,8 +37,8 @@ use core_gate::{
 use core_gate_read::carry::{self, CarrySession};
 use core_gate_read::judge::{judge_power, powers_at, prove_actor};
 use core_gate_read::opening::{
-    ENGINE_WARNING_KEY_ONLY, ENGINE_WARNING_WITH_ACT, OpeningChoice, OpeningPreview,
-    OpeningRequest, OpeningTarget, REQUEST_OPENING, engine_warning,
+    ENGINE_WARNING_KEY_ONLY, ENGINE_WARNING_WITH_ACT, OpeningBinding, OpeningChoice,
+    OpeningPreview, OpeningRequest, OpeningSource, OpeningTarget, REQUEST_OPENING, engine_warning,
 };
 use core_grant::fold::{Give, TakeBack};
 use core_grant::judge::{is_owner_grant, setting_key_power};
@@ -43,8 +47,9 @@ use core_machine::acts::AgentNamed;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
 use core_memory::{Mark, PresenceState, mark_key_of};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, Undo, VerbDecl, Version,
+    ActContext, ActInput, Answer, Audience, BodyForm, CompiledBody, CoreCalls, Declaration,
+    EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, ShownTo, Undo, VerbDecl,
+    Version,
 };
 use core_people::acts::PutOutHow;
 use core_people::acts::{
@@ -74,9 +79,11 @@ const VERB_WRITE: Name = Name::new("opening_probe.write");
 const VERB_WRITE_SECOND: Name = Name::new("opening_probe.write_second");
 const VERB_WRITE_GUARDED: Name = Name::new("opening_probe.write_guarded");
 const VERB_WRITE_INPUT_PLACE: Name = Name::new("opening_probe.write_input_place");
+const VERB_WRITE_SHOWN: Name = Name::new("opening_probe.write_shown");
 const VERB_READ: Name = Name::new("opening_probe.read");
 const VERB_LIST_AS_PACK: Name = Name::new("opening_probe.list_as_pack");
 const KIND_MARKER: Name = Name::new("opening_probe.marker");
+const KIND_NOTE: Name = Name::new("opening_probe.note");
 const EFFECT_MARK: Name = Name::new("opening_probe.mark");
 const EFFECT_GUARDED: Name = Name::new("opening_probe.guarded");
 const WORD_CLOSED: Name = Name::new("opening_probe.closed");
@@ -145,6 +152,11 @@ fn probe_decl() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds
         .push(KindDecl::new(KIND_MARKER, KIND_MARKER, Shape::Table));
+    d.kinds.push(KindDecl::new(
+        KIND_NOTE,
+        TABLE_ENTITY,
+        Shape::Entity { document: None },
+    ));
     d.named_by_callers.push(KIND_MARKER);
     d.effects.push(EffectDecl {
         name: EFFECT_MARK,
@@ -178,11 +190,17 @@ fn probe_decl() -> Declaration {
     );
     let mut write_input_place = write_normal(VERB_WRITE_INPUT_PLACE);
     write_input_place.place = PlaceFrom::Input;
+    let mut write_shown = write_normal(VERB_WRITE_SHOWN);
+    write_shown.shows_to = ShownTo::Input {
+        people: true,
+        contacts: false,
+    };
     d.verbs = vec![
         write_normal(VERB_WRITE),
         write_normal(VERB_WRITE_SECOND),
         write_guarded,
         write_input_place,
+        write_shown,
         VerbDecl::read(VERB_READ, tag.clone(), out.clone()),
         VerbDecl::read(VERB_LIST_AS_PACK, tag, out),
     ];
@@ -191,6 +209,7 @@ fn probe_decl() -> Declaration {
         VERB_WRITE_SECOND,
         VERB_WRITE_GUARDED,
         VERB_WRITE_INPUT_PLACE,
+        VERB_WRITE_SHOWN,
         VERB_READ,
     ]
     .iter()
@@ -257,6 +276,9 @@ impl CompiledBody for ProbeBody {
             )));
         }
         self.write_runs.fetch_add(1, Ordering::SeqCst);
+        for key in &inp.binds {
+            let _ = view.get(key);
+        }
         let body = MarkerBody {
             tag: tag.clone(),
             actor: cx.actor,
@@ -1469,6 +1491,9 @@ fn check_item_2_refused_write_to_request_and_single_hold() {
         vault_place(),
     );
     let (held1, receipt1) = expect_held(env.tell(&agent, &req1), "request_opening attached");
+    assert!(env.marker("attached-1").is_none());
+    assert!(env.gate.store.snapshot().scan(&KIND_MARKER, &[]).is_empty());
+    assert_eq!(env.write_runs.load(Ordering::SeqCst), 0);
     assert_eq!(receipt1.end, ReceiptEnd::Held);
     assert_eq!(
         find_call(&env.gate.store.snapshot(), &req1.call)
@@ -1893,7 +1918,9 @@ fn check_item_4_invalid_answer_controls() {
     let demoted_pre = env.invite("DemotedOwner4", PersonKind::Human);
     let agent_owner_pre = env.invite("AgentOwner4", PersonKind::Agent);
 
-    env.give(Holder::person(agent.id), &[VERB_WRITE]);
+    // Give self (`agent`) ordinary `powers::ANSWER` too so its self-answer attempt passes
+    // `judge_power` and reaches `opening::answer` (`checkin.own_ask`).
+    env.give(Holder::person(agent.id), &[VERB_WRITE, powers::ANSWER]);
     env.name_agent_here(agent.id);
     env.never_ask(agent.id);
     // Give non-Owner explicit `checkin.answer` power (must still be refused!).
@@ -1904,10 +1931,13 @@ fn check_item_4_invalid_answer_controls() {
     // Promote fork to Owner + enrol owner-grade device key (must STILL be refused by CK-2!).
     env.make_owner(fork.id);
     let (_, fork_key) = env.enrol_owner_device_in_gate_keystore(&fork);
-    // Promote demoted_pre to Owner + enrol owner-grade key, then demote via `grant.take_back`!
+    // Promote demoted_pre to Owner + enrol owner-grade key, then demote via `grant.take_back`,
+    // and grant ordinary `powers::ANSWER` so its attempt passes `judge_power` and reaches
+    // `core_body::opening::decide`!
     let demoted_owner_grant = env.make_owner(demoted_pre.id);
     let (_, demoted_key) = env.enrol_owner_device_in_gate_keystore(&demoted_pre);
     env.take_back(demoted_owner_grant);
+    env.give(Holder::person(demoted_pre.id), &[powers::ANSWER]);
     // Promote agent_owner_pre to Agent Owner + enrol owner-grade key (for world-widening check).
     env.make_owner(agent_owner_pre.id);
     env.name_agent_here(agent_owner_pre.id);
@@ -2001,12 +2031,50 @@ fn check_item_4_invalid_answer_controls() {
         .find(|c| c.choice == OpeningChoice::ApproveAlways && c.proof == ProofKind::HolderKey)
         .expect("ApproveAlways offered");
 
-    // 1. Self tries to answer -> refused!
-    let _ = expect_refused(
+    let item4_request = OpeningRequest {
+        key: key_of(&VERB_WRITE),
+        requester_reason: "test invalid answer controls".into(),
+        target: Some(OpeningTarget {
+            verb: VERB_WRITE,
+            frame: frame(&"item4-ok".to_string()),
+        }),
+    };
+    let item4_vault = env.gate.folded.vault.vault();
+    let item4_machine = env.gate.machine;
+    let binding_for = |owner: PersonId, owner_kind: PersonKind| OpeningBinding {
+        vault: item4_vault,
+        machine: item4_machine,
+        ask: preview.ask,
+        owner,
+        owner_kind,
+        requester: agent.id,
+        fork: ask_row.fork,
+        place: vault_place(),
+        reach: Reach::Vault,
+        source: OpeningSource::Direct,
+        proposal: req.call,
+        request: item4_request.clone(),
+        effect: Some(ask_row.act.effect),
+        named: Vec::new(),
+    };
+    let owner_bound_call_id = CallId::of(&[binding_for(env.owner, PersonKind::Human)
+        .call_name(OpeningChoice::ApproveOnce, ProofKind::HolderKey)
+        .as_bytes()]);
+    assert_eq!(
+        owner_bound_call_id, once_offered.call_id,
+        "caller-bound OpeningBinding helper must match Gate offered call_id"
+    );
+
+    // 1. Self tries to answer with `powers::ANSWER` and its own `OpeningBinding` call_id ->
+    //    reaches `opening::answer` and is refused with `checkin.own_ask`!
+    let self_call_id = CallId::of(&[binding_for(agent.id, PersonKind::Agent)
+        .call_name(OpeningChoice::ApproveOnce, ProofKind::HolderKey)
+        .as_bytes()]);
+    let (ref_self, _) = expect_refused(
         env.tell(
             &agent,
             &CallReq {
-                call: once_offered.call_id,
+                call: self_call_id,
                 verb: ANSWER,
                 input: frame(&AnswerArgs {
                     ask: preview.ask,
@@ -2021,6 +2089,7 @@ fn check_item_4_invalid_answer_controls() {
         ),
         "self answer",
     );
+    assert_eq!(ref_self.word, core_checkin::words::OWN_ASK);
     assert_still_waiting(&env, "self");
 
     // 2. Fork (even though promoted to live Owner!) tries to answer -> refused (`checkin.own_ask`)!
@@ -2047,17 +2116,21 @@ fn check_item_4_invalid_answer_controls() {
     assert_eq!(ref_fork.word, core_checkin::words::OWN_ASK);
     assert_still_waiting(&env, "fork");
 
-    // 3. Non-Owner WITH `checkin.answer` power -> refused!
-    let _ = expect_refused(
+    // 3. Non-Owner WITH `checkin.answer` power and its own `OpeningBinding` call_id ->
+    //    reaches `core_body::opening::decide` live-Owner `proved_owner` check (`people.not_owner_grade`)!
+    let non_owner_call_id = CallId::of(&[binding_for(non_owner.id, PersonKind::Human)
+        .call_name(OpeningChoice::ApproveOnce, ProofKind::ConfirmByHand)
+        .as_bytes()]);
+    let (ref_non_owner, _) = expect_refused(
         env.tell(
             &non_owner,
             &CallReq {
-                call: once_offered.call_id,
+                call: non_owner_call_id,
                 verb: ANSWER,
                 input: frame(&AnswerArgs {
                     ask: preview.ask,
                     reply: Reply::ApproveOnce,
-                    proof: ProofKind::HolderKey,
+                    proof: ProofKind::ConfirmByHand,
                     effect: ask_row.act.effect,
                 }),
                 presented: Presented::OneMachine,
@@ -2067,14 +2140,19 @@ fn check_item_4_invalid_answer_controls() {
         ),
         "non-Owner with checkin.answer power",
     );
+    assert_eq!(ref_non_owner.word, core_people::words::NOT_OWNER_GRADE);
     assert_still_waiting(&env, "non-owner");
 
-    // 4. Demoted Owner -> refused!
-    let _ = expect_refused(
+    // 4. Demoted Owner WITH ordinary `checkin.answer` power and its own `OpeningBinding` call_id ->
+    //    reaches `core_body::opening::decide` live-Owner `proved_owner` check (`people.not_owner_grade`)!
+    let demoted_call_id = CallId::of(&[binding_for(demoted_pre.id, PersonKind::Human)
+        .call_name(OpeningChoice::ApproveOnce, ProofKind::HolderKey)
+        .as_bytes()]);
+    let (ref_demoted, _) = expect_refused(
         env.tell_with_gate_key(
             demoted_key,
             &CallReq {
-                call: once_offered.call_id,
+                call: demoted_call_id,
                 verb: ANSWER,
                 input: frame(&AnswerArgs {
                     ask: preview.ask,
@@ -2090,6 +2168,7 @@ fn check_item_4_invalid_answer_controls() {
         ),
         "demoted Owner answer",
     );
+    assert_eq!(ref_demoted.word, core_people::words::NOT_OWNER_GRADE);
     assert_still_waiting(&env, "demoted owner");
 
     // 5. Altered call name (`CallId`) by valid Owner -> refused!
@@ -2649,6 +2728,356 @@ fn check_item_6_approve_always_and_take_back() {
         withheld_out.is_empty(),
         "kept answer withheld once opening Grant is taken back"
     );
+
+    check_item_6_sc17_repeat_rejudgement();
+}
+
+/// SC17 regression check for repeats of applied attached `ApproveAlways` `checkin.request_opening`
+/// calls: revoking ordinary target power `G_ord` while `G_open` (or Setting `K = true`) remains in
+/// force must withhold the kept answer (both when `measurement.served` is empty and non-empty), and
+/// non-empty `measurement.served` rows must be re-checked through today's judged view of the target
+/// verb (`receipt.verb`), withholding whenever a served row is no longer visible.
+fn check_item_6_sc17_repeat_rejudgement() {
+    // --- A. Empty `measurement.served`: revoking `G_ord` while `G_open` and Setting `K = true`
+    //     remain in force must withhold the kept `OpeningOutcome::TargetDone` answer. ---
+    {
+        let mut env = Env::open(StartKind::Rooted);
+        let agent = env.invite("Sc17EmptyAgent", PersonKind::Agent);
+        let ordinary_grant = env.give(Holder::person(agent.id), &[VERB_WRITE]);
+        env.name_agent_here(agent.id);
+        env.never_ask(agent.id);
+
+        let req = env.request_opening_req(
+            "item6-sc17-empty",
+            key_of(&VERB_WRITE),
+            "sc17 empty served ordinary grant revocation",
+            Some(OpeningTarget {
+                verb: VERB_WRITE,
+                frame: frame(&"sc17-empty".to_string()),
+            }),
+            vault_place(),
+        );
+        let _ = expect_held(env.tell(&agent, &req), "sc17 empty request_opening");
+        let preview = env.open_asks_owner()[0].opening.clone().expect("preview");
+        let _ = expect_done(
+            env.owner_answer_opening(&preview, OpeningChoice::ApproveAlways, ProofKind::HolderKey),
+            "sc17 empty ApproveAlways",
+        );
+        let key_power = setting_key_power(&key_of(&VERB_WRITE)).unwrap();
+        let opening_grant = env
+            .gate
+            .folded
+            .grant
+            .standing_of(&Holder::person(agent.id))
+            .into_iter()
+            .find(|g| g.powers.contains(&key_power))
+            .expect("opening Grant stands")
+            .id;
+
+        let rep = env.tick();
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        assert!(
+            read_measurement(&env.gate.store.snapshot(), &req.call)
+                .is_none_or(|m| m.served.is_empty()),
+            "expected empty measurement.served for plain write"
+        );
+        let (first_repeat, _) =
+            expect_done(env.tell(&agent, &req), "sc17 empty repeat while standing");
+        assert_eq!(
+            postcard::from_bytes::<OpeningOutcome>(&first_repeat).expect("outcome"),
+            OpeningOutcome::TargetDone {
+                verb: VERB_WRITE,
+                output_form: Name::new("opening_probe.out"),
+                output: b"done:sc17-empty".to_vec(),
+                grant: Some(opening_grant),
+            }
+        );
+
+        // Matching direct `opening_probe.write` control under the same Grants.
+        let direct_req = env.write_req(&agent, VERB_WRITE, "sc17-direct-empty", vault_place());
+        let (direct_first, _) = expect_done(env.tell(&agent, &direct_req), "sc17 direct write");
+        assert_eq!(direct_first, b"done:sc17-direct-empty");
+        let (direct_repeat_ok, _) = expect_done(
+            env.tell(&agent, &direct_req),
+            "sc17 direct repeat while standing",
+        );
+        assert_eq!(direct_repeat_ok, b"done:sc17-direct-empty");
+
+        // Take back `G_ord` while `G_open` STILL stands -> both direct and attached repeats withhold!
+        env.take_back(ordinary_grant);
+        assert!(
+            env.gate
+                .folded
+                .grant
+                .standing_of(&Holder::person(agent.id))
+                .iter()
+                .any(|g| g.id == opening_grant),
+            "G_open must remain in force"
+        );
+        let (direct_withheld, _) = expect_done(
+            env.tell(&agent, &direct_req),
+            "sc17 direct repeat after G_ord take_back",
+        );
+        assert!(
+            direct_withheld.is_empty(),
+            "direct repeat must withhold after ordinary Grant revocation"
+        );
+        let (attached_withheld, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 attached repeat after G_ord take_back",
+        );
+        assert!(
+            attached_withheld.is_empty(),
+            "attached request_opening repeat must withhold after ordinary Grant revocation while G_open stands"
+        );
+
+        // Even with Setting `K = true` in force, missing `G_ord` MUST still withhold!
+        env.set_key(key_of(&VERB_WRITE), Value::Bool(true));
+        let (attached_withheld_setting, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 attached repeat after G_ord take_back with K = true",
+        );
+        assert!(
+            attached_withheld_setting.is_empty(),
+            "attached request_opening repeat must withhold after ordinary Grant revocation even when K = true"
+        );
+    }
+
+    // --- B1. Non-empty `measurement.served`: revoking `G_ord` while `G_open` and `powers::READ`
+    //     remain in force must withhold the kept answer. ---
+    {
+        let mut env = Env::open(StartKind::Rooted);
+        let (raw_entity_key, _) = expect_done(
+            env.owner_call_with_id(
+                CallId::of(&[b"put-entity-sc17-served-ord"]),
+                PUT_ENTITY,
+                frame_with_place(
+                    &PutEntityInput {
+                        kind: KIND_NOTE,
+                        origin: b"sc17-served-ord".to_vec(),
+                        label: "sc17 served ord note".into(),
+                        fields: BTreeMap::new(),
+                        level: 0,
+                        written_from: Vec::new(),
+                    },
+                    vault_place(),
+                ),
+                None,
+                vault_place(),
+            ),
+            "put entity sc17-served-ord",
+        );
+        let entity_key: RowKey = postcard::from_bytes(&raw_entity_key).expect("RowKey");
+
+        let agent = env.invite("Sc17ServedOrdAgent", PersonKind::Agent);
+        let ordinary_grant = env.give(Holder::person(agent.id), &[VERB_WRITE]);
+        let read_grant = env.give(Holder::person(agent.id), &[powers::READ]);
+        env.name_agent_here(agent.id);
+        env.never_ask(agent.id);
+
+        let req = env.request_opening_req(
+            "item6-sc17-served-ord",
+            key_of(&VERB_WRITE),
+            "sc17 served ordinary grant revocation",
+            Some(OpeningTarget {
+                verb: VERB_WRITE,
+                frame: frame_with_binds(&"sc17-served-ord".to_string(), vec![entity_key.clone()]),
+            }),
+            vault_place(),
+        );
+        let _ = expect_held(env.tell(&agent, &req), "sc17 served ord request_opening");
+        let preview = env.open_asks_owner()[0].opening.clone().expect("preview");
+        let _ = expect_done(
+            env.owner_answer_opening(&preview, OpeningChoice::ApproveAlways, ProofKind::HolderKey),
+            "sc17 served ord ApproveAlways",
+        );
+        let key_power = setting_key_power(&key_of(&VERB_WRITE)).unwrap();
+        let opening_grant = env
+            .gate
+            .folded
+            .grant
+            .standing_of(&Holder::person(agent.id))
+            .into_iter()
+            .find(|g| g.powers.contains(&key_power))
+            .expect("opening Grant stands")
+            .id;
+
+        let rep = env.tick();
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        let meas = read_measurement(&env.gate.store.snapshot(), &req.call)
+            .expect("measurement row recorded");
+        assert!(
+            !meas.served.is_empty() && meas.served.contains(&entity_key),
+            "attached write must record served Memory row, got {:?}",
+            meas.served
+        );
+        let (repeat_ok, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 served ord repeat while standing",
+        );
+        assert_eq!(
+            postcard::from_bytes::<OpeningOutcome>(&repeat_ok).expect("outcome"),
+            OpeningOutcome::TargetDone {
+                verb: VERB_WRITE,
+                output_form: Name::new("opening_probe.out"),
+                output: b"done:sc17-served-ord".to_vec(),
+                grant: Some(opening_grant),
+            }
+        );
+
+        // Take back `G_ord` while `G_open` and `powers::READ` remain in force -> MUST withhold!
+        env.take_back(ordinary_grant);
+        assert!(
+            env.gate
+                .folded
+                .grant
+                .standing_of(&Holder::person(agent.id))
+                .iter()
+                .any(|g| g.id == opening_grant && g.id != read_grant)
+        );
+        let (withheld_out, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 served ord repeat after G_ord take_back",
+        );
+        assert!(
+            withheld_out.is_empty(),
+            "non-empty served repeat must withhold when ordinary Grant is revoked"
+        );
+    }
+
+    // --- B2. Non-empty `measurement.served`: target verb (`ShownTo::Input`) narrows view to the
+    //     target audience; revoking audience sight OR erasing the served row while `G_ord` and
+    //     `G_open` remain in force MUST withhold the kept answer! ---
+    {
+        let mut env = Env::open(StartKind::Rooted);
+        let (raw_entity_key, _) = expect_done(
+            env.owner_call_with_id(
+                CallId::of(&[b"put-entity-sc17-served-vis"]),
+                PUT_ENTITY,
+                frame_with_place(
+                    &PutEntityInput {
+                        kind: KIND_NOTE,
+                        origin: b"sc17-served-vis".to_vec(),
+                        label: "sc17 served vis note".into(),
+                        fields: BTreeMap::new(),
+                        level: 0,
+                        written_from: Vec::new(),
+                    },
+                    vault_place(),
+                ),
+                None,
+                vault_place(),
+            ),
+            "put entity sc17-served-vis",
+        );
+        let entity_key: RowKey = postcard::from_bytes(&raw_entity_key).expect("RowKey");
+
+        let agent = env.invite("Sc17ServedVisAgent", PersonKind::Agent);
+        let audience_viewer = env.invite("Sc17AudienceViewer", PersonKind::Human);
+        let _ordinary_grant = env.give(Holder::person(agent.id), &[VERB_WRITE_SHOWN]);
+        let _agent_read = env.give(Holder::person(agent.id), &[powers::READ]);
+        let audience_read = env.give(Holder::person(audience_viewer.id), &[powers::READ]);
+        env.name_agent_here(agent.id);
+        env.never_ask(agent.id);
+
+        let target_frame = ActInput {
+            args: postcard::to_allocvec(&"sc17-served-vis".to_string()).expect("args encode"),
+            binds: vec![entity_key.clone()],
+            audience: vec![Audience::Person(audience_viewer.id.0)],
+            ..ActInput::default()
+        }
+        .encode();
+        let req = env.request_opening_req(
+            "item6-sc17-served-vis",
+            key_of(&VERB_WRITE_SHOWN),
+            "sc17 served row visibility under target verb view",
+            Some(OpeningTarget {
+                verb: VERB_WRITE_SHOWN,
+                frame: target_frame,
+            }),
+            vault_place(),
+        );
+        let _ = expect_held(env.tell(&agent, &req), "sc17 served vis request_opening");
+        let preview = env.open_asks_owner()[0].opening.clone().expect("preview");
+        let _ = expect_done(
+            env.owner_answer_opening(&preview, OpeningChoice::ApproveAlways, ProofKind::HolderKey),
+            "sc17 served vis ApproveAlways",
+        );
+        let key_power = setting_key_power(&key_of(&VERB_WRITE_SHOWN)).unwrap();
+        let opening_grant = env
+            .gate
+            .folded
+            .grant
+            .standing_of(&Holder::person(agent.id))
+            .into_iter()
+            .find(|g| g.powers.contains(&key_power))
+            .expect("opening Grant stands")
+            .id;
+
+        let rep = env.tick();
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        let meas = read_measurement(&env.gate.store.snapshot(), &req.call)
+            .expect("measurement row recorded");
+        assert!(
+            !meas.served.is_empty() && meas.served.contains(&entity_key),
+            "attached write_shown must record served Memory row, got {:?}",
+            meas.served
+        );
+        let (repeat_ok, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 served vis repeat while visible",
+        );
+        assert_eq!(
+            postcard::from_bytes::<OpeningOutcome>(&repeat_ok).expect("outcome"),
+            OpeningOutcome::TargetDone {
+                verb: VERB_WRITE_SHOWN,
+                output_form: Name::new("opening_probe.out"),
+                output: b"done:sc17-served-vis".to_vec(),
+                grant: Some(opening_grant),
+            }
+        );
+
+        // Revoke audience viewer's `powers::READ` while caller's `G_ord`, `G_open`, and
+        // `powers::READ` ALL remain in force -> target verb's narrowed view hides `entity_key`, so
+        // repeat MUST withhold!
+        env.take_back(audience_read);
+        let (withheld_audience, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 served vis repeat after audience loses read sight",
+        );
+        assert!(
+            withheld_audience.is_empty(),
+            "repeat must re-check served rows through target verb's audience-narrowed view"
+        );
+
+        // Restore audience read sight -> repeat answers again; then erase served row -> withheld!
+        env.give(Holder::person(audience_viewer.id), &[powers::READ]);
+        let (repeat_restored, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 served vis repeat after audience sight restored",
+        );
+        assert!(!repeat_restored.is_empty());
+
+        match env.owner_call_with_id(
+            CallId::of(&[b"erase-sc17-served-vis"]),
+            Name::new("memory.erase"),
+            frame_with_place(&entity_key, vault_place()),
+            None,
+            vault_place(),
+        ) {
+            CallAnswer::Done { .. } => {}
+            CallAnswer::Held { .. } => env.confirm_one_ordinary_ask(),
+            other => panic!("memory.erase expected Done/Held, got {other:?}"),
+        }
+        let (withheld_erased, _) = expect_done(
+            env.tell(&agent, &req),
+            "sc17 served vis repeat after served row erased",
+        );
+        assert!(
+            withheld_erased.is_empty(),
+            "repeat must withhold once a served row is erased"
+        );
+    }
 }
 
 /// Matrix Item 7: `Deny` then tick, reopen, and retell -> `gate.ask_denied` on original `CallId`
@@ -2666,6 +3095,34 @@ fn check_item_7_deny_and_cooldown() {
     env.name_agent_here(agent_b.id);
     env.never_ask(agent.id);
     env.never_ask(agent_b.id);
+
+    // Create two distinct real non-vault canonical places (rooms in distinct worlds) for `reach`
+    // cooldown isolation checks.
+    let place_a = Place::whole_world(Id::of(TEST_P, &[b"item7-world-a"]));
+    let place_b = Place::whole_world(Id::of(TEST_P, &[b"item7-world-b"]));
+    assert_ne!(place_a, vault_place());
+    assert_ne!(place_b, vault_place());
+    assert_ne!(place_a, place_b);
+    let _ = expect_done(
+        env.owner_call_with_id(
+            CallId::of(&[b"item7-make-room-a"]),
+            MAKE_ROOM,
+            frame_with_place(&Nothing, place_a),
+            None,
+            place_a,
+        ),
+        "make room place_a",
+    );
+    let _ = expect_done(
+        env.owner_call_with_id(
+            CallId::of(&[b"item7-make-room-b"]),
+            MAKE_ROOM,
+            frame_with_place(&Nothing, place_b),
+            None,
+            place_b,
+        ),
+        "make room place_b",
+    );
 
     // Set `OPENING_REASK_MS` = 10_000 ms.
     env.set_key(OPENING_REASK_MS, Value::Int(10_000));
@@ -2740,6 +3197,80 @@ fn check_item_7_deny_and_cooldown() {
         env.tell(&agent_b, &diff_req_req),
         "different requester allowed",
     );
+
+    // - different narrow reach `place_a` for SAME requester and SAME key SUCCEEDS with
+    //   `preview.reach == Reach::At(place_a)` (never silently promoted to `Reach::Vault`).
+    let reach_a_req = env.request_opening_req(
+        "item7-reach-a",
+        key_of(&VERB_WRITE),
+        "narrow place a during vault cooldown",
+        None,
+        place_a,
+    );
+    let _ = expect_held(
+        env.tell(&agent, &reach_a_req),
+        "narrow place_a allowed during vault cooldown",
+    );
+    let preview_a = env
+        .open_asks_owner()
+        .into_iter()
+        .find_map(|a| {
+            a.opening.filter(|p| {
+                p.requester == agent.id && p.key == key_of(&VERB_WRITE) && p.place == place_a
+            })
+        })
+        .expect("narrow place_a ask preview");
+    assert_eq!(preview_a.reach, Reach::At(place_a));
+
+    // Denying `place_a` puts `(agent, K, Reach::At(place_a))` on cooldown while a distinct narrow
+    // place `place_b` for the SAME requester and SAME key STILL SUCCEEDS!
+    let _ = expect_done(
+        env.owner_answer_opening(&preview_a, OpeningChoice::Deny, ProofKind::HolderKey),
+        "item7 Deny place_a",
+    );
+    let rep_a = env.tick();
+    assert!(rep_a.refused.is_empty(), "{:?}", rep_a.refused);
+
+    let reach_a_too_soon = env.request_opening_req(
+        "item7-reach-a-too-soon",
+        key_of(&VERB_WRITE),
+        "asking place_a too soon",
+        None,
+        place_a,
+    );
+    let (ref_a_soon, _) = expect_refused(
+        env.tell(&agent, &reach_a_too_soon),
+        "narrow place_a cooldown active",
+    );
+    assert_eq!(ref_a_soon.word, req_words::OPENING_ASKED_TOO_SOON);
+
+    let reach_b_req = env.request_opening_req(
+        "item7-reach-b",
+        key_of(&VERB_WRITE),
+        "narrow place b during place_a cooldown",
+        None,
+        place_b,
+    );
+    let _ = expect_held(
+        env.tell(&agent, &reach_b_req),
+        "narrow place_b allowed during place_a cooldown",
+    );
+    let preview_b = env
+        .open_asks_owner()
+        .into_iter()
+        .find_map(|a| {
+            a.opening.filter(|p| {
+                p.requester == agent.id && p.key == key_of(&VERB_WRITE) && p.place == place_b
+            })
+        })
+        .expect("narrow place_b ask preview");
+    assert_eq!(preview_b.reach, Reach::At(place_b));
+    let _ = expect_done(
+        env.owner_answer_opening(&preview_b, OpeningChoice::Deny, ProofKind::HolderKey),
+        "close narrow place_b ask before zero-cooldown vault check",
+    );
+    let rep_b = env.tick();
+    assert!(rep_b.refused.is_empty(), "{:?}", rep_b.refused);
 
     // Updating `OPENING_REASK_MS` to `0` at authority time immediately lifts cooldown!
     env.set_key(OPENING_REASK_MS, Value::Int(0));

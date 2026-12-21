@@ -17,10 +17,10 @@ use core_decls::grant::{
 use core_decls::setting::{
     CompareRule, KeyDecl, PlaceKind, SetBy, SlotStanding, Source, Value, ValueType,
 };
-use core_gate_read::opening::{REQUEST_OPENING, normalize_reach};
+use core_gate_read::opening::{OpeningRequest, REQUEST_OPENING, normalize_reach};
 use core_grant::judge::{OwnerAccessIn, is_owner, is_owner_grant, owner_access, setting_key_power};
 use core_grant::{Giver, Grant};
-use core_pack_api::AnswerNotAtHand;
+use core_pack_api::{ActInput, AnswerNotAtHand};
 use core_people::PersonId;
 use core_rows::store::{Batch, Expected, RowKey, View};
 use core_setting::SettingPlace;
@@ -675,18 +675,21 @@ fn revalidate_for_commit(
 
 /// Verifies on a repeat of a kept call (including no-sources returns) that if the original receipt
 /// relied on Owner access for an `owner_open`-keyed verb, an opening still stands for this caller.
+/// For an attached `checkin.request_opening` repeat whose receipt applied a different target verb,
+/// returns the freshly judged target [`Judged`] so SC17 re-checks recorded rows through the target
+/// verb's view.
 pub(crate) fn kept_opening_stands(
     gate: &Gate,
     read: &ReadState,
     kept: &KeptCall,
     f: &Flight,
-) -> Result<(), AnswerNotAtHand> {
+) -> Result<Option<Judged>, AnswerNotAtHand> {
     clear_standalone_denial();
     let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
         return Err(AnswerNotAtHand::Withheld);
     };
     if !receipt_head_made_by_owner_access(&read.tables.keys, &read.folded.grant, &receipt) {
-        return Ok(());
+        return Ok(None);
     }
     if f.row.entry.decl.name == REQUEST_OPENING && receipt.verb != REQUEST_OPENING {
         let ProvedActor::Person(proved) = &f.actor else {
@@ -695,18 +698,57 @@ pub(crate) fn kept_opening_stands(
         if !matches!(f.origin, Origin::Host) || !person_stands(read, proved) {
             return Err(AnswerNotAtHand::Withheld);
         }
-        let reach = normalize_reach(core_decls::grant::Reach::At(receipt.place));
-        if !decide_direct_for(read, proved.person, &receipt.verb, &receipt.place, &reach).is_open()
+        let (outer_frame, outer_rest) = postcard::take_from_bytes::<ActInput>(&f.input)
+            .map_err(|_| AnswerNotAtHand::Withheld)?;
+        if !outer_rest.is_empty() || outer_frame.encode() != f.input {
+            return Err(AnswerNotAtHand::Withheld);
+        }
+        let (request, req_rest) = postcard::take_from_bytes::<OpeningRequest>(&outer_frame.args)
+            .map_err(|_| AnswerNotAtHand::Withheld)?;
+        if !req_rest.is_empty()
+            || postcard::to_allocvec(&request).ok().as_deref() != Some(outer_frame.args.as_slice())
         {
             return Err(AnswerNotAtHand::Withheld);
         }
-        return Ok(());
+        let Some(target) = request.target else {
+            return Err(AnswerNotAtHand::Withheld);
+        };
+        if target.verb != receipt.verb {
+            return Err(AnswerNotAtHand::Withheld);
+        }
+        let Some(target_row) = read.verbs.get(&receipt.verb) else {
+            return Err(AnswerNotAtHand::Withheld);
+        };
+        let target_flight = Flight {
+            call: f.call,
+            row: target_row.clone(),
+            origin: f.origin.clone(),
+            actor: f.actor.clone(),
+            request: f.request,
+            input: target.frame,
+            place: receipt.place,
+            for_whom: f.for_whom,
+            resumed: None,
+            hold: None,
+            clear: Vec::new(),
+            waited: None,
+            notes: f.notes.clone(),
+            from_outer: f.from_outer.clone(),
+            heard: None,
+            hooks_floor: f.hooks_floor.clone(),
+        };
+        let target_judged = judge_flight(gate, read, &target_flight, false)
+            .map_err(|_| AnswerNotAtHand::Withheld)?;
+        if !decide(read, &target_flight, &target_judged).is_open() {
+            return Err(AnswerNotAtHand::Withheld);
+        }
+        return Ok(Some(target_judged));
     }
     let judged = judge_flight(gate, read, f, false).map_err(|_| AnswerNotAtHand::Withheld)?;
     if !decide(read, f, &judged).is_open() {
         return Err(AnswerNotAtHand::Withheld);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn declared_owner_open_key(keys: &core_setting::KeyTable, verb: &Name) -> Option<Name> {

@@ -1546,13 +1546,13 @@ fn kept_answer_now(
     use core_scope::reader::{Asked, Sources, kept_result};
     let withheld = AnswerNotAtHand::Withheld;
     let answer = kept.answer.clone().ok_or(AnswerNotAtHand::NotKept)?;
-    owner_access::kept_opening_stands(gate, read, kept, f)?;
+    let target_judged = owner_access::kept_opening_stands(gate, read, kept, f)?;
     let active_cut = run_cut::cut_for(read, f).map_err(|_| withheld)?;
     let recorded = read_measurement(&read.snapshot, &kept.call)
         .map(|m| m.served)
         .unwrap_or_default();
     if recorded.is_empty() {
-        if active_cut.is_some() {
+        if active_cut.is_some() && target_judged.is_none() {
             let _ = judge_flight(gate, read, f, false).map_err(|_| withheld)?;
         }
         return Ok((answer, Sources::Proved(Vec::new())));
@@ -1566,7 +1566,10 @@ fn kept_answer_now(
     {
         return Err(AnswerNotAtHand::NotKept);
     }
-    let judged = judge_flight(gate, read, f, false).map_err(|_| withheld)?;
+    let judged = match target_judged {
+        Some(judged) => judged,
+        None => judge_flight(gate, read, f, false).map_err(|_| withheld)?,
+    };
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     // A row Memory keeps must be given by today's view. Any other recorded row is a plain row: this act's own, or
     // one an INNER act read in its own pack's tables, which this act's view never gives; it must still be there.
